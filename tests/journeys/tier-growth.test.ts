@@ -262,7 +262,8 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const reviewer = installReviewer(w);
     reviewer.spend = false;
     const { taskId, pullRequest } = await build(w, FILES(4));
-    const words = GROWTH_WORDS.cap("standard");
+    // The reviews' price is dear here, so what is left of the limit is less than they could cost: that cause has its own words (not "the task's spending limit").
+    const words = GROWTH_WORDS.cap("standard", "room_short");
     const pressed = await press(w, taskId);
     expect(pressed.view).toEqual({ mayMerge: true, ready: false, message: words, risk: "low" });
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
@@ -270,6 +271,8 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     // The log says which limit stopped it and that the review did not run for that reason (beta 2026-11-30: `grown=did_not_run` alone could not be told from an outage).
     expect(w.coreLogs.filter((line) => line["event"] === "tier_checks.done" && line["failure"] === "cap").length, "the pass logs the failure kind").toBeGreaterThan(0);
     expect(w.coreLogs.filter((line) => line["event"] === "tier_review.meter_refused").map((line) => line["reason"]).length, "the meter logs why it said no").toBeGreaterThan(0);
+    // Rollback: the stored kind is still the one word `cap`; whose limit it was rides beside it in a `limit=` token.
+    expect(JSON.stringify((await flowOf(w, taskId))?.quickChecks), "the record keeps the old kind and a separate limit token").toMatch(/did not run \(cap\); runs=0; limit=room_short/u);
     expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRaiseLimit));
     await w.runJobs();
     expect((await whatTheOwnerSees(w, taskId)).summary, "the list says it too (the stored summary is refreshed by the session sweep)").toMatchObject(owedSummary("standard", "needs_you"));

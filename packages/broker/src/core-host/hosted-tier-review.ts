@@ -20,7 +20,7 @@
 import { randomUUID } from "node:crypto";
 import { agentModelIdentity, agentModelName, isRovaraAiPaused, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
-import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierReviewCall, type TierReviewMeter } from "../core/build-step/tier-review-calls.js";
+import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewMeter } from "../core/build-step/tier-review-calls.js";
 import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
@@ -55,6 +55,8 @@ export interface HostedTierReviewOptions {
   now: () => Date;
   /** The task's cap, less what it has spent, in dollars (`reviewerRoomUsd`): the same figure the hosted second review reads. Unknown money is 0. */
   taskRoomUsd(task: { taskId: string; companyId: OrgId; project: string }): Promise<number>;
+  /** Whose limit `taskRoomUsd` is held to: the task's own, or its project's per-task limit when that is the lower (`reviewerRoomLimit`). Absent: the task's. Only the words depend on it. */
+  roomLimit?(task: { taskId: string; companyId: OrgId; project: string }): Promise<"task" | "project">;
   /** Books the call's usage into the task's cost ledger (the workers' usage booking). */
   booking: Pick<UsageBooking, "bookUsageReport">;
   fetch?: typeof fetch;
@@ -171,25 +173,36 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
 
   /** A log line never changes an answer: a flow whose log cannot be written (no company) still refuses and fails as it did. */
   const note = (entry: Record<string, unknown>): void => { try { log(flow, entry); } catch { /* the answer stands */ } };
-  /** Why the meter said no (one fixed word, with the task): the reviews' "cap" failure is one word for several causes, and the log is where they are told apart (beta 2026-11-30: a standard-level review that never ran, every pass). */
-  const refused = (taskId: string, reason: "run_not_admitted" | "no_room" | "worst_case_over_room", extra: Record<string, unknown> = {}, answer: false | "day_cap" | "project_cap" = false): false | "day_cap" | "project_cap" => {
+  /** The limit the room is held to, for the words only: the project's when it is the lower, else the task's (a read that fails says the task's). */
+  const limitOfRoom = async (task: { taskId: string; project: string }): Promise<"task" | "project"> => {
+    try { return await options.roomLimit?.({ taskId: task.taskId, companyId, project: task.project }) ?? "task"; } catch { return "task"; }
+  };
+  /** The limit a call whose own worst case does not fit in the room is told as: the project's when that binds, else "less than it could cost". */
+  const roomCapOf = async (task: { taskId: string; project: string }): Promise<"project" | "room_short"> => (await limitOfRoom(task) === "project" ? "project" : "room_short");
+  /** What a room stop is on the card: the project's when its per-task limit is the one that binds the room, else `otherwise` (the task's own). */
+  const stopOfRoom = async (task: { taskId: string; project: string }, otherwise: "no_room" | "room_short"): Promise<"project_cap" | "no_room" | "room_short"> => (await limitOfRoom(task) === "project" ? "project_cap" : otherwise);
+  /** Why the meter said no (one fixed word, with the task) and what it answers: each stop has its own words on the card (the failure kind stays `cap`), and the log says which one it was. */
+  type Stop = Exclude<TierMeterAnswer, true | "unavailable">;
+  const refused = (taskId: string, reason: "run_not_admitted" | "no_room" | "worst_case_over_room", answer: Stop | "unavailable", extra: Record<string, unknown> = {}): Stop | "unavailable" => {
     note({ event: "tier_review.meter_refused", taskId, reason, ...extra });
     return answer;
   };
+  /** What the admission's refusal of a run is on the card: the task's, the project's or the company's day limit, a spend that could not be read; anything else is not a spending limit and is not worded as one. */
+  const stopOfAdmission = (code: string): Stop | "unavailable" => code === "task_cap" ? false : code === "project_task_cap" ? "project_cap" : code === "company_day_cap" ? "day_cap" : code === "spend_unknown" ? "spend_unknown" : "unavailable";
   const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt }) => {
     try {
       const task = await openTask(taskId);
       if (task === undefined || !(await bookPending(taskId))) return "unavailable";
       const verdict = await flow.admission.admit({ companyId, action: RUN_START_ACTION, idempotencyKey: `tier-review:${taskId}:${randomUUID()}`, projectName: task.project, subject: { type: "task", id: taskId } });
-      if (!verdict.allowed) return refused(taskId, "run_not_admitted", { admission: verdict.code }, verdict.code === "company_day_cap" ? "day_cap" : verdict.code === "project_task_cap" ? "project_cap" : false);
+      if (!verdict.allowed) return refused(taskId, "run_not_admitted", stopOfAdmission(verdict.code), { admission: verdict.code });
       const room = await options.taskRoomUsd({ taskId, companyId, project: task.project });
-      if (!(room > 0)) return refused(taskId, "no_room");
+      if (!(room > 0)) return refused(taskId, "no_room", await stopOfRoom(task, "no_room"));
       const alias = await modelOf(model);
       if (alias === undefined) return "unavailable";
       // The prompt actually sent when the caller has it; else the widest it could be (the patch's characters, each at its widest in JSON, and the framing around it).
       const priced = await worstOf(alias, prompt ?? "x".repeat(Math.max(0, promptChars) * FALLBACK_BYTES_PER_CHAR + FRAMING_BYTES));
       if (priced === undefined) return "unavailable";
-      return priced.worst <= room ? true : refused(taskId, "worst_case_over_room", { worstUsd: priced.worst, roomUsd: room });
+      return priced.worst <= room ? true : refused(taskId, "worst_case_over_room", await stopOfRoom(task, "room_short"), { worstUsd: priced.worst, roomUsd: room });
     } catch {
       return "unavailable";
     }
@@ -204,7 +217,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     const priced = await worstOf(alias, prompt);
     if (priced === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     // The meter's answer is not the last word: this call's own worst case, for the prompt as it is sent, must fit in what the task has left NOW.
-    if (!(priced.worst <= await options.taskRoomUsd({ taskId, companyId, project: task.project }))) throw new TierReviewCapError();
+    if (!(priced.worst <= await options.taskRoomUsd({ taskId, companyId, project: task.project }))) throw new TierReviewCapError(await roomCapOf(task));
     const scope = await taskScopeOf(flow, task);
     // A reviewer grant of the kind `tier_review` (step = kind, one model, a 120 second life, a fresh jti), bound to the task's own workspace and latest operation, with this call's priced worst case as its ceiling: the gateway
     // holds that ceiling inside the task's limit and the company's cap, refuses a call past it, and gives back what is unused.

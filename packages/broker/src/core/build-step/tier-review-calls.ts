@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { ModelIdentifier, ModelSelection } from "@agentx/contracts";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt, type TierReviewer } from "../decisions/tier-reviewer.js";
-import { isCapKind } from "../merge/grown-owed.js";
+import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 
@@ -26,15 +26,19 @@ export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt
  * (the reviewer counts as unavailable: the change fails closed). Absent: nothing is metered.
  */
 export type TierReviewMeter = (input: { taskId: string; purpose: TierReviewPurpose; model: ModelSelection | undefined; promptChars: number; /** The exact text about to be sent, when the caller has it: the meter prices that, not an estimate. */ prompt?: string }) => Promise<TierMeterAnswer>;
-/** What the meter answers: `true` go; `false` the task's own spending limit; `project_cap` its project's per-task limit; `day_cap` the company's limit for the day; `"unavailable"` it could not tell. */
-export type TierMeterAnswer = boolean | "unavailable" | "project_cap" | "day_cap";
+/**
+ * What the meter answers: `true` go; `false` the task's own spending limit; `project_cap` its project's per-task limit; `day_cap` the company's limit for the day; `spend_unknown` what the task has spent could not be read;
+ * `no_room` the task has no room left; `room_short` what is left is less than the call could cost; `"unavailable"` it could not tell (nothing is said of a limit).
+ */
+export type TierMeterAnswer = boolean | "unavailable" | "project_cap" | "day_cap" | "spend_unknown" | "no_room" | "room_short";
+const STOPS: Readonly<Record<string, CapLimit>> = { project_cap: "project", day_cap: "day", spend_unknown: "spend_unknown", no_room: "no_room", room_short: "room_short" };
 // `true`: the call may be made. `false`: the task's spending limit does not allow it (the person is told that). `"unavailable"`: the meter could not tell (a price or a record could not be read): nothing is sent, and
 // the person is not told the limit stopped it, because it did not.
 
 /** The task's spending limit refused a call (the meter said no, or the call's own worst case did not fit in what the task has left). Decided by this type, never by the text of a message. */
 export class TierReviewCapError extends Error {
-  /** Whose limit it was, as the failure kind the review's record keeps: `cap` (the task's), `cap_project`, `cap_day`. */
-  constructor(readonly kind: "cap" | "cap_project" | "cap_day" = "cap") { super("the task's spending limit stopped this review"); this.name = "TierReviewCapError"; }
+  /** Whose limit it was (or which spend could not be read). The review's failure kind stays `cap` whatever it is; this rides beside it, for the words. */
+  constructor(readonly limit: CapLimit = "task") { super("the task's spending limit stopped this review"); this.name = "TierReviewCapError"; }
 }
 
 /** The gateway cannot serve this review at all (its refusal is not the spending limit: for example a checking model its reviewer grants do not support). Not retried on every pass: it is a failure of the kind `unsupported`. */
@@ -67,8 +71,7 @@ export async function callWithDeadline(call: TierReviewCall, input: { model: Mod
   const attempt = async (): Promise<string> => {
     const allowed = meter === undefined ? true : await meter(input.prompt);
     if (allowed === false) throw new TierReviewCapError();
-    if (allowed === "project_cap") throw new TierReviewCapError("cap_project");
-    if (allowed === "day_cap") throw new TierReviewCapError("cap_day");
+    if (typeof allowed === "string" && STOPS[allowed] !== undefined) throw new TierReviewCapError(STOPS[allowed]);
     if (allowed !== true) throw new Error("the spend check could not be made");
     return call({ ...input, signal: controller.signal });
   };
@@ -168,6 +171,8 @@ export interface GrownReviewResult {
   mustFix: number;
   /** Why it did not complete (a fixed word): unavailable, malformed, too_large, empty, refused, unsupported (the gateway cannot serve this review), cap (the task's spending limit), no_reviewer (this install has no reviewer to call). */
   failure?: string | undefined;
+  /** When the failure is `cap`: whose limit it was, or that the spend could not be read (the words; the stored kind stays `cap`). */
+  capLimit?: CapLimit | undefined;
   /** What each review said, when it ran: a review that completed with nothing to fix is not paid for again on the same head when the other one did not complete. */
   roles?: Partial<Record<GrownReviewRole, { completed: boolean; mustFix: number }>> | undefined;
 }
@@ -179,7 +184,7 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
     text = await callWithDeadline(call, { model, prompt, purpose: role }, timeoutMs, meter);
   } catch (error) {
     // The task's spending limit is not an outage of the reviewer: the person is told that, and the review is asked again once the limit lets it through.
-    return { completed: false, findings: 0, mustFix: 0, failure: error instanceof TierReviewCapError ? error.kind : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable" };
+    return { completed: false, findings: 0, mustFix: 0, ...(error instanceof TierReviewCapError ? { capLimit: error.limit } : {}), failure: error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable" };
   }
   const answer = jsonIn(text) as { findings?: unknown } | undefined;
   const findings = answer !== null && typeof answer === "object" ? answer.findings : undefined;
@@ -202,13 +207,14 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
     results.push(done);
     roles[role] = { completed: done.completed, mustFix: done.mustFix };
     // A review that could not run (no answer) leaves the other one unasked: nothing more is paid for a round that cannot complete.
-    if (!done.completed && isCapKind(done.failure)) break;
+    if (!done.completed && done.failure === "cap") break;
   }
   // Every review that did not complete says why (one word each, in order): a malformed answer is never hidden behind an outage of the other.
   const failures = [...new Set(results.filter((result) => !result.completed).map((result) => result.failure ?? "unknown"))];
+  const capLimit = results.find((result) => result.capLimit !== undefined)?.capLimit;
   return {
     completed: failures.length === 0, findings: results.reduce((sum, result) => sum + result.findings, 0), mustFix: results.reduce((sum, result) => sum + result.mustFix, 0),
-    ...(failures.length === 0 ? {} : { failure: failures.join(", ") }), roles,
+    ...(failures.length === 0 ? {} : { failure: failures.join(", ") }), ...(capLimit === undefined ? {} : { capLimit }), roles,
   };
 }
 

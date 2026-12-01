@@ -30,9 +30,9 @@ describe("the tier review meter holds the real worst-case price of the prompt th
     })!;
     // What the tier pass hands the meter: the raw patch's length.
     const allowed = await built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: patchText.length });
-    expect(allowed, "the meter must refuse: the call it admits could cost more than the task has left").toBe(false);
+    expect(allowed, "the meter must refuse: the call it admits could cost more than the task has left").toBe("room_short");
     // Given the prompt itself it prices exactly that request: the same refusal at this room, and a yes at a room that holds it.
-    expect(await built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: patchText.length, prompt })).toBe(false);
+    expect(await built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: patchText.length, prompt })).toBe("room_short");
     const roomy = hostedTierReview({
       env: { ROVARA_CORE_MODEL_GATEWAY_URL: GATEWAY, ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: () => new Date(),
       taskRoomUsd: async () => real * 1.01, booking: { bookUsageReport: async () => true }, fetch: fetchStub,
