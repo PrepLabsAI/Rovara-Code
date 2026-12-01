@@ -30,19 +30,24 @@ function checkName(entry: unknown, position: number): string {
   return shown === "" ? `#${position + 1}` : shown;
 }
 
+/** The problem of a `custom` refinement (a control character, a refused path): undefined for one another reader already names. */
+function customWords(name: string, field: string, entry: Record<string, unknown>): string | undefined {
+  // A control character in a label, an argument, the text or the path is named by `proposedCheckTextIssues`.
+  if (field !== "path") return ["label", "args", "text"].includes(field) ? undefined : `check ${name}: ${MEMBER_WORDS[field] ?? `${field} is not valid`}`;
+  const path = typeof entry["path"] === "string" ? entry["path"] : "";
+  return hasControlCharacter(path) ? undefined : `check ${name}: path names a file a check may not read (a .git folder, a dotenv, key or token file)`;
+}
+
 /** One problem of the schema, said for the check `name`; undefined for a problem another reader already names (control characters) or that repeats a wrong type. */
 function issueWords(name: string, entry: Record<string, unknown>, issue: z.core.$ZodIssue, wrongType: ReadonlySet<string>): string | undefined {
   const field = String(issue.path[0] ?? "");
   if (issue.code === "unrecognized_keys") {
-    return `check ${name}: has an unknown property "${oneLine(issue.keys[0] ?? "")}"; ${"kind" in entry ? "a file check" : "a command check"} has only ${"kind" in entry ? FILE_MEMBERS : COMMAND_MEMBERS}`;
+    const kind = "kind" in entry;
+    return `check ${name}: has an unknown property "${oneLine(issue.keys[0] ?? "")}"; ${kind ? "a file check" : "a command check"} has only ${kind ? FILE_MEMBERS : COMMAND_MEMBERS}`;
   }
   if (issue.code === "invalid_type") return `check ${name}: ${field} ${entry[field] === undefined ? "is missing" : "has the wrong type"}`;
   if (wrongType.has(field)) return undefined;
-  // A control character in a label, an argument, the text or the path is named by `proposedCheckTextIssues`.
-  if (issue.code === "custom" && ["label", "args", "text"].includes(field)) return undefined;
-  if (issue.code === "custom" && field === "path") {
-    return hasControlCharacter(String(typeof entry["path"] === "string" ? entry["path"] : "")) ? undefined : `check ${name}: path names a file a check may not read (a .git folder, a dotenv, key or token file)`;
-  }
+  if (issue.code === "custom") return customWords(name, field, entry);
   return `check ${name}: ${MEMBER_WORDS[field] ?? `${field === "" ? "this entry" : field} is not valid`}`;
 }
 
