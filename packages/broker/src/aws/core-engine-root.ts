@@ -1014,6 +1014,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // kept for the Proof route, in the company-bound object store (only this company's own workspaces; the same data guard and caps as the laptop). A rerun of the checks also asks the worker to save the raw parts (`evidenceCapture`).
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       autonomy: hostedAutonomy({ store: registry.require("storage"), companyId }),
+      // PR-SYNC-3b: the files the project lists for regeneration, from its code settings (the company's own record).
+      ...(inputs.codeSettings === undefined ? {} : { lockfileRegeneration: async (task: { project: string }) => (await inputs.codeSettings!.read(companyId, task.project)).regenerateLockfiles ?? [] }),
       // DEC 254zm: a starting task pins the project's newest usable approved test environment (the company's own records), as on a laptop.
       testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
@@ -1214,7 +1216,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             projectGrantRole: (personId, project, companyId) => projectGrantRole(personId, project, companyId),
             merge: (audit) => withFeedbackMergeReads(hostedMergeDependencies({ runtime, registry, audit, settings: inputs.codeSettings, defaults: DEFAULT_CODE_SETTINGS, now: () => now().getTime(), policyHook: hookSettings !== undefined || hookProblem, taskPeople }), runtime.flow.deps, registry),
             afterMerge: (taskId) => wakeMergeTrackingForPerson(runtime.flow.deps.store, taskId, now().getTime()),
-            touch: (taskId) => touchHumanActivity(runtime.flow.deps.store, taskId, now().getTime()),
+            touch: (taskId) => touchHumanActivity(runtime.flow.deps.store, taskId, now().getTime(), "page"),
           },
           // DEC 254z-amend3: the project's test environment state, with the install's switches (and the host's "not available here" marker, broker-environment-init.ts) and the owner starter list as the catalog.
           testEnvironment: { env, serviceCatalog: hostedServiceCatalog(env), catalogName: "owner-starter-list" },

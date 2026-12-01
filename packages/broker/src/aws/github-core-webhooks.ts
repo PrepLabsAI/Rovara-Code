@@ -284,7 +284,8 @@ function hintUpdate(row: Item, now: number, hint: { kind: HintKind; due: readonl
   const sets = ["nextAttemptAt = :next", "quiet = :zero", "lastHintAt = :hint", "lastHintKind = :kind"];
   for (const field of hint.due) { values[`:${field}`] = Math.max(numeric(row, field), now); sets.push(`${field} = :${field}`); }
   // PR-SYNC-1: a person's delivery is a touch (only grows), which ends the 3-day idle pause.
-  if (hint.human === true) { values[":humanAt"] = Math.max(numeric(row, "humanAt"), now); sets.push("humanAt = :humanAt"); }
+  // PR-SYNC-3: it is an active touch (a comment, review or push by a person), so it also starts the count of "the same files conflict again" afresh (`activeAt`).
+  if (hint.human === true) { values[":humanAt"] = Math.max(numeric(row, "humanAt"), now); sets.push("humanAt = :humanAt"); values[":activeAt"] = Math.max(numeric(row, "activeAt"), now); sets.push("activeAt = :activeAt"); }
   const prior = row["lastHintAt"];
   if (typeof prior === "number") values[":prior"] = prior;
   return { values, sets, condition: `attribute_exists(pk) AND #kind = :tracking AND ${typeof prior === "number" ? "lastHintAt = :prior" : "attribute_not_exists(lastHintAt)"}` };

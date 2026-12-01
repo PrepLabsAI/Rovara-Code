@@ -1,5 +1,5 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { PreviewV2 } from "@agentx/contracts";
+import type { LockfileRegenerationEntry, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
@@ -383,6 +383,8 @@ export interface TaskFlowDeps {
    * itself) and the reviews are never stopped; an install that lets its owner's machine act on its own says so here (`rovara up` answers `prepare`, as merge tracking does).
    */
   autonomy?: (task: TaskRecord) => Promise<{ autonomy: Autonomy; unreadable?: true; noCompany?: true }>;
+  /** PR-SYNC-3b: the files the project lists for regeneration (its code settings, `regenerateLockfiles`). Absent, or a read that fails: none, so a conflict in a lockfile goes to the fix round as before. */
+  lockfileRegeneration?: (task: TaskRecord) => Promise<readonly LockfileRegenerationEntry[]>;
   /** Lane L10: records a milestone ("fixing", "stuck") in the transaction of the change that caused it. Absent: none is recorded (the workflow change still is). */
   milestones?: CodeMilestones;
   /**

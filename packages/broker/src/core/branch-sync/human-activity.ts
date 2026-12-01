@@ -6,15 +6,24 @@ import { recoveryRowKey } from "../merge/store.js";
 
 type Store = Pick<DocumentStore, "get" | "update">;
 
-/** Records a person's touch. Monotonic: an older time never replaces a newer one. Best effort: a store that fails leaves the pull request looking as idle as it was. */
-export async function touchHumanActivity(store: Store, taskId: string, at: number): Promise<void> {
+/**
+ * Records a person's touch: `humanAt` (ms, only grows; ends the 3-day idle pause) and, for an ACTIVE touch (a comment, a review, a push, the Merge press, "Update now", a conflict go-ahead), `activeAt` too (PR-SYNC-3: the
+ * only touch that starts the count of "the same files conflict again" afresh; opening the task page, a `page` touch, does not). Monotonic: an older time never replaces a newer one. Best effort: a store that fails leaves
+ * the pull request looking as idle as it was.
+ */
+export async function touchHumanActivity(store: Store, taskId: string, at: number, kind: "active" | "page" = "active"): Promise<void> {
+  await bumpTouch(store, taskId, "humanAt", at);
+  if (kind === "active") await bumpTouch(store, taskId, "activeAt", at);
+}
+
+async function bumpTouch(store: Store, taskId: string, field: "humanAt" | "activeAt", at: number): Promise<void> {
   const key = recoveryRowKey(taskId);
   try {
     const row = await store.get(key);
     if (row === undefined || row["kind"] !== "tracking") return;
-    const prior = typeof row["humanAt"] === "number" ? row["humanAt"] : undefined;
+    const prior = typeof row[field] === "number" ? row[field] : undefined;
     if (prior !== undefined && prior >= at) return;
-    await store.update({ key, ops: [change.set("humanAt", at)], condition: when.and(when.present(), when.eq("kind", "tracking"), prior === undefined ? when.notExists("humanAt") : when.eq("humanAt", prior)) });
+    await store.update({ key, ops: [change.set(field, at)], condition: when.and(when.present(), when.eq("kind", "tracking"), prior === undefined ? when.notExists(field) : when.eq(field, prior)) });
   } catch { /* best effort: the next touch or the pass's own seed fills it */ }
 }
 
@@ -74,7 +83,7 @@ export async function readHumanActivity(store: Store, taskId: string, reviews: P
   }
   // Seeded at the first sight whatever the reviews say: a review from before this was looked at is not "a touch 3 days ago, so paused now" but old news; the clock starts when Rovara first needed it.
   if (recorded === undefined) {
-    await touchHumanActivity(store, taskId, now);
+    await touchHumanActivity(store, taskId, now, "page");
     recorded = now;
   }
   const reviewed = latestPersonReviewAt(reviews);

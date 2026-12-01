@@ -1,7 +1,7 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { askForSync } from "../branch-sync/human-activity.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
@@ -24,6 +24,8 @@ export async function retryActorOf(deps: TaskFlowDeps, task: { taskId: string; d
   return verdict.allowed && verdict.owner !== undefined ? taskOwnerKey(verdict.owner.personId, task.taskId) : task.workflow?.ownerId ?? taskOwnerKey(task.developerId, task.taskId);
 }
 
+/** PR-SYNC-3: a Retry of the block that says Rovara stopped fixing a conflict (its fix failed the project's checks twice, at the check step): refused in words, no third paid try. */
+export const CONFLICT_FIX_STOPPED_RETRY = "Rovara stopped fixing this conflict (its fix failed the project's checks twice, or its failures could not be counted). Resolve the conflict on GitHub, or close the task.";
 export const NOTHING_TO_RETRY_STEP = "There is nothing to retry: the task is not blocked at a step Rovara can run again.";
 
 /**
@@ -80,6 +82,11 @@ export async function goAheadOnBranchSync(deps: TaskFlowDeps, taskId: string): P
   return retryAtMergeWait(deps, task, workflow, iso(deps), undefined);
 }
 
+/** A block that says Rovara stopped fixing a conflict at the check step is not offered another paid try. */
+function refuseStoppedConflictFix(workflow: WorkflowSnapshot): void {
+  if (workflow.stage !== "WAIT_FOR_MERGE" && isBranchConflictStopReason(workflow.blockReason)) throw agentXError("CONFIG_INVALID", CONFLICT_FIX_STOPPED_RETRY);
+}
+
 export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
@@ -88,6 +95,7 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
   if (expectedRevision !== undefined && workflow.revision !== expectedRevision) throw agentXError("CONFIG_INVALID", "This changed since you read it. Read the latest and try again.");
   if (autoResume !== undefined && (workflow.stage !== "IMPLEMENT" || workflow.blockReason !== autoResume.expectedBlockReason || task.stopRequest !== undefined)) throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
   // A blocked design review (a round, or the planner's answer to its findings) resumes through the review's own move; its blocked round's spend is already counted.
+  refuseStoppedConflictFix(workflow);
   if (autoResume === undefined && await deps.designReview?.retryBlocked(deps, task, expectedRevision)) return;
   await requireRoomForOwnerRetry(deps, task, autoResume !== undefined);
   const ref = { taskId, workflowRevision: workflow.revision, by };

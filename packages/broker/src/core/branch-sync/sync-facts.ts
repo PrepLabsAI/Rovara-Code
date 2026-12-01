@@ -1,9 +1,10 @@
 // PR-SYNC-1: the facts the branch-sync rules (sync-rules.ts) need from a tracking pass, handed to the deciders as lazy readers in `MergeActionContext`: nothing here reads until a decider says a merge is about to start.
-import type { BaseBranchState, CodeHost, DocumentStore, HostScope, MergeTrackingItem, OrgId, ReadBudget, RepositoryRef } from "@agentx/contracts";
+import type { BaseBranchState, CodeHost, DocumentStore, HostScope, KeepUpToDate, MergeTrackingItem, OrgId, ReadBudget, RepositoryRef } from "@agentx/contracts";
 import { codeMilestoneKey } from "@agentx/contracts";
 import { updateBranchNote } from "./branch-note.js";
 import { readHumanActivity, type PersonReviews } from "./human-activity.js";
 import type { MergeActionContext } from "./merge-action.js";
+import { conflictRoundsBegunBy } from "./conflict-progress.js";
 import { countRunningSyncs, type SyncHold } from "./sync-rules.js";
 
 export async function branchSyncFacts(input: {
@@ -26,7 +27,9 @@ export async function branchSyncFacts(input: {
   number: number;
   behindBy: number | undefined;
   behindRequired: boolean;
-}): Promise<{ context: Pick<MergeActionContext, "repositoryKey" | "humanActivityAt" | "syncAskedAt" | "readBase" | "countRunningSyncs" | "holdSaidAt" | "noteHold">; settle: () => Promise<void> }> {
+  /** PR-SYNC-3 step 4: the project's "Keep pull requests up to date" (absent: when needed): handed to the deciders, and kept in the note for the card's line when it is `never`. */
+  keepUpToDate?: KeepUpToDate | undefined;
+}): Promise<{ context: Pick<MergeActionContext, "keepUpToDate" | "conflictRoundsBegun" | "repositoryKey" | "humanActivityAt" | "syncAskedAt" | "readBase" | "countRunningSyncs" | "holdSaidAt" | "noteHold">; settle: () => Promise<void> }> {
   if (input.branch !== "behind" && input.branch !== "conflicted") return { context: {}, settle: async () => undefined };
   const activity = await readHumanActivity(input.store, input.taskId, input.reviews, input.now);
   let base: Promise<BaseBranchState | undefined> | undefined;
@@ -48,6 +51,7 @@ export async function branchSyncFacts(input: {
     return {
       repositoryId: input.repositoryId, number: input.number, head: input.head,
       ...(input.behindBy === undefined ? {} : { behindBy: input.behindBy }), required: input.behindRequired,
+      ...(input.keepUpToDate === "never" ? { keepUpToDate: "never" as const } : {}),
       ...(staleKept === undefined ? {} : { dismissesStale: staleKept }),
       ...(kept === undefined ? {} : { hold: kept }),
       ...(prior?.files === undefined ? {} : { files: prior.files }), ...(prior?.fileCount === undefined ? {} : { fileCount: prior.fileCount }),
@@ -56,7 +60,7 @@ export async function branchSyncFacts(input: {
   };
   const context: Awaited<ReturnType<typeof branchSyncFacts>>["context"] = {
     noteHold: (value) => { said = true; hold = value; },
-    repositoryKey: input.repositoryKey,
+    repositoryKey: input.repositoryKey, ...(input.keepUpToDate === undefined ? {} : { keepUpToDate: input.keepUpToDate }),
     ...(activity.at === undefined ? {} : { humanActivityAt: activity.at }),
     ...(activity.askedAt === undefined ? {} : { syncAskedAt: activity.askedAt }),
     holdSaidAt: async (kind, n) => {
@@ -65,6 +69,7 @@ export async function branchSyncFacts(input: {
       return Number.isFinite(at) ? at : undefined;
     },
     readBase,
+    conflictRoundsBegun: () => conflictRoundsBegunBy(input.store, input.taskId),
     countRunningSyncs: () => countRunningSyncs(input.store, { orgId: input.orgId, repositoryKey: input.repositoryKey, exceptTaskId: input.taskId, now: input.now }),
   };
   return { context, settle };

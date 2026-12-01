@@ -5,7 +5,7 @@
 type Body = Record<string, any>;
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SCOPE_HELD } from "../../packages/broker/src/core/merge/merge.js";
-import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
+import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
 import { HOSTED_MERGE_WORDS, MERGE_UPDATE_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { uninstallBranchSyncDeciders } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
@@ -13,10 +13,13 @@ import { uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { soleOwnerPeople } from "../../packages/broker/src/core/merge/people.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
-import { mergeTrackingKey } from "@agentx/contracts";
+import { DEFAULT_CODE_SETTINGS, mergeTrackingKey } from "@agentx/contracts";
+import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { recordMaintained } from "../../packages/broker/src/core/build-step/maintain.js";
+import { CONFLICT_FIX_STOPPED_RETRY, retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
+import { conflictFixStop } from "../../packages/broker/src/core/build-step/results.js";
 import { TASK_ID, wrapStore } from "../support/merge-world.js";
 import { ORG, OWNER, host } from "../support/service-host.js";
 
@@ -25,7 +28,7 @@ afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.res
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 
-async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest"; behindBy?: number; idleDays?: number; scopeUnreadable?: boolean } = {}) {
+async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest"; behindBy?: number; idleDays?: number; scopeUnreadable?: boolean; keepUpToDate?: "never" } = {}) {
   const w = await host();
   const pr = w.world.prs[0]!;
   const workspace = workspaceKey(ORG, "ws-1");
@@ -39,7 +42,7 @@ async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest
     ...await status(...args), mergeableState: kind === "behind" ? "behind" : "conflicted", ...(kind === "behind" ? { behindBy: options.behindBy ?? 4 } : {}),
   }));
   w.registry.register("metering", "test", { record: async () => ({ cost: null, source: "unknown" as const }), price: async () => null });
-  const jobs = createHostedBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, repository: w.world.host.repository, people: soleOwnerPeople, ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms) });
+  const jobs = createHostedBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, repository: w.world.host.repository, people: soleOwnerPeople, ...(options.keepUpToDate === undefined ? {} : { settings: fixedCodeSettings({ ...DEFAULT_CODE_SETTINGS, allowSelfApproval: true, keepUpToDate: options.keepUpToDate }) }), ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms) });
   const trackingRow = () => w.h.store.get(recoveryRowKey(TASK_ID));
   // Nobody has touched the pull request for that long (set before the first pass, which would otherwise start the clock now).
   if (options.idleDays !== undefined) await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms - options.idleDays * DAY)] });
@@ -325,8 +328,158 @@ describe("the files a conflict named", () => {
     expect((await w.trackingRow())?.["branchNotes"]).toEqual([expect.objectContaining({ head: w.pr.head, files: ["src/a.ts", "src/b.ts"], fileCount: 2 })]);
     expect(await w.lineOf()).toMatchObject({ kind: "conflict_fixing", text: "Conflicts with main. Fixing now. Updating will need a new approval.", updateNow: false });
     // The rounds used up: the task waits for a person, and the line names the files.
-    await w.world.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("main"), fixRounds: { ci: 0, conflict: 2, feedbackAuto: 0 } });
+    await w.world.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("main"), fixRounds: { ci: 0, conflict: 6, feedbackAuto: 0 } });
     expect(await w.lineOf()).toMatchObject({ kind: "conflict_needs_you", text: "Conflicts with main in 2 files. Needs you: src/a.ts, src/b.ts.", updateNow: false });
+  });
+});
+
+// PR-SYNC-3 (shares this file's hosted world): a conflict in the same files a third time, and a fix that fails the project's checks twice, stop with no paid round.
+describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
+  async function conflictResult(w: Awaited<ReturnType<typeof world>>, conflicts: string[], wrapped?: (store: typeof w.h.deps.store) => typeof w.h.deps.store) {
+    await w.pass();
+    const queued = await w.workflow();
+    expect(queued).toMatchObject({ state: "READY", branchSync: { reason: "conflict" } });
+    await w.world.setWorkflow(startWorkflowBranchSyncRun(queued, new Date(w.clock.ms).toISOString()));
+    const task = (await readTask(w.h.deps, TASK_ID))!;
+    const branch = w.pr.model.getChangeRequest(String(w.pr.number)).sourceBranch;
+    const operation = { maintenance: { action: "sync", repository: "app", pullRequestNumber: w.pr.number, headBranch: branch, baseBranch: "main", expectedHeadCommit: w.pr.head, workflowSync: { baseCommit: "e".repeat(40), expectedHeadCommit: w.pr.head } } } as never;
+    const result = { action: "sync", repository: "app", number: w.pr.number, url: w.pr.model.crUrl(String(w.pr.number)), state: "open", headBranch: branch, baseBranch: "main", previousCommit: w.pr.head, commit: w.pr.head, conflicts, checks: [], reconciled: true };
+    await recordMaintained(wrapped === undefined ? w.h.deps : { ...w.h.deps, store: wrapped(w.h.deps.store) }, task, operation, { status: "SUCCEEDED", outcome: { kind: "published", result } as never });
+  }
+  const earlier = (w: Awaited<ReturnType<typeof world>>, over: Record<string, unknown> = {}) => ({ repositoryId: "app", number: w.pr.number, head: "d".repeat(40), files: ["src/a.ts", "src/b.ts"], fileCount: 2, at: w.clock.ms - 5 * MINUTE, failed: 0, ...over });
+  const seed = (w: Awaited<ReturnType<typeof world>>, runs: unknown[], activeAt?: number, humanAt?: number) => w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("conflictRuns", runs as never), ...(activeAt === undefined ? [] : [change.set("activeAt", activeAt)]), ...(humanAt === undefined ? [] : [change.set("humanAt", humanAt)])] });
+
+  it("S1, fail closed: a history that cannot be read, or a round that cannot be kept, stops with its own words and starts no paid round (never read as a first conflict)", async () => {
+    const trackingKey = recoveryRowKey(TASK_ID);
+    const sameRow = (key: { pk: string; sk: string }) => key.pk === trackingKey.pk && key.sk === trackingKey.sk;
+    const unreadable = branchConflictStopMessage("main", "unreadable");
+    // (a) the read of the tracking row throws when the merge result is judged
+    const a = await world("conflict");
+    await conflictResult(a, ["src/a.ts"], (store) => wrapStore(store, { get: async (key: { pk: string; sk: string }) => { if (sameRow(key)) throw new Error("store down"); return store.get(key); } }));
+    expect(await a.workflow()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: unreadable });
+    expect((await a.workflow()).fixSource).toBeUndefined();
+    // (b) the row is read but the run cannot be kept (its write loses its race): the round is not committed to run
+    const b = await world("conflict");
+    await conflictResult(b, ["src/a.ts"], (store) => wrapStore(store, { update: async (input: { key: { pk: string; sk: string } }) => (sameRow(input.key) && JSON.stringify(input).includes("conflictRuns") ? { applied: false } : store.update(input as never)) }));
+    expect(await b.workflow()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: unreadable });
+    expect((await b.workflow()).fixSource).toBeUndefined();
+  });
+
+  it("keeps a run of the pull request for every conflict round that begins", async () => {
+    const w = await world("conflict");
+    await conflictResult(w, ["src/b.ts", "src/a.ts"]);
+    expect(await w.workflow()).toMatchObject({ fixSource: "conflict", fixRounds: { conflict: 1 } });
+    const runs = (await w.trackingRow())?.["conflictRuns"] as Array<Record<string, unknown>>;
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ repositoryId: "app", number: w.pr.number, head: w.pr.head, files: ["src/a.ts", "src/b.ts"], fileCount: 2, failed: 0 });
+    expect(typeof runs[0]?.["at"]).toBe("number");
+  });
+
+  it("stops the third conflict in the same files with no paid round, and the card says so", async () => {
+    const w = await world("conflict");
+    await w.pass(); // the row exists and the clock starts now
+    // Somebody opened the task page after the earlier rounds (humanAt): that is no active touch, so the count stands.
+    await seed(w, [earlier(w), earlier(w, { head: "c".repeat(40), at: w.clock.ms - 3 * MINUTE })], w.clock.ms - 10 * MINUTE, w.clock.ms - MINUTE);
+    await conflictResult(w, ["src/b.ts", "src/a.ts"]);
+    const stopped = await w.workflow();
+    expect(stopped).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("main", "same_files", ["src/a.ts", "src/b.ts"]) });
+    expect(stopped.fixSource).toBeUndefined();
+    expect(stopped.fixRounds?.conflict ?? 0).toBe(0);
+    expect(((await w.trackingRow())?.["conflictRuns"] as unknown[]).length).toBe(2);
+    expect(await w.lineOf()).toMatchObject({ kind: "conflict_needs_you", text: "Conflicts with main in 2 files. Needs you: src/b.ts, src/a.ts.", updateNow: false });
+  });
+
+  it("goes on when the files differ, or a person ACTIVELY touched the task after the earlier rounds (a comment, a review, a push, the Merge press, Update now, a go-ahead), or the earlier rounds were another pull request's", async () => {
+    for (const [name, runs, humanAt] of [
+      ["other files", (w: Awaited<ReturnType<typeof world>>) => [earlier(w, { files: ["src/x.ts"], fileCount: 1 }), earlier(w, { files: ["src/x.ts"], fileCount: 1 })], -10],
+      ["an active touch since", (w: Awaited<ReturnType<typeof world>>) => [earlier(w), earlier(w, { at: w.clock.ms - 3 * MINUTE })], -1],
+      ["another pull request", (w: Awaited<ReturnType<typeof world>>) => [earlier(w, { number: w.pr.number + 7 }), earlier(w, { number: w.pr.number + 7 })], -10],
+      ["only one earlier round", (w: Awaited<ReturnType<typeof world>>) => [earlier(w)], -10],
+    ] as const) {
+      const w = await world("conflict");
+      await w.pass();
+      await seed(w, runs(w), w.clock.ms + humanAt * MINUTE);
+      await conflictResult(w, ["src/a.ts", "src/b.ts"]);
+      expect(await w.workflow(), name).toMatchObject({ fixSource: "conflict" });
+    }
+  });
+
+  it("gives a fix up when it fails the project's checks the second time (not the first): the same stage and state, so an older release reads it as it always did, with the conflict stop words", async () => {
+    const w = await world("conflict");
+    await conflictResult(w, ["src/a.ts"]);
+    const fixing = await w.workflow();
+    expect(fixing).toMatchObject({ fixSource: "conflict" });
+    const now = new Date(w.clock.ms).toISOString();
+    const blocked = { ...fixing, state: "BLOCKED" as const, blockReason: "the checks failed" };
+    expect(await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked)).toBe(blocked);
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms + MINUTE), change.set("activeAt", w.clock.ms + MINUTE)] });
+    const stopped = await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked);
+    expect(stopped).toMatchObject({ stage: fixing.stage, state: "BLOCKED", fixSource: "conflict", blockReason: branchConflictStopMessage("", "checks") });
+    expect(WorkflowSnapshotSchema.safeParse(stopped).success).toBe(true);
+    expect(((await w.trackingRow())?.["conflictRuns"] as Array<{ failed: number }>)[0]?.failed).toBe(2);
+    // Any other fix is not this rule's.
+    expect(await conflictFixStop(w.h.deps, TASK_ID, { ...fixing, fixSource: "ci" }, "the checks failed", now, blocked)).toBe(blocked);
+    // A round that changed nothing is not a failed check.
+    expect(await conflictFixStop(w.h.deps, TASK_ID, fixing, WORKFLOW_BLOCK_REASONS.fixChangedNothing, now, blocked)).toBe(blocked);
+  });
+
+  it("S2, fail closed: a failure of a conflict fix that cannot be counted (the history cannot be written) gives the unreadable stop at the same stage and state, so no Retry is offered for it", async () => {
+    const w = await world("conflict");
+    await conflictResult(w, ["src/a.ts"]);
+    const fixing = await w.workflow();
+    const blocked = { ...fixing, state: "BLOCKED" as const, blockReason: "the checks failed" };
+    const lost = { ...w.h.deps, store: wrapStore(w.h.deps.store, { update: async () => ({ applied: false }) }) };
+    const stopped = await conflictFixStop(lost, TASK_ID, fixing, "the checks failed", new Date(w.clock.ms).toISOString(), blocked);
+    expect(stopped).toMatchObject({ stage: fixing.stage, state: "BLOCKED", fixSource: "conflict", blockReason: branchConflictStopMessage("", "unreadable") });
+    expect(WorkflowSnapshotSchema.safeParse(stopped).success).toBe(true);
+    await w.world.setWorkflow({ ...stopped, stage: "VERIFY" });
+    await expect(retryBlockedStep(w.h.deps, TASK_ID)).rejects.toThrow(CONFLICT_FIX_STOPPED_RETRY);
+  });
+
+  it("refuses a Retry of that block in words (no third paid try), and the card says the stop", async () => {
+    const w = await world("conflict");
+    await conflictResult(w, ["src/a.ts"]);
+    const stopped = (await conflictFixStopTwice(w, await w.workflow()))!;
+    await w.world.setWorkflow({ ...stopped, stage: "VERIFY" });
+    await expect(retryBlockedStep(w.h.deps, TASK_ID)).rejects.toThrow(CONFLICT_FIX_STOPPED_RETRY);
+    expect(await w.lineOf()).toMatchObject({ kind: "conflict_needs_you", updateNow: false });
+  });
+});
+
+async function conflictFixStopTwice(w: Awaited<ReturnType<typeof world>>, fixing: Awaited<ReturnType<Awaited<ReturnType<typeof world>>["workflow"]>>) {
+  const now = new Date(w.clock.ms).toISOString();
+  const blocked = { ...fixing, state: "BLOCKED" as const, blockReason: "the checks failed" };
+  await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked);
+  const stopped = await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked);
+  return stopped === blocked ? undefined : stopped;
+}
+
+// PR-SYNC-3 step 4 (shares this file's hosted world): "Keep pull requests up to date: never" is the project's choice that Rovara does not update branches on its own.
+describe("PR-SYNC-3 step 4: keep pull requests up to date, never", () => {
+  it("leaves a behind branch alone, says the project updates branches by hand, and still syncs at once on Update now", async () => {
+    const w = await world("behind", { keepUpToDate: "never" });
+    await w.pass();
+    expect((await w.workflow()).branchSync, "never: nothing on its own, even with an approval counted").toBeUndefined();
+    expect(await w.lineOf()).toMatchObject({ kind: "behind", text: "4 commits behind main. You update branches on GitHub; Rovara won't update it on its own. Updating may need a new approval.", updateNow: true });
+    expect((await w.update()).status).toBe(200);
+    await w.pass();
+    expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });
+  });
+
+  it("asks before fixing a conflict, in words that say the project updates by hand, and the go-ahead starts the fix", async () => {
+    const w = await world("conflict", { keepUpToDate: "never" });
+    await w.pass();
+    expect(await w.workflow()).toMatchObject({ state: "BLOCKED", blockReason: "This pull request conflicts with main. Fix it?" });
+    expect(await w.lineOf()).toMatchObject({ kind: "conflict_go_ahead", text: "Conflicts with main. You update branches on GitHub, so Rovara waits for your go-ahead to fix it. Updating will need a new approval.", updateNow: true });
+    expect((await w.update()).status).toBe(200);
+    await w.pass();
+    expect((await w.workflow()).branchSync).toMatchObject({ reason: "conflict", approved: true });
+  });
+
+  it("a project that did not choose it (the default) updates a behind branch on its own, as before", async () => {
+    const w = await world("behind");
+    await w.pass();
+    expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });
   });
 });
 

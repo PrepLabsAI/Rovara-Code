@@ -3,10 +3,11 @@
 // Nothing here force-pushes except the one case owner decision D1 allows (see branch-sync-restack.test.ts), and nothing a person did not leave to Rovara is overwritten.
 // (Port lane L7b: the slots are exercised over plain inputs in branch-sync-deciders.test.ts; Cloud's tracking pass and its fake DynamoDB are lane L7a's.)
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   BRANCH_SYNC_UNSURE_MESSAGE, SYNC_FAILURES_MAX, branchSyncGiveUpMessage, isBranchSyncGiveUpReason,
   branchConflictAskMessage, retryWorkflowBranchSync,
-  BRANCH_SYNCS_PER_DAY_MAX, BRANCH_WORKFLOW_FILES_MESSAGE, CONFLICT_ROUNDS_MAX, WorkflowSnapshotSchema, WorkflowTransitionError, blockWorkflowBranchSync, branchConflictStopMessage, createCandidateManifest,
+  BRANCH_SYNCS_PER_DAY_MAX, BRANCH_WORKFLOW_FILES_MESSAGE, CONFLICT_ROUNDS_BACKSTOP, CONFLICT_ROUNDS_MAX, WorkflowSnapshotSchema, WorkflowTransitionError, blockWorkflowBranchSync, branchConflictStopMessage, createCandidateManifest,
   createWorkflowSnapshot, endWorkflowBranchSync, isBranchSyncBlockReason, observeWorkflowPullRequest, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, recordWorkflowSyncConflict,
   recordWorkflowVerification, startWorkflowBranchSync, startWorkflowBranchSyncRun, startWorkflowFix, workflowFollowsOnlyMerge, type WorkflowProgram, type WorkflowSnapshot,
   autoFixDecision, workflowAutomaticRetryDecision, workflowAutoFixCounts, wholeTaskSpendUsd, WORKFLOW_BLOCK_REASONS, BASE_MERGED_RETRY_REASON, BASE_MERGED_RETRIES_PER_DAY, baseMergedRetriesToday,
@@ -105,8 +106,10 @@ describe("a merge of the base branch, as the workflow moves", () => {
 
 describe("the two stops, in the exact words", () => {
   it("says the branch still conflicts after the conflict rounds, naming the base, and that Rovara can't push workflow files", () => {
+    // PR-SYNC-3: the stored range of the count is unchanged (2: an older release reads it), and the real limit is a hidden backstop of 6 counted from the tracking row; conflict fixes stop on no progress (pr-sync-3-conflict-progress.test.ts).
     expect(CONFLICT_ROUNDS_MAX).toBe(2);
-    expect(branchConflictStopMessage("main")).toBe("The branch still conflicts with main after 2 tries. Resolve it on GitHub or close the task.");
+    expect(CONFLICT_ROUNDS_BACKSTOP).toBe(6);
+    expect(branchConflictStopMessage("main")).toBe("The branch still conflicts with main after 6 tries. Resolve it on GitHub or close the task.");
     expect(BRANCH_WORKFLOW_FILES_MESSAGE).toBe("The base branch changed CI workflow files, which Rovara can't push. Update the branch on GitHub.");
     expect(isBranchSyncBlockReason(branchConflictStopMessage("develop"))).toBe(true);
     expect(isBranchSyncBlockReason(BRANCH_WORKFLOW_FILES_MESSAGE)).toBe(true);
@@ -128,7 +131,7 @@ describe("the two stops, in the exact words", () => {
     expect(text).not.toMatch(/[\n‮]/u);
     expect(text).not.toContain("A1b2C3d4E5f6");
     expect(text.length).toBeLessThanOrEqual(500);
-    expect(text.endsWith(" after 2 tries. Resolve it on GitHub or close the task.")).toBe(true);
+    expect(text.endsWith(" after 6 tries. Resolve it on GitHub or close the task.")).toBe(true);
   });
 });
 
@@ -246,8 +249,15 @@ describe("a conflict, recorded", () => {
     expect(() => recordWorkflowSyncConflict(syncing({}, "conflict"), { paths: ["a"], baseCommit: "short", now: at })).toThrow(WorkflowTransitionError);
   });
 
-  it("is refused once the conflict rounds are used up, and when no merge is running", () => {
-    expect(() => conflicted(["a"], { fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } })).toThrow(WorkflowTransitionError);
+  it("is no longer refused by the stored count (it saturates at its old range; the backstop is counted from the tracking row), and is refused when no merge is running", () => {
+    const saturated = conflicted(["a"], { fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } });
+    expect(saturated.fixRounds).toEqual({ ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 });
+    // ROLLBACK SAFETY (PR-SYNC-3): the count an older release reads. This is that release's schema for it, copied: ci up to 3, conflict up to 2, feedbackAuto up to 3, nothing else.
+    const olderFixRounds = z.object({ ci: z.number().int().min(0).max(3), conflict: z.number().int().min(0).max(2), feedbackAuto: z.number().int().min(0).max(3) }).strict();
+    expect(olderFixRounds.safeParse(saturated.fixRounds).success).toBe(true);
+    // The block a conflict stop writes starts with the words the older release recognised as that stop (its prefix check, copied), for every reason the newer one gives.
+    const olderIsStop = (reason: string) => reason.startsWith("The branch still conflicts with ");
+    for (const why of ["rounds", "same_files", "checks"] as const) expect(olderIsStop(branchConflictStopMessage("main", why, ["a.ts"]))).toBe(true);
     expect(() => recordWorkflowSyncConflict(waiting(), { paths: ["a"], baseCommit: BASE_NEW, now: at })).toThrow(WorkflowTransitionError);
   });
 
@@ -317,15 +327,15 @@ describe("when to merge the base", () => {
     expect(decide(itemOf({ syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), true, Date.parse("2026-10-26T00:00:00.000Z"))).toBe("sync");
   });
 
-  it("a conflict is a merge to try, until the conflict rounds are used up; then the stop; with the day's merges used up it waits", () => {
+  it("a conflict is a merge to try, until the backstop of conflict rounds (counted from the tracking row) is reached; then the stop; with the day's merges used up it waits", () => {
     const decide = (item: ReturnType<typeof itemOf>, conflict = 0, autonomy: "suggest" | "prepare" | "run" = "prepare", approved?: string[]) =>
-      decideConflict({ item, workflow: { fixRounds: { ci: 0, conflict, feedbackAuto: 0 }, ...(approved === undefined ? {} : { conflictApproved: approved }) }, autonomy, now: DAY });
+      decideConflict({ item, workflow: { ...(approved === undefined ? {} : { conflictApproved: approved }) }, roundsBegun: conflict, autonomy, now: DAY });
     expect(decide(itemOf({ branch: "conflicted", review: "requested", approval: undefined }))).toBe("sync");
     expect(decide(itemOf({ branch: "conflicted" }), 1)).toBe("sync");
-    expect(decide(itemOf({ branch: "conflicted" }), CONFLICT_ROUNDS_MAX)).toBe("stop");
+    expect(decide(itemOf({ branch: "conflicted" }), CONFLICT_ROUNDS_BACKSTOP)).toBe("stop");
     expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), 0)).toBe("none");
     // The stop does not wait for the day: it needs no machine.
-    expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), CONFLICT_ROUNDS_MAX)).toBe("stop");
+    expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), CONFLICT_ROUNDS_BACKSTOP)).toBe("stop");
     for (const branch of ["behind", "up_to_date", "unknown"] as const) expect(decide(itemOf({ branch }))).toBe("none");
     expect(decideConflict({ item: itemOf({ branch: "conflicted" }), workflow: {}, autonomy: "run", now: DAY })).toBe("sync");
     // With the agent set to suggest a conflict is asked about, never left silent (even when the day's merges are used up: asking needs no machine); a go-ahead for this head lets it go on.
@@ -335,7 +345,7 @@ describe("when to merge the base", () => {
     expect(decide(conflicted, 1, "suggest")).toBe("ask");
     expect(decide(conflicted, 0, "suggest", [HEAD_A])).toBe("sync");
     expect(decide(conflicted, 0, "suggest", [HEAD_B])).toBe("ask");
-    expect(decide(conflicted, CONFLICT_ROUNDS_MAX, "suggest", [HEAD_A])).toBe("stop");
+    expect(decide(conflicted, CONFLICT_ROUNDS_BACKSTOP, "suggest", [HEAD_A])).toBe("stop");
   });
 });
 
@@ -478,8 +488,8 @@ describe("what a finished merge of the base is", () => {
     previousCommit: HEAD_A, commit: MERGE, treeSha: MERGED_TREE, checks: [], codeBuildChecks: [], reconciled: false, ...overrides,
   });
   const github = (overrides: Record<string, unknown> = {}) => ({ state: "open" as const, headBranch: "agentx/00000000-0000-4000-8000-000000000001", headCommit: MERGE, headTreeSha: MERGED_TREE, parents: [HEAD_A, BASE_NEW], ...overrides });
-  const plan = (input: { askFirst?: boolean; workflow?: WorkflowSnapshot; status?: "SUCCEEDED" | "FAILED"; error?: string; result?: Record<string, unknown> | undefined; github?: ReturnType<typeof github> | undefined; baseBranch?: string }) =>
-    planBranchSyncOutcome({
+  const plan = (input: { askFirst?: boolean; workflow?: WorkflowSnapshot; status?: "SUCCEEDED" | "FAILED"; error?: string; result?: Record<string, unknown> | undefined; github?: ReturnType<typeof github> | undefined; baseBranch?: string; conflictRoundsBegun?: number | "unreadable" }) =>
+    planBranchSyncOutcome({ ...(input.conflictRoundsBegun === undefined ? {} : { conflictRoundsBegun: input.conflictRoundsBegun }),
       workflow: input.workflow ?? syncing(), binding, terminalStatus: input.status ?? "SUCCEEDED", ...(input.error === undefined ? {} : { terminalError: input.error }),
       result: "result" in input ? input.result as never : result(), github: "github" in input ? input.github : github(), baseBranch: input.baseBranch ?? "main",
       recordedBranch: "agentx/00000000-0000-4000-8000-000000000001", now: at, ...(input.askFirst === undefined ? {} : { askFirst: input.askFirst }),
@@ -500,10 +510,15 @@ describe("what a finished merge of the base is", () => {
     expect(plan({ result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }), askFirst: false }).kind).toBe("conflict");
   });
 
+  it("S1: a history that could not be read stops the conflict with no round (fail closed), whatever the merge reported", () => {
+    const outcome = plan({ workflow: syncing({}, "conflict"), conflictRoundsBegun: "unreadable", baseBranch: "main", result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }) });
+    expect(outcome).toMatchObject({ kind: "stopped", message: "The branch still conflicts with main: Rovara can't check whether its fixes are making progress, so it stopped. Resolve it on GitHub or close the task." });
+  });
+
   it("stops with the exact text when it conflicts after the conflict rounds, naming the pull request's base branch", () => {
-    const used = syncing({ fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } }, "conflict");
-    const outcome = plan({ workflow: used, baseBranch: "develop", result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }) });
-    expect(outcome).toMatchObject({ kind: "stopped", message: "The branch still conflicts with develop after 2 tries. Resolve it on GitHub or close the task." });
+    const used = syncing({}, "conflict");
+    const outcome = plan({ workflow: used, conflictRoundsBegun: CONFLICT_ROUNDS_BACKSTOP, baseBranch: "develop", result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }) });
+    expect(outcome).toMatchObject({ kind: "stopped", message: "The branch still conflicts with develop after 6 tries. Resolve it on GitHub or close the task." });
     if (outcome.kind === "stopped") expect(outcome.workflow).toMatchObject({ state: "BLOCKED", blockReason: outcome.message });
   });
 

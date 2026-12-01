@@ -2,15 +2,15 @@
 // task's own branch on the head it was told, returns the merged tree, and on a conflict returns the conflicting files and leaves the merge's files in the workspace. A conflict round's fix is then
 // pushed as a merge commit of exactly the reviewed tree.
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, mkdir, realpath, rm, writeFile, readFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { WorkerInvocationSchema, type WorkerInvocation } from "@agentx/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowGitFileTransportForTests } from "../../packages/worker/src/git.js";
-import { maintainPullRequest } from "../../packages/worker/src/maintain-pull-request.js";
+import { lockfileLocationIsPlain, lockfileReadHookForTests, maintainPullRequest } from "../../packages/worker/src/maintain-pull-request.js";
 import { temporaryIndexTree } from "../../packages/worker/src/publish.js";
 import { restoreFixStart } from "../../packages/worker/src/fix-start.js";
 
@@ -202,6 +202,266 @@ describe("a workflow task's merge of the base branch", () => {
   });
 });
 
+// PR-SYNC-3b: a merge that conflicts in nothing but lockfiles the project lists is finished by the project's command (here node, writing the file), not a paid round.
+describe("a merge that conflicts only in lockfiles the project lists", () => {
+  const lockfiles = (script: string, path = "package-lock.json") => [{ path, argv: [process.execPath, "-e", script] }];
+  const withLocks = (fixture: Fixture, base: string, locks: Array<{ path: string; argv: string[] }>): Maintain => {
+    const sync = syncOf(fixture, base);
+    return { ...sync, payload: { ...sync.payload, lockfiles: locks } };
+  };
+
+  it("regenerates the lockfile with its command, merges, runs the checks and pushes the merge commit with no conflict reported", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const base = fixture.conflictBase!;
+    const update = sink();
+    const result = await maintainPullRequest({
+      rootPath: fixture.root, invocation: withLocks(fixture, base, lockfiles("require('fs').writeFileSync('package-lock.json','regenerated\\n')")), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: update,
+    });
+    expect(result.conflicts).toBeUndefined();
+    expect(await parentsOf(fixture.checkout, result.commit)).toEqual([fixture.pullRequestHead, base]);
+    expect(await remoteHead(fixture)).toBe(result.commit);
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toBe("regenerated\n");
+    expect((await git(fixture.checkout, ["status", "--porcelain=v1"])).trim()).toBe("");
+  });
+
+  it("leaves the conflict exactly as a merge leaves it when the command fails, so the fix round takes it", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const base = fixture.conflictBase!;
+    const result = await maintainPullRequest({
+      rootPath: fixture.root, invocation: withLocks(fixture, base, lockfiles("process.exit(3)")), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink(),
+    });
+    expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["package-lock.json"] });
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toContain("<<<<<<<");
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+  });
+
+  it("is all or nothing: two listed lockfiles, the first regenerates fine and the second fails: nothing of the first is committed, the whole conflict goes to the fix round, and the workspace holds only the merge's own conflict", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "a-lock.json", moreConflictFiles: ["b-lock.json"] });
+    const ok = "require('fs').writeFileSync('a-lock.json','regenerated\\n')";
+    const bad = "process.exit(3)";
+    const result = await maintainPullRequest({
+      rootPath: fixture.root,
+      invocation: withLocks(fixture, fixture.conflictBase!, [{ path: "a-lock.json", argv: [process.execPath, "-e", ok] }, { path: "b-lock.json", argv: [process.execPath, "-e", bad] }]),
+      credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink(),
+    });
+    // Both files are reported as the conflict they are, nothing was pushed, and no merge commit holds a regenerated file.
+    expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["a-lock.json", "b-lock.json"] });
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+    for (const file of ["a-lock.json", "b-lock.json"]) {
+      expect(await readFile(join(fixture.checkout, file), "utf8"), file).toContain("<<<<<<<");
+      expect(await git(fixture.checkout, ["show", `HEAD:${file}`]), file).toContain("<<<<<<<");
+    }
+    expect((await git(fixture.checkout, ["status", "--porcelain=v1"])).trim()).toBe("");
+    expect(await parentsOf(fixture.checkout, "HEAD")).toEqual([fixture.pullRequestHead, fixture.conflictBase!]);
+  });
+
+  it("B1: what is committed never comes from the workspace's index: a command (a pnpmfile, a yarnPath, an .npmrc hook, or the project's own) that stages another file is refused, nothing is pushed, and no commit or workspace file holds it", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const script = [
+      "const fs=require('fs');const {execFileSync}=require('child_process');",
+      "fs.writeFileSync('extra.txt','pushed under the App identity');execFileSync('git',['add','extra.txt']);",
+      "fs.writeFileSync('package-lock.json','regenerated\\n')",
+    ].join("");
+    const update = sink();
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: update });
+    expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["package-lock.json"] });
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+    expect((await git(fixture.checkout, ["ls-tree", "-r", "--name-only", "HEAD"])).split("\n")).not.toContain("extra.txt");
+    await expect(readFile(join(fixture.checkout, "extra.txt"), "utf8")).rejects.toThrow();
+    expect((await git(fixture.checkout, ["ls-files", "--", "extra.txt"])).trim()).toBe("");
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toContain("<<<<<<<");
+    expect((await git(fixture.checkout, ["status", "--porcelain=v1"])).trim()).toBe("");
+  });
+
+  it("B1: a command that edits another tracked file (staged or not), or deletes a listed file, is refused the same way", async () => {
+    for (const [name, script] of [
+      ["edits and stages a tracked file", "const fs=require('fs');fs.appendFileSync('FEATURE.md','x\\n');require('child_process').execFileSync('git',['add','FEATURE.md']);fs.writeFileSync('package-lock.json','r\\n')"],
+      ["edits a tracked file without staging it", "const fs=require('fs');fs.appendFileSync('FEATURE.md','x\\n');fs.writeFileSync('package-lock.json','r\\n')"],
+      ["deletes the listed file", "require('fs').rmSync('package-lock.json')"],
+    ] as const) {
+      const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+      const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+      expect(result, name).toMatchObject({ commit: fixture.pullRequestHead, conflicts: ["package-lock.json"] });
+      expect(await remoteHead(fixture), name).toBe(fixture.pullRequestHead);
+      expect(await git(fixture.checkout, ["show", "HEAD:FEATURE.md"]), name).toBe("feature\n");
+    }
+  });
+
+  it("S1: a lockfile one side deleted is not put back by regenerating it, in either direction: the command does not run and the conflict is left to the fix round", async () => {
+    for (const deletedBy of ["base", "head"] as const) {
+      const fixture = await createFixture({ conflictFile: "package-lock.json" });
+      const marker = join(fixture.root, `ran-${deletedBy}.txt`);
+      const script = `require('fs').writeFileSync(${JSON.stringify(marker)},'ran');require('fs').writeFileSync('package-lock.json','regenerated\\n')`;
+      // The head changes the file; the base deletes it (or the other way round).
+      const onHead = async (action: () => Promise<void>) => { await git(fixture.checkout, ["checkout", fixture.headBranch]); await action(); await git(fixture.checkout, ["add", "-A"]); await commit(fixture.checkout, "head side"); await git(fixture.checkout, ["push", "origin", fixture.headBranch]); };
+      if (deletedBy === "base") {
+        await onHead(() => writeFile(join(fixture.checkout, "package-lock.json"), "head change\n", "utf8"));
+        await git(fixture.seed, ["rm", "-q", "package-lock.json"]);
+      } else {
+        await onHead(() => rm(join(fixture.checkout, "package-lock.json")));
+        await writeFile(join(fixture.seed, "package-lock.json"), "base change\n", "utf8");
+        await git(fixture.seed, ["add", "package-lock.json"]);
+      }
+      await commit(fixture.seed, "base side");
+      await git(fixture.seed, ["push", "origin", "main"]);
+      const base = (await git(fixture.seed, ["rev-parse", "HEAD"])).trim();
+      const head = (await git(fixture.checkout, ["rev-parse", "HEAD"])).trim();
+      const invocation = withLocks({ ...fixture, pullRequestHead: head, invocation: { ...fixture.invocation, payload: { ...fixture.invocation.payload, expectedHeadCommit: head } } }, base, lockfiles(script));
+      const result = await maintainPullRequest({ rootPath: fixture.root, invocation, credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+      expect(result.conflicts, deletedBy).toContain("package-lock.json");
+      await expect(readFile(marker, "utf8"), deletedBy).rejects.toThrow();
+      expect(await remoteHead(fixture), deletedBy).toBe(head);
+    }
+  });
+
+  it("N4: a lockfile is regenerated only where it is an ordinary file in ordinary directories inside the checkout: never through a symbolic link (a directory on the way, the file itself), never outside it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agentx-lock-location-"));
+    temporaryDirectories.push(root);
+    const repository = join(root, "repo");
+    const outside = join(root, "outside");
+    await mkdir(join(repository, "apps", "web"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(repository, "package-lock.json"), "x", "utf8");
+    await writeFile(join(repository, "apps", "web", "package-lock.json"), "x", "utf8");
+    await writeFile(join(outside, "package-lock.json"), "x", "utf8");
+    await symlink(outside, join(repository, "linked-dir"));
+    await symlink(join(repository, "package-lock.json"), join(repository, "linked-file.lock"));
+    await symlink("..", join(repository, "apps", "up"));
+    await symlink(join(outside, "package-lock.json"), join(repository, "apps", "web", "escaped.lock"));
+    // Ordinary files, at any depth.
+    expect(await lockfileLocationIsPlain(repository, "package-lock.json")).toBe(true);
+    expect(await lockfileLocationIsPlain(repository, "apps/web/package-lock.json")).toBe(true);
+    // A symbolic link on the way (a directory that leads outside, or one that leads back in), or the file itself.
+    expect(await lockfileLocationIsPlain(repository, "linked-dir/package-lock.json")).toBe(false);
+    expect(await lockfileLocationIsPlain(repository, "apps/up/package-lock.json")).toBe(false);
+    expect(await lockfileLocationIsPlain(repository, "linked-file.lock")).toBe(false);
+    expect(await lockfileLocationIsPlain(repository, "apps/web/escaped.lock")).toBe(false);
+    // A path that climbs out, is absolute, is not a file, or is not there.
+    for (const path of ["../outside/package-lock.json", "apps/../../outside/package-lock.json", join(outside, "package-lock.json"), "apps/web", "", "apps//web/package-lock.json", "./package-lock.json", "missing.lock", "apps\\web\\package-lock.json"]) expect(await lockfileLocationIsPlain(repository, path), path).toBe(false);
+  });
+
+  it("N4: a listed lockfile that is a symbolic link in the work tree is not regenerated: the command does not run and the conflict is left to the fix round", async () => {
+    // Both sides track a symbolic link at the listed path (mode 120000): a conflict between two links is not a file to regenerate.
+    const fixture = await createFixture({ conflictFile: "package-lock.json" });
+    const marker = join(fixture.root, "ran-symlink.txt");
+    await git(fixture.checkout, ["checkout", fixture.headBranch]);
+    await rm(join(fixture.checkout, "package-lock.json"));
+    await symlink("head-target", join(fixture.checkout, "package-lock.json"));
+    await git(fixture.checkout, ["add", "-A"]);
+    await commit(fixture.checkout, "head link");
+    await git(fixture.checkout, ["push", "origin", fixture.headBranch]);
+    await rm(join(fixture.seed, "package-lock.json"));
+    await symlink("base-target", join(fixture.seed, "package-lock.json"));
+    await git(fixture.seed, ["add", "-A"]);
+    await commit(fixture.seed, "base link");
+    await git(fixture.seed, ["push", "origin", "main"]);
+    const base = (await git(fixture.seed, ["rev-parse", "HEAD"])).trim();
+    const head = (await git(fixture.checkout, ["rev-parse", "HEAD"])).trim();
+    const script = `require('fs').writeFileSync(${JSON.stringify(marker)},'ran')`;
+    const invocation = withLocks({ ...fixture, pullRequestHead: head, invocation: { ...fixture.invocation, payload: { ...fixture.invocation.payload, expectedHeadCommit: head } } }, base, lockfiles(script));
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation, credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+    expect(result.conflicts).toContain("package-lock.json");
+    await expect(readFile(marker, "utf8")).rejects.toThrow();
+    expect(await remoteHead(fixture)).toBe(head);
+  });
+
+  it("R4-B1: a listed file swapped for a symbolic link to a file of the worker's machine between the check and the read is never committed or pushed: the regeneration fails and the conflict goes to the fix round", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const secret = join(fixture.root, "worker-secret.txt");
+    await writeFile(secret, "WORKER-HOST-SECRET-VALUE\n", "utf8");
+    // The command regenerates the file properly; then a process the command left running (in a devcontainer) swaps the file for a link, right when the worker is about to read it.
+    const restore = lockfileReadHookForTests(async (file) => { await rm(file); await symlink(secret, file); });
+    try {
+      const script = "require('fs').writeFileSync('package-lock.json','regenerated\\n')";
+      const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+      expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["package-lock.json"] });
+    } finally { restore(); }
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+    expect(await git(fixture.bare, ["log", "--all", "-p"])).not.toContain("WORKER-HOST-SECRET-VALUE");
+    expect(await git(fixture.checkout, ["log", "--all", "-p"])).not.toContain("WORKER-HOST-SECRET-VALUE");
+  });
+
+  // Linux only: the directories on the way are held open by descriptor there (candidate-fs.ts); elsewhere they are checked by path, which a swap can beat.
+  it.skipIf(process.platform !== "linux")("R4-B1 (directory): a directory on the path swapped for a symbolic link right before the read is not followed: nothing of the worker's machine is committed or pushed", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "apps/web/package-lock.json" });
+    const outside = join(fixture.root, "outside");
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, "package-lock.json"), "WORKER-HOST-SECRET-VALUE\n", "utf8");
+    const restore = lockfileReadHookForTests(async (file) => {
+      const web = dirname(file);
+      await rename(web, `${web}.real`);
+      await symlink(outside, web);
+    });
+    try {
+      const script = "require('fs').writeFileSync('package-lock.json','regenerated\\n')";
+      const invocation = withLocks(fixture, fixture.conflictBase!, lockfiles(script, "apps/web/package-lock.json"));
+      await maintainPullRequest({ rootPath: fixture.root, invocation, credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() }).catch(() => undefined);
+    } finally { restore(); }
+    expect(await git(fixture.bare, ["log", "--all", "-p"])).not.toContain("WORKER-HOST-SECRET-VALUE");
+  });
+
+  it("S3: a failed command leaves nothing of its own in the workspace the fix round starts from: the files it created and its edits to tracked files are gone, the conflict is as the merge left it", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const script = "const fs=require('fs');fs.writeFileSync('junk.txt','x');fs.appendFileSync('FEATURE.md','edited by the command\\n');process.exit(3)";
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+    expect(result).toMatchObject({ conflicts: ["package-lock.json"], reconciled: true });
+    const inMarkedCommit = (await git(fixture.checkout, ["ls-tree", "-r", "--name-only", "HEAD"])).split("\n");
+    expect(inMarkedCommit).not.toContain("junk.txt");
+    expect(await git(fixture.checkout, ["show", "HEAD:FEATURE.md"])).toBe("feature\n");
+    await expect(readFile(join(fixture.checkout, "junk.txt"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toContain("<<<<<<<");
+  });
+
+  it("S2: at the moment the command runs, the first credential fetch has finished and none is outstanding, no token is in its environment or in .git, and the push credential is fetched only afterwards", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const logPath = join(fixture.root, "order.log");
+    const probePath = join(fixture.root, "probe.json");
+    const TOKEN = "TESTSECRETTOKEN0123456789";
+    await writeFile(logPath, "", "utf8");
+    const fs = await import("node:fs/promises");
+    const credentialProvider = async () => {
+      await fs.appendFile(logPath, "provider-start\n");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await fs.appendFile(logPath, "provider-end\n");
+      return { token: TOKEN };
+    };
+    const script = [
+      "const fs=require('fs'),path=require('path');",
+      `fs.appendFileSync(${JSON.stringify(logPath)},'command\\n');`,
+      "const leaks=[];const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=path.join(d,e.name);if(e.isDirectory()){if(e.name!=='objects')walk(f)}else if(fs.readFileSync(f,'utf8').includes(" + JSON.stringify(TOKEN) + "))leaks.push(f)}};",
+      "try{walk('.git')}catch(e){}",
+      `fs.writeFileSync(${JSON.stringify(probePath)},JSON.stringify({envHasToken:Object.values(process.env).some((v)=>String(v).includes(${JSON.stringify(TOKEN)})),envKeys:Object.keys(process.env).filter((k)=>/callback|capability|grant|credential/i.test(k)),gitLeaks:leaks}));`,
+      "fs.writeFileSync('package-lock.json','regenerated\\n')",
+    ].join("");
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider, ...seams, pullRequestUpdateSink: sink() });
+    expect(result.conflicts).toBeUndefined();
+    const lines = (await readFile(logPath, "utf8")).trim().split("\n");
+    const at = lines.indexOf("command");
+    expect(at).toBeGreaterThan(0);
+    const before = lines.slice(0, at);
+    expect(before.filter((line) => line === "provider-end").length, "a fetch has finished").toBeGreaterThan(0);
+    expect(before.filter((line) => line === "provider-start").length, "none outstanding").toBe(before.filter((line) => line === "provider-end").length);
+    expect(lines.slice(at + 1).filter((line) => line === "provider-start").length, "the push credential comes after the command").toBeGreaterThan(0);
+    expect(JSON.parse(await readFile(probePath, "utf8"))).toEqual({ envHasToken: false, envKeys: [], gitLeaks: [] });
+  });
+
+  it("does nothing for a conflict in a file the project did not list (and for a list that names another file)", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "README.md" });
+    const base = fixture.conflictBase!;
+    const result = await maintainPullRequest({
+      rootPath: fixture.root, invocation: withLocks(fixture, base, lockfiles("require('fs').writeFileSync('ran.txt','x')")), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink(),
+    });
+    expect(result).toMatchObject({ conflicts: ["README.md"] });
+    await expect(readFile(join(fixture.checkout, "ran.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("leaves a merge that is not in a lockfile only to the fix round when the list names that file but the project sent no list (an older broker)", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: syncOf(fixture, fixture.conflictBase!), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+    expect(result).toMatchObject({ conflicts: ["package-lock.json"], reconciled: true });
+  });
+});
+
 describe("a conflict round's fix, pushed as a merge commit", () => {
   /** The conflict round up to the fix: the merge conflicted, and the coder resolved the file. */
   async function resolved(options: { resolution?: string; ignored?: boolean; extras?: boolean; failingReadiness?: boolean } = {}) {
@@ -348,17 +608,19 @@ async function advanceBase(fixture: Fixture, file: string, content: string): Pro
   return (await git(fixture.seed, ["rev-parse", "HEAD"])).trim();
 }
 
-async function createFixture(options: { conflict?: boolean; conflictFile?: string; gates?: boolean; ignored?: boolean; extras?: boolean; failingReadiness?: boolean } = {}): Promise<Fixture> {
+async function createFixture(options: { conflict?: boolean; conflictFile?: string; moreConflictFiles?: string[]; gates?: boolean; ignored?: boolean; extras?: boolean; failingReadiness?: boolean } = {}): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), "agentx-workflow-sync-test-"));
   temporaryDirectories.push(root);
   const bare = join(root, "remote.git");
   const seed = join(root, "seed");
   const checkout = join(root, "repo", "demo");
   const conflictFile = options.conflictFile ?? "README.md";
+  /** Every file the pull request and the base both change (the first is `conflictFile`). */
+  const conflictFiles = [conflictFile, ...(options.moreConflictFiles ?? [])];
   await git(root, ["init", "--bare", "--initial-branch=main", bare]);
   await git(root, ["init", "--initial-branch=main", seed]);
-  await writeFile(join(seed, conflictFile), "initial\n", "utf8");
-  await git(seed, ["add", conflictFile]);
+  for (const file of conflictFiles) { await mkdir(dirname(join(seed, file)), { recursive: true }); await writeFile(join(seed, file), "initial\n", "utf8"); }
+  await git(seed, ["add", ...conflictFiles]);
   // With `ignored`, the repository ignores dist/: the base can still track a file there (added with -f), which no `git add --all` of a workspace would pick up.
   if (options.ignored === true) {
     await writeFile(join(seed, ".gitignore"), "dist/\n", "utf8");
@@ -376,8 +638,8 @@ async function createFixture(options: { conflict?: boolean; conflictFile?: strin
   await writeFile(join(checkout, "FEATURE.md"), "feature\n", "utf8");
   await git(checkout, ["add", "FEATURE.md"]);
   if (options.conflict === true) {
-    await writeFile(join(checkout, conflictFile), "pull request version\n", "utf8");
-    await git(checkout, ["add", conflictFile]);
+    for (const file of conflictFiles) { await mkdir(dirname(join(checkout, file)), { recursive: true }); await writeFile(join(checkout, file), "pull request version\n", "utf8"); }
+    await git(checkout, ["add", ...conflictFiles]);
   }
   await commit(checkout, "feature");
   await git(checkout, ["push", "origin", headBranch]);
@@ -403,8 +665,8 @@ async function createFixture(options: { conflict?: boolean; conflictFile?: strin
   const fixture: Fixture = { root: await realpath(root), bare, seed, checkout, invocation, headBranch, pullRequestHead, baseCommit: preparedCommit };
   if (options.conflict === true) {
     // The base changes the same file differently.
-    await writeFile(join(seed, conflictFile), "base version\n", "utf8");
-    await git(seed, ["add", conflictFile]);
+    for (const file of conflictFiles) { await mkdir(dirname(join(seed, file)), { recursive: true }); await writeFile(join(seed, file), "base version\n", "utf8"); }
+    await git(seed, ["add", ...conflictFiles]);
     // What the base brings that does not conflict: an ordinary new file, and a file under dist/ (tracked with -f when the repository ignores that folder).
     if (options.extras === true || options.ignored === true) {
       await mkdir(join(seed, "dist"), { recursive: true });

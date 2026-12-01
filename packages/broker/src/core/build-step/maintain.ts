@@ -12,13 +12,14 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import {
   BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, blockWorkflowPullRequestUpdate, change, endWorkflowBranchSync,
   WorkflowSnapshotSchema, nextWorkflowPullRequestUpdate, observeWorkflowPullRequestMergedWithFix, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, startWorkflowBranchSyncRun, startWorkflowPullRequestUpdate, when,
-  workflowRequestId, CONFLICT_ROUNDS_MAX, WorkflowTransitionError, holdWorkflowCandidateOnPullRequests,
+  workflowRequestId, WorkflowTransitionError, lockfileCommandOf, holdWorkflowCandidateOnPullRequests,
   type CodeHost, type TransactItem, type WorkflowPullRequestUpdateCause, type WorkflowSnapshot,
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
-import { branchSyncRequestId, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
+import { branchSyncRequestId, keepRoundOrStop, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
 import { noteConflictFiles } from "../branch-sync/branch-note.js";
+import { conflictRunsFor } from "../branch-sync/conflict-progress.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
 import { riskFromFiles } from "./changed-files.js";
 import { requireRepositoryKey } from "../merge/repository-key.js";
@@ -141,14 +142,28 @@ export async function startBranchSync(deps: TaskFlowDeps, row: RowRef): Promise<
   const baseCommit = await host.baseBranchHead(repositoryRef, record.baseBranch, scopeOf(deps));
   if (!SHA.test(baseCommit)) throw agentXError("RUNTIME_UNAVAILABLE", "the code host did not say what the base branch is at");
   const receivedAt = iso(deps);
+  const lockfiles = await lockfilesToRegenerate(deps, task, marker.repositoryId);
   const accepted = await acceptStep(deps, {
     task, workspace, kind: "maintain", requestId: branchSyncRequestId(task.taskId, workflow.revision, baseCommit), prompt: "sync",
     workflow: { current: workflow, next: startWorkflowBranchSyncRun(workflow, receivedAt) }, extraActions: ["pull-request-update"],
     maintenance: { action: "sync", repository: marker.repositoryId, pullRequestNumber: marker.number, headBranch: record.headBranch, baseBranch: record.baseBranch, expectedHeadCommit: marker.expectedHeadCommit, workflowSync: { baseCommit, expectedHeadCommit: marker.expectedHeadCommit } },
-    payload: jsonOf({ action: "sync", repository: marker.repositoryId, pullRequestNumber: marker.number, headBranch: record.headBranch, baseBranch: record.baseBranch, expectedHeadCommit: marker.expectedHeadCommit, workflowSync: { baseCommit, expectedHeadCommit: marker.expectedHeadCommit } }),
-    requires: ["maintain.workflowSync"], extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)],
+    payload: jsonOf({ action: "sync", repository: marker.repositoryId, pullRequestNumber: marker.number, headBranch: record.headBranch, baseBranch: record.baseBranch, expectedHeadCommit: marker.expectedHeadCommit, workflowSync: { baseCommit, expectedHeadCommit: marker.expectedHeadCommit }, ...lockfiles.payload }),
+    requires: ["maintain.workflowSync", ...lockfiles.requires], extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)],
   });
   return settled(deps, row, accepted.result);
+}
+
+/**
+ * PR-SYNC-3b: the files the project lists for this repository, with the argument list that regenerates each (the project's own command, else the built-in table's by file name; a file with neither is left to the fix
+ * round). Only the repository the merge is for, which is one of the project's own; a settings read that fails lists none. The worker feature is required only when something is listed.
+ */
+export async function lockfilesToRegenerate(deps: TaskFlowDeps, task: TaskRecord, repositoryId: string): Promise<{ payload: { lockfiles?: Array<{ path: string; argv: string[] }> }; requires: string[] }> {
+  const listed = await (deps.lockfileRegeneration?.(task) ?? Promise.resolve([])).catch(() => []);
+  const lockfiles = listed.flatMap((entry) => {
+    const argv = entry.repository === repositoryId ? lockfileCommandOf(entry) : undefined;
+    return argv === undefined ? [] : [{ path: entry.path, argv: [...argv] }];
+  });
+  return lockfiles.length === 0 ? { payload: {}, requires: [] } : { payload: { lockfiles }, requires: ["maintain.lockfileRegeneration"] };
 }
 
 // ---- the worker's update callback
@@ -406,10 +421,14 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
   } catch (error) {
     if (parentsFailure !== undefined || (reported !== undefined && reported.commit !== binding.expectedHeadCommit)) throw error;
   }
-  const outcome = planBranchSyncOutcome({
+  // PR-SYNC-3: a conflict in the same files a third time, with no person's touch since the first of them, stops with no paid round: the earlier rounds of this pull request are read for it.
+  const planned = planBranchSyncOutcome({
+    ...await conflictRunsFor(deps.store, task.taskId, marker, reported?.conflicts, (event, fields) => log(deps, { event, ...fields })),
     askFirst: false, workflow, binding: { repositoryId: marker.repositoryId, number: marker.number, baseCommit: binding.baseCommit, expectedHeadCommit: binding.expectedHeadCommit },
     terminalStatus: ended.status, terminalError: ended.error, result: reported, github, baseBranch: maintenance.baseBranch, recordedBranch: maintenance.headBranch, now,
   });
+  // PR-SYNC-3: the round is kept in the history BEFORE its paid fix is committed to run: a history that cannot be kept stops instead (fail closed).
+  const outcome = await keepRoundOrStop(deps.store, task.taskId, planned, { workflow, baseBranch: maintenance.baseBranch, round: { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported?.conflicts ?? [], at: Date.parse(now) }, now });
   const milestone = (kind: "fixing" | "stuck", text: string, n: number): TransactItem[] => deps.milestones === undefined ? [] : deps.milestones.items({
     kind, orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: text.slice(0, 500),
     pullRequests: [{ repository: marker.repositoryId, number: marker.number, url: pullRequest.url }],
@@ -421,10 +440,9 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
   if (outcome.kind === "unchanged") { committed = await commitWorkflow(deps, task, outcome.workflow); await restoreRecordHead(deps, task, operation); }
   else if (outcome.kind === "stopped" || outcome.kind === "asked" || outcome.kind === "gave_up") { committed = await commitWorkflow(deps, task, outcome.workflow, milestone("stuck", outcome.message, outcome.workflow.revision)); await restoreRecordHead(deps, task, operation); }
   else if (outcome.kind === "conflict") {
-    const round = outcome.workflow.fixRounds?.conflict ?? 1;
     committed = await commitWorkflow(deps, task, outcome.workflow, [
       dispatchRowItem(deps, task.taskId, outcome.workflow.revision, "IMPLEMENT", now),
-      ...milestone("fixing", `The branch conflicts with ${maintenance.baseBranch}, so Rovara is resolving it (try ${String(round)} of ${String(CONFLICT_ROUNDS_MAX)}).`, outcome.workflow.revision),
+      ...milestone("fixing", `The branch conflicts with ${maintenance.baseBranch}, so Rovara is resolving it.`, outcome.workflow.revision),
     ]);
   } else {
     // A clean merge, on the host. It is a NEW CANDIDATE, not a trusted one (owner decision 67b): the host shows the right parents, but not what the merge's tree holds beyond them, so the checks and the

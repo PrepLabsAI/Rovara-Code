@@ -6,7 +6,7 @@
 // notifications module (L6b), and commits all of it with the tracking item in one `DocumentStore.transact`. No decider names a table, a queue or a provider.
 import type { MarkedDecision } from "../ci-evidence/tracking.js";
 import type { SyncHold } from "./sync-rules.js";
-import type { Autonomy, BaseBranchState, CodeMilestone, MergeTrackingItem, OrgId, TransactItem, WorkflowSnapshot } from "@agentx/contracts";
+import type { Autonomy, BaseBranchState, CodeMilestone, KeepUpToDate, MergeTrackingItem, OrgId, TransactItem, WorkflowSnapshot } from "@agentx/contracts";
 
 /** The slots, in the order the pass tries them: a conflict, then failing CI, then feedback, then a branch sync. */
 export const MERGE_ACTION_ORDER = ["conflict", "ci_fix", "feedback", "sync"] as const;
@@ -71,6 +71,10 @@ export interface MergeActionContext {
   readJobLog?: ((jobId: string) => Promise<string | undefined>) | undefined;
   /** The host itself calls the branch `behind`, which it does only for a base that requires up-to-date branches: a branch a commit behind a base that does not care is not. */
   behindRequired?: boolean | undefined;
+  /** PR-SYNC-3 step 4: the project's "Keep pull requests up to date" (absent: when needed). `never`: the sync and conflict slots act as at `suggest` (they ask, they change nothing on their own), and a person's ask or go-ahead still works. */
+  keepUpToDate?: KeepUpToDate | undefined;
+  /** PR-SYNC-3: how many conflict rounds this task has begun (read from the tracking row's conflict history, only for a conflicted branch): the backstop of rounds is counted here, not in the stored workflow. Absent: none counted. */
+  conflictRoundsBegun?: (() => Promise<number>) | undefined;
   /** PR-SYNC-1: the repository as the code host keys it (the running-update index is kept under it). Absent: no running-update row is written and none is counted. */
   repositoryKey?: string | undefined;
   /** PR-SYNC-1: when a PERSON last touched the pull request (ms): a comment, review, push, or opening the task page; a bot never counts. Undefined: not known, which is not idle. */

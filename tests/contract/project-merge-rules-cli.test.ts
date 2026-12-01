@@ -71,6 +71,7 @@ async function cli(options: CliHarnessOptions = {}) {
         allowSelfApproval: parsed.allowSelfApproval ?? current.allowSelfApproval,
         mergeMethod: parsed.mergeMethod ?? current.mergeMethod,
         codeReviewers: parsed.codeReviewers ?? current.codeReviewers,
+        ...(parsed.keepUpToDate === undefined ? (current.keepUpToDate === undefined ? {} : { keepUpToDate: current.keepUpToDate }) : { keepUpToDate: parsed.keepUpToDate }),
         revision: current.revision + 1,
       };
       reply = { body: { settings: next } };
@@ -111,6 +112,8 @@ describe("rovara project merge-rules <project> (#1702)", () => {
       "  Merge method: squash",
       "  Code reviewers: none",
       "  Self-approval: no",
+      // PR-SYNC-3 step 4: the golden of this cell ("defaults for a project that was never changed") gains one line, the new setting at its default; the first four lines are unchanged.
+      "  Keep pull requests up to date: when needed",
       "",
     ].join("\n"));
   });
@@ -125,6 +128,8 @@ describe("rovara project merge-rules <project> (#1702)", () => {
       "  Merge method: merge",
       "  Code reviewers: octo-org/core, alice",
       "  Self-approval: yes",
+      // PR-SYNC-3 step 4: this cell ("populated reviewers ...") gains the same one line, at its default (the saved settings carry no value).
+      "  Keep pull requests up to date: when needed",
       "",
     ].join("\n"));
   });
@@ -187,6 +192,8 @@ describe("rovara project merge-rules set <project> (#1703)", () => {
       "  Merge method: merge",
       "  Code reviewers: octo-org/core",
       "  Self-approval: no",
+      // PR-SYNC-3 step 4: this cell ("changes --merge-method ...") gains the same one line, at its default; the PUT body is unchanged (only mergeMethod).
+      "  Keep pull requests up to date: when needed",
       "",
     ].join("\n"));
   });
@@ -218,6 +225,34 @@ describe("rovara project merge-rules set <project> (#1703)", () => {
     expect(Object.keys(putBody).sort()).toEqual(["allowSelfApproval", "expectedRevision", "requestId"]);
     expect(putBody.allowSelfApproval).toBe(false);
     expect(h.text()).toContain("  Self-approval: no");
+  });
+
+  it("PR-SYNC-3: --keep-up-to-date never tightens the setting, sending only keepUpToDate, and says so before and after", async () => {
+    const h = await cli({
+      current: { allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [], revision: 2 },
+      answers: [true],
+    });
+    expect(await h.run(["project", "merge-rules", "set", "alpha", "--keep-up-to-date", "never"]), h.errors()).toBe(0);
+    expect(h.errors()).toContain("  Keep pull requests up to date: when needed -> never (you update branches on GitHub)");
+    const putBody = h.puts()[0]!.body!;
+    expect(CodeSettingsBodySchema.safeParse(putBody).success).toBe(true);
+    expect(Object.keys(putBody).sort()).toEqual(["expectedRevision", "keepUpToDate", "requestId"]);
+    expect(putBody.keepUpToDate).toBe("never");
+    expect(h.text()).toContain("  Keep pull requests up to date: never (you update branches on GitHub)");
+  });
+
+  it("PR-SYNC-3: --keep-up-to-date never on a project that already has it changes nothing; any other value is refused with the website rule", async () => {
+    const already = await cli({ current: { allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [], keepUpToDate: "never", revision: 3 } });
+    expect(await already.run(["project", "merge-rules", "set", "alpha", "--keep-up-to-date", "never"]), already.errors()).toBe(0);
+    expect(already.puts()).toHaveLength(0);
+    expect(already.text()).toContain("already match those settings; nothing changed");
+    for (const value of ["when-needed", "when_needed", "always"]) {
+      const refused = await cli({ current: { allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [], keepUpToDate: "never", revision: 3 } });
+      expect(await refused.run(["project", "merge-rules", "set", "alpha", "--keep-up-to-date", value])).not.toBe(0);
+      expect(refused.errors()).toContain("--keep-up-to-date");
+      expect(refused.errors()).toContain("Rovara website");
+      expect(refused.calls).toHaveLength(0);
+    }
   });
 
   it("combines all three flags in one PUT and omits unchanged fields", async () => {

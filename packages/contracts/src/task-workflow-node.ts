@@ -1353,7 +1353,8 @@ export function startWorkflowFix(currentInput: unknown, input: { source: FixSour
   const key = FIX_ROUND_KEYS[input.source];
   const rounds = workflowFixRounds(current);
   const counted = input.count !== false;
-  if (counted && rounds[key] >= FIX_ROUNDS_MAX[key]) throw new WorkflowTransitionError("the rounds of this kind of fix are used up");
+  // PR-SYNC-3: conflict fixes are not limited by this count (they stop on no progress; the backstop is counted from the tracking row): the stored count only saturates at its old range.
+  if (counted && input.source !== "conflict" && rounds[key] >= FIX_ROUNDS_MAX[key]) throw new WorkflowTransitionError("the rounds of this kind of fix are used up");
   const problems = z.array(z.string().trim().min(1).max(200)).max(CI_FIX_PROBLEMS_MAX).safeParse(input.problems);
   if (!problems.success) throw new WorkflowTransitionError("the problems a fix is for are invalid");
   const candidate = current.candidate;
@@ -1369,7 +1370,7 @@ export function startWorkflowFix(currentInput: unknown, input: { source: FixSour
     ...(pullRequests === undefined ? {} : { pullRequests }),
     ...(current.program === undefined ? {} : { programStepId: programBuildAtOrBefore(current.program, current.program.steps.length - 1).id }),
     fixSource: input.source, ...(problems.data.length === 0 ? {} : { fixProblems: problems.data }),
-    fixRounds: counted ? { ...rounds, [key]: rounds[key] + 1 } : rounds, updatedAt: input.now,
+    fixRounds: counted ? { ...rounds, [key]: Math.min(FIX_ROUNDS_MAX[key], rounds[key] + 1) } : rounds, updatedAt: input.now,
   });
 }
 
@@ -1579,7 +1580,6 @@ export function blockWorkflowBranchSync(currentInput: unknown, input: { reason: 
 export function recordWorkflowSyncConflict(currentInput: unknown, input: { paths: readonly string[]; baseCommit: string; now: string }): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
   if (current.stage !== "WAIT_FOR_MERGE" || current.state !== "RUNNING" || current.branchSync === undefined) throw new WorkflowTransitionError("no merge of the base branch is running");
-  if (workflowFixRoundsLeft(current, "conflict") === 0) throw new WorkflowTransitionError("the rounds of this kind of fix are used up");
   const { branchSync: _branchSync, ...rest } = current;
   void _branchSync;
   const waiting = WorkflowSnapshotSchema.parse({ ...rest, revision: current.revision + 1, state: "WAITING", updatedAt: input.now });

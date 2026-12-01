@@ -1,6 +1,6 @@
 // Exercise hosted job composition: omitting either installer must leave its dispatch absent.
 import { afterEach, expect, it, vi } from "vitest";
-import { BRANCH_SYNCS_PER_DAY_MAX, CI_FIX_ROUNDS_MAX, agentSessionKey, change, mergeTrackingKey } from "@agentx/contracts";
+import { BRANCH_SYNCS_PER_DAY_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_BACKSTOP, CONFLICT_ROUNDS_MAX, agentSessionKey, change, mergeTrackingKey } from "@agentx/contracts";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { uninstallBranchSyncDeciders } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
 import { readLatestCiEvidence, uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-fix.js";
@@ -19,6 +19,9 @@ import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 
 afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.restoreAllMocks(); });
+
+/** The conflict history of a task that has begun the backstop's rounds (the limit of conflict rounds is counted from this, PR-SYNC-3). */
+const backstopRuns = (pr: { repositoryId: string; number: number }) => Array.from({ length: CONFLICT_ROUNDS_BACKSTOP }, (_, index) => ({ repositoryId: pr.repositoryId, number: pr.number, head: String(index).repeat(40).slice(0, 40), files: [`f${String(index)}.ts`], fileCount: 1, at: 1 + index, failed: 0 }));
 
 async function world(kind: "ci" | "conflict" | "behind" = "ci") {
   const w = await host();
@@ -41,15 +44,18 @@ async function world(kind: "ci" | "conflict" | "behind" = "ci") {
   const jobs = createHostedBrokerCoreServices(options);
   // A second runtime build in the same warm process must not register a slot twice.
   createHostedBrokerCoreServices(options);
+  // Fields the test puts on the tracking row (each pass writes the row again).
+  let rowExtra: Record<string, unknown> = {};
+  const withRow = (extra: Record<string, unknown>) => { rowExtra = extra; };
   const pass = async (budgetMs = 1000) => {
-    await w.h.store.put({ item: { ...recoveryRowKey(TASK_ID), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0 } });
+    await w.h.store.put({ item: { ...recoveryRowKey(TASK_ID), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0, ...rowExtra } });
     return jobs["merge-tracking"].pass({ budgetMs });
   };
   const rows = async () => (await w.h.store.query({ pk: dispatchPartition(ORG) })).items;
   const refresh = () => jobs["session-sweep"].pass({ budgetMs: 1000 });
   const summary = () => w.h.store.get(agentSessionKey(ORG, SESSION, "META"));
   const events = async () => (await w.h.store.query({ pk: agentSessionKey(ORG, SESSION, "META").pk, sk: { op: "beginsWith", prefix: "EVENT#" } })).items;
-  return { ...w, pr, pass, rows, refresh, summary, events };
+  return { ...w, pr, pass, withRow, rows, refresh, summary, events };
 }
 
 it("hosted failing CI queues exactly one counted implementation with its evidence", async () => {
@@ -77,8 +83,10 @@ it.each(["conflict", "behind"] as const)("hosted %s queues one sync and spends o
 
 it.each(["ci", "conflict"] as const)("hosted %s stops at its existing paid fix-round cap without dispatch", async (kind) => {
   const w = await world(kind);
-  const fixRounds = { ci: CI_FIX_ROUNDS_MAX, conflict: 2, feedbackAuto: 0 };
+  const fixRounds = { ci: CI_FIX_ROUNDS_MAX, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 };
   await w.world.setWorkflow({ fixRounds });
+  // PR-SYNC-3: the conflict limit is the backstop counted from the tracking row's history (the stored count only saturates at 2).
+  if (kind === "conflict") w.withRow({ conflictRuns: backstopRuns(w.world.prs[0]!) });
   await w.pass();
   expect((await w.world.task()).workflow).toMatchObject({ state: "BLOCKED", fixRounds });
   expect(await w.rows()).toHaveLength(0);
@@ -166,7 +174,8 @@ it.each(["conflict", "behind"] as const)("serves hosted %s branch-sync state and
 it.each(["ci", "conflict"] as const)("hosted %s stop emits a person message and uses the existing inbox writer once", async (kind) => {
   const w = await world(kind);
   await w.refresh(); // Prime a summary, as the hosted projector does before CI finishes.
-  await w.world.setWorkflow({ fixRounds: { ci: 3, conflict: 2, feedbackAuto: 0 } });
+  await w.world.setWorkflow({ fixRounds: { ci: 3, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } });
+  if (kind === "conflict") w.withRow({ conflictRuns: backstopRuns(w.world.prs[0]!) });
   await w.pass();
   const workflow = (await w.world.task()).workflow;
   expect(workflowMessage({ taskId: TASK_ID, workflow })?.text).toContain(workflow.blockReason);

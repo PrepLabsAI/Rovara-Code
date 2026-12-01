@@ -125,7 +125,7 @@ export async function openDirectory(absolute: string): Promise<HeldDirectory> {
   return held(current, absolute);
 }
 
-/** Reads the small regular file `name` of `directory` (no symlink at its path, a size limit); `undefined` when absent. */
+/** Reads the small regular file `name` of `directory` (no symlink at its path, a size limit that holds for the bytes actually read, not only for the size seen first); `undefined` when absent. */
 export async function readFileIn(directory: HeldDirectory, name: string, limit: number): Promise<Buffer | undefined> {
   let handle;
   try {
@@ -139,7 +139,18 @@ export async function readFileIn(directory: HeldDirectory, name: string, limit: 
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > limit) throw notPlain(join(directory.path, name));
-    return await handle.readFile();
+    // The read itself is capped too: a file that grows after the size was looked at (a process still running beside the worker) is refused once it passes the limit, never read whole.
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(Math.min(1 << 20, limit + 1 - total));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit) throw notPlain(join(directory.path, name));
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total);
   } finally {
     await handle.close();
   }

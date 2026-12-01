@@ -40,7 +40,13 @@ export const DURATION_MIN_SAMPLES = 5;
 export const PARALLEL_PARTS_MAX = 3;
 
 export const CI_FIX_ROUNDS_MAX = 3;
+/**
+ * The range of the STORED count of conflict fix rounds (`fixRounds.conflict`): unchanged since before PR-SYNC-3, so an older release reads every workflow a newer one stores. The count saturates here; it is no longer a limit
+ * (conflict fixes stop on no progress, core/branch-sync/conflict-progress.ts). The hidden backstop is `CONFLICT_ROUNDS_BACKSTOP`, counted from the tracking row's conflict history.
+ */
 export const CONFLICT_ROUNDS_MAX = 2;
+/** A hidden backstop, not a rule (PR-SYNC-3): a task that has begun this many conflict rounds is a bug, and is logged as one. */
+export const CONFLICT_ROUNDS_BACKSTOP = 6;
 export const FEEDBACK_AUTO_ROUNDS_MAX = 3;
 /** A hidden backstop, not a rule (PR-SYNC-1): the real limits are the quiet wait, the green base, the idle pause and the per-repository limit. A pull request that reaches it is a bug, and is logged as one. */
 export const BRANCH_SYNCS_PER_DAY_MAX = 10;
@@ -364,8 +370,19 @@ export function isCiFixRetryReason(reason: string | undefined): boolean {
 export const BRANCH_WORKFLOW_FILES_MESSAGE = "The base branch changed CI workflow files, which Rovara can't push. Update the branch on GitHub.";
 /** What the owner reads when the conflict rounds are used up and the branch still conflicts. */
 export const BRANCH_CONFLICT_STOP_PREFIX = "The branch still conflicts with ";
-export function branchConflictStopMessage(base: string): string {
-  return `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"} after ${String(CONFLICT_ROUNDS_MAX)} tries. Resolve it on GitHub or close the task.`;
+/** Why Rovara stopped fixing a conflict: the backstop of rounds was reached, the same files conflicted again after Rovara fixed them twice, or Rovara's fix failed the project's checks twice. */
+export type ConflictStopWhy = "rounds" | "same_files" | "checks" | "unreadable";
+export function branchConflictStopMessage(base: string, why: ConflictStopWhy = "rounds", files: readonly string[] = []): string {
+  const name = `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"}`;
+  const resolve = "Resolve it on GitHub or close the task.";
+  if (why === "same_files") {
+    const shown = files.slice(0, 3).map(ciCheckName).filter((file) => file !== "").join(", ");
+    return `${name} in the same files${shown === "" ? "" : ` (${shown})`} after Rovara fixed it twice. ${resolve}`;
+  }
+  if (why === "checks") return `${name}: Rovara's fix failed the project's checks twice. ${resolve}`;
+  // The history of its rounds could not be read or kept (fail closed: no paid round without knowing whether the fixes are making progress).
+  if (why === "unreadable") return `${name}: Rovara can't check whether its fixes are making progress, so it stopped. ${resolve}`;
+  return `${name} after ${String(CONFLICT_ROUNDS_BACKSTOP)} tries. ${resolve}`;
 }
 /**
  * What the owner reads when the branch conflicts and Rovara is set to suggest: the question and the button that answers it ("Fix conflict": Retry, pressed by a person, lets Rovara resolve it). The words before
@@ -375,6 +392,9 @@ export const BRANCH_CONFLICT_ASK_PREFIX = "This pull request conflicts with ";
 export const BRANCH_CONFLICT_ASK_LEGACY_PREFIX = "The branch conflicts with ";
 export function branchConflictAskMessage(base: string): string {
   return `${BRANCH_CONFLICT_ASK_PREFIX}${ciCheckName(base) || "the base branch"}. Fix it?`;
+}
+export function isBranchConflictStopReason(reason: string | undefined): boolean {
+  return reason !== undefined && reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX);
 }
 export function isBranchConflictAskReason(reason: string | undefined): boolean {
   return reason !== undefined && (reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX) || reason.startsWith(BRANCH_CONFLICT_ASK_LEGACY_PREFIX));
@@ -553,11 +573,55 @@ export type MergeTrackingItem = z.infer<typeof MergeTrackingItemSchema>;
 
 const ReviewerNameSchema = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9_.-]{1,100})?$/);
 
+/**
+ * PR-SYNC-3 (step 4, owner 2026-11-30): "Keep pull requests up to date", per project. `when_needed` (the default, and what a project with no value has): Rovara fixes conflicts and updates a branch before the merge.
+ * `never`: "You update branches on GitHub. Rovara tells you when one conflicts." A person's "Update now" and a "Fix conflict" go-ahead still work. The value is stored BESIDE the code settings (an attribute of the same record, only
+ * for `never`), never inside `settings`: an older release reads `settings` with a strict schema and ignores the attribute. The only rollback effect is that an older release's save of the code settings drops the attribute.
+ */
+export const KEEP_UP_TO_DATE_VALUES = ["when_needed", "never"] as const;
+export const KeepUpToDateSchema = z.enum(KEEP_UP_TO_DATE_VALUES);
+export type KeepUpToDate = z.infer<typeof KeepUpToDateSchema>;
+/** The setting of a project's code settings, with the default for a project that has none saved. */
+export const keepUpToDateOf = (settings: { keepUpToDate?: KeepUpToDate | undefined }): KeepUpToDate => settings.keepUpToDate ?? "when_needed";
+
+/**
+ * PR-SYNC-3b (owner Q2, option c): the files of a project Rovara regenerates itself when a merge of the base conflicts in nothing else ("Regenerate lockfile command"). Only the paths the project lists, in a repository
+ * of the project; the command is the project's own (`command`, an argument list, never a shell line) or, when it names none, the built-in table by file name (`LOCKFILE_COMMANDS`: npm, pnpm, yarn, uv; install scripts off).
+ * Changing the list is the Rovara website's (it makes Rovara run a command on its own). Stored beside the code settings, not inside them (see keepUpToDate).
+ */
+export const LOCKFILE_REGENERATION_MAX = 16;
+const LockfilePathSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*$/u).refine((path) => path.split("/").every((part) => part !== "." && part !== ".."), "a path inside the repository");
+export const LockfileRegenerationEntrySchema = z
+  .object({
+    repository: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u), path: LockfilePathSchema,
+    command: z.array(z.string().min(1).max(200)).min(1).max(12).refine((argv) => !SHELL_PROGRAMS.has((argv[0] ?? "").split("/").at(-1)?.toLowerCase() ?? ""), "an argument list for one program, not a shell line").optional(),
+  })
+  .strict();
+export type LockfileRegenerationEntry = z.infer<typeof LockfileRegenerationEntrySchema>;
+export const LockfileRegenerationListSchema = z.array(LockfileRegenerationEntrySchema).max(LOCKFILE_REGENERATION_MAX).refine((entries) => new Set(entries.map((entry) => `${entry.repository}\n${entry.path}`)).size === entries.length, "names the same file twice");
+/** Programs that read a line of text as a program (a shell): a project's own `command` must be an argument list for one program, never a shell line. */
+const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"]);
+/** The built-in table, by file name: no install script runs, only the lock is brought up to date from the manifests. `yarn` is Yarn 2 and later; Yarn 1 has no such mode and falls back to the fix round. */
+export const LOCKFILE_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  "package-lock.json": ["npm", "install", "--package-lock-only", "--ignore-scripts"],
+  // `--ignore-pnpmfile`: the repository's `.pnpmfile.cjs` hooks would otherwise run (documented pnpm flag; a pnpm that does not know it fails, and the fix round takes the conflict).
+  "pnpm-lock.yaml": ["pnpm", "install", "--lockfile-only", "--ignore-scripts", "--ignore-pnpmfile"],
+  "yarn.lock": ["yarn", "install", "--mode=update-lockfile", "--ignore-scripts"],
+  // `--no-build`: uv would otherwise build source distributions (running their build backends) to read their metadata; a package that has none to read without one fails, and the fix round takes it.
+  "uv.lock": ["uv", "lock", "--no-build"],
+};
+/** The command that regenerates a listed file: the project's own, else the table's by file name, else none (the file is not regenerated: the fix round handles it). */
+export function lockfileCommandOf(entry: Pick<LockfileRegenerationEntry, "path" | "command">): readonly string[] | undefined {
+  return entry.command ?? LOCKFILE_COMMANDS[entry.path.split("/").at(-1) ?? ""];
+}
+
 export const CodeSettingsSchema = z
   .object({
     allowSelfApproval: z.boolean(),
     mergeMethod: z.enum(["squash", "merge"]),
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX),
+    keepUpToDate: KeepUpToDateSchema.optional(),
+    regenerateLockfiles: LockfileRegenerationListSchema.optional(),
     revision: CountSchema,
   })
   .strict();
@@ -576,6 +640,8 @@ export const CodeSettingsBodySchema = z
     allowSelfApproval: z.boolean().optional(),
     mergeMethod: z.enum(["squash", "merge"]).optional(),
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX).refine((names) => new Set(names.map((name) => name.toLowerCase())).size === names.length, "names the same reviewer twice").optional(),
+    keepUpToDate: KeepUpToDateSchema.optional(),
+    regenerateLockfiles: LockfileRegenerationListSchema.optional(),
   })
   .strict();
 export type CodeSettingsBody = z.infer<typeof CodeSettingsBodySchema>;

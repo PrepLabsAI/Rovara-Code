@@ -3,7 +3,7 @@
 // so the card and the timeline never disagree. Fixed words only: the base's name and the conflicting files' names (repository text, cleaned) are the only things put in.
 import {
   BRANCH_CONFLICT_STOP_PREFIX, BRANCH_SYNC_IDLE_DAYS, BRANCH_SYNC_PENDING_WAIT_MINUTES, BRANCH_SYNC_QUIET_MINUTES, BRANCH_WORKFLOW_FILES_MESSAGE, BRANCH_SYNC_UNSURE_MESSAGE, baseBranchFailingMessage,
-  isBranchConflictAskReason, isBranchSyncGiveUpReason, redactText, type MergeTrackingItem, type WorkflowSnapshot,
+  isBranchConflictAskReason, isBranchConflictStopReason, isBranchSyncGiveUpReason, redactText, type MergeTrackingItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { BranchNote } from "./branch-note.js";
 import type { SyncHold } from "./sync-rules.js";
@@ -52,6 +52,10 @@ function namesOf(note: BranchNote | undefined): string | undefined {
   return more === 0 ? files.join(", ") : `${files.join(", ")} and ${String(more)} more`;
 }
 
+/** A conflict Rovara asks about first: the project chose to update branches by hand ("Keep pull requests up to date: never") or the agent is set to suggest. */
+const conflictGoAheadWords = (base: string, note: BranchNote | undefined): string =>
+  note?.keepUpToDate === "never" ? `Conflicts with ${base}. You update branches on GitHub, so Rovara waits for your go-ahead to fix it.` : `Conflicts with ${base}. Rovara waits for your go-ahead to fix it.`;
+
 /** The stop at the conflict rounds: how many files, which ones, and that it is a person's. */
 function conflictNeedsYou(base: string, note: BranchNote | undefined): string {
   const names = namesOf(note);
@@ -69,7 +73,7 @@ type Ctx = { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined;
  */
 function stoppedStatus(ctx: Ctx, reason: string): BranchStatus | undefined {
   const { base, approval } = ctx;
-  if (isBranchConflictAskReason(reason)) return ctx.conflicted ? { kind: "conflict_go_ahead", text: `Conflicts with ${base}. Rovara waits for your go-ahead to fix it.${approval}`, updateNow: true } : undefined;
+  if (isBranchConflictAskReason(reason)) return ctx.conflicted ? { kind: "conflict_go_ahead", text: `${conflictGoAheadWords(base, ctx.note)}${approval}`, updateNow: true } : undefined;
   if (reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX)) return ctx.conflicted ? { kind: "conflict_needs_you", text: conflictNeedsYou(base, ctx.note), updateNow: false } : undefined;
   return otherStopStatus(ctx, reason);
 }
@@ -117,7 +121,8 @@ function leftToPerson(ctx: Ctx): BranchStatus | undefined {
 /** What a person's block or a wait says, in order: a stop that needs a person, an update under way, an update held. */
 function waitingStatus(ctx: Ctx): BranchStatus | undefined {
   const { workflow, note } = ctx;
-  const reason = workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" ? workflow.blockReason : undefined;
+  // A conflict stop is also the block of a conflict fix that failed the project's checks twice (it stays at the check step).
+  const reason = workflow?.state === "BLOCKED" && (workflow.stage === "WAIT_FOR_MERGE" || isBranchConflictStopReason(workflow.blockReason)) ? workflow.blockReason : undefined;
   return (reason === undefined ? undefined : stoppedStatus(ctx, reason)) ?? runningStatus(ctx) ?? (note?.hold === undefined ? undefined : heldStatus(ctx, note.hold));
 }
 
@@ -136,6 +141,7 @@ export function branchStatusOf(input: { item: BranchStatusItem; workflow: Branch
   if (left !== undefined) return left;
   const waiting = waitingStatus(ctx);
   if (waiting !== undefined) return waiting;
+  if (conflicted && note?.keepUpToDate === "never") return { kind: "conflict_go_ahead", text: conflictGoAheadWords(base, note), updateNow: false };
   if (conflicted) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${ctx.approval}`, updateNow: false };
   return behindStatus(ctx);
 }
@@ -143,6 +149,8 @@ export function branchStatusOf(input: { item: BranchStatusItem; workflow: Branch
 /** A branch that is only behind. Whether the base needs it up to date is part of what the line says and of the button: where it is not known (no note for this head yet) the line says only how far behind it is, and offers nothing. */
 function behindStatus(ctx: Ctx): BranchStatus {
   const required = ctx.note?.required;
-  const says = required === true ? ` Rovara updates it when you merge.${ctx.mayApproval}` : required === false ? " It can merge as it is." : "";
+  // "Never": the project updates branches by hand; the button (and the Merge press) still asks Rovara to.
+  const merge = ctx.note?.keepUpToDate === "never" ? ` You update branches on GitHub; Rovara won't update it on its own.${ctx.mayApproval}` : ` Rovara updates it when you merge.${ctx.mayApproval}`;
+  const says = required === true ? merge : required === false ? " It can merge as it is." : "";
   return { kind: "behind", text: `${behindWords(ctx.note, ctx.base)}${says}`, updateNow: required === true && !ctx.blocked };
 }
