@@ -214,11 +214,15 @@ place; this records what it is, so a change to any piece can be made deliberatel
   reused). Production (`none`) builds and passes nothing. The release host's kernel (CodeBuild, Linux before 5.9) does not
   report `Seccomp_filters` in `/proc/<pid>/status`, so the release, and only the release, runs the smoke with
   `--allow-kernel-without-seccomp-filter-count`: Chromium still starts with its own sandbox under the pinned profile, and
-  every renderer must be in its own PID namespace and user namespace, distinct from the browser, with a seccomp filter
-  attached; only the filter count is not read, and the release log then carries a `SANDBOX-ATTESTATION-PARTIAL:` line. A
+  every renderer must be in its own PID namespace and user namespace, distinct from the browser; no seccomp fact is
+  verified there (the filter count cannot be read, and the container's own profile gives every process a filter), and the
+  release log then carries a `SANDBOX-ATTESTATION-PARTIAL:` line saying so. A
   kernel that reports the count is judged in full even with the flag. The worker checks the full facts before every
   browser run (`executor/run.ts`: `chromium-sandbox-unverifiable` or `chromium-unsandboxed` refuse the run), so nothing a
   worker enforces is weakened. CI and `test-deploy` stay strict.
+  The executor step never fails the release: if its build or smoke fails for any reason, nothing is pushed, the runtime
+  keeps its deployed `ExecutorImageUri`, and the log carries a loud `EXECUTOR-NOT-UPDATED:` banner with the reason. When
+  the deployed executor is the arm64-only image, x86 workers stay without a browser executor until a release builds it.
 - **The npm package.** `@preplabsai/rovara-code`, owned by the `preplabsai` npm organization
   (publishing needs an owner or developer role there; GitHub access does not grant it). Version
   0.1.0 was published by hand from the tag's commit, because npm trusted publishing can only be

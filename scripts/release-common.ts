@@ -459,7 +459,7 @@ const toolchainSmoke = () => import("./worker-toolchain-smoke.js");
  * error says how to fix the Docker VM.
  *
  * `kernelMayLackFilterCount` is for the release host only (CodeBuild's kernel is older than Linux 5.9 and does not report `Seccomp_filters`): the smoke then
- * judges the sandbox on everything that kernel does show, and when it had to leave the filter count out it says so, here, in the release log. CI and test-deploy
+ * judges only the namespaces (no seccomp fact), and when it had to leave the filter count out it says so, here, in the release log. CI and test-deploy
  * never pass it; a kernel that reports the count is judged in full either way; the worker judges the full facts on every browser run.
  */
 export async function smokeTestExecutor(runner: Runner, image: string, options: { kernelMayLackFilterCount?: boolean } = {}): Promise<void> {

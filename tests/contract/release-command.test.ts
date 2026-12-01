@@ -292,9 +292,67 @@ describe("executor image release", () => {
     ["one linux/arm64 image", { kind: "image", architecture: "arm64" } as const, /deployed executor image is linux\/arm64, not linux\/amd64/u],
   ])("never reuses %s: it builds a linux/amd64 executor instead", async (_name, manifest, reason) => {
     const { runner, calls } = fakeRunner(manifest);
-    await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", runtime(deployedExecutor))).rejects.toThrow(/BUILD/u);
+    // The build is asked for (and here fails at its first command): the release goes on with the deployed executor, loudly.
+    await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", runtime(deployedExecutor))).resolves.toBeUndefined();
     expect(output()).toMatch(reason);
+    expect(output()).toMatch(/EXECUTOR-NOT-UPDATED: .*BUILD/u);
     expect(calls.some((call) => call[0] === "docker")).toBe(true);
+  });
+
+  /** A runner that gets through a whole build: an x86 Docker host, an amd64 image, a smoke run that answers `smoke`, an immutable repository and a push. */
+  function buildingRunner(smoke: { status: number; stdout: string; stderr: string }) {
+    const calls: string[][] = [];
+    const digest = `sha256:${"e".repeat(64)}`;
+    let pushed = false;
+    const result = (status: number, stdoutText = "", stderr = "") => ({ status, stdout: stdoutText, stderr });
+    const runner = {
+      aws(args: readonly string[]) {
+        calls.push(["aws", ...args]);
+        if (args[0] === "ecr" && args[1] === "describe-repositories") return result(0, "IMMUTABLE\n");
+        if (args[0] === "ecr" && args[1] === "describe-images") {
+          if (args[args.indexOf("--image-ids") + 1]?.startsWith("imageTag=") && !pushed) return result(254, "", "ImageNotFoundException");
+          return result(0, `${digest}\n`);
+        }
+        if (args[0] === "ecr" && args[1] === "get-login-password") return result(0, "password");
+        throw new Error(`unexpected aws ${args.join(" ")}`);
+      },
+      capture(command: string, args: readonly string[]) {
+        calls.push([command, ...args]);
+        if (command === "docker" && args[0] === "info") return result(0, "x86_64\n");
+        if (command === "docker" && args[0] === "image") return result(0, "linux/amd64\n");
+        if (command === "docker" && args[0] === "run") return smoke;
+        throw new Error(`unexpected ${command} ${args.join(" ")}`);
+      },
+      run(command: string, args: readonly string[]) {
+        calls.push([command, ...args]);
+        if (command === "docker" && args[0] === "push") pushed = true;
+        return "";
+      },
+    };
+    return { runner: runner as unknown as Runner, calls, digest };
+  }
+
+  it("a smoke test that fails never fails the release: nothing is pushed, no executor is passed to the runtime, and the log says EXECUTOR-NOT-UPDATED with the reason", async () => {
+    const { runner, calls } = buildingRunner({ status: 1, stdout: "", stderr: "chromium smoke failed: /proc/20/status does not report Seccomp_filters\n" });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const noReuse = parseProductionReleaseArgs([], {});
+    await expect(releaseExecutorImage(runner, noReuse, repositoryUri, "8dfd5856e382", runtime(deployedExecutor))).resolves.toBeUndefined();
+    expect(output()).toMatch(/!{50}\nEXECUTOR-NOT-UPDATED: executor image smoke test failed/u);
+    expect(output()).toContain(`keeps its deployed executor, ${deployedExecutor}`);
+    expect(output()).toMatch(/arm64-only/u);
+    expect(calls.filter((call) => call[0] === "docker" && ["push", "login", "tag"].includes(call[1]!))).toEqual([]);
+    expect(calls.some((call) => call[0] === "aws" && call[2] === "get-login-password")).toBe(false);
+  });
+
+  it("a smoke test that passes (in full or with the partial notice) pushes and returns the digest image, with no warning", async () => {
+    for (const smokeOutput of ["chromium ok (sandboxed)\n", "SANDBOX-ATTESTATION-PARTIAL: kernel 4.14 does not report Seccomp_filters\n"]) {
+      stdout.mockClear();
+      const { runner, calls, digest } = buildingRunner({ status: 0, stdout: smokeOutput, stderr: "" });
+      await expect(releaseExecutorImage(runner, parseProductionReleaseArgs([], {}), repositoryUri, "8dfd5856e382", runtime(deployedExecutor))).resolves.toBe(`${repositoryUri}@${digest}`);
+      expect(output()).not.toContain("EXECUTOR-NOT-UPDATED");
+      expect(calls.some((call) => call[0] === "docker" && call[1] === "push")).toBe(true);
+      expect(output().includes("SANDBOX-ATTESTATION-PARTIAL")).toBe(smokeOutput.startsWith("SANDBOX"));
+    }
   });
 
   it("builds the executor from its own Dockerfile for linux/amd64, and every file that Dockerfile copies is one of its inputs", () => {

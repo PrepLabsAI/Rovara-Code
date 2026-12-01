@@ -9,7 +9,7 @@ import { launchLocalChromium } from "./local-browser.js";
 // Proves the image's Chromium starts as the unprivileged user without any network, with its own sandbox on (the container must run under the pinned
 // seccomp profile): the renderers must show their own seccomp filter and namespaces, then load a data URL, read it back, exit.
 // The one exception, only when the caller passes the flag (the release's CodeBuild host, a kernel before Linux 5.9 without `Seccomp_filters`): the filter COUNT cannot be read there, so
-// it is not, the rest is still judged (namespaces, a filter attached) and the output says so. A kernel that reports the count is always judged in full. The worker judges the full
+// it is not, only the namespaces are judged (every renderer in its own PID and user namespace) and the output says no seccomp fact was verified. A kernel that reports the count is always judged in full. The worker judges the full
 // facts on every browser run (executor/run.ts), whatever the release saw.
 const allowKernelWithoutFilterCount = process.argv.includes(SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG);
 const downloads = await mkdtemp(join(tmpdir(), "rovara-smoke-"));
@@ -37,7 +37,8 @@ try {
   await connected.close();
   if (text !== "ok") throw new Error(`unexpected page text: ${String(text)}`);
   process.stdout.write(partial
-    ? `SANDBOX-ATTESTATION-PARTIAL: kernel ${release()} does not report Seccomp_filters (Linux 5.9 or newer does). Chromium started with its own sandbox under the pinned seccomp profile and every renderer is in its own PID and user namespace with a seccomp filter; the filter count was NOT verified here. The worker verifies the full facts on every browser run and refuses the run otherwise.\n`
+    ? `SANDBOX-ATTESTATION-PARTIAL: kernel ${release()} does not report Seccomp_filters (Linux 5.9 or newer does). Chromium started with its own sandbox under the pinned seccomp profile and every renderer is in its own PID and user namespace; NO seccomp fact was verified here (neither the filter count nor Chromium's own filter). The worker verifies the full facts on every browser run and refuses the run otherwise.
+`
     : "chromium ok (sandboxed)\n");
   process.exitCode = 0;
 } catch (error) {

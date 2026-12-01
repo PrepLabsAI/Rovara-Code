@@ -104,7 +104,7 @@ export const SECCOMP_FILTERS_UNREPORTED = "seccomp-filters-unreported";
 /** The `smoke.js` argument that tolerates exactly that missing line (the release host's kernel), and nothing else: see `attestNamespacesWithoutFilterCount`. */
 export const SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG = "--allow-kernel-without-seccomp-filter-count";
 
-type ProcessStatus = Readonly<{ nsPidDepth: number; seccompFilters: string | undefined; seccompMode: string | undefined; uidMap: string }>;
+type ProcessStatus = Readonly<{ nsPidDepth: number; seccompFilters: string | undefined; uidMap: string }>;
 
 async function readProcessStatus(pid: number, procRoot: string): Promise<ProcessStatus> {
   const read = async (file: string): Promise<string> => {
@@ -116,7 +116,7 @@ async function readProcessStatus(pid: number, procRoot: string): Promise<Process
   const nspid = line("NSpid");
   if (nspid === undefined || !/^\d+(\s+\d+)*$/.test(nspid)) throw new Error(`${procRoot}/${pid}/status does not report NSpid`);
   const uidMap = (await read("uid_map")).trim().split("\n").map((row) => row.trim().split(/\s+/).join(" ")).join(";");
-  return { nsPidDepth: nspid.split(/\s+/).length, seccompFilters: line("Seccomp_filters"), seccompMode: line("Seccomp"), uidMap };
+  return { nsPidDepth: nspid.split(/\s+/).length, seccompFilters: line("Seccomp_filters"), uidMap };
 }
 
 /**
@@ -193,10 +193,10 @@ export type NamespacesOnlyInput = Readonly<{ cdpEndpoint: string; browserPid: nu
 
 /**
  * The smoke check's answer on a kernel that does not report `Seccomp_filters` (the release CodeBuild host, Linux before 5.9), where the full evaluation cannot be made.
- * It judges what such a kernel does show with the same evaluator, and only the filter count is not known: every renderer must be distinct from the browser, in a PID
- * namespace and a user namespace of its own, and carry a seccomp filter (`Seccomp: 2`; the browser's is the container's profile). A count of 1 stands for "a filter is
- * attached" and 0 for "none", the browser is held at 0, so the evaluator's count rule reduces to that. Nothing returned here is ever written as an attestation: the worker's
- * own run (executor/run.ts) judges the full facts on every browser run and refuses one it cannot read. Settles like `attestWhenSettled`; returns the last verdict seen.
+ * It judges the namespaces and nothing about seccomp: every renderer must be distinct from the browser, in a PID namespace and a user namespace of its own, which
+ * only Chromium's own sandbox gives a renderer. No seccomp fact is verified, because none can be read: `Seccomp: 2` is not evidence here (the container's profile gives
+ * the browser and every renderer that mode), so it is not looked at. Nothing returned here is ever written as an attestation: the worker's own run (executor/run.ts)
+ * judges the full facts on every browser run and refuses one it cannot read. Settles like `attestWhenSettled`; returns the last verdict seen.
  */
 export async function attestNamespacesWithoutFilterCount(input: NamespacesOnlyInput, options: Readonly<{ settleMs: number; pollMs?: number }>): Promise<ChromiumSandboxVerdict> {
   const lister = input.listProcesses === undefined ? openChromiumProcessLister(input.cdpEndpoint, input.signal, Math.max(1_000, options.settleMs)) : null;
@@ -211,18 +211,19 @@ export async function attestNamespacesWithoutFilterCount(input: NamespacesOnlyIn
   } finally { await lister?.close(); }
 }
 
-/** One look: what `/proc` shows for the browser and each listed renderer, as facts with the filter count replaced as described above, judged by the one evaluator. */
+/** One look: the PID namespace depth and user namespace of the browser and of each listed renderer. */
 async function judgeNamespaces(listing: ChromiumProcessListing, input: NamespacesOnlyInput): Promise<ChromiumSandboxVerdict> {
   const procRoot = input.procRoot ?? "/proc";
-  const facts = async (pid: number, renderer: boolean): Promise<ChromiumSandboxProcess> => {
-    const status = await readProcessStatus(pid, procRoot);
-    return { pid, nsPidDepth: status.nsPidDepth, uidMap: status.uidMap, seccompFilters: renderer && status.seccompMode === "2" ? 1 : 0 };
-  };
-  const browser = await facts(listing.browserPid ?? input.browserPid, false);
-  const renderers: ChromiumSandboxProcess[] = [];
+  const facts = async (pid: number) => ({ pid, ...(await readProcessStatus(pid, procRoot)) });
+  const browser = await facts(listing.browserPid ?? input.browserPid);
+  const renderers: Awaited<ReturnType<typeof facts>>[] = [];
   for (const pid of listing.rendererPids) {
-    try { renderers.push(await facts(pid, true)); }
+    try { renderers.push(await facts(pid)); }
     catch (error) { if ((error as { code?: string }).code !== "ENOENT") throw error; }
   }
-  return evaluateChromiumSandbox({ schemaVersion: "e2e-executor-chromium-sandbox/v1", runId: "00000000-0000-4000-8000-000000000000", groupId: "smoke", browser, renderers });
+  if (renderers.length === 0) return { sandboxed: false, reason: "no-renderer-observed" };
+  if (new Set(renderers.map((renderer) => renderer.pid)).size !== renderers.length || renderers.some((renderer) => renderer.pid === browser.pid)) return { sandboxed: false, reason: "renderer-list-is-not-distinct-from-the-browser" };
+  if (renderers.some((renderer) => renderer.nsPidDepth <= browser.nsPidDepth)) return { sandboxed: false, reason: "renderer-shares-pid-namespace" };
+  if (renderers.some((renderer) => renderer.uidMap === browser.uidMap)) return { sandboxed: false, reason: "renderer-shares-user-namespace" };
+  return { sandboxed: true };
 }

@@ -376,7 +376,8 @@ export function reusableImage(runner: Runner, options: ReleaseOptions, image: De
  * INFRA-BETA-1130: the browser executor image of an install that has one. Until now no release built it: beta's ExecutorImageUri was pushed by hand once (an arm64-only index), so its
  * x86 workers could not pull it ("optional executor image unavailable") and the machine image bake refused it. An install whose ExecutorImageUri is absent or `none` (production) gets nothing
  * and keeps its value; any other install gets the executor built for IMAGE_PLATFORM from this commit, smoke-tested and pushed like the worker (buildAndPushImage refuses another platform
- * before anything is pushed), or the deployed one reused when its inputs are unchanged AND the registry says it is IMAGE_PLATFORM (an arm-only index is never reused).
+ * before anything is pushed), or the deployed one reused when its inputs are unchanged AND the registry says it is IMAGE_PLATFORM (an arm-only index is never reused). Any failure of that
+ * (the smoke included) never fails the release: it prints EXECUTOR-NOT-UPDATED and returns undefined, so the deployed value stays.
  */
 export async function releaseExecutorImage(
   runner: Runner,
@@ -387,6 +388,19 @@ export async function releaseExecutorImage(
 ): Promise<string | undefined> {
   const deployed = runtime === undefined ? undefined : stackParameter(runtime, "ExecutorImageUri");
   if (deployed === undefined || deployed === "" || deployed === "none") return undefined;
+  // The executor is optional for a release (an install without one runs, and the machine image step is the same): a build or smoke failure must not stop every release, as #1775's
+  // unproven smoke did. Nothing is pushed on a failed smoke (buildAndPushImage smokes before it pushes), the runtime keeps `deployed`, and the log says so unmistakably.
+  try { return await buildOrReuseExecutorImage(runner, options, repositoryUri, revision); }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const banner = "!".repeat(100);
+    process.stdout.write(`\n${banner}\nEXECUTOR-NOT-UPDATED: ${reason.split("\n")[0]}\n`
+      + `The runtime keeps its deployed executor, ${deployed}; no new executor image was deployed by this release. If that image is not a single linux/amd64 image (beta's hand-pushed one is arm64-only), x86 workers cannot pull it and browser and web-API checks stay unavailable until a release builds the executor.\n${banner}\n`);
+    return undefined;
+  }
+}
+
+async function buildOrReuseExecutorImage(runner: Runner, options: ReleaseOptions & { reuseUnchangedWorker: boolean }, repositoryUri: string, revision: string): Promise<string> {
   const image = (options.reuseUnchangedWorker
     ? reusableImage(runner, options, { label: "executor", stack: RUNTIME_STACK, parameter: "ExecutorImageUri", repository: options.repository, repositoryUri, inputs: EXECUTOR_IMAGE_INPUTS })
     : undefined)

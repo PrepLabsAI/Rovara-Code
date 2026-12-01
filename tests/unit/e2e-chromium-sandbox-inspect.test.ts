@@ -254,15 +254,16 @@ describe("judging a Chromium sandbox on a kernel that does not report the seccom
     return root;
   }
 
-  it("accepts renderers in their own PID and user namespaces that carry a seccomp filter", async () => {
+  it("accepts renderers in their own PID and user namespaces; it judges nothing about seccomp, whatever mode /proc shows", async () => {
     expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldRenderer) }), [77])).toEqual({ sandboxed: true });
   });
 
-  it("negative controls: a renderer that shares the browser's namespaces, has no filter, or does not exist is refused", async () => {
+  it("negative controls: a renderer that shares the browser's namespaces, or does not exist, is refused", async () => {
     expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldContainer) }), [77])).toMatchObject({ sandboxed: false });
     expect(await run(await oldProc({ 40: old(oldContainer), 77: old({ ...oldRenderer, nspid: [77] }) }), [77])).toEqual({ sandboxed: false, reason: "renderer-shares-pid-namespace" });
     expect(await run(await oldProc({ 40: old(oldContainer), 77: old({ ...oldRenderer, uidMap: oldContainer.uidMap }) }), [77])).toEqual({ sandboxed: false, reason: "renderer-shares-user-namespace" });
-    expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldRenderer, 0) }), [77])).toEqual({ sandboxed: false, reason: "renderer-has-no-extra-seccomp-filter" });
+    // No seccomp fact is judged here (the container's own profile gives every process Seccomp: 2): a renderer in its own namespaces passes whatever mode /proc shows.
+    expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldRenderer, 0) }), [77])).toEqual({ sandboxed: true });
     expect(await run(await oldProc({ 40: old(oldContainer) }), [])).toEqual({ sandboxed: false, reason: "no-renderer-observed" });
   });
 
