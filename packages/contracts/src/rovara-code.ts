@@ -371,7 +371,7 @@ export const BRANCH_WORKFLOW_FILES_MESSAGE = "The base branch changed CI workflo
 /** What the owner reads when the conflict rounds are used up and the branch still conflicts. */
 export const BRANCH_CONFLICT_STOP_PREFIX = "The branch still conflicts with ";
 /** Why Rovara stopped fixing a conflict: the backstop of rounds was reached, the same files conflicted again after Rovara fixed them twice, or Rovara's fix failed the project's checks twice. */
-export type ConflictStopWhy = "rounds" | "same_files" | "checks";
+export type ConflictStopWhy = "rounds" | "same_files" | "checks" | "unreadable";
 export function branchConflictStopMessage(base: string, why: ConflictStopWhy = "rounds", files: readonly string[] = []): string {
   const name = `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"}`;
   const resolve = "Resolve it on GitHub or close the task.";
@@ -380,6 +380,8 @@ export function branchConflictStopMessage(base: string, why: ConflictStopWhy = "
     return `${name} in the same files${shown === "" ? "" : ` (${shown})`} after Rovara fixed it twice. ${resolve}`;
   }
   if (why === "checks") return `${name}: Rovara's fix failed the project's checks twice. ${resolve}`;
+  // The history of its rounds could not be read or kept (fail closed: no paid round without knowing whether the fixes are making progress).
+  if (why === "unreadable") return `${name}: Rovara can't check whether its fixes are making progress, so it stopped. ${resolve}`;
   return `${name} after ${String(CONFLICT_ROUNDS_BACKSTOP)} tries. ${resolve}`;
 }
 /**
@@ -590,16 +592,22 @@ export const keepUpToDateOf = (settings: { keepUpToDate?: KeepUpToDate | undefin
 export const LOCKFILE_REGENERATION_MAX = 16;
 const LockfilePathSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*$/u).refine((path) => path.split("/").every((part) => part !== "." && part !== ".."), "a path inside the repository");
 export const LockfileRegenerationEntrySchema = z
-  .object({ repository: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u), path: LockfilePathSchema, command: z.array(z.string().min(1).max(200)).min(1).max(12).optional() })
+  .object({
+    repository: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u), path: LockfilePathSchema,
+    command: z.array(z.string().min(1).max(200)).min(1).max(12).refine((argv) => !SHELL_PROGRAMS.has((argv[0] ?? "").split("/").at(-1)?.toLowerCase() ?? ""), "an argument list for one program, not a shell line").optional(),
+  })
   .strict();
 export type LockfileRegenerationEntry = z.infer<typeof LockfileRegenerationEntrySchema>;
 export const LockfileRegenerationListSchema = z.array(LockfileRegenerationEntrySchema).max(LOCKFILE_REGENERATION_MAX).refine((entries) => new Set(entries.map((entry) => `${entry.repository}\n${entry.path}`)).size === entries.length, "names the same file twice");
+/** Programs that read a line of text as a program (a shell): a project's own `command` must be an argument list for one program, never a shell line. */
+const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"]);
 /** The built-in table, by file name: no install script runs, only the lock is brought up to date from the manifests. `yarn` is Yarn 2 and later; Yarn 1 has no such mode and falls back to the fix round. */
 export const LOCKFILE_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   "package-lock.json": ["npm", "install", "--package-lock-only", "--ignore-scripts"],
   "pnpm-lock.yaml": ["pnpm", "install", "--lockfile-only", "--ignore-scripts"],
   "yarn.lock": ["yarn", "install", "--mode=update-lockfile", "--ignore-scripts"],
-  "uv.lock": ["uv", "lock"],
+  // `--no-build`: uv would otherwise build source distributions (running their build backends) to read their metadata; a package that has none to read without one fails, and the fix round takes it.
+  "uv.lock": ["uv", "lock", "--no-build"],
 };
 /** The command that regenerates a listed file: the project's own, else the table's by file name, else none (the file is not regenerated: the fix round handles it). */
 export function lockfileCommandOf(entry: Pick<LockfileRegenerationEntry, "path" | "command">): readonly string[] | undefined {

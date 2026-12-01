@@ -39,7 +39,7 @@ import {
 } from "@agentx/contracts";
 import { HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
 import { HOLD_LINES, baseWords } from "./branch-status.js";
-import { repeatedConflictStop, type ConflictRun } from "./conflict-progress.js";
+import { appendConflictRun, repeatedConflictStop, type ConflictRun } from "./conflict-progress.js";
 import { BOUNDED_HOLDS, SYNC_HOLD_MAX_MS, baseFactsOf, holdOnSync, isAsked, isIdle, runningSyncItem, type BaseFacts, type SyncHold } from "./sync-rules.js";
 import { createHash } from "node:crypto";
 
@@ -79,9 +79,9 @@ export function decideBranchSync(input: { item: Pick<MergeTrackingItem, "branch"
  * What to do about a branch that conflicts with its base: try the merge (the worker finds the conflicting files and a build round resolves them) while conflict rounds are left; ask first when the
  * agent is set to suggest; stop when the rounds are used up (the stop and the ask need no machine, so they do not wait for the day's count); wait when today's merges are used up.
  */
-export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "conflictApproved">; autonomy: Autonomy; now: number; /** The conflict rounds this task has begun (conflict-progress.ts): at the backstop the conflict stops. */ roundsBegun?: number | undefined }): "sync" | "ask" | "stop" | "none" {
+export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "conflictApproved">; autonomy: Autonomy; now: number; /** The conflict rounds this task has begun (conflict-progress.ts): at the backstop the conflict stops. */ roundsBegun?: number | typeof UNREADABLE_HISTORY | undefined }): "sync" | "ask" | "stop" | "none" {
   if (input.item.branch !== "conflicted") return "none";
-  if ((input.roundsBegun ?? 0) >= CONFLICT_ROUNDS_BACKSTOP) return "stop";
+  if (input.roundsBegun === UNREADABLE_HISTORY || (input.roundsBegun ?? 0) >= CONFLICT_ROUNDS_BACKSTOP) return "stop";
   // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on. A standing ask ("Update now", the Merge press) is NOT that go-ahead: a conflict fix is paid work with its own ask and its own money check.
   if (input.autonomy === "suggest" && input.workflow.conflictApproved?.includes(input.item.headSha) !== true) return "ask";
   return syncsToday(input.item.syncs, input.now) < BRANCH_SYNCS_PER_DAY_MAX ? "sync" : "none";
@@ -169,7 +169,7 @@ export function planBranchSyncOutcome(input: {
   /** PR-SYNC-3: the earlier conflict rounds of this pull request since a person last touched the task: a conflict in the same files a third time stops, with no paid round. */
   conflictRuns?: readonly ConflictRun[] | undefined;
   /** PR-SYNC-3: how many conflict rounds this task has begun (the backstop, conflict-progress.ts). */
-  conflictRoundsBegun?: number | undefined;
+  conflictRoundsBegun?: number | typeof UNREADABLE_HISTORY | undefined;
   now: string;
 }): BranchSyncOutcome {
   const { workflow, binding, github, result } = input;
@@ -229,8 +229,22 @@ export function planBranchSyncOutcome(input: {
   return unchanged();
 }
 
+/** Whether the history of conflict rounds could be read: it fails CLOSED, so a read that fails is never mistaken for "no rounds so far". */
+export const UNREADABLE_HISTORY = "unreadable" as const;
+
+/**
+ * PR-SYNC-3: a round that begins is kept in the pull request's history BEFORE its paid fix is committed to run (a history that cannot be kept stops instead of fixing: no round that nothing counts). Anything but a
+ * conflict round passes through.
+ */
+export async function keepRoundOrStop(store: Parameters<typeof appendConflictRun>[0], taskId: string, outcome: BranchSyncOutcome, input: { workflow: WorkflowSnapshot; baseBranch: string; round: Parameters<typeof appendConflictRun>[2]; now: string }): Promise<BranchSyncOutcome> {
+  if (outcome.kind !== "conflict" || await appendConflictRun(store, taskId, input.round)) return outcome;
+  const message = branchConflictStopMessage(input.baseBranch, "unreadable");
+  return { kind: "stopped", workflow: blockWorkflowBranchSync(input.workflow, { reason: message, now: input.now }), message };
+}
+
 /** Why a conflict is not fixed again, in words: the backstop of rounds, or the same files a third time (conflict-progress.ts). Undefined: go on. */
-function conflictStopOf(roundsBegun: number | undefined, base: string, runs: readonly ConflictRun[] | undefined, conflicts: readonly string[]): string | undefined {
+function conflictStopOf(roundsBegun: number | typeof UNREADABLE_HISTORY | undefined, base: string, runs: readonly ConflictRun[] | undefined, conflicts: readonly string[]): string | undefined {
+  if (roundsBegun === UNREADABLE_HISTORY) return branchConflictStopMessage(base, "unreadable");
   if ((roundsBegun ?? 0) >= CONFLICT_ROUNDS_BACKSTOP) return branchConflictStopMessage(base);
   const repeat = repeatedConflictStop(runs ?? [], conflicts);
   return repeat?.why === "same_files" ? branchConflictStopMessage(base, "same_files", repeat.files) : undefined;
@@ -388,13 +402,26 @@ async function startOrHold(input: MergeActionInput, reason: BranchSyncReason): P
 }
 
 /** The stop of the conflict slot is the backstop of conflict rounds (the no-progress stops come from the outcome of a merge or a failed fix): reaching it is a bug, said as one. */
-function backstopBug(context: MergeActionContext, decision: string): void {
-  if (decision === "stop") context.log?.("branch_sync.backstop_reached", { bug: true, taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason: "conflict_rounds" });
+function backstopBug(context: MergeActionContext, decision: string, roundsBegun: number | typeof UNREADABLE_HISTORY): void {
+  if (decision !== "stop") return;
+  const unreadable = roundsBegun === UNREADABLE_HISTORY;
+  context.log?.(unreadable ? "branch_sync.history_unreadable" : "branch_sync.backstop_reached", { bug: !unreadable, taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason: unreadable ? "conflict_history" : "conflict_rounds" });
+}
+
+/** The conflict rounds this task has begun; a reader that is there and fails is "unreadable" (the decision stops), never zero. A spent allowance is the pass's to retry. No reader: none counted. */
+async function roundsBegunOf(context: MergeActionContext | undefined): Promise<number | typeof UNREADABLE_HISTORY> {
+  if (context?.conflictRoundsBegun === undefined) return 0;
+  try {
+    return await context.conflictRoundsBegun();
+  } catch (error) {
+    if (error instanceof Error && (error.name === TRACKING_REQUEST_CAP_ERROR_NAME || error.name === HOST_BUDGET_EXHAUSTED_ERROR_NAME)) throw error;
+    return UNREADABLE_HISTORY;
+  }
 }
 
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
 export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
-  const roundsBegun = input.item.branch === "conflicted" ? await softly(input.context?.conflictRoundsBegun, 0) : 0;
+  const roundsBegun = input.item.branch === "conflicted" ? await roundsBegunOf(input.context) : 0;
   const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: autonomyOfSlot(input), now: input.now, roundsBegun });
   if (decision !== "sync") input.context?.noteHold?.(undefined);
   if (decision === "none") {
@@ -406,8 +433,9 @@ export async function conflictDecider(input: MergeActionInput): Promise<MergeAct
   const { context } = input;
   if (context === undefined) return undefined;
   const at = iso(input.now);
-  backstopBug(context, decision);
-  const next = blockWorkflowBranchSync(input.workflow, { reason: decision === "ask" ? branchConflictAskMessage(input.item.baseBranch) : branchConflictStopMessage(input.item.baseBranch), now: at });
+  backstopBug(context, decision, roundsBegun);
+  const stop = branchConflictStopMessage(input.item.baseBranch, roundsBegun === UNREADABLE_HISTORY ? "unreadable" : "rounds");
+  const next = blockWorkflowBranchSync(input.workflow, { reason: decision === "ask" ? branchConflictAskMessage(input.item.baseBranch) : stop, now: at });
   return { slot: "conflict", workflow: next, steps: [], milestones: [{ milestone: milestone(context, at, next.blockReason ?? ""), n: next.revision }] };
 }
 

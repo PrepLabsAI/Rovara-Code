@@ -132,6 +132,16 @@ describe("the conflict slot", () => {
     expect(events[0]?.fields).toMatchObject({ bug: true, reason: "conflict_rounds" });
   });
 
+  it("S1, fail closed: a reader of the conflict history that fails stops the conflict with its own words (logged, no machine, no paid round); no reader at all counts none", async () => {
+    const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const request = (await conflictDecider(input({ itemOverrides: conflicted, ctx: { conflictRoundsBegun: async () => { throw new Error("store down"); }, log: (event, fields) => { events.push({ event, fields }); } } })))!;
+    expect(request.dispatch).toBeUndefined();
+    expect(request.workflow).toMatchObject({ state: "BLOCKED", blockReason: branchConflictStopMessage("main", "unreadable") });
+    expect(events.map((entry) => entry.event)).toEqual(["branch_sync.history_unreadable"]);
+    expect(events[0]?.fields).toMatchObject({ bug: false, reason: "conflict_history" });
+    expect((await conflictDecider(input({ itemOverrides: conflicted })))?.dispatch).toMatchObject({ kind: "SYNC" });
+  });
+
   it("with the agent set to suggest, a conflict is asked about before any machine or paid round; a go-ahead for this head lets it go on", async () => {
     const asked = (await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest" })))!;
     expect(asked.workflow).toMatchObject({ state: "BLOCKED", blockReason: branchConflictAskMessage("main") });

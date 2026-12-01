@@ -488,7 +488,7 @@ describe("what a finished merge of the base is", () => {
     previousCommit: HEAD_A, commit: MERGE, treeSha: MERGED_TREE, checks: [], codeBuildChecks: [], reconciled: false, ...overrides,
   });
   const github = (overrides: Record<string, unknown> = {}) => ({ state: "open" as const, headBranch: "agentx/00000000-0000-4000-8000-000000000001", headCommit: MERGE, headTreeSha: MERGED_TREE, parents: [HEAD_A, BASE_NEW], ...overrides });
-  const plan = (input: { askFirst?: boolean; workflow?: WorkflowSnapshot; status?: "SUCCEEDED" | "FAILED"; error?: string; result?: Record<string, unknown> | undefined; github?: ReturnType<typeof github> | undefined; baseBranch?: string; conflictRoundsBegun?: number }) =>
+  const plan = (input: { askFirst?: boolean; workflow?: WorkflowSnapshot; status?: "SUCCEEDED" | "FAILED"; error?: string; result?: Record<string, unknown> | undefined; github?: ReturnType<typeof github> | undefined; baseBranch?: string; conflictRoundsBegun?: number | "unreadable" }) =>
     planBranchSyncOutcome({ ...(input.conflictRoundsBegun === undefined ? {} : { conflictRoundsBegun: input.conflictRoundsBegun }),
       workflow: input.workflow ?? syncing(), binding, terminalStatus: input.status ?? "SUCCEEDED", ...(input.error === undefined ? {} : { terminalError: input.error }),
       result: "result" in input ? input.result as never : result(), github: "github" in input ? input.github : github(), baseBranch: input.baseBranch ?? "main",
@@ -508,6 +508,11 @@ describe("what a finished merge of the base is", () => {
     expect(outcome).toMatchObject({ kind: "asked", message: branchConflictAskMessage("main") });
     if (outcome.kind === "asked") expect(outcome.workflow).toMatchObject({ state: "BLOCKED", blockReason: outcome.message });
     expect(plan({ result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }), askFirst: false }).kind).toBe("conflict");
+  });
+
+  it("S1: a history that could not be read stops the conflict with no round (fail closed), whatever the merge reported", () => {
+    const outcome = plan({ workflow: syncing({}, "conflict"), conflictRoundsBegun: "unreadable", baseBranch: "main", result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }) });
+    expect(outcome).toMatchObject({ kind: "stopped", message: "The branch still conflicts with main: Rovara can't check whether its fixes are making progress, so it stopped. Resolve it on GitHub or close the task." });
   });
 
   it("stops with the exact text when it conflicts after the conflict rounds, naming the pull request's base branch", () => {

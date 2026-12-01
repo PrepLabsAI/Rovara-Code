@@ -94,9 +94,11 @@ async function regenerateLockfiles(input: {
   if (listed.size === 0 || input.unmerged.some((path) => !listed.has(path))) return false;
   try {
     await git(input.repositoryPath, ["checkout", "--ours", "--", ...input.unmerged]);
+    // One group of at most 15 minutes in all, however many files are listed.
+    const timeoutSeconds = Math.max(60, Math.floor(900 / input.unmerged.length));
     const readiness = input.unmerged.map((path) => {
       const argv = listed.get(path)!;
-      return { cwd: posix.normalize(posix.join(input.repositoryRoot, posix.dirname(path))), executable: argv[0]!, args: argv.slice(1), timeoutSeconds: 600 };
+      return { cwd: posix.normalize(posix.join(input.repositoryRoot, posix.dirname(path))), executable: argv[0]!, args: argv.slice(1), timeoutSeconds };
     });
     const asRun = { ...input.invocation, payload: { ...input.invocation.payload, project: { ...input.invocation.payload.project, readiness } } } as MaintainInvocation;
     const results = await runReadinessChecks(input.rootPath, asRun, input.manifest, input.readinessOptions);
@@ -111,7 +113,10 @@ async function regenerateLockfiles(input: {
     await git(input.repositoryPath, ["checkout", "--force", "-B", input.invocation.payload.headBranch, merged]);
     return true;
   } catch {
-    // Nothing was staged for the files (add comes last), so their conflict is rebuilt from the index.
+    // Nothing was staged for the files (add comes last), so their conflict is rebuilt from the index. What the command left behind is removed first (a project's own command can write anywhere): edits to tracked files that
+    // are not part of the conflict, and files it created, so the fix round starts from the merge as it was and its candidate holds nothing of the command's.
+    await git(input.repositoryPath, ["restore", "--worktree", "--ignore-unmerged", "--", "."]).catch(() => undefined);
+    await git(input.repositoryPath, ["clean", "--force", "-d", "--quiet"]).catch(() => undefined);
     await git(input.repositoryPath, ["checkout", "--merge", "--", ...input.unmerged]).catch(() => undefined);
     return false;
   }

@@ -235,6 +235,51 @@ describe("a merge that conflicts only in lockfiles the project lists", () => {
     expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
   });
 
+  it("S3: a failed command leaves nothing of its own in the workspace the fix round starts from: the files it created and its edits to tracked files are gone, the conflict is as the merge left it", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const script = "const fs=require('fs');fs.writeFileSync('junk.txt','x');fs.appendFileSync('FEATURE.md','edited by the command\\n');process.exit(3)";
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+    expect(result).toMatchObject({ conflicts: ["package-lock.json"], reconciled: true });
+    const inMarkedCommit = (await git(fixture.checkout, ["ls-tree", "-r", "--name-only", "HEAD"])).split("\n");
+    expect(inMarkedCommit).not.toContain("junk.txt");
+    expect(await git(fixture.checkout, ["show", "HEAD:FEATURE.md"])).toBe("feature\n");
+    await expect(readFile(join(fixture.checkout, "junk.txt"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toContain("<<<<<<<");
+  });
+
+  it("S2: at the moment the command runs, the first credential fetch has finished and none is outstanding, no token is in its environment or in .git, and the push credential is fetched only afterwards", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const logPath = join(fixture.root, "order.log");
+    const probePath = join(fixture.root, "probe.json");
+    const TOKEN = "TESTSECRETTOKEN0123456789";
+    await writeFile(logPath, "", "utf8");
+    const fs = await import("node:fs/promises");
+    const credentialProvider = async () => {
+      await fs.appendFile(logPath, "provider-start\n");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await fs.appendFile(logPath, "provider-end\n");
+      return { token: TOKEN };
+    };
+    const script = [
+      "const fs=require('fs'),path=require('path');",
+      `fs.appendFileSync(${JSON.stringify(logPath)},'command\\n');`,
+      "const leaks=[];const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=path.join(d,e.name);if(e.isDirectory()){if(e.name!=='objects')walk(f)}else if(fs.readFileSync(f,'utf8').includes(" + JSON.stringify(TOKEN) + "))leaks.push(f)}};",
+      "try{walk('.git')}catch(e){}",
+      `fs.writeFileSync(${JSON.stringify(probePath)},JSON.stringify({envHasToken:Object.values(process.env).some((v)=>String(v).includes(${JSON.stringify(TOKEN)})),envKeys:Object.keys(process.env).filter((k)=>/callback|capability|grant|credential/i.test(k)),gitLeaks:leaks}));`,
+      "fs.writeFileSync('package-lock.json','regenerated\\n')",
+    ].join("");
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider, ...seams, pullRequestUpdateSink: sink() });
+    expect(result.conflicts).toBeUndefined();
+    const lines = (await readFile(logPath, "utf8")).trim().split("\n");
+    const at = lines.indexOf("command");
+    expect(at).toBeGreaterThan(0);
+    const before = lines.slice(0, at);
+    expect(before.filter((line) => line === "provider-end").length, "a fetch has finished").toBeGreaterThan(0);
+    expect(before.filter((line) => line === "provider-start").length, "none outstanding").toBe(before.filter((line) => line === "provider-end").length);
+    expect(lines.slice(at + 1).filter((line) => line === "provider-start").length, "the push credential comes after the command").toBeGreaterThan(0);
+    expect(JSON.parse(await readFile(probePath, "utf8"))).toEqual({ envHasToken: false, envKeys: [], gitLeaks: [] });
+  });
+
   it("does nothing for a conflict in a file the project did not list (and for a list that names another file)", async () => {
     const fixture = await createFixture({ conflict: true, conflictFile: "README.md" });
     const base = fixture.conflictBase!;

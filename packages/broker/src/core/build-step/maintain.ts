@@ -17,9 +17,9 @@ import {
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
-import { branchSyncRequestId, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
+import { branchSyncRequestId, keepRoundOrStop, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
 import { noteConflictFiles } from "../branch-sync/branch-note.js";
-import { conflictRunsFor, noteConflictRound } from "../branch-sync/conflict-progress.js";
+import { conflictRunsFor } from "../branch-sync/conflict-progress.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
 import { riskFromFiles } from "./changed-files.js";
 import { requireRepositoryKey } from "../merge/repository-key.js";
@@ -381,8 +381,6 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 async function noteConflictOutcome(deps: TaskFlowDeps, taskId: string, kind: string, input: { repositoryId: string; number: number; head: string; paths: readonly string[] | undefined }): Promise<void> {
   if (input.paths === undefined || (kind !== "conflict" && kind !== "stopped" && kind !== "asked")) return;
   await noteConflictFiles(deps.store, taskId, { ...input, paths: input.paths });
-  // PR-SYNC-3: a round that begins is one more run in the pull request's history (a stop or an ask begins none).
-  await noteConflictRound(deps.store, taskId, kind, { ...input, paths: input.paths, at: deps.now?.().getTime() ?? Date.now() });
 }
 
 async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<void> {
@@ -424,11 +422,13 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     if (parentsFailure !== undefined || (reported !== undefined && reported.commit !== binding.expectedHeadCommit)) throw error;
   }
   // PR-SYNC-3: a conflict in the same files a third time, with no person's touch since the first of them, stops with no paid round: the earlier rounds of this pull request are read for it.
-  const outcome = planBranchSyncOutcome({
-    ...await conflictRunsFor(deps.store, task.taskId, marker, reported?.conflicts),
+  const planned = planBranchSyncOutcome({
+    ...await conflictRunsFor(deps.store, task.taskId, marker, reported?.conflicts, (event, fields) => log(deps, { event, ...fields })),
     askFirst: false, workflow, binding: { repositoryId: marker.repositoryId, number: marker.number, baseCommit: binding.baseCommit, expectedHeadCommit: binding.expectedHeadCommit },
     terminalStatus: ended.status, terminalError: ended.error, result: reported, github, baseBranch: maintenance.baseBranch, recordedBranch: maintenance.headBranch, now,
   });
+  // PR-SYNC-3: the round is kept in the history BEFORE its paid fix is committed to run: a history that cannot be kept stops instead (fail closed).
+  const outcome = await keepRoundOrStop(deps.store, task.taskId, planned, { workflow, baseBranch: maintenance.baseBranch, round: { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported?.conflicts ?? [], at: Date.parse(now) }, now });
   const milestone = (kind: "fixing" | "stuck", text: string, n: number): TransactItem[] => deps.milestones === undefined ? [] : deps.milestones.items({
     kind, orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: text.slice(0, 500),
     pullRequests: [{ repository: marker.repositoryId, number: marker.number, url: pullRequest.url }],

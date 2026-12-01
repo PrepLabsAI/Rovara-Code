@@ -13,11 +13,13 @@ describe("the command of a listed file", () => {
     expect(lockfileCommandOf({ path: "package-lock.json" })).toEqual(["npm", "install", "--package-lock-only", "--ignore-scripts"]);
     expect(lockfileCommandOf({ path: "apps/web/pnpm-lock.yaml" })).toEqual(["pnpm", "install", "--lockfile-only", "--ignore-scripts"]);
     expect(lockfileCommandOf({ path: "yarn.lock" })).toEqual(["yarn", "install", "--mode=update-lockfile", "--ignore-scripts"]);
-    expect(lockfileCommandOf({ path: "svc/uv.lock" })).toEqual(["uv", "lock"]);
+    expect(lockfileCommandOf({ path: "svc/uv.lock" })).toEqual(["uv", "lock", "--no-build"]);
     expect(lockfileCommandOf({ path: "package-lock.json", command: ["make", "lock"] })).toEqual(["make", "lock"]);
     expect(lockfileCommandOf({ path: "Cargo.lock" })).toBeUndefined();
     for (const argv of Object.values(LOCKFILE_COMMANDS)) expect(argv.every((part) => !/[\s;&|`$]/u.test(part))).toBe(true);
     expect(Object.values(LOCKFILE_COMMANDS).filter((argv) => argv[0] !== "uv").every((argv) => argv.includes("--ignore-scripts"))).toBe(true);
+    // uv has no install scripts, but it would build source distributions (their build backends) to read their metadata: its table entry says not to.
+    expect(LOCKFILE_COMMANDS["uv.lock"]).toContain("--no-build");
   });
   it("is listed only as a path inside the repository, once, at most 16 files, with a command that is an argument list", () => {
     const entry = (path: string, repository = "web") => ({ repository, path });
@@ -28,6 +30,9 @@ describe("the command of a listed file", () => {
     expect(LockfileRegenerationListSchema.safeParse([{ ...entry("a.lock"), command: "make lock" }]).success).toBe(false);
     expect(LockfileRegenerationListSchema.safeParse([{ ...entry("a.lock"), command: [] }]).success).toBe(false);
     expect(LockfileRegenerationListSchema.safeParse([{ ...entry("a.lock"), shell: true }]).success).toBe(false);
+    // A project's own command is one program with arguments, never a shell reading a line (the schema refuses the shells it knows).
+    for (const shell of ["sh", "bash", "/bin/zsh", "PowerShell.exe", "cmd"]) expect(LockfileRegenerationListSchema.safeParse([{ ...entry("a.lock"), command: [shell, "-c", "make lock"] }]).success, shell).toBe(false);
+    expect(LockfileRegenerationListSchema.safeParse([{ ...entry("a.lock"), command: ["make", "lock"] }]).success).toBe(true);
   });
 });
 

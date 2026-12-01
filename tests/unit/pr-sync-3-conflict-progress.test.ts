@@ -53,7 +53,7 @@ describe("the words and the backstop", () => {
   it("are all conflict stops of the merge wait, and the rounds are only a backstop of 6 (the stored count keeps its old range of 2)", () => {
     expect(CONFLICT_ROUNDS_MAX).toBe(2);
     expect(CONFLICT_ROUNDS_BACKSTOP).toBe(6);
-    for (const why of ["rounds", "same_files", "checks"] as const) {
+    for (const why of ["rounds", "same_files", "checks", "unreadable"] as const) {
       const text = branchConflictStopMessage("main", why, ["a.ts", "b.ts"]);
       expect(isBranchConflictStopReason(text)).toBe(true);
       expect(isBranchSyncBlockReason(text)).toBe(true);
@@ -63,12 +63,15 @@ describe("the words and the backstop", () => {
     expect(branchConflictStopMessage("main", "same_files", ["a.ts", "b.ts"])).toBe("The branch still conflicts with main in the same files (a.ts, b.ts) after Rovara fixed it twice. Resolve it on GitHub or close the task.");
     expect(branchConflictStopMessage("main", "checks")).toBe("The branch still conflicts with main: Rovara's fix failed the project's checks twice. Resolve it on GitHub or close the task.");
     expect(branchConflictStopMessage("", "checks")).toContain("the base branch");
+    expect(branchConflictStopMessage("main", "unreadable")).toBe("The branch still conflicts with main: Rovara can't check whether its fixes are making progress, so it stopped. Resolve it on GitHub or close the task.");
   });
   it("stop only at the backstop: the rounds begun so far (from the tracking row) decide, not the stored count", () => {
-    const decide = (roundsBegun?: number) => decideConflict({ item: { branch: "conflicted", syncs: { day: "2026-11-30", count: 0 }, headSha: "a".repeat(40) }, workflow: {}, autonomy: "prepare", now: Date.parse("2026-11-30T12:00:00Z"), ...(roundsBegun === undefined ? {} : { roundsBegun }) });
+    const decide = (roundsBegun?: number | "unreadable") => decideConflict({ item: { branch: "conflicted", syncs: { day: "2026-11-30", count: 0 }, headSha: "a".repeat(40) }, workflow: {}, autonomy: "prepare", now: Date.parse("2026-11-30T12:00:00Z"), ...(roundsBegun === undefined ? {} : { roundsBegun }) });
     expect(decide()).toBe("sync");
     expect(decide(2)).toBe("sync");
     expect(decide(CONFLICT_ROUNDS_BACKSTOP - 1)).toBe("sync");
     expect(decide(CONFLICT_ROUNDS_BACKSTOP)).toBe("stop");
+    // A history that could not be read is never "no rounds so far".
+    expect(decide("unreadable")).toBe("stop");
   });
 });
