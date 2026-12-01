@@ -74,6 +74,19 @@ describe("the legacy install's recorded open phase (INFRA-BETA-1130)", () => {
     expect(templates(asContext(args))).toEqual(live);
   });
 
+  it("port 80: the worker security group gets TCP 80 egress only with the open phase; production (absent) has none and a release replays nothing new", () => {
+    const http = (template: TemplateJson) => Object.values(template.Resources).filter((resource) => resource.Type === "AWS::EC2::SecurityGroupEgress"
+      && resource.Properties?.IpProtocol === "tcp" && resource.Properties.FromPort === 80 && resource.Properties.ToPort === 80);
+    const on = templates({ ...firewall, [OPEN_PHASE_CONTEXT_KEY]: OPEN_PHASE_ENABLED });
+    expect(http(on.foundation)).toHaveLength(1);
+    expect(http(on.foundation)[0]!.Properties).toMatchObject({ CidrIp: "0.0.0.0/0" });
+    const off = templates(firewall);
+    expect(http(off.foundation)).toHaveLength(0);
+    // No inline 80 rule either: the group's own egress is the one HTTPS rule it always had.
+    expect(JSON.stringify(off.foundation)).not.toMatch(/"FromPort":80[,}]/u);
+    expect(templates(asContext(foundationFirewallContext(deployed(off.foundation)))).foundation).toEqual(off.foundation);
+  });
+
   it("refuses a value other than enabled, a named environment, and an install with no DNS firewall", () => {
     expect(() => templates({ ...firewall, [OPEN_PHASE_CONTEXT_KEY]: "on" })).toThrow(/must be enabled or absent/u);
     expect(() => templates({ agentxEnv: "staging", [OPEN_PHASE_CONTEXT_KEY]: OPEN_PHASE_ENABLED })).toThrow(/only for the legacy install/u);

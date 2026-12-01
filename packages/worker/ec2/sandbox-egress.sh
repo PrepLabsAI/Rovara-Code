@@ -240,6 +240,11 @@ se_walls() {
   se_rule iptables DOCKER-USER -i rvs+ -o rvs+ -s "$SE_INNER_IP/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
   se_rule iptables DOCKER-USER -i rvs+ ! -o rvs+ -j DROP || return 1
   se_rule iptables INPUT -i rvs+ -j DROP || return 1
+  # INFRA-BETA-1130: plain http (port 80) leaves the host only through the gateway. The open phase gives the workers' security group TCP 80 egress for the gateway's sake; the build helpers' bridges
+  # (rvb*) must not use it to reach a public address directly. Only traffic LEAVING the bridge (`! -o rvb+`): with br_netfilter, frames inside one bridge also pass DOCKER-USER, and a helper on the same
+  # bridge serving port 80 must keep working. Inserted on top, so it wins over their allow rules. rvi* needs no rule: `-i rvi+ ! -o rvi+ -j DROP` already stops all of it leaving, and its port-80 helpers
+  # (the e2e sinkhole, the eval stand-in) sit inside the bridge.
+  se_rule iptables DOCKER-USER -i rvb+ ! -o rvb+ -p tcp --dport 80 -j DROP || return 1
   for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8; do
     se_rule iptables DOCKER-USER -i rvx+ -d "$range" -j DROP || return 1
   done
