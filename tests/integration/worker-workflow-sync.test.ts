@@ -235,6 +235,26 @@ describe("a merge that conflicts only in lockfiles the project lists", () => {
     expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
   });
 
+  it("is all or nothing: two listed lockfiles, the first regenerates fine and the second fails: nothing of the first is committed, the whole conflict goes to the fix round, and the workspace holds only the merge's own conflict", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "a-lock.json", moreConflictFiles: ["b-lock.json"] });
+    const ok = "require('fs').writeFileSync('a-lock.json','regenerated\\n')";
+    const bad = "process.exit(3)";
+    const result = await maintainPullRequest({
+      rootPath: fixture.root,
+      invocation: withLocks(fixture, fixture.conflictBase!, [{ path: "a-lock.json", argv: [process.execPath, "-e", ok] }, { path: "b-lock.json", argv: [process.execPath, "-e", bad] }]),
+      credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink(),
+    });
+    // Both files are reported as the conflict they are, nothing was pushed, and no merge commit holds a regenerated file.
+    expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["a-lock.json", "b-lock.json"] });
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+    for (const file of ["a-lock.json", "b-lock.json"]) {
+      expect(await readFile(join(fixture.checkout, file), "utf8"), file).toContain("<<<<<<<");
+      expect(await git(fixture.checkout, ["show", `HEAD:${file}`]), file).toContain("<<<<<<<");
+    }
+    expect((await git(fixture.checkout, ["status", "--porcelain=v1"])).trim()).toBe("");
+    expect(await parentsOf(fixture.checkout, "HEAD")).toEqual([fixture.pullRequestHead, fixture.conflictBase!]);
+  });
+
   it("S3: a failed command leaves nothing of its own in the workspace the fix round starts from: the files it created and its edits to tracked files are gone, the conflict is as the merge left it", async () => {
     const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
     const script = "const fs=require('fs');fs.writeFileSync('junk.txt','x');fs.appendFileSync('FEATURE.md','edited by the command\\n');process.exit(3)";
@@ -443,17 +463,19 @@ async function advanceBase(fixture: Fixture, file: string, content: string): Pro
   return (await git(fixture.seed, ["rev-parse", "HEAD"])).trim();
 }
 
-async function createFixture(options: { conflict?: boolean; conflictFile?: string; gates?: boolean; ignored?: boolean; extras?: boolean; failingReadiness?: boolean } = {}): Promise<Fixture> {
+async function createFixture(options: { conflict?: boolean; conflictFile?: string; moreConflictFiles?: string[]; gates?: boolean; ignored?: boolean; extras?: boolean; failingReadiness?: boolean } = {}): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), "agentx-workflow-sync-test-"));
   temporaryDirectories.push(root);
   const bare = join(root, "remote.git");
   const seed = join(root, "seed");
   const checkout = join(root, "repo", "demo");
   const conflictFile = options.conflictFile ?? "README.md";
+  /** Every file the pull request and the base both change (the first is `conflictFile`). */
+  const conflictFiles = [conflictFile, ...(options.moreConflictFiles ?? [])];
   await git(root, ["init", "--bare", "--initial-branch=main", bare]);
   await git(root, ["init", "--initial-branch=main", seed]);
-  await writeFile(join(seed, conflictFile), "initial\n", "utf8");
-  await git(seed, ["add", conflictFile]);
+  for (const file of conflictFiles) await writeFile(join(seed, file), "initial\n", "utf8");
+  await git(seed, ["add", ...conflictFiles]);
   // With `ignored`, the repository ignores dist/: the base can still track a file there (added with -f), which no `git add --all` of a workspace would pick up.
   if (options.ignored === true) {
     await writeFile(join(seed, ".gitignore"), "dist/\n", "utf8");
@@ -471,8 +493,8 @@ async function createFixture(options: { conflict?: boolean; conflictFile?: strin
   await writeFile(join(checkout, "FEATURE.md"), "feature\n", "utf8");
   await git(checkout, ["add", "FEATURE.md"]);
   if (options.conflict === true) {
-    await writeFile(join(checkout, conflictFile), "pull request version\n", "utf8");
-    await git(checkout, ["add", conflictFile]);
+    for (const file of conflictFiles) await writeFile(join(checkout, file), "pull request version\n", "utf8");
+    await git(checkout, ["add", ...conflictFiles]);
   }
   await commit(checkout, "feature");
   await git(checkout, ["push", "origin", headBranch]);
@@ -498,8 +520,8 @@ async function createFixture(options: { conflict?: boolean; conflictFile?: strin
   const fixture: Fixture = { root: await realpath(root), bare, seed, checkout, invocation, headBranch, pullRequestHead, baseCommit: preparedCommit };
   if (options.conflict === true) {
     // The base changes the same file differently.
-    await writeFile(join(seed, conflictFile), "base version\n", "utf8");
-    await git(seed, ["add", conflictFile]);
+    for (const file of conflictFiles) await writeFile(join(seed, file), "base version\n", "utf8");
+    await git(seed, ["add", ...conflictFiles]);
     // What the base brings that does not conflict: an ordinary new file, and a file under dist/ (tracked with -f when the repository ignores that folder).
     if (options.extras === true || options.ignored === true) {
       await mkdir(join(seed, "dist"), { recursive: true });
