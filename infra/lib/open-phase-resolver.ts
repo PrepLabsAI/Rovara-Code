@@ -100,3 +100,13 @@ export class OpenPhaseResolver extends Construct {
 
 /** The security group egress rules the workers need to ask the endpoint: DNS, UDP and TCP, to exactly the two addresses. (Added to the worker security group by ec2-workers.ts when the context key is set.) */
 export const OPEN_PHASE_RESOLVER_WORKER_EGRESS: ReadonlyArray<{ ipProtocol: "udp" | "tcp"; port: 53; cidrIp: string }> = EGRESS_RESOLVER_ADDRESSES.flatMap((address) => (["udp", "tcp"] as const).map((ipProtocol) => ({ ipProtocol, port: 53 as const, cidrIp: `${address}/32` })));
+
+/** The property needs the DNS firewall it sits beside (round 4, N4a): an install without one (the legacy install by default) has nothing to bypass, and switching the property on would add only the workers' DNS rules and no resolver. */
+export function assertOpenPhaseResolverHasFirewall(openPhaseResolver: boolean | undefined, firewallMode: string): void {
+  if (openPhaseResolver === true && firewallMode === "off") throw new Error("openPhaseResolver needs the DNS firewall: the legacy install must also set agentxDnsFirewall to watch or block");
+}
+
+/** Adds the resolver path to a foundation when the property is on, and does nothing otherwise (so the foundation's template is exactly what it was). */
+export function addOpenPhaseResolver(scope: Construct, openPhaseResolver: boolean | undefined, props: OpenPhaseResolverProps): void {
+  if (openPhaseResolver === true) new OpenPhaseResolver(scope, "OpenPhaseResolver", props);
+}
