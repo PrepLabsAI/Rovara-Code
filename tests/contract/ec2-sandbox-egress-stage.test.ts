@@ -2,6 +2,7 @@
 // commands. Every path the stage writes as root is replaced by a temporary one; every line that decides something runs as written. The real-Docker half (an internal network really has no route, the gateway really answers)
 // is tests/linux/worker-sandbox-egress.test.ts, which CI runs.
 import { spawnSync } from "node:child_process";
+import { EGRESS_REFUSED_PORTS } from "../../packages/contracts/src/egress-policy.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,7 +223,8 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     const index = (rule: string): number => installed.indexOf(rule);
     for (const rule of opened) for (const range of ["10.0.0.0/8", "169.254.0.0/16"]) expect(index(rule)).toBeLessThan(index(`DOCKER-USER -i rvx+ -d ${range} -j DROP`));
     expect(installed.filter((rule) => rule.includes("rvs+") && rule.endsWith("RETURN"))).toHaveLength(0);
-    expect(installed.filter((rule) => rule.includes("rvs+") && rule.endsWith("ACCEPT"))).toHaveLength(5);
+    // 53 udp+tcp, 80, 443, the replies, and (INFRA-BETA-1130) one per refused port the gateway answers with words.
+    expect(installed.filter((rule) => rule.includes("rvs+") && rule.endsWith("ACCEPT"))).toHaveLength(5 + EGRESS_REFUSED_PORTS.length);
     expect(readFileSync(h.rules6, "utf8").split("\n")).toEqual(expect.arrayContaining(["INPUT -i rvs+ -j DROP", "FORWARD -i rvs+ -j DROP", "INPUT -i rvx+ -j DROP"]));
     // The metadata block (wall_off_containers') is untouched and still on top for every container.
     expect(installed).toContain("DOCKER-USER -d 169.254.169.254/32 -j DROP");
@@ -561,7 +563,8 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     expect(drop).toBeGreaterThan(-1);
     expect(accept).toBeLessThan(drop);
     expect(installed.filter((rule) => rule.includes("rvx+") && rule.endsWith("ACCEPT"))).toHaveLength(1);
-    expect(installed.filter((rule) => rule.includes("rvs+") && rule.endsWith("ACCEPT"))).toHaveLength(5);
+    // 53 udp+tcp, 80, 443, the replies, and (INFRA-BETA-1130) one per refused port the gateway answers with words.
+    expect(installed.filter((rule) => rule.includes("rvs+") && rule.endsWith("ACCEPT"))).toHaveLength(5 + EGRESS_REFUSED_PORTS.length);
   });
 
   it("puts the old daemon.json back (and restarts Docker on it) when Docker will not run on the new one, then fails the boot", () => {
