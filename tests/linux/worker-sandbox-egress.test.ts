@@ -422,6 +422,69 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
     expect(daemon.stdout).toContain(`"dns": ["${GATEWAY_IP}"]`);
   }, 180_000);
 
+  // INFRA-BETA-1130 (#1779 review B1): plain http leaves the host only through the gateway. The build helpers' bridge (rvb*) loses port 80 when LEAVING the bridge; traffic inside one bridge keeps it,
+  // so a same-bridge helper on :80 (the e2e sinkhole and the eval stand-in sit on rvi* and serve :80) still answers. Run with bridged frames going through iptables (br_netfilter on), as on a worker,
+  // so a rule that forgot `! -o` would catch the same-bridge connection here.
+  it("port 80 leaving an rvb* bridge is dropped, while port 80 inside an rvi* or rvb* bridge still works", async () => {
+    const BRIDGE_NF = "/proc/sys/net/bridge/bridge-nf-call-iptables";
+    await sudo("modprobe", "br_netfilter");
+    const nfBefore = (await sudo("cat", BRIDGE_NF)).stdout.trim();
+    expect(nfBefore, "br_netfilter must be loaded").toMatch(/^[01]$/u);
+    await sudo("sysctl", "-q", "-w", "net.bridge.bridge-nf-call-iptables=1");
+    const suffix = randomBytes(3).toString("hex");
+    const made: string[] = [];
+    const nets: string[] = [];
+    /** The packet count of the stage's rvb port-80 rule (`iptables -S -v` prints it as `-A DOCKER-USER -i rvb+ ! -o rvb+ -p tcp -m tcp --dport 80 -c <packets> <bytes> -j DROP`). */
+    const rulePackets = async (): Promise<number> => {
+      const listed = (await sudo("iptables", "-S", "DOCKER-USER", "-v")).stdout.split("\n")
+        .find((line) => line.includes("-i rvb+ ! -o rvb+ -p tcp") && line.includes("--dport 80 ") && line.endsWith("-j DROP"));
+      expect(listed, "the stage's rvb port-80 rule").toBeDefined();
+      return Number(/-c (\d+) \d+/u.exec(listed ?? "")?.[1] ?? Number.NaN);
+    };
+    const httpServer = "require('http').createServer((_,r)=>r.end('helper')).listen(80,'0.0.0.0')";
+    const serveOn = async (network: string, name: string): Promise<string> => {
+      const started = await docker("run", "-d", "--pull=never", "--name", name, "--network", network, "--cap-drop=ALL", "--cap-add=NET_BIND_SERVICE", "--security-opt", "no-new-privileges", APP_NODE_IMAGE, "node", "-e", httpServer);
+      expect(started.code, started.stderr).toBe(0);
+      made.push(name);
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if ((await docker("exec", name, "node", "-e", connectOutcome("127.0.0.1", 80))).stdout.trim() === "open") break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      return (await docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)).stdout.trim();
+    };
+    const from = (network: string, script: string) => docker("run", "--rm", "--pull=never", "--network", network, "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000", APP_NODE_IMAGE, "node", "-e", script);
+    try {
+      const rvi = `rovara-p80-rvi-${suffix}`;
+      const rvb = `rovara-p80-rvb-${suffix}`;
+      expect((await docker("network", "create", "--internal", "-o", `com.docker.network.bridge.name=rvi${suffix}`, rvi)).code).toBe(0);
+      nets.push(rvi);
+      expect((await docker("network", "create", "-o", `com.docker.network.bridge.name=rvb${suffix}`, rvb)).code).toBe(0);
+      nets.push(rvb);
+      // rvi*: a :80 helper on the same internal bridge answers (the sinkhole / stand-in shape).
+      const rviHelper = await serveOn(rvi, `rovara-p80-rvi-helper-${suffix}`);
+      const insideRvi = await from(rvi, connectOutcome(rviHelper, 80));
+      expect(insideRvi.stdout.trim(), insideRvi.stderr).toBe("open");
+      // rvb*: a connection to a :80 helper on the same bridge never reaches the port-80 rule (it may still meet the bridge's own private-range wall, which this lane does not touch).
+      const rvbHelper = await serveOn(rvb, `rovara-p80-rvb-helper-${suffix}`);
+      const before = await rulePackets();
+      await from(rvb, connectOutcome(rvbHelper, 80));
+      expect(await rulePackets(), "same-bridge port 80 must not meet the rvb port-80 rule").toBe(before);
+      // rvb* to a public address on port 80: dropped by the rule (the control, an ordinary user bridge, reaches it).
+      const control = await onBridge(connectOutcome("1.1.1.1", 80));
+      expect(control.stdout.trim(), `control: ${control.stderr}`).toBe("open");
+      const leaving = await from(rvb, connectOutcome("1.1.1.1", 80));
+      expect(leaving.stdout.trim(), leaving.stderr).toMatch(/^(timeout|ENETUNREACH|EHOSTUNREACH)$/u);
+      expect(await rulePackets(), "the drop must be the rvb port-80 rule's").toBeGreaterThan(before);
+      // Port 443 from rvb is not this rule's business: it still leaves (the port-80 rule is narrow).
+      const https = await from(rvb, connectOutcome("1.1.1.1", 443));
+      expect(https.stdout.trim(), https.stderr).toBe("open");
+    } finally {
+      for (const name of made) await docker("rm", "--force", name);
+      for (const network of nets) await docker("network", "rm", network);
+      await sudo("sysctl", "-q", "-w", `net.bridge.bridge-nf-call-iptables=${nfBefore}`);
+    }
+  }, 180_000);
+
   // H1 of REVIEW-1: the daemon's default name server is the gateway now, which a container on the HOST network cannot reach; the worker's launcher gives it the host's resolvers with --dns.
   it("a host-network container (the worker) resolves names when given the host resolvers the stage wrote, as the launcher does", async () => {
     const written = (await sudo("cat", "/etc/agentx/worker-dns")).stdout.split("\n").filter(Boolean);
