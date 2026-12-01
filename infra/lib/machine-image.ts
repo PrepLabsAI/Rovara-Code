@@ -159,7 +159,9 @@ export class MachineImageStack extends Stack {
     });
     const distribution = new imagebuilder.CfnDistributionConfiguration(this, "Distribution", {
       name: `${prefix}-worker-machine-image`,
-      distributions: [{ region: this.region, amiDistributionConfiguration: { name: `${prefix}-worker-{{ imagebuilder:buildDate }}`, amiTags: tags } }],
+      // The L1 types amiDistributionConfiguration as plain JSON (`any`), so CDK passes its keys through unchanged: they must be CloudFormation's own names (Name, AmiTags). Lower-case keys fail
+      // CloudFormation's validation, and without AmiTags the AMI would lack rovara:purpose, so the release step would never pin it (beta cdk diff, INFRA-BETA-1130).
+      distributions: [{ region: this.region, amiDistributionConfiguration: { Name: `${prefix}-worker-{{ imagebuilder:buildDate }}`, AmiTags: tags } }],
       tags,
     });
     const pipeline = new imagebuilder.CfnImagePipeline(this, "Pipeline", {

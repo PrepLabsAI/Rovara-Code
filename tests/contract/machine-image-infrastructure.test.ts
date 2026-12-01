@@ -41,6 +41,14 @@ describe("the machine image pipeline", () => {
     expect(prop(recipe!, "Components")).toHaveLength(1);
   });
 
+  it("names the AMI and tags it rovara:purpose with CloudFormation's own keys (the L1 passes this JSON through unchanged)", () => {
+    const [distribution] = ofType("AWS::ImageBuilder::DistributionConfiguration");
+    const [entry] = prop<Array<{ AmiDistributionConfiguration: Record<string, unknown> }>>(distribution!, "Distributions");
+    expect(Object.keys(entry!.AmiDistributionConfiguration).sort()).toEqual(["AmiTags", "Name"]);
+    expect(entry!.AmiDistributionConfiguration.Name).toContain("{{ imagebuilder:buildDate }}");
+    expect(entry!.AmiDistributionConfiguration.AmiTags).toMatchObject({ "rovara:purpose": "machine-image" });
+  });
+
   it("gives the recipe and the component the same content-derived version, and publishes it for the release step", () => {
     const [component] = ofType("AWS::ImageBuilder::Component");
     const [recipe] = ofType("AWS::ImageBuilder::ImageRecipe");
