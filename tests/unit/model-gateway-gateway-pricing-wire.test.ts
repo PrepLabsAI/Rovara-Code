@@ -32,8 +32,14 @@ async function world(options: { models: unknown[]; reply?: () => ProviderRespons
     read: async (_target, path) => { w.reads.push(path); return options.list?.(path); },
   };
   const g = await productGateway({ kit, connect: false, modelLimits: { maxOutputTokens: () => 8192 }, endpoint, overrides: { prices: options.prices ?? catalogOf({}), ...(options.receipts === false ? {} : { chargeReceipts: { source: (_c, _m, resolved) => resolved } }) } });
+  // The model list is read in the background and never waited for: a call to an unregistered name (refused before any hold or send) starts the read, and this waits for it to be stored.
+  const warm = async (): Promise<void> => {
+    await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("__not-registered__"));
+    await vi.waitFor(() => expect(w.reads.length).toBeGreaterThan(0));
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => { setImmediate(r); });
+  };
   const receipts = async (): Promise<ChargeReceiptV1[]> => { const r = await g.productMeter.runCharges({ iss, cid, tid: productScope.tid }, claims.op); return r.found ? r.receipts : []; };
-  return { ...w, g, receipts };
+  return { ...w, g, receipts, warm };
 }
 const TYPED = { name: "team/typed", price: { inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000 } }; // 10 x $3/M + 5 x $15/M = 105 micros
 
@@ -83,22 +89,22 @@ describe("slice 2: priced as a catalog row, receipted as the endpoint", () => {
     expect((await w.receipts())[0]!.model.provider).toBe("endpoint");
   });
   it("a model registered by name alone is priced from the gateway's own price list, read once for all calls", async () => {
-    const w = await world({ models: [{ name: "team-llama" }], list: (path) => path === "/v1/model/info" ? info(["team-llama", 3, 15]) : undefined });
+    const w = await world({ models: [{ name: "team-llama" }], list: (path) => path === "/v1/model/info" ? info(["team-llama", 3, 15]) : undefined }); await w.warm();
     for (let i = 0; i < 2; i++) expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team-llama"))).status).toBe(200);
     expect(await taskSpent(w.g.productMeter)).toBe(210);
     expect(w.reads).toEqual(["/v1/model/info"]);
   });
   it("the gateway's price and Rovara's catalog row: the larger is used; a cheaper gateway price only with an admin's discount confirm", async () => {
     const prices = catalogOf({ "openai:team-gpt": [2_000_000, 8_000_000] }); // 10 x $2/M + 5 x $8/M = 60
-    const dear = await world({ models: [{ name: "team-gpt" }], prices, list: () => info(["team-gpt", 4, 6]) });  // larger per component: $4 in, $8 out = 40 + 40 = 80
+    const dear = await world({ models: [{ name: "team-gpt" }], prices, list: () => info(["team-gpt", 4, 6]) }); await dear.warm();  // larger per component: $4 in, $8 out = 40 + 40 = 80
     await productCall(dear.g.deps, PRODUCT_ENDPOINT_PATH, body("team-gpt")); expect(await taskSpent(dear.g.productMeter)).toBe(80);
-    const cheap = await world({ models: [{ name: "team-gpt" }], prices, list: () => info(["team-gpt", 0.5, 1]) });
+    const cheap = await world({ models: [{ name: "team-gpt" }], prices, list: () => info(["team-gpt", 0.5, 1]) }); await cheap.warm();
     await productCall(cheap.g.deps, PRODUCT_ENDPOINT_PATH, body("team-gpt")); expect(await taskSpent(cheap.g.productMeter)).toBe(60);
-    const confirmed = await world({ models: [{ name: "team-gpt", confirm: { discount: CONFIRM } }], prices, list: () => info(["team-gpt", 0.5, 1]) }); // 5 + 5 = 10
+    const confirmed = await world({ models: [{ name: "team-gpt", confirm: { discount: CONFIRM } }], prices, list: () => info(["team-gpt", 0.5, 1]) }); await confirmed.warm(); // 5 + 5 = 10
     await productCall(confirmed.g.deps, PRODUCT_ENDPOINT_PATH, body("team-gpt")); expect(await taskSpent(confirmed.g.productMeter)).toBe(10);
   });
   it("the gateway's own max_output_tokens caps the call (the smaller of it and the catalog's limit)", async () => {
-    const w = await world({ models: [{ name: "capped" }], list: () => ({ data: [{ model_name: "capped", model_info: { input_cost_per_token: usd(1), output_cost_per_token: usd(1), max_output_tokens: 50 } }] }) });
+    const w = await world({ models: [{ name: "capped" }], list: () => ({ data: [{ model_name: "capped", model_info: { input_cost_per_token: usd(1), output_cost_per_token: usd(1), max_output_tokens: 50 } }] }) }); await w.warm();
     const over = await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("capped")); // asks for 100
     expect(over.status).toBe(400); expect(w.calls).toHaveLength(0);
     expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("capped", { max_tokens: 50 }))).status).toBe(200);
@@ -148,9 +154,9 @@ describe("slice 3: an unknown price runs at the cautious rate, one call at a tim
   });
   it("a $0 price from the gateway is the cautious rate, until an admin confirms the model is free (then 1 micro, with who and when kept in the saved model)", async () => {
     const list = () => info(["free-llama", 0, 0]);
-    const unconfirmed = await world({ models: [{ name: "free-llama" }], list });
+    const unconfirmed = await world({ models: [{ name: "free-llama" }], list }); await unconfirmed.warm();
     await productCall(unconfirmed.g.deps, PRODUCT_ENDPOINT_PATH, body("free-llama")); expect(await taskSpent(unconfirmed.g.productMeter)).toBe(1_500);
-    const confirmed = await world({ models: [{ name: "free-llama", confirm: { free: CONFIRM } }], list });
+    const confirmed = await world({ models: [{ name: "free-llama", confirm: { free: CONFIRM } }], list }); await confirmed.warm();
     await productCall(confirmed.g.deps, PRODUCT_ENDPOINT_PATH, body("free-llama")); expect(await taskSpent(confirmed.g.productMeter)).toBe(1);
   });
   it("a near-zero TYPED price (the old 1-micro price) is the cautious rate unless confirmed free", async () => {
@@ -168,5 +174,34 @@ describe("slice 3: an unknown price runs at the cautious rate, one call at a tim
     const w = await world({ models: [{ name: "mine" }], list: () => info(["other", 1, 1]) });
     const sink = await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("other"));
     expect(sink.status).toBe(400); expect(w.calls).toHaveLength(0);
+  });
+});
+
+describe("round 2: no call ever waits for the gateway's model list (stale-while-revalidate)", () => {
+  it("the first call with no stored list runs at the cautious rate while the read happens in the background; the next call is priced from the list", async () => {
+    const w = await world({ models: [{ name: "team-llama" }], list: (path) => path === "/v1/model/info" ? info(["team-llama", 3, 15]) : undefined });
+    expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team-llama"))).status).toBe(200);
+    expect(await taskSpent(w.g.productMeter)).toBe(1_500); // cautious: 10 x $100/M + 5 x $100/M
+    await vi.waitFor(() => expect(w.reads).toEqual(["/v1/model/info"]));
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => { setImmediate(r); });
+    expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team-llama"))).status).toBe(200);
+    expect(await taskSpent(w.g.productMeter)).toBe(1_500 + 105);
+    expect(w.reads).toEqual(["/v1/model/info"]);
+  });
+  it("a read that never answers does not hold a call: the call is served at once at the cautious rate", async () => {
+    const w = await world({ models: [{ name: "stuck" }], list: () => new Promise(() => undefined) });
+    const started = Date.now();
+    const sink = await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("stuck"));
+    expect(sink.status, sink.text()).toBe(200); expect(Date.now() - started).toBeLessThan(2_000);
+    expect(await taskSpent(w.g.productMeter)).toBe(1_500);
+  });
+  it("a failing read is remembered: the calls after it are still served and the gateway is not asked again at once", async () => {
+    const w = await world({ models: [{ name: "mystery" }], list: () => { throw new Error("down"); } });
+    for (let i = 0; i < 3; i++) expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("mystery"))).status).toBe(200);
+    await vi.waitFor(() => expect(w.reads.length).toBeGreaterThan(0));
+    const asked = w.reads.length;
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => { setImmediate(r); });
+    expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("mystery"))).status).toBe(200);
+    expect(w.reads.length).toBe(asked);
   });
 });

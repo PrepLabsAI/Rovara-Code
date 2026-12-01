@@ -48,29 +48,33 @@ export function parseGatewayModels(value: unknown): GatewayModels | undefined {
   if (!Array.isArray(data)) return undefined;
   const rows = new Map<string, GatewayModelRow>();
   for (const each of data.slice(0, GATEWAY_MODELS_MAX)) {
-    const row = record(each);
-    if (row === undefined) continue;
-    const params = record(row.litellm_params); const info = record(row.model_info);
-    const name = typeof row.model_name === "string" ? row.model_name : typeof row.id === "string" ? row.id : undefined;
-    if (name === undefined || !OPENAI_AGENT_MODEL.test(name)) continue;
-    const mode = info?.mode;
-    if (typeof mode === "string" && !["chat", "completion", "responses"].includes(mode)) continue;
-    // Both places a LiteLLM price can sit (the registry's, and the admin's override on the deployment): the larger is kept.
-    const input = larger(perMTok(info?.input_cost_per_token), perMTok(params?.input_cost_per_token));
-    const output = larger(perMTok(info?.output_cost_per_token), perMTok(params?.output_cost_per_token));
-    const underlying = typeof params?.model === "string" && UNDERLYING.test(params.model) ? params.model : undefined;
-    const limit = info?.max_output_tokens;
-    const next: GatewayModelRow = { ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }), ...(underlying === undefined ? {} : { underlying }), ...(typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 1 ? { maxOutputTokens: limit } : {}) };
-    const key = servedKey(name); const old = rows.get(key);
-    rows.set(key, old === undefined ? next : mergedRows(old, next));
+    const entry = rowOfEntry(each);
+    if (entry === undefined) continue;
+    const old = rows.get(entry[0]);
+    rows.set(entry[0], old === undefined ? entry[1] : mergedRows(old, entry[1]));
   }
   return rows;
+}
+/** A row with only the fields that are there. */
+const present = (fields: { input: number | undefined; output: number | undefined; underlying: string | undefined; maxOutputTokens: number | undefined }): GatewayModelRow => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+const wholeLimit = (value: unknown): number | undefined => typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+/** One entry of the answer as (key, row), or undefined when it is not a chat model with a name this gateway may serve. */
+function rowOfEntry(each: unknown): [string, GatewayModelRow] | undefined {
+  const row = record(each);
+  if (row === undefined) return undefined;
+  const params = record(row.litellm_params); const info = record(row.model_info);
+  const name = typeof row.model_name === "string" ? row.model_name : typeof row.id === "string" ? row.id : undefined;
+  if (name === undefined || !OPENAI_AGENT_MODEL.test(name)) return undefined;
+  const mode = info?.mode;
+  if (typeof mode === "string" && !["chat", "completion", "responses"].includes(mode)) return undefined;
+  const underlying = typeof params?.model === "string" && UNDERLYING.test(params.model) ? params.model : undefined;
+  // Both places a LiteLLM price can sit (the registry's, and the admin's override on the deployment): the larger is kept.
+  return [servedKey(name), present({ input: larger(perMTok(info?.input_cost_per_token), perMTok(params?.input_cost_per_token)), output: larger(perMTok(info?.output_cost_per_token), perMTok(params?.output_cost_per_token)), underlying, maxOutputTokens: wholeLimit(info?.max_output_tokens) })];
 }
 
 /** The same name served twice: the larger of each price and of the limit; the first underlying model name. */
 function mergedRows(a: GatewayModelRow, b: GatewayModelRow): GatewayModelRow {
-  const input = larger(a.input, b.input); const output = larger(a.output, b.output); const limit = larger(a.maxOutputTokens, b.maxOutputTokens); const underlying = a.underlying ?? b.underlying;
-  return { ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }), ...(underlying === undefined ? {} : { underlying }), ...(limit === undefined ? {} : { maxOutputTokens: limit }) };
+  return present({ input: larger(a.input, b.input), output: larger(a.output, b.output), underlying: a.underlying ?? b.underlying, maxOutputTokens: larger(a.maxOutputTokens, b.maxOutputTokens) });
 }
 /** The fixed paths a gateway's model list is read from, in order, relative to the saved address (the base path of `/chat/completions`): LiteLLM's two, then OpenAI's names-only list. Never taken from an answer. */
 export function modelListPaths(chatPath: string): string[] {
@@ -96,7 +100,7 @@ export const GATEWAY_MODELS_FAILED_MS = 10 * 60_000;
 export const GATEWAY_MODELS_STALE_MS = 7 * 24 * 60 * 60_000;
 export const GATEWAY_MODELS_CACHE_MAX = 500;
 /**
- * The gateway's model list per project connection, read when first needed and then daily (and when asked: `refresh`). One read in flight per key; a failed read is remembered for ten minutes so a gateway
+ * The gateway's model list per project connection, read in the background when first needed and then daily (`peek`), or at once when asked (`get(..., true)`). One read in flight per key; a failed read is remembered for ten minutes so a gateway
  * that blocks the list is not asked on every call; a refresh that fails keeps the last good list for up to a week. Never throws: no list is `undefined`.
  */
 export class GatewayModelCache {
@@ -118,6 +122,16 @@ export class GatewayModelCache {
     })().finally(() => { this.#inflight.delete(key); });
     this.#inflight.set(key, read);
     return read;
+  }
+  /**
+   * Stale-while-revalidate, never waiting: the stored list now (the last good one, up to a week old), and a read started in the background when there is none, when it is older than a day, or when the last read
+   * failed more than ten minutes ago. A call never waits for a read; the first call with nothing stored sees no list (the cautious rate). `load` must bound itself in time and must not use the call's signal.
+   */
+  peek(key: string, load: () => Promise<GatewayModels | undefined>): GatewayModels | undefined {
+    const at = this.now(); const entry = this.#entries.get(key);
+    const fresh = entry !== undefined && at - entry.at < (entry.rows === undefined ? GATEWAY_MODELS_FAILED_MS : GATEWAY_MODELS_TTL_MS);
+    if (!fresh && !this.#inflight.has(key)) void this.get(key, load, true).catch(() => undefined);
+    return entry === undefined ? undefined : entry.rows ?? staleOf(entry, at);
   }
 }
 const staleOf = (entry: { good?: GatewayModels; goodAt?: number }, at: number): GatewayModels | undefined => entry.good !== undefined && entry.goodAt !== undefined && at - entry.goodAt < GATEWAY_MODELS_STALE_MS ? entry.good : undefined;

@@ -103,6 +103,28 @@ describe("GatewayModelCache: read once a day, one read in flight, a blocked list
     clock += GATEWAY_MODELS_STALE_MS;
     expect(await cache.get("k", async () => { throw new Error("down"); })).toBeUndefined();
   });
+  it("peek never waits: nothing stored is no list and starts one read; the next peek serves it", async () => {
+    const clock = 0; const cache = new GatewayModelCache(() => clock); const load = vi.fn(async () => list("a"));
+    expect(cache.peek("k", load)).toBeUndefined(); expect(cache.peek("k", load)).toBeUndefined(); expect(load).toHaveBeenCalledTimes(1);
+    await cache.get("k", load);
+    expect(cache.peek("k", load)).toEqual(list("a")); expect(load).toHaveBeenCalledTimes(1);
+  });
+  it("peek serves the stored list after a day and refreshes in the background (one read); a failed refresh keeps serving the last good list", async () => {
+    let clock = 0; const cache = new GatewayModelCache(() => clock);
+    await cache.get("k", async () => list("old"));
+    clock += GATEWAY_MODELS_TTL_MS + 1;
+    let release!: (v: GatewayModels | undefined) => void; const gate = new Promise<GatewayModels | undefined>((r) => { release = r; });
+    const load = vi.fn(() => gate);
+    expect(cache.peek("k", load)).toEqual(list("old")); expect(cache.peek("k", load)).toEqual(list("old")); expect(load).toHaveBeenCalledTimes(1);
+    release(undefined); await gate; await Promise.resolve(); await Promise.resolve();
+    expect(cache.peek("k", async () => list("never"))).toEqual(list("old"));
+  });
+  it("peek retries a failed read only after ten minutes, and never throws", async () => {
+    let clock = 0; const cache = new GatewayModelCache(() => clock); const load = vi.fn(async (): Promise<GatewayModels | undefined> => { throw new Error("down"); });
+    expect(cache.peek("k", load)).toBeUndefined(); await cache.get("k", async () => undefined);
+    expect(cache.peek("k", load)).toBeUndefined(); const n = load.mock.calls.length;
+    clock += GATEWAY_MODELS_FAILED_MS + 1; cache.peek("k", load); expect(load.mock.calls.length).toBe(n + 1);
+  });
   it("keys are separate (another project's list is never served)", async () => {
     const cache = new GatewayModelCache(() => 1);
     await cache.get("p1", async () => list("one")); expect(await cache.get("p2", async () => list("two"))).toEqual(list("two"));

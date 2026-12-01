@@ -437,7 +437,7 @@ function withEndpointRoute<R extends ProductRouteResolver>(base: R, options: Pro
   return { ...base, route };
 }
 type EndpointState = { connection: EndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: EndpointModel; refused?: "address" | "busy"; models?: GatewayModels | undefined };
-/** The whole read of one gateway's model list may take this long, however many fixed paths it tries; a gateway that blocks it is remembered for ten minutes (the cache). */
+/** The whole background read of one gateway's model list may take this long, however many fixed paths it tries; a gateway that blocks it is remembered for ten minutes (the cache). No call waits for it. */
 const MODEL_LIST_READ_MS = 8_000;
 /**
  * The project's own address, before any hold: the sealed connection (resolve answers only the project's own source), opened and parsed as the store sealed
@@ -474,7 +474,7 @@ function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<Produc
     // Every endpoint call is on the project's own saved key: checked after the call (spend-first).
     get ownKey() { return resolution === undefined ? undefined : true as const; },
     get chargeSource() { return resolution === undefined ? undefined : { source: { kind: "company_key" as const, id: resolution.sourceId, name: "Product endpoint", provider: "endpoint", connectionRevision: resolution.versionId }, billing: "external_provider" as const }; },
-    async admit(claims, signal) {
+    async admit(claims) {
       admitted = claims;
       try {
         if (await options.overrun.isBlocked(claims.iss, claims.cid, claims.tid)) return { ok: false, status: 422, code: "budget_exceeded", message: PRODUCT_OVER_BY_ONE_CALL };
@@ -489,8 +489,8 @@ function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<Produc
       const read = mounted.read?.bind(mounted);
       if (read !== undefined) {
         const connected = opened;
-        const within = AbortSignal.any([signal, AbortSignal.timeout(MODEL_LIST_READ_MS)]);
-        connected.models = await lists.get(JSON.stringify([claims.cid, claims.pid, resolution.versionId]), () => readGatewayModels(connected.target.path, (path) => read(connected.target, path, connected.connection.key, claims.cid, claims.pid, within)));
+        // Never waits: the stored list now; a read in the background (its own time bound, not this call's) when there is none or it is a day old (endpoint-prices.ts GatewayModelCache.peek).
+        connected.models = lists.peek(JSON.stringify([claims.cid, claims.pid, resolution.versionId]), () => { const within = AbortSignal.timeout(MODEL_LIST_READ_MS); return readGatewayModels(connected.target.path, (path) => read(connected.target, path, connected.connection.key, claims.cid, claims.pid, within)); });
       }
       return undefined;
     },
