@@ -323,6 +323,46 @@ describe("M2: no process the line started keeps the value", () => {
     } finally { mine.stop(); other.stop(); }
   }, 30_000);
 
+  /** A `grep` that passes the script's probe (`-qzxF`) and then does what `body` says; the real one is at $REAL_GREP. */
+  async function shimmedSweepEnv(body: string): Promise<NodeJS.ProcessEnv> {
+    const shim = join(root, `shim-${Math.random().toString(36).slice(2)}`);
+    await mkdir(shim, { recursive: true });
+    await writeFile(join(shim, "grep"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = "-qzxF" ] && exec "$REAL_GREP" "$@"; done\n${body}\n`);
+    await chmod(join(shim, "grep"), 0o755);
+    const real = (await execFileAsync("sh", ["-c", "command -v grep"])).stdout.trim();
+    return { PATH: `${shim}:${process.env["PATH"] ?? ""}`, REAL_GREP: real };
+  }
+
+  // MUTANT M2k: a look whose grep failed (exit 2: killed, or a file vanished while it read) with nothing listed is taken as a clean look. It is made again with the builtin reader.
+  it("a look whose grep FAILED is not a clean look: the marked process is still found and ended", async () => {
+    const env = await shimmedSweepEnv("exit 2");
+    const mine = await fakeProc(true, "id-gf");
+    const other = await fakeProc(false, "id-gf");
+    try {
+      expect(await sweep("id-gf", mine.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !mine.alive(), 5_000);
+      expect(mine.alive()).toBe(false);
+      expect(other.alive()).toBe(true);
+    } finally { mine.stop(); other.stop(); }
+  }, 30_000);
+
+  // MUTANT M2l: the process a look listed is killed without asking again. Between the look and the kill its pid may belong to another process (here: the grep's last act is to take the marker out of the environment, as a
+  // reused pid's would not have it). A process that is no longer a holder is not killed.
+  it("a process that is no longer a holder when the kill comes (a reused pid) is not killed", async () => {
+    const env = await shimmedSweepEnv([
+      'out=$("$REAL_GREP" "$@"); rc=$?',
+      "printf '%s\\n' \"$out\"",
+      "for f in $out; do printf 'PATH=/usr/bin\\0' > \"$f\"; done",
+      "exit $rc",
+    ].join("\n"));
+    const bystander = await fakeProc(true, "id-reuse");
+    try {
+      expect(await sweep("id-reuse", bystander.proc, undefined, env)).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(bystander.alive()).toBe(true);
+    } finally { bystander.stop(); }
+  }, 30_000);
+
   // 300 processes with a few KB of environment each (a CI runner's own): one look is one grep, and the marked one among them is still the one that is ended.
   it("among 300 processes with 8 KB environments, the marked one is ended and the rest are not touched", async () => {
     const proc = join(root, "proc-many");

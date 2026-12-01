@@ -44,8 +44,10 @@ export const SWEEP_LOOK_SECONDS = 10;
  * The id is the only argument that names the marker; no secret value is ever read or written here.
  *
  * Cost of a look: ONE grep process reads every environ file in large blocks (`grep -lzxF`: the NUL-separated entries, whole-entry match; a fork or two per process, or the `read` builtin's one byte per read, made one
- * look take seconds on a busy host with a few hundred processes and environments of several KB). Plus one open() per process, with builtins, for the check below. If the image's grep has no -z, a probe says so and the
- * look reads each environ with the `read` builtin instead: slower, same answer.
+ * look take seconds on a busy host with a few hundred processes and environments of several KB). Plus one open() per process, with builtins, for the check below; only files that opened go to grep. If the image's grep has
+ * no -z, a probe says so and every look reads each environ with the `read` builtin instead: slower, same answer. A grep that FAILS during a look (exit 2 or more: it was killed, or a process vanished while it read) is never
+ * a clean look: that look is made again with the builtin reader. Before any kill the process is read once more (builtin) and killed only if it still holds the marker, so a pid that was reused between the look and the kill
+ * is not hit.
  *
  * Which processes are read: those of the sweep's own user (the setup lines run as the container's remote user, and so does this sweep). A process of another user cannot hold the value unless a line made it (`sudo`, `su`,
  * a daemon started by the container's own init): the value is given to the line's own process only, and a process that changes user, like one that strips the marker from its environment, is outside what a sweep that
@@ -62,29 +64,41 @@ want="${SECRET_LINE_MARKER}=$id"
 export LC_ALL=C
 fast=0
 if printf 'A=1\0%s\0' "$want" | grep -qzxF -- "$want" 2>/dev/null && ! printf 'A=1\0%sX\0' "$want" | grep -qzxF -- "$want" 2>/dev/null; then fast=1; fi
+# Is the process $1 a holder RIGHT NOW (its environ read with the builtin)? Asked again just before a kill: the pid may have been reused since the look listed it.
+holder_now() {
+  local v
+  { while IFS= read -r -d '' v || [ -n "$v" ]; do
+    if [ "$v" = "$want" ]; then return 0; fi
+  done < "$proc/$1/environ"; } 2>/dev/null
+  return 1
+}
+# Kills $1 if it is alive and still a holder, and prints it.
+strike() {
+  if holder_now "$1" && kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null; echo "$1"; fi
+}
 # One look: prints a pid for each holder that was alive (and has been sent KILL), and U for each process of ours whose environ cannot be opened.
 look() {
-  local d p line v
+  local d p line out rc
+  local -a ok=()
   for d in "$proc"/[0-9]*; do
     p=\${d##*/}
     [ "$p" = "$me" ] && continue
-    if ! { : < "$d/environ"; } 2>/dev/null; then [ -O "$d" ] && echo U; fi
+    if { : < "$d/environ"; } 2>/dev/null; then ok[\${#ok[@]}]="$d/environ"; elif [ -O "$d" ]; then echo U; fi
   done
-  if [ "$fast" = 1 ]; then
-    while IFS= read -r line; do
-      p=\${line%/environ}; p=\${p##*/}
-      [ "$p" = "$me" ] && continue
-      if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null; echo "$p"; fi
-    done < <(grep -lzxF -- "$want" "$proc"/[0-9]*/environ 2>/dev/null)
-  else
-    for d in "$proc"/[0-9]*; do
-      p=\${d##*/}
-      [ "$p" = "$me" ] && continue
-      { while IFS= read -r -d '' v || [ -n "$v" ]; do
-        if [ "$v" = "$want" ]; then if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null; echo "$p"; fi; break; fi
-      done < "$d/environ"; } 2>/dev/null
-    done
+  if [ "$fast" = 1 ] && [ "\${#ok[@]}" -gt 0 ]; then
+    out=$(grep -lzxF -- "$want" "\${ok[@]}" 2>/dev/null); rc=$?
+    # 0 matched, 1 none matched. Anything else (the grep failed, was killed, or a process vanished while it read) is not a clean look: this look is made again with the builtin reader.
+    if [ "$rc" -le 1 ]; then
+      while IFS= read -r line; do
+        case "$line" in */environ) p=\${line%/environ}; strike "\${p##*/}";; esac
+      done < <(printf '%s\n' "$out")
+      return 0
+    fi
   fi
+  for line in "\${ok[@]}"; do
+    p=\${line%/environ}
+    strike "\${p##*/}"
+  done
 }
 end=$((SECONDS + limit))
 clean=0
