@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { expectLinearScaling } from "../support/scaling.js";
 import { TaskTokenClaimsSchema, parseTaskTokenClaims, taskTokenClaimsFor, TASK_TOKEN_AUDIENCE, TASK_TOKEN_TYP, TASK_TOKEN_ALGORITHM, TASK_TOKEN_SECONDS, TASK_TOKEN_CLAIMS, type TaskTokenClaims } from "@agentx/contracts";
-const bytes = () => readFileSync(new URL("../../contracts/shared/model-gateway-token.v1.json", import.meta.url), "utf8");
+const bytes = () => readFileSync(new URL("../../packages/gateway-client/contracts/model-gateway-token.v1.json", import.meta.url), "utf8");
 const vector = () => JSON.parse(bytes()) as { constants: object; claims: Array<{ name: string; type: string; required: boolean }>; testVector: { claims: TaskTokenClaims } };
 describe("TC-1 claims", () => {
   it("publishes the approved task key purpose and JWK member name", () => {

@@ -20,8 +20,9 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 /** The package's public surface: one module per file, no barrel. Adding a module is a decision for the owner (it becomes Cloud's too), so it is spelled out here. */
 const SURFACE = [
   "agent-own-key-backfill", "aws", "aws-kms", "bedrock-byo", "bedrock-model-ids", "dynamo", "dynamo-product-keys", "endpoint-connection", "endpoint-guard", "model-gateway-token",
-  "price-identity", "price-limits", "probe-results", "product-keys", "product-seal", "product-vertex-credential", "provider-key-check", "rovara-ai-models", "service-call-client", "service-call-wire",
+  "price-identity", "price-limits", "probe-results", "product-keys", "product-seal", "product-vertex-credential", "provider-key-check", "release-guard", "rovara-ai-models", "service-call-client", "service-call-wire",
 ];
+const CONTRACT = "contracts/model-gateway-token.v1.json";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const sources = (): string[] => readdirSync(join(PACKAGE, "src")).sort();
 const importsOf = (source: string): string[] => [...source.matchAll(/^\s*(?:import|export)\s+(?:type\s+)?(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/gmu)].map((match) => match[1]!);
@@ -33,12 +34,12 @@ describe("the gateway client package's shape", () => {
     expect(manifest.name).toBe("@preplabsai/rovara-gateway-client");
     expect(manifest.type).toBe("module");
     expect(manifest.sideEffects).toBe(false);
-    expect(manifest.files).toEqual(["dist"]);
+    expect(manifest.files).toEqual(["dist", "contracts"]);
     expect(manifest.dependencies).toBeUndefined();
     expect(manifest.devDependencies).toBeUndefined();
     expect(manifest.peerDependencies).toBeUndefined();
     expect(Object.keys((manifest.scripts as Record<string, string> | undefined) ?? {}).filter((name) => /^(pre|post)?(install|prepare|publish|pack)/u.test(name))).toEqual([]);
-    expect(manifest.exports).toEqual({ "./*": { types: "./dist/*.d.ts", default: "./dist/*.js" } });
+    expect(manifest.exports).toEqual({ [`./${CONTRACT}`]: `./${CONTRACT}`, "./*": { types: "./dist/*.d.ts", default: "./dist/*.js" } });
     expect(manifest.version).toMatch(/^\d+\.\d+\.\d+$/u);
   });
 
@@ -100,18 +101,18 @@ describe("the gateway client tarball", () => {
     const b = packGatewayClient(tree, join(scratch, "b"), SHA);
     expect(b.sha256).toBe(a.sha256);
     expect(readFileSync(join(scratch, "b", b.file)).equals(readFileSync(join(scratch, "a", a.file)))).toBe(true);
-    expect(a.file).toBe("preplabsai-rovara-gateway-client-0.1.0.tgz");
+    expect(a.file).toBe(`preplabsai-rovara-gateway-client-${(JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8")) as { version: string }).version}.tgz`);
     expect(readFileSync(join(scratch, "a", "gateway-client.sha256"), "utf8")).toBe(`${a.sha256}  ${a.file}\n`);
     expect(JSON.parse(readFileSync(join(scratch, "a", "gateway-client.json"), "utf8"))).toEqual(a);
     expect(a).toMatchObject({ name: "@preplabsai/rovara-gateway-client", rovaraCodeSha: SHA });
   }, 180_000);
 
-  it("changes only when the Code commit it names changes, and holds exactly the compiled surface (.js and .d.ts, no map, no build state, no source)", () => {
+  it("changes only when the Code commit it names changes, and holds exactly the compiled surface (.js and .d.ts, no map, no build state, no source) and the one contract file", () => {
     const a = packGatewayClient(root, join(scratch, "c"), SHA);
     const other = packGatewayClient(root, join(scratch, "d"), "f".repeat(40));
     expect(other.sha256).not.toBe(a.sha256);
     expect(other.files).toEqual(a.files);
-    expect(a.files).toEqual(["package.json", ...SURFACE.flatMap((name) => [`dist/${name}.d.ts`, `dist/${name}.js`])].sort());
+    expect(a.files).toEqual(["package.json", CONTRACT, ...SURFACE.flatMap((name) => [`dist/${name}.d.ts`, `dist/${name}.js`])].sort());
   }, 180_000);
 
   it("opens, from a folder, as the package a consumer installs: its exports reach every module, the manifest names the commit", async () => {
@@ -129,6 +130,10 @@ describe("the gateway client tarball", () => {
     writeFileSync(join(consumer, "use.mjs"), SURFACE.map((name, index) => `import * as m${index} from "@preplabsai/rovara-gateway-client/${name}";`).join("\n") + `\nconsole.log(JSON.stringify([${SURFACE.map((_, index) => `Object.keys(m${index}).length`).join(",")}]));\n`);
     const counts = JSON.parse(execFileSync(process.execPath, [join(consumer, "use.mjs")], { cwd: consumer, encoding: "utf8" })) as number[];
     expect(counts.every((count) => count > 0), counts.join(",")).toBe(true);
+    // The "pass" contract is one file, here: the consumer reaches it through the exports map and holds the repository's bytes (its pinned digest is in the token contract test).
+    writeFileSync(join(consumer, "resolve.mjs"), `import { createRequire } from "node:module";\nconsole.log(createRequire(import.meta.url).resolve("@preplabsai/rovara-gateway-client/${CONTRACT}"));\n`);
+    const resolved = execFileSync(process.execPath, [join(consumer, "resolve.mjs")], { cwd: consumer, encoding: "utf8" }).trim();
+    expect(readFileSync(resolved).equals(readFileSync(join(PACKAGE, CONTRACT)))).toBe(true);
     const keys = await import(pathToFileURL(join(consumer, "package/dist/product-keys.js")).href) as Record<string, unknown>;
     expect(typeof keys.ProductKeyStore).toBe("function");
     const wire = await import(pathToFileURL(join(consumer, "package/dist/service-call-wire.js")).href) as Record<string, unknown>;
