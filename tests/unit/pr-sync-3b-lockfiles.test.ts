@@ -62,6 +62,10 @@ describe("the worker's invocation", () => {
     const withSync = WorkerInvocationSchema.safeParse({ ...base, payload: { ...payload, workflowSync: { baseCommit: "b".repeat(40), expectedHeadCommit: head }, lockfiles } });
     const without = WorkerInvocationSchema.safeParse({ ...base, payload: { ...payload, lockfiles } });
     expect(without.success).toBe(false);
+    // The path of a listed file is a path inside the repository: never absolute, never climbing out, no empty or dot parts.
+    for (const path of ["../x/package-lock.json", "/abs/package-lock.json", "a/./b.lock", "a//b.lock", "a/../../b.lock", "a\\b.lock", "with space.lock"]) {
+      expect(WorkerInvocationSchema.safeParse({ ...base, payload: { ...payload, workflowSync: { baseCommit: "b".repeat(40), expectedHeadCommit: head }, lockfiles: [{ path, argv: ["npm", "install"] }] } }).success, path).toBe(false);
+    }
     expect(withSync.success, JSON.stringify(withSync.error?.issues.slice(0, 2))).toBe(true);
   });
 });

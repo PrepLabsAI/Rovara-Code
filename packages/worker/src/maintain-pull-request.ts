@@ -84,6 +84,27 @@ async function conflictedMerge(input: {
   return "merged";
 }
 
+/**
+ * Whether a listed lockfile sits where its command may run: a relative path inside the repository checkout, every part of it (the directories the command runs in, and the file) an ordinary directory or file in the work tree, never a
+ * symbolic link, and resolving inside the checkout. Anything else is not regenerated (the fix round takes the conflict).
+ */
+export async function lockfileLocationIsPlain(repositoryPath: string, path: string): Promise<boolean> {
+  const parts = path.split("/");
+  if (path === "" || isAbsolute(path) || path.includes("\\") || parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  const root = await realpath(repositoryPath).catch(() => undefined);
+  if (root === undefined) return false;
+  let current = repositoryPath;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    const stats = await lstat(current).catch(() => undefined);
+    if (stats === undefined || stats.isSymbolicLink() || (index === parts.length - 1 ? !stats.isFile() : !stats.isDirectory())) return false;
+  }
+  const real = await realpath(current).catch(() => undefined);
+  if (real === undefined) return false;
+  const inside = relative(root, real);
+  return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
+}
+
 /** The bytes of the workspace's index as they are now: the worker's own git calls keep it, and a command that ran in the workspace must not have changed it. */
 async function indexSnapshot(repositoryPath: string): Promise<{ path: string; bytes: Buffer | undefined }> {
   const gitDirectory = await withIsolatedRepository(repositoryPath, "read", {}, async (repository) => repository.layout.gitDirectory);
@@ -173,6 +194,7 @@ async function regenerateLockfiles(input: {
 }): Promise<boolean> {
   const listed = new Map((input.invocation.payload.lockfiles ?? []).map((entry) => [entry.path, entry.argv] as const));
   if (listed.size === 0 || input.unmerged.some((path) => !listed.has(path))) return false;
+  for (const path of input.unmerged) if (!(await lockfileLocationIsPlain(input.repositoryPath, path))) return false;
   const before = await indexSnapshot(input.repositoryPath).catch(() => undefined);
   const merge = before === undefined ? undefined : await mergeBeforeCommand(input.repositoryPath, input.head, input.base, input.unmerged);
   if (before === undefined || merge === undefined) return false;
