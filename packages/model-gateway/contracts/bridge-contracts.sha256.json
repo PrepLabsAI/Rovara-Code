@@ -2,6 +2,7 @@
   "model-gateway-product-ai.v1.json": "edf5eab5748e1e8f4ba204cbede6b0c2140424cd9fc5ef7ef2b487213bf871c8",
   "model-gateway-product-anthropic.v1.json": "509a9f1cf81bbe035c2e2923620300f765015393f87ed2f776411ff0103f27a3",
   "model-gateway-product-bedrock.v2.json": "56de3ce598616737dd4bec9fe74dd3ab01ef6b14d2171487c35c280117bc04ca",
+  "model-gateway-product-endpoint.v1.json": "af124bbca9f0c43ef924e931edb5b96851f45d06071091753b94fa6465e3cb68",
   "model-gateway-product-openai.v1.json": "68552a1f6808826f754f4406bbbdf63e5b947d6ac3227cf0b9d1d489746d1fc2",
   "model-gateway-product-vertex.v1.json": "3fa5dd5f7f5b7f074e10c6e3312ee3c32c89a5eb77f6cb2230b4f5dd62828610"
 }

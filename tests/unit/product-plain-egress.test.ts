@@ -1,4 +1,4 @@
-// PRODUCT-AI S3: the worker's product egress for the three plain-token rows (OpenAI with Chat and Responses, OpenRouter, Anthropic). The sandbox's SDK sends a DUMMY key; this egress removes every credential header, adds the task
+// PRODUCT-AI S3: the worker's product egress for the plain-token rows (OpenAI with Chat and Responses, OpenRouter, Anthropic; AI-STORES V3-4: the project's own OpenAI-compatible address, Chat Completions only). The sandbox's SDK sends a DUMMY key; this egress removes every credential header, adds the task
 // token as `x-api-key`, forwards only the row's own exact paths and queries to the gateway's product route, scans the answer for the token, makes ONE attempt and never follows a redirect. No network: an injected fetch.
 import { describe, expect, it } from "vitest";
 import { MODEL_EGRESS_OVERRUN_SENTENCE, PRODUCT_PLAIN_ROWS, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressScope, type ProductPlainRow } from "@agentx/contracts";
@@ -9,8 +9,8 @@ const TOKEN = "task-token-abcdefghijklmnop";
 const DUMMY = "dummy-product-key-123456";
 const scope = Object.freeze({}) as unknown as ModelEgressScope;
 const enc = new TextEncoder();
-const PATH: Record<ProductPlainRow, string> = { openai: "/v1/chat/completions", openrouter: "/v1/chat/completions", anthropic: "/v1/messages" };
-const GATEWAY_PATH: Record<ProductPlainRow, string> = { openai: "/v1/product/openai/v1/chat/completions", openrouter: "/v1/product/openrouter/api/v1/chat/completions", anthropic: "/v1/product/anthropic/v1/messages" };
+const PATH: Record<ProductPlainRow, string> = { openai: "/v1/chat/completions", openrouter: "/v1/chat/completions", anthropic: "/v1/messages", endpoint: "/v1/chat/completions" };
+const GATEWAY_PATH: Record<ProductPlainRow, string> = { openai: "/v1/product/openai/v1/chat/completions", openrouter: "/v1/product/openrouter/api/v1/chat/completions", anthropic: "/v1/product/anthropic/v1/messages", endpoint: "/v1/product/endpoint/v1/chat/completions" };
 const frame = (row: ProductPlainRow, over: Partial<ModelEgressFrame> = {}): ModelEgressFrame => ({
   row, method: "POST", path: PATH[row], query: "",
   headers: [
@@ -126,6 +126,8 @@ describe("the gateway's refusals become the fixed Rovara answers in the row's ow
     [422, "budget_exceeded", "cap", "cap"], [429, "busy", "cap", "cap"], [429, "budget_held", "rate_limit", "rate_limit"], [502, "product_key_refused", "key_refused", "key_refused"],
     [429, "provider_limited", "rate_limit", "rate_limit"], [429, "provider_quota", "quota", "quota"], [429, "provider_overloaded", "overloaded", "overloaded"], [404, "not_set_up", "not_found", "refused"],
     [400, "invalid_request", "bad_request", "refused"], [400, "provider_refused", "bad_request", "refused"], [413, "request_too_large", "too_large", "refused"], [401, "authentication_error", "not_allowed", "refused"], [403, "task_ended", "not_allowed", "refused"],
+    // AI-STORES V3-4: the gateway refused the project's own address (fixed words there, never the address). Not a 403 "unreachable".
+    [403, "endpoint_refused", "not_allowed", "refused"],
   ];
   it.each(PRODUCT_PLAIN_ROWS.flatMap(row => table.map(([status, type, word, cls]) => [row, status, type, word, cls] as const)))("%s: %i %s is %s", async (row, status, type, word, cls) => {
     const out = await run(row, gateway(errorAnswer(status, type, "the provider said: secret words")));
@@ -147,5 +149,53 @@ describe("the gateway's refusals become the fixed Rovara answers in the row's ow
     expect(head(retry).headers).toContainEqual(["retry-after", "7"]);
     const odd = await run("openrouter", gateway(errorAnswer(500, "something_new")));
     expect(settle(odd)).toMatchObject({ class: "provider_error", costMicros: 0 }); expect(head(odd).status).toBe(500);
+  });
+});
+
+describe("AI-STORES V3-4: the project's own address row", () => {
+  const ADDRESS = "litellm.customer.example";
+  it("is Chat Completions only: Responses, embeddings, models, a query and the OpenAI row's other paths are refused before any request", async () => {
+    for (const path of ["/v1/responses", "/v1/embeddings", "/v1/models", "/v1/completions", "/v1/messages", "/chat/completions", "/v1/chat/completions/", "/api/v1/chat/completions", "/v1/product/endpoint/v1/chat/completions"]) {
+      const g = gateway();
+      const out = await run("endpoint", g, frame("endpoint", { path }));
+      expect(g.sent, path).toEqual([]);
+      expect(settle(out).refusal, path).toBeDefined();
+    }
+    for (const query of ["api_base=https://x", "base_url=https://x", "model=x", "stream=true", "key=abc"]) {
+      const g = gateway();
+      expect(settle(await run("endpoint", g, frame("endpoint", { query }))).refusal, query).toBeDefined();
+      expect(g.sent, query).toEqual([]);
+    }
+  });
+  it("sends a LiteLLM-style control header, an address header or any credential spelling nowhere (only the OpenAI family's allow list leaves)", async () => {
+    const g = gateway();
+    await run("endpoint", g, frame("endpoint", { headers: [
+      ["content-type", "application/json"], ["x-litellm-api-key", DUMMY], ["x-litellm-api-base", `https://${ADDRESS}`], ["x-litellm-model", "other"], ["api-base", `https://${ADDRESS}`], ["base_url", ADDRESS], ["host", ADDRESS], ["forwarded", `host=${ADDRESS}`],
+      ["x-forwarded-host", ADDRESS], ["Authorization", `Bearer ${DUMMY}`], ["AUTHORIZATION", `bearer ${DUMMY}`], ["X-Api-Key", DUMMY], ["api-key", DUMMY], ["x-goog-api-key", DUMMY], ["ocp-apim-subscription-key", DUMMY], ["x-amz-security-token", DUMMY], ["proxy-authorization", DUMMY], ["cookie", DUMMY],
+    ] }));
+    expect(g.sent[0]!.headers).toEqual({ "content-type": "application/json", "x-api-key": TOKEN });
+    expect(JSON.stringify(g.sent[0])).not.toContain(DUMMY); expect(JSON.stringify(g.sent[0])).not.toContain(ADDRESS);
+  });
+  it("a duplicate or folded credential header cannot get through: only the first of an allowed name leaves, a name with a line break is dropped", async () => {
+    const g = gateway();
+    await run("endpoint", g, frame("endpoint", { headers: [["content-type", "application/json"], ["content-type", "text/plain"], ["x-api-key\r\nx-evil", "1"], ["accept", "a\r\nx-api-key: stolen"]] }));
+    expect(g.sent[0]!.headers).toEqual({ "content-type": "application/json", "x-api-key": TOKEN });
+  });
+  it("a frame named for the OpenAI, OpenRouter or Anthropic row never goes out on the address's egress, nor the address's frame on theirs", async () => {
+    for (const other of ["openai", "openrouter", "anthropic"] as const) {
+      const g = gateway();
+      expect(settle(await run("endpoint", g, frame(other, { path: PATH.endpoint }))).refusal).toBe("not_allowed");
+      expect(settle(await run(other, g, frame("endpoint", { path: PATH[other] }))).refusal).toBe("not_allowed");
+      expect(g.sent).toEqual([]);
+    }
+  });
+  it("its refusal words never carry an address, a key or the gateway's own message", async () => {
+    const out = await run("endpoint", gateway(errorAnswer(403, "endpoint_refused", `https://${ADDRESS} refused with ${DUMMY}`)));
+    expect(text(out)).not.toContain(ADDRESS); expect(text(out)).not.toContain(DUMMY);
+    expect(settle(out)).toMatchObject({ class: "refused", refusal: "not_allowed", costMicros: 0 });
+  });
+  it("an answer that echoes the task token is cut; a non-2xx body from the address is never forwarded", async () => {
+    const out = await run("endpoint", gateway(() => new Response(JSON.stringify({ error: { type: "provider_refused", message: `bad key ${DUMMY} at ${ADDRESS}` } }), { status: 400 })));
+    expect(text(out)).not.toContain(ADDRESS); expect(text(out)).not.toContain(DUMMY); expect(settle(out).class).toBe("refused");
   });
 });

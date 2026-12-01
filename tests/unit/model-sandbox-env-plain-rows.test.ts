@@ -16,6 +16,12 @@ describe("the sandbox's variables per row (freshEvalEnvironment)", () => {
     expect(lines(freshEvalEnvironment(input("openrouter")))).toMatchObject({ OPENAI_BASE_URL: `${base}/openrouter/x/${TOKEN}/v1`, OPENAI_API_KEY: MODEL_DUMMY_KEY });
     expect(lines(freshEvalEnvironment(input("anthropic")))).toMatchObject({ ANTHROPIC_BASE_URL: `${base}/anthropic/x/${TOKEN}`, ANTHROPIC_API_KEY: MODEL_DUMMY_KEY });
   });
+  it("AI-STORES V3-4: the project's own address sets the OpenAI SDK's pair (the helper's address with the row `endpoint`, never the customer's address or key); nothing else", () => {
+    const env = lines(freshEvalEnvironment(input("endpoint")));
+    expect(env).toMatchObject({ OPENAI_BASE_URL: `http://rovara-models:8080/p/endpoint/x/${TOKEN}/v1`, OPENAI_API_KEY: MODEL_DUMMY_KEY });
+    expect(Object.keys(env).filter((name) => /LITELLM|BASE_URL|API_KEY|ENDPOINT|HOST/u.test(name)).sort()).toEqual(["OPENAI_API_KEY", "OPENAI_BASE_URL"]);
+    expect(Object.values(env).join("\n")).not.toMatch(/https:\/\//u);
+  });
   it("each row sets exactly the table's variables plus the box's common ones: nothing of another row, no real key, no Google or AWS name on a plain row", () => {
     for (const row of PRODUCT_ROWS) {
       const names = Object.keys(lines(freshEvalEnvironment(input(row)))).sort();

@@ -25,7 +25,7 @@
 import {
   createKeyEchoScanner, keyEchoNeedles, classOfRefusal, familyErrorBody, modelEgressAllowedHeaders, parseModelEgressFrame, refusalResponse, sanitizeResponseHeaders,
   MODEL_EGRESS_MIN_KEY_CHARS, isInboundCredentialHeader, productFamilyOf, productPlainOf, productPlainTarget,
-  type KeyEchoScanner, type ModelEgressFamily, type ModelEgress, type ModelEgressClass, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
+  type KeyEchoScanner, type ProductPlainRow, type ModelEgressFamily, type ModelEgress, type ModelEgressClass, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
 } from "@agentx/contracts";
 
 /** The contract's own values (tests compare each with packages/model-gateway/contracts/model-gateway-product-ai.v1.json). */
@@ -101,10 +101,11 @@ export interface ProductGatewayEgressOptions {
   /** The gateway's base: https, or http only to this machine. */
   readonly gatewayUrl: string;
   /**
-   * The product row this egress serves. Defaults to Gemini. Bedrock product traffic is off unless this is explicitly `bedrock`. PRODUCT-AI S3: `openai` (Chat Completions and Responses), `openrouter` and `anthropic` are the plain-token rows: their paths, queries,
-   * header allow list and gateway path come from the product family table (`productFamilyOf`, `productPlainTarget`), and a frame for another row is refused.
+   * The product row this egress serves. Defaults to Gemini. Bedrock product traffic is off unless this is explicitly `bedrock`. PRODUCT-AI S3: `openai` (Chat Completions and Responses), `openrouter` and `anthropic` are the plain-token rows (and AI-STORES V3-4 `endpoint`,
+   * the project's own OpenAI-compatible address, Chat Completions only): their paths, queries, header allow list and gateway path come from the product family table (`productFamilyOf`, `productPlainTarget`), and a frame for another row is refused.
+   * The worker never holds the address or key of `endpoint`: the gateway opens the sealed connection and the task token is all it is sent.
    */
-  readonly family?: "gemini" | "bedrock" | "openai" | "openrouter" | "anthropic";
+  readonly family?: "gemini" | "bedrock" | ProductPlainRow;
   /** The current task token (in the worker: `async () => (await modelAccessSource(...)()).apiKey`). Asked once per call. */
   readonly tokenSource: ProductGatewayTokenSource;
   /** Injected for tests; default the Node built-in. */
@@ -122,6 +123,8 @@ const GATEWAY_REFUSALS: Readonly<Record<string, ModelEgressRefusal>> = {
   authentication_error: "not_allowed", task_ended: "not_allowed",
   not_set_up: "not_found", not_found: "not_found",
   invalid_request: "bad_request", provider_refused: "bad_request", request_too_large: "too_large", too_large: "too_large",
+  // AI-STORES V3-4: the project's own address was refused by the gateway's address rules (fixed words there, never the address; here the sandbox reads "not allowed").
+  endpoint_refused: "not_allowed",
 };
 const OVER_BY_ONE_CALL = "budget exceeded by one call";
 

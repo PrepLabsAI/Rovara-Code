@@ -21,9 +21,9 @@ describe("the worker's model pin per eval row", () => {
 });
 
 describe("the eval product rows", () => {
-  it("the Gemini API and Vertex AI are both Google rows, Bedrock (RF-5) and OpenRouter (S3) each their own API shape, OpenAI and Anthropic their vendor's; nothing else is", () => {
-    expect(EVAL_PRODUCT_ROWS).toEqual({ gemini: "google", vertex: "google", bedrock: "bedrock", openai: "openai", openrouter: "openrouter", anthropic: "anthropic" });
-    expect([...EVAL_DRAFT_PROVIDERS]).toEqual(["gemini", "vertex", "bedrock", "openai", "openrouter", "anthropic"]);
+  it("the Gemini API and Vertex AI are both Google rows, Bedrock (RF-5) and OpenRouter (S3) each their own API shape, OpenAI and Anthropic their vendor's, and the project's own OpenAI-compatible address (V3-4) its own; nothing else is", () => {
+    expect(EVAL_PRODUCT_ROWS).toEqual({ gemini: "google", vertex: "google", bedrock: "bedrock", openai: "openai", openrouter: "openrouter", anthropic: "anthropic", endpoint: "endpoint" });
+    expect([...EVAL_DRAFT_PROVIDERS]).toEqual(["gemini", "vertex", "bedrock", "openai", "openrouter", "anthropic", "endpoint"]);
     expect(Object.isFrozen(EVAL_PRODUCT_ROWS) && Object.isFrozen(EVAL_VERTEX_PLACEHOLDER)).toBe(true);
   });
   it("the placeholder pair is shaped like a real project and location (it passes the gateway's parsers) and is not a real Google name", () => {

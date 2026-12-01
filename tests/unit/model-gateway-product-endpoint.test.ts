@@ -2,9 +2,13 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { denyNetwork } from "./model-gateway-no-network.js";
+import { MemorySink, mint, now } from "./model-gateway-fixture.js";
 import { admin, change, cid, iss, pid, productCall, productGateway, productScope, storeKit } from "./model-gateway-product-fixture.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { PRODUCT_ENDPOINT_PATH, PRODUCT_ENDPOINT_MODEL } from "../../packages/model-gateway/src/product-endpoint.js";
+import { EVAL_SPENT_PATH, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
+import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
+import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { PRODUCT_NOT_SET_UP, PRODUCT_KEY_REFUSED, type ProductRouteOptions } from "../../packages/model-gateway/src/product-route.js";
 import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
 import { ENDPOINT_ADDRESS_REFUSED } from "../../packages/model-gateway/src/endpoint-guard.js";
@@ -224,5 +228,37 @@ describe("name resolutions are limited per project for app calls, apart from the
     expect(productResolveLimiter.take(JSON.stringify([cid, "extra"]))).toBeUndefined();
     const coding = processResolveLimiter.take(cid); expect(coding).toBeDefined();
     coding?.(); for (const t of taken) t?.();
+  });
+});
+
+describe("AI-STORES V3-4: an eval stage on the project's own address", () => {
+  async function staged(endpoint: boolean) {
+    const kit = storeKit();
+    await kit.store.connect({ ...change(pid, 0, admin), sourceId: "src_endpoint", provider: "endpoint", key: text([CATALOG, TYPED]) });
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals(kit.store, () => now), budget: storedEvalBudget(kit.store), now: () => now });
+    const seen = wire();
+    const g = await productGateway({ kit, connect: false, evalStages: stages, ...(endpoint ? { endpoint: { transport: seen.transport } } : {}) });
+    return { g, stages, seen };
+  }
+  const live = () => new AbortController().signal;
+  it("a project whose only source is its own address is connected for a stage once the route mounts the address, and not before", async () => {
+    expect(await (await staged(true)).stages.connected({ iss, cid, pid }, live())).toBe(true);
+    expect(await (await staged(false)).stages.connected({ iss, cid, pid }, live())).toBe(false);
+  });
+  it("a call at the typed price shows in /v1/product/eval/spent (the stage stops at approved dollars from that figure), and a stage's scope header on the address path is a 404", async () => {
+    const { g } = await staged(true);
+    const spentOf = async () => {
+      const sink = new MemorySink();
+      await handleGateway(g.deps, { method: "POST", url: EVAL_SPENT_PATH, headers: { "content-type": "application/json", "x-api-key": mint() }, body: (async function* () { yield Buffer.from("{}"); })() }, sink);
+      return { status: sink.status, json: JSON.parse(sink.text()) as unknown };
+    };
+    expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 0 } });
+    expect((await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x"))).status).toBe(200);
+    // 10 x $3/M + 5 x $15/M = 105 micros, the same figure the meter's task row holds.
+    expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 105 } });
+    const scoped = new MemorySink();
+    await handleGateway(g.deps, { method: "POST", url: PRODUCT_ENDPOINT_PATH, headers: { "content-type": "application/json", "x-api-key": mint(), "x-rovara-eval-scope": "0f8fad5b-d9cb-469f-a165-70867728950e" }, body: (async function* () { yield Buffer.from(JSON.stringify(body("team/claude-x"))); })() }, scoped);
+    expect(scoped.status).toBe(404);
+    expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 105 } });
   });
 });

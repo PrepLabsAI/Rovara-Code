@@ -49,6 +49,8 @@ export const EVAL_VERTEX_ROW = "vertex";
 export const EVAL_BEDROCK_ROW = "bedrock";
 /** PRODUCT-AI S3: the OpenRouter row (the OpenAI wire on the project's own OpenRouter key). It serves models of every vendor, so, like Bedrock, its pin family is its own word. The OpenAI and Anthropic rows are named in the product family table. */
 export const EVAL_OPENROUTER_ROW = "openrouter";
+/** AI-STORES V3-4: the project's own OpenAI-compatible address. The admin names its models (the gateway refuses any other), so a model name is not tied to a vendor family: the row accepts any plain model name (the `name` check of the suite still applies). */
+export const EVAL_ENDPOINT_ROW = "endpoint";
 export const EVAL_PRODUCT_ROWS: Readonly<Record<string, ProductJudgeFamily>> = Object.freeze(Object.fromEntries(PRODUCT_ROWS.map((row) => [row, PRODUCT_FAMILIES[row].judgeFamily])));
 /**
  * RF-5, money: a Bedrock call is billed by AWS to the company's own account and counted by the gateway's per-call hold under the company cap. It is not on the eval's own cost line (that line reads 0 for Bedrock calls; the stage still
@@ -62,10 +64,14 @@ export const EVAL_BEDROCK_COST_WORDS = "Bedrock calls are billed to your own AWS
 export const evalOwnKeyCostWords = (row: unknown): string | undefined => {
   if (row === EVAL_BEDROCK_ROW) return EVAL_BEDROCK_COST_WORDS;
   const spec = productPlainOf(row);
-  return spec === undefined ? undefined : `${spec.label} calls are billed to this project's own ${spec.label} key and counted by the app-test AI limit.`;
+  return spec === undefined ? undefined : spec.costWords ?? `${spec.label} calls are billed to this project's own ${spec.label} key and counted by the app-test AI limit.`;
 };
 /** Whether a model name is one this row's API serves: one vendor family's for a Google, OpenAI or Anthropic row, any vendor family's for a row that serves every vendor (Bedrock, OpenRouter). */
-const modelBelongsToRow = (model: unknown, family: ProductJudgeFamily): boolean => (family === EVAL_BEDROCK_ROW || family === EVAL_OPENROUTER_ROW ? VENDOR_FAMILIES.some(vendor => modelBelongsToFamily(model, vendor)) : modelBelongsToFamily(model, family));
+function modelBelongsToRow(model: unknown, family: ProductJudgeFamily): boolean {
+  if (family === EVAL_ENDPOINT_ROW) return typeof model === "string" && model !== "";
+  if (family === EVAL_BEDROCK_ROW || family === EVAL_OPENROUTER_ROW) return VENDOR_FAMILIES.some(vendor => modelBelongsToFamily(model, vendor));
+  return modelBelongsToFamily(model, family);
+}
 /** L4-T3: the words a person knows each row by. A row this install cannot run has no label (the card then says nothing about a provider). */
 export const evalProductRowLabel = (row: unknown): string | undefined => productFamilyOf(row)?.label;
 /** The rows a setup draft may name for its eval's provider. Absent is `gemini`. */

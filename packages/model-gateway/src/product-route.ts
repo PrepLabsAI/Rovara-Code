@@ -184,9 +184,9 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   const wires = mountedWires(options.transports, options.openRouter);
   /**
    * The providers an eval STAGE can run on: "connected" for the stage hold. A plain-token wire counts once it is mounted (PRODUCT-AI S3 gave OpenAI, OpenRouter and Anthropic their eval rows): the worker sends
-   * their calls unscoped, one at a time, as Bedrock's are, so a project with only such a key may open a stage.
+   * their calls unscoped, one at a time, as Bedrock's are, so a project with only such a key may open a stage. AI-STORES V3-4: so does a project's own OpenAI-compatible address, once the route mounts its transport.
    */
-  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...new Set(PRODUCT_WIRES.filter((w) => wires.has(w.id)).map((w) => w.provider))];
+  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...new Set(PRODUCT_WIRES.filter((w) => wires.has(w.id)).map((w) => w.provider)), ...(options.endpoint === undefined ? [] : ["endpoint" as const])];
   options.evalStages?.bind({
     meter: options.meter,
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },

@@ -1,5 +1,5 @@
 // The engine bridge (Code's worker -> the gateway's product route). Mirrored byte-for-byte by
-// packages/model-gateway/contracts/model-gateway-product-ai.v1.json, which Code's worker reads in its tests (the gateway and the worker are both in this repository, and Cloud holds no copy; tests/unit/bridge-contracts-pins.test.ts pins the SHA-256 of all five).
+// packages/model-gateway/contracts/model-gateway-product-ai.v1.json, which Code's worker reads in its tests (the gateway and the worker are both in this repository, and Cloud holds no copy; tests/unit/bridge-contracts-pins.test.ts pins the SHA-256 of all six).
 //
 // How a product call travels: the customer's test in the sandbox calls the worker's local port with a DUMMY Google key (it
 // never holds the real one, nor the task token). The worker's trusted part removes the dummy key headers and any `key=`
@@ -14,6 +14,8 @@ import { PRODUCT_ROUTE_PREFIX } from "./server.js";
 import { AUTH_ERROR } from "./token.js";
 import { TASK_KEY_PURPOSE } from "./model-gateway-token.js";
 import { PRODUCT_WIRES, type ProductWire } from "./product-wires.js";
+import { PRODUCT_ENDPOINT_PATH } from "./product-endpoint.js";
+import { ENDPOINT_ADDRESS_REFUSED } from "./endpoint-guard.js";
 import { OPENAI_AGENT_UPSTREAM } from "./agent-openai.js";
 import { EVENT_STREAM_CONTENT_TYPE, PRODUCT_BEDROCK_FEATURE, PRODUCT_BEDROCK_MODEL, PRODUCT_BEDROCK_MODEL_NOT_ENABLED, PRODUCT_BEDROCK_NOT_CONNECTED, PRODUCT_BEDROCK_OPERATION, PRODUCT_BEDROCK_QUOTA, PRODUCT_BEDROCK_REFUSED, PRODUCT_BEDROCK_THROTTLED } from "./product-bedrock.js";
 
@@ -137,11 +139,11 @@ const PLAIN_REMOVES_HEADERS = ["authorization", "x-api-key", "api-key", "cookie"
 
 function plainProvider(wireIds: readonly string[], provider: "openai" | "openrouter" | "anthropic", host: string, sandbox: { baseUrl: string; keys: string[] }, allowedHeaders: readonly string[]) {
   const wires: readonly ProductWire[] = PRODUCT_WIRES.filter((w) => wireIds.includes(w.id));
+  return plainShape(provider, host, wires.map((w) => `${w.path}${w.queries.includes("beta=true") ? "[?beta=true]" : ""}`), [...new Set(wires.flatMap((w) => w.queries))], "named in the request body; the gateway refuses a model with no price", sandbox, allowedHeaders);
+}
+function plainShape<N extends string>(name: N, host: string, paths: readonly string[], queries: readonly string[], model: string, sandbox: { baseUrl: string; keys: string[] }, allowedHeaders: readonly string[]) {
   return {
-    name: provider, upstreamHost: host,
-    paths: wires.map((w) => `${w.path}${w.queries.includes("beta=true") ? "[?beta=true]" : ""}`),
-    queries: [...new Set(wires.flatMap((w) => w.queries))],
-    model: "named in the request body; the gateway refuses a model with no price",
+    name, upstreamHost: host, paths, queries, model,
     sandbox: { baseUrlEnvironment: sandbox.baseUrl, keyEnvironment: sandbox.keys, credentials: "dummy" },
     workerForwardsHeaders: allowedHeaders, workerRemovesHeaders: PLAIN_REMOVES_HEADERS, workerRemovesQuery: [] as string[],
   };
@@ -168,4 +170,18 @@ export const PRODUCT_ANTHROPIC_BRIDGE = {
   bridge: "model-gateway-product-ai.v1.json",
   provider: plainProvider(["anthropic_messages"], "anthropic", "api.anthropic.com", { baseUrl: "ANTHROPIC_BASE_URL", keys: ["ANTHROPIC_API_KEY"] }, ["content-type", "accept", "user-agent", "anthropic-version", "anthropic-beta"]),
   refusals: PLAIN_REFUSALS,
+} as const;
+
+/**
+ * AI-STORES V3-4: the half for a project's own OpenAI-compatible address (packages/model-gateway/contracts/model-gateway-product-endpoint.v1.json), its own file so the other contracts stay as they are. The sandbox's OpenAI SDK has OPENAI_BASE_URL set to the helper (the row
+ * `endpoint`, the exec's token) and a dummy key; the worker removes every credential header, adds the task token as `x-api-key`, and forwards to `<baseUrl>/v1/product/endpoint/v1/chat/completions`: Chat Completions only, no query, no scope header, one call at a time,
+ * one attempt, no redirect. The address and key are the project's own, sealed together in the gateway's store: the worker and the sandbox never hold or name them (the upstream below is a description, never an address), and the gateway's own refusals carry fixed words that
+ * never repeat the address (`endpoint_refused`). Only a registered model is sent; its price is the catalog model's or the one the admin typed.
+ */
+export const PRODUCT_ENDPOINT_BRIDGE = {
+  version: 1,
+  bridge: "model-gateway-product-ai.v1.json",
+  provider: plainShape("endpoint", "the project's own OpenAI-compatible address: https, port 443, a public host, connected by a company admin (never named to the worker or the sandbox)", [PRODUCT_ENDPOINT_PATH], [""],
+    "named in the request body; the gateway sends only a model the admin registered and refuses one with no price", { baseUrl: "OPENAI_BASE_URL", keys: ["OPENAI_API_KEY"] }, ["content-type", "accept", "user-agent", "openai-beta"]),
+  refusals: [...PLAIN_REFUSALS, { status: 403, type: "endpoint_refused", message: ENDPOINT_ADDRESS_REFUSED }],
 } as const;
