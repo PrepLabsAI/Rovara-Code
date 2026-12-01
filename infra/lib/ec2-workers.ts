@@ -13,6 +13,7 @@ import {
 import { Construct } from "constructs";
 import { MACHINE_LAUNCH_AMI_PARAMETER, SAVED_ENV_REPOSITORY_ROOT, environmentRolePath } from "@agentx/contracts";
 import type { AgentXNaming } from "./naming.js";
+import { OPEN_PHASE_RESOLVER_WORKER_EGRESS } from "./open-phase-resolver.js";
 import { AGENTX_PRODUCTION_WORKER_REPOSITORY } from "./release-pipeline.js";
 import { TestServiceMirror } from "./test-service-mirror.js";
 
@@ -29,6 +30,8 @@ export interface Ec2WorkerFoundationProps {
   privateSubnets: readonly ec2.CfnSubnet[];
   workspaceKey: kms.IKey;
   instanceType: string;
+  /** Where the open-phase resolver is asked for (the foundation's `openPhaseResolver`): the workers may send DNS to its two addresses. */
+  openPhaseResolver?: boolean | undefined;
 }
 
 /**
@@ -64,6 +67,18 @@ export class Ec2WorkerFoundation extends Construct {
       tags: tags(names.workerSecurityGroupName),
       vpcId: props.vpcId,
     });
+    // NETWORK-B slice 2 (round 3): where the open-phase resolver is asked for (the foundation's `openPhaseResolver` property), the workers may send DNS to exactly its two addresses, and to nothing else.
+    // The gateway container on a worker is the only caller. No other security group in this stack gets such a rule (tests/contract/open-phase-resolver-infrastructure.test.ts).
+    if (props.openPhaseResolver === true) {
+      OPEN_PHASE_RESOLVER_WORKER_EGRESS.forEach((rule, index) => new ec2.CfnSecurityGroupEgress(this, `OpenPhaseResolverEgress${String(index + 1)}`, {
+        groupId: this.workerSecurityGroup.attrGroupId,
+        ipProtocol: rule.ipProtocol,
+        fromPort: rule.port,
+        toPort: rule.port,
+        cidrIp: rule.cidrIp,
+        description: `DNS (${rule.ipProtocol}) to the open-phase resolver ${rule.cidrIp}`,
+      }));
+    }
     // The dispatcher (#84) posts signed invocations; the session manager's Lambdas (#83, #85, #86) probe /ping.
     this.dispatcherSecurityGroup = this.callerSecurityGroup("DispatcherSecurityGroup", names.dispatcherSecurityGroupName,
       "AgentX dispatcher: signed invocations to EC2 workers, HTTPS to AWS APIs", props.vpcId, tags);

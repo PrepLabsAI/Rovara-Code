@@ -26,12 +26,12 @@ import {
   workerProjectDefinition,
   projectUseRefusal,
   type ProjectDefinition,
+  type EgressPolicy,
   PREPARE_BEST_EFFORT_FEATURE,
+  EGRESS_POLICY_FEATURE,
   PREPARE_PHASES_FEATURE,
   PREPARE_PROJECT_SECRETS_FEATURE,
-  PREPARE_EGRESS_S3_FEATURE,
   browserRunnerMissingWords,
-  projectAllowedS3Hosts,
   workflowPublicationContext,
   workflowPublicationContextDigest,
   type JsonValue,
@@ -52,6 +52,7 @@ import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { readEffectiveAddresses } from "../addresses/store.js";
+import { EGRESS_POLICY_KINDS, egressPhaseOf, egressPolicyFor, withoutRecordS3Names } from "../egress/policy.js";
 import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
@@ -552,6 +553,33 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   return typeof build === "string" ? build : { forWorker, registries, rebuildBuild: build };
 }
 
+/**
+ * The egress policy of one invocation (core/egress/policy.ts): its phase from its kind, the project's whole list read now (unless the invocation is open, which needs none). The project's FILE may name an exact S3 bucket host (the one lift
+ * the sandbox S3 deny allows, DEC 254zzz90: region-wide S3 for that project's sandboxes); an address a person typed or allowed never is one (the record is never a source of an S3 name). A list that cannot be read is logged and sends the
+ * base list only. Never throws: a missing list must not stop a task, and never opens anything.
+ */
+async function egressPolicyForStep(deps: TaskFlowDeps, spec: OperationRecord["dispatch"], workspace: WorkspaceRecord): Promise<EgressPolicy | undefined> {
+  if (!EGRESS_POLICY_KINDS.has(spec.kind)) return undefined;
+  let hosts: readonly string[] | undefined;
+  if (egressPhaseOf(spec) === "restricted") {
+    try {
+      const project = await deps.projects.revision(workspace.projectName, workspace.projectRevision);
+      if (project !== undefined) {
+        const file = project.definition.network?.allowedDomains;
+        hosts = withoutRecordS3Names(await readEffectiveAddresses(deps.store, deps.companyId, workspace.projectName, file), file);
+      }
+    } catch {
+      log(deps, { event: "egress_policy.list_unreadable" });
+    }
+  }
+  // The company's own model gateway hosts (blocked in every phase). A reader that fails closes the invocation (restricted, base list only, and the AI providers stay blocked by the fixed list): never open without them.
+  let gateways: readonly string[] | undefined;
+  if (deps.companyModelGatewayHosts !== undefined) {
+    try { gateways = await deps.companyModelGatewayHosts(); } catch { log(deps, { event: "egress_policy.gateway_hosts_unreadable" }); return egressPolicyFor({ kind: spec.kind, payload: {} }, undefined); }
+  }
+  return egressPolicyFor(spec, hosts, gateways);
+}
+
 /** Builds the worker's invocation, or a sentence saying why this operation cannot be sent to this worker. */
 async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, features: readonly string[], standing: StandingInstructionsPayload | undefined, stepModel?: Extract<StepModelOutcome, { ok: true }>): Promise<WorkerInvocation | string> {
   const spec = operation.dispatch;
@@ -631,16 +659,11 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     const prepared = await preparedProject(deps, project.definition, spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
     if (typeof prepared === "string") return prepared;
     const { forWorker, registries, rebuildBuild } = prepared;
-    // L4-NETG follow-up (DEC 254zzz90): the exact S3 hosts the project's allowed websites name, for a worker that lists the feature and only when there are some. The gateway-mode worker publishes them to its host's egress gateway; the allowed
-    // websites themselves were approved through the existing audited flow (customer role and company checks), so this adds no route and no permission. Scope, said plainly (owner DEC 254zzz90, review M1/M2): there is NO Rovara staff step on this lift
-    // (for the install's own region the VPC list already allows `*.s3.<region>`), and one lifted bucket host is region-wide S3 for that project's sandboxes (the gateway sees the TLS name; S3 routes by Host inside TLS).
-    const s3Hosts = features.includes(PREPARE_EGRESS_S3_FEATURE) ? projectAllowedS3Hosts(project.definition.network?.allowedDomains) : [];
     payload = {
       ...payload,
       project: forWorker,
       ...registries,
       ...rebuildBuild,
-      ...(s3Hosts.length === 0 ? {} : { egressS3Allow: s3Hosts }),
       repositoryGrant: deps.repositoryGrants.issue({
         ownerKey: workspace.ownerKey, projectName: workspace.projectName, workspaceId: workspace.id, operationId: operation.id,
         repositories: project.definition.repositories.map((repository) => ({ credentialRef: repository.credentialRef, repositoryUrl: repository.url, access: "clone" as const })),
@@ -664,6 +687,11 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
       }),
     };
   }
+  // NETWORK-B slice 2: what this machine's egress gate lets a sandbox reach while this invocation runs. Only a worker that lists the feature is sent it (an older one parses it strictly).
+  // The policy is the dispatcher's own: whatever a stored payload carried is dropped (an open phase is never a value that was queued).
+  delete payload["egressPolicy"];
+  const egressPolicy = features.includes(EGRESS_POLICY_FEATURE) ? await egressPolicyForStep(deps, spec, workspace) : undefined;
+  if (egressPolicy !== undefined) payload = { ...payload, egressPolicy };
   const draft = {
     protocolVersion: AGENTX_PROTOCOL_VERSION, kind: spec.kind, operationId: operation.id, workspaceId: workspace.id, fence: operation.fence,
     projectRevision: spec.projectRevision, callbackCapability: capability, payload,
