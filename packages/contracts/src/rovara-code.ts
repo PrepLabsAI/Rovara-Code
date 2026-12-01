@@ -582,12 +582,37 @@ export type KeepUpToDate = z.infer<typeof KeepUpToDateSchema>;
 /** The setting of a project's code settings, with the default for a project that has none saved. */
 export const keepUpToDateOf = (settings: { keepUpToDate?: KeepUpToDate | undefined }): KeepUpToDate => settings.keepUpToDate ?? "when_needed";
 
+/**
+ * PR-SYNC-3b (owner Q2, option c): the files of a project Rovara regenerates itself when a merge of the base conflicts in nothing else ("Regenerate lockfile command"). Only the paths the project lists, in a repository
+ * of the project; the command is the project's own (`command`, an argument list, never a shell line) or, when it names none, the built-in table by file name (`LOCKFILE_COMMANDS`: npm, pnpm, yarn, uv; install scripts off).
+ * Changing the list is the Rovara website's (it makes Rovara run a command on its own). Stored beside the code settings, not inside them (see keepUpToDate).
+ */
+export const LOCKFILE_REGENERATION_MAX = 16;
+const LockfilePathSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*$/u).refine((path) => path.split("/").every((part) => part !== "." && part !== ".."), "a path inside the repository");
+export const LockfileRegenerationEntrySchema = z
+  .object({ repository: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u), path: LockfilePathSchema, command: z.array(z.string().min(1).max(200)).min(1).max(12).optional() })
+  .strict();
+export type LockfileRegenerationEntry = z.infer<typeof LockfileRegenerationEntrySchema>;
+export const LockfileRegenerationListSchema = z.array(LockfileRegenerationEntrySchema).max(LOCKFILE_REGENERATION_MAX).refine((entries) => new Set(entries.map((entry) => `${entry.repository}\n${entry.path}`)).size === entries.length, "names the same file twice");
+/** The built-in table, by file name: no install script runs, only the lock is brought up to date from the manifests. `yarn` is Yarn 2 and later; Yarn 1 has no such mode and falls back to the fix round. */
+export const LOCKFILE_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  "package-lock.json": ["npm", "install", "--package-lock-only", "--ignore-scripts"],
+  "pnpm-lock.yaml": ["pnpm", "install", "--lockfile-only", "--ignore-scripts"],
+  "yarn.lock": ["yarn", "install", "--mode=update-lockfile", "--ignore-scripts"],
+  "uv.lock": ["uv", "lock"],
+};
+/** The command that regenerates a listed file: the project's own, else the table's by file name, else none (the file is not regenerated: the fix round handles it). */
+export function lockfileCommandOf(entry: Pick<LockfileRegenerationEntry, "path" | "command">): readonly string[] | undefined {
+  return entry.command ?? LOCKFILE_COMMANDS[entry.path.split("/").at(-1) ?? ""];
+}
+
 export const CodeSettingsSchema = z
   .object({
     allowSelfApproval: z.boolean(),
     mergeMethod: z.enum(["squash", "merge"]),
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX),
     keepUpToDate: KeepUpToDateSchema.optional(),
+    regenerateLockfiles: LockfileRegenerationListSchema.optional(),
     revision: CountSchema,
   })
   .strict();
@@ -607,6 +632,7 @@ export const CodeSettingsBodySchema = z
     mergeMethod: z.enum(["squash", "merge"]).optional(),
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX).refine((names) => new Set(names.map((name) => name.toLowerCase())).size === names.length, "names the same reviewer twice").optional(),
     keepUpToDate: KeepUpToDateSchema.optional(),
+    regenerateLockfiles: LockfileRegenerationListSchema.optional(),
   })
   .strict();
 export type CodeSettingsBody = z.infer<typeof CodeSettingsBodySchema>;

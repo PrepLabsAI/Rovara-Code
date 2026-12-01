@@ -137,6 +137,28 @@ describe("changing a project's merge rules", () => {
     expect(await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 3, keepUpToDate: "always" })).toEqual({ status: 400, body: error("CONFIG_INVALID", CODE_SETTINGS_BODY) });
   });
 
+  it("PR-SYNC-3b: the files a project lists for regeneration are the website's to add (it makes Rovara run a command), taking one off is not, and the list is stored beside `settings`", async () => {
+    const list = [{ repository: "web", path: "package-lock.json" }, { repository: "web", path: "tools/uv.lock", command: ["uv", "lock"] }];
+    const h = harness({ webApp: false }); h.join(ADA, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId); h.grant(ADA, "alpha", "administrator");
+    const website = { status: 403, body: error("FORBIDDEN", ON_THE_WEBSITE_MESSAGE) };
+    expect(await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, regenerateLockfiles: list })).toEqual(website);
+    const web = harness(); web.join(ADA, COMPANY_A.orgId, "member"); web.project("alpha", COMPANY_A.orgId); web.grant(ADA, "alpha", "administrator");
+    expect(await web.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, regenerateLockfiles: list })).toEqual({ status: 200, body: { settings: { allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [], regenerateLockfiles: list, revision: 1 } } });
+    const item = web.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]!;
+    expect(item["settings"]).not.toHaveProperty("regenerateLockfiles");
+    expect(item["regenerateLockfiles"]).toEqual(list);
+    expect(await codeSettingsReader({ documentClient: web.db, tableName: "State" }).read(COMPANY_A.orgId as never, "alpha")).toMatchObject({ regenerateLockfiles: list });
+    // Another change keeps the list; a client that is not the website may take a file off (tightening) but not add one or change a command; an empty list clears it.
+    expect(await web.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 1, mergeMethod: "merge" })).toMatchObject({ body: { settings: { regenerateLockfiles: list, revision: 2 } } });
+    const api = harness({ webApp: false }); api.join(ADA, COMPANY_A.orgId, "member"); api.project("alpha", COMPANY_A.orgId); api.grant(ADA, "alpha", "administrator");
+    api.db.set({ ...codeSettingsKey(COMPANY_A.orgId, "alpha"), entityType: "PROJECT_CODE_SETTINGS", companyId: COMPANY_A.orgId, project: "alpha", settings: { allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [], revision: 1 }, regenerateLockfiles: list });
+    expect(await api.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 1, regenerateLockfiles: [list[0]] })).toMatchObject({ status: 200, body: { settings: { regenerateLockfiles: [list[0]], revision: 2 } } });
+    expect(await api.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 2, regenerateLockfiles: [{ ...list[0]!, command: ["make", "lock"] }] })).toEqual(website);
+    expect(await api.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 2, regenerateLockfiles: [] })).toMatchObject({ status: 200, body: { settings: { revision: 3 } } });
+    expect(api.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]).not.toHaveProperty("regenerateLockfiles");
+    expect(await api.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 3, regenerateLockfiles: [{ repository: "web", path: "../x.lock" }] })).toEqual({ status: 400, body: error("CONFIG_INVALID", CODE_SETTINGS_BODY) });
+  });
+
   it("ROLLBACK SAFETY (PR-SYNC-3): an older release reads what the new one stores: `settings` holds exactly the old fields, and the new value rides beside it as an attribute the older reader never looks at", async () => {
     const h = harness(); h.join(ADA, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId); h.grant(ADA, "alpha", "administrator");
     await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, mergeMethod: "merge", codeReviewers: ["octo-org/core"] });
@@ -150,10 +172,15 @@ describe("changing a project's merge rules", () => {
       return parsed.data;
     };
     expect(olderRead(item, COMPANY_A.orgId, "alpha")).toEqual({ allowSelfApproval: false, mergeMethod: "merge", codeReviewers: ["octo-org/core"], revision: 2 });
+    await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 2, regenerateLockfiles: [{ repository: "web", path: "package-lock.json" }] });
+    const withList = h.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]!;
+    expect(olderRead(withList, COMPANY_A.orgId, "alpha")).toMatchObject({ mergeMethod: "merge", revision: 3 });
+    expect(withList["regenerateLockfiles"]).toEqual([{ repository: "web", path: "package-lock.json" }]);
+    expect(withList["settings"]).not.toHaveProperty("regenerateLockfiles");
     expect(item["keepUpToDate"]).toBe("never");
     expect(item["settings"]).not.toHaveProperty("keepUpToDate");
     // The newer release still reads the value, and a project that never chose it stores nothing at all.
-    expect(await h.call("GET", PATH())).toMatchObject({ body: { settings: { keepUpToDate: "never", revision: 2 } } });
+    expect(await h.call("GET", PATH())).toMatchObject({ body: { settings: { keepUpToDate: "never", revision: 3 } } });
     const plain = harness(); plain.join(ADA, COMPANY_A.orgId, "member"); plain.project("alpha", COMPANY_A.orgId); plain.grant(ADA, "alpha", "administrator");
     await plain.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, keepUpToDate: "when_needed" });
     expect(plain.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]).not.toHaveProperty("keepUpToDate");

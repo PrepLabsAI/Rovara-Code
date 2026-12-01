@@ -207,9 +207,9 @@ describe("Update now at the deciders", () => {
   it("a standing ask is NOT the go-ahead of a paid conflict fix under suggest: that is the Retry of the ask, with its own money check", () => {
     const conflicted = item({ branch: "conflicted" });
     const now = Date.parse("2026-11-30T12:00:00Z");
-    expect(decideConflict({ item: conflicted, workflow: { fixRounds: undefined, conflictApproved: undefined }, autonomy: "suggest", now })).toBe("ask");
-    expect(decideConflict({ item: conflicted, workflow: { fixRounds: undefined, conflictApproved: [HEAD] }, autonomy: "suggest", now })).toBe("sync");
-    expect(decideConflict({ item: conflicted, workflow: { fixRounds: undefined, conflictApproved: undefined }, autonomy: "prepare", now })).toBe("sync");
+    expect(decideConflict({ item: conflicted, workflow: { conflictApproved: undefined }, autonomy: "suggest", now })).toBe("ask");
+    expect(decideConflict({ item: conflicted, workflow: { conflictApproved: [HEAD] }, autonomy: "suggest", now })).toBe("sync");
+    expect(decideConflict({ item: conflicted, workflow: { conflictApproved: undefined }, autonomy: "prepare", now })).toBe("sync");
   });
 });
 

@@ -15,13 +15,13 @@
 //   - A stale revision is refused with Code's fixed words; the body is validated at runtime (strict); refusals never echo what was sent.
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  CODE_SETTINGS_STALE_MESSAGE, ON_THE_WEBSITE_MESSAGE, CodeSettingsBodySchema, CodeSettingsSchema, DEFAULT_CODE_SETTINGS, agentXError, keepUpToDateOf, type CodeSettings, type OrgId,
+  CODE_SETTINGS_STALE_MESSAGE, ON_THE_WEBSITE_MESSAGE, CodeSettingsBodySchema, CodeSettingsSchema, DEFAULT_CODE_SETTINGS, agentXError, keepUpToDateOf, LockfileRegenerationListSchema, type CodeSettings, type CodeSettingsBody, type OrgId,
 } from "@agentx/contracts";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import { requireNamedCompany } from "./company-layout.js";
 
 export const NOT_A_PROJECT_ADMIN = "only the project's administrators or a company administrator can change its merge rules";
-export const CODE_SETTINGS_BODY = "send a requestId, the revision you read, and only allowSelfApproval, mergeMethod, codeReviewers or keepUpToDate";
+export const CODE_SETTINGS_BODY = "send a requestId, the revision you read, and only allowSelfApproval, mergeMethod, codeReviewers, keepUpToDate or regenerateLockfiles";
 export const CODE_SETTINGS_UNREADABLE = "the project's merge rules could not be read";
 
 /** One record per company and project; the company is in the key (an org id, or the implicit company: never a '#'), so two companies' same-named projects never share it. */
@@ -40,7 +40,8 @@ export async function readCodeSettings(store: Store, companyId: string, project:
   if (item["companyId"] !== companyId || item["project"] !== project || !settings.success) throw agentXError("RUNTIME_UNAVAILABLE", CODE_SETTINGS_UNREADABLE);
   // PR-SYNC-3 step 4: "Keep pull requests up to date" is stored BESIDE `settings` (an attribute of the item), never inside it: an older release reads `settings` with a strict schema and would refuse a field it does not know,
   // while it ignores an attribute it does not read. Only "never" is stored; the default is absence.
-  return item["keepUpToDate"] === "never" ? { ...settings.data, keepUpToDate: "never" } : settings.data;
+  const listed = LockfileRegenerationListSchema.safeParse(item["regenerateLockfiles"]);
+  return { ...settings.data, ...(item["keepUpToDate"] === "never" ? { keepUpToDate: "never" as const } : {}), ...(listed.success && listed.data.length > 0 ? { regenerateLockfiles: listed.data } : {}) };
 }
 
 /** The merge core's settings seam over the same record, so the rules a person saved are the rules a merge is checked against. */
@@ -63,8 +64,23 @@ export function companyCodeSettingsReader(store: Store, companyId: string): Code
 export function loosens(current: CodeSettings, next: Omit<CodeSettings, "revision">): boolean {
   if (!current.allowSelfApproval && next.allowSelfApproval) return true;
   if (keepUpToDateOf(current) === "never" && keepUpToDateOf(next) !== "never") return true;
+  // PR-SYNC-3b: a listed file (or a changed command) makes Rovara run a command on its own: only the website adds one; taking one off is tightening.
+  const had = new Set((current.regenerateLockfiles ?? []).map((entry) => JSON.stringify(entry)));
+  if ((next.regenerateLockfiles ?? []).some((entry) => !had.has(JSON.stringify(entry)))) return true;
   const kept = new Set(next.codeReviewers.map((name) => name.toLowerCase()));
   return current.codeReviewers.some((name) => !kept.has(name.toLowerCase()));
+}
+
+/** The settings a change leads to: what the body names, else what is. Only the values that differ from the default carry a field (a project that chose "never", a project with files listed): they ride beside `settings` (see readCodeSettings). */
+function nextSettingsOf(body: CodeSettingsBody, current: CodeSettings): Omit<CodeSettings, "revision"> {
+  const lockfiles = body.regenerateLockfiles ?? current.regenerateLockfiles ?? [];
+  return {
+    allowSelfApproval: body.allowSelfApproval ?? current.allowSelfApproval,
+    mergeMethod: body.mergeMethod ?? current.mergeMethod,
+    codeReviewers: body.codeReviewers ?? current.codeReviewers,
+    ...(keepUpToDateOf({ keepUpToDate: body.keepUpToDate ?? current.keepUpToDate }) === "never" ? { keepUpToDate: "never" as const } : {}),
+    ...(lockfiles.length === 0 ? {} : { regenerateLockfiles: lockfiles }),
+  };
 }
 
 /** A checked change. `mayChange` is the caller's right (project administrator or company administrator), decided by the developer API before any body is read. */
@@ -78,22 +94,16 @@ export async function putCodeSettings(store: Store & { now: () => number; log(en
   const companyId: OrgId = requireNamedCompany(input.companyId);
   const current = await readCodeSettings(store, companyId, input.project);
   if (body.data.expectedRevision !== current.revision) throw agentXError("CHANGE_STALE", CODE_SETTINGS_STALE_MESSAGE);
-  const next = {
-    allowSelfApproval: body.data.allowSelfApproval ?? current.allowSelfApproval,
-    mergeMethod: body.data.mergeMethod ?? current.mergeMethod,
-    codeReviewers: body.data.codeReviewers ?? current.codeReviewers,
-    // The default is not stored: only a project that chose "never" carries the value (beside `settings`, see readCodeSettings).
-    ...(keepUpToDateOf({ keepUpToDate: body.data.keepUpToDate ?? current.keepUpToDate }) === "never" ? { keepUpToDate: "never" as const } : {}),
-  };
+  const next = nextSettingsOf(body.data, current);
   // Owner DEC 254zzz91: LOOSENING a rule is made only from the Rovara website's own client (never the CLI's or an AI tool's token); tightening and the merge method are not.
   if (loosens(current, next) && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
-  const { keepUpToDate, ...stored } = next as typeof next & { keepUpToDate?: "never" };
+  const { keepUpToDate, regenerateLockfiles, ...stored } = next;
   const settings: CodeSettings = { ...next, revision: current.revision + 1 };
   try {
     await store.documentClient.send(new PutCommand({
       TableName: store.tableName,
       // `settings` is exactly what an older release reads; the new value rides beside it (and is left out for the default).
-      Item: { ...codeSettingsKey(companyId, input.project), entityType: "PROJECT_CODE_SETTINGS", companyId, project: input.project, settings: { ...stored, revision: settings.revision }, ...(keepUpToDate === "never" ? { keepUpToDate } : {}), updatedAt: new Date(store.now()).toISOString(), updatedBy: input.personId },
+      Item: { ...codeSettingsKey(companyId, input.project), entityType: "PROJECT_CODE_SETTINGS", companyId, project: input.project, settings: { ...stored, revision: settings.revision }, ...(keepUpToDate === "never" ? { keepUpToDate } : {}), ...(regenerateLockfiles === undefined ? {} : { regenerateLockfiles }), updatedAt: new Date(store.now()).toISOString(), updatedBy: input.personId },
       ...(current.revision === 0
         ? { ConditionExpression: "attribute_not_exists(pk)" }
         : { ConditionExpression: "#settings.#revision = :revision", ExpressionAttributeNames: { "#settings": "settings", "#revision": "revision" }, ExpressionAttributeValues: { ":revision": current.revision } }),

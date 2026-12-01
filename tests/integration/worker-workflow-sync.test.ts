@@ -202,6 +202,56 @@ describe("a workflow task's merge of the base branch", () => {
   });
 });
 
+// PR-SYNC-3b: a merge that conflicts in nothing but lockfiles the project lists is finished by the project's command (here node, writing the file), not a paid round.
+describe("a merge that conflicts only in lockfiles the project lists", () => {
+  const lockfiles = (script: string, path = "package-lock.json") => [{ path, argv: [process.execPath, "-e", script] }];
+  const withLocks = (fixture: Fixture, base: string, locks: Array<{ path: string; argv: string[] }>): Maintain => {
+    const sync = syncOf(fixture, base);
+    return { ...sync, payload: { ...sync.payload, lockfiles: locks } };
+  };
+
+  it("regenerates the lockfile with its command, merges, runs the checks and pushes the merge commit with no conflict reported", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const base = fixture.conflictBase!;
+    const update = sink();
+    const result = await maintainPullRequest({
+      rootPath: fixture.root, invocation: withLocks(fixture, base, lockfiles("require('fs').writeFileSync('package-lock.json','regenerated\\n')")), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: update,
+    });
+    expect(result.conflicts).toBeUndefined();
+    expect(await parentsOf(fixture.checkout, result.commit)).toEqual([fixture.pullRequestHead, base]);
+    expect(await remoteHead(fixture)).toBe(result.commit);
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toBe("regenerated\n");
+    expect((await git(fixture.checkout, ["status", "--porcelain=v1"])).trim()).toBe("");
+  });
+
+  it("leaves the conflict exactly as a merge leaves it when the command fails, so the fix round takes it", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const base = fixture.conflictBase!;
+    const result = await maintainPullRequest({
+      rootPath: fixture.root, invocation: withLocks(fixture, base, lockfiles("process.exit(3)")), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink(),
+    });
+    expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["package-lock.json"] });
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toContain("<<<<<<<");
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+  });
+
+  it("does nothing for a conflict in a file the project did not list (and for a list that names another file)", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "README.md" });
+    const base = fixture.conflictBase!;
+    const result = await maintainPullRequest({
+      rootPath: fixture.root, invocation: withLocks(fixture, base, lockfiles("require('fs').writeFileSync('ran.txt','x')")), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink(),
+    });
+    expect(result).toMatchObject({ conflicts: ["README.md"] });
+    await expect(readFile(join(fixture.checkout, "ran.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("leaves a merge that is not in a lockfile only to the fix round when the list names that file but the project sent no list (an older broker)", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: syncOf(fixture, fixture.conflictBase!), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+    expect(result).toMatchObject({ conflicts: ["package-lock.json"], reconciled: true });
+  });
+});
+
 describe("a conflict round's fix, pushed as a merge commit", () => {
   /** The conflict round up to the fix: the merge conflicted, and the coder resolved the file. */
   async function resolved(options: { resolution?: string; ignored?: boolean; extras?: boolean; failingReadiness?: boolean } = {}) {

@@ -1,6 +1,6 @@
 import { assertPushCarriesNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, posix, relative, resolve, sep } from "node:path";
 import {
   workingBranchName,
   AgentXError,
@@ -28,6 +28,94 @@ import type { DevcontainerCli } from "./devcontainer.js";
 
 const MAX_GIT_OUTPUT = 1_048_576;
 type MaintainInvocation = Extract<WorkerInvocation, { kind: "maintain" }>;
+
+/**
+ * A merge of the base that did not go through. A workflow task's merge that conflicted is a result, not an error: the conflicting files are returned and the workspace is left with the merge's files; "merged" when the
+ * conflict was only lockfiles the project lists and they were regenerated (the same path as a clean merge follows); anything else that failed is an error.
+ */
+async function conflictedMerge(input: {
+  rootPath: string; repositoryPath: string; repository: { name: string; path: string }; invocation: MaintainInvocation; manifest: PreparationManifest;
+  readinessOptions: { devcontainerCli?: DevcontainerCli; taskShell?: TaskShellSelection }; pullRequestUpdateSink: PullRequestUpdateSink; head: string; base: string;
+}): Promise<PullRequestLifecycleResult | "merged"> {
+  const { repositoryPath, invocation, head: remoteHead, base: remoteBase } = input;
+  const workflowSync = invocation.payload.workflowSync;
+  // A workflow task's merge that conflicted is a result, not an error: the conflicting files are returned and the workspace is left with the merge's files (markers in the conflicting ones, the branch
+  // still on the pull request's head) for the coding round that resolves them. Nothing is pushed.
+  const unmerged = workflowSync === undefined ? [] : await unmergedPaths(repositoryPath);
+  // PR-SYNC-3b: a merge that conflicts in nothing but lockfiles the project lists is finished by regenerating them (no paid round). A command that fails leaves the conflict as it was, for the fix round.
+  const regenerated = unmerged.length > 0 && await regenerateLockfiles({ rootPath: input.rootPath, repositoryPath, repositoryRoot: input.repository.path, invocation, manifest: input.manifest, readinessOptions: input.readinessOptions, unmerged, head: remoteHead, base: remoteBase });
+  if (!regenerated && unmerged.length > 0) {
+    // The merge's files stay as it left them (markers in the conflicting ones, the base's new files in place), and the branch of the workspace moves to a local merge commit of them (parents: the
+    // head, then the base commit; never pushed). A candidate cannot be captured from a repository with unmerged index entries, and one is compared with the base commit it is reviewed against,
+    // which the workspace's history must therefore hold; the coder resolving the files by editing them, as it edits anything, must not also have to mark each one in Git.
+    await git(repositoryPath, ["add", "--all", "--", ".", CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, ...ROVARA_NEVER_COMMIT_EXCLUDE]);
+    await unstageRovaraWorkingFiles((args) => git(repositoryPath, args), remoteHead);
+    const markedTree = (await git(repositoryPath, ["write-tree"])).trim();
+    const marked = (await git(repositoryPath, [
+      "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`,
+      "commit-tree", markedTree, "-p", remoteHead, "-p", remoteBase, "-m", "Rovara: the base branch merged in, conflicts not yet resolved (local, not pushed)",
+    ])).trim();
+    await git(repositoryPath, ["checkout", "--force", "-B", invocation.payload.headBranch, marked]);
+    const callback = await input.pullRequestUpdateSink({
+      repository: input.repository.name,
+      pullRequestNumber: invocation.payload.pullRequestNumber,
+      action: "sync",
+      headBranch: invocation.payload.headBranch,
+      baseBranch: invocation.payload.baseBranch,
+      previousCommit: remoteHead,
+      commit: remoteHead,
+    });
+    return PullRequestLifecycleResultSchema.parse({
+      action: "sync", repository: input.repository.name, number: invocation.payload.pullRequestNumber,
+      url: callback.url, state: callback.state, headBranch: invocation.payload.headBranch,
+      baseBranch: invocation.payload.baseBranch, previousCommit: remoteHead, commit: remoteHead,
+      conflicts: unmerged, checks: [], codeBuildChecks: [], reconciled: true,
+    });
+  }
+  // The merge ran in a throwaway repository, so no MERGE_HEAD exists for `merge --abort`: the workspace was clean before it (checked above), so putting it back
+  // on the pull request head, with the index the failed merge left, removes everything the merge wrote.
+  // A merge finished by regenerating its lockfiles is merged: the same path as a clean merge (checks, then the push) follows.
+  if (!regenerated) {
+    await git(repositoryPath, ["reset", "--hard", remoteHead]).catch(() => undefined);
+    throw agentXError("CONFIG_INVALID", "pull request branch conflicts with the latest base");
+  }
+  return "merged";
+}
+
+/**
+ * PR-SYNC-3b: the conflicting files are all lockfiles the project listed (`payload.lockfiles`): each takes the head's version and its listed command (an argument list, no shell, run where the readiness checks run) brings it up to
+ * date with the merged manifests; all of them succeeding finishes the merge. Anything else (a file that is not listed, a failed command) restores the conflict as the merge left it and says no.
+ */
+async function regenerateLockfiles(input: {
+  rootPath: string; repositoryPath: string; repositoryRoot: string; invocation: MaintainInvocation; manifest: PreparationManifest;
+  readinessOptions: { devcontainerCli?: DevcontainerCli; taskShell?: TaskShellSelection }; unmerged: readonly string[]; head: string; base: string;
+}): Promise<boolean> {
+  const listed = new Map((input.invocation.payload.lockfiles ?? []).map((entry) => [entry.path, entry.argv] as const));
+  if (listed.size === 0 || input.unmerged.some((path) => !listed.has(path))) return false;
+  try {
+    await git(input.repositoryPath, ["checkout", "--ours", "--", ...input.unmerged]);
+    const readiness = input.unmerged.map((path) => {
+      const argv = listed.get(path)!;
+      return { cwd: posix.normalize(posix.join(input.repositoryRoot, posix.dirname(path))), executable: argv[0]!, args: argv.slice(1), timeoutSeconds: 600 };
+    });
+    const asRun = { ...input.invocation, payload: { ...input.invocation.payload, project: { ...input.invocation.payload.project, readiness } } } as MaintainInvocation;
+    const results = await runReadinessChecks(input.rootPath, asRun, input.manifest, input.readinessOptions);
+    if (results.length !== readiness.length || results.some((result) => result.outcome !== "passed")) throw new Error("a lockfile command did not succeed");
+    await git(input.repositoryPath, ["add", "--", ...input.unmerged]);
+    if ((await unmergedPaths(input.repositoryPath)).length > 0) throw new Error("the merge still has conflicts");
+    // The merge ran where no MERGE_HEAD is kept, so the merge commit is made as the conflicting one is: this tree, the head first and the base commit second.
+    const tree = (await git(input.repositoryPath, ["write-tree"])).trim();
+    const merged = (await git(input.repositoryPath, [
+      "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`, "commit-tree", tree, "-p", input.head, "-p", input.base, "-m", `Rovara: the base branch merged in, lockfiles regenerated (${input.unmerged.join(", ").slice(0, 200)})`,
+    ])).trim();
+    await git(input.repositoryPath, ["checkout", "--force", "-B", input.invocation.payload.headBranch, merged]);
+    return true;
+  } catch {
+    // Nothing was staged for the files (add comes last), so their conflict is rebuilt from the index.
+    await git(input.repositoryPath, ["checkout", "--merge", "--", ...input.unmerged]).catch(() => undefined);
+    return false;
+  }
+}
 
 export async function maintainPullRequest(options: {
   rootPath: string;
@@ -223,41 +311,8 @@ export async function maintainPullRequest(options: {
         "merge", "--no-edit", "--no-ff", remoteBase,
       ]);
     } catch {
-      // A workflow task's merge that conflicted is a result, not an error: the conflicting files are returned and the workspace is left with the merge's files (markers in the conflicting ones, the branch
-      // still on the pull request's head) for the coding round that resolves them. Nothing is pushed.
-      const unmerged = workflowSync === undefined ? [] : await unmergedPaths(repositoryPath);
-      if (unmerged.length > 0) {
-        // The merge's files stay as it left them (markers in the conflicting ones, the base's new files in place), and the branch of the workspace moves to a local merge commit of them (parents: the
-        // head, then the base commit; never pushed). A candidate cannot be captured from a repository with unmerged index entries, and one is compared with the base commit it is reviewed against,
-        // which the workspace's history must therefore hold; the coder resolving the files by editing them, as it edits anything, must not also have to mark each one in Git.
-        await git(repositoryPath, ["add", "--all", "--", ".", CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, ...ROVARA_NEVER_COMMIT_EXCLUDE]);
-        await unstageRovaraWorkingFiles((args) => git(repositoryPath, args), remoteHead);
-        const markedTree = (await git(repositoryPath, ["write-tree"])).trim();
-        const marked = (await git(repositoryPath, [
-          "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`,
-          "commit-tree", markedTree, "-p", remoteHead, "-p", remoteBase, "-m", "Rovara: the base branch merged in, conflicts not yet resolved (local, not pushed)",
-        ])).trim();
-        await git(repositoryPath, ["checkout", "--force", "-B", invocation.payload.headBranch, marked]);
-        const callback = await options.pullRequestUpdateSink({
-          repository: repository.name,
-          pullRequestNumber: invocation.payload.pullRequestNumber,
-          action: "sync",
-          headBranch: invocation.payload.headBranch,
-          baseBranch: invocation.payload.baseBranch,
-          previousCommit: remoteHead,
-          commit: remoteHead,
-        });
-        return PullRequestLifecycleResultSchema.parse({
-          action: "sync", repository: repository.name, number: invocation.payload.pullRequestNumber,
-          url: callback.url, state: callback.state, headBranch: invocation.payload.headBranch,
-          baseBranch: invocation.payload.baseBranch, previousCommit: remoteHead, commit: remoteHead,
-          conflicts: unmerged, checks: [], codeBuildChecks: [], reconciled: true,
-        });
-      }
-      // The merge ran in a throwaway repository, so no MERGE_HEAD exists for `merge --abort`: the workspace was clean before it (checked above), so putting it back
-      // on the pull request head, with the index the failed merge left, removes everything the merge wrote.
-      await git(repositoryPath, ["reset", "--hard", remoteHead]).catch(() => undefined);
-      throw agentXError("CONFIG_INVALID", "pull request branch conflicts with the latest base");
+      const conflicted = await conflictedMerge({ rootPath, repositoryPath, repository, invocation, manifest, readinessOptions, pullRequestUpdateSink: options.pullRequestUpdateSink, head: remoteHead, base: remoteBase });
+      if (conflicted !== "merged") return conflicted;
     }
     commit = (await git(repositoryPath, ["rev-parse", "HEAD"])).trim();
   }

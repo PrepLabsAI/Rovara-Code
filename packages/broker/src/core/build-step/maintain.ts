@@ -12,7 +12,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import {
   BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, blockWorkflowPullRequestUpdate, change, endWorkflowBranchSync,
   WorkflowSnapshotSchema, nextWorkflowPullRequestUpdate, observeWorkflowPullRequestMergedWithFix, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, startWorkflowBranchSyncRun, startWorkflowPullRequestUpdate, when,
-  workflowRequestId, WorkflowTransitionError, holdWorkflowCandidateOnPullRequests,
+  workflowRequestId, WorkflowTransitionError, lockfileCommandOf, holdWorkflowCandidateOnPullRequests,
   type CodeHost, type TransactItem, type WorkflowPullRequestUpdateCause, type WorkflowSnapshot,
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
@@ -142,14 +142,28 @@ export async function startBranchSync(deps: TaskFlowDeps, row: RowRef): Promise<
   const baseCommit = await host.baseBranchHead(repositoryRef, record.baseBranch, scopeOf(deps));
   if (!SHA.test(baseCommit)) throw agentXError("RUNTIME_UNAVAILABLE", "the code host did not say what the base branch is at");
   const receivedAt = iso(deps);
+  const lockfiles = await lockfilesToRegenerate(deps, task, marker.repositoryId);
   const accepted = await acceptStep(deps, {
     task, workspace, kind: "maintain", requestId: branchSyncRequestId(task.taskId, workflow.revision, baseCommit), prompt: "sync",
     workflow: { current: workflow, next: startWorkflowBranchSyncRun(workflow, receivedAt) }, extraActions: ["pull-request-update"],
     maintenance: { action: "sync", repository: marker.repositoryId, pullRequestNumber: marker.number, headBranch: record.headBranch, baseBranch: record.baseBranch, expectedHeadCommit: marker.expectedHeadCommit, workflowSync: { baseCommit, expectedHeadCommit: marker.expectedHeadCommit } },
-    payload: jsonOf({ action: "sync", repository: marker.repositoryId, pullRequestNumber: marker.number, headBranch: record.headBranch, baseBranch: record.baseBranch, expectedHeadCommit: marker.expectedHeadCommit, workflowSync: { baseCommit, expectedHeadCommit: marker.expectedHeadCommit } }),
-    requires: ["maintain.workflowSync"], extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)],
+    payload: jsonOf({ action: "sync", repository: marker.repositoryId, pullRequestNumber: marker.number, headBranch: record.headBranch, baseBranch: record.baseBranch, expectedHeadCommit: marker.expectedHeadCommit, workflowSync: { baseCommit, expectedHeadCommit: marker.expectedHeadCommit }, ...lockfiles.payload }),
+    requires: ["maintain.workflowSync", ...lockfiles.requires], extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)],
   });
   return settled(deps, row, accepted.result);
+}
+
+/**
+ * PR-SYNC-3b: the files the project lists for this repository, with the argument list that regenerates each (the project's own command, else the built-in table's by file name; a file with neither is left to the fix
+ * round). Only the repository the merge is for, which is one of the project's own; a settings read that fails lists none. The worker feature is required only when something is listed.
+ */
+export async function lockfilesToRegenerate(deps: TaskFlowDeps, task: TaskRecord, repositoryId: string): Promise<{ payload: { lockfiles?: Array<{ path: string; argv: string[] }> }; requires: string[] }> {
+  const listed = await (deps.lockfileRegeneration?.(task) ?? Promise.resolve([])).catch(() => []);
+  const lockfiles = listed.flatMap((entry) => {
+    const argv = entry.repository === repositoryId ? lockfileCommandOf(entry) : undefined;
+    return argv === undefined ? [] : [{ path: entry.path, argv: [...argv] }];
+  });
+  return lockfiles.length === 0 ? { payload: {}, requires: [] } : { payload: { lockfiles }, requires: ["maintain.lockfileRegeneration"] };
 }
 
 // ---- the worker's update callback
