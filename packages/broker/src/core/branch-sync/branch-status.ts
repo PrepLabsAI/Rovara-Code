@@ -28,7 +28,7 @@ export const HOLD_LINES: Readonly<Record<SyncHold, { kind: "fixing" | "stuck"; w
 };
 
 export type BranchStatusKind =
-  | "up_to_date" | "behind" | "updating" | "conflict_fixing" | "conflict_go_ahead" | "conflict_needs_you" | "needs_you" | "merge_queue"
+  | "up_to_date" | "behind" | "updating" | "conflict_fixing" | "conflict_go_ahead" | "conflict_needs_you" | "gave_up" | "needs_you" | "merge_queue"
   | Exclude<SyncHold, "merge_queue">;
 
 export interface BranchStatus {
@@ -40,7 +40,7 @@ export interface BranchStatus {
 }
 
 export type BranchStatusItem = Pick<MergeTrackingItem, "repositoryId" | "number" | "state" | "branch" | "baseBranch" | "headSha" | "review" | "headByRovara">;
-export type BranchStatusWorkflow = Pick<WorkflowSnapshot, "stage" | "state" | "blockReason" | "branchSync" | "fixSource" | "e2e">;
+export type BranchStatusWorkflow = Pick<WorkflowSnapshot, "stage" | "state" | "blockReason" | "branchSync" | "fixSource" | "e2e" | "syncFailures">;
 
 const commits = (count: number): string => `${String(count)} ${count === 1 ? "commit" : "commits"}`;
 
@@ -60,16 +60,28 @@ function conflictNeedsYou(base: string, note: BranchNote | undefined): string {
   return `Conflicts with ${base} in ${String(count)} ${count === 1 ? "file" : "files"}. Needs you: ${names}.`;
 }
 
-type Ctx = { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined; base: string; approval: string; conflicted: boolean; /** The sentence for an update that is a clean merge: only while an approval stands, and unless the base is known not to dismiss it. */ mayApproval: string };
+type Ctx = { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined; base: string; approval: string; conflicted: boolean; /** No other open pull request of the task is behind or conflicted: a task-wide stop that does not name its pull request is then this one's. */ alone: boolean; /** The task is blocked at the merge wait, so no update can start until that is dealt with. */ blocked: boolean; /** The sentence for an update that is a clean merge: only while an approval stands, and unless the base is known not to dismiss it. */ mayApproval: string };
 
-/** A stop that waits for a person (the task is blocked at the merge wait with one of the branch-sync reasons). */
+/**
+ * A stop that waits for a person (the task is blocked at the merge wait with one of the branch-sync reasons). The block belongs to the TASK and does not name its pull request, so each line is given only to the pull request it is
+ * about: a conflict ask or stop to a conflicted one, the give-up to the one whose head the failures name, and the others (a workflow-files refusal, an unsure merge) to a conflicted one, to that head, or to the only one that needs
+ * an update. Any other pull request gets its own line. The press of "Update now" is scoped by the same kinds (hosted-merge-routes.ts).
+ */
 function stoppedStatus(ctx: Ctx, reason: string): BranchStatus | undefined {
   const { base, approval } = ctx;
-  if (isBranchConflictAskReason(reason)) return { kind: "conflict_go_ahead", text: `Conflicts with ${base}. Rovara waits for your go-ahead to fix it.${approval}`, updateNow: true };
-  if (reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX)) return { kind: "conflict_needs_you", text: conflictNeedsYou(base, ctx.note), updateNow: false };
-  if (reason === BRANCH_WORKFLOW_FILES_MESSAGE) return { kind: "needs_you", text: `${base} changed CI workflow files, which Rovara can't push. Needs you: update the branch on GitHub.`, updateNow: false };
-  if (isBranchSyncGiveUpReason(reason)) return { kind: "needs_you", text: `Rovara couldn't bring the branch up to date with ${base}. Needs you: update it on GitHub, or try again.`, updateNow: true };
-  if (reason === BRANCH_SYNC_UNSURE_MESSAGE) return { kind: "needs_you", text: `Rovara couldn't tell whether ${base} went into the branch. Needs you: check the pull request on GitHub.`, updateNow: false };
+  if (isBranchConflictAskReason(reason)) return ctx.conflicted ? { kind: "conflict_go_ahead", text: `Conflicts with ${base}. Rovara waits for your go-ahead to fix it.${approval}`, updateNow: true } : undefined;
+  if (reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX)) return ctx.conflicted ? { kind: "conflict_needs_you", text: conflictNeedsYou(base, ctx.note), updateNow: false } : undefined;
+  return otherStopStatus(ctx, reason);
+}
+
+/** The stops that are not about a conflict. */
+function otherStopStatus(ctx: Ctx, reason: string): BranchStatus | undefined {
+  const { base } = ctx;
+  const failedHere = ctx.workflow?.syncFailures?.headSha === ctx.item.headSha;
+  const mine = ctx.conflicted || failedHere || ctx.alone;
+  if (reason === BRANCH_WORKFLOW_FILES_MESSAGE) return mine ? { kind: "needs_you", text: `${base} changed CI workflow files, which Rovara can't push. Needs you: update the branch on GitHub.`, updateNow: false } : undefined;
+  if (isBranchSyncGiveUpReason(reason)) return failedHere || ctx.alone ? { kind: "gave_up", text: `Rovara couldn't bring the branch up to date with ${base}. Needs you: update it on GitHub, or try again.`, updateNow: true } : undefined;
+  if (reason === BRANCH_SYNC_UNSURE_MESSAGE) return mine ? { kind: "needs_you", text: `Rovara couldn't tell whether ${base} went into the branch. Needs you: check the pull request on GitHub.`, updateNow: false } : undefined;
   return undefined;
 }
 
@@ -88,7 +100,7 @@ function heldStatus(ctx: Ctx, hold: NonNullable<BranchNote["hold"]>): BranchStat
   if (hold === "merge_queue") return { kind: "merge_queue", text: `${behindWords(note, base)} The merge queue tests it with ${base}, so it needs no update.`, updateNow: false };
   const words = HOLD_LINES[hold]?.words(base, false);
   // Update now cannot help against a base whose required checks fail (the press is held by them too).
-  return words === undefined ? undefined : { kind: hold, text: `${words}${ctx.conflicted ? ctx.approval : ctx.mayApproval}`, updateNow: hold !== "base_failing" };
+  return words === undefined ? undefined : { kind: hold, text: `${words}${ctx.conflicted ? ctx.approval : ctx.mayApproval}`, updateNow: hold !== "base_failing" && !ctx.blocked };
 }
 
 /** "4 commits behind main." (or "Behind main." when the count is not known). */
@@ -110,7 +122,7 @@ function waitingStatus(ctx: Ctx): BranchStatus | undefined {
 }
 
 /** The status of one open pull request, or undefined where there is nothing to say (not open, or the branch not read yet). `note` is the one for this pull request and head, or undefined. */
-export function branchStatusOf(input: { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined }): BranchStatus | undefined {
+export function branchStatusOf(input: { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined; /** No other open pull request of the task needs an update (default: true). */ alone?: boolean | undefined }): BranchStatus | undefined {
   const { item, workflow } = input;
   if (item.state !== "open") return undefined;
   const base = baseWords(item.baseBranch);
@@ -119,7 +131,7 @@ export function branchStatusOf(input: { item: BranchStatusItem; workflow: Branch
   const conflicted = item.branch === "conflicted";
   if (!conflicted && item.branch !== "behind") return undefined;
   const approved = item.review === "approved";
-  const ctx: Ctx = { item, workflow, note, base, conflicted, approval: approved ? ` ${NEEDS_NEW_APPROVAL_WORDS}` : "", mayApproval: approved && note?.dismissesStale !== false ? ` ${MAY_NEED_NEW_APPROVAL_WORDS}` : "" };
+  const ctx: Ctx = { item, workflow, note, base, conflicted, alone: input.alone !== false, blocked: workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED", approval: approved ? ` ${NEEDS_NEW_APPROVAL_WORDS}` : "", mayApproval: approved && note?.dismissesStale !== false ? ` ${MAY_NEED_NEW_APPROVAL_WORDS}` : "" };
   const left = leftToPerson(ctx);
   if (left !== undefined) return left;
   const waiting = waitingStatus(ctx);
@@ -132,5 +144,5 @@ export function branchStatusOf(input: { item: BranchStatusItem; workflow: Branch
 function behindStatus(ctx: Ctx): BranchStatus {
   const required = ctx.note?.required;
   const says = required === true ? ` Rovara updates it when you merge.${ctx.mayApproval}` : required === false ? " It can merge as it is." : "";
-  return { kind: "behind", text: `${behindWords(ctx.note, ctx.base)}${says}`, updateNow: required === true };
+  return { kind: "behind", text: `${behindWords(ctx.note, ctx.base)}${says}`, updateNow: required === true && !ctx.blocked };
 }

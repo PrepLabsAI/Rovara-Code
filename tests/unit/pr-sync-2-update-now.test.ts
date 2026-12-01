@@ -13,6 +13,7 @@ import { uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { soleOwnerPeople } from "../../packages/broker/src/core/merge/people.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
+import { mergeTrackingKey } from "@agentx/contracts";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { recordMaintained } from "../../packages/broker/src/core/build-step/maintain.js";
@@ -178,6 +179,69 @@ describe("Update now: the task's own gates, an ask that was not recorded, a stan
     await w.pass();
     expect(await w.workflow()).toMatchObject({ state: "BLOCKED", blockReason: "This pull request conflicts with main. Fix it?" });
     expect((await w.workflow()).branchSync).toBeUndefined();
+  });
+});
+
+describe("a task with two pull requests: a task-wide block belongs to one of them", () => {
+  /** The world's pull request A conflicts and is asked about under suggest; a second pull request B of the task is only behind. */
+  async function twoPulls() {
+    const w = await world("conflict", { autonomy: "suggest" });
+    await w.pass();
+    expect(await w.workflow()).toMatchObject({ state: "BLOCKED", blockReason: "This pull request conflicts with main. Fix it?" });
+    const first = (await w.h.store.get(mergeTrackingKey(TASK_ID, w.pr.repositoryId, w.pr.number)))!;
+    const headB = "b".repeat(40);
+    const { approval: _approval, ...rest } = first;
+    void _approval;
+    await w.h.store.put({ item: { ...rest, repositoryId: "lib", number: 2, headSha: headB, branch: "behind", review: "requested", pk: mergeTrackingKey(TASK_ID, "lib", 2).pk, sk: mergeTrackingKey(TASK_ID, "lib", 2).sk } });
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("branchNotes", [{ repositoryId: "lib", number: 2, head: headB, behindBy: 3, required: true }])] });
+    return { ...w, headB };
+  }
+  const linesOf = async (w: { call: (m: "GET" | "POST") => Promise<{ body: Body }> }) => Object.fromEntries(((await w.call("GET")).body as { branch: Array<{ number: number; kind: string; updateNow: boolean; text: string }> }).branch.map((line) => [line.number, line]));
+
+  it("the conflicted one has the go-ahead line, the only-behind one has its own line and no button, and a press on the second never starts the first's paid Retry", async () => {
+    const w = await twoPulls();
+    const lines = await linesOf(w);
+    expect(lines[1]).toMatchObject({ kind: "conflict_go_ahead", updateNow: true });
+    expect(lines[2]).toMatchObject({ kind: "behind", text: "3 commits behind main. Rovara updates it when you merge.", updateNow: false });
+    const before = await w.workflow();
+    expect(await w.update({ heads: [{ repositoryId: "lib", number: 2, headSha: w.headB }] })).toMatchObject({ status: 409, body: { error: { message: HOSTED_MERGE_WORDS.nothingToUpdate } } });
+    expect(await w.workflow(), "nothing was approved").toEqual(before);
+    expect(w.audited).toEqual([]);
+    // The line that IS about the conflict starts the Retry.
+    expect((await w.update()).status).toBe(200);
+    expect(await w.workflow()).toMatchObject({ state: "WAITING", conflictApproved: expect.any(Array) });
+  });
+
+  it("two presses at once on the go-ahead start one Retry: the second finds nothing left to do and is not turned into a standing ask", async () => {
+    const w = await twoPulls();
+    expect((await w.update()).status).toBe(200);
+    const again = await w.update();
+    expect(again.status).toBe(409);
+    expect((await w.trackingRow())?.["syncAskedAt"]).toBeUndefined();
+  });
+});
+
+describe("Update now: a refusal for the money, and the same ask again", () => {
+  it("passes the task's budget stop through in its own words and starts nothing", async () => {
+    const w = await world("conflict", { autonomy: "suggest" });
+    await w.pass();
+    for (const deps of [w.h.deps, w.h.flow.deps]) Object.assign(deps, { moneyStop: {}, taskSpendUsd: async () => 10, taskCapUsd: async () => 1 });
+    const before = await w.workflow();
+    const refused = await w.update();
+    expect(refused.status).toBe(402);
+    expect(refused.body.error.code).toBe("BUDGET_EXCEEDED");
+    expect(await w.workflow()).toEqual(before);
+  });
+
+  it("the same ask again within a minute records nothing more", async () => {
+    const w = await world("behind", { idleDays: 4 });
+    await w.pass();
+    expect((await w.update()).status).toBe(200);
+    const asked = (await w.trackingRow())?.["syncAskedAt"];
+    w.clock.ms += 20_000;
+    expect((await w.update()).status).toBe(200);
+    expect(w.audited).toHaveLength(1);
+    expect((await w.trackingRow())?.["syncAskedAt"]).toBe(asked);
   });
 });
 

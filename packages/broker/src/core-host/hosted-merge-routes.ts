@@ -33,7 +33,7 @@ import { readTask } from "../core/task-flow/reads.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
-import { readMergeTracking } from "../core/merge/store.js";
+import { readMergeTracking, recoveryRowKey } from "../core/merge/store.js";
 import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
 import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
 import { askForSync } from "../core/branch-sync/human-activity.js";
@@ -249,8 +249,10 @@ async function branchStatusesOf(input: HostedMergeInput, task: TaskRecord): Prom
   try {
     const items = await readMergeTracking(input.flow.store, task.taskId, input.companyId);
     const notes = await readBranchNotes(input.flow.store, task.taskId);
+    // A task-wide stop names no pull request: a pull request is "alone" when no other open one needs an update.
+    const needing = items.filter((item) => item.state === "open" && (item.branch === "behind" || item.branch === "conflicted")).length;
     return items.slice(0, MAX_PULL_REQUESTS).flatMap((item) => {
-      const status = branchStatusOf({ item, workflow: task.workflow, note: noteOf(notes, item.repositoryId, item.number, item.headSha) });
+      const status = branchStatusOf({ item, workflow: task.workflow, note: noteOf(notes, item.repositoryId, item.number, item.headSha), alone: needing <= 1 });
       return status === undefined ? [] : [{ repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, status }];
     });
   } catch {
@@ -273,6 +275,17 @@ async function updateGateOf(input: HostedMergeInput, deps: MergeDependencies, re
   return (await scopeHoldOf({ store: deps.store }, task)) ? SCOPE_HELD : undefined;
 }
 
+/** Whether a person asked for an update of this task less than a minute ago (a second press, or two at once, is the same ask). */
+const REPLAY_WINDOW_MS = 60_000;
+async function recentlyAsked(store: Pick<TaskFlowDeps["store"], "get">, taskId: string, now: number): Promise<boolean> {
+  try {
+    const asked = (await store.get(recoveryRowKey(taskId)))?.["syncAskedAt"];
+    return typeof asked === "number" && now - asked >= 0 && now - asked < REPLAY_WINDOW_MS;
+  } catch {
+    return false;
+  }
+}
+
 const UpdateBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS) }).strict();
 
 /**
@@ -292,6 +305,11 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
   if (!named.some((entry) => entry?.status.updateNow === true)) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.nothingToUpdate);
   const { companyId, principal, flow } = input;
   const now = input.now();
+  // Only a line about a blocked task's own pull request starts the Retry of that block (a conflict the person is asked about, a merge that gave up); a line for any other pull request is only ever the plain ask.
+  const pullRequests = named.map((entry) => ({ repositoryId: entry!.repositoryId, number: entry!.number }));
+  const goesAhead = named.some((entry) => entry?.status.kind === "conflict_go_ahead" || entry?.status.kind === "gave_up");
+  // The same ask again within a minute is the same ask: nothing more is recorded or audited.
+  if (!goesAhead && (await recentlyAsked(flow.store, task.taskId, now))) return json(200, { status: "UPDATE_REQUESTED", pullRequests });
   try {
     await input.audit.record({
       eventId: `${MERGE_UPDATE_PRESSED_AUDIT}:${companyId}:${task.taskId}:${randomUUID()}`, companyId, at: new Date(now).toISOString(),
@@ -301,12 +319,15 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
   } catch {
     throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.notRecorded);
   }
-  if (!(await goAheadOnBranchSync(flow, task.taskId))) {
+  if (goesAhead) {
+    // The Retry of a block is for the pull request the block is about: only a line of that kind starts it. Someone else got there first: nothing is left to do, and nothing is asked in its place.
+    if (!(await goAheadOnBranchSync(flow, task.taskId))) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.updateMoved);
+  } else {
     // The ask is only said to have been made when it is on the row; a failed wake leaves it to the next sweep (the ask stands).
     if (!(await askForSync(flow.store, task.taskId, now))) throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.updateNotRecorded);
     await wakeMergeTrackingForPerson(flow.store, task.taskId, now).catch(() => undefined);
   }
-  return json(200, { status: "UPDATE_REQUESTED", pullRequests: named.map((entry) => ({ repositoryId: entry!.repositoryId, number: entry!.number })) });
+  return json(200, { status: "UPDATE_REQUESTED", pullRequests });
 }
 
 /** The readiness answer (a page open is a touch): whether this person may merge, whether it would merge now, and the status line of each pull request. */

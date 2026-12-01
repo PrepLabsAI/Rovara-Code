@@ -92,12 +92,32 @@ describe("the words on the pull request card", () => {
   it("says each stop that is a person's", () => {
     const blocked = (blockReason: string): BranchStatusWorkflow => ({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason });
     expect(status({}, blocked("The base branch changed CI workflow files, which Rovara can't push. Update the branch on GitHub."))).toMatchObject({ kind: "needs_you", updateNow: false });
-    expect(status({}, blocked("Rovara couldn't bring the branch up to date: the merge did not go through. Update it on GitHub."))).toMatchObject({ kind: "needs_you", updateNow: true });
+    expect(status({}, blocked("Rovara couldn't bring the branch up to date: the merge did not go through. Update it on GitHub."))).toMatchObject({ kind: "gave_up", updateNow: true });
     expect(status({}, undefined, note({ behindBy: 2, required: true }))?.kind).toBe("behind");
     // A person's push wins; a task that needs browser or API checks is never updated while only behind.
     expect(status({ headByRovara: false })?.text).toBe("Someone else pushed to this branch, so Rovara leaves it alone. Needs you: update it with main on GitHub.");
     expect(status({ branch: "conflicted", headByRovara: false })?.text).toContain("resolve the conflict with main on GitHub");
     expect(status({}, { ...waiting, e2e: { required: true } } as BranchStatusWorkflow, note({ behindBy: 2, required: true }))).toMatchObject({ kind: "needs_you", updateNow: false });
+  });
+
+  it("gives a task-wide stop only to the pull request it is about; any other pull request has its own line and no button while the task is blocked", () => {
+    const other = "b".repeat(40);
+    const asked: BranchStatusWorkflow = { stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: "This pull request conflicts with main. Fix it?" };
+    const A = item({ branch: "conflicted" }), B = item({ number: 8, headSha: other, branch: "behind" });
+    const lineB = note({ number: 8, head: other, behindBy: 3, required: true });
+    expect(branchStatusOf({ item: A, workflow: asked, note: undefined, alone: false })).toMatchObject({ kind: "conflict_go_ahead", updateNow: true });
+    expect(branchStatusOf({ item: B, workflow: asked, note: lineB, alone: false })).toEqual({ kind: "behind", text: "3 commits behind main. Rovara updates it when you merge.", updateNow: false });
+    // The conflict stop, the same.
+    const stopped: BranchStatusWorkflow = { stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: "The branch still conflicts with main after 2 tries. Resolve it on GitHub or close the task." };
+    expect(branchStatusOf({ item: B, workflow: stopped, note: lineB, alone: false })?.kind).toBe("behind");
+    // The give-up belongs to the pull request whose head the failures name.
+    const gaveUp: BranchStatusWorkflow = { stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: "Rovara couldn't bring the branch up to date: the merge did not go through. Update it on GitHub.", syncFailures: { headSha: other, count: 2 } };
+    expect(branchStatusOf({ item: B, workflow: gaveUp, note: lineB, alone: false })).toMatchObject({ kind: "gave_up", updateNow: true });
+    expect(branchStatusOf({ item: item({ branch: "behind" }), workflow: gaveUp, note: note({ behindBy: 1, required: true }), alone: false })).toMatchObject({ kind: "behind", updateNow: false });
+    // The words of a stop that names no head (workflow files, unsure) go to a conflicted pull request, or to the only one that needs an update, not to a sibling.
+    const files: BranchStatusWorkflow = { stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: "The base branch changed CI workflow files, which Rovara can't push. Update the branch on GitHub." };
+    expect(branchStatusOf({ item: B, workflow: files, note: lineB, alone: false })?.kind).toBe("behind");
+    expect(branchStatusOf({ item: B, workflow: files, note: lineB, alone: true })?.kind).toBe("needs_you");
   });
 
   it("says each hold in the owner's words, with Update now where pressing can help", () => {
