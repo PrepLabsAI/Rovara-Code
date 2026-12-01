@@ -3,7 +3,7 @@
 // is tests/linux/worker-sandbox-egress.test.ts, which CI runs.
 import { spawnSync } from "node:child_process";
 import { EGRESS_REFUSED_PORTS } from "../../packages/contracts/src/egress-policy.js";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -15,7 +15,7 @@ const stage = readFileSync(new URL("../../packages/worker/ec2/sandbox-egress.sh"
 const bootScript = readFileSync(new URL("../../packages/worker/ec2/boot.sh", import.meta.url), "utf8");
 const WORKER_IMAGE = `111122223333.dkr.ecr.us-west-2.amazonaws.com/agentx-staging/worker@sha256:${"a".repeat(64)}`;
 
-interface Host { proxyReply: string | null; dir: string; daemon: string; firewall: string; envFile: string; calls: string; rules: string; rules6: string; units: string; restore: string; resolv: string; state: string; failure: string }
+interface Host { proxyReply: string | null; dir: string; daemon: string; firewall: string; envFile: string; calls: string; rules: string; rules6: string; units: string; restore: string; probed: string; resolv: string; state: string; failure: string }
 interface Options {
   failIsolationSet?: boolean; failIsolationVerify?: boolean; failIpv6?: boolean; failRuleInsert?: boolean; noMetadataBlock?: boolean; failInnerCreate?: boolean; failOuterCreate?: boolean; emptyProgram?: boolean; fewNames?: boolean; badName?: boolean; fewS3?: boolean; badS3?: boolean;
   failCreate?: boolean; failConnect?: boolean; failStart?: boolean; ghostNetworks?: boolean; failProbe?: boolean; resolvText?: string; allowFileBefore?: boolean; innerNotInternal?: boolean; innerExistsRight?: boolean; innerIccOn?: boolean;
@@ -32,7 +32,7 @@ function host(options: Options = {}): Host {
   const dir = mkdtempSync(join(tmpdir(), "se-stage-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const h: Host = { proxyReply: options.proxyDead === true ? null : options.proxyOpen === true ? "HTTP/1.1 200 Connection Established" : "HTTP/1.1 403 Forbidden", dir, daemon: join(dir, "daemon.json"), firewall: join(dir, "firewall.sh"), envFile: join(dir, "worker.env"), calls: join(dir, "calls.log"), rules: join(dir, "rules"), rules6: join(dir, "rules6"), units: join(dir, "systemd"), restore: join(dir, "restore.sh"), resolv: join(dir, "resolv.conf"), state: join(dir, "state"), failure: join(dir, "failure") };
+  const h: Host = { proxyReply: options.proxyDead === true ? null : options.proxyOpen === true ? "HTTP/1.1 200 Connection Established" : "HTTP/1.1 403 Forbidden", dir, daemon: join(dir, "daemon.json"), firewall: join(dir, "firewall.sh"), envFile: join(dir, "worker.env"), calls: join(dir, "calls.log"), rules: join(dir, "rules"), rules6: join(dir, "rules6"), units: join(dir, "systemd"), restore: join(dir, "restore.sh"), probed: join(dir, "probed"), resolv: join(dir, "resolv.conf"), state: join(dir, "state"), failure: join(dir, "failure") };
   mkdirSync(h.units);
   if (options.noAgentxDir !== true) mkdirSync(join(dir, "agentx"));
   mkdirSync(join(h.state, "nets"), { recursive: true });
@@ -116,7 +116,9 @@ case "$1" in
       *" --network rovara-snet "*)
         source=""; for arg; do case "$arg" in type=bind,src=*,dst=/etc/resolv.conf,readonly) source=\${arg#type=bind,src=}; source=\${source%,dst=/etc/resolv.conf,readonly} ;; esac; done
         [[ -n "$source" ]] && cp "$source" "$S/probe-resolv.conf" || exit 1
+        [[ -e "${join(dir, "egress-allow", "egress-policy.json")}" ]] && : >"$S/probe-saw-policy"
         [[ -e "$S/probe.fail" ]] && exit 1
+        if [[ -s "$S/probe.failn" ]]; then n=$(<"$S/probe.failn"); if ((n > 0)); then echo $((n - 1)) >"$S/probe.failn"; exit 1; fi; fi
         ${options.failProbe === true ? "exit 1" : "exit 0"} ;;
       *) exit 1 ;;
     esac ;;
@@ -130,6 +132,7 @@ function stageFor(h: Host): string {
   return stage
     .split("/sys/class/net").join(join(h.dir, "sys"))
     .split("/usr/local/libexec/rovara-sandbox-egress-restore").join(h.restore)
+    .split("/run/rovara-sandbox-egress-probed").join(h.probed)
     .split("/etc/agentx").join(join(h.dir, "agentx"))
     .split("/usr/local/libexec/rovara-container-firewall").join(h.firewall)
     .split("/etc/docker/daemon.json").join(h.daemon)
@@ -700,26 +703,125 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     const probes = () => calls(h).filter((line) => line.startsWith("docker run") && line.includes("--network rovara-snet"));
     const atBoot = probes().length;
     expect(atBoot).toBe(1);
+    // The first start after the boot reuses the boot's probe (GATEWAY-PROBE-RETRY); a later one, after a reboot or a Docker restart, asks again.
+    expect(run().status).toBe(0);
+    expect(probes()).toHaveLength(atBoot);
     expect(run().status).toBe(0);
     const again = probes();
     expect(again).toHaveLength(atBoot + 1);
     expect(again[again.length - 1]).toContain(` ${WORKER_IMAGE} -e `);
     expect(again[again.length - 1]).toContain("--entrypoint /usr/local/bin/node");
-    // The probe's program is the boot's, byte for byte, and the unit is given time for it.
+    // The probe's program is the boot's, byte for byte, and the unit is given time for three tries of up to 70 s and the waits between them.
     expect(readFileSync(h.restore, "utf8")).toContain("registry.npmjs.org");
-    expect(readFileSync(join(h.units, "rovara-sandbox-egress.service"), "utf8")).toContain("TimeoutStartSec=180");
+    expect(readFileSync(join(h.units, "rovara-sandbox-egress.service"), "utf8")).toContain("TimeoutStartSec=300");
     // The restricted path is broken after the restart: the unit fails.
     writeFileSync(join(h.state, "probe.fail"), "");
     expect(run().status).not.toBe(0);
-    expect(probes().length).toBe(atBoot + 2);
+    expect(probes().length).toBe(atBoot + 1 + 3);
     // The probe never leaves its file behind.
     expect(readdirSync(join(h.dir, "egress-allow")).filter((entry) => entry.startsWith("probe-"))).toEqual([]);
+  });
+
+  // GATEWAY-PROBE-RETRY, finding 1 of the review of #1786: the stage probed, then the worker's start ran the restore unit and probed again.
+  describe("the first start of the restore unit after the boot", () => {
+    const setup = () => {
+      const h = host();
+      expect(runStage(h).status).toBe(0);
+      const restore = readFileSync(h.restore, "utf8");
+      const env = { PATH: `${join(h.dir, "bin")}:${process.env.PATH ?? ""}` };
+      const run = () => spawnSync("bash", ["-c", restore], { encoding: "utf8", env });
+      const probes = () => calls(h).filter((line) => line.startsWith("docker run") && line.includes("--network rovara-snet")).length;
+      return { h, run, probes };
+    };
+
+    it("the stage leaves one marker as its last step; the restore script takes it away and does not probe again, and every later start does", () => {
+      const { h, run, probes } = setup();
+      expect(existsSync(h.probed)).toBe(true);
+      expect(probes()).toBe(1);
+      const first = run();
+      expect(first.status, first.stderr).toBe(0);
+      expect(first.stderr).toContain("the boot probe passed moments ago");
+      expect(existsSync(h.probed)).toBe(false);
+      expect(probes()).toBe(1);
+      expect(run().status).toBe(0);
+      expect(probes()).toBe(2);
+    });
+
+    it("never skips the probe for a stale marker (older than 5 minutes), and takes the stale marker away", () => {
+      const { h, run, probes } = setup();
+      const old = new Date(Date.now() - 10 * 60_000);
+      utimesSync(h.probed, old, old);
+      expect(run().status).toBe(0);
+      expect(probes()).toBe(2);
+      expect(existsSync(h.probed)).toBe(false);
+    });
+
+    it("takes the marker away even when the unit fails before the probe, so a retry after a failure probes", () => {
+      const { h, run, probes } = setup();
+      const daemonNow = readFileSync(h.daemon, "utf8");
+      writeFileSync(h.daemon, '{"data-root": "/x"}\n');
+      expect(run().status).not.toBe(0);
+      expect(existsSync(h.probed)).toBe(false);
+      writeFileSync(h.daemon, daemonNow);
+      expect(run().status).toBe(0);
+      expect(probes()).toBe(2);
+    });
+
+    it("a failed stage leaves no marker (no unit either)", () => {
+      const h = host({ failProbe: true });
+      expect(runStage(h).status).not.toBe(0);
+      expect(existsSync(h.probed)).toBe(false);
+    });
+  });
+
+  // GATEWAY-PROBE-RETRY, finding 2: a blip of the resolver at a reboot kept the worker down.
+  describe("the restore probe tries again", () => {
+    const afterFirstStart = (failures: number) => {
+      const h = host();
+      expect(runStage(h).status).toBe(0);
+      const restore = readFileSync(h.restore, "utf8");
+      const env = { PATH: `${join(h.dir, "bin")}:${process.env.PATH ?? ""}` };
+      expect(spawnSync("bash", ["-c", restore], { encoding: "utf8", env }).status).toBe(0);
+      const atStart = calls(h).length;
+      writeFileSync(join(h.state, "probe.failn"), String(failures));
+      const ran = spawnSync("bash", ["-c", restore], { encoding: "utf8", env });
+      const after = calls(h).slice(atStart);
+      return { h, ran, probes: after.filter((line) => line.startsWith("docker run") && line.includes("--network rovara-snet")).length, sleeps: after.filter((line) => line.startsWith("sleep ")) };
+    };
+
+    it.each([[1, ["sleep 10"]], [2, ["sleep 10", "sleep 20"]]] as const)("passes when the probe fails %i time(s) and then answers: one log line per failure, the waits grow, the unit succeeds", (failures, pauses) => {
+      const { ran, probes, sleeps } = afterFirstStart(failures);
+      expect(ran.status, ran.stderr).toBe(0);
+      expect(probes).toBe(failures + 1);
+      expect(sleeps).toEqual(pauses);
+      for (let attempt = 1; attempt <= failures; attempt += 1) expect(ran.stderr).toContain(`probe try ${attempt} of 3 failed (exit 1)`);
+      expect(ran.stderr).not.toContain(`probe try ${failures + 1} of 3 failed`);
+      expect(ran.stderr).not.toContain("failing closed");
+    });
+
+    it("fails closed after exactly three tries (never more), logs each failure and the end, and waits 10 s then 20 s", () => {
+      const { ran, probes, sleeps } = afterFirstStart(99);
+      expect(ran.status).not.toBe(0);
+      expect(probes).toBe(3);
+      expect(sleeps).toEqual(["sleep 10", "sleep 20"]);
+      for (const attempt of [1, 2, 3]) expect(ran.stderr).toContain(`probe try ${attempt} of 3 failed (exit 1)`);
+      expect(ran.stderr).toContain("the gateway did not pass its checks after 3 tries; failing closed");
+    });
+
+    it("the three tries fit inside the unit's start timeout (3 x 70 s plus the waits)", () => {
+      const unit = stage.slice(stage.indexOf("TimeoutStartSec="));
+      expect(Number(/^TimeoutStartSec=(\d+)/u.exec(unit)![1])).toBeGreaterThanOrEqual(3 * 70 + 10 + 20);
+      expect(stage).toContain('readonly SE_PROBE_PAUSES="10 20"');
+    });
   });
 
   it("takes an old egress policy file away before the boot probe, as the restore unit does", () => {
     const h = host({ allowFileBefore: true });
     expect(runStage(h).status).toBe(0);
     expect(existsSync(join(h.dir, "egress-allow", "egress-policy.json"))).toBe(false);
+    // The ORDER (review of #1786, finding 3): the probe container saw no policy file.
+    expect(calls(h).some((line) => line.startsWith("docker run") && line.includes("--network rovara-snet"))).toBe(true);
+    expect(existsSync(join(h.state, "probe-saw-policy"))).toBe(false);
   });
 
   // Review of #1782, finding 6: `sort -u` asked the resolvers in text order, so a 169.254.169.253 entry came before a 172.x VPC resolver.
@@ -840,6 +942,31 @@ describe("boot.sh's sandbox-egress hook and the boot configuration", () => {
     expect(bootScript.indexOf('[[ ${AGENTX_TEST_SERVICES:-} != 1 ]] || test_services_stage "$region"')).toBeLessThan(hook);
     expect(bootScript.indexOf('write_worker_unit "$region" "$instance_id"\n')).toBeLessThan(hook);
     expect(hook).toBeLessThan(bootScript.indexOf('systemctl enable --now "$WORKER_UNIT"'));
+  });
+
+  // GATEWAY-PROBE-RETRY: bridge mode (prod and beta today) never meets the stage, the restore unit, the marker or the probe.
+  it("bridge mode (and anything but exactly `gateway`) never calls the stage, and boot.sh names the stage, its unit and its marker nowhere else", () => {
+    const hook = bootScript.split("\n").find((line) => line.includes("sandbox_egress_stage || fail"))!;
+    const outcome = (value: string | undefined) => {
+      const program = `sandbox_egress_stage() { echo CALLED; }\nfail() { exit 9; }\nBOOT_STEP=x\n${hook.trim()}\n`;
+      const env: Record<string, string> = { PATH: process.env.PATH ?? "" };
+      if (value !== undefined) env.AGENTX_SANDBOX_EGRESS = value;
+      return spawnSync("bash", ["-c", program], { encoding: "utf8", env }).stdout;
+    };
+    for (const value of [undefined, "", "bridge", "Gateway", "gateway ", "gatewayx"]) expect(outcome(value), String(value)).toBe("");
+    expect(outcome("gateway")).toBe("CALLED\n");
+    const others = bootScript.split("\n").filter((line) => /sandbox_egress|rovara-sandbox-egress|SE_PROBED|se_probe/u.test(line) && !line.includes("sandbox_egress_stage") && !line.includes("sandbox-egress.sh"));
+    expect(others).toEqual([]);
+  });
+
+  it("sourcing the stage defines functions and constants and runs nothing: no command, no file, no marker", () => {
+    const h = host();
+    const ran = spawnSync("bash", ["-c", `set -uo pipefail\n${stageFor(h)}\ndeclare -f se_probe_retry >/dev/null && echo SOURCED`], { encoding: "utf8", env: { PATH: `${join(h.dir, "bin")}:${process.env.PATH ?? ""}`, AGENTX_WORKER_IMAGE: WORKER_IMAGE } });
+    expect(ran.stdout).toBe("SOURCED\n");
+    expect(ran.stderr).toBe("");
+    expect(calls(h)).toEqual([]);
+    expect(existsSync(h.probed)).toBe(false);
+    expect(existsSync(h.restore)).toBe(false);
   });
 
   it("copies the stage out of the digest-pinned worker image with no network, no capability and a read-only root, and sources it only when the copy worked", () => {

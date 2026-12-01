@@ -24,6 +24,12 @@
 
 readonly SE_UNIT=rovara-sandbox-egress.service
 readonly SE_RESTORE=/usr/local/libexec/rovara-sandbox-egress-restore
+# First boot only (GATEWAY-PROBE-RETRY): the stage has just run the probe, and `systemctl enable --now` of the worker starts the restore unit a moment later. The stage leaves this file (in /run, so a reboot clears it) as its last step; the restore script
+# reads it and takes it away FIRST, so it skips the probe once, only if the file is under SE_PROBED_MINUTES old, and every later start (a reboot, a Docker restart) probes.
+readonly SE_PROBED=/run/rovara-sandbox-egress-probed
+readonly SE_PROBED_MINUTES=5
+# The restore probe: SE_PROBE_PAUSES are the waits between tries, so "10 20" is three tries over about 30 s. Each try is capped at 70 s (the probe's 60 s plus --kill-after=10s), so TimeoutStartSec below covers all three.
+readonly SE_PROBE_PAUSES="10 20"
 readonly SE_GATEWAY=rovara-egw
 readonly SE_INNER_NET=rovara-snet
 readonly SE_INNER_BRIDGE=rvs0
@@ -436,6 +442,22 @@ se_probe() {
   return "$status"
 }
 
+# The restore unit's probe: the same se_probe, tried once per word of $@ (the pauses) plus one, with each failure logged (to the journal, with the try number and the exit status). A blip of the VPC resolver or the DNS firewall right after a reboot should not keep the worker down; a probe that
+# still fails after the last try returns its status, and the unit exits non-zero (fail closed: the worker does not start).
+se_probe_retry() {
+  local attempt=1 total=$(( $# + 1 )) status pause
+  while :; do
+    se_probe && return 0
+    status=$?
+    echo "sandbox egress restore: probe try $attempt of $total failed (exit $status)" >&2
+    if [[ $# -eq 0 ]]; then echo "sandbox egress restore: the gateway did not pass its checks after $total tries; failing closed (the worker does not start)" >&2; return "$status"; fi
+    pause=$1; shift
+    echo "sandbox egress restore: trying again in ${pause}s" >&2
+    sleep "$pause"
+    attempt=$(( attempt + 1 ))
+  done
+}
+
 # The daemon proxy, asked from the HOST (as the daemon asks it): it must answer, and refuse a raw address, an S3 bucket and a port other than 443 (all refused before any name is looked up, so this needs no network). A dead proxy fails the connect.
 se_proxy_ask() {
   local reply
@@ -456,9 +478,11 @@ se_proxy_probe() {
 # After a reboot or a Docker restart: the walls and the gateway again, before the worker starts. Any miss exits non-zero, and the worker (which Requires this unit) does not start.
 se_install_restore_unit() {
   { printf 'readonly SE_GATEWAY=%s SE_INNER_NET=%s SE_OUTER_NET=%s SE_INNER_IP=%s\n' "$SE_GATEWAY" "$SE_INNER_NET" "$SE_OUTER_NET" "$SE_INNER_IP"
+    # Read and take away the first-boot marker before anything can fail, so a stale one never skips a later probe.
+    printf 'SE_PROBE_DONE=0\n[[ -n $(find %s -maxdepth 0 -mmin -%s 2>/dev/null) ]] && SE_PROBE_DONE=1\nrm -f %s\n' "$SE_PROBED" "$SE_PROBED_MINUTES" "$SE_PROBED"
     declare -f se_rule se_task_bridge se_walls se_gateway_running se_daemon_dns_is se_dropin_is se_allow_dir se_network_is se_port_isolation se_container_port_index se_restore_ports
-    # The boot probe again after a reboot or a Docker restart (review of #1782, finding 4): the same function, text and image as at boot; boot.sh's try_seconds is not here, so the cap is the probe's own 60 s.
-    declare -f se_probe
+    # The boot probe again after a reboot or a Docker restart (review of #1782, finding 4): the same function, text and image as at boot; boot.sh's try_seconds is not here, so each try is capped by the probe's own 60 s (70 s with --kill-after=10s).
+    declare -f se_probe se_probe_retry
     printf 'try_seconds() { printf "%%s\\n" "$1"; }\nreadonly SE_NODE=%s AGENTX_WORKER_IMAGE=%q\n' "$SE_NODE" "${AGENTX_WORKER_IMAGE}"
     printf 'readonly SE_PROBE=%q\n' "$SE_PROBE"
     printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s SE_OPEN_RESOLVERS="%s" SE_REFUSED_PORTS="%s"\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN" "$SE_OPEN_RESOLVERS" "$SE_REFUSED_PORTS"
@@ -471,7 +495,8 @@ se_install_restore_unit() {
     # After a reboot or a Docker restart nothing runs yet: the egress policy file is taken away (a missing file reads as restricted), so an open lease an earlier worker left never carries over (round 2, F2).
     printf 'se_walls || exit 1\nse_allow_dir || exit 1\nrm -f "$SE_ALLOW_FILE" || exit 1\n'
     printf 'se_gateway_running || { docker start "$SE_GATEWAY" >/dev/null 2>&1; sleep 3; }\n'
-    printf 'se_gateway_running || exit 1\nse_restore_ports || exit 1\nse_probe || exit 1\n'
+    printf 'se_gateway_running || exit 1\nse_restore_ports || exit 1\n'
+    printf 'if [[ $SE_PROBE_DONE == 1 ]]; then echo "sandbox egress restore: the boot probe passed moments ago; not asked again" >&2; else se_probe_retry %s || exit 1; fi\n' "$SE_PROBE_PAUSES"
   } >"$SE_RESTORE" || return 1
   chmod 0700 "$SE_RESTORE" || return 1
   cat >"/etc/systemd/system/$SE_UNIT" <<UNIT || return 1
@@ -484,7 +509,7 @@ Before=$WORKER_UNIT
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash $SE_RESTORE
-TimeoutStartSec=180
+TimeoutStartSec=300
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -519,5 +544,7 @@ sandbox_egress_main() {
   BOOT_STEP="hand the worker its sandbox network"
   printf 'AGENTX_SANDBOX_EGRESS=gateway\nAGENTX_SANDBOX_NETWORK=%s\nAGENTX_SANDBOX_DNS=%s\nAGENTX_DAEMON_PROXY=http://%s:%s\n' "$SE_INNER_NET" "$SE_INNER_IP" "$SE_OUTER_IP" "$SE_PROXY_PORT" >>"$WORKER_ENV_FILE" || fail "could not write the worker's sandbox network settings"
   se_install_restore_unit || fail "could not install the sandbox egress restore unit"
+  # The probe above counts for the restore unit's first start (the worker's start a moment later); see SE_PROBED.
+  : >"$SE_PROBED" || fail "could not note that the sandbox egress probe passed"
   log "sandbox egress: gateway on $SE_INNER_NET ($SE_INNER_IP); sandboxes and dev containers have no other way out"
 }
