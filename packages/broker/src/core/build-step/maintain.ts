@@ -362,6 +362,12 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
   if (next.stage === "PULL_REQUEST" && next.state === "READY") await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
 }
 
+/** PR-SYNC-2: the files a conflict named are kept for the card's line ("Conflicts with main in 2 files. Needs you: a.ts, b.ts."), for the head that conflicted. Best effort. */
+async function noteConflictOutcome(deps: TaskFlowDeps, taskId: string, kind: string, input: { repositoryId: string; number: number; head: string; paths: readonly string[] | undefined }): Promise<void> {
+  if (input.paths === undefined || (kind !== "conflict" && kind !== "stopped" && kind !== "asked")) return;
+  await noteConflictFiles(deps.store, taskId, { ...input, paths: input.paths });
+}
+
 async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<void> {
   const maintenance = operation.maintenance!;
   const binding = maintenance.workflowSync;
@@ -408,10 +414,7 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     kind, orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: text.slice(0, 500),
     pullRequests: [{ repository: marker.repositoryId, number: marker.number, url: pullRequest.url }],
   }, n);
-  // PR-SYNC-2: the files a conflict named are kept for the card's line ("Conflicts with main in 2 files. Needs you: a.ts, b.ts."), for the head that conflicted. Best effort.
-  if (reported?.conflicts !== undefined && (outcome.kind === "conflict" || outcome.kind === "stopped" || outcome.kind === "asked")) {
-    await noteConflictFiles(deps.store, task.taskId, { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported.conflicts });
-  }
+  await noteConflictOutcome(deps, task.taskId, outcome.kind, { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported?.conflicts });
   let committed: boolean;
   // A merge that ends without being recorded (nothing pushed, a failed or lost run with no merge on the host, a stop): the pull request's record goes back to the head Rovara had, so a head it did not
   // accept is not read as its own. A merge the host shows with the right parents is recorded whatever the run's status: it is a new candidate that is checked and reviewed again (decision 67b).

@@ -2,6 +2,7 @@
 // and "Update now" (POST /v1/app/tasks/{id}/merge/update) makes Rovara update at once through the SAME deciders: a pause or a red optional check does not hold it, "suggest" does not stop it, a conflict that was only asked about
 // is let go on by the Retry of that ask, a head that moved or a reader refuses it.
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
+type Body = Record<string, any>;
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ON_THE_WEBSITE_MESSAGE, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
 import { HOSTED_MERGE_WORDS, MERGE_UPDATE_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
@@ -53,12 +54,12 @@ async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest
   const call = async (method: "GET" | "POST", who: { role?: OrgRole; webApp?: boolean; personId?: string; heads?: unknown; raw?: string } = {}, path = `/v1/app/tasks/${TASK_ID}/merge`) => {
     const answer = await routeHostedMerge({
       request: { method, path, headers: {}, body: who.raw ?? (method === "POST" ? JSON.stringify({ expectedHeads: who.heads ?? [{ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head }] }) : undefined) } as never,
-      path, principal: { ...OWNER, personId: who.personId ?? OWNER.personId } as never, companyId: ORG, role: who.role ?? "member", flow: w.h.deps, wiring, audit, now: () => w.clock.ms, webApp: who.webApp ?? true,
+      path, principal: { ...OWNER, personId: who.personId ?? OWNER.personId }, companyId: ORG, role: who.role ?? "member", flow: w.h.deps, wiring, audit, now: () => w.clock.ms, webApp: who.webApp ?? true,
     });
-    return { status: answer.statusCode, body: JSON.parse(answer.body) as any };
+    return { status: answer.statusCode, body: JSON.parse(answer.body) as Body };
   };
   const update = (who: Parameters<typeof call>[1] = {}) => call("POST", who, `/v1/app/tasks/${TASK_ID}/merge/update`);
-  const lineOf = async () => ((await call("GET")).body.branch as Array<{ kind: string; text: string; updateNow: boolean }>)[0];
+  const lineOf = async () => ((await call("GET")).body as { branch: Array<{ kind: string; text: string; updateNow: boolean }> }).branch[0];
   return { ...w, pr, pass, call, update, lineOf, audited, trackingRow, workflow: async () => (await w.world.task()).workflow };
 }
 
@@ -161,9 +162,9 @@ describe("Update now", () => {
     const w = await world("behind", { idleDays: 4 });
     await w.pass();
     const answer = await routeHostedMerge({
-      request: { method: "POST", path: `/v1/app/tasks/${TASK_ID}/merge/update`, headers: {}, body: JSON.stringify({ expectedHeads: [{ repositoryId: "app", number: 1, headSha: w.pr.head }] }) } as never,
-      path: `/v1/app/tasks/${TASK_ID}/merge/update`, principal: OWNER as never, companyId: ORG, role: "member", flow: w.h.deps,
-      wiring: { projectGrantRole: async () => undefined, merge: () => w.world.deps, afterMerge: async () => undefined }, audit: { stage: () => [], record: async () => { throw new Error("audit down"); } } as never, now: () => w.clock.ms, webApp: true,
+      request: { method: "POST", path: `/v1/app/tasks/${TASK_ID}/merge/update`, headers: {}, body: JSON.stringify({ expectedHeads: [{ repositoryId: "app", number: 1, headSha: w.pr.head }] }) },
+      path: `/v1/app/tasks/${TASK_ID}/merge/update`, principal: OWNER, companyId: ORG, role: "member", flow: w.h.deps,
+      wiring: { projectGrantRole: async () => undefined, merge: () => w.world.deps, afterMerge: async () => undefined }, audit: { stage: () => [], record: async () => { throw new Error("audit down"); } }, now: () => w.clock.ms, webApp: true,
     });
     expect(answer.statusCode).toBe(503);
     expect((await w.trackingRow())?.["syncAskedAt"]).toBeUndefined();
@@ -177,8 +178,8 @@ describe("the files a conflict named", () => {
     const queued = await w.workflow();
     expect(queued).toMatchObject({ state: "READY", branchSync: { reason: "conflict" } });
     // The worker accepted the merge and it conflicted: the result names the files.
-    const running = startWorkflowBranchSyncRun(queued as never, new Date(w.clock.ms).toISOString());
-    await w.world.setWorkflow(running as never);
+    const running = startWorkflowBranchSyncRun(queued, new Date(w.clock.ms).toISOString());
+    await w.world.setWorkflow(running);
     const task = (await readTask(w.h.deps, TASK_ID))!;
     const branch = w.pr.model.getChangeRequest(String(w.pr.number)).sourceBranch;
     const operation = { maintenance: { action: "sync", repository: "app", pullRequestNumber: w.pr.number, headBranch: branch, baseBranch: "main", expectedHeadCommit: w.pr.head, workflowSync: { baseCommit: "e".repeat(40), expectedHeadCommit: w.pr.head } } } as never;
@@ -188,7 +189,7 @@ describe("the files a conflict named", () => {
     expect((await w.trackingRow())?.["branchNotes"]).toEqual([expect.objectContaining({ head: w.pr.head, files: ["src/a.ts", "src/b.ts"], fileCount: 2 })]);
     expect(await w.lineOf()).toMatchObject({ kind: "conflict_fixing", text: "Conflicts with main. Fixing now. Updating will need a new approval.", updateNow: false });
     // The rounds used up: the task waits for a person, and the line names the files.
-    await w.world.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("main"), fixRounds: { ci: 0, conflict: 2, feedbackAuto: 0 } } as never);
+    await w.world.setWorkflow({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("main"), fixRounds: { ci: 0, conflict: 2, feedbackAuto: 0 } });
     expect(await w.lineOf()).toMatchObject({ kind: "conflict_needs_you", text: "Conflicts with main in 2 files. Needs you: src/a.ts, src/b.ts.", updateNow: false });
   });
 });

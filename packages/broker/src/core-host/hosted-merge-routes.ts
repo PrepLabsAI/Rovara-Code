@@ -293,32 +293,36 @@ async function pressUpdate(input: HostedMergeInput, task: TaskRecord, basis: Bas
   return json(200, { status: "UPDATE_REQUESTED", pullRequests: named.map((entry) => ({ repositoryId: entry!.repositoryId, number: entry!.number })) });
 }
 
+/** The readiness answer (a page open is a touch): whether this person may merge, whether it would merge now, and the status line of each pull request. */
+async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, may: Basis | undefined): Promise<BrokerResponse> {
+  await wiring.touch?.(task.taskId).catch(() => undefined);
+  const pullRequests = openPullRequestsOf(task);
+  const branch = branchLinesOf(await branchStatusesOf(input, task), may !== undefined);
+  if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests, branch });
+  const view = await readinessView(input, depsOf(wiring, input.audit), task);
+  return json(200, { mayMerge: true, ...view, pullRequests, branch });
+}
+
+/** Which route this is, and that the caller may use it: a press (a POST, which includes "Update now") comes only from the Rovara website; anything else is refused before anything is read. */
+function routeOf(input: HostedMergeInput): { taskId: string; updating: boolean; pressing: boolean } {
+  const updating = HOSTED_UPDATE_PATH.exec(input.path);
+  const match = updating ?? HOSTED_MERGE_PATH.exec(input.path);
+  const pressing = input.request.method === "POST";
+  if (match === null || (!pressing && input.request.method !== "GET") || (updating !== null && !pressing)) throw routeNotServed();
+  if (pressing && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
+  return { taskId: match[1]!, updating: updating !== null, pressing };
+}
+
 /** One request on the hosted Merge path (`isHostedMergePath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerResponse> {
   try {
-    const updating = HOSTED_UPDATE_PATH.exec(input.path);
-    const match = updating ?? HOSTED_MERGE_PATH.exec(input.path);
-    if (match === null) throw routeNotServed();
-    const taskId = match[1]!;
-    const pressing = input.request.method === "POST";
-    if (!pressing && input.request.method !== "GET") throw routeNotServed();
-    if (updating !== null && !pressing) throw routeNotServed();
-    // WHERE first: a press comes only from the Rovara website; anything else is refused before anything is read.
-    if (pressing && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
+    const { taskId, updating, pressing } = routeOf(input);
     const wiring = input.wiring;
     if (wiring === undefined) throw agentXError("NOT_FOUND", HOSTED_MERGE_WORDS.notSetUp);
     const { task, may } = await standingOf(input, wiring, taskId);
-    if (!pressing) {
-      await wiring.touch?.(taskId).catch(() => undefined);
-      const pullRequests = openPullRequestsOf(task);
-      const branch = branchLinesOf(await branchStatusesOf(input, task), may !== undefined);
-      if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests, branch });
-      const view = await readinessView(input, depsOf(wiring, input.audit), task);
-      return json(200, { mayMerge: true, ...view, pullRequests, branch });
-    }
+    if (!pressing) return await readAnswer(input, wiring, task, may);
     if (may === undefined) throw agentXError("FORBIDDEN", HOSTED_MERGE_WORDS.notAllowed);
-    if (updating !== null) return await pressUpdate(input, task, may);
-    return await press(input, wiring, taskId, may);
+    return updating ? await pressUpdate(input, task, may) : await press(input, wiring, taskId, may);
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
     input.log?.({ event: "hosted_merge.failed", error: error instanceof Error ? error.name : "unknown" });

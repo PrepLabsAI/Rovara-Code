@@ -36,26 +36,25 @@ export function cleanFileName(path: string): string {
   return redactText(path.replace(/[\p{Cc}\p{Cf}<>]/gu, " ")).replace(/\s+/gu, " ").trim().slice(0, 120);
 }
 
+/** One stored note, as far as it reads (undefined when it is not a note). */
+function parseNote(entry: unknown): BranchNote | undefined {
+  if (entry === null || typeof entry !== "object") return undefined;
+  const note = entry as Record<string, unknown>;
+  if (typeof note["repositoryId"] !== "string" || typeof note["number"] !== "number" || typeof note["head"] !== "string") return undefined;
+  const files = Array.isArray(note["files"]) ? note["files"].filter((name): name is string => typeof name === "string").slice(0, BRANCH_NOTE_FILES_MAX).map(cleanFileName).filter((name) => name !== "") : [];
+  const hold = typeof note["hold"] === "string" && (HOLDS as readonly string[]).includes(note["hold"]) ? note["hold"] as SyncHold : undefined;
+  const count = (value: unknown, least: number): number | undefined => (typeof value === "number" && Number.isSafeInteger(value) && value >= least ? value : undefined);
+  const behindBy = count(note["behindBy"], 0), fileCount = count(note["fileCount"], 1);
+  return {
+    repositoryId: note["repositoryId"], number: note["number"], head: note["head"],
+    ...(behindBy === undefined ? {} : { behindBy }), ...(typeof note["required"] === "boolean" ? { required: note["required"] } : {}),
+    ...(hold === undefined ? {} : { hold }), ...(files.length === 0 ? {} : { files }), ...(fileCount === undefined ? {} : { fileCount }),
+  };
+}
+
 /** The notes a row holds, as far as they read (anything else is left out). */
 export function parseBranchNotes(value: unknown): BranchNote[] {
-  if (!Array.isArray(value)) return [];
-  const notes: BranchNote[] = [];
-  for (const entry of value.slice(0, BRANCH_NOTES_MAX)) {
-    if (entry === null || typeof entry !== "object") continue;
-    const note = entry as Record<string, unknown>;
-    if (typeof note["repositoryId"] !== "string" || typeof note["number"] !== "number" || typeof note["head"] !== "string") continue;
-    const files = Array.isArray(note["files"]) ? note["files"].filter((name): name is string => typeof name === "string").slice(0, BRANCH_NOTE_FILES_MAX).map(cleanFileName).filter((name) => name !== "") : undefined;
-    const hold = typeof note["hold"] === "string" && (HOLDS as readonly string[]).includes(note["hold"]) ? note["hold"] as SyncHold : undefined;
-    notes.push({
-      repositoryId: note["repositoryId"], number: note["number"], head: note["head"],
-      ...(typeof note["behindBy"] === "number" && Number.isSafeInteger(note["behindBy"]) && note["behindBy"] >= 0 ? { behindBy: note["behindBy"] } : {}),
-      ...(typeof note["required"] === "boolean" ? { required: note["required"] } : {}),
-      ...(hold === undefined ? {} : { hold }),
-      ...(files === undefined || files.length === 0 ? {} : { files }),
-      ...(typeof note["fileCount"] === "number" && Number.isSafeInteger(note["fileCount"]) && note["fileCount"] > 0 ? { fileCount: note["fileCount"] } : {}),
-    });
-  }
-  return notes;
+  return Array.isArray(value) ? value.slice(0, BRANCH_NOTES_MAX).flatMap((entry) => parseNote(entry) ?? []) : [];
 }
 
 /** The task's notes, read from its tracking row; none when the row is not there or a read fails. */
@@ -72,6 +71,25 @@ export async function readBranchNotes(store: Pick<DocumentStore, "get">, taskId:
 export const noteOf = (notes: readonly BranchNote[], repositoryId: string, number: number, head: string): BranchNote | undefined =>
   notes.find((note) => note.repositoryId === repositoryId && note.number === number && note.head === head);
 
+/** Writes the notes if the row still has the revision they were read at; false when it lost its race. */
+async function writeNotes(store: Store, rowKey: ReturnType<typeof recoveryRowKey>, kept: readonly BranchNote[], revision: number | undefined): Promise<boolean> {
+  const result = await store.update({
+    key: rowKey, ops: [change.set("branchNotes", JSON.parse(JSON.stringify(kept)) as JsonValue), change.set("branchNotesRev", (revision ?? 0) + 1)],
+    condition: when.and(when.present(), when.eq("kind", "tracking"), revision === undefined ? when.notExists("branchNotesRev") : when.eq("branchNotesRev", revision)),
+  });
+  return result.applied;
+}
+
+/** The notes a change leaves (and the revision they were read at), or undefined when the note did not change. A pull request keeps one note: the note of an older head is replaced by the new one. */
+function changedNotes(row: Record<string, unknown>, key: { repositoryId: string; number: number; head: string }, next: (prior: BranchNote | undefined) => BranchNote | undefined): { kept: BranchNote[]; revision: number | undefined } | undefined {
+  const notes = parseBranchNotes(row["branchNotes"]);
+  const prior = noteOf(notes, key.repositoryId, key.number, key.head);
+  const wanted = next(prior);
+  if (wanted === undefined ? prior === undefined : sameNote(prior, wanted)) return undefined;
+  const others = notes.filter((note) => !(note.repositoryId === key.repositoryId && note.number === key.number));
+  return { kept: [...others, ...(wanted === undefined ? [] : [wanted])].slice(-BRANCH_NOTES_MAX), revision: typeof row["branchNotesRev"] === "number" ? row["branchNotesRev"] : undefined };
+}
+
 /**
  * Changes one pull request's note: `next` is given the note the row holds for this head now (undefined when none) and returns the note to keep, or undefined to drop it. Nothing is written when the note did not change. A write that
  * lost its race is tried once more. Best effort.
@@ -83,20 +101,8 @@ export async function updateBranchNote(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const row = await store.get(rowKey);
-      if (row === undefined || row["kind"] !== "tracking") return;
-      const notes = parseBranchNotes(row["branchNotes"]);
-      const prior = noteOf(notes, key.repositoryId, key.number, key.head);
-      const wanted = next(prior);
-      if (wanted === undefined ? prior === undefined : sameNote(prior, wanted)) return;
-      // A pull request keeps one note: the note of an older head is replaced by this one.
-      const others = notes.filter((note) => !(note.repositoryId === key.repositoryId && note.number === key.number));
-      const kept = [...others, ...(wanted === undefined ? [] : [wanted])].slice(-BRANCH_NOTES_MAX);
-      const revision = typeof row["branchNotesRev"] === "number" ? row["branchNotesRev"] : undefined;
-      const result = await store.update({
-        key: rowKey, ops: [change.set("branchNotes", JSON.parse(JSON.stringify(kept)) as JsonValue), change.set("branchNotesRev", (revision ?? 0) + 1)],
-        condition: when.and(when.present(), when.eq("kind", "tracking"), revision === undefined ? when.notExists("branchNotesRev") : when.eq("branchNotesRev", revision)),
-      });
-      if (result.applied) return;
+      const changed = row === undefined || row["kind"] !== "tracking" ? undefined : changedNotes(row, key, next);
+      if (changed === undefined || (await writeNotes(store, rowKey, changed.kept, changed.revision))) return;
     } catch {
       return;
     }

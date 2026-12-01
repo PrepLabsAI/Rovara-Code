@@ -58,44 +58,70 @@ function conflictNeedsYou(base: string, note: BranchNote | undefined): string {
   return `Conflicts with ${base} in ${String(count)} ${count === 1 ? "file" : "files"}. Needs you: ${names}.`;
 }
 
+type Ctx = { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined; base: string; approval: string; conflicted: boolean };
+
+/** A stop that waits for a person (the task is blocked at the merge wait with one of the branch-sync reasons). */
+function stoppedStatus(ctx: Ctx, reason: string): BranchStatus | undefined {
+  const { base, approval } = ctx;
+  if (isBranchConflictAskReason(reason)) return { kind: "conflict_go_ahead", text: `Conflicts with ${base}. Rovara waits for your go-ahead to fix it.${approval}`, updateNow: true };
+  if (reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX)) return { kind: "conflict_needs_you", text: conflictNeedsYou(base, ctx.note), updateNow: false };
+  if (reason === BRANCH_WORKFLOW_FILES_MESSAGE) return { kind: "needs_you", text: `${base} changed CI workflow files, which Rovara can't push. Needs you: update the branch on GitHub.`, updateNow: false };
+  if (isBranchSyncGiveUpReason(reason)) return { kind: "needs_you", text: `Rovara couldn't bring the branch up to date with ${base}. Needs you: update it on GitHub, or try again.`, updateNow: true };
+  if (reason === BRANCH_SYNC_UNSURE_MESSAGE) return { kind: "needs_you", text: `Rovara couldn't tell whether ${base} went into the branch. Needs you: check the pull request on GitHub.`, updateNow: false };
+  return undefined;
+}
+
+/** An update under way for this pull request: a merge of the base (clean or conflicted) is queued or running, or a conflict round is fixing it. */
+function runningStatus(ctx: Ctx): BranchStatus | undefined {
+  const { item, workflow, base, approval } = ctx;
+  const marker = workflow?.branchSync;
+  const mine = marker !== undefined && marker.repositoryId === item.repositoryId && marker.number === item.number;
+  if (ctx.conflicted && (workflow?.fixSource === "conflict" || (mine && marker.reason === "conflict"))) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${approval}`, updateNow: false };
+  return mine ? { kind: "updating", text: `Updating the branch with ${base} now.`, updateNow: false } : undefined;
+}
+
+/** An update that is due but held, said in the same words the task line used. */
+function heldStatus(ctx: Ctx, hold: NonNullable<BranchNote["hold"]>): BranchStatus | undefined {
+  const { note, base } = ctx;
+  if (hold === "merge_queue") return { kind: "merge_queue", text: `${behindWords(note, base)} The merge queue tests it with ${base}, so it needs no update.`, updateNow: false };
+  const words = HOLD_LINES[hold]?.words(base, false);
+  // Update now cannot help against a base whose required checks fail (the press is held by them too).
+  return words === undefined ? undefined : { kind: hold, text: ctx.conflicted ? `${words}${ctx.approval}` : words, updateNow: hold !== "base_failing" };
+}
+
+/** "4 commits behind main." (or "Behind main." when the count is not known). */
+const behindWords = (note: BranchNote | undefined, base: string): string => (note?.behindBy === undefined || note.behindBy === 0 ? `Behind ${base}.` : `${commits(note.behindBy)} behind ${base}.`);
+
+/** Cases where Rovara leaves the branch to a person: someone else's push always wins, and a task whose changes need browser or API checks is never brought up to date while it is only behind (its merged code would have to pass them again). */
+function leftToPerson(ctx: Ctx): BranchStatus | undefined {
+  const { item, workflow, base, note, conflicted } = ctx;
+  if (!item.headByRovara) return { kind: "needs_you", text: `Someone else pushed to this branch, so Rovara leaves it alone. Needs you: ${conflicted ? `resolve the conflict with ${base}` : `update it with ${base}`} on GitHub.`, updateNow: false };
+  if (!conflicted && workflow?.e2e?.required === true) return { kind: "needs_you", text: `${behindWords(note, base)} Needs you: this task's changes need browser or API checks, so update the branch on GitHub.`, updateNow: false };
+  return undefined;
+}
+
+/** What a person's block or a wait says, in order: a stop that needs a person, an update under way, an update held. */
+function waitingStatus(ctx: Ctx): BranchStatus | undefined {
+  const { workflow, note } = ctx;
+  const reason = workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" ? workflow.blockReason : undefined;
+  return (reason === undefined ? undefined : stoppedStatus(ctx, reason)) ?? runningStatus(ctx) ?? (note?.hold === undefined ? undefined : heldStatus(ctx, note.hold));
+}
+
 /** The status of one open pull request, or undefined where there is nothing to say (not open, or the branch not read yet). `note` is the one for this pull request and head, or undefined. */
 export function branchStatusOf(input: { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined }): BranchStatus | undefined {
   const { item, workflow } = input;
   if (item.state !== "open") return undefined;
   const base = baseWords(item.baseBranch);
   const note = input.note?.head === item.headSha && input.note.repositoryId === item.repositoryId && input.note.number === item.number ? input.note : undefined;
-  const approval = item.review === "approved" ? ` ${NEEDS_NEW_APPROVAL_WORDS}` : "";
-  const conflicted = item.branch === "conflicted", behind = item.branch === "behind";
   if (item.branch === "up_to_date") return { kind: "up_to_date", text: `Up to date with ${base}`, updateNow: false };
-  if (!conflicted && !behind) return undefined;
-  // A person's push always wins: Rovara never changes a branch someone else wrote to.
-  if (!item.headByRovara) return { kind: "needs_you", text: `Someone else pushed to this branch, so Rovara leaves it alone. Needs you: ${conflicted ? `resolve the conflict with ${base}` : `update it with ${base}`} on GitHub.`, updateNow: false };
-  // A stop that waits for a person (the task is blocked at the merge wait with one of the branch-sync reasons).
-  const reason = workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" ? workflow.blockReason : undefined;
-  if (reason !== undefined) {
-    if (isBranchConflictAskReason(reason)) return { kind: "conflict_go_ahead", text: `Conflicts with ${base}. Rovara waits for your go-ahead to fix it.${approval}`, updateNow: true };
-    if (reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX)) return { kind: "conflict_needs_you", text: conflictNeedsYou(base, note), updateNow: false };
-    if (reason === BRANCH_WORKFLOW_FILES_MESSAGE) return { kind: "needs_you", text: `${base} changed CI workflow files, which Rovara can't push. Needs you: update the branch on GitHub.`, updateNow: false };
-    if (isBranchSyncGiveUpReason(reason)) return { kind: "needs_you", text: `Rovara couldn't bring the branch up to date with ${base}. Needs you: update it on GitHub, or try again.`, updateNow: true };
-    if (reason === BRANCH_SYNC_UNSURE_MESSAGE) return { kind: "needs_you", text: `Rovara couldn't tell whether ${base} went into the branch. Needs you: check the pull request on GitHub.`, updateNow: false };
-  }
-  // An update under way for this pull request: a merge of the base (clean or conflicted) is queued or running, or a conflict round is fixing it.
-  const marker = workflow?.branchSync;
-  const mine = marker !== undefined && marker.repositoryId === item.repositoryId && marker.number === item.number;
-  if (conflicted && (workflow?.fixSource === "conflict" || (mine && marker.reason === "conflict"))) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${approval}`, updateNow: false };
-  if (mine) return { kind: "updating", text: `Updating the branch with ${base} now.`, updateNow: false };
-  // A task whose changes need browser or API checks is never brought up to date by Rovara for a branch that is only behind (its merged code would have to pass those checks again).
-  if (behind && workflow?.e2e?.required === true) return { kind: "needs_you", text: `${note?.behindBy === undefined ? "Behind" : `${commits(note.behindBy)} behind`} ${base}. Needs you: this task's changes need browser or API checks, so update the branch on GitHub.`, updateNow: false };
-  // An update that is due but held, said in the same words the task line used.
-  const hold = note?.hold;
-  if (hold === "merge_queue") return { kind: "merge_queue", text: `${note?.behindBy === undefined ? "Behind" : `${commits(note.behindBy)} behind`} ${base}. The merge queue tests it with ${base}, so it needs no update.`, updateNow: false };
-  if (hold !== undefined) {
-    const words = HOLD_LINES[hold]?.words(base, false);
-    // Update now cannot help against a base whose required checks fail (the press is held by them too).
-    if (words !== undefined) return { kind: hold, text: conflicted ? `${words}${approval}` : words, updateNow: hold !== "base_failing" };
-  }
-  if (conflicted) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${approval}`, updateNow: false };
+  const conflicted = item.branch === "conflicted";
+  if (!conflicted && item.branch !== "behind") return undefined;
+  const ctx: Ctx = { item, workflow, note, base, conflicted, approval: item.review === "approved" ? ` ${NEEDS_NEW_APPROVAL_WORDS}` : "" };
+  const left = leftToPerson(ctx);
+  if (left !== undefined) return left;
+  const waiting = waitingStatus(ctx);
+  if (waiting !== undefined) return waiting;
+  if (conflicted) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${ctx.approval}`, updateNow: false };
   const required = note?.required !== false;
-  const count = note?.behindBy === undefined || note.behindBy === 0 ? `Behind ${base}.` : `${commits(note.behindBy)} behind ${base}.`;
-  return { kind: "behind", text: `${count} ${required ? "Rovara updates it when you merge." : "It can merge as it is."}`, updateNow: required };
+  return { kind: "behind", text: `${behindWords(note, base)} ${required ? "Rovara updates it when you merge." : "It can merge as it is."}`, updateNow: required };
 }
