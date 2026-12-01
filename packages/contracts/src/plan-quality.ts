@@ -115,6 +115,8 @@ export type PlanQualityFindingInput = {
   limit?: number;
   count?: number;
   targetReason?: PlanQualityTargetReason;
+  /** `check-base-mismatch` only, and only in the planner's line (never stored as a member): what each check gave on the unchanged code, so the planner can tell which of its two statements is wrong. */
+  observed?: Readonly<Record<string, "passed" | "failed">>;
   steps?: ReadonlyArray<{ scenarioId: string; assertionKind: (typeof E2E_DISPLAY_ASSERTION_KINDS)[number]; stepIndex?: number; expected?: string }>;
 };
 
@@ -199,6 +201,20 @@ function targetUnavailableOwner(targetReason: PlanQualityTargetReason | undefine
   return targetReason === "no-browser-runner" ? `${reason} The checks planned for ${targets} will not run.` : `The browser or API checks cannot run on ${targets}: ${reason}`;
 }
 
+/**
+ * The planner's line for `check-base-mismatch`. The result on the unchanged code is a fact the broker has, so when it is given the planner is told it, and which result its `expectOnBase` named
+ * (expectOnBase is the result today, before the change: a check of new behaviour is "fail", a check that something stays is "pass").
+ */
+function baseMismatchPlannerLine(input: PlanQualityFindingInput): string {
+  const known = (input.checkIds ?? []).filter((id) => input.observed?.[id] !== undefined);
+  if (known.length === 0) return `check-base-mismatch: check ${idList(input.checkIds)} gave a different result on the unchanged code than its expectOnBase says. Correct expectOnBase or the check.`;
+  const groups = (["failed", "passed"] as const).flatMap((result) => {
+    const ids = known.filter((id) => input.observed?.[id] === result);
+    return ids.length === 0 ? [] : [`check ${idList(ids)} ${result} on the unchanged code, but its expectOnBase says "${result === "passed" ? "fail" : "pass"}"`];
+  });
+  return `check-base-mismatch: ${groups.join("; ")}. expectOnBase is the result on the code as it is today, before your change. If a check is right, set its expectOnBase to what it gave; if the check is wrong, fix the check.`;
+}
+
 function sentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   switch (input.code) {
     case "mock-missing-for-target":
@@ -267,7 +283,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "check-base-mismatch":
       return {
         owner: `The proposed check ${idList(input.checkIds)} did not do on the current code what the plan said it would.`,
-        planner: `check-base-mismatch: check ${idList(input.checkIds)} gave a different result on the unchanged code than its expectOnBase says. Correct expectOnBase or the check.`,
+        planner: baseMismatchPlannerLine(input),
       };
     case "scenario-base-mismatch": {
       // The assertion kinds are a fixed enum, so they are safe words; nothing the app showed or the plan wrote goes into a sentence.

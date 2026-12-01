@@ -280,15 +280,52 @@ describe("the core's planning runs negotiate the application plan", () => {
   it("a project without an e2e policy: the PLAN run is exactly what it was (structured, no version, no extra feature)", async () => {
     const p = await planning({ policy: false });
     const invocation = p.last();
-    expect(Object.keys(read(invocation)).sort()).toEqual(["conversationId", "egressPolicy", "planFormat", "prompt", "workflowMode"]); // egressPolicy: every invocation that runs code carries its machine's network policy (NETWORK-B), nothing e2e
+    expect(Object.keys(read(invocation)).sort()).toEqual(["conversationId", "egressPolicy", "planFormat", "prompt", "workflowBase", "workflowMode"]); // egressPolicy: every invocation that runs code carries its machine's network policy (NETWORK-B), nothing e2e; workflowBase: the base commit the planner reads the rule files at
     const operation = (await p.operations()).find((entry) => entry.id === invocation.operationId)!;
-    expect(operation.dispatch.requires).toEqual(["task.workflowMode", "task.structuredPlans"]);
+    expect(operation.dispatch.requires).toEqual(["task.workflowMode", "task.structuredPlans", "task.workflowBase"]);
     // Nothing offered the version, so the broker still refuses a v2 plan from this run.
     p.h.deps.planSelfCheck = false;
     const task = (await readTask(p.h.deps, p.taskId))!;
     const claims = [{ id: "1", text: "The export is added in server.mjs and tests/orders.test.ts covers it." }];
     const answer = { content: planAnswer(planDocument({ claims, e2e: v2Intent(p.w) })), artifact: { id: "application-plan", createdAt: new Date().toISOString() } };
     expect((await processPlanAnswer(p.h.deps, { put: async () => undefined }, { task, workflow: task.workflow!, operation, answer })).kind).toBe("plan_unreadable");
+  });
+
+  // PLAN-QUALITY-BUGS 2: the planning run and the plan check read the repositories' rule files at the task's base commit. Without it the worker read the working tree ("no base commit was sent for this planning run")
+  // and the plan check skipped them ("no usable base commit").
+  it("every planning run and the plan check are sent the base commit preparation recorded, and need a worker that takes it", async () => {
+    const p = await planning({ policy: false });
+    const base = [{ repositoryId: "demo", baseCommitSha: p.w.fx.snapshot.commitSha }];
+    const dispatched = async (invocation: WorkerInvocation, mode: string, features: string[]) => {
+      expect(read(invocation)).toMatchObject({ workflowMode: mode, workflowBase: base });
+      expect((await p.operations()).find((entry) => entry.id === invocation.operationId)!.dispatch.requires).toEqual(expect.arrayContaining(features));
+    };
+    // The first planning run.
+    await dispatched(p.last(), "PLAN", ["task.workflowBase"]);
+    // The automatic second run (REPLAN).
+    await p.finish(p.last(), { kind: "plan_again", prompt: "The plan lacked its checks; write them.", selfCheck: { artifactType: "plan", version: 1, used: 1 } });
+    await dispatched(p.last(), "PLAN", ["task.workflowBase"]);
+    // The plan check, and the revision a blocking point of it asks for.
+    const text = canonicalPlanJson(planDocument());
+    const artifact = { id: "plan-1", type: "plan" as const, version: 1, sha256: createHash("sha256").update(text, "utf8").digest("hex"), producer: "agentx-worker-untrusted" as const, objectKey: `tasks/${p.taskId}/plan-1.json`, createdAt: new Date(p.h.clock.now).toISOString(), format: "structured" as const };
+    p.objects.set(artifact.objectKey, new TextEncoder().encode(text));
+    await p.finish(p.last(), { kind: "planned", artifact });
+    const critic = p.last();
+    await dispatched(critic, "PLAN_CRITIQUE", ["task.workflowBase", "task.workflowPlanCritique"]);
+    const answer = `I read the plan.\n\n\`\`\`rovara-plan-critique\n${JSON.stringify({ verdict: "revise", points: [{ id: "p1", severity: "blocking", text: "The plan never says where the export is tested." }] })}\n\`\`\`\n`;
+    const answerKey = `tasks/${p.taskId}/plan-critique.md`;
+    p.objects.set(answerKey, new TextEncoder().encode(answer));
+    await p.h.store.put({ item: { pk: workspaceKey(COMPANY, p.workspace.id).pk, sk: `ARTIFACT#${critic.operationId}#1`, entityType: "ARTIFACT", name: "plan-critique.md", objectKey: answerKey, sha256: createHash("sha256").update(answer, "utf8").digest("hex") } });
+    await p.finish(critic, { kind: "ended" });
+    p.h.clock.advance(70);
+    await drain(p.h);
+    await dispatched(p.last(), "PLAN", ["task.workflowBase"]);
+  });
+
+  it("a worker that does not take the base commit is refused the planning step, never sent a run that would read the working tree", async () => {
+    const p = await planning({ policy: false, features: WORKER_INVOCATION_FEATURES.filter((feature) => feature !== "task.workflowBase") });
+    const operations = await p.operations();
+    expect(operations.filter((entry) => entry.workflowMode === "PLAN").at(-1)).toMatchObject({ kind: "task", status: "FAILED", error: "this worker is too old to run this step; upgrade it" });
   });
 
   it("a policy with no ready runtime offers no executable kind, so no version is sent", async () => {
@@ -345,6 +382,12 @@ describe("structuredPlanDispatch keeps every other planning run's shape", () => 
   it("a FULL-path structured run names its review phase; a QUICK one does not", () => {
     expect(structuredPlanDispatch(rules(), { path: "FULL", reviewPhase: "DESIGN" })).toEqual({ payload: { planFormat: "structured", workflowPhase: "DESIGN" }, requires: ["task.workflowMode", "task.structuredPlans"] });
     expect(structuredPlanDispatch(rules(), { path: "QUICK", reviewPhase: "DESIGN" })).toEqual({ payload: { planFormat: "structured" }, requires: ["task.workflowMode", "task.structuredPlans"] });
+  });
+  it("the task's base commits ride along, and the step needs a worker that takes them (a Markdown run too)", () => {
+    const base = { workflowBase: [{ repositoryId: "demo", baseCommitSha: "a".repeat(40) }] };
+    expect(structuredPlanDispatch(rules(), { path: "QUICK", reviewPhase: undefined }, base)).toEqual({ payload: { planFormat: "structured", ...base }, requires: ["task.workflowMode", "task.structuredPlans", "task.workflowBase"] });
+    expect(structuredPlanDispatch(undefined, { path: "QUICK", reviewPhase: undefined }, base)).toEqual({ payload: base, requires: ["task.workflowMode", "task.workflowBase"] });
+    expect(structuredPlanDispatch(rules(), { path: "QUICK", reviewPhase: undefined }, {})).toEqual({ payload: { planFormat: "structured" }, requires: ["task.workflowMode", "task.structuredPlans"] });
   });
   it("a FULL-path run offered the application plan keeps its phase beside the version", () => {
     expect(structuredPlanDispatch(rules(offered), { path: "FULL", reviewPhase: "IMPLEMENTATION_PLAN" })).toEqual({

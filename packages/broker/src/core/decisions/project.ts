@@ -74,6 +74,11 @@ export type DecisionItem =
     unread?: boolean | undefined;
     /** L4-SC (DEC 254z c): the plan proposes a change to the test setup (a mock, a command, a variable, a dependency): one level riskier, and a chip says so. */
     setupChange?: boolean | undefined;
+    /**
+     * How many problems Rovara's own checks left standing in the plan: checks the unchanged code contradicted (they could not run, or gave the other result than the plan said) after the planner's one revision,
+     * and blocking points of the plan check still open. Never "every claim has a check" and never "recommended: approve" while it is above zero; computed on read, never stored.
+     */
+    planProblems?: number | undefined;
     /** OWNER DECISION 7: the plan's questions, optional checks and open comments, decided on the card (plan-cards.ts). */
     choices?: DecisionPlanChoices | undefined;
   })
@@ -209,6 +214,22 @@ function setupAskWords(item: Extract<DecisionItem, { kind: "setup_ask" }>): Retu
 /** The files a plan or design card lists and counts: the ones the plan changes when it says which, else every one it names. */
 const listedFiles = (item: Extract<DecisionItem, { kind: "approve_plan" | "approve_design" }>): readonly string[] => (item.kind === "approve_plan" ? item.changeFiles ?? item.files : item.files);
 
+/** The chip that says Rovara's own checks left problems standing in the plan (none when there are none). */
+function planProblemChips(item: Extract<DecisionItem, { kind: "approve_plan" }>): EvidenceChip[] {
+  const count = item.planProblems ?? 0;
+  return count > 0 ? [chip("review", "Plan check", `${plural(count, "problem", "problems")} found`, "warning")] : [];
+}
+
+/** Whether the plan card says "look first": Rovara's own checks left problems standing in it. */
+const planNeedsLook = (item: DecisionItem): boolean => item.kind === "approve_plan" && (item.planProblems ?? 0) > 0;
+
+/** Why the plan card recommends what it does: unread first, then problems Rovara's own checks left, then whether every claim has a planned check. */
+function approvePlanWhy(item: Extract<DecisionItem, { kind: "approve_plan" }>): string {
+  if (item.unread === true) return "The plan does not say what it changes or how it is proved; read it before you approve.";
+  if (planNeedsLook(item)) return "Rovara's own checks found a problem the planner did not fix; look before you approve.";
+  return item.untestedClaims === 0 ? "Every claim in the plan has a planned check." : "Some claims have no planned check; look before you approve.";
+}
+
 /** What each kind says in the card: the fixed question, what happens next, and the evidence chips. Only counts and fixed words, plus plain text of the item's own title or question. */
 function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?: number; minutes?: number; evidence: EvidenceChip[]; why: string } {
   switch (item.kind) {
@@ -225,10 +246,11 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
             chip("other", "Files", plural(listedFiles(item).length, "file", "files"), listedFiles(item).length > 25 ? "warning" : "good"),
             chip("test_proof", "Planned proof", item.untestedClaims === 0 ? "every claim has a check" : `${plural(item.untestedClaims, "claim", "claims")} with none`, item.untestedClaims === 0 ? "good" : "warning"),
           ]),
+          ...planProblemChips(item),
           ...(item.tooBig === true ? [chip("other", "Size", "too big for one screen", "warning")] : []),
           ...(item.setupChange === true ? [chip("environment", "Setup", SETUP_CHANGE_CHIP, "warning")] : []),
         ],
-        why: item.unread === true ? "The plan does not say what it changes or how it is proved; read it before you approve." : item.untestedClaims === 0 ? "Every claim in the plan has a planned check." : "Some claims have no planned check; look before you approve.",
+        why: approvePlanWhy(item),
       };
     }
     case "approve_requirements":
@@ -364,7 +386,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
 
 function tierInputsOf(item: DecisionItem): TierInputs {
   switch (item.kind) {
-    case "approve_plan": return { plan: { files: item.files, untestedClaims: item.untestedClaims, costHighUsd: item.cost?.highUsd, ...(item.unread === true ? { unread: true } : {}), ...(item.setupChange === true ? { setupChange: true } : {}) } };
+    case "approve_plan": return { plan: { files: item.files, untestedClaims: item.untestedClaims, costHighUsd: item.cost?.highUsd, planProblems: item.planProblems, ...(item.unread === true ? { unread: true } : {}), ...(item.setupChange === true ? { setupChange: true } : {}) } };
     case "approve_design": return { design: { files: item.files, ...(item.review === undefined ? {} : { review: item.review }) } };
     case "merge": return { merge: { prRisk: item.prRisk, prReasons: item.prReasons, failedChecks: item.proof.failed, untestedClaims: item.proof.notTested, securityFindingsHigh: item.securityFindingsHigh, fullSuitePending: item.fullSuitePending, ciFailing: item.ci === "failing" } };
     case "approve_dependency": return { dependency: { newInstallScripts: item.newInstallScripts } };
@@ -424,7 +446,7 @@ function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { ac
   // A document is never put off ("Not now" decided nothing): its owner sends it back; anyone else only approves (if they may) or opens it.
   const reject: CardAction | undefined = changes ?? (DOCUMENT_KINDS.has(item.kind) ? undefined : { kind: "reject", label: DECISION_LABELS.notNow, href: `${base}/reject`, method: "POST" });
   // The recommendation follows the evidence: something failed, or a blocker is open, so look first.
-  const look = openBlockers > 0 || (item.kind === "merge" && (item.proof.failed > 0 || item.ci === "failing"));
+  const look = openBlockers > 0 || (item.kind === "merge" && (item.proof.failed > 0 || item.ci === "failing")) || planNeedsLook(item);
   const present = (actions: Array<CardAction | undefined>): CardAction[] => actions.filter((action): action is CardAction => action !== undefined);
   return look ? { actions: present([open, reject, approve]), recommended: "open" } : { actions: present([approve, reject, open]), recommended: "approve" };
 }

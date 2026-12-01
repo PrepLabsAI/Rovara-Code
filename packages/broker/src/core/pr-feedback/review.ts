@@ -7,7 +7,7 @@ import { admitRound } from "../task-flow/owner-round.js";
 import { acceptStep, type StepStart } from "../task-flow/stage-machine.js";
 import { iso } from "../task-flow/support.js";
 import { readTask } from "../task-flow/reads.js";
-import { baseOf, jsonOf, locate, settled, type RowRef } from "../build-step/start.js";
+import { jsonOf, locate, settled, type RowRef } from "../build-step/start.js";
 import { readFeedbackBundles } from "./artifacts.js";
 import { failQueuedReview, recoverPrFeedback } from "./recovery.js";
 import { feedbackRoundOptions } from "./money.js";
@@ -44,7 +44,7 @@ export async function startPrFeedbackReview(deps: TaskFlowDeps, row: RowRef): Pr
 }
 
 import { WorkflowFeedbackReviewReportSchema, completeWorkflowFeedbackReview } from "@agentx/contracts";
-import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
+import { baseOf, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
 import type { BuildSteps } from "../task-flow/deps.js";
 import { commitWorkflow } from "../task-flow/stage-machine.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";

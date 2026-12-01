@@ -141,3 +141,25 @@ describe("a version 2 coding plan with a part missing", () => {
     expect(uploaded).toEqual([untested.trim()]);
   });
 });
+
+// PLAN-QUALITY-BUGS 3: the worker holds a plan's `checks` to their shape in the same one retry, so a malformed check list is fixed there instead of being dropped whole by the broker.
+describe("a coding plan whose checks are malformed", () => {
+  const checksOf = (checks: unknown[]) => planAnswer(planDocument({ claims: [{ id: "1", text: "Payments that time out are retried.", evidence: CODE }] }), { checks: { checks, none_reason: null } as never });
+  const badChecks = checksOf([{ label: "Unit", cwd: "payments", executable: "npm", args: ["test"], proves: ["1"], expectOnBase: "passes" }]);
+  const goodChecks = checksOf([{ label: "Unit", cwd: "payments", executable: "npm", args: ["test"], proves: ["1"], expectOnBase: "pass" }]);
+  it("asks once more with the problem named by the check's label, and uploads the fixed answer", async () => {
+    const { asked, steps } = planner([badChecks, goodChecks]);
+    const { uploaded, events } = await run(await realPi(steps), planning(ASKING));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain("check Unit: expectOnBase must be \"pass\" or \"fail\"");
+    expect(uploaded).toEqual([goodChecks.trim()]);
+    expect(retryProgress(events)).toHaveLength(1);
+  });
+  it("holds a check that names a folder outside the task's repositories to the same retry", async () => {
+    const outside = checksOf([{ label: "Unit", cwd: "elsewhere", executable: "npm", args: ["test"], proves: ["1"] }]);
+    const { asked, steps } = planner([outside, goodChecks]);
+    await run(await realPi(steps), planning(ASKING));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain("check Unit: cwd must be one of the task's repositories");
+  });
+});

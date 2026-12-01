@@ -43,7 +43,7 @@ export type DecisionLocks = Partial<Record<DecisionKind, DecisionRisk>>;
 
 /** What each kind's rules read. Every field is plain data the projector got from a pending item; none is model text. */
 export interface TierInputs {
-  plan?: { files: readonly string[]; untestedClaims: number; costHighUsd?: number | undefined; /** The files or the checks could not be read from the plan (slice 2 review fix): at least medium. */ unread?: boolean | undefined; /** L4-SC (DEC 254z c): the plan changes the test setup; the tier goes up one level after every other rule. */ setupChange?: boolean | undefined };
+  plan?: { files: readonly string[]; untestedClaims: number; costHighUsd?: number | undefined; /** The files or the checks could not be read from the plan (slice 2 review fix): at least medium. */ unread?: boolean | undefined; /** L4-SC (DEC 254z c): the plan changes the test setup; the tier goes up one level after every other rule. */ setupChange?: boolean | undefined; /** Problems Rovara's own checks left standing in the plan (`DecisionItem.planProblems`): at least medium. */ planProblems?: number | undefined };
   /**
    * `review` is present when the design went through design review (DR9): the tier then also reads its reasons, its `touches[]`, how the review went and what it found. Absent (a design with no review, or one
    * from before the stage): the older rule, infrastructure or sensitive paths make it medium.
@@ -102,6 +102,11 @@ function designRules(tally: Tally, files: readonly string[], review: DesignCardF
   else if (coverage === "partial") tally.raise("medium", "Design review ran only in part.");
 }
 
+/** Its own predictions about the unchanged code were wrong, or a blocking point of the plan check is still open: not a plan to approve in one tap. */
+function raiseForPlanProblems(tally: Tally, count: number | undefined): void {
+  if (count !== undefined && count > 0) tally.raise("medium", `${plural(count, "problem was", "problems were")} found by Rovara's own checks and left standing.`);
+}
+
 /**
  * The tier of one decision: the kind's floor, raised by what its inputs say, then by the company's lock for the kind. Always at least the floor and at least the lock.
  * A missing input for a kind that needs one (a merge with no PR risk) is NOT read as low: the caller must pass the inputs or the projector drops the card.
@@ -116,6 +121,7 @@ export function riskTierOf(kind: DecisionKind, inputs: TierInputs, locks: Decisi
       if (plan.untestedClaims > 0) tally.raise("medium", `${plural(plan.untestedClaims, "claim has", "claims have")} no planned proof.`);
       // What a plan changes or how it is proved, when it cannot be read from the plan, is never assumed to be nothing.
       if (plan.unread === true) tally.raise("medium", "The plan's files or the checks that prove it could not be read.");
+      raiseForPlanProblems(tally, plan.planProblems);
       if ((plan.costHighUsd ?? 0) > DECISION_PLAN_COST_HIGH_USD) tally.raise("high", `Expected to cost more than $${String(DECISION_PLAN_COST_HIGH_USD)}.`);
       else if ((plan.costHighUsd ?? 0) > DECISION_PLAN_COST_MEDIUM_USD) tally.raise("medium", `Expected to cost more than $${String(DECISION_PLAN_COST_MEDIUM_USD)}.`);
       // L4-SC (DEC 254z c): a plan that changes the test setup is one level riskier than the rules above made it (low -> medium, medium -> high), applied last so nothing above can hide it.

@@ -1,5 +1,5 @@
 import type { CloseAcceptance } from "./close-acceptance-record.js";
-import type { MachineReason, MachineUse, PreviewV2, WorkOrigin, RunStartQuote } from "@agentx/contracts";
+import type { MachineReason, MachineUse, PreviewV2, WorkOrigin, RunStartQuote, WorkflowSnapshot } from "@agentx/contracts";
 // Lane L6a, task flow core: the records the flow keeps in the document store, and the plain-JSON conversion that goes with them.
 import type {
   DesignReviewBinding,
@@ -285,6 +285,15 @@ export interface DispatchRowRecord {
 /** A record as the store keeps it: plain JSON, with undefined fields dropped. */
 export function toDocument<T extends object>(record: T): StoredDocument {
   return JSON.parse(JSON.stringify(record)) as StoredDocument;
+}
+
+/**
+ * The base commit of each repository the task started from, as the `workflowBase` payload field: the pinned one, else the one preparation recorded; no field for a task with neither (an older one).
+ * Every stage that reads the repository's rule files or the unchanged code sends it: build, checks, review, and planning with its plan check.
+ */
+export function baseOf(task: Pick<TaskRecord, "preparedBase">, workflow: Pick<WorkflowSnapshot, "reviewBase">): { workflowBase?: Record<string, JsonValue>[] } {
+  const base = workflow.reviewBase ?? task.preparedBase;
+  return base === undefined ? {} : { workflowBase: base.map((entry) => toDocument(entry) as Record<string, JsonValue>) };
 }
 
 export function fromDocument<T>(document: StoredDocument | undefined): T | undefined {

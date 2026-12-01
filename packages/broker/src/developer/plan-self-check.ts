@@ -82,6 +82,16 @@ export interface PlanSelfCheckView {
   notTried: Readonly<Record<string, PlanNotTriedClass>>;
   /** The fixed sentences of the findings that made Rovara send the planner's first answer back before showing this plan; present only when it did. */
   revisedFor?: string[];
+  /** How many checks the code contradicted: a check that could not run on the unchanged code, or that gave the other result than the plan said it would (`planContradictionCount`). Absent: none, or not checked. */
+  contradicted?: number;
+}
+
+/** The finding codes that say the plan's own statements about the unchanged code are wrong (a person is told to look before approving; the planner has already had its one revision). */
+const CONTRADICTION_CODES = new Set<PlanQualityFinding["code"]>(["check-broken-on-base", "check-base-mismatch", "scenario-base-mismatch"]);
+
+/** The checks and scenarios the unchanged code contradicted, from a record's findings. */
+export function planContradictionCount(findings: readonly PlanQualityFinding[]): number {
+  return findings.filter((finding) => CONTRADICTION_CODES.has(finding.code)).reduce((sum, finding) => sum + Math.max(1, (finding.checkIds ?? finding.scenarioIds ?? []).length), 0);
 }
 
 /** For a document the plan check never judges (requirements, a design): nothing to say, and not "not checked". */
@@ -108,6 +118,7 @@ export function readPlanSelfCheck(raw: string | undefined, artifactSha256: strin
     tried: Object.fromEntries((tried ?? []).flatMap((entry) => (entry.class === "passed" || entry.class === "failed" || entry.class === "broken" ? [[entry.checkId, entry.class] as const] : []))),
     notTried: notTriedOf(tried ?? []),
     ...(revisedFor === undefined || revisedFor.length === 0 ? {} : { revisedFor: [...new Set(revisedFor.map((finding) => finding.ownerSentence))] }),
+    ...(planContradictionCount(findings) === 0 ? {} : { contradicted: planContradictionCount(findings) }),
   };
 }
 

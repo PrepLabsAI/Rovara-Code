@@ -57,7 +57,7 @@ import { commentsForPlanningStep } from "../plan/comments.js";
 import { structuredPlanContextOf, structuredPlanDispatch } from "../plan/context.js";
 import { planUnreadablePrompt } from "../plan/process.js";
 import { readTask } from "./reads.js";
-import { fromDocument, READING_DISPATCH_KINDS, toDocument, type DispatchRowRecord, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
+import { baseOf, fromDocument, READING_DISPATCH_KINDS, toDocument, type DispatchRowRecord, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { blockStoppedStep } from "./stopped-step.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
@@ -471,7 +471,7 @@ async function prepareReplanDispatch(
       ...(feedback.length === 0 ? {} : { feedback }),
       ...(structured === undefined ? {} : { structured }),
     }),
-    dispatched: structuredPlanDispatch(structured, workflow),
+    dispatched: structuredPlanDispatch(structured, workflow, baseOf(task, workflow)),
     mode: "PLAN",
     requestId: workflowRequestId("agentx-auto-plan-revision", task.taskId, workflow.revision, createHash("sha256").update(planPrompt, "utf8").digest("hex")),
   };
@@ -503,7 +503,7 @@ async function buildPlanDispatchPrompt(
   const designInstructions = deps.designReview?.planInstructions(workflow);
   return {
     prompt: designInstructions === undefined ? basePrompt : `${basePrompt}\n\n${designInstructions}`,
-    dispatched: structuredPlanDispatch(structured, workflow),
+    dispatched: structuredPlanDispatch(structured, workflow, baseOf(task, workflow)),
   };
 }
 

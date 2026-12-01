@@ -2,7 +2,7 @@
 // re-exports them. Pure text building over contracts and the plan-context helpers, so a Code install builds its planning prompt without loading any cloud client.
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { PLAN_DOCUMENT_INFO_STRING, PLAN_PARTS_SENTENCE, commentRefInAuthor, type PlanDocumentKind } from "@agentx/contracts";
+import { PLAN_DOCUMENT_INFO_STRING, PLAN_PARTS_SENTENCE, builtinFileCheckOf, commentRefInAuthor, type PlanDocumentKind } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 export const PLAN_PHASE_LIMITS = "Your document's steps end when the code is changed and the checks to run are named. Do not include steps to push, open a pull request, request approval, or wait for review.";
@@ -82,6 +82,12 @@ export function withoutApplicationPlanText(prompt: string): string {
 /** Whether a planning prompt asks for a version 2 application intent. */
 export const asksForApplicationPlan = (prompt: string): boolean => prompt.includes(APPLICATION_PLAN_OPEN);
 
+/** The checks object a file check and its expectOnBase look like in the plan, shown to the planner as a fenced example. Its folder is a placeholder for the repository path. */
+const FILE_CHECK_EXAMPLE = `\`\`\`json\n${JSON.stringify({
+  checks: [{ label: "README has the new line", kind: "file-contains", cwd: "<repository path>", path: "README.md", text: "<the exact new line>", proves: ["1"], expectOnBase: "fail" }],
+  none_reason: null,
+}, null, 2)}\n\`\`\``;
+
 const PLAN_QUALITY_OPEN = "Plan quality guidance:";
 const PLAN_QUALITY_CLOSE = "End of plan quality guidance.";
 /**
@@ -102,8 +108,9 @@ const PLAN_QUALITY_GUIDANCE = [
   "- Expected values (a CSV row, a label, a status text, a count) come from the current code, which you read, not from memory.",
   "- A claim that says something is hidden needs a scenario that asserts it is not visible, as the account that must not see it.",
   "- An AI navigation step (`agent`) takes no more actions than the request allows, and never more than 8.",
-  "- Give every proposed check an `expectOnBase`: \"pass\" when it already holds today, \"fail\" when it tests new behaviour. AgentX tries the commands on the unchanged code and compares; without it the owner is told the plan gave no expectation.",
-  "- To test that a file holds, or lacks, some text, write the check as `{ label, kind: \"file-contains\" | \"file-not-contains\", cwd, path, text, proves }` (with an `expectOnBase`) instead of a `grep` command. Commands that print counts (`grep -c`), use `grep -L` or `-v`, or match quote marks give the wrong answer.",
+  "- Give every proposed check an `expectOnBase`, the result of that check on the code as it is today, before your change: \"fail\" when the check can only pass once your change is made (a new line is in the file, a new option works), \"pass\" when it already holds today and your change must keep it holding (an existing line is still there). AgentX tries the commands on the unchanged code and compares; a different result sends the plan back to you with what the check gave. Without it the owner is told the plan gave no expectation.",
+  "- To test that a file holds, or lacks, some text, write the check as a file check instead of a `grep` command: `file-contains` or `file-not-contains`, with the file in `path` (relative to `cwd`, never starting with the repository folder) and the exact text in `text`; it has no `executable` or `args`. Commands that print counts (`grep -c`), use `grep -L` or `-v`, or match quote marks give the wrong answer. A file check and its expectOnBase look like this (the check proves claim 1, a new line in README.md that is not there yet):",
+  FILE_CHECK_EXAMPLE,
   PLAN_QUALITY_CLOSE,
 ].join("\n");
 
@@ -165,14 +172,23 @@ function previousPlannerJson(json: string): string {
   // A quote from an earlier step's comment still carries that step's ref ("comment c1"), which means another comment in this
   // step's prompt: it is shown as "an earlier comment". A quote already credited by comment ID keeps it, so it stays true.
   if (Array.isArray(document["claims"])) document["claims"] = withoutStaleCommentRefs(document["claims"] as unknown[]);
-  const stored = document["checks"] as { proposed?: unknown; noneReason?: unknown; proves?: unknown } | undefined;
+  const stored = document["checks"] as { proposed?: unknown; noneReason?: unknown; proves?: unknown; expectOnBase?: unknown } | undefined;
   if (typeof stored !== "object" || stored === null || !Array.isArray(stored.proposed)) return JSON.stringify(document);
   const proves = (typeof stored.proves === "object" && stored.proves !== null ? stored.proves : {}) as Record<string, unknown>;
-  const checks = (stored.proposed as Array<{ id: string; label: string; command: { cwd: string; executable: string; args: string[]; timeoutSeconds?: number } }>).map((check) => ({
-    label: check.label, cwd: check.command.cwd, executable: check.command.executable, args: check.command.args,
-    ...(check.command.timeoutSeconds === undefined ? {} : { timeoutSeconds: check.command.timeoutSeconds }),
-    proves: proves[check.id] ?? [],
-  }));
+  const expectOnBase = (typeof stored.expectOnBase === "object" && stored.expectOnBase !== null ? stored.expectOnBase : {}) as Record<string, unknown>;
+  const checks = (stored.proposed as Array<{ id: string; label: string; command: { cwd: string; executable: string; args: string[]; timeoutSeconds?: number } }>).map((check) => {
+    const common = {
+      ...(check.command.timeoutSeconds === undefined ? {} : { timeoutSeconds: check.command.timeoutSeconds }),
+      proves: proves[check.id] ?? [],
+      // What the planner predicted for the unchanged code: a revision that cannot see it can only guess which of its two statements was wrong.
+      ...(expectOnBase[check.id] === "pass" || expectOnBase[check.id] === "fail" ? { expectOnBase: expectOnBase[check.id] } : {}),
+    };
+    // A built-in file check is stored as the `sh -c` script AgentX wrote for it; the planner wrote (and must write back) `kind`, `path` and `text`, never the script.
+    const builtin = builtinFileCheckOf(check.command);
+    return builtin === undefined
+      ? { label: check.label, cwd: check.command.cwd, executable: check.command.executable, args: check.command.args, ...common }
+      : { label: check.label, kind: builtin.kind, cwd: check.command.cwd, path: builtin.path, text: builtin.text, ...common };
+  });
   return JSON.stringify({ ...document, checks: { checks, none_reason: typeof stored.noneReason === "string" ? stored.noneReason : null } });
 }
 
@@ -303,7 +319,7 @@ export function planChecksInstructions(
   required: ReadonlyArray<{ label: string; command: { cwd: string; executable: string; args: readonly string[] } }> = [],
 ): string {
   const example = JSON.stringify({
-    checks: [{ label: "Unit tests", cwd: repositoryPaths[0] ?? "repo", executable: "npm", args: ["test"], timeoutSeconds: 600, proves: ["1"] }],
+    checks: [{ label: "Unit tests", cwd: repositoryPaths[0] ?? "repo", executable: "npm", args: ["test"], timeoutSeconds: 600, proves: ["1"], expectOnBase: "pass" }],
     none_reason: null,
   }, null, 2);
   const own = required.length === 0 ? "This project has no checks of its own."
@@ -321,7 +337,7 @@ export function planChecksInstructions(
     LINE_COUNT_GUIDANCE,
     "Checks run on the AgentX worker, which has git, python3, node and npm, and uv and uvx, plus whatever the project's setup installs.",
     own,
-    `Put the checks in the plan's \`checks\` member, in exactly this JSON shape:\n\n\`\`\`json\n${example}\n\`\`\`\n\nIn \`proves\`, list the IDs of the claims each check proves. A check may also prove a Not changing item: write \`nc1\`, \`nc2\` and so on, counting the \`notChanging\` entries from 1. If no check sensibly applies, give an empty checks list and set none_reason to one sentence saying why.`,
+    `Put the checks in the plan's \`checks\` member, in exactly this JSON shape:\n\n\`\`\`json\n${example}\n\`\`\`\n\nIn \`proves\`, list the IDs of the claims each check proves; \`expectOnBase\` is the result you expect of the check on the code as it is today, before your change ("pass" or "fail"). A check may also prove a Not changing item: write \`nc1\`, \`nc2\` and so on, counting the \`notChanging\` entries from 1. If no check sensibly applies, give an empty checks list and set none_reason to one sentence saying why.`,
   ].join("\n");
 }
 

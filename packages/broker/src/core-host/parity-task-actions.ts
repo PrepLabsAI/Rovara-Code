@@ -6,7 +6,7 @@ import {
 import { reviewTaskOnRequest } from "../core/task-flow/manual-review.js";
 import { startPublication } from "../core/build-step/publish.js";
 import { startChecksRerun, startImplementation, uuidFrom } from "../core/build-step/start.js";
-import type { TaskRecord } from "../core/task-flow/records.js";
+import { baseOf, type TaskRecord } from "../core/task-flow/records.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { CLOSED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsOwner, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { acceptStepWithNotes, readWorkspace } from "../core/task-flow/stage-machine.js";
@@ -139,7 +139,9 @@ async function retryPlanning(deps: TaskFlowDeps, task: TaskRecord, request: Cont
   const workflow = task.workflow!;
   const { blockReason: _reason, ...base } = workflow;
   void _reason;
-  started((await acceptStepWithNotes(deps, { by, task, workspace, requestId: request.requestId, prompt: request.instructions, workflowMode: "PLAN", workflow: { current: workflow, next: { ...base, revision: workflow.revision + 1, state: "RUNNING", updatedAt: iso(deps) } }, payload: { planFormat: "structured", ...(workflow.reviewPhase === undefined ? {} : { workflowPhase: workflow.reviewPhase }) }, requires: ["task.workflowMode", "task.structuredPlans"] })).result, AFTER_START.planning);
+  // Retry planning reads the repositories' rule files at the task's base commit, as every other planning run does.
+  const planBase = baseOf(task, workflow);
+  started((await acceptStepWithNotes(deps, { by, task, workspace, requestId: request.requestId, prompt: request.instructions, workflowMode: "PLAN", workflow: { current: workflow, next: { ...base, revision: workflow.revision + 1, state: "RUNNING", updatedAt: iso(deps) } }, payload: { planFormat: "structured", ...(workflow.reviewPhase === undefined ? {} : { workflowPhase: workflow.reviewPhase }), ...planBase }, requires: ["task.workflowMode", "task.structuredPlans", ...(planBase.workflowBase === undefined ? [] : ["task.workflowBase"])] })).result, AFTER_START.planning);
 }
 
 function checkSelection(workflow: WorkflowSnapshot, request: { selectedOptionalCheckIds?: string[] | undefined; selectedProposedCheckIds?: string[] | undefined }): { policy: NonNullable<WorkflowSnapshot["checkPolicy"]> } {

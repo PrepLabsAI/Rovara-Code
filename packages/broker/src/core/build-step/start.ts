@@ -18,7 +18,7 @@ import { resolveRowItem } from "../task-flow/dispatch-rows.js";
 import { ownerRoundPlaceOf, readOwnerNote, readOwnerRoundPlace } from "../task-flow/owner-note.js";
 import { readTask } from "../task-flow/reads.js";
 import type { StepTestPlan } from "../test-env/seam.js";
-import { toDocument, type TaskRecord, type WorkspaceRecord } from "../task-flow/records.js";
+import { baseOf, toDocument, type TaskRecord, type WorkspaceRecord } from "../task-flow/records.js";
 import { SETUP_NEEDS_REPAIR_WARNING, setupGateBeforeBuild } from "../setup-agent/recheck.js";
 import { acceptStep, acceptStepWithNotes, commitWorkflow, readWorkspace, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log, newId } from "../task-flow/support.js";
@@ -69,12 +69,6 @@ export async function settled(deps: TaskFlowDeps, row: RowRef, result: StepStart
 }
 
 export const jsonOf = <T extends object>(value: T): Record<string, JsonValue> => toDocument(value);
-
-/** The base commit of each repository the task started from: the pinned one, else the one preparation recorded. */
-export function baseOf(task: TaskRecord, workflow: WorkflowSnapshot): { workflowBase?: Record<string, JsonValue>[] } {
-  const base = workflow.reviewBase ?? task.preparedBase;
-  return base === undefined ? {} : { workflowBase: base.map((entry) => jsonOf(entry)) };
-}
 
 /** The head a CI fix starts from: the one open pull request's recorded head (none for a conflict round, which works on the merge's files, or for several pull requests). */
 function fixStartHead(workflow: WorkflowSnapshot): string | undefined {

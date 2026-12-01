@@ -26,7 +26,7 @@ const ProposedChecksBlockSchema = z.object({
 }).strict();
 
 /** A plan document's check: a command, or a built-in file check; either one says which claims it proves and may predict its result on the unchanged code. */
-const PlanCheckExtras = { proves: ProvesSchema, expectOnBase: WorkflowCheckExpectOnBaseSchema.optional() };
+export const PlanCheckExtras = { proves: ProvesSchema, expectOnBase: WorkflowCheckExpectOnBaseSchema.optional() };
 const ProposedChecksWithProvesBlockSchema = z.object({
   checks: z.array(z.union([ProposedCheckInputSchema.extend(PlanCheckExtras).strict(), WorkflowBuiltinCheckInputSchema.extend(PlanCheckExtras).strict()])).max(WORKFLOW_PROPOSED_CHECKS_MAX),
   none_reason: z.string().trim().max(300).nullable().optional(),

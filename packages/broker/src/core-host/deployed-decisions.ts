@@ -52,6 +52,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
+import { loadPlanSelfCheck } from "../developer/plan-self-check.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
@@ -65,6 +66,19 @@ export interface DeployedPeople {
   membershipOf: (personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined>;
   /** The person's project grant (`MEMBER#<person>` / `PROJECT#<name>`): `developer` or `administrator`, else undefined. */
   projectGrantRole: (personId: string, project: string) => Promise<"developer" | "administrator" | undefined>;
+}
+
+/** The most bytes of a plan's self-check record read for its card. */
+const PLAN_SELF_CHECK_READ_BYTES = 70_000;
+/**
+ * What Rovara's own checks left standing in a plan, for its card: checks the unchanged code contradicted (after the planner's one revision) and blocking points of the plan check still open. A record
+ * that cannot be read adds none. `{}` when there is nothing to say.
+ */
+async function planProblemsOf(blobs: Parameters<typeof textReaderOf>[0], artifact: { objectKey: string; sha256: string }, workflow: Pick<WorkflowSnapshot, "critique">): Promise<{ planProblems?: number }> {
+  const selfCheck = await loadPlanSelfCheck((key) => textReaderOf(blobs)(key, PLAN_SELF_CHECK_READ_BYTES), artifact).catch(() => undefined);
+  const open = workflow.critique?.critiques.at(-1)?.points.filter((point) => point.severity === "blocking").length ?? 0;
+  const planProblems = (selfCheck?.contradicted ?? 0) + open;
+  return planProblems === 0 ? {} : { planProblems };
 }
 
 const PERSON_ID = /^[^#\s]{1,256}$/u;
@@ -334,6 +348,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
       return {
         ...(planFeature === undefined ? {} : { planFeature }),
+        ...(await planProblemsOf(blobs, artifact, workflow)),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
         ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: { highUsd: estimate } } : {}),
       };
