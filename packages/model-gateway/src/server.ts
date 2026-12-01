@@ -165,6 +165,8 @@ export interface GatewayRoute {
   providerFailure(status: number, body?: Uint8Array): { charged: boolean; refusal: RouteRefusal; reason?: RefusedLogReason };
   /** Read (at most FAILURE_BODY_BYTES of) a failed provider answer for providerFailure's classification. Never echoed. */
   readonly failureBody?: boolean;
+  /** Plain strings an answer must never carry (AI-STORES V3-4: the project's own address: host and base URL). A hit cuts the answer like a key echo. Read after admission. */
+  answerEcho?(): readonly string[];
   /**
    * The answer as events (an eval stage call, product-eval.ts): the core writes through the returned sink and, after the call
    * settled, calls its finish exactly once with how the call ended.
@@ -1104,7 +1106,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (!failure.charged) { cost = 0; estimated = false; notSentState = true; }
       if (route.product && (provider.status === 401 || provider.status === 403)) log({ event: "product_key_refused" });
       await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, failure.refusal.headers); return; }
-    const scanner = new SecretScanner([key, ...(typeof token === "string" ? [token] : [])]);
+    const scanner = SecretScanner.forAnswer(key, token, route);
     usage = route.usage();
     const output: Uint8Array[] = []; let total = 0;
     const stream = provider.body[Symbol.asyncIterator]();

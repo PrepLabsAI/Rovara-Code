@@ -64,8 +64,13 @@ export class SecretScanner {
   readonly #windows = new Set<string>();
   #pending = Buffer.alloc(0);
   #hit = false;
-  constructor(secrets: readonly string[]) {
-    this.#needles = [...new Set(secrets.flatMap((s) => [s, encodeURIComponent(s), JSON.stringify(s).slice(1, -1), Buffer.from(s).toString("base64")]))].filter((s) => s.length >= 6).map((s) => Buffer.from(s));
+  /**
+   * `secrets` are credentials (each also gets 24-byte window lookups). `exact` are plain strings that must never leave in an answer (AI-STORES V3-4: a project's own
+   * address, which the sandbox must never learn): matched byte for byte in their plain, upper and lower case, slash-escaped (`\\/`), URL-encoded, JSON-escaped and base64 forms, with no windows.
+   */
+  constructor(secrets: readonly string[], exact: readonly string[] = []) {
+    const forms = [...secrets, ...exact.flatMap((s) => [s, s.toLowerCase(), s.toUpperCase(), s.replaceAll("/", "\\/")])];
+    this.#needles = [...new Set(forms.flatMap((s) => [s, encodeURIComponent(s), JSON.stringify(s).slice(1, -1), Buffer.from(s).toString("base64")]))].filter((s) => s.length >= 6).map((s) => Buffer.from(s));
     for (const secret of secrets) {
       // JWT metadata (including the header and claims) is not distinctive secret material.
       const parts = secret.split(".");
@@ -74,6 +79,10 @@ export class SecretScanner {
       for (let i = 0; i + 24 <= bytes.length; i++) this.#windows.add(bytes.slice(i, i + 24));
     }
     this.#keep = Math.max(0, ...this.#needles.map((s) => s.length - 1));
+  }
+  /** The scanner of one provider answer: the provider key, the task token (when there is one) and whatever plain strings the route says an answer must never carry (`answerEcho`, read after admission). */
+  static forAnswer(key: string, token: unknown, route: { answerEcho?(): readonly string[] }): SecretScanner {
+    return new SecretScanner([key, ...(typeof token === "string" ? [token] : [])], route.answerEcho?.() ?? []);
   }
   push(bytes: Uint8Array): { bytes: Buffer; hit: boolean } {
     if (this.#hit) return { bytes: Buffer.alloc(0), hit: true };

@@ -488,6 +488,8 @@ function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<Produc
     transport: async (request) => { if (state === undefined) throw new NotSentError(); return state.transport(request); },
     usage: () => new OpenAiUsageCollector("openai"),
     failureBody: true,
+    // The sandbox must never learn the project's address: an answer that carries its host or base URL (a model-info field, an error text the address put in a 200) is cut like a key echo.
+    answerEcho: () => (state === undefined ? [] : [state.connection.baseUrl, state.connection.baseUrl.replace(/\/+$/u, ""), state.target.hostname, `https://${state.target.hostname}`]),
     // The address's own refusals (its DNS answered an address the guard refuses, or too many resolutions at once): nothing was sent, in fixed words that never repeat the address.
     notSent: () => state?.refused === "address" ? ENDPOINT_REFUSED : state?.refused === "busy" ? ENDPOINT_BUSY : undefined,
     providerFailure(status, body) {

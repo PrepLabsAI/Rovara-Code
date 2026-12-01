@@ -262,3 +262,43 @@ describe("AI-STORES V3-4: an eval stage on the project's own address", () => {
     expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 105 } });
   });
 });
+
+describe("AI-STORES V3-4 round 2: an answer never carries the project's own address", () => {
+  const BASE = `https://${HOST}/v1`;
+  const chunks = (...parts: string[]): AsyncIterable<Uint8Array> => (async function* () { for (const part of parts) yield Buffer.from(part); })();
+  const call = async (reply: () => AsyncIterable<Uint8Array>, extra: Record<string, unknown> = {}) => {
+    const seen = wire(() => ({ status: 200, body: reply() })); const g = await gateway(seen);
+    const sink = await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x", extra));
+    return { sink, g };
+  };
+  const json = (extra: Record<string, unknown>) => JSON.stringify({ id: "x", choices: [{ message: { content: "hi" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 }, ...extra });
+  it.each([
+    ["the host", `served by ${HOST} today`],
+    ["the base URL", `see ${BASE}`],
+    ["the origin", `https://${HOST}`],
+    ["the host in capitals", `SERVED BY ${HOST.toUpperCase()}`],
+    ["the base URL with escaped slashes (JSON written by another serializer)", `https:\\/\\/${HOST}\\/v1`],
+    ["the base URL percent-encoded", encodeURIComponent(BASE)],
+  ])("%s in a 200 answer is cut: nothing of the address leaves and the call is not a clean answer", async (_name, echo) => {
+    const { sink } = await call(() => chunks(json({ model_info: echo })));
+    expect(sink.text()).not.toContain(HOST); expect(sink.text().toLowerCase()).not.toContain(HOST);
+    expect(sink.text()).not.toContain("example.com"); expect(sink.text()).not.toContain(encodeURIComponent(HOST));
+    expect(sink.status === 200 && (JSON.parse(sink.text() || "{}") as { model_info?: unknown }).model_info !== undefined).toBe(false);
+  });
+  it("an address split across stream chunks (anywhere inside it) is still cut; the bytes before it are not held back forever", async () => {
+    const whole = `data: ${JSON.stringify({ choices: [{ delta: { content: `try ${BASE} now` } }] })}\n\n`;
+    const at = whole.indexOf(HOST) + 5;
+    const { sink } = await call(() => chunks(whole.slice(0, at), whole.slice(at, at + 3), whole.slice(at + 3), "data: [DONE]\n\n"), { stream: true });
+    expect(sink.text()).not.toContain(HOST); expect(sink.text()).not.toContain("example.com"); expect(sink.text()).not.toContain("llm.exa");
+  });
+  it("a clean answer still passes whole, and the key is still cut as before", async () => {
+    const clean = await call(() => chunks(json({ note: "fine" })));
+    expect(clean.sink.status).toBe(200); expect(JSON.parse(clean.sink.text())).toMatchObject({ note: "fine" });
+    const keyed = await call(() => chunks(json({ note: KEY })));
+    expect(keyed.sink.text()).not.toContain(KEY);
+  });
+  it("another project's own address in the answer is not this call's business: only this connection's address is scanned (no false cut for other hosts)", async () => {
+    const { sink } = await call(() => chunks(json({ note: "docs at https://docs.other-site.org/v1" })));
+    expect(sink.status).toBe(200); expect(sink.text()).toContain("other-site.org");
+  });
+});
