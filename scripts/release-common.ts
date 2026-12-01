@@ -457,14 +457,21 @@ const toolchainSmoke = () => import("./worker-toolchain-smoke.js");
  * The executor image's own smoke check (the one CI runs, through the same definition in scripts/executor-smoke.ts): its smoke module, run as the worker's
  * Docker host runs the executor (pinned seccomp profile, no capability, read-only, no network). Chromium's sandbox is never skipped; when it cannot start the
  * error says how to fix the Docker VM.
+ *
+ * `kernelMayLackFilterCount` is for the release host only (CodeBuild's kernel is older than Linux 5.9 and does not report `Seccomp_filters`): the smoke then
+ * judges only the namespaces (no seccomp fact), and when it had to leave the filter count out it says so, here, in the release log. CI and test-deploy
+ * never pass it; a kernel that reports the count is judged in full either way; the worker judges the full facts on every browser run.
  */
-export async function smokeTestExecutor(runner: Runner, image: string): Promise<void> {
-  const { executorSmokeDockerArgs, explainExecutorSmokeFailure } = await executorSmoke();
-  const result = runner.capture("docker", executorSmokeDockerArgs(image), true);
+export async function smokeTestExecutor(runner: Runner, image: string, options: { kernelMayLackFilterCount?: boolean } = {}): Promise<void> {
+  const { executorSmokeDockerArgs, explainExecutorSmokeFailure, SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG } = await executorSmoke();
+  const result = runner.capture("docker", [...executorSmokeDockerArgs(image), ...(options.kernelMayLackFilterCount ? [SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG] : [])], true);
   if (result.status !== 0) {
     process.stderr.write(result.stderr);
     throw new Error(explainExecutorSmokeFailure(`${result.stderr}${result.stdout}`) ?? "executor image smoke test failed");
   }
+  // Never silent: the partial verdict (and only that) is carried into the release log.
+  const partial = result.stdout.split("\n").find((line) => line.startsWith("SANDBOX-ATTESTATION-PARTIAL:"));
+  if (partial !== undefined) process.stdout.write(`${partial}\n`);
 }
 
 export async function smokeTestWorker(runner: Runner, image: string): Promise<void> {

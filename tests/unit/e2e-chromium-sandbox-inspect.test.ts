@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { evaluateChromiumSandbox } from "../../packages/contracts/src/index.js";
-import { attestWhenSettled, inspectChromiumSandbox, listChromiumProcesses, openChromiumProcessLister, readChromiumProcessFacts } from "../../packages/verifier/src/executor/chromium-sandbox.js";
+import { attestNamespacesWithoutFilterCount, attestWhenSettled, inspectChromiumSandbox, listChromiumProcesses, openChromiumProcessLister, readChromiumProcessFacts, SECCOMP_FILTERS_UNREPORTED } from "../../packages/verifier/src/executor/chromium-sandbox.js";
 
 const runId = "7f1d1c6e-4f43-4d5c-9b8f-2a6f3c0a9d11";
 const dirs: string[] = [];
@@ -39,6 +39,7 @@ describe("reading what the kernel shows about a Chromium process", () => {
   it("fails closed when the kernel does not report the filter count (Linux before 5.9) instead of guessing", async () => {
     const procRoot = await fakeProc({ 40: { ...container, seccompFilters: null } });
     await expect(readChromiumProcessFacts(40, procRoot)).rejects.toThrow(/Seccomp_filters/);
+    await expect(readChromiumProcessFacts(40, procRoot)).rejects.toMatchObject({ code: SECCOMP_FILTERS_UNREPORTED });
   });
 
   it("fails closed when there is no procfs entry at all, as on a platform without /proc", async () => {
@@ -231,5 +232,52 @@ describe("a DevTools session that lists Chromium's processes", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(warnings).not.toContain("MaxListenersExceededWarning");
     } finally { process.off("warning", onWarning); await devtools.close(); }
+  });
+});
+
+/** INFRA-BETA-1130 (EXECUTOR-AMD64-2): the release host's kernel (Linux before 5.9) reports no filter count; the smoke then judges what that kernel does show. */
+describe("judging a Chromium sandbox on a kernel that does not report the seccomp filter count", () => {
+  const base = { cdpEndpoint: "ws://127.0.0.1:1/devtools/browser/x", browserPid: 1, signal: new AbortController().signal };
+  const old = (facts: { nspid: number[]; uidMap: string }, mode = 2) => ({ ...facts, seccompFilters: null, mode });
+  const oldContainer = { nspid: [40], uidMap: "         0          0 4294967295\n" };
+  const oldRenderer = { nspid: [77, 3], uidMap: "      1000       1000          1\n" };
+  const run = (procRoot: string, renderers: number[]) => attestNamespacesWithoutFilterCount({ ...base, procRoot, listProcesses: listing(renderers) }, { settleMs: 0 });
+
+  /** A fake procfs whose `Seccomp:` mode is set per process and which never has the count line. */
+  async function oldProc(processes: Record<number, ReturnType<typeof old>>): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), "fake-proc-")); dirs.push(root);
+    for (const [pid, facts] of Object.entries(processes)) {
+      await mkdir(join(root, pid));
+      await writeFile(join(root, pid, "status"), ["Name:\tchrome", `NSpid:\t${facts.nspid.join("\t")}`, `Seccomp:\t${facts.mode}`].join("\n") + "\n");
+      await writeFile(join(root, pid, "uid_map"), facts.uidMap);
+    }
+    return root;
+  }
+
+  it("accepts renderers in their own PID and user namespaces; it judges nothing about seccomp, whatever mode /proc shows", async () => {
+    expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldRenderer) }), [77])).toEqual({ sandboxed: true });
+  });
+
+  it("negative controls: a renderer that shares the browser's namespaces, or does not exist, is refused", async () => {
+    expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldContainer) }), [77])).toMatchObject({ sandboxed: false });
+    expect(await run(await oldProc({ 40: old(oldContainer), 77: old({ ...oldRenderer, nspid: [77] }) }), [77])).toEqual({ sandboxed: false, reason: "renderer-shares-pid-namespace" });
+    expect(await run(await oldProc({ 40: old(oldContainer), 77: old({ ...oldRenderer, uidMap: oldContainer.uidMap }) }), [77])).toEqual({ sandboxed: false, reason: "renderer-shares-user-namespace" });
+    // No seccomp fact is judged here (the container's own profile gives every process Seccomp: 2): a renderer in its own namespaces passes whatever mode /proc shows.
+    expect(await run(await oldProc({ 40: old(oldContainer), 77: old(oldRenderer, 0) }), [77])).toEqual({ sandboxed: true });
+    expect(await run(await oldProc({ 40: old(oldContainer) }), [])).toEqual({ sandboxed: false, reason: "no-renderer-observed" });
+  });
+
+  it("still fails on anything else the kernel cannot show (no NSpid), and the strict path still refuses this kernel", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fake-proc-")); dirs.push(root);
+    await mkdir(join(root, "40")); await writeFile(join(root, "40", "status"), "Name:\tchrome\nSeccomp:\t2\n"); await writeFile(join(root, "40", "uid_map"), "0 0 1\n");
+    await expect(run(root, [])).rejects.toThrow(/does not report NSpid/);
+    const procRoot = await oldProc({ 40: old(oldContainer), 77: old(oldRenderer) });
+    await expect(attestWhenSettled({ ...base, runId, groupId: "g", procRoot, listProcesses: listing([77]) }, { settleMs: 0 })).rejects.toMatchObject({ code: SECCOMP_FILTERS_UNREPORTED });
+  });
+
+  it("cannot be reached by the worker's run or the registrar: only the smoke script and its own module name the flag", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const files = execFileSync("git", ["grep", "-l", "-e", "SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG", "-e", "attestNamespacesWithoutFilterCount", "-e", "allow-kernel-without-seccomp-filter-count", "--", "packages", "scripts"], { encoding: "utf8" }).trim().split("\n").sort();
+    expect(files).toEqual(["packages/verifier/src/executor/chromium-sandbox.ts", "packages/verifier/src/executor/smoke.ts", "scripts/executor-smoke.ts", "scripts/release-common.ts"]);
   });
 });

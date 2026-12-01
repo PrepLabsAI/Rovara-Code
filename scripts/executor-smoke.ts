@@ -4,6 +4,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { executorContainerArgs } from "../packages/verifier/src/host/executor-container.js";
 import { verifyExecutorSeccompProfile } from "../packages/verifier/src/host/executor-seccomp.js";
+import { SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG } from "../packages/verifier/src/executor/chromium-sandbox.js";
+
+export { SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG };
 
 /**
  * The one definition of how the executor image is smoke-tested. It is used by the release path (`smokeTestExecutor` in release-common.ts, which test-deploy

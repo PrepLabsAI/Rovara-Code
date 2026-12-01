@@ -98,11 +98,15 @@ export async function listChromiumProcesses(cdpEndpoint: string, signal: AbortSi
   try { return await lister.list(); } finally { await lister.close(); }
 }
 
-/**
- * What `/proc/<pid>` shows for one process, as the contracts name it. Anything the kernel does not show (no procfs, a kernel older than Linux 5.9 without
- * `Seccomp_filters`) throws: an unverifiable sandbox is not a sandbox.
- */
-export async function readChromiumProcessFacts(pid: number, procRoot = "/proc"): Promise<ChromiumSandboxProcess> {
+/** The `code` of the error thrown when the kernel's `/proc/<pid>/status` has no `Seccomp_filters:` line (Linux before 5.9). */
+export const SECCOMP_FILTERS_UNREPORTED = "seccomp-filters-unreported";
+
+/** The `smoke.js` argument that tolerates exactly that missing line (the release host's kernel), and nothing else: see `attestNamespacesWithoutFilterCount`. */
+export const SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG = "--allow-kernel-without-seccomp-filter-count";
+
+type ProcessStatus = Readonly<{ nsPidDepth: number; seccompFilters: string | undefined; uidMap: string }>;
+
+async function readProcessStatus(pid: number, procRoot: string): Promise<ProcessStatus> {
   const read = async (file: string): Promise<string> => {
     try { return await readFile(join(procRoot, String(pid), file), "utf8"); }
     catch (error) { throw Object.assign(new Error(`cannot read ${procRoot}/${pid}/${file}: ${message(error)}`), { code: (error as NodeJS.ErrnoException).code }); }
@@ -110,11 +114,21 @@ export async function readChromiumProcessFacts(pid: number, procRoot = "/proc"):
   const status = await read("status");
   const line = (name: string) => status.split("\n").find((item) => item.startsWith(`${name}:`))?.slice(name.length + 1).trim();
   const nspid = line("NSpid");
-  const filters = line("Seccomp_filters");
   if (nspid === undefined || !/^\d+(\s+\d+)*$/.test(nspid)) throw new Error(`${procRoot}/${pid}/status does not report NSpid`);
-  if (filters === undefined || !/^\d+$/.test(filters)) throw new Error(`${procRoot}/${pid}/status does not report Seccomp_filters (the kernel must be Linux 5.9 or newer)`);
   const uidMap = (await read("uid_map")).trim().split("\n").map((row) => row.trim().split(/\s+/).join(" ")).join(";");
-  return { pid, nsPidDepth: nspid.split(/\s+/).length, seccompFilters: Number(filters), uidMap };
+  return { nsPidDepth: nspid.split(/\s+/).length, seccompFilters: line("Seccomp_filters"), uidMap };
+}
+
+/**
+ * What `/proc/<pid>` shows for one process, as the contracts name it. Anything the kernel does not show (no procfs, a kernel older than Linux 5.9 without
+ * `Seccomp_filters`) throws: an unverifiable sandbox is not a sandbox. The missing filter count carries the code `SECCOMP_FILTERS_UNREPORTED`.
+ */
+export async function readChromiumProcessFacts(pid: number, procRoot = "/proc"): Promise<ChromiumSandboxProcess> {
+  const { nsPidDepth, seccompFilters, uidMap } = await readProcessStatus(pid, procRoot);
+  if (seccompFilters === undefined || !/^\d+$/.test(seccompFilters)) {
+    throw Object.assign(new Error(`${procRoot}/${pid}/status does not report Seccomp_filters (the kernel must be Linux 5.9 or newer)`), { code: SECCOMP_FILTERS_UNREPORTED });
+  }
+  return { pid, nsPidDepth, seccompFilters: Number(seccompFilters), uidMap };
 }
 
 export type InspectChromiumSandboxInput = Readonly<{ cdpEndpoint: string; /** The pid the executor launched; used when DevTools names no browser process. */ browserPid: number;
@@ -172,4 +186,44 @@ export async function attestWhenSettled(input: InspectChromiumSandboxInput, opti
   } finally { await lister?.close(); }
   if (last !== null) return last;
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+export type NamespacesOnlyInput = Readonly<{ cdpEndpoint: string; browserPid: number; signal: AbortSignal; procRoot?: string;
+  listProcesses?: (cdpEndpoint: string, signal: AbortSignal) => Promise<ChromiumProcessListing> }>;
+
+/**
+ * The smoke check's answer on a kernel that does not report `Seccomp_filters` (the release CodeBuild host, Linux before 5.9), where the full evaluation cannot be made.
+ * It judges the namespaces and nothing about seccomp: every renderer must be distinct from the browser, in a PID namespace and a user namespace of its own, which
+ * only Chromium's own sandbox gives a renderer. No seccomp fact is verified, because none can be read: `Seccomp: 2` is not evidence here (the container's profile gives
+ * the browser and every renderer that mode), so it is not looked at. Nothing returned here is ever written as an attestation: the worker's own run (executor/run.ts)
+ * judges the full facts on every browser run and refuses one it cannot read. Settles like `attestWhenSettled`; returns the last verdict seen.
+ */
+export async function attestNamespacesWithoutFilterCount(input: NamespacesOnlyInput, options: Readonly<{ settleMs: number; pollMs?: number }>): Promise<ChromiumSandboxVerdict> {
+  const lister = input.listProcesses === undefined ? openChromiumProcessLister(input.cdpEndpoint, input.signal, Math.max(1_000, options.settleMs)) : null;
+  const list = input.listProcesses === undefined ? () => lister!.list() : () => input.listProcesses!(input.cdpEndpoint, input.signal);
+  const end = Date.now() + options.settleMs;
+  try {
+    for (;;) {
+      const verdict = await judgeNamespaces(await list(), input);
+      if (verdict.sandboxed || Date.now() >= end || input.signal.aborted) return verdict;
+      await pause(Math.min(options.pollMs ?? 200, Math.max(0, end - Date.now())), input.signal);
+    }
+  } finally { await lister?.close(); }
+}
+
+/** One look: the PID namespace depth and user namespace of the browser and of each listed renderer. */
+async function judgeNamespaces(listing: ChromiumProcessListing, input: NamespacesOnlyInput): Promise<ChromiumSandboxVerdict> {
+  const procRoot = input.procRoot ?? "/proc";
+  const facts = async (pid: number) => ({ pid, ...(await readProcessStatus(pid, procRoot)) });
+  const browser = await facts(listing.browserPid ?? input.browserPid);
+  const renderers: Awaited<ReturnType<typeof facts>>[] = [];
+  for (const pid of listing.rendererPids) {
+    try { renderers.push(await facts(pid)); }
+    catch (error) { if ((error as { code?: string }).code !== "ENOENT") throw error; }
+  }
+  if (renderers.length === 0) return { sandboxed: false, reason: "no-renderer-observed" };
+  if (new Set(renderers.map((renderer) => renderer.pid)).size !== renderers.length || renderers.some((renderer) => renderer.pid === browser.pid)) return { sandboxed: false, reason: "renderer-list-is-not-distinct-from-the-browser" };
+  if (renderers.some((renderer) => renderer.nsPidDepth <= browser.nsPidDepth)) return { sandboxed: false, reason: "renderer-shares-pid-namespace" };
+  if (renderers.some((renderer) => renderer.uidMap === browser.uidMap)) return { sandboxed: false, reason: "renderer-shares-user-namespace" };
+  return { sandboxed: true };
 }
