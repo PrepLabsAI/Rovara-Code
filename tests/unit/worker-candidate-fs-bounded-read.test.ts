@@ -1,4 +1,5 @@
 // PR-SYNC-3 (review nit): `readFileIn` caps the READ, not only the size it saw first: a file that grows after its size was looked at (a process still running beside the worker) is refused once it passes the limit.
+import type * as FsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,14 +8,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // The size the descriptor reports can be set per test: a file that was small when stat looked at it and grew after.
 const lie = vi.hoisted(() => ({ size: undefined as number | undefined }));
 vi.mock("node:fs/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const real = await importOriginal<typeof FsPromises>();
   return {
     ...real,
     open: async (...args: Parameters<typeof real.open>) => {
       const handle = await real.open(...args);
       return new Proxy(handle, {
         get(target, property) {
-          if (property === "stat") return async () => { const stats = await target.stat(); return lie.size === undefined ? stats : Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { size: lie.size }); };
+          if (property === "stat") return async () => { const stats = await target.stat(); return lie.size === undefined ? stats : Object.assign(Object.create(Object.getPrototypeOf(stats) as object | null) as object, stats, { size: lie.size }); };
           const value = Reflect.get(target, property) as unknown;
           return typeof value === "function" ? (value as (...inner: unknown[]) => unknown).bind(target) : value;
         },
