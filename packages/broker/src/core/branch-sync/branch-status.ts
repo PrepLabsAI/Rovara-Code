@@ -125,8 +125,12 @@ export function branchStatusOf(input: { item: BranchStatusItem; workflow: Branch
   const waiting = waitingStatus(ctx);
   if (waiting !== undefined) return waiting;
   if (conflicted) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${ctx.approval}`, updateNow: false };
-  // Whether the base needs the branch up to date is part of what the line says and of the button: where it is not known (no note for this head yet) the line says only how far behind it is, and offers nothing.
-  const required = note?.required;
-  const says = required === true ? " Rovara updates it when you merge." : required === false ? " It can merge as it is." : "";
-  return { kind: "behind", text: `${behindWords(note, base)}${says}${required === true ? ctx.mayApproval : ""}`, updateNow: required === true };
+  return behindStatus(ctx);
+}
+
+/** A branch that is only behind. Whether the base needs it up to date is part of what the line says and of the button: where it is not known (no note for this head yet) the line says only how far behind it is, and offers nothing. */
+function behindStatus(ctx: Ctx): BranchStatus {
+  const required = ctx.note?.required;
+  const says = required === true ? ` Rovara updates it when you merge.${ctx.mayApproval}` : required === false ? " It can merge as it is." : "";
+  return { kind: "behind", text: `${behindWords(ctx.note, ctx.base)}${says}`, updateNow: required === true };
 }
