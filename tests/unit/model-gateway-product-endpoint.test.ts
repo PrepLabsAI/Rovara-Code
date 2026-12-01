@@ -2,13 +2,17 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { denyNetwork } from "./model-gateway-no-network.js";
+import { MemorySink, mint, now } from "./model-gateway-fixture.js";
 import { admin, change, cid, iss, pid, productCall, productGateway, productScope, storeKit } from "./model-gateway-product-fixture.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { PRODUCT_ENDPOINT_PATH, PRODUCT_ENDPOINT_MODEL } from "../../packages/model-gateway/src/product-endpoint.js";
+import { EVAL_SPENT_PATH, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
+import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
+import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { PRODUCT_NOT_SET_UP, PRODUCT_KEY_REFUSED, type ProductRouteOptions } from "../../packages/model-gateway/src/product-route.js";
 import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
 import { ENDPOINT_ADDRESS_REFUSED } from "../../packages/model-gateway/src/endpoint-guard.js";
-import { createEndpointTransport, createProductEndpointTransport, EndpointResolveLimiter, processResolveLimiter, productResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
+import { createEndpointTransport, createProductEndpointTransport, encodedAnswer, EndpointResolveLimiter, processResolveLimiter, productResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
 beforeAll(denyNetwork);
 
@@ -224,5 +228,128 @@ describe("name resolutions are limited per project for app calls, apart from the
     expect(productResolveLimiter.take(JSON.stringify([cid, "extra"]))).toBeUndefined();
     const coding = processResolveLimiter.take(cid); expect(coding).toBeDefined();
     coding?.(); for (const t of taken) t?.();
+  });
+});
+
+describe("AI-STORES V3-4: an eval stage on the project's own address", () => {
+  async function staged(endpoint: boolean) {
+    const kit = storeKit();
+    await kit.store.connect({ ...change(pid, 0, admin), sourceId: "src_endpoint", provider: "endpoint", key: text([CATALOG, TYPED]) });
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals(kit.store, () => now), budget: storedEvalBudget(kit.store), now: () => now });
+    const seen = wire();
+    const g = await productGateway({ kit, connect: false, evalStages: stages, ...(endpoint ? { endpoint: { transport: seen.transport } } : {}) });
+    return { g, stages, seen };
+  }
+  const live = () => new AbortController().signal;
+  it("a project whose only source is its own address is connected for a stage once the route mounts the address, and not before", async () => {
+    expect(await (await staged(true)).stages.connected({ iss, cid, pid }, live())).toBe(true);
+    expect(await (await staged(false)).stages.connected({ iss, cid, pid }, live())).toBe(false);
+  });
+  it("a call at the typed price shows in /v1/product/eval/spent (the stage stops at approved dollars from that figure), and a stage's scope header on the address path is a 404", async () => {
+    const { g } = await staged(true);
+    const spentOf = async () => {
+      const sink = new MemorySink();
+      await handleGateway(g.deps, { method: "POST", url: EVAL_SPENT_PATH, headers: { "content-type": "application/json", "x-api-key": mint() }, body: (async function* () { yield Buffer.from("{}"); })() }, sink);
+      return { status: sink.status, json: JSON.parse(sink.text()) as unknown };
+    };
+    expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 0 } });
+    expect((await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x"))).status).toBe(200);
+    // 10 x $3/M + 5 x $15/M = 105 micros, the same figure the meter's task row holds.
+    expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 105 } });
+    const scoped = new MemorySink();
+    await handleGateway(g.deps, { method: "POST", url: PRODUCT_ENDPOINT_PATH, headers: { "content-type": "application/json", "x-api-key": mint(), "x-rovara-eval-scope": "0f8fad5b-d9cb-469f-a165-70867728950e" }, body: (async function* () { yield Buffer.from(JSON.stringify(body("team/claude-x"))); })() }, scoped);
+    expect(scoped.status).toBe(404);
+    expect(await spentOf()).toEqual({ status: 200, json: { costMicros: 105 } });
+  });
+});
+
+describe("AI-STORES V3-4 round 2: an answer never carries the project's own address", () => {
+  const BASE = `https://${HOST}/v1`;
+  const chunks = (...parts: string[]): AsyncIterable<Uint8Array> => (async function* () { for (const part of parts) yield Buffer.from(part); })();
+  const call = async (reply: () => AsyncIterable<Uint8Array>, extra: Record<string, unknown> = {}) => {
+    const seen = wire(() => ({ status: 200, body: reply() })); const g = await gateway(seen);
+    const sink = await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x", extra));
+    return { sink, g };
+  };
+  const json = (extra: Record<string, unknown>) => JSON.stringify({ id: "x", choices: [{ message: { content: "hi" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 }, ...extra });
+  it.each([
+    ["the host", `served by ${HOST} today`],
+    ["the base URL", `see ${BASE}`],
+    ["the origin", `https://${HOST}`],
+    ["the host in capitals", `SERVED BY ${HOST.toUpperCase()}`],
+    ["the base URL with escaped slashes (JSON written by another serializer)", `https:\\/\\/${HOST}\\/v1`],
+    ["the base URL percent-encoded", encodeURIComponent(BASE)],
+  ])("%s in a 200 answer is cut: nothing of the address leaves and the call is not a clean answer", async (_name, echo) => {
+    const { sink } = await call(() => chunks(json({ model_info: echo })));
+    expect(sink.text()).not.toContain(HOST); expect(sink.text().toLowerCase()).not.toContain(HOST);
+    expect(sink.text()).not.toContain("example.com"); expect(sink.text()).not.toContain(encodeURIComponent(HOST));
+    expect(sink.status === 200 && (JSON.parse(sink.text() || "{}") as { model_info?: unknown }).model_info !== undefined).toBe(false);
+  });
+  it("an address split across stream chunks (anywhere inside it) is still cut; the bytes before it are not held back forever", async () => {
+    const whole = `data: ${JSON.stringify({ choices: [{ delta: { content: `try ${BASE} now` } }] })}\n\n`;
+    const at = whole.indexOf(HOST) + 5;
+    const { sink } = await call(() => chunks(whole.slice(0, at), whole.slice(at, at + 3), whole.slice(at + 3), "data: [DONE]\n\n"), { stream: true });
+    expect(sink.text()).not.toContain(HOST); expect(sink.text()).not.toContain("example.com"); expect(sink.text()).not.toContain("llm.exa");
+  });
+  it("round 3: a mixed-case address, and the address in base64 at each alignment, in a 200 answer is cut", async () => {
+    for (const echo of ["via Https://LLM.Example.com/v1", "via lLm.eXaMpLe.CoM", ...[0, 1, 2].map((pad) => Buffer.concat([Buffer.alloc(pad, 0x41), Buffer.from(HOST)]).toString("base64"))]) {
+      const { sink } = await call(() => chunks(json({ note: echo })));
+      expect(sink.text().toLowerCase(), echo).not.toContain("example"); expect(sink.text(), echo).not.toContain(echo);
+    }
+  });
+  it("round 3: an address split across SSE delta events (each frame a separate piece of text) is cut, and no part of it was written", async () => {
+    const delta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
+    const { sink } = await call(() => chunks(delta("it is at llm.exam"), delta("ple.com"), delta(" ".repeat(150)), "data: [DONE]\n\n"), { stream: true });
+    expect(sink.text()).not.toContain("llm.exam"); expect(sink.text()).not.toContain("ple.com");
+  });
+  it("round 3: a clean stream of delta events arrives whole and in order", async () => {
+    const delta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
+    const frames = [delta("hello "), delta("there"), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`, "data: [DONE]\n\n"];
+    const { sink } = await call(() => chunks(...frames), { stream: true });
+    expect(sink.status).toBe(200); expect(sink.text()).toBe(frames.join(""));
+  });
+  it("a clean answer still passes whole, and the key is still cut as before", async () => {
+    const clean = await call(() => chunks(json({ note: "fine" })));
+    expect(clean.sink.status).toBe(200); expect(JSON.parse(clean.sink.text())).toMatchObject({ note: "fine" });
+    const keyed = await call(() => chunks(json({ note: KEY })));
+    expect(keyed.sink.text()).not.toContain(KEY);
+  });
+  it("another project's own address in the answer is not this call's business: only this connection's address is scanned (no false cut for other hosts)", async () => {
+    const { sink } = await call(() => chunks(json({ note: "docs at https://docs.other-site.org/v1" })));
+    expect(sink.status).toBe(200); expect(sink.text()).toContain("other-site.org");
+  });
+});
+
+describe("AI-STORES V3-4 round 4: an encoded answer cannot be scanned, so it is refused (the real transport)", () => {
+  const sendWith = async (headers: Record<string, string | string[]> | undefined) => {
+    const requests: Array<{ headers?: Record<string, string> }> = []; let destroyed = 0;
+    const fakeRequest = ((options: { headers: Record<string, string> }, onResponse: (r: unknown) => void) => {
+      requests.push(options);
+      const call = new EventEmitter() as EventEmitter & { end(b: unknown): void; destroy(): void };
+      call.end = () => { const response = Object.assign(answer({ prompt_tokens: 7, completion_tokens: 3 }), { statusCode: 200, ...(headers === undefined ? {} : { headers }), destroy: () => { destroyed++; } }); queueMicrotask(() => onResponse(response)); };
+      call.destroy = () => undefined;
+      return call;
+    }) as never;
+    const kit = storeKit();
+    await kit.store.connect({ ...change(pid, 0, admin), sourceId: "src_endpoint", provider: "endpoint", key: text([TYPED]) });
+    const g = await productGateway({ kit, connect: false, endpoint: { transport: (target, onRefused, company) => createEndpointTransport(target, { onRefused, company, translate: false, resolve: async () => [{ address: "93.184.216.34", family: 4 }], request: fakeRequest }) } });
+    const sink = await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x"));
+    return { sink, requests, destroyed, g };
+  };
+  it("the request asks for no encoding", async () => {
+    const { requests } = await sendWith(undefined);
+    expect(requests[0]!.headers!["accept-encoding"]).toBe("identity");
+  });
+  it.each([["gzip"], ["deflate"], ["br"], ["zstd"], ["GZIP"], ["identity, gzip"], ["x-unknown"]])("a 200 answer in content-encoding %s is a failed call: nothing of it is passed on and the connection is closed", async (encoding) => {
+    const { sink, destroyed } = await sendWith({ "content-encoding": encoding });
+    expect(sink.status).not.toBe(200); expect(sink.text()).not.toContain("hi"); expect(destroyed).toBeGreaterThan(0);
+  });
+  it.each([[undefined], [{}], [{ "content-encoding": "identity" }], [{ "content-encoding": "" }], [{ "content-encoding": " Identity " }]])("an answer with no encoding (%j) is served as before", async (headers) => {
+    const { sink } = await sendWith(headers);
+    expect(sink.status, sink.text()).toBe(200);
+  });
+  it("encodedAnswer reads a header value, a list of them and an absent one", () => {
+    expect(encodedAnswer(undefined)).toBe(false); expect(encodedAnswer("identity")).toBe(false); expect(encodedAnswer(["identity", ""])).toBe(false);
+    expect(encodedAnswer("gzip")).toBe(true); expect(encodedAnswer(["identity", "br"])).toBe(true); expect(encodedAnswer("identity,deflate")).toBe(true);
   });
 });

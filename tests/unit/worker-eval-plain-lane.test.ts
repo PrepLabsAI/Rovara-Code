@@ -1,4 +1,4 @@
-// PRODUCT-AI S3: the eval's calls on the three plain-token rows (OpenAI, OpenRouter, Anthropic). Worker, then the gateway's product route on the project's own key, one call at a time, with NO scope header (the gateway answers 404 to a
+// PRODUCT-AI S3: the eval's calls on the plain-token rows (OpenAI, OpenRouter, Anthropic and, AI-STORES V3-4, the project's own OpenAI-compatible address). Worker, then the gateway's product route on the project's own key, one call at a time, with NO scope header (the gateway answers 404 to a
 // scoped call on these wires). No network: every request goes to an injected fetch that answers like the gateway. The real model helper, the real bridge and the real stage meter are in the loop for the end-to-end tests.
 import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -21,8 +21,8 @@ const SCOPE = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const MODEL = "the-plan-model";
 const grant: EvalSpendGrant = { company: "company-a", project: "project-a", selection: "eval", role: "owner", inputsDigest: "d".repeat(64), provider: "customer", connected: true, maxCalls: 400, maxCostMicros: 4_000_000 };
 const enc = new TextEncoder();
-const PATH: Record<ProductPlainRow, string> = { openai: "/v1/chat/completions", openrouter: "/v1/chat/completions", anthropic: "/v1/messages" };
-const GATEWAY_PATH: Record<ProductPlainRow, string> = { openai: "/v1/product/openai/v1/chat/completions", openrouter: "/v1/product/openrouter/api/v1/chat/completions", anthropic: "/v1/product/anthropic/v1/messages" };
+const PATH: Record<ProductPlainRow, string> = { openai: "/v1/chat/completions", openrouter: "/v1/chat/completions", anthropic: "/v1/messages", endpoint: "/v1/chat/completions" };
+const GATEWAY_PATH: Record<ProductPlainRow, string> = { openai: "/v1/product/openai/v1/chat/completions", openrouter: "/v1/product/openrouter/api/v1/chat/completions", anthropic: "/v1/product/anthropic/v1/messages", endpoint: "/v1/product/endpoint/v1/chat/completions" };
 const frameOf = (row: ProductPlainRow, over: Partial<ModelEgressFrame> = {}): ModelEgressFrame => ({
   row, method: "POST", path: PATH[row], query: "",
   headers: [["content-type", "application/json"], ["accept", "application/json"], ["authorization", "Bearer rovara-test-key"], ["x-api-key", "rovara-test-key"], ["x-rovara-eval-scope", "forged"], ["anthropic-version", "2023-06-01"]],
@@ -35,7 +35,7 @@ type Answer = (sent: Sent, index: number) => Response | Promise<Response>;
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const OK = (): Response => json({ id: "x", choices: [] });
 /** A gateway: the stage hold and release, the Gemini route (one NDJSON answer) and the plain-token routes. Records every request. */
-function gateway(plain: Answer = OK, options: { /** What the task has settled on the product meter, read before each unscoped call. */ spent?: (calls: number) => Response | number } = {}) {
+function gateway(plain: Answer = OK, options: { /** What the task has settled on the product meter, read before each unscoped call. */ spent?: (calls: number) => Response | number; /** An older gateway: its hold answer does not say it scans the endpoint's answers. */ noScan?: boolean } = {}) {
   const sent: Sent[] = []; let calls = 0; let open = 0; let peak = 0;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -44,14 +44,14 @@ function gateway(plain: Answer = OK, options: { /** What the task has settled on
     const body = init?.body instanceof Uint8Array ? init.body : typeof init?.body === "string" ? enc.encode(init.body) : new Uint8Array(0);
     const s: Sent = { url, path: new URL(url).pathname, headers, body, signal: init?.signal ?? undefined };
     sent.push(s);
-    if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1 }); }
+    if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1, ...(options.noScan === true ? {} : { answerScan: ["endpoint"] }) }); }
     if (s.path === "/v1/product/eval/release") return json({ released: 0 });
     if (s.path === "/v1/product/eval/spent") { const answer = (options.spent ?? (() => 0))(calls); return typeof answer === "number" ? json({ costMicros: answer }) : answer; }
-    if (/^\/v1\/product\/(?:openai|openrouter|anthropic)\//u.test(s.path)) { open++; peak = Math.max(peak, open); try { return await plain(s, calls++); } finally { open--; } }
+    if (/^\/v1\/product\/(?:openai|openrouter|anthropic|endpoint)\//u.test(s.path)) { open++; peak = Math.max(peak, open); try { return await plain(s, calls++); } finally { open--; } }
     const lines = [{ kind: "head", status: 200, headers: [["content-type", "application/json"]] }, { kind: "chunk", b64: Buffer.from("{}").toString("base64") }, { kind: "settle", status: 200, class: "ok", costMicros: 10, estimated: false }];
     return new Response(lines.map(l => JSON.stringify(l)).join("\n") + "\n", { status: 200, headers: { "content-type": "application/x-ndjson" } });
   }) as typeof fetch;
-  const plainSent = () => sent.filter(s => /^\/v1\/product\/(?:openai|openrouter|anthropic)\//u.test(s.path));
+  const plainSent = () => sent.filter(s => /^\/v1\/product\/(?:openai|openrouter|anthropic|endpoint)\//u.test(s.path));
   const releases = () => sent.filter(s => s.path === "/v1/product/eval/release").map(s => JSON.parse(new TextDecoder().decode(s.body)) as { scope: string; calls: number; costMicros: number; unknown: boolean });
   return { fetchImpl, sent, plainSent, releases, peak: () => peak };
 }
@@ -137,6 +137,53 @@ describe.each(PRODUCT_PLAIN_ROWS)("the %s lane of the stage's hold egress", (row
   });
 });
 
+describe("AI-STORES V3-4: the project's own address is a lane of its own", () => {
+  it("an endpoint-row frame goes unscoped to the gateway's endpoint path only (never the OpenAI or OpenRouter route that shares its Chat path), and Responses on the endpoint row is refused before any request", async () => {
+    const g = gateway(); const hold = await holdOf(g);
+    expect(settleOf(await events(hold, frameOf("endpoint"))).class).toBe("ok");
+    expect(g.plainSent().map(s => s.path)).toEqual(["/v1/product/endpoint/v1/chat/completions"]);
+    expect(g.plainSent()[0]!.headers[EVAL_GATEWAY_SCOPE_HEADER]).toBeUndefined();
+    const refused = await events(await holdOf(g), frameOf("endpoint", { path: "/v1/responses" }));
+    expect(settleOf(refused)).toMatchObject({ class: "refused", costMicros: 0 });
+    expect(g.plainSent()).toHaveLength(1);
+  });
+  it("the endpoint row's model pin is the row, the one Chat path and the plan's model in the body: the OpenAI row's frame, another model or a Responses path never passes it", () => {
+    const pin = evalFramePin("endpoint", MODEL);
+    expect(pin(frameOf("endpoint"))).toBe(true);
+    expect(pin(frameOf("openai"))).toBe(false);
+    expect(pin(frameOf("endpoint", { path: "/v1/responses" }))).toBe(false);
+    expect(pin(frameOf("endpoint", { body: enc.encode(JSON.stringify({ model: "another-model" })) }))).toBe(false);
+  });
+});
+
+describe("AI-STORES V3-4 round 4: an older gateway does not scan the endpoint's answers, so no endpoint call is sent to it", () => {
+  it("a hold answer without answerScan: the endpoint row is refused with fixed words before any request and the stage stops; the other rows still go", async () => {
+    const g = gateway(OK, { noScan: true });
+    const hold = await holdOf(g);
+    const refused = await events(hold, frameOf("endpoint"));
+    expect(settleOf(refused)).toMatchObject({ class: "refused", refusal: "not_allowed", costMicros: 0 });
+    expect(g.plainSent()).toEqual([]);
+    expect(settleOf(await events(hold, frameOf("openai"))).class).toBe("cap");
+    const other = await holdOf(g);
+    expect(settleOf(await events(other, frameOf("openai"))).class).toBe("ok");
+    expect(g.plainSent().map((s) => s.path)).toEqual(["/v1/product/openai/v1/chat/completions"]);
+  });
+  it("a hold answer that lists the endpoint (a gateway with the scan) sends it", async () => {
+    const g = gateway(); const hold = await holdOf(g);
+    expect(settleOf(await events(hold, frameOf("endpoint"))).class).toBe("ok");
+    expect(g.plainSent().map((s) => s.path)).toEqual(["/v1/product/endpoint/v1/chat/completions"]);
+  });
+  it("an answerScan that is not a list naming the endpoint (a number, a string, another row) is no scan", async () => {
+    for (const bad of [1, "endpoint", ["openai"], {}, null]) {
+      const g = gateway(OK, { noScan: true });
+      const inner = g.fetchImpl;
+      const wrapped = (async (input: string | URL | Request, init?: RequestInit) => { const res = await inner(input, init); const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url; return url.endsWith("/v1/product/eval/hold") ? json({ ...(await res.json() as object), answerScan: bad }) : res; }) as typeof fetch;
+      const hold = await createEvalGatewayAccess(GATEWAY, async () => TASK_TOKEN, { fetch: wrapped }).hold({ grant, calls: 5, costMicros: 500 });
+      expect(settleOf(await events(hold!, frameOf("endpoint"))).class, JSON.stringify(bad)).toBe("refused");
+    }
+  });
+});
+
 describe("the lane is chosen by the row, not by a path the Gemini route could take", () => {
   it("a gemini-row frame with a plain row's path never reaches a plain gateway route", async () => {
     const g = gateway(); const hold = await holdOf(g);
@@ -196,7 +243,7 @@ describe("end to end: the sandbox's SDK, the helper, the bridge, the stage and t
     req.on("error", reject); req.end(body);
   });
   /** What an SDK sends to the base URL the sandbox was given: a path under `/p/<row>/x/<token>` (OpenAI's SDK adds its operation to .../v1, Anthropic's adds /v1/messages). */
-  const SDK_PATH: Record<ProductPlainRow, string> = { openai: "/v1/chat/completions", openrouter: "/v1/chat/completions", anthropic: "/v1/messages" };
+  const SDK_PATH: Record<ProductPlainRow, string> = { openai: "/v1/chat/completions", openrouter: "/v1/chat/completions", anthropic: "/v1/messages", endpoint: "/v1/chat/completions" };
   const SDK_HEADERS = { "content-type": "application/json", authorization: "Bearer rovara-test-key", "x-api-key": "rovara-test-key", "openai-organization": "org", "x-stainless-lang": "js", accept: "application/json" };
 
   async function run(row: ProductPlainRow, answer: Answer, bodies: string[]) {

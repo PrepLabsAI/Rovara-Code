@@ -114,13 +114,21 @@ describe("the typed reference of the gateway's judgement (a sandbox's name, befo
     for (const host of ["api.openai.com", "metadata.google.internal", "bedrock-runtime.us-east-1.amazonaws.com", "127.0.0.1", "169.254.169.254", "localhost", "a_b.example.com"]) expect(egressJudge(OPEN, host).allowed, host).toBe(false);
   });
 
-  it("cloud metadata is refused in every phase; the AI providers and the company's gateway hosts in the open phase always and in the restricted phase only when the one setting is on (off today)", () => {
+  it("AI-STORES V3-4 round 4: a host the project lists AND the company's gateway hosts name is refused in the restricted phase, with the AI setting off or on", () => {
+    const both: EgressPolicy = { phase: "restricted", hosts: ["llm.example.org", "*.example.net"], blocked: ["llm.example.org"] };
+    for (const on of [false, true]) {
+      expect(egressJudge(both, "llm.example.org", { restrictedBlocksAi: on })).toEqual({ allowed: false, reason: "company_gateway" });
+      expect(egressJudge(both, "api.example.net", { restrictedBlocksAi: on })).toMatchObject({ allowed: true, kind: "project" });
+      expect(egressJudge(both, "other.example.com", { restrictedBlocksAi: on })).toMatchObject({ allowed: true, kind: "base" });
+    }
+  });
+  it("cloud metadata is refused in every phase; the AI providers in the open phase always and in the restricted phase only when the one setting is on (off today); the company's own gateway hosts (a project's own AI address) in EVERY phase (AI-STORES V3-4 round 4)", () => {
     const withGateway: EgressPolicy = { phase: "restricted", hosts: [], blocked: ["llm.example.org"] };
     expect(RESTRICTED_BLOCKS_AI_PROVIDERS).toBe(false); // flipped by the Product AI stage 3 lane, which updates this line
     // The setting's default is what egressJudge uses; both states are run explicitly.
     expect(egressJudge(withGateway, "api.anthropic.com")).toEqual(egressJudge(withGateway, "api.anthropic.com", { restrictedBlocksAi: RESTRICTED_BLOCKS_AI_PROVIDERS }));
     expect(egressJudge(withGateway, "api.anthropic.com", { restrictedBlocksAi: false })).toMatchObject({ allowed: true, kind: "base" });
-    expect(egressJudge(withGateway, "llm.example.org", { restrictedBlocksAi: false })).toMatchObject({ allowed: true });
+    expect(egressJudge(withGateway, "llm.example.org", { restrictedBlocksAi: false })).toEqual({ allowed: false, reason: "company_gateway" });
     expect(egressJudge(withGateway, "api.anthropic.com", { restrictedBlocksAi: true })).toEqual({ allowed: false, reason: "ai_provider" });
     expect(egressJudge(withGateway, "llm.example.org", { restrictedBlocksAi: true })).toEqual({ allowed: false, reason: "company_gateway" });
     for (const on of [false, true]) {

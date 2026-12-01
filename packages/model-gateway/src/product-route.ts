@@ -23,6 +23,7 @@ import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrock
 import { NotSentError } from "./provider.js";
 import { mountedWires, productWireOf, PRODUCT_WIRES, type ProductWire, type ProductWireTransports } from "./product-wires.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
+import { addressEchoNeedles } from "./answer-scan.js";
 import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type EndpointConnection, type EndpointModel } from "./endpoint-source.js";
 import { OpenAiUsageCollector } from "./learning-openai.js";
@@ -184,9 +185,9 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   const wires = mountedWires(options.transports, options.openRouter);
   /**
    * The providers an eval STAGE can run on: "connected" for the stage hold. A plain-token wire counts once it is mounted (PRODUCT-AI S3 gave OpenAI, OpenRouter and Anthropic their eval rows): the worker sends
-   * their calls unscoped, one at a time, as Bedrock's are, so a project with only such a key may open a stage.
+   * their calls unscoped, one at a time, as Bedrock's are, so a project with only such a key may open a stage. AI-STORES V3-4: so does a project's own OpenAI-compatible address, once the route mounts its transport.
    */
-  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...new Set(PRODUCT_WIRES.filter((w) => wires.has(w.id)).map((w) => w.provider))];
+  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...new Set(PRODUCT_WIRES.filter((w) => wires.has(w.id)).map((w) => w.provider)), ...(options.endpoint === undefined ? [] : ["endpoint" as const])];
   options.evalStages?.bind({
     meter: options.meter,
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },
@@ -488,6 +489,8 @@ function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<Produc
     transport: async (request) => { if (state === undefined) throw new NotSentError(); return state.transport(request); },
     usage: () => new OpenAiUsageCollector("openai"),
     failureBody: true,
+    // The sandbox must never learn the project's address: an answer that carries its host or base URL (a model-info field, an error text the address put in a 200) is cut like a key echo.
+    answerEcho: () => (state === undefined ? [] : addressEchoNeedles(state.connection.baseUrl, state.target.hostname)),
     // The address's own refusals (its DNS answered an address the guard refuses, or too many resolutions at once): nothing was sent, in fixed words that never repeat the address.
     notSent: () => state?.refused === "address" ? ENDPOINT_REFUSED : state?.refused === "busy" ? ENDPOINT_BUSY : undefined,
     providerFailure(status, body) {

@@ -10,14 +10,14 @@
 import type { ModelEgressFamily } from "./model-egress/schemes.js";
 import type { VendorFamily } from "./vendor-family.js";
 
-export const PRODUCT_ROWS = ["gemini", "vertex", "bedrock", "openai", "openrouter", "anthropic"] as const;
+export const PRODUCT_ROWS = ["gemini", "vertex", "bedrock", "openai", "openrouter", "anthropic", "endpoint"] as const;
 export type ProductRow = (typeof PRODUCT_ROWS)[number];
-/** The rows whose project key is a plain token the gateway holds (OpenAI, OpenRouter, Anthropic): no scope header, one call at a time, the model named in the body. */
-export const PRODUCT_PLAIN_ROWS = ["openai", "openrouter", "anthropic"] as const;
+/** The rows whose project key is a plain token the gateway holds (OpenAI, OpenRouter, Anthropic, and AI-STORES V3-4 the project's own OpenAI-compatible address): no scope header, one call at a time, the model named in the body. */
+export const PRODUCT_PLAIN_ROWS = ["openai", "openrouter", "anthropic", "endpoint"] as const;
 export type ProductPlainRow = (typeof PRODUCT_PLAIN_ROWS)[number];
 
-/** A row that serves models of every vendor names no one vendor family: its judge pin carries this word instead (the API's own, as Bedrock's). */
-export type ProductJudgeFamily = VendorFamily | "bedrock" | "openrouter";
+/** A row that serves models of every vendor names no one vendor family: its judge pin carries this word instead (the API's own, as Bedrock's). `endpoint` is the project's own address: the admin names its models, so any plain model name goes. */
+export type ProductJudgeFamily = VendorFamily | "bedrock" | "openrouter" | "endpoint";
 
 export interface ProductPlainWire {
   /** Put between `/v1/product/<segment>` and the client's path (OpenRouter's API lives under `/api`). */
@@ -43,6 +43,8 @@ export interface ProductFamilySpec {
   /** The model helper's row line (`rows.json`): the helper's family and the row's own API prefix. */
   readonly helper: { readonly family: ModelEgressFamily; readonly pathPrefix?: string; readonly routesTo?: "local_aws_front" };
   readonly plain?: ProductPlainWire;
+  /** The words an eval's approval sentence adds about whose key pays, when the row's own are not the plain-token default ("<label> calls are billed to this project's own <label> key and ..."). */
+  readonly costWords?: string;
 }
 
 const OPENAI_WIRE: Pick<ProductPlainWire, "sandbox"> = { sandbox: { baseUrl: "OPENAI_BASE_URL", basePath: "/v1", keys: ["OPENAI_API_KEY"] } };
@@ -77,6 +79,14 @@ export const PRODUCT_FAMILIES: Readonly<Record<ProductRow, ProductFamilySpec>> =
     row: "anthropic", label: "Anthropic", wire: "anthropic_messages", judgeFamily: "anthropic", segment: "anthropic",
     boxVariables: ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"], helper: { family: "anthropic_messages", pathPrefix: "/v1" },
     plain: { gatewayPathPrefix: "", paths: ["/v1/messages"], queries: ["", "beta=true"], sandbox: { baseUrl: "ANTHROPIC_BASE_URL", basePath: "", keys: ["ANTHROPIC_API_KEY"] } },
+  },
+  endpoint: {
+    // AI-STORES V3-4: the project's own OpenAI-compatible address (LiteLLM and any gateway with the same Chat Completions pattern). The sandbox speaks the OpenAI wire to the helper; the gateway holds the address and key (sealed together, never the worker's or
+    // the sandbox's) and answers only Chat Completions here: no Responses, embeddings or model list. The admin names the models, so a model judge may be any plain model name.
+    row: "endpoint", label: "OpenAI-compatible address", wire: "openai_compatible", judgeFamily: "endpoint", segment: "endpoint",
+    boxVariables: ["OPENAI_BASE_URL", "OPENAI_API_KEY"], helper: { family: "openai_compatible", pathPrefix: "/v1" },
+    plain: { gatewayPathPrefix: "", paths: ["/v1/chat/completions"], queries: [""], ...OPENAI_WIRE },
+    costWords: "Calls through the OpenAI-compatible address are billed by that gateway to this project's own key, priced by the catalog model or the price the admin typed, and counted by the app-test AI limit.",
   },
 });
 

@@ -57,29 +57,72 @@ export function scrubProviderText(text: string, secret: string): string {
   }
   return clean.replaceAll(/\b(?:sk|rk|pk|key|rvm)[-_][A-Za-z0-9_-]{6,}/gu, "[secret]").replaceAll(/\bBearer\s+\S+/giu, "Bearer [secret]").trim().slice(0, 300);
 }
+/** ASCII lower case of bytes (A-Z only), so a host written in any case is one needle. */
+function foldAscii(bytes: Uint8Array): Buffer {
+  const out = Buffer.from(bytes);
+  for (let i = 0; i < out.length; i++) { const c = out[i]!; if (c >= 65 && c <= 90) out[i] = c + 32; }
+  return out;
+}
+/**
+ * The base64 text of `s` as it can appear inside a longer base64 string, at each of the three byte alignments: the characters that also carry bits of the bytes
+ * before or after `s` are left out, so the rest is the same whatever surrounds it.
+ */
+function base64Forms(s: string): string[] {
+  const body = Buffer.from(s);
+  return [0, 1, 2].map((offset) => {
+    const encoded = Buffer.concat([Buffer.alloc(offset), body]).toString("base64").replace(/=+$/u, "");
+    return encoded.slice([0, 2, 3][offset], encoded.length - ((offset + body.length) % 3 === 0 ? 0 : 1));
+  });
+}
+/** The needles of a list of strings: distinct, and at least six bytes (a shorter one would cut innocent answers). */
+const needlesOf = (list: readonly string[]): Buffer[] => [...new Set(list)].filter((s) => s.length >= 6).map((s) => Buffer.from(s));
+/** A credential as it can be written in an answer: as is, URL-encoded, JSON-escaped, base64. */
+const secretForms = (s: string): string[] => [s, encodeURIComponent(s), JSON.stringify(s).slice(1, -1), Buffer.from(s).toString("base64")];
+/** A plain string as it can be written in an answer in any ASCII case: as is, slash-escaped, URL-encoded, JSON-escaped (case-folded). */
+const foldedForms = (s: string): string[] => [s, s.replaceAll("/", "\\/"), encodeURIComponent(s), JSON.stringify(s).slice(1, -1)].map((form) => foldAscii(Buffer.from(form)).toString("utf8"));
+/** The 24-byte windows of the distinctive part of each credential. */
+function windowsOf(secrets: readonly string[]): Set<string> {
+  const windows = new Set<string>();
+  for (const secret of secrets) {
+    // JWT metadata (including the header and claims) is not distinctive secret material.
+    const parts = secret.split(".");
+    const material = parts.length === 3 ? parts[2]! : secret.replace(/^(?:sk-ant-(?:api\d+-)?|(?:sk|rk|pk|key|rvm)[-_](?:proj-)?)/u, "");
+    const bytes = Buffer.from(material).toString("latin1");
+    for (let i = 0; i + 24 <= bytes.length; i++) windows.add(bytes.slice(i, i + 24));
+  }
+  return windows;
+}
+/** The earliest place any needle is found in `bytes`, or -1. */
+function firstMatch(bytes: Buffer, needles: readonly Buffer[]): number {
+  let at = -1;
+  for (const needle of needles) { const found = bytes.indexOf(needle); if (found >= 0 && (at < 0 || found < at)) at = found; }
+  return at;
+}
 /** One call-local scanner. Withholds the longest needle's suffix, so split credentials cannot escape. */
 export class SecretScanner {
   readonly #needles: Buffer[];
+  /** The case-folded needles of `exact` strings: matched against the ASCII-lowercased bytes. */
+  readonly #folded: Buffer[];
   readonly #keep: number;
   readonly #windows = new Set<string>();
   #pending = Buffer.alloc(0);
   #hit = false;
-  constructor(secrets: readonly string[]) {
-    this.#needles = [...new Set(secrets.flatMap((s) => [s, encodeURIComponent(s), JSON.stringify(s).slice(1, -1), Buffer.from(s).toString("base64")]))].filter((s) => s.length >= 6).map((s) => Buffer.from(s));
-    for (const secret of secrets) {
-      // JWT metadata (including the header and claims) is not distinctive secret material.
-      const parts = secret.split(".");
-      const material = parts.length === 3 ? parts[2]! : secret.replace(/^(?:sk-ant-(?:api\d+-)?|(?:sk|rk|pk|key|rvm)[-_](?:proj-)?)/u, "");
-      const bytes = Buffer.from(material).toString("latin1");
-      for (let i = 0; i + 24 <= bytes.length; i++) this.#windows.add(bytes.slice(i, i + 24));
-    }
-    this.#keep = Math.max(0, ...this.#needles.map((s) => s.length - 1));
+  /**
+   * `secrets` are credentials (each also gets 24-byte window lookups). `exact` are plain strings that must never leave in an answer (AI-STORES V3-4: a project's own
+   * address, which the sandbox must never learn): matched in any ASCII case, and as slash-escaped (`\/`), URL-encoded and JSON-escaped text; base64 at each of the three
+   * byte alignments (as written, lower and upper case). No windows.
+   */
+  constructor(secrets: readonly string[], exact: readonly string[] = []) {
+    this.#needles = needlesOf([...secrets.flatMap(secretForms), ...exact.flatMap((s) => [s, s.toLowerCase(), s.toUpperCase()]).flatMap(base64Forms)]);
+    this.#folded = needlesOf(exact.flatMap(foldedForms));
+    for (const window of windowsOf(secrets)) this.#windows.add(window);
+    this.#keep = Math.max(0, ...this.#needles.map((s) => s.length - 1), ...this.#folded.map((s) => s.length - 1));
   }
   push(bytes: Uint8Array): { bytes: Buffer; hit: boolean } {
     if (this.#hit) return { bytes: Buffer.alloc(0), hit: true };
     const all = Buffer.concat([this.#pending, bytes]);
-    let at = -1;
-    for (const needle of this.#needles) { const found = all.indexOf(needle); if (found >= 0 && (at < 0 || found < at)) at = found; }
+    let at = firstMatch(all, this.#needles);
+    if (this.#folded.length > 0) { const folded = firstMatch(foldAscii(all), this.#folded); if (folded >= 0 && (at < 0 || folded < at)) at = folded; }
     // Constant-sized window lookups: no secret-window × response-byte nested scan.
     const text = all.toString("latin1");
     for (let i = 0; i + 24 <= text.length && (at < 0 || i < at); i++) {

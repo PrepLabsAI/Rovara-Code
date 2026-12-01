@@ -192,7 +192,8 @@ describe("the restricted-phase AI block is one setting (RESTRICTED_BLOCKS_AI_PRO
   it.each([[false], [true]])("restrictedBlocksAi=%s: the program and egressJudge give the same verdict and reason over the corpus", async (on) => {
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
-    const policy: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org"], blocked: ["llm.company-gateway.example.org"] };
+    // The project lists its own AI address as an allowed host too: the block still wins (AI-STORES V3-4 round 4).
+    const policy: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org", "llm.company-gateway.example.org"], blocked: ["llm.company-gateway.example.org"] };
     writePolicy(file, policy);
     const gateway = await load(baseConfig(file, { restrictedBlocksAi: on }));
     for (const host of [...corpus, "llm.company-gateway.example.org", "claude.ai", "metadata.google.internal"]) {
@@ -201,7 +202,8 @@ describe("the restricted-phase AI block is one setting (RESTRICTED_BLOCKS_AI_PRO
       expect({ allowed: live.allowed, reason: live.reason }, host).toEqual({ allowed: typed.allowed, reason: typed.reason });
     }
     expect(gateway.judge("api.anthropic.com").allowed).toBe(!on);
-    expect(gateway.judge("llm.company-gateway.example.org").allowed).toBe(!on);
+    // The company's own gateway hosts are refused in every phase, whatever the setting (AI-STORES V3-4 round 4).
+    expect(gateway.judge("llm.company-gateway.example.org")).toMatchObject({ allowed: false, reason: "company_gateway" });
     expect(gateway.judge("metadata.google.internal").allowed).toBe(false);
     // The open phase blocks the AI hosts from day one, whatever the setting.
     writePolicy(file, { phase: "open", hosts: [], blocked: ["llm.company-gateway.example.org"] });
@@ -629,14 +631,15 @@ describe("a kept lookup is judged again under the policy in force now (round 3, 
     expect(await rcodeOf(udp, "tools.example.org")).toBe(0);
   });
 
-  it("an alias for the company's own gateway host is refused in the open phase, fresh or kept", async () => {
+  it("an alias for the company's own gateway host is refused in every phase, fresh or kept", async () => {
     hostResolver({});
     await openResolver({ "innocent.example.com": { cname: "llm.company-gateway.example.org" }, "llm.company-gateway.example.org": { a: ["198.51.101.9"] } });
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, { phase: "restricted", hosts: [], blocked: ["llm.company-gateway.example.org"] });
     const gateway = await load(baseConfig(file));
-    expect(await gateway.resolvePublic("innocent.example.com", "gate")).toEqual(["198.51.101.9"]);
+    // AI-STORES V3-4 round 4: refused in the restricted phase too (an alias for the project's own AI address).
+    await expect(gateway.resolvePublic("innocent.example.com", "gate")).rejects.toThrow("blocked_name");
     writePolicy(file, { phase: "open", hosts: [], blocked: ["llm.company-gateway.example.org"] });
     await expect(gateway.resolvePublic("innocent.example.com", "gate")).rejects.toThrow("blocked_name");
     const fresh = await load(baseConfig(file));

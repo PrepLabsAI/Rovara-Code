@@ -1,4 +1,4 @@
-// The five provider bridge contracts (packages/model-gateway/contracts/, a Code-only folder: the gateway and the worker that read them are both in this repository, and Cloud
+// The six provider bridge contracts (packages/model-gateway/contracts/, a Code-only folder: the gateway and the worker that read them are both in this repository, and Cloud
 // holds none of them since Cloud #385). ONE pin table, bridge-contracts.sha256.json: a changed byte in any contract fails here, before it ships. Each contract's own tests
 // (the file equals its module, what it says is what the worker and the gateway do) are in the model-gateway-product-* and product-* tests; none repeats a hash.
 import { createHash } from "node:crypto";
@@ -11,10 +11,10 @@ const pins = JSON.parse(readFileSync(`${DIRECTORY}/${PIN_FILE}`, "utf8")) as Rec
 const contracts = readdirSync(DIRECTORY).filter((name) => name !== PIN_FILE).sort();
 
 describe("the bridge contract pin table", () => {
-  it("lists exactly the five contracts of the folder, nothing more and nothing less", () => {
+  it("lists exactly the six contracts of the folder, nothing more and nothing less", () => {
     expect(Object.keys(pins).sort()).toEqual(contracts);
     expect(contracts).toEqual([
-      "model-gateway-product-ai.v1.json", "model-gateway-product-anthropic.v1.json", "model-gateway-product-bedrock.v2.json",
+      "model-gateway-product-ai.v1.json", "model-gateway-product-anthropic.v1.json", "model-gateway-product-bedrock.v2.json", "model-gateway-product-endpoint.v1.json",
       "model-gateway-product-openai.v1.json", "model-gateway-product-vertex.v1.json",
     ]);
   });

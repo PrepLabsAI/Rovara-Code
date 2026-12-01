@@ -1,5 +1,7 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
+import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
@@ -508,6 +510,13 @@ export const handler = withCoreDispatch(workflowHandler, {
         taskCapUsd: (registry, companyId) => {
           const read = readHostedAdmissionSettings(process.env);
           return hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: "settings" in read ? read.settings : undefined, projectTaskCap: dispatcherProjectTaskCapOf() });
+        },
+        // AI-STORES V3-4 round 4: where the install gives the dispatcher the task key (TASK_TOKEN_KEY_ARN, with the right to sign) and the gateway's address, each invocation reads the host names of the project's own AI addresses from the gateway,
+        // so no sandbox of the project can reach them. Without the key in its environment nothing is read (as before).
+        endpointHosts: (companyId, env) => {
+          const settings = gatewayModelAccessFromEnvironment(env);
+          const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(env, new KMSClient(awsClientConfiguration));
+          return settings === undefined || tokens === undefined ? undefined : endpointHostsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer }, companyId);
         },
         log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); }, // one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only)
       }).host;

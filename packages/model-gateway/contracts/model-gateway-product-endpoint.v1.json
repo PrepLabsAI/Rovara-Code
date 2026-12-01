@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "bridge": "model-gateway-product-ai.v1.json",
+  "provider": {
+    "name": "endpoint",
+    "upstreamHost": "the project's own OpenAI-compatible address: https, port 443, a public host, connected by a company admin (never named to the worker or the sandbox)",
+    "paths": [
+      "/v1/product/endpoint/v1/chat/completions"
+    ],
+    "queries": [
+      ""
+    ],
+    "model": "named in the request body; the gateway sends only a model the admin registered and refuses one with no price",
+    "sandbox": {
+      "baseUrlEnvironment": "OPENAI_BASE_URL",
+      "keyEnvironment": [
+        "OPENAI_API_KEY"
+      ],
+      "credentials": "dummy"
+    },
+    "workerForwardsHeaders": [
+      "content-type",
+      "accept",
+      "user-agent",
+      "openai-beta"
+    ],
+    "workerRemovesHeaders": [
+      "authorization",
+      "x-api-key",
+      "api-key",
+      "cookie",
+      "openai-organization",
+      "openai-project",
+      "x-goog-api-key"
+    ],
+    "workerRemovesQuery": []
+  },
+  "refusals": [
+    {
+      "status": 401,
+      "type": "authentication_error",
+      "message": "invalid or expired model access"
+    },
+    {
+      "status": 403,
+      "type": "task_ended",
+      "message": "task ended"
+    },
+    {
+      "status": 404,
+      "type": "not_set_up",
+      "message": "product AI is not set up for this project"
+    },
+    {
+      "status": 422,
+      "type": "budget_exceeded",
+      "message": "budget exceeded by one call"
+    },
+    {
+      "status": 422,
+      "type": "budget_exceeded",
+      "messagePrefix": "Product AI budget has been exceeded! "
+    },
+    {
+      "status": 429,
+      "type": "busy",
+      "retryAfter": true
+    },
+    {
+      "status": 429,
+      "type": "budget_held",
+      "retryAfter": true
+    },
+    {
+      "status": 429,
+      "type": "provider_limited",
+      "message": "the provider is limiting this product key; try again later",
+      "retryAfter": true
+    },
+    {
+      "status": 429,
+      "type": "provider_quota",
+      "message": "the provider quota for this product key is used up"
+    },
+    {
+      "status": 429,
+      "type": "provider_overloaded",
+      "message": "the provider is overloaded; try again later",
+      "retryAfter": true
+    },
+    {
+      "status": 400,
+      "type": "provider_refused",
+      "message": "the provider refused this request"
+    },
+    {
+      "status": 400,
+      "type": "invalid_request",
+      "messageFixed": false
+    },
+    {
+      "status": 413,
+      "type": "request_too_large",
+      "message": "the request is too large"
+    },
+    {
+      "status": 502,
+      "type": "product_key_refused",
+      "message": "not run: the product key was refused (check it in Settings)"
+    },
+    {
+      "status": 403,
+      "type": "endpoint_refused",
+      "message": "This address can't be used: it must be an https address on port 443 of a public host."
+    }
+  ]
+}

@@ -426,10 +426,10 @@ export interface TaskFlowDeps {
    */
   modelAccess?: { route(): Promise<InvocationModelRoute | undefined> };
   /**
-   * NETWORK-B slice 2 (round 2, F4b): the hosts of the company's own model gateways. No sandbox may reach them in any phase (model calls go through Rovara's own AI route; a script must not spend through the company's gateway outside Rovara's controls). Absent: the company has none stored
+   * NETWORK-B slice 2 (round 2, F4b; AI-STORES V3-4 round 4: asked for the invocation's project): the hosts of the customer's own AI addresses (the project's own address and the company's Coding AI address). No sandbox may reach them in any phase (model calls go through Rovara's own AI route; a script must not spend through the company's gateway outside Rovara's controls). Absent: the company has none stored
    * (no store of them exists yet; the seam is here so the policy carries them the day one does). A reader that throws makes the Get ready invocation restricted, never open without them.
    */
-  companyModelGatewayHosts?: () => Promise<readonly string[]>;
+  companyModelGatewayHosts?: (project: string) => Promise<readonly string[]>;
   /**
    * The model gateway's https origin (the install's `ROVARA_CORE_MODEL_GATEWAY_URL`, already checked), set by the dispatcher only where the gateway is configured. A task step that carries an `evalRequest` and goes to a worker that lists
    * EVAL_GATEWAY_FEATURE is sent it as `evalGatewayUrl`, so the hosted worker can bind the final-check eval with no setting of its own. Absent (a laptop, no gateway): nothing is sent and the eval reads "not connected", exactly as before.

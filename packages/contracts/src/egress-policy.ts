@@ -281,6 +281,8 @@ export function egressJudge(policy: EgressPolicy, host: string, options: { restr
   if (covers(METADATA_NAME_BLOCK, host)) return denied("metadata");
   const aiRefusal = policy.phase === "open" || (options.restrictedBlocksAi ?? RESTRICTED_BLOCKS_AI_PROVIDERS) ? aiRefusalOf(policy, host) : undefined;
   if (aiRefusal !== undefined) return denied(aiRefusal);
+  // AI-STORES V3-4: the company's own AI gateways (a project's own address, the company's own endpoint) are refused in EVERY phase: the restricted phase lets any other name through to the host's resolver, so a gateway name must be refused by name.
+  if ((policy.blocked ?? []).includes(host)) return denied("company_gateway");
   if (policy.phase === "open") return { allowed: true, route: "gate", kind: "open" };
   if (covers(SANDBOX_REGISTRY_DENY, host)) return denied("registry");
   const exact = policy.hosts.includes(host);
