@@ -53,6 +53,9 @@ const DNS_FIREWALL_CONTEXT_KEY = "agentxDnsFirewall";
 const EGRESS_ALLOW_DOMAINS_CONTEXT_KEY = "agentxEgressAllowDomains";
 const DNS_FIREWALL_MODE_OUTPUT = "DnsFirewallMode";
 const EGRESS_ALLOW_DOMAINS_OUTPUT = "EgressAllowDomains";
+// INFRA-BETA-1130: the legacy install's recorded open phase (infra/lib/open-phase-resolver.ts; tests/contract/release-open-phase.test.ts keeps the names in step), replayed the same way.
+const OPEN_PHASE_CONTEXT_KEY = "agentxOpenPhase";
+const OPEN_PHASE_OUTPUT = "OpenPhase";
 // CODE-PUBLIC-URL: --require-public-api-address refuses a release that has no address stack to take the permanent address from; --confirm-public-api-url-change names the issuer change a first or changed address is.
 const PRODUCTION_FLAGS = ["--reuse-unchanged-worker", "--require-existing-foundation", "--create-slack-orchestrator", "--require-public-api-address", "--confirm-public-api-url-change"];
 // CANARY-SESSION (arch ruling 2026-11-25): the beta canary's session function is placed by hand, in beta only. Not imported from packages/ or infra (this script loads before the build):
@@ -629,7 +632,13 @@ export function foundationFirewallContext(foundation: StackDescription): string[
   }
   if (mode !== "off" && mode !== "watch" && mode !== "block") throw new Error(`${FOUNDATION_STACK} output ${DNS_FIREWALL_MODE_OUTPUT} must be off, watch or block`);
   const domains = output(EGRESS_ALLOW_DOMAINS_OUTPUT);
-  return ["-c", `${DNS_FIREWALL_CONTEXT_KEY}=${mode}`, ...(domains ? ["-c", `${EGRESS_ALLOW_DOMAINS_CONTEXT_KEY}=${domains}`] : [])];
+  const openPhase = output(OPEN_PHASE_OUTPUT);
+  if (openPhase !== undefined && openPhase !== "enabled") throw new Error(`${FOUNDATION_STACK} output ${OPEN_PHASE_OUTPUT} must be enabled or absent`);
+  return [
+    "-c", `${DNS_FIREWALL_CONTEXT_KEY}=${mode}`,
+    ...(domains ? ["-c", `${EGRESS_ALLOW_DOMAINS_CONTEXT_KEY}=${domains}`] : []),
+    ...(openPhase === undefined ? [] : ["-c", `${OPEN_PHASE_CONTEXT_KEY}=${openPhase}`]),
+  ];
 }
 
 function assertFoundationHasNoPendingChanges(runner: Runner, options: ReleaseOptions, firewallContext: readonly string[]): void {
