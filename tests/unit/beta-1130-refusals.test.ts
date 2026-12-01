@@ -3,6 +3,7 @@
 //      `admissionRefusal` to FORBIDDEN; they are money (402, a stable reason, nothing written). Every refused owner move leaves one log line with the code, the status, the reason and the words.
 //   2. The tier pass said only `grown=did_not_run`; the line now carries the failure kind, the hosted meter says WHY it refused (its reasons were one `false`), and a failed review call names its error and the gateway's status.
 //   3. A no-CI draft held by the reviews a grown change owes said the general "Rovara marks it ready once its own checks and reviews pass"; it now says the reviews' own words.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { GROWTH_WORDS, MERGE_NOT_READY_MESSAGES as M } from "../../packages/contracts/src/index.js";
 import { admissionRefusal } from "../../packages/broker/src/core/task-flow/admission.js";
@@ -212,5 +213,14 @@ describe("a refusal's words are redacted before they are logged", () => {
     await expect(createTaskActions(deps).sendBack(caller, "7c1d4529-4491-4c70-bacf-db72cad3e030", { requestId: "11111111-1111-4111-8111-111111111111", instructions: "x", [secret]: 1 })).rejects.toBeDefined();
     expect(lines, "the refusal is logged").toHaveLength(1);
     expect(JSON.stringify(lines)).not.toContain(secret);
+  });
+});
+
+describe("the CLI's exit code for a money refusal (docs/cli-reference.md says 7)", () => {
+  it("the four money refusals exit 7, the code a lost grant (4) no longer shares with them", async () => {
+    const { exitCodeForError } = await import("../../packages/cli/src/output.js");
+    for (const code of ["BUDGET_EXCEEDED", "PROJECT_BUDGET_EXCEEDED", "ORG_BUDGET_EXCEEDED"] as const) expect(exitCodeForError(code), code).toBe(7);
+    expect(exitCodeForError("FORBIDDEN")).toBe(4);
+    expect(readFileSync(new URL("../../docs/cli-reference.md", import.meta.url), "utf8")).toContain("a spent limit (HTTP 402");
   });
 });

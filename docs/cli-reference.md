@@ -118,7 +118,7 @@ older Launch in AWS install added was written by the installer job, so no comput
 | 4 | Forbidden or not found |
 | 5 | The workspace is busy or not ready |
 | 6 | The control plane is unavailable |
-| 7 | Any other Rovara error |
+| 7 | Any other Rovara error, including a spent limit (HTTP 402: the task's, the project's or the company's). Until 2026-11-30 some of these were refused as "forbidden" and exited 4; a script that branches on 4 for a spend stop should now branch on 7. |
 
 ## Running without a terminal
 
