@@ -41,6 +41,9 @@ for (const persona of ["owner", "co-owner", "commenter", "viewer"]) CHANGED[`${p
 for (const persona of ["owner", "co-owner", "commenter", "viewer"]) CHANGED[`${persona} | changes`] = { now: { status: 200, shape: "changes" }, why: "RD-2b2 fills the changes read: a person the rule admits is served" };
 // RD-2b1 (checks):
 for (const persona of ["owner", "co-owner", "commenter", "viewer"]) CHANGED[`${persona} | checks`] = { now: { status: 200, shape: "checks" }, why: "RD-2b1 fills the checks read: a person the rule admits is served" };
+// PR-SYNC-2 (not a read-rule change): the merge read of a person who may read the task but not merge it (a People commenter or viewer) is the same 200 `{ mayMerge: false, ready: false, pullRequests }` and now also carries `branch`, the one status line of each
+// open pull request about keeping it up to date (from the same tracking facts and workflow block the task read serves them; `updateNow` is false for them, and their POST is still refused). Who may read or act is unchanged.
+for (const persona of ["commenter", "viewer"]) CHANGED[`${persona} | merge`] = { now: { status: 200, shape: "branch,mayMerge,pullRequests,ready" }, why: "PR-SYNC-2: the read-only merge answer adds the status line `branch` (no button for a reader); access unchanged" };
 
 describe("RD-2.0-READ-RULE: every read answers every kind of person as it did on the base (but the named cells)", () => {
   it("matches the recorded answers", async () => {
