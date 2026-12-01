@@ -363,6 +363,45 @@ describe("M2: no process the line started keeps the value", () => {
     } finally { bystander.stop(); }
   }, 30_000);
 
+  /**
+   * A grep that does the real search, hides one marked process from its list (so a pass that asks the builtin reader about EVERY process can be told from one that asks only about the files grep named), adds a line
+   * of its own to what it says, and exits 2. `extra` is that line.
+   */
+  async function hidingGrepEnv(hidden: number, proc: string, extra: string): Promise<NodeJS.ProcessEnv> {
+    const env = await shimmedSweepEnv([
+      'out=$("$REAL_GREP" "$@" 2>&1); rc=$?',
+      'printf "%s\\n" "$out" | "$REAL_GREP" -v "/$HIDDEN/environ"',
+      `printf '%s\\n' "${extra}"`,
+      "exit 2",
+    ].join("\n"));
+    return { ...env, HIDDEN: String(hidden), SHIM_PROC: proc };
+  }
+
+  // MUTANT M2m: any grep exit of 2 or more makes the whole look again with the builtin reader, so on a busy machine (a process ends between the listing and the read, every few looks) every look is the slow one. A file grep says
+  // it could not read, whose process is gone, is only gone; the listed holder is still ended, and the look is not made again for everyone.
+  it("a process that ended between the listing and grep's read does not make the whole look slow, and the holder grep listed is still ended", async () => {
+    const listed = await fakeProc(true, "id-gone");
+    const hidden = await fakeProc(true, "id-gone");
+    const env = await hidingGrepEnv(hidden.pid, listed.proc, `grep: ${listed.proc}/4999999/environ: No such process`);
+    try {
+      expect(await sweep("id-gone", listed.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !listed.alive(), 5_000);
+      expect(listed.alive()).toBe(false);
+      // The builtin reader was asked about the vanished file's pid only: the process grep did not list was not looked for by it.
+      expect(hidden.alive()).toBe(true);
+    } finally { listed.stop(); hidden.stop(); }
+  }, 30_000);
+
+  it("a grep that says anything else than \"could not read this file\" makes the whole look again with the builtin reader", async () => {
+    const hidden = await fakeProc(true, "id-odd");
+    const env = await hidingGrepEnv(hidden.pid, hidden.proc, "grep: write error: No space left on device");
+    try {
+      expect(await sweep("id-odd", hidden.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !hidden.alive(), 5_000);
+      expect(hidden.alive()).toBe(false);
+    } finally { hidden.stop(); }
+  }, 30_000);
+
   // 300 processes with a few KB of environment each (a CI runner's own): one look is one grep, and the marked one among them is still the one that is ended.
   it("among 300 processes with 8 KB environments, the marked one is ended and the rest are not touched", async () => {
     const proc = join(root, "proc-many");
