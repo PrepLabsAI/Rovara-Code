@@ -33,29 +33,45 @@ export class ProjectSecretLeakError extends RegistryTokenLeakError {
 /** How long the sweep may take in the container (it signals, then waits for the processes to end). */
 export const SWEEP_TIMEOUT_MS = 30_000;
 export const SWEEP_LEFT_EXIT = 3;
+/** The longest the script itself keeps ending and looking again (wall clock, whatever a busy machine does to each look). Under SWEEP_TIMEOUT_MS, so the script's own exit 3 is what reports a process it could not end. */
+export const SWEEP_LOOK_SECONDS = 10;
 
 /**
- * `bash -c <this> bash <id> [proc root]`. Kills every process whose environment holds `AGENTX_SECRET_LINE=<id>` (read from `<proc root>/<pid>/environ`, default /proc), except itself, then waits (up to 3 s) until none is
- * left alive. Exit 0: none left (also when the container has no readable /proc: there is nothing to read). Exit 3: one is still alive. The id is the only argument; no secret value is ever read or written here.
+ * `bash -c <this> bash <id> [proc root]`. Every look reads `<proc root>/<pid>/environ` (default /proc) of every process except itself, and kills (SIGKILL) each one that is alive and holds `AGENTX_SECRET_LINE=<id>`.
+ * The script ends 0 only after two looks in a row (0.1 s apart) found none alive. It kills in EVERY look, not once at the start: a process that was still starting when the first look ran (forked, or half way through
+ * its exec, where its environment reads as empty for a moment) is not seen by that look, and a script that kills once and then only watches would wait for it to end by itself (and then fail the preparation).
+ * Exit 0: none left (also when the container has no readable /proc: there is nothing to read). Exit 3: one is still alive after SWEEP_LOOK_SECONDS. The id is the only argument; no secret value is ever read or written here.
+ * A look forks nothing (the environment is read with the `read` builtin, as CONTAINER_KILL_SCRIPT does in devcontainer.ts): a fork or two per process made one look take seconds on a busy host with a few hundred processes.
  */
 export const SWEEP_SCRIPT = String.raw`
 id=$1
 proc=\${2:-/proc}
 me=$$
+want="${SECRET_LINE_MARKER}=$id"
 holders() {
-  local d p
+  local d p v
   for d in "$proc"/[0-9]*; do
     [ -r "$d/environ" ] || continue
     p=\${d##*/}
     [ "$p" = "$me" ] && continue
-    if tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qxF -- "${SECRET_LINE_MARKER}=$id"; then printf '%s\n' "$p"; fi
+    { while IFS= read -r -d '' v || [ -n "$v" ]; do
+      if [ "$v" = "$want" ]; then printf '%s\n' "$p"; break; fi
+    done < "$d/environ"; } 2>/dev/null
   done
 }
-for p in $(holders); do kill -KILL "$p" 2>/dev/null; done
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+end=$((SECONDS + ${SWEEP_LOOK_SECONDS}))
+clean=0
+while [ "$SECONDS" -lt "$end" ]; do
   left=0
-  for p in $(holders); do if kill -0 "$p" 2>/dev/null; then left=1; fi; done
-  [ "$left" = 0 ] && exit 0
+  for p in $(holders); do
+    if kill -0 "$p" 2>/dev/null; then left=1; kill -KILL "$p" 2>/dev/null; fi
+  done
+  if [ "$left" = 0 ]; then
+    clean=$((clean + 1))
+    [ "$clean" -ge 2 ] && exit 0
+  else
+    clean=0
+  fi
   sleep 0.1 2>/dev/null || sleep 1
 done
 exit ${SWEEP_LEFT_EXIT}
