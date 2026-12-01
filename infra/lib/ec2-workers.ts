@@ -31,7 +31,7 @@ export interface Ec2WorkerFoundationProps {
   workspaceKey: kms.IKey;
   instanceType: string;
   /** Where the open-phase resolver is asked for (the foundation's `openPhaseResolver`): the workers may send DNS to its two addresses. */
-  openPhaseResolver?: boolean;
+  openPhaseResolver?: boolean | undefined;
 }
 
 /**

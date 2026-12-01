@@ -30,6 +30,7 @@ describe("the gate resolves open-phase names through the install's own AWS resol
   it("the worker security group already allows TCP 443 to anywhere; the DNS egress to the two resolver addresses is added by the CDK only where the foundation property is set", () => {
     expect(text("infra/lib/ec2-workers.ts")).toMatch(/443/u);
     expect(text("infra/lib/ec2-workers.ts")).toContain("if (props.openPhaseResolver === true) {");
-    expect(text("infra/lib/production-foundation.ts")).toContain("if (props.openPhaseResolver === true) {");
+    expect(text("infra/lib/production-foundation.ts")).toContain("addOpenPhaseResolver(this, props.openPhaseResolver, {");
+    expect(text("infra/lib/open-phase-resolver.ts")).toContain("if (openPhaseResolver === true) new OpenPhaseResolver(scope, \"OpenPhaseResolver\", props);");
   });
 });
