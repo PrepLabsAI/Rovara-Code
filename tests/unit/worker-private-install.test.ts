@@ -88,7 +88,7 @@ async function harness(workspaceRoot: string, behaviour: {
       const options: PrivateInstallOptions = {
         docker, image: "registry.example/worker@sha256:" + "a".repeat(64), operationId: "op-1", environment: EC2, secretsRoot, assertTmpfs: () => Promise.resolve(), hostCpus: 4, hostMemoryBytes: 8 * 1024 ** 3,
         provider: (name) => { asked.push(name); return behaviour.tokenError === true ? Promise.reject(new Error("no")) : Promise.resolve({ token }); },
-        sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, log: (event) => { logs.push(event); }, ...extraOptions,
+        sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, log: (event) => { logs.push(event); }, nameServers: [], ...extraOptions,
       };
       return runPrivateInstallStep({ options, readOnly: false, rootPath: workspaceRoot, repositories: [{ name: "web", path: "repo/web" }], registries: registries(), hasDevcontainer: false, previous: undefined, onDiagnostic: (message) => { diagnostics.push(message); }, ...rest });
     },
@@ -266,6 +266,14 @@ describe("the happy path, in order", () => {
     // The token is anywhere the agent can read: nowhere. Not in the workspace, the entries, the logs, the diagnostics, any docker argument.
     expect(await filesCarrying(root, token)).toEqual([]);
     expect(JSON.stringify([result, h.logs, h.diagnostics, h.calls])).not.toContain(token);
+  });
+
+  it("INFRA-BETA-1130: the install container is given the name servers the step is given (in gateway mode the host's VPC resolver), one --dns each", async () => {
+    const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
+    const h = await harness(root);
+    await h.run({ options: { nameServers: ["10.42.0.2"] } });
+    const args = h.runs[0]!.args;
+    expect(args.flatMap((value, index) => (value === "--dns" ? [args[index + 1]] : []))).toEqual(["10.42.0.2"]);
   });
 
   it("a workspace with no install has no cache variables: the sandbox's commands are unchanged", async () => {

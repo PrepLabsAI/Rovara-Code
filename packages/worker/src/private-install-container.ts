@@ -65,6 +65,11 @@ export interface InstallContainerInput {
   blankYarnrc?: boolean;
   hostCpus?: number;
   hostMemoryBytes?: number;
+  /**
+   * INFRA-BETA-1130: the host's own name servers (the VPC resolver), given as `--dns`. In gateway mode the Docker daemon's default name server is the egress gateway (daemon.json `dns`), which an rvb* bridge cannot reach
+   * (the boot wall drops private ranges there except the VPC resolvers' port 53), so a container with no `--dns` of its own resolves nothing and the install fails after its network timeouts. Absent or empty: no `--dns` (bridge mode, unchanged).
+   */
+  dns?: readonly string[];
 }
 
 const cacheDirectory = (rootPath: string, manager: InstallManager): string => join(resolve(rootPath), PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS[manager]);
@@ -91,6 +96,7 @@ export function installContainerArgs(input: InstallContainerInput): string[] {
     "run", "--rm", "--name", installContainerName(input.operationId, input.repository),
     "--label", `${INSTALL_LABEL}=${hash("install-label", input.operationId).slice(0, 16)}`, "--label", `${INSTALL_WORKSPACE_LABEL}=${input.workspace}`,
     "--network", installNetworkName(input.operationId),
+    ...(input.dns ?? []).flatMap((address) => ["--dns", address]),
     "--user", TASK_SANDBOX_USER, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--pids-limit", INSTALL_PIDS_LIMIT,
     ...(cpus === undefined ? [] : ["--cpus", cpus]),
@@ -111,8 +117,17 @@ export function installContainerArgs(input: InstallContainerInput): string[] {
 const NAME = /^rovara-install-[0-9a-f]{12}$/u;
 const FLAGS: ReadonlyMap<string, number> = new Map([
   ["--rm", 0], ["--read-only", 0], ["--name", 1], ["--label", 1], ["--network", 1], ["--user", 1], ["--cap-drop", 1], ["--security-opt", 1], ["--pids-limit", 1], ["--cpus", 1], ["--memory", 1], ["--memory-swap", 1],
-  ["--ulimit", 1], ["--log-driver", 1], ["--tmpfs", 1], ["--volume", 1], ["--env", 1], ["--workdir", 1], ["--entrypoint", 1],
+  ["--ulimit", 1], ["--log-driver", 1], ["--tmpfs", 1], ["--volume", 1], ["--env", 1], ["--workdir", 1], ["--entrypoint", 1], ["--dns", 1],
 ]);
+
+/** A name server the install container may be given: a plain IPv4 address that is not loopback (the host's stub is no use inside a container). */
+const DNS_ADDRESS = /^(?!127\.)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/u;
+
+/** The host's own name servers from a resolv.conf text: IPv4, not loopback, in order, without duplicates. */
+export function installNameServers(resolvConf: string): string[] {
+  const found = resolvConf.split("\n").map((line) => /^\s*nameserver\s+(\S+)/u.exec(line)?.[1]).filter((address): address is string => address !== undefined && DNS_ADDRESS.test(address));
+  return [...new Set(found)];
+}
 
 type Seen = Map<string, string[]>;
 
@@ -157,14 +172,15 @@ function mountsAreRight(seen: Seen, expected: InstallContainerInput): boolean {
     ...(expected.blankYarnrc === true ? [`${join(expected.secretsDirectory, "empty")}:${join(expected.repositoryDirectory, ".yarnrc")}:ro`] : [])];
   const label = hash("install-label", expected.operationId).slice(0, 16);
   return sameSet(seen, "--tmpfs", [`${INSTALL_HOME}:${TMPFS_OPTIONS}`, `/tmp:${TMPFS_OPTIONS}`]) && sameSet(seen, "--volume", volumes)
-    && sameSet(seen, "--label", [`${INSTALL_LABEL}=${label}`, `${INSTALL_WORKSPACE_LABEL}=${expected.workspace}`]) && sameSet(seen, "--env", installEnvironment(root, expected.manager));
+    && sameSet(seen, "--label", [`${INSTALL_LABEL}=${label}`, `${INSTALL_WORKSPACE_LABEL}=${expected.workspace}`]) && sameSet(seen, "--env", installEnvironment(root, expected.manager))
+    && sameSet(seen, "--dns", expected.dns ?? []);
 }
 
 /** The optional limits: at most one of each, of the shape the sandbox's own limits have, memory and swap equal. */
 function limitsAreRight(seen: Seen): boolean {
   const memory = seen.get("--memory") ?? [];
   const cpus = seen.get("--cpus") ?? [];
-  return memory.length <= 1 && cpus.length <= 1 && memory.every((value) => /^[1-9][0-9]{2,6}m$/u.test(value)) && JSON.stringify(seen.get("--memory")) === JSON.stringify(seen.get("--memory-swap"))
+  return memory.length <= 1 && cpus.length <= 1 && (seen.get("--dns") ?? []).every((value) => DNS_ADDRESS.test(value)) && memory.every((value) => /^[1-9][0-9]{2,6}m$/u.test(value)) && JSON.stringify(seen.get("--memory")) === JSON.stringify(seen.get("--memory-swap"))
     && cpus.every((value) => /^[1-9][0-9]{0,3}$/u.test(value));
 }
 
