@@ -27,7 +27,8 @@ import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type Learn
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
 import { usageEstimated } from "./price-tiers.js";
-import { dearerPrice, resolvePrice, typedResolvedPrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
+import { dearerPrice, resolvePrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
+import { resolveEndpointPrice, type EndpointPricing } from "./endpoint-prices.js";
 import { AnswerScanner, addressEchoNeedles } from "./answer-scan.js";
 import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BYTES, NotSentError, type ProviderKeys, type ProviderResponse, type ProviderTransport } from "./provider.js";
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
@@ -134,12 +135,12 @@ export interface RouteCall {
   streamContentType?: string;
   /** The price kind of the call's model (a Titan embedding is priced as "embedding"). Absent: "chat". */
   priceKind?: PriceKind;
-  /** AI-STORES V3-3: a price an admin typed for a project's own OpenAI-compatible address. It prices the call instead of the price snapshot (no row there); no price, no call. */
-  typedPrice?: { inputMicrosPerMTok: number; outputMicrosPerMTok: number };
+  /** GATEWAY-PRICING-1: what a project's own OpenAI-compatible address call is priced from (endpoint-prices.ts: typed price, the gateway's list, Rovara's catalog, else the cautious rate). It prices the call instead of the price snapshot's row for (provider, model). */
+  priced?: EndpointPricing;
 }
-/** A call's price: the one its admin typed (a project's own OpenAI-compatible address, V3-3), else the price snapshot's for (provider, model). */
+/** A call's price: a project's own address (V3-3, GATEWAY-PRICING-1) is worked out by the endpoint ladder, else the price snapshot's for (provider, model). */
 async function callPrice(deps: GatewayDependencies, provider: string, guarded: RouteCall, signal: AbortSignal): Promise<ResolvedPrice> {
-  if (guarded.typedPrice !== undefined) return typedResolvedPrice(guarded.typedPrice);
+  if (guarded.priced !== undefined) return (await resolveEndpointPrice(deps.prices, deps.cautiousCeiling, guarded.priced, signal)).price;
   return resolvePrice(deps.prices ?? UnknownPriceSource, provider, guarded.model, deps.cautiousCeiling, signal, guarded.priceKind ?? "chat");
 }
 export interface UsageReader { actualInputTokens?(): number | undefined; /** How far a stream got (failed-call.ts). */ progress?(): StreamProgress; push(bytes: Uint8Array): void; whole(value: unknown): void; finish(): TokenUsage | undefined }
@@ -206,6 +207,8 @@ export interface GatewayRoute {
    * a stream the provider broke; a call WE cut (client left, deadline, task ended) settles at what was used on every route (cutCallMicros).
    */
   readonly settlesFailedCalls?: true | undefined;
+  /** GATEWAY-PRICING-1: a project's own gateway reports its own cost, read as a FLOOR: counted when larger than tokens x rate, never lowering it (even an unknown price), and kept with the hold when the answer has no usage. */
+  readonly reportedFloor?: true | undefined;
   /** A permanent cap refusal from the meter, in the route's own words. Absent: 422 budget_exceeded with `prefix`. */
   capRefusal?(refused: { reason: "cap" | "overrun"; item: MeterItem }, scope: MeterScope, caps: Caps, estimateMicros: number, signal: AbortSignal): Promise<RouteRefusal>;
   /** Why a call was not sent after its hold (the key port answered nothing): the route's own refusal. Absent or undefined: 502 provider_error. */
@@ -633,6 +636,14 @@ type ReviewSession = NonNullable<Awaited<ReturnType<ReviewerGrantStore["read"]>>
 const reviewUsable = (session: ReviewSession, bind: string, nowSeconds: number): boolean => session.status === "open" && session.bind === bind && session.endsAt > nowSeconds && session.roomMicros >= 1;
 /** The session of this review has already used up its ceiling (an own-Bedrock review is checked after its calls, so only a used-up ceiling stops the next one). */
 const reviewSpent = (session: ReviewSession | undefined, bind: string): boolean => session !== undefined && session.status === "open" && session.bind === bind && session.roomMicros < 1;
+/** GATEWAY-PRICING-1: whether a settle reads the provider's reported cost: every receipted call, and a project's own gateway even without receipts. */
+const readsReportedCost = (charge: unknown, route: GatewayRoute): boolean => charge !== undefined || route.reportedFloor === true;
+/** A call with no usage in its answer keeps its hold: a run-priced call, and a project's own gateway (whose reported cost is only a floor under it). */
+const keepsHoldWithoutUsage = (claims: TaskClaims | undefined, route: GatewayRoute, usage: TokenUsage | undefined): boolean => (claims?.runPrice !== undefined || route.reportedFloor === true) && (!validUsage(usage) || !hasUsage(usage));
+/** The settle input that says a project's own gateway's reported cost is only a floor. */
+const reportedFloorOf = (route: GatewayRoute): { reportedFloor?: true } => route.reportedFloor === true ? { reportedFloor: true } : {};
+/** A project's own gateway has no price row to correct an estimate against (estimatedReceipt): nothing is recorded as a pending estimate for it. */
+const pendingEstimate = (route: GatewayRoute, record: EstimatedSettlement | undefined): EstimatedSettlement | undefined => route.reportedFloor === true ? undefined : record;
 /** The OpenRouter hold of one call: its estimate and the price it settles at, or the status to refuse with (no admitted row, or a request the row cannot hold). A free or unknown-price model has no worst case: it is held at ONE micro (an override, not a max with the token estimate) and settled at what OpenRouter reports. */
 function openRouterHoldOf(policy: OpenRouterPolicy | undefined, unpricedAdmitted: boolean | undefined, price: ResolvedPrice, estimate: number, inputCeiling: number, maxTokens: number): { estimate: number; settlementPrice?: ResolvedPrice } | { refuse: 400 | 409 } {
   if (!openRouterAdmitted(policy, unpricedAdmitted)) return { refuse: 409 };
@@ -753,7 +764,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     settling = true;
     try {
       // Negotiated receipts may use authoritative provider money independently of token coverage.
-      if (charge !== undefined && settlementReported === undefined) {
+      if (readsReportedCost(charge, route) && settlementReported === undefined) {
         try { const reported = provider?.reportedCostMicros?.(); if (typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0) settlementReported = reported; } catch { /* Missing evidence remains provisional. */ }
       }
       // A call WE cut (client left, deadline, task ended: cause "aborted") on the company's own key that had ALREADY read the provider's complete usage
@@ -765,7 +776,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         if (routerCostKnown) { try { const known = usage.finish(); if (known !== undefined && validUsage(known) && hasUsage(known)) settlementUsage = known; } catch { /* Unreadable usage is no usage: the estimate of use below. */ } }
       }
       // Tokens cannot release OpenRouter request/cache fees, but remain evidence of an above-hold debit.
-      let retainMissingUsage = callClaims?.runPrice !== undefined && (!validUsage(settlementUsage) || !hasUsage(settlementUsage));
+      let retainMissingUsage = keepsHoldWithoutUsage(callClaims, route, settlementUsage);
       if (route.provider === "openrouter") {
         let complete = false;
         try { complete = provider?.reportedCostComplete?.() !== false; } catch { /* An unreadable provenance keeps the hold. */ }
@@ -791,14 +802,14 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         cost = failedMicros; estimated = failedMicros > 0;
         if (failedMicros > 0 && settlementPrice !== undefined && settlementModel !== undefined) estimateRecord = { provider: route.provider, model: settlementModel, kind: settlementKind, settledAt: now(), priceVersion: settlementPrice.priceVersion ?? 0 };
       } else if (cost > 0 && settlementPrice !== undefined && settlementModel !== undefined) {
-        const amount = settleAmount({ ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), price: settlementPrice, reservationMicros: reservedMicros, retainMissingUsage, failedWithReportedCost });
+        const amount = settleAmount({ ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), ...reportedFloorOf(route), price: settlementPrice, reservationMicros: reservedMicros, retainMissingUsage, failedWithReportedCost });
         cost = amount.actualMicros; estimated = amount.estimated;
         // Customer Bedrock reviews record the true bill like every customer call; other review sources retain their ceiling clamp.
         if (callClaims?.reviewer !== undefined && fit !== "spend-first" && cost > reservedMicros) cost = reservedMicros;
         if (estimated) estimateRecord = { provider: route.provider, model: settlementModel, kind: settlementKind, settledAt: now(), priceVersion: settlementPrice.priceVersion ?? 0, ...(amount.usage === undefined ? {} : { usage: amount.usage }) };
       }
       if (charge !== undefined && reservation !== undefined && route.meter.settleV2 !== undefined && settlementPrice !== undefined) {
-        const receipt = finishCharge(charge, { ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), price: settlementPrice, retainMissingUsage, failedWithReportedCost, customerPriceAuthorized: callClaims?.runPrice !== undefined, notSent: unpriced === undefined ? cost === 0 : notSentState, now: now(), ...(unpriced === undefined ? {} : { unpriced }), ...(failedMicros === undefined ? {} : { failedMicros }) });
+        const receipt = finishCharge(charge, { ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), ...reportedFloorOf(route), price: settlementPrice, retainMissingUsage, failedWithReportedCost, customerPriceAuthorized: callClaims?.runPrice !== undefined, notSent: unpriced === undefined ? cost === 0 : notSentState, now: now(), ...(unpriced === undefined ? {} : { unpriced }), ...(failedMicros === undefined ? {} : { failedMicros }) });
         // Record the customer's true bill, even above the hold. The meter atomically latches overrun.
         const observed = chargeValue(receipt.amountMicros)!;
         // A model with no known price has no worst case: its bill is always "over" the one-micro hold, so it is neither logged as an over-reservation nor a reason to stop the company's key (server.ts, source-stop.ts).
@@ -808,7 +819,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         cost = chargeValue(receipt.amountMicros)!; estimated = receipt.status !== "final";
         if (route.provider === "openrouter" && unpriced !== "unknown" && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
         if (customerReview && sessionCall !== undefined && await deps.reviewerGrants?.charge(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, cost) === false) log({ event: "settle_failed" });
-      } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, estimateRecord); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }) });
+      } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, pendingEstimate(route, estimateRecord)); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }) });
       settled = { ok: true, micros: cost, estimated };
       if (route.overReservation !== undefined && callClaims !== undefined && cost > reservedMicros) {
         log({ event: "product_over_reservation" });

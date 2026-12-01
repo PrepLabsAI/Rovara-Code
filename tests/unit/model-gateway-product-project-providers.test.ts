@@ -254,20 +254,26 @@ describe("AI-STORES V3-3: a project's OpenAI-compatible address (endpoint)", () 
     expect(await code(k.store.recover({ ...change(WEB, 2, admin), sourceId: sourceId("endpoint") }))).toBe("ok");
     expect(await k.store.resolve(iss, cid, WEB, "endpoint")).toMatchObject({ owner: WEB, provider: "endpoint" });
   });
-  it("a catalog model of Bedrock or OpenRouter is refused for a project (type a price): its receipts, slot and stop would be that source's; the other catalogs stay", async () => {
-    for (const provider of ["bedrock", "openrouter"]) expect(await code(connectEndpoint(kit(), endpointText([{ name: "twin", catalog: { provider, modelId: "anthropic.claude-sonnet-4-5-20250929-v1:0" } }])))).toBe("invalid");
-    for (const provider of ["openai", "anthropic", "gemini"]) expect(await code(connectEndpoint(kit(), endpointText([{ name: "twin", catalog: { provider, modelId: "some-model" } }])))).toBe("ok");
-    // The Coding AI endpoint keeps what it had (its agent route prices by catalog and has its own source rows).
+  it("GATEWAY-PRICING-1: a catalog model of any provider (Bedrock and OpenRouter too) is accepted for a project: its calls are receipted as `endpoint`, the row is only a price", async () => {
+    for (const provider of ["bedrock", "openrouter", "openai", "anthropic", "gemini"]) expect(await code(connectEndpoint(kit(), endpointText([{ name: "twin", catalog: { provider, modelId: "some-model" } }])))).toBe("ok");
+    // A model by name alone, and one with an admin's confirmations, are accepted; the confirmation must be exactly who and when.
+    expect(await code(connectEndpoint(kit(), endpointText([{ name: "bare" }])))).toBe("ok");
+    expect(await code(connectEndpoint(kit(), endpointText([{ name: "bare", confirm: { free: { by: "admin-1", at: 1_700_000_000_000 } } }])))).toBe("ok");
+    for (const confirm of [{}, { free: true }, { free: { by: "x" } }, { free: { by: "", at: 1 } }, { free: { by: "x", at: 0 } }, { free: { by: "a b", at: 1 } }, { other: { by: "x", at: 1 } }, "yes"]) expect(await code(connectEndpoint(kit(), endpointText([{ name: "bare", confirm }]))), JSON.stringify(confirm)).toBe("invalid");
+    expect(await code(connectEndpoint(kit(), endpointText([{ name: "both", price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 }, catalog: { provider: "openai", modelId: "x" } }])))).toBe("invalid");
+    expect(await code(connectEndpoint(kit(), endpointText([{ name: "extra", unknown: 1 }])))).toBe("invalid");
+    // The Coding AI endpoint keeps what it had: catalog-priced models only (no bare name, no typed price, no confirm).
     expect(await code(connect(kit(), LEARNING_OWNER, 0, "endpoint", endpointText([{ name: "twin", catalog: { provider: "bedrock", modelId: "x.y" } }]), admin))).toBe("ok");
+    for (const model of [{ name: "bare" }, { name: "t", price: { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 1_000_000 } }, { name: "c", catalog: { provider: "openai", modelId: "x" }, confirm: { free: { by: "a", at: 1 } } }]) expect(await code(connect(kit(), LEARNING_OWNER, 0, "endpoint", endpointText([model]), admin)), JSON.stringify(model)).toBe("invalid");
   });
   for (const [why, baseUrl] of [["http", "http://llm.example.com/v1"], ["port 4000", "https://llm.example.com:4000/v1"], ["a private IPv4 address", "https://10.0.0.5/v1"], ["the metadata address", "https://169.254.169.254/v1"], ["loopback", "https://127.0.0.1/v1"], ["a local name", "https://litellm.internal/v1"], ["a name with no dot", "https://litellm/v1"], ["a user and password", "https://u:p@llm.example.com/v1"], ["a query", "https://llm.example.com/v1?x=1"], ["a dot segment", "https://llm.example.com/v1/../x"]] as const) {
     it(`refuses an address with ${why}`, async () => {
       expect(await code(connectEndpoint(kit(), endpointText([CATALOG_MODEL], baseUrl)))).toBe("invalid");
     });
   }
-  it("no price, no call: a model with neither a catalog model nor a typed price, or with both, or a bad price, is refused", async () => {
+  it("a model with both a catalog model and a typed price, or a bad typed price, is refused (a model by name alone is accepted now: GATEWAY-PRICING-1 prices it by the ladder)", async () => {
     for (const models of [
-      [{ name: "bare" }], [{ name: "both", catalog: { provider: "openai", modelId: "gpt-4.1" }, price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 } }],
+      [{ name: "both", catalog: { provider: "openai", modelId: "gpt-4.1" }, price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 } }],
       [{ name: "zero", price: { inputMicrosPerMTok: 0, outputMicrosPerMTok: 5 } }], [{ name: "neg", price: { inputMicrosPerMTok: -1, outputMicrosPerMTok: 5 } }], [{ name: "frac", price: { inputMicrosPerMTok: 1.5, outputMicrosPerMTok: 5 } }],
       [{ name: "nan", price: { inputMicrosPerMTok: "3", outputMicrosPerMTok: 5 } }], [{ name: "huge", price: { inputMicrosPerMTok: 1_000_000_001, outputMicrosPerMTok: 5 } }], [{ name: "extra", price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 5, cacheRead: 1 } }],
       [{ name: "onlyin", price: { inputMicrosPerMTok: 1 } }], [{ name: "dup", price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 } }, { name: "dup", price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 } }], [],

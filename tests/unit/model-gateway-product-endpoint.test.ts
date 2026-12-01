@@ -10,7 +10,6 @@ import { EVAL_SPENT_PATH, ProductEvalStages } from "../../packages/model-gateway
 import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { PRODUCT_NOT_SET_UP, PRODUCT_KEY_REFUSED, type ProductRouteOptions } from "../../packages/model-gateway/src/product-route.js";
-import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
 import { ENDPOINT_ADDRESS_REFUSED } from "../../packages/model-gateway/src/endpoint-guard.js";
 import { createEndpointTransport, createProductEndpointTransport, encodedAnswer, EndpointResolveLimiter, processResolveLimiter, productResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
@@ -81,13 +80,10 @@ describe("the endpoint wire: Chat Completions to the project's own address", () 
     expect((JSON.parse(Buffer.from(seen.calls[0]!.body).toString()) as { stream_options?: unknown }).stream_options).toEqual({ include_usage: true });
     expect((await spent(g.productMeter))[0]).toEqual(["task", 105]);
   });
-  it("no price, no call: a catalog model whose catalog row has no limit is refused before any hold or send", async () => {
+  it("GATEWAY-PRICING-1: a catalog model whose catalog row has no limit is no longer refused: the default output ceiling applies and the call is priced by the ladder", async () => {
     const seen = wire(); const g = await gateway(seen, { modelLimits: (_p, model) => model === "gpt-4.1" ? undefined : 8192 });
-    const reserve = vi.spyOn(g.productMeter, "reserve");
     const sink = await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team-gpt"));
-    expect(sink.status).toBe(400); expect(sink.text()).toContain(PRODUCT_MODEL_UNPRICED);
-    expect(reserve).not.toHaveBeenCalled(); expect(seen.calls).toHaveLength(0);
-    // The typed-price model next to it still works.
+    expect(sink.status, sink.text()).toBe(200); expect(seen.calls).toHaveLength(1);
     expect((await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x"))).status).toBe(200);
   });
   it("only the registered models: any other name (including a catalog name) is refused before any hold or send, in fixed words", async () => {

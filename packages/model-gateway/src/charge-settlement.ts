@@ -17,7 +17,8 @@ export function checkReceiptScope(r: ChargeReceiptV1, scope: MeterScope, id: str
 }
 export function estimatedReceipt(r: ChargeReceiptV1, kind: EstimatedSettlement["kind"] = "chat"): EstimatedSettlement | undefined {
   // A call on a model with no known price that reported nothing is recorded as $0 and is not a pending estimate: nothing can ever re-price it.
-  if (r.status === "final" || r.priceUnknown === true) return undefined;
+  // A project's own gateway (provider `endpoint`, GATEWAY-PRICING-1) has no price row to correct against either: its estimate is the receipt's own status, never a pending correction.
+  if (r.status === "final" || r.priceUnknown === true || r.model.provider === "endpoint") return undefined;
   const u = chargeValue(r.usage);
   return { provider: r.model.provider, model: r.model.modelId, kind, settledAt: Date.parse(r.occurredAt), ...(u === undefined ? {} : { usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite5m + u.cacheWrite1h + u.cacheWriteUnknown, ...(u.cacheWriteUnknown > 0 ? {} : { cacheWrite5m: u.cacheWrite5m, cacheWrite1h: u.cacheWrite1h }) } }) };
 }

@@ -28,6 +28,7 @@ import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type EndpointConnection, type EndpointModel } from "./endpoint-source.js";
 import { OpenAiUsageCollector } from "./learning-openai.js";
 import { guardEndpointProduct, PRODUCT_ENDPOINT_PATH } from "./product-endpoint.js";
+import { GatewayModelCache, readGatewayModels, type GatewayModels } from "./endpoint-prices.js";
 
 /** What the route needs from the product key store (ProductKeyStore implements it). */
 export interface ProductKeySource {
@@ -86,7 +87,14 @@ export interface ProductRouteOptions {
    * checked target (endpoint-source.ts createEndpointTransport with the answer passed through): DNS checked on every call, pinned, no redirect.
    * Without it `/v1/product/endpoint/...` is 404.
    */
-  endpoint?: { transport(target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string): ProviderTransport };
+  endpoint?: {
+    transport(target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string): ProviderTransport;
+    /**
+     * GATEWAY-PRICING-1 (slice 4): ONE read (GET) of a fixed path of the same address (endpoint-source.ts getEndpointJson: the same address guard, bytes and time capped): the answer parsed as JSON, or undefined. The
+     * gateway's own model list is read with it, once a day per project connection (endpoint-prices.ts GatewayModelCache); without it no list is read and prices come from the typed price, the catalog or the cautious rate.
+     */
+    read?(target: EndpointTarget, path: string, key: string, company: string, project: string, signal: AbortSignal): Promise<unknown>;
+  };
 }
 /**
  * Every provider's own row of max output tokens from the price snapshot (the provider passes through: openai, openrouter, anthropic, gemini,
@@ -420,13 +428,17 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
 function withEndpointRoute<R extends ProductRouteResolver>(base: R, options: ProductRouteOptions, productCaps: CapsSource): R {
   const mounted = options.endpoint;
   if (mounted === undefined) return base;
+  // One list cache for this resolver (the serving process's): each project connection's gateway model list, read daily.
+  const lists = new GatewayModelCache();
   const route: ProductRouteResolver["route"] = (path, query, headers) => {
     if (path !== PRODUCT_ENDPOINT_PATH) return base.route(path, query, headers);
-    return query === "" && headers?.[EVAL_SCOPE_HEADER] === undefined ? endpointRoute(options, mounted, productCaps) : undefined;
+    return query === "" && headers?.[EVAL_SCOPE_HEADER] === undefined ? endpointRoute(options, mounted, productCaps, lists) : undefined;
   };
   return { ...base, route };
 }
-type EndpointState = { connection: EndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: EndpointModel; refused?: "address" | "busy" };
+type EndpointState = { connection: EndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: EndpointModel; refused?: "address" | "busy"; models?: GatewayModels | undefined };
+/** The whole read of one gateway's model list may take this long, however many fixed paths it tries; a gateway that blocks it is remembered for ten minutes (the cache). */
+const MODEL_LIST_READ_MS = 8_000;
 /**
  * The project's own address, before any hold: the sealed connection (resolve answers only the project's own source), opened and parsed as the store sealed
  * it, and its address checked again by the same rules as at save (a refused address answers the fixed words, free). The name's DNS is checked per call by
@@ -449,17 +461,20 @@ async function admitEndpoint(options: ProductRouteOptions, mounted: NonNullable<
  * project's OWN source only; the address and key stay in this call's memory. A model that stands for a catalog model is priced and logged as it
  * (as the agent route's endpoint is); a typed price rides on the checked call.
  */
-function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<ProductRouteOptions["endpoint"]>, productCaps: CapsSource): GatewayRoute {
+function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<ProductRouteOptions["endpoint"]>, productCaps: CapsSource, lists: GatewayModelCache): GatewayRoute {
   let resolution: ProductSourceResolution | undefined;
   let admitted: TaskClaims | undefined;
   let state: EndpointState | undefined;
   return {
-    get provider() { return state?.model?.catalog?.provider ?? "endpoint"; },
+    // GATEWAY-PRICING-1: every call is receipted, logged and stopped as `endpoint`, whatever catalog row prices it (a catalog row is only a price lookup, RouteCall.priced).
+    provider: "endpoint",
+    // The gateway's reported cost (header or usage.cost) is a floor under tokens x rate; an unknown price runs at the cautious rate and counts the larger.
+    reportedFloor: true as const,
     product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
     // Every endpoint call is on the project's own saved key: checked after the call (spend-first).
     get ownKey() { return resolution === undefined ? undefined : true as const; },
     get chargeSource() { return resolution === undefined ? undefined : { source: { kind: "company_key" as const, id: resolution.sourceId, name: "Product endpoint", provider: "endpoint", connectionRevision: resolution.versionId }, billing: "external_provider" as const }; },
-    async admit(claims) {
+    async admit(claims, signal) {
       admitted = claims;
       try {
         if (await options.overrun.isBlocked(claims.iss, claims.cid, claims.tid)) return { ok: false, status: 422, code: "budget_exceeded", message: PRODUCT_OVER_BY_ONE_CALL };
@@ -471,11 +486,17 @@ function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<Produc
       const opened = await admitEndpoint(options, mounted, claims, resolution);
       if ("ok" in opened) return opened;
       state = opened;
+      const read = mounted.read?.bind(mounted);
+      if (read !== undefined) {
+        const connected = opened;
+        const within = AbortSignal.any([signal, AbortSignal.timeout(MODEL_LIST_READ_MS)]);
+        connected.models = await lists.get(JSON.stringify([claims.cid, claims.pid, resolution.versionId]), () => readGatewayModels(connected.target.path, (path) => read(connected.target, path, connected.connection.key, claims.cid, claims.pid, within)));
+      }
       return undefined;
     },
     guard(bytes, headers) {
       if (state === undefined) return unavailableGuard;
-      const checked = guardEndpointProduct(bytes, headers, state.connection, state.target, options.modelLimits);
+      const checked = guardEndpointProduct(bytes, headers, state.connection, state.target, options.modelLimits, state.models);
       if (checked.ok) state.model = checked.registered;
       return checked;
     },
