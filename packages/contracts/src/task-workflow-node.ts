@@ -1,7 +1,7 @@
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { DigestSchema } from "./workflow-dependencies.js";
 import {
-  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isBranchConflictStopReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
+  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
 } from "./rovara-code.js";
 import { INTENT_NOT_WAITING_MESSAGE } from "./errors.js";
 import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, workflowIsDesignReviewing } from "./design-review-state.js";
@@ -1353,7 +1353,8 @@ export function startWorkflowFix(currentInput: unknown, input: { source: FixSour
   const key = FIX_ROUND_KEYS[input.source];
   const rounds = workflowFixRounds(current);
   const counted = input.count !== false;
-  if (counted && rounds[key] >= FIX_ROUNDS_MAX[key]) throw new WorkflowTransitionError("the rounds of this kind of fix are used up");
+  // PR-SYNC-3: conflict fixes are not limited by this count (they stop on no progress; the backstop is counted from the tracking row): the stored count only saturates at its old range.
+  if (counted && input.source !== "conflict" && rounds[key] >= FIX_ROUNDS_MAX[key]) throw new WorkflowTransitionError("the rounds of this kind of fix are used up");
   const problems = z.array(z.string().trim().min(1).max(200)).max(CI_FIX_PROBLEMS_MAX).safeParse(input.problems);
   if (!problems.success) throw new WorkflowTransitionError("the problems a fix is for are invalid");
   const candidate = current.candidate;
@@ -1369,7 +1370,7 @@ export function startWorkflowFix(currentInput: unknown, input: { source: FixSour
     ...(pullRequests === undefined ? {} : { pullRequests }),
     ...(current.program === undefined ? {} : { programStepId: programBuildAtOrBefore(current.program, current.program.steps.length - 1).id }),
     fixSource: input.source, ...(problems.data.length === 0 ? {} : { fixProblems: problems.data }),
-    fixRounds: counted ? { ...rounds, [key]: rounds[key] + 1 } : rounds, updatedAt: input.now,
+    fixRounds: counted ? { ...rounds, [key]: Math.min(FIX_ROUNDS_MAX[key], rounds[key] + 1) } : rounds, updatedAt: input.now,
   });
 }
 
@@ -1579,7 +1580,6 @@ export function blockWorkflowBranchSync(currentInput: unknown, input: { reason: 
 export function recordWorkflowSyncConflict(currentInput: unknown, input: { paths: readonly string[]; baseCommit: string; now: string }): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
   if (current.stage !== "WAIT_FOR_MERGE" || current.state !== "RUNNING" || current.branchSync === undefined) throw new WorkflowTransitionError("no merge of the base branch is running");
-  if (workflowFixRoundsLeft(current, "conflict") === 0) throw new WorkflowTransitionError("the rounds of this kind of fix are used up");
   const { branchSync: _branchSync, ...rest } = current;
   void _branchSync;
   const waiting = WorkflowSnapshotSchema.parse({ ...rest, revision: current.revision + 1, state: "WAITING", updatedAt: input.now });
@@ -1591,18 +1591,6 @@ export function recordWorkflowSyncConflict(currentInput: unknown, input: { paths
   const reviewBase = (current.reviewBase ?? current.candidate?.repositories.flatMap((repository) => repository.baseCommitSha === undefined ? [] : [{ repositoryId: repository.repositoryId, baseCommitSha: repository.baseCommitSha }]))
     ?.map((entry) => entry.repositoryId === repositoryId ? { ...entry, baseCommitSha: input.baseCommit } : entry);
   return WorkflowSnapshotSchema.parse({ ...started, conflictBase: input.baseCommit, ...(reviewBase === undefined || reviewBase.length === 0 ? {} : { reviewBase }) });
-}
-
-/**
- * PR-SYNC-3: Rovara's fix of a conflict failed the project's checks again and again, so it stops (a conflict fix is paid work, and the same failure twice is no progress): the fix is given up and the task waits for
- * the merge, blocked with `reason` (one of the conflict stops, `branchConflictStopMessage`) for a person to resolve on GitHub. The pull requests keep the head and the reviewed code they had, as when a fix could not be pushed.
- */
-export function stopWorkflowConflictFix(currentInput: unknown, input: { reason: string; now: string }): WorkflowSnapshot {
-  const current = validSnapshot(currentInput);
-  if (current.fixSource !== "conflict" || current.stage === "WAIT_FOR_MERGE" || current.stage === "MERGED" || current.stage === "CLOSED" || (current.pullRequests ?? []).length === 0 || !isBranchConflictStopReason(input.reason)) {
-    throw new WorkflowTransitionError("the workflow is not fixing a conflict that can be stopped");
-  }
-  return WorkflowSnapshotSchema.parse({ ...withoutFix(current), revision: current.revision + 1, stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: input.reason.slice(0, 500), updatedAt: input.now });
 }
 
 /**

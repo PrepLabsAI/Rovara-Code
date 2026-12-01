@@ -4,7 +4,7 @@
 // A person's own push is never rewritten and is never merged into (branch-sync.ts `begin`: only the head Rovara recorded), so an overwritten fix needs no third detector here. The count of conflict rounds
 // (`CONFLICT_ROUNDS_MAX`, 6) stays only as a hidden backstop that is logged as a bug.
 // The history is `conflictRuns` on the task's tracking row (free-form like `branchNotes` and `humanAt`: no item or workflow schema change; an older release ignores it), one entry per conflict round begun, per pull
-// request, the last few. A touch (`humanAt`: comment, review, push, Merge press, opening the task page) starts the count again: runs from before it are not read.
+// request, the last few. An ACTIVE touch (`activeAt`: comment, review, push, Merge press, Update now, a conflict go-ahead; opening the task page does not count) starts the count again: runs from before it are not read.
 import { change, when, type DocumentStore, type JsonValue } from "@agentx/contracts";
 import { recoveryRowKey } from "../merge/store.js";
 import { cleanFileName } from "./branch-note.js";
@@ -46,9 +46,9 @@ export function runFilesOf(paths: readonly string[]): { files: string[]; fileCou
 const sameFiles = (left: { files: readonly string[]; fileCount: number }, right: { files: readonly string[]; fileCount: number }): boolean =>
   left.files.length > 0 && left.fileCount === right.fileCount && left.files.length === right.files.length && left.files.every((name, index) => name === right.files[index]);
 
-/** The runs of one pull request since a person last touched the task (none read when the touch is not known: all of them count). */
-export function runsSinceTouch(runs: readonly ConflictRun[], pullRequest: { repositoryId: string; number: number }, humanAt: number | undefined): ConflictRun[] {
-  return runs.filter((run) => run.repositoryId === pullRequest.repositoryId && run.number === pullRequest.number && (humanAt === undefined || run.at > humanAt));
+/** The runs of one pull request since a person last touched the task ACTIVELY (none read when no active touch is known: all of them count). */
+export function runsSinceTouch(runs: readonly ConflictRun[], pullRequest: { repositoryId: string; number: number }, activeAt: number | undefined): ConflictRun[] {
+  return runs.filter((run) => run.repositoryId === pullRequest.repositoryId && run.number === pullRequest.number && (activeAt === undefined || run.at > activeAt));
 }
 
 /** A conflict that is the third in the same files (the two earlier runs, since the last touch, had exactly these files): the stop, or undefined to go on. `paths` are the files the merge just reported. */
@@ -80,14 +80,14 @@ export function parseConflictRuns(value: unknown): ConflictRun[] {
   return Array.isArray(value) ? value.slice(-CONFLICT_RUNS_MAX).flatMap((entry) => parseRun(entry) ?? []) : [];
 }
 
-/** The task's runs and its last touch by a person (ms), read from the tracking row; none when the row is not there or a read fails. */
-export async function readConflictHistory(store: Pick<DocumentStore, "get">, taskId: string): Promise<{ runs: ConflictRun[]; humanAt: number | undefined }> {
+/** The task's runs and its last ACTIVE touch by a person (ms), read from the tracking row; none when the row is not there or a read fails. */
+export async function readConflictHistory(store: Pick<DocumentStore, "get">, taskId: string): Promise<{ runs: ConflictRun[]; activeAt: number | undefined }> {
   try {
     const row = await store.get(recoveryRowKey(taskId));
-    if (row === undefined || row["kind"] !== "tracking") return { runs: [], humanAt: undefined };
-    return { runs: parseConflictRuns(row["conflictRuns"]), humanAt: typeof row["humanAt"] === "number" ? row["humanAt"] : undefined };
+    if (row === undefined || row["kind"] !== "tracking") return { runs: [], activeAt: undefined };
+    return { runs: parseConflictRuns(row["conflictRuns"]), activeAt: typeof row["activeAt"] === "number" ? row["activeAt"] : undefined };
   } catch {
-    return { runs: [], humanAt: undefined };
+    return { runs: [], activeAt: undefined };
   }
 }
 
@@ -140,9 +140,15 @@ export async function noteConflictRound(store: Store, taskId: string, kind: stri
   if (kind === "conflict") await appendConflictRun(store, taskId, input);
 }
 
-/** What `planBranchSyncOutcome` is given: this pull request's earlier rounds since a person's touch, when the merge reported conflicts (else nothing is read). */
-export async function conflictRunsFor(store: Pick<DocumentStore, "get">, taskId: string, pullRequest: { repositoryId: string; number: number }, conflicts: readonly string[] | undefined): Promise<{ conflictRuns?: ConflictRun[] }> {
+/** What `planBranchSyncOutcome` is given: this pull request's earlier rounds since a person's active touch, and how many rounds the task has begun, when the merge reported conflicts (else nothing is read). */
+export async function conflictRunsFor(store: Pick<DocumentStore, "get">, taskId: string, pullRequest: { repositoryId: string; number: number }, conflicts: readonly string[] | undefined): Promise<{ conflictRuns?: ConflictRun[]; conflictRoundsBegun?: number }> {
   if (conflicts === undefined) return {};
   const history = await readConflictHistory(store, taskId);
-  return { conflictRuns: runsSinceTouch(history.runs, pullRequest, history.humanAt) };
+  return { conflictRuns: runsSinceTouch(history.runs, pullRequest, history.activeAt), conflictRoundsBegun: history.runs.length };
+}
+
+/** The conflict rounds the task has begun (the last `CONFLICT_RUNS_MAX` are kept, more than the backstop). Throws what a failed read throws: the caller reads it softly. */
+export async function conflictRoundsBegunBy(store: Pick<DocumentStore, "get">, taskId: string): Promise<number> {
+  const row = await store.get(recoveryRowKey(taskId));
+  return row === undefined || row["kind"] !== "tracking" ? 0 : parseConflictRuns(row["conflictRuns"]).length;
 }

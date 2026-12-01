@@ -73,6 +73,8 @@ export interface MergeActionContext {
   behindRequired?: boolean | undefined;
   /** PR-SYNC-3 step 4: the project's "Keep pull requests up to date" (absent: when needed). `never`: the sync and conflict slots act as at `suggest` (they ask, they change nothing on their own), and a person's ask or go-ahead still works. */
   keepUpToDate?: KeepUpToDate | undefined;
+  /** PR-SYNC-3: how many conflict rounds this task has begun (read from the tracking row's conflict history, only for a conflicted branch): the backstop of rounds is counted here, not in the stored workflow. Absent: none counted. */
+  conflictRoundsBegun?: (() => Promise<number>) | undefined;
   /** PR-SYNC-1: the repository as the code host keys it (the running-update index is kept under it). Absent: no running-update row is written and none is counted. */
   repositoryKey?: string | undefined;
   /** PR-SYNC-1: when a PERSON last touched the pull request (ms): a comment, review, push, or opening the task page; a bot never counts. Undefined: not known, which is not idle. */

@@ -103,7 +103,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     }
     const rounds = workflowFixRounds(workflow);
     if (workflow.fixSource === "ci" && workflow.state !== "BLOCKED") lines.push(`Rovara is fixing failing checks (round ${String(rounds.ci)} of ${String(CI_FIX_ROUNDS_MAX)}).`);
-    else if (workflow.fixSource === "conflict" && workflow.state !== "BLOCKED") lines.push(`Rovara is resolving a conflict with the base branch (try ${String(rounds.conflict)}).`);
+    else if (workflow.fixSource === "conflict" && workflow.state !== "BLOCKED") lines.push(`Rovara is resolving a conflict with the base branch.`);
     for (const pullRequest of workflow.pullRequests ?? []) {
       const item = items.find((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number);
       const record = await pullRequestRecordOf(deps, task.workspaceId, pullRequest.repositoryId, pullRequest.number);

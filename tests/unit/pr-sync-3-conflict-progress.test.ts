@@ -1,6 +1,6 @@
 // PR-SYNC-3: the pure rules of when Rovara stops fixing a conflict (core/branch-sync/conflict-progress.ts) and the words of the stops.
 import { describe, expect, it } from "vitest";
-import { CONFLICT_ROUNDS_MAX, branchConflictStopMessage, isBranchConflictStopReason, isBranchSyncBlockReason } from "@agentx/contracts";
+import { CONFLICT_ROUNDS_BACKSTOP, CONFLICT_ROUNDS_MAX, branchConflictStopMessage, isBranchConflictStopReason, isBranchSyncBlockReason } from "@agentx/contracts";
 import { decideConflict } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
 import { failedChecksStop, parseConflictRuns, repeatedConflictStop, runFilesOf, runsSinceTouch, type ConflictRun } from "../../packages/broker/src/core/branch-sync/conflict-progress.js";
 
@@ -50,8 +50,9 @@ describe("the row's runs", () => {
 });
 
 describe("the words and the backstop", () => {
-  it("are all conflict stops of the merge wait, and the old rounds are only a backstop of 6", () => {
-    expect(CONFLICT_ROUNDS_MAX).toBe(6);
+  it("are all conflict stops of the merge wait, and the rounds are only a backstop of 6 (the stored count keeps its old range of 2)", () => {
+    expect(CONFLICT_ROUNDS_MAX).toBe(2);
+    expect(CONFLICT_ROUNDS_BACKSTOP).toBe(6);
     for (const why of ["rounds", "same_files", "checks"] as const) {
       const text = branchConflictStopMessage("main", why, ["a.ts", "b.ts"]);
       expect(isBranchConflictStopReason(text)).toBe(true);
@@ -63,10 +64,11 @@ describe("the words and the backstop", () => {
     expect(branchConflictStopMessage("main", "checks")).toBe("The branch still conflicts with main: Rovara's fix failed the project's checks twice. Resolve it on GitHub or close the task.");
     expect(branchConflictStopMessage("", "checks")).toContain("the base branch");
   });
-  it("stop only at the backstop: two rounds used no longer stop a conflict", () => {
-    const decide = (conflict: number) => decideConflict({ item: { branch: "conflicted", syncs: { day: "2026-11-30", count: 0 }, headSha: "a".repeat(40) }, workflow: { fixRounds: { ci: 0, conflict, feedbackAuto: 0 } }, autonomy: "prepare", now: Date.parse("2026-11-30T12:00:00Z") });
+  it("stop only at the backstop: the rounds begun so far (from the tracking row) decide, not the stored count", () => {
+    const decide = (roundsBegun?: number) => decideConflict({ item: { branch: "conflicted", syncs: { day: "2026-11-30", count: 0 }, headSha: "a".repeat(40) }, workflow: {}, autonomy: "prepare", now: Date.parse("2026-11-30T12:00:00Z"), ...(roundsBegun === undefined ? {} : { roundsBegun }) });
+    expect(decide()).toBe("sync");
     expect(decide(2)).toBe("sync");
-    expect(decide(CONFLICT_ROUNDS_MAX - 1)).toBe("sync");
-    expect(decide(CONFLICT_ROUNDS_MAX)).toBe("stop");
+    expect(decide(CONFLICT_ROUNDS_BACKSTOP - 1)).toBe("sync");
+    expect(decide(CONFLICT_ROUNDS_BACKSTOP)).toBe("stop");
   });
 });

@@ -426,10 +426,9 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
   if (outcome.kind === "unchanged") { committed = await commitWorkflow(deps, task, outcome.workflow); await restoreRecordHead(deps, task, operation); }
   else if (outcome.kind === "stopped" || outcome.kind === "asked" || outcome.kind === "gave_up") { committed = await commitWorkflow(deps, task, outcome.workflow, milestone("stuck", outcome.message, outcome.workflow.revision)); await restoreRecordHead(deps, task, operation); }
   else if (outcome.kind === "conflict") {
-    const round = outcome.workflow.fixRounds?.conflict ?? 1;
     committed = await commitWorkflow(deps, task, outcome.workflow, [
       dispatchRowItem(deps, task.taskId, outcome.workflow.revision, "IMPLEMENT", now),
-      ...milestone("fixing", `The branch conflicts with ${maintenance.baseBranch}, so Rovara is resolving it (try ${String(round)}).`, outcome.workflow.revision),
+      ...milestone("fixing", `The branch conflicts with ${maintenance.baseBranch}, so Rovara is resolving it.`, outcome.workflow.revision),
     ]);
   } else {
     // A clean merge, on the host. It is a NEW CANDIDATE, not a trusted one (owner decision 67b): the host shows the right parents, but not what the merge's tree holds beyond them, so the checks and the

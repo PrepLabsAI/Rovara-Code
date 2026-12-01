@@ -3,7 +3,7 @@
 // so the card and the timeline never disagree. Fixed words only: the base's name and the conflicting files' names (repository text, cleaned) are the only things put in.
 import {
   BRANCH_CONFLICT_STOP_PREFIX, BRANCH_SYNC_IDLE_DAYS, BRANCH_SYNC_PENDING_WAIT_MINUTES, BRANCH_SYNC_QUIET_MINUTES, BRANCH_WORKFLOW_FILES_MESSAGE, BRANCH_SYNC_UNSURE_MESSAGE, baseBranchFailingMessage,
-  isBranchConflictAskReason, isBranchSyncGiveUpReason, redactText, type MergeTrackingItem, type WorkflowSnapshot,
+  isBranchConflictAskReason, isBranchConflictStopReason, isBranchSyncGiveUpReason, redactText, type MergeTrackingItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { BranchNote } from "./branch-note.js";
 import type { SyncHold } from "./sync-rules.js";
@@ -121,7 +121,8 @@ function leftToPerson(ctx: Ctx): BranchStatus | undefined {
 /** What a person's block or a wait says, in order: a stop that needs a person, an update under way, an update held. */
 function waitingStatus(ctx: Ctx): BranchStatus | undefined {
   const { workflow, note } = ctx;
-  const reason = workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "BLOCKED" ? workflow.blockReason : undefined;
+  // A conflict stop is also the block of a conflict fix that failed the project's checks twice (it stays at the check step).
+  const reason = workflow?.state === "BLOCKED" && (workflow.stage === "WAIT_FOR_MERGE" || isBranchConflictStopReason(workflow.blockReason)) ? workflow.blockReason : undefined;
   return (reason === undefined ? undefined : stoppedStatus(ctx, reason)) ?? runningStatus(ctx) ?? (note?.hold === undefined ? undefined : heldStatus(ctx, note.hold));
 }
 

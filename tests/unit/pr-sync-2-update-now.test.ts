@@ -18,6 +18,7 @@ import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { recordMaintained } from "../../packages/broker/src/core/build-step/maintain.js";
+import { CONFLICT_FIX_STOPPED_RETRY, retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
 import { conflictFixStop } from "../../packages/broker/src/core/build-step/results.js";
 import { TASK_ID, wrapStore } from "../support/merge-world.js";
 import { ORG, OWNER, host } from "../support/service-host.js";
@@ -346,7 +347,7 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
     await recordMaintained(w.h.deps, task, operation, { status: "SUCCEEDED", outcome: { kind: "published", result } as never });
   }
   const earlier = (w: Awaited<ReturnType<typeof world>>, over: Record<string, unknown> = {}) => ({ repositoryId: "app", number: w.pr.number, head: "d".repeat(40), files: ["src/a.ts", "src/b.ts"], fileCount: 2, at: w.clock.ms - 5 * MINUTE, failed: 0, ...over });
-  const seed = (w: Awaited<ReturnType<typeof world>>, runs: unknown[], humanAt?: number) => w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("conflictRuns", runs as never), ...(humanAt === undefined ? [] : [change.set("humanAt", humanAt)])] });
+  const seed = (w: Awaited<ReturnType<typeof world>>, runs: unknown[], activeAt?: number, humanAt?: number) => w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("conflictRuns", runs as never), ...(activeAt === undefined ? [] : [change.set("activeAt", activeAt)]), ...(humanAt === undefined ? [] : [change.set("humanAt", humanAt)])] });
 
   it("keeps a run of the pull request for every conflict round that begins", async () => {
     const w = await world("conflict");
@@ -361,7 +362,8 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
   it("stops the third conflict in the same files with no paid round, and the card says so", async () => {
     const w = await world("conflict");
     await w.pass(); // the row exists and the clock starts now
-    await seed(w, [earlier(w), earlier(w, { head: "c".repeat(40), at: w.clock.ms - 3 * MINUTE })], w.clock.ms - 10 * MINUTE);
+    // Somebody opened the task page after the earlier rounds (humanAt): that is no active touch, so the count stands.
+    await seed(w, [earlier(w), earlier(w, { head: "c".repeat(40), at: w.clock.ms - 3 * MINUTE })], w.clock.ms - 10 * MINUTE, w.clock.ms - MINUTE);
     await conflictResult(w, ["src/b.ts", "src/a.ts"]);
     const stopped = await w.workflow();
     expect(stopped).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("main", "same_files", ["src/a.ts", "src/b.ts"]) });
@@ -371,10 +373,10 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
     expect(await w.lineOf()).toMatchObject({ kind: "conflict_needs_you", text: "Conflicts with main in 2 files. Needs you: src/b.ts, src/a.ts.", updateNow: false });
   });
 
-  it("goes on when the files differ, or a person touched the task after the earlier rounds, or the earlier rounds were another pull request's", async () => {
+  it("goes on when the files differ, or a person ACTIVELY touched the task after the earlier rounds (a comment, a review, a push, the Merge press, Update now, a go-ahead), or the earlier rounds were another pull request's", async () => {
     for (const [name, runs, humanAt] of [
       ["other files", (w: Awaited<ReturnType<typeof world>>) => [earlier(w, { files: ["src/x.ts"], fileCount: 1 }), earlier(w, { files: ["src/x.ts"], fileCount: 1 })], -10],
-      ["a touch since", (w: Awaited<ReturnType<typeof world>>) => [earlier(w), earlier(w, { at: w.clock.ms - 3 * MINUTE })], -1],
+      ["an active touch since", (w: Awaited<ReturnType<typeof world>>) => [earlier(w), earlier(w, { at: w.clock.ms - 3 * MINUTE })], -1],
       ["another pull request", (w: Awaited<ReturnType<typeof world>>) => [earlier(w, { number: w.pr.number + 7 }), earlier(w, { number: w.pr.number + 7 })], -10],
       ["only one earlier round", (w: Awaited<ReturnType<typeof world>>) => [earlier(w)], -10],
     ] as const) {
@@ -386,7 +388,7 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
     }
   });
 
-  it("gives a fix up when it fails the project's checks the second time (not the first), and a person's Retry between the two does not reset it", async () => {
+  it("gives a fix up when it fails the project's checks the second time (not the first): the same stage and state, so an older release reads it as it always did, with the conflict stop words", async () => {
     const w = await world("conflict");
     await conflictResult(w, ["src/a.ts"]);
     const fixing = await w.workflow();
@@ -394,10 +396,10 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
     const now = new Date(w.clock.ms).toISOString();
     const blocked = { ...fixing, state: "BLOCKED" as const, blockReason: "the checks failed" };
     expect(await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked)).toBe(blocked);
-    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms + MINUTE)] });
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms + MINUTE), change.set("activeAt", w.clock.ms + MINUTE)] });
     const stopped = await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked);
-    expect(stopped).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "BLOCKED", blockReason: branchConflictStopMessage("", "checks") });
-    expect(stopped?.fixSource).toBeUndefined();
+    expect(stopped).toMatchObject({ stage: fixing.stage, state: "BLOCKED", fixSource: "conflict", blockReason: branchConflictStopMessage("", "checks") });
+    expect(WorkflowSnapshotSchema.safeParse(stopped).success).toBe(true);
     expect(((await w.trackingRow())?.["conflictRuns"] as Array<{ failed: number }>)[0]?.failed).toBe(2);
     // Any other fix is not this rule's.
     expect(await conflictFixStop(w.h.deps, TASK_ID, { ...fixing, fixSource: "ci" }, "the checks failed", now, blocked)).toBe(blocked);
@@ -405,14 +407,13 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
     expect(await conflictFixStop(w.h.deps, TASK_ID, fixing, WORKFLOW_BLOCK_REASONS.fixChangedNothing, now, blocked)).toBe(blocked);
   });
 
-  it("lets the pull requests hold the code they had when a fix is given up, and no other block", async () => {
+  it("refuses a Retry of that block in words (no third paid try), and the card says the stop", async () => {
     const w = await world("conflict");
     await conflictResult(w, ["src/a.ts"]);
-    const fixing = await w.workflow();
-    const stopped = (await conflictFixStopTwice(w, fixing))!;
-    const earlierCode = { ...stopped, pullRequests: stopped.pullRequests?.map((pullRequest) => ({ ...pullRequest, candidateDigest: "f".repeat(64) })) };
-    expect(WorkflowSnapshotSchema.safeParse(earlierCode).success).toBe(true);
-    expect(WorkflowSnapshotSchema.safeParse({ ...earlierCode, blockReason: "Something else is wrong." }).success).toBe(false);
+    const stopped = (await conflictFixStopTwice(w, await w.workflow()))!;
+    await w.world.setWorkflow({ ...stopped, stage: "VERIFY" });
+    await expect(retryBlockedStep(w.h.deps, TASK_ID)).rejects.toThrow(CONFLICT_FIX_STOPPED_RETRY);
+    expect(await w.lineOf()).toMatchObject({ kind: "conflict_needs_you", updateNow: false });
   });
 });
 

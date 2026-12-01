@@ -1214,7 +1214,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             projectGrantRole: (personId, project, companyId) => projectGrantRole(personId, project, companyId),
             merge: (audit) => withFeedbackMergeReads(hostedMergeDependencies({ runtime, registry, audit, settings: inputs.codeSettings, defaults: DEFAULT_CODE_SETTINGS, now: () => now().getTime(), policyHook: hookSettings !== undefined || hookProblem, taskPeople }), runtime.flow.deps, registry),
             afterMerge: (taskId) => wakeMergeTrackingForPerson(runtime.flow.deps.store, taskId, now().getTime()),
-            touch: (taskId) => touchHumanActivity(runtime.flow.deps.store, taskId, now().getTime()),
+            touch: (taskId) => touchHumanActivity(runtime.flow.deps.store, taskId, now().getTime(), "page"),
           },
           // DEC 254z-amend3: the project's test environment state, with the install's switches (and the host's "not available here" marker, broker-environment-init.ts) and the owner starter list as the catalog.
           testEnvironment: { env, serviceCatalog: hostedServiceCatalog(env), catalogName: "owner-starter-list" },

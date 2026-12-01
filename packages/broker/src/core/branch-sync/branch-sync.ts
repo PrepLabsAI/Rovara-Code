@@ -12,6 +12,7 @@
 // of the base included. This file holds the decisions, the plan of what a finished merge is, and the slots' deciders; the broker does the reads and the writes.
 import {
   BRANCH_SYNCS_PER_DAY_MAX,
+  CONFLICT_ROUNDS_BACKSTOP,
   BRANCH_WORKFLOW_FILES_MESSAGE,
   baseBranchFailingMessage,
   branchConflictAskMessage,
@@ -27,7 +28,6 @@ import {
   redactText,
   recordWorkflowSyncConflict,
   startWorkflowBranchSync,
-  workflowFixRoundsLeft,
   workflowRequestId,
   type BranchSyncReason,
   type CodeMilestone,
@@ -79,10 +79,10 @@ export function decideBranchSync(input: { item: Pick<MergeTrackingItem, "branch"
  * What to do about a branch that conflicts with its base: try the merge (the worker finds the conflicting files and a build round resolves them) while conflict rounds are left; ask first when the
  * agent is set to suggest; stop when the rounds are used up (the stop and the ask need no machine, so they do not wait for the day's count); wait when today's merges are used up.
  */
-export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "fixRounds" | "conflictApproved">; autonomy: Autonomy; now: number }): "sync" | "ask" | "stop" | "none" {
+export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "conflictApproved">; autonomy: Autonomy; now: number; /** The conflict rounds this task has begun (conflict-progress.ts): at the backstop the conflict stops. */ roundsBegun?: number | undefined }): "sync" | "ask" | "stop" | "none" {
   if (input.item.branch !== "conflicted") return "none";
-  if (workflowFixRoundsLeft(input.workflow, "conflict") === 0) return "stop";
-  // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on. A standing ask ("Update now", the Merge press) is NOT that go-ahead: a conflict fix is paid work and keeps its own ask and its own money check (the Retry of the ask). (Asking uses no machine, so it does not wait for the day.)
+  if ((input.roundsBegun ?? 0) >= CONFLICT_ROUNDS_BACKSTOP) return "stop";
+  // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on. A standing ask ("Update now", the Merge press) is NOT that go-ahead: a conflict fix is paid work with its own ask and its own money check.
   if (input.autonomy === "suggest" && input.workflow.conflictApproved?.includes(input.item.headSha) !== true) return "ask";
   return syncsToday(input.item.syncs, input.now) < BRANCH_SYNCS_PER_DAY_MAX ? "sync" : "none";
 }
@@ -168,6 +168,8 @@ export function planBranchSyncOutcome(input: {
   askFirst?: boolean | undefined;
   /** PR-SYNC-3: the earlier conflict rounds of this pull request since a person last touched the task: a conflict in the same files a third time stops, with no paid round. */
   conflictRuns?: readonly ConflictRun[] | undefined;
+  /** PR-SYNC-3: how many conflict rounds this task has begun (the backstop, conflict-progress.ts). */
+  conflictRoundsBegun?: number | undefined;
   now: string;
 }): BranchSyncOutcome {
   const { workflow, binding, github, result } = input;
@@ -198,7 +200,7 @@ export function planBranchSyncOutcome(input: {
 
   const headMoved = github !== undefined && github.headCommit !== binding.expectedHeadCommit;
   if (input.terminalStatus === "SUCCEEDED" && result?.conflicts !== undefined && !headMoved) {
-    const stop = conflictStopOf(workflow, input.baseBranch, input.conflictRuns, result.conflicts);
+    const stop = conflictStopOf(input.conflictRoundsBegun, input.baseBranch, input.conflictRuns, result.conflicts);
     if (stop !== undefined) return { kind: "stopped", workflow: blockWorkflowBranchSync(workflow, { reason: stop, now: input.now }), message: stop };
     if (input.askFirst === true) {
       const message = branchConflictAskMessage(input.baseBranch);
@@ -228,8 +230,8 @@ export function planBranchSyncOutcome(input: {
 }
 
 /** Why a conflict is not fixed again, in words: the backstop of rounds, or the same files a third time (conflict-progress.ts). Undefined: go on. */
-function conflictStopOf(workflow: WorkflowSnapshot, base: string, runs: readonly ConflictRun[] | undefined, conflicts: readonly string[]): string | undefined {
-  if (workflowFixRoundsLeft(workflow, "conflict") === 0) return branchConflictStopMessage(base);
+function conflictStopOf(roundsBegun: number | undefined, base: string, runs: readonly ConflictRun[] | undefined, conflicts: readonly string[]): string | undefined {
+  if ((roundsBegun ?? 0) >= CONFLICT_ROUNDS_BACKSTOP) return branchConflictStopMessage(base);
   const repeat = repeatedConflictStop(runs ?? [], conflicts);
   return repeat?.why === "same_files" ? branchConflictStopMessage(base, "same_files", repeat.files) : undefined;
 }
@@ -392,7 +394,8 @@ function backstopBug(context: MergeActionContext, decision: string): void {
 
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
 export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
-  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: autonomyOfSlot(input), now: input.now });
+  const roundsBegun = input.item.branch === "conflicted" ? await softly(input.context?.conflictRoundsBegun, 0) : 0;
+  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: autonomyOfSlot(input), now: input.now, roundsBegun });
   if (decision !== "sync") input.context?.noteHold?.(undefined);
   if (decision === "none") {
     // The day's count reads "none" for a used-up day too: that is the backstop, and it is said.

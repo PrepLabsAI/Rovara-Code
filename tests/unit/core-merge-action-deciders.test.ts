@@ -2,7 +2,7 @@
 // the milestones), committed by the tracking pass (lane L7a) with the task-flow core's dispatch row (L6a) and the notifications module's milestone rows (L6b).
 import { describe, expect, it } from "vitest";
 import {
-  BRANCH_SYNCS_PER_DAY_MAX, CI_FAILED_JOBS_MAX, CONFLICT_ROUNDS_MAX, type BaseBranchState, CI_FIX_ROUNDS_MAX, CI_OUTPUT_BLOCK_HEADER, WorkflowSnapshotSchema, branchConflictAskMessage, branchConflictStopMessage, ciFixAskMessage, ciFixStopMessage,
+  BRANCH_SYNCS_PER_DAY_MAX, CI_FAILED_JOBS_MAX, CONFLICT_ROUNDS_BACKSTOP, CONFLICT_ROUNDS_MAX, type BaseBranchState, CI_FIX_ROUNDS_MAX, CI_OUTPUT_BLOCK_HEADER, WorkflowSnapshotSchema, branchConflictAskMessage, branchConflictStopMessage, ciFixAskMessage, ciFixStopMessage,
   createCandidateManifest, createWorkflowSnapshot, type MergeTrackingItem, type OrgId, type WorkflowProgram, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -117,8 +117,7 @@ describe("the conflict slot", () => {
   const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
 
   it("the backstop of conflict rounds (no longer 2) stops with the exact text and a stuck milestone, starts no machine, and is logged as a bug", async () => {
-    const used = waiting({ fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } });
-    const request = (await conflictDecider(input({ itemOverrides: { ...conflicted, syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }, workflow: used })))!;
+    const request = (await conflictDecider(input({ itemOverrides: { ...conflicted, syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }, ctx: { conflictRoundsBegun: async () => CONFLICT_ROUNDS_BACKSTOP } })))!;
     expect(request.dispatch).toBeUndefined();
     expect(request.syncs).toBeUndefined();
     expect(request.workflow).toMatchObject({ state: "BLOCKED", blockReason: branchConflictStopMessage("main") });
@@ -126,11 +125,9 @@ describe("the conflict slot", () => {
   });
 
   it("PR-SYNC-3: two used rounds do not stop a conflict any more (it is fixed again unless it makes no progress), and the backstop says it is a bug when it stops", async () => {
-    const two = waiting({ fixRounds: { ci: 0, conflict: 2, feedbackAuto: 0 } });
-    expect((await conflictDecider(input({ itemOverrides: conflicted, workflow: two })))?.dispatch).toMatchObject({ kind: "SYNC" });
+    expect((await conflictDecider(input({ itemOverrides: conflicted, workflow: waiting({ fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } }), ctx: { conflictRoundsBegun: async () => 2 } })))?.dispatch).toMatchObject({ kind: "SYNC" });
     const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
-    const used = waiting({ fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } });
-    await conflictDecider(input({ itemOverrides: conflicted, workflow: used, ctx: { log: (event, fields) => { events.push({ event, fields }); } } }));
+    await conflictDecider(input({ itemOverrides: conflicted, ctx: { conflictRoundsBegun: async () => CONFLICT_ROUNDS_BACKSTOP, log: (event, fields) => { events.push({ event, fields }); } } }));
     expect(events.map((entry) => entry.event)).toEqual(["branch_sync.backstop_reached"]);
     expect(events[0]?.fields).toMatchObject({ bug: true, reason: "conflict_rounds" });
   });

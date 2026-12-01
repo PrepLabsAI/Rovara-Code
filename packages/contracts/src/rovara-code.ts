@@ -41,10 +41,12 @@ export const PARALLEL_PARTS_MAX = 3;
 
 export const CI_FIX_ROUNDS_MAX = 3;
 /**
- * A hidden backstop, not a rule (PR-SYNC-3): conflict fixes stop on no progress (core/branch-sync/conflict-progress.ts), never on a count. A task that reaches this many conflict rounds is a bug, and is logged as one.
- * It was 2 before PR-SYNC-3 (the persisted `fixRounds.conflict` allows up to this number: an older release reading a task with 3 to 6 rounds would refuse its workflow, so roll back only before such a task exists).
+ * The range of the STORED count of conflict fix rounds (`fixRounds.conflict`): unchanged since before PR-SYNC-3, so an older release reads every workflow a newer one stores. The count saturates here; it is no longer a limit
+ * (conflict fixes stop on no progress, core/branch-sync/conflict-progress.ts). The hidden backstop is `CONFLICT_ROUNDS_BACKSTOP`, counted from the tracking row's conflict history.
  */
-export const CONFLICT_ROUNDS_MAX = 6;
+export const CONFLICT_ROUNDS_MAX = 2;
+/** A hidden backstop, not a rule (PR-SYNC-3): a task that has begun this many conflict rounds is a bug, and is logged as one. */
+export const CONFLICT_ROUNDS_BACKSTOP = 6;
 export const FEEDBACK_AUTO_ROUNDS_MAX = 3;
 /** A hidden backstop, not a rule (PR-SYNC-1): the real limits are the quiet wait, the green base, the idle pause and the per-repository limit. A pull request that reaches it is a bug, and is logged as one. */
 export const BRANCH_SYNCS_PER_DAY_MAX = 10;
@@ -378,7 +380,7 @@ export function branchConflictStopMessage(base: string, why: ConflictStopWhy = "
     return `${name} in the same files${shown === "" ? "" : ` (${shown})`} after Rovara fixed it twice. ${resolve}`;
   }
   if (why === "checks") return `${name}: Rovara's fix failed the project's checks twice. ${resolve}`;
-  return `${name} after ${String(CONFLICT_ROUNDS_MAX)} tries. ${resolve}`;
+  return `${name} after ${String(CONFLICT_ROUNDS_BACKSTOP)} tries. ${resolve}`;
 }
 /**
  * What the owner reads when the branch conflicts and Rovara is set to suggest: the question and the button that answers it ("Fix conflict": Retry, pressed by a person, lets Rovara resolve it). The words before

@@ -1,7 +1,8 @@
 // Lane W (contract v0 client.projects.codeSettings.*): a project's merge rules on the deployed developer API, in Code's own CodeSettings shape (the one the merge core enforces).
 // Company-scoped records; another company's project looks missing; loosening a rule needs the same role as any change (DEC 254zzz73: no step-up); a stale revision is refused in Code's fixed words.
 import { describe, expect, it, vi } from "vitest";
-import { AgentXError, CODE_SETTINGS_STALE_MESSAGE, DEFAULT_CODE_SETTINGS, IMPLICIT_COMPANY_ID, ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
+import { z } from "zod";
+import { AgentXError, CODE_REVIEWERS_MAX, CODE_SETTINGS_STALE_MESSAGE, DEFAULT_CODE_SETTINGS, IMPLICIT_COMPANY_ID, ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
@@ -134,6 +135,28 @@ describe("changing a project's merge rules", () => {
     await web.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, keepUpToDate: "never" });
     expect(await web.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 1, keepUpToDate: "when_needed" })).toEqual({ status: 200, body: { settings: { allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [], revision: 2 } } });
     expect(await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 3, keepUpToDate: "always" })).toEqual({ status: 400, body: error("CONFIG_INVALID", CODE_SETTINGS_BODY) });
+  });
+
+  it("ROLLBACK SAFETY (PR-SYNC-3): an older release reads what the new one stores: `settings` holds exactly the old fields, and the new value rides beside it as an attribute the older reader never looks at", async () => {
+    const h = harness(); h.join(ADA, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId); h.grant(ADA, "alpha", "administrator");
+    await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, mergeMethod: "merge", codeReviewers: ["octo-org/core"] });
+    await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 1, keepUpToDate: "never" });
+    const item = h.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]!;
+    // The older release's reading rules, copied: a STRICT schema of exactly the four fields it stored, and the company and project checks on the item.
+    const olderSettings = z.object({ allowSelfApproval: z.boolean(), mergeMethod: z.enum(["squash", "merge"]), codeReviewers: z.array(z.string()).max(CODE_REVIEWERS_MAX), revision: z.number().int().min(0) }).strict();
+    const olderRead = (stored: Record<string, unknown>, companyId: string, project: string) => {
+      const parsed = olderSettings.safeParse(stored["settings"]);
+      if (stored["companyId"] !== companyId || stored["project"] !== project || !parsed.success) throw new Error("the older release could not read the record");
+      return parsed.data;
+    };
+    expect(olderRead(item, COMPANY_A.orgId, "alpha")).toEqual({ allowSelfApproval: false, mergeMethod: "merge", codeReviewers: ["octo-org/core"], revision: 2 });
+    expect(item["keepUpToDate"]).toBe("never");
+    expect(item["settings"]).not.toHaveProperty("keepUpToDate");
+    // The newer release still reads the value, and a project that never chose it stores nothing at all.
+    expect(await h.call("GET", PATH())).toMatchObject({ body: { settings: { keepUpToDate: "never", revision: 2 } } });
+    const plain = harness(); plain.join(ADA, COMPANY_A.orgId, "member"); plain.project("alpha", COMPANY_A.orgId); plain.grant(ADA, "alpha", "administrator");
+    await plain.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, keepUpToDate: "when_needed" });
+    expect(plain.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]).not.toHaveProperty("keepUpToDate");
   });
 
   it("refuses unknown fields, bad values and a missing revision in fixed words", async () => {

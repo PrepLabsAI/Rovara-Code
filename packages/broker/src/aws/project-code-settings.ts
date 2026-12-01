@@ -38,7 +38,9 @@ export async function readCodeSettings(store: Store, companyId: string, project:
   if (item === undefined) return { ...DEFAULT_CODE_SETTINGS };
   const settings = CodeSettingsSchema.safeParse(item["settings"]);
   if (item["companyId"] !== companyId || item["project"] !== project || !settings.success) throw agentXError("RUNTIME_UNAVAILABLE", CODE_SETTINGS_UNREADABLE);
-  return settings.data;
+  // PR-SYNC-3 step 4: "Keep pull requests up to date" is stored BESIDE `settings` (an attribute of the item), never inside it: an older release reads `settings` with a strict schema and would refuse a field it does not know,
+  // while it ignores an attribute it does not read. Only "never" is stored; the default is absence.
+  return item["keepUpToDate"] === "never" ? { ...settings.data, keepUpToDate: "never" } : settings.data;
 }
 
 /** The merge core's settings seam over the same record, so the rules a person saved are the rules a merge is checked against. */
@@ -80,16 +82,18 @@ export async function putCodeSettings(store: Store & { now: () => number; log(en
     allowSelfApproval: body.data.allowSelfApproval ?? current.allowSelfApproval,
     mergeMethod: body.data.mergeMethod ?? current.mergeMethod,
     codeReviewers: body.data.codeReviewers ?? current.codeReviewers,
-    // The default is not stored: only a project that chose "never" carries the field.
+    // The default is not stored: only a project that chose "never" carries the value (beside `settings`, see readCodeSettings).
     ...(keepUpToDateOf({ keepUpToDate: body.data.keepUpToDate ?? current.keepUpToDate }) === "never" ? { keepUpToDate: "never" as const } : {}),
   };
   // Owner DEC 254zzz91: LOOSENING a rule is made only from the Rovara website's own client (never the CLI's or an AI tool's token); tightening and the merge method are not.
   if (loosens(current, next) && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
+  const { keepUpToDate, ...stored } = next as typeof next & { keepUpToDate?: "never" };
   const settings: CodeSettings = { ...next, revision: current.revision + 1 };
   try {
     await store.documentClient.send(new PutCommand({
       TableName: store.tableName,
-      Item: { ...codeSettingsKey(companyId, input.project), entityType: "PROJECT_CODE_SETTINGS", companyId, project: input.project, settings, updatedAt: new Date(store.now()).toISOString(), updatedBy: input.personId },
+      // `settings` is exactly what an older release reads; the new value rides beside it (and is left out for the default).
+      Item: { ...codeSettingsKey(companyId, input.project), entityType: "PROJECT_CODE_SETTINGS", companyId, project: input.project, settings: { ...stored, revision: settings.revision }, ...(keepUpToDate === "never" ? { keepUpToDate } : {}), updatedAt: new Date(store.now()).toISOString(), updatedBy: input.personId },
       ...(current.revision === 0
         ? { ConditionExpression: "attribute_not_exists(pk)" }
         : { ConditionExpression: "#settings.#revision = :revision", ExpressionAttributeNames: { "#settings": "settings", "#revision": "revision" }, ExpressionAttributeValues: { ":revision": current.revision } }),

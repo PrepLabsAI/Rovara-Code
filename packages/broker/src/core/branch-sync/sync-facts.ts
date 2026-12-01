@@ -4,6 +4,7 @@ import { codeMilestoneKey } from "@agentx/contracts";
 import { updateBranchNote } from "./branch-note.js";
 import { readHumanActivity, type PersonReviews } from "./human-activity.js";
 import type { MergeActionContext } from "./merge-action.js";
+import { conflictRoundsBegunBy } from "./conflict-progress.js";
 import { countRunningSyncs, type SyncHold } from "./sync-rules.js";
 
 export async function branchSyncFacts(input: {
@@ -28,7 +29,7 @@ export async function branchSyncFacts(input: {
   behindRequired: boolean;
   /** PR-SYNC-3 step 4: the project's "Keep pull requests up to date" (absent: when needed): handed to the deciders, and kept in the note for the card's line when it is `never`. */
   keepUpToDate?: KeepUpToDate | undefined;
-}): Promise<{ context: Pick<MergeActionContext, "keepUpToDate" | "repositoryKey" | "humanActivityAt" | "syncAskedAt" | "readBase" | "countRunningSyncs" | "holdSaidAt" | "noteHold">; settle: () => Promise<void> }> {
+}): Promise<{ context: Pick<MergeActionContext, "keepUpToDate" | "conflictRoundsBegun" | "repositoryKey" | "humanActivityAt" | "syncAskedAt" | "readBase" | "countRunningSyncs" | "holdSaidAt" | "noteHold">; settle: () => Promise<void> }> {
   if (input.branch !== "behind" && input.branch !== "conflicted") return { context: {}, settle: async () => undefined };
   const activity = await readHumanActivity(input.store, input.taskId, input.reviews, input.now);
   let base: Promise<BaseBranchState | undefined> | undefined;
@@ -68,6 +69,7 @@ export async function branchSyncFacts(input: {
       return Number.isFinite(at) ? at : undefined;
     },
     readBase,
+    conflictRoundsBegun: () => conflictRoundsBegunBy(input.store, input.taskId),
     countRunningSyncs: () => countRunningSyncs(input.store, { orgId: input.orgId, repositoryKey: input.repositoryKey, exceptTaskId: input.taskId, now: input.now }),
   };
   return { context, settle };
