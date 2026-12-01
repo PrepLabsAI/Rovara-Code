@@ -357,6 +357,68 @@ describe("the name server follows the policy on the very next question", () => {
   });
 });
 
+// INFRA-BETA-1130: on beta, every base name a restricted task asked timed out ("temporary failure in name resolution"; nothing reached the VPC resolver): getaddrinfo in the gateway container goes through Docker's embedded resolver, which
+// did not forward. With the stage's `hostResolvers` the gateway asks the VPC resolver itself, with its own DNS client, as it asks the open-phase resolver.
+describe("the host route asks the host's resolvers with the program's own DNS client (INFRA-BETA-1130)", () => {
+  /** A stand-in VPC resolver on the loopback: `table` as openResolver's; `silent` never answers. Records every name asked. */
+  async function vpcResolver(table: Record<string, Doh>, silent = false): Promise<{ address: string; port: number; asked: string[] }> {
+    const asked: string[] = [];
+    const server = createSocket("udp4");
+    await new Promise<void>((resolve) => { server.bind(0, "127.0.0.1", () => { resolve(); }); });
+    server.on("message", (message, remote) => {
+      const name = questionOf(message).name;
+      asked.push(name);
+      if (silent) return;
+      server.send(dnsReply(message, name, table[name] ?? { nx: true }, table), remote.port, remote.address);
+    });
+    cleanup.push(() => { server.close(); });
+    return { address: "127.0.0.1", port: server.address().port, asked };
+  }
+
+  it("restricted: an allowed base name is answered by the VPC resolver, its NXDOMAIN is refused, and getaddrinfo is never used", async () => {
+    const getaddrinfo = hostResolver({ "pypi.org": ["151.101.0.223"] });
+    const vpc = await vpcResolver({ "files.pythonhosted.org": { a: ["151.101.1.63"] } });
+    const gate = await openResolver({ "files.pythonhosted.org": { a: ["10.43.9.9"] }, "unlisted.example.com": { a: ["93.184.216.34"] } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: [{ address: vpc.address, port: vpc.port }] }));
+    expect(await rcodeOf(udp, "files.pythonhosted.org")).toBe(0);
+    // The DNS firewall's refusal (NXDOMAIN at the VPC resolver) stays a refusal.
+    expect(await rcodeOf(udp, "unlisted.example.com")).toBe(3);
+    expect(vpc.asked).toEqual(["files.pythonhosted.org", "unlisted.example.com"]);
+    expect(getaddrinfo).toEqual([]);
+    // In the restricted phase a base name never goes to the open-phase resolver.
+    expect(gate.map((call) => call.name)).toEqual([]);
+  });
+
+  it("a VPC resolver that does not answer is a refusal within the client's wait, not a hang", async () => {
+    hostResolver({ "pypi.org": ["151.101.0.223"] });
+    const vpc = await vpcResolver({}, true);
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: [{ address: vpc.address, port: vpc.port }] }));
+    const started = Date.now();
+    const reply = await new Promise<Buffer | undefined>((resolve) => {
+      const socket = createSocket("udp4");
+      const timer = setTimeout(() => { socket.close(); resolve(undefined); }, 6000);
+      socket.on("message", (message) => { clearTimeout(timer); socket.close(); resolve(message); });
+      socket.send(query("pypi.org"), udp, "127.0.0.1");
+    });
+    expect(reply).toBeDefined();
+    expect(rcode(reply!)).toBe(3);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(vpc.asked).toEqual(["pypi.org"]);
+  });
+
+  it("an address in hostResolvers must be a plain IPv4 address that is not loopback (a running gateway; only a library test names a port)", async () => {
+    const source = EGRESS_GATEWAY_SOURCE;
+    expect(source).toContain('IPV4.test(entry) && entry.indexOf("127.") !== 0) return { address: entry, port: 53 }');
+    expect(source).toContain("if (QUIET && entry && typeof entry === \"object\"");
+  });
+});
+
 describe("the DNS answer reader", () => {
   it("follows only the alias chain that starts at the name asked, and names every step", async () => {
     const gateway = await load(baseConfig("/nonexistent"));
@@ -609,6 +671,35 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
       setTimeout(() => socket.destroy(), 2000).unref();
     });
     expect(text).toBe("Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.\r\n");
+  });
+
+  it("INFRA-BETA-1130: the other-port listeners are bounded: a client that keeps its side open is closed after the idle limit, and past the cap a new connection is closed at once with no words", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
+    const gateway = await load(baseConfig(file, { limits: { refusedMax: 2, refusedIdleMs: 300 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const started = gateway.main() as Array<Started & { refused: Server[] }>;
+    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    // allowHalfOpen: the client never closes its own side. Its sockets are kept open on the client for the whole test, so only the gateway's own idle limit can free the cap.
+    const clients: Array<ReturnType<typeof netConnect>> = [];
+    cleanup.push(() => { for (const socket of clients) socket.destroy(); });
+    const words = (): Promise<string> => new Promise((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: free, allowHalfOpen: true });
+      clients.push(socket);
+      let got = "";
+      socket.on("data", (chunk) => { got += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("end", () => { resolve(got); });
+      socket.on("close", () => { resolve(got); });
+    });
+    expect(await words()).toContain("Blocked by Rovara");
+    expect(await words()).toContain("Blocked by Rovara");
+    // Two are held open by their clients: the cap (2) closes a third at once, with no words.
+    expect(await words()).toBe("");
+    // After the idle limit the gateway has closed its side of the two held ones, so the cap is free again although the clients never closed.
+    await settle(700);
+    expect(await words()).toContain("Blocked by Rovara");
   });
 });
 

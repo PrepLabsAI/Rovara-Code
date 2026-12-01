@@ -347,10 +347,13 @@ se_name_list() {
 }
 # The gateway's configuration: host mode, its two networks, the hard deny list (registries), the S3 deny list (lifted host by host from the policy file) and where that file is. The open block list and the DoH resolvers are in the program text itself.
 se_config() {
-  local hard soft
+  local hard soft resolver resolvers=""
   hard=$(se_denied_names | se_name_list 10) || return 1
   soft=$(se_denied_s3_names | se_name_list 10) || return 1
-  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"policyFile":"%s","proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
+  # INFRA-BETA-1130: the host's own resolvers (the VPC resolver) by address: the gateway asks them itself for the base names (its "host" route), never through Docker's embedded resolver.
+  for resolver in $(se_host_resolvers); do [[ "$resolver" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && resolvers+="${resolvers:+,}\"$resolver\""; done
+  [[ -n "$resolvers" ]] || return 1
+  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"policyFile":"%s","hostResolvers":[%s],"proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$resolvers" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
 }
 # The folder for the project file: the worker's user owns it (the worker container writes it), nothing else can.
 se_allow_dir() { install -d -o 1000 -g 1000 -m 0700 "$SE_ALLOW_DIR"; }
@@ -387,8 +390,9 @@ const dns = require("dns"), net = require("net");
 // Use getaddrinfo, like git/npm/pip, so a broken or missing mounted resolver fails boot.
 const resolver = { resolve4: (name) => dns.promises.lookup(name, { family: 4 }) };
 const done = (ok, why) => { console.log(JSON.stringify({ ok, why })); process.exit(ok ? 0 : 1); };
-dns.promises.lookup("registry.npmjs.org", { family: 4 }).then((answer) => {
-  if (answer.address !== process.argv[1]) return done(false, "an allowed name did not resolve to the gateway");
+// INFRA-BETA-1130: two allowed base names, one behind a CDN alias chain (files.pythonhosted.org), each answered within the 3 s of the probe resolver, or the boot fails: the base-name path of the restricted phase must work before any task runs.
+Promise.all(["registry.npmjs.org", "files.pythonhosted.org"].map((name) => dns.promises.lookup(name, { family: 4 }))).then((answers) => {
+  if (answers.some((answer) => answer.address !== process.argv[1])) return done(false, "an allowed name did not resolve to the gateway");
   resolver.resolve4("ghcr.io").then(() => done(false, "a registry name resolved"), (error) => {
   if (error.code !== "ENOTFOUND") return done(false, "the gateway did not answer: " + error.code);
   const socket = net.connect({ host: "1.1.1.1", port: 443, timeout: 4000 });
