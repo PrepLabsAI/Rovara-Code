@@ -12,6 +12,7 @@ COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/environment/package.json packages/environment/package.json
 COPY packages/verifier/package.json packages/verifier/package.json
 COPY packages/gateway/package.json packages/gateway/package.json
+COPY packages/gateway-client/package.json packages/gateway-client/package.json
 COPY packages/model-gateway/package.json packages/model-gateway/package.json
 COPY packages/mcp/package.json packages/mcp/package.json
 COPY packages/worker/package.json packages/worker/package.json

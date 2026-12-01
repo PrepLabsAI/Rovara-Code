@@ -30,6 +30,7 @@ import { bedrockFamily, bedrockProductPath, createBedrockProductTransport } from
 import { COMPANY } from "./model-gateway-token.js";
 import type { ProductKeyRow } from "./product-seal.js";
 import type { TokenHttp } from "./product-vertex-token.js";
+import type { BedrockProbe } from "@preplabsai/rovara-gateway-client/probe-results";
 import type { ProviderResponse, ProviderTransport } from "./provider.js";
 
 export const BEDROCK_SESSION_MARGIN_MS = 5 * 60_000;
@@ -52,7 +53,7 @@ const UNKNOWN_MODEL_WORDS = /model identifier is invalid|on-demand throughput|in
 export type AssumeResult = { ok: true; credentials: AwsCredentials } | { ok: false; reason: "refused" | "unavailable" };
 /** One log line per model check (see BedrockSessionsOptions.log). Values are numbers, booleans and short fixed words, never AWS text. */
 export type BedrockCheckLog = (line: { event: string } & Record<string, string | number | boolean>) => void;
-export interface BedrockProbe { result: "ok" | "too_open" | "refused" | "unavailable"; models?: Record<string, BedrockModelCheck> }
+export type { BedrockProbe };
 /** What the agent route needs (BedrockSessions implements it). */
 export interface BedrockSessionSource {
   credentials(row: ProductKeyRow, connection: BedrockConnection, signal?: AbortSignal): Promise<AssumeResult>;

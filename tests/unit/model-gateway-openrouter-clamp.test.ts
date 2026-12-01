@@ -155,8 +155,9 @@ it.each(Object.entries(SHAPES))("Q-B: max_price.request is 0 (with no fallback) 
  }
 });
 it("Q-B: the only builder of an OpenRouter request body in the gateway is openRouterRequest (no second path can send an uncapped request)", () => {
- const dir = new URL("../../packages/model-gateway/src/", import.meta.url);
- const sources = readdirSync(dir).filter(f => f.endsWith(".ts")).map(f => [f, readFileSync(new URL(f, dir), "utf8")] as const);
+ // The gateway's own source and the shared client package's (the key test moved there; the gateway keeps a one-line re-export under the old name).
+ const dirs = [new URL("../../packages/model-gateway/src/", import.meta.url), new URL("../../packages/gateway-client/src/", import.meta.url)];
+ const sources = dirs.flatMap((dir) => readdirSync(dir).filter(f => f.endsWith(".ts")).map(f => [f, readFileSync(new URL(f, dir), "utf8")] as const));
  expect(sources.filter(([, text]) => text.includes("max_price")).map(([f]) => f)).toEqual(["openrouter-policy.ts"]);
  // Callers, not builders: the agent route's translator and (PRODUCT-AI S2) the product route's OpenRouter Chat guard (guardOpenAi, learning-openai.ts) both build their
  // body THROUGH openRouterRequest and send nothing it did not return; the body is built once, there.
@@ -166,7 +167,7 @@ it("Q-B: the only builder of an OpenRouter request body in the gateway is openRo
  // record) before a key is sealed. The key test builds no model request; the assertions below pin that it has no request body, no POST and no
  // chat, completions or responses path, so it cannot become a second way to send an uncapped OpenRouter request.
  expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts", "openrouter-catalog.ts", "provider-key-check.ts"]);
- const keyCheck = sources.find(([f]) => f === "provider-key-check.ts")![1];
+ const keyCheck = sources.find(([f, text]) => f === "provider-key-check.ts" && text.includes("await send("))![1];
  // The only outbound call is the one `send(url, { ... })`: a GET whose init has no body.
  const sends = keyCheck.split("\n").filter((line) => line.includes("await send("));
  expect(sends).toHaveLength(1);

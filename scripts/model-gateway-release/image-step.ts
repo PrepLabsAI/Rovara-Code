@@ -95,8 +95,8 @@ function printedContextHash(stdout: string, which: "last" | "first"): string | n
 async function checkoutCleanCodeTree(ports: Ports, repoDir: string, workDir: string, codeSha: string): Promise<string> {
   const head = await ports.exec("git", ["rev-parse", "HEAD"], { cwd: repoDir });
   if (head.code === 0 && head.stdout.trim() === codeSha) {
-    const status = await ports.exec("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/model-gateway", "environments/model-gateway", "tsconfig.base.json", "scripts/model-gateway-image.ts"], { cwd: repoDir });
-    const ignored = await ports.exec("git", ["status", "--porcelain", "--ignored", "--untracked-files=all", "--", "packages/model-gateway/src"], { cwd: repoDir });
+    const status = await ports.exec("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/gateway-client", "packages/model-gateway", "environments/model-gateway", "tsconfig.base.json", "scripts/model-gateway-image.ts"], { cwd: repoDir });
+    const ignored = await ports.exec("git", ["status", "--porcelain", "--ignored", "--untracked-files=all", "--", "packages/gateway-client/src", "packages/model-gateway/src"], { cwd: repoDir });
     if (status.code === 0 && status.stdout.trim() === "" && ignored.code === 0 && ignored.stdout.trim() === "") return repoDir;
     throw new StageError("REFUSED", "the Code tree has changed, untracked, or ignored files under the model gateway build inputs");
   }

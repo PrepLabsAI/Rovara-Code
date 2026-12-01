@@ -33,13 +33,16 @@ export const MAX_CONTEXT_BYTES = 2 * 1024 * 1024;
 
 const FIXED_FILES = [
   "tsconfig.base.json",
+  "packages/gateway-client/package.json",
+  "packages/gateway-client/tsconfig.json",
   "packages/model-gateway/package.json",
   "packages/model-gateway/tsconfig.json",
   GATEWAY_IMAGE_DOCKERFILE,
   "environments/model-gateway/toolchain/package.json",
   "environments/model-gateway/toolchain/package-lock.json",
 ] as const;
-const SOURCE_ROOT = "packages/model-gateway/src";
+/** The source of the gateway package and of the shared client package it builds on (packages/gateway-client: the key store and the signing client). */
+const SOURCE_ROOTS = ["packages/gateway-client/src", "packages/model-gateway/src"] as const;
 
 export interface ContextFile { path: string; bytes: number; sha256: string }
 export interface ContextManifest { files: ContextFile[]; totalBytes: number; contextSha256: string }
@@ -60,10 +63,12 @@ function sourceFiles(root: string): string[] {
       if (found.length > MAX_CONTEXT_FILES) throw new ImageContextError("the image context has too many files");
     }
   };
-  if (!existsSync(join(root, SOURCE_ROOT))) throw new ImageContextError("the gateway package source is missing");
-  // The walk checks every entry below src; check the parents of src itself too.
-  for (const parent of ["packages", "packages/model-gateway", SOURCE_ROOT]) if (lstatSync(join(root, parent)).isSymbolicLink()) throw new ImageContextError("a symbolic link is not allowed in the image context");
-  walk(SOURCE_ROOT);
+  for (const sourceRoot of SOURCE_ROOTS) {
+    if (!existsSync(join(root, sourceRoot))) throw new ImageContextError("the gateway package source is missing");
+    // The walk checks every entry below src; check the parents of src itself too.
+    for (const parent of ["packages", dirname(sourceRoot), sourceRoot]) if (lstatSync(join(root, parent)).isSymbolicLink()) throw new ImageContextError("a symbolic link is not allowed in the image context");
+    walk(sourceRoot);
+  }
   return found;
 }
 

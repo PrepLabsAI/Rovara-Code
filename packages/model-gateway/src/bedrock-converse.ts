@@ -7,10 +7,11 @@
 // those only, Converse reasoningContent (text, and a signature when there is one) becomes an Anthropic `thinking` block in the
 // answer, and a `thinking` block in the history becomes reasoningContent again.
 import { record } from "./model-gateway-token.js";
+// The id patterns are defined once, in the shared client package (the key store checks a company's models against them too).
+import { BEDROCK_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
 import { EventStreamError, type EventStreamMessage } from "./bedrock-event-stream.js";
 
-/** A non-Claude Bedrock model or system inference profile id (`<provider>.<model>` or `<geo>.<provider>.<model>`). */
-export const BEDROCK_CONVERSE_ID = /^(?!global\.)(?!(?:(?:us|eu|apac|jp|au|ca)\.)?anthropic\.)(?:(?:us|eu|apac|jp|au|ca)\.)?[a-z][a-z0-9-]{1,30}\.[a-z0-9][a-z0-9.:-]{0,100}$/u;
+export { BEDROCK_CONVERSE_ID };
 /**
  * Amazon Nova Pro writes its reasoning as plain text: the answer starts with "<thinking>...</thinking>". For these models only, exactly
  * that leading, well-formed block (the message's first text block starting with "<thinking>", up to the first "</thinking>") is
