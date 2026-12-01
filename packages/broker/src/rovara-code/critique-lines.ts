@@ -9,6 +9,16 @@ export const sameModelNote = (project: string): string => `This plan was checked
 export const notRevisedLine = (limit: "planning" | "other" | undefined): string =>
   `I couldn't revise this plan for the second model's points, because ${limit === "planning" ? "the planning limit" : "a spending limit"} was reached first. It is shown as it was.`;
 
+/** The plan was revised after the latest check and the revised plan was not checked again: the latest check's points are about an earlier version. */
+export const critiqueIsOfEarlierVersion = (critique: Pick<WorkflowCritique, "revisions" | "notRevised" | "critiques">): boolean =>
+  critique.revisions > 0 && critique.notRevised !== true && critique.critiques.length <= critique.revisions;
+
+/** The blocking points of the latest check that still stand for the plan a person is shown: none when the plan was revised for them since. */
+export function standingBlockingPoints(critique: WorkflowCritique | undefined): number {
+  if (critique === undefined || critiqueIsOfEarlierVersion(critique)) return 0;
+  return critique.critiques.at(-1)?.points.filter((point) => point.severity === "blocking").length ?? 0;
+}
+
 /**
  * The lines a person reads about the plan check, under the plan: the same-model note, how many problems the second model found (and what they were), and when the check stopped short.
  * Every point is the critic's text, redacted and on one line; the person decides what to make of it.
@@ -24,7 +34,7 @@ export function critiqueLines(critique: WorkflowCritique | undefined, project: s
     return lines;
   }
   // The plan was revised after this check and the revised plan was not checked again: the points below are about the earlier version, and are said to be.
-  const earlierVersion = critique.revisions > 0 && critique.notRevised !== true && critique.critiques.length <= critique.revisions;
+  const earlierVersion = critiqueIsOfEarlierVersion(critique);
   const blocking = latest.points.filter((point) => point.severity === "blocking").length;
   const revised = critique.revisions > 0 && critique.notRevised !== true && !earlierVersion ? " I revised the plan once after its first check." : "";
   if (earlierVersion) {

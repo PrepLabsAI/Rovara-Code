@@ -8,6 +8,7 @@ import { projectDecisionCards, cardOfItem, type DecisionItem, type ItemBase } fr
 import { planDryRunFindings, type PlanDryRunOutcome } from "../../packages/broker/src/developer/plan-dry-run-results.js";
 import { planChecksInstructions, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
+import { standingBlockingPoints } from "../../packages/broker/src/rovara-code/critique-lines.js";
 import { readPlanSelfCheck } from "../../packages/broker/src/developer/plan-self-check.js";
 import { autoRevisableFindings, planRevisionPrompt } from "../../packages/broker/src/developer/plan-self-check.js";
 
@@ -177,5 +178,24 @@ describe("the stored self-check record counts the findings that contradict the p
     expect(readPlanSelfCheck(record([mismatch, broken, lint]), sha).contradicted).toBe(3);
     expect(readPlanSelfCheck(record([lint]), sha).contradicted ?? 0).toBe(0);
     expect(readPlanSelfCheck(undefined, sha).contradicted ?? 0).toBe(0);
+  });
+});
+
+describe("a critic point the planner already answered does not stand", () => {
+  const model = { provider: "p", modelId: "m", company: "other" as const };
+  const blocking = { verdict: "revise" as const, points: [{ id: "p1", severity: "blocking" as const, text: "No test." }, { id: "p2", severity: "note" as const, text: "Naming." }], model };
+  const clean = { verdict: "ok" as const, points: [], model };
+  it("counts the blocking points of a check that judged the plan shown", () => {
+    expect(standingBlockingPoints({ status: "done", critiques: [blocking], revisions: 0 })).toBe(1);
+    // Revised once, and the second check judged the revised plan: its points are the ones that stand.
+    expect(standingBlockingPoints({ status: "done", critiques: [blocking, blocking], revisions: 1 })).toBe(1);
+    expect(standingBlockingPoints({ status: "done", critiques: [blocking, clean], revisions: 1 })).toBe(0);
+    // The plan could not be revised for them (a limit): it is shown as it was, so they still stand.
+    expect(standingBlockingPoints({ status: "done", critiques: [blocking], revisions: 0, notRevised: true, limit: "planning" })).toBe(1);
+    expect(standingBlockingPoints(undefined)).toBe(0);
+  });
+  it("counts none when the plan was revised for them and the revised plan was not checked again", () => {
+    expect(standingBlockingPoints({ status: "stopped_at_limit", limit: "other", critiques: [blocking], revisions: 1 })).toBe(0);
+    expect(standingBlockingPoints({ status: "done", critiques: [blocking], revisions: 1 })).toBe(0);
   });
 });

@@ -53,6 +53,7 @@ import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../developer/plan-self-check.js";
+import { standingBlockingPoints } from "../rovara-code/critique-lines.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
@@ -76,8 +77,8 @@ const PLAN_SELF_CHECK_READ_BYTES = 70_000;
  */
 async function planProblemsOf(blobs: Parameters<typeof textReaderOf>[0], artifact: { objectKey: string; sha256: string }, workflow: Pick<WorkflowSnapshot, "critique">): Promise<{ planProblems?: number }> {
   const selfCheck = await loadPlanSelfCheck((key) => textReaderOf(blobs)(key, PLAN_SELF_CHECK_READ_BYTES), artifact).catch(() => undefined);
-  const open = workflow.critique?.critiques.at(-1)?.points.filter((point) => point.severity === "blocking").length ?? 0;
-  const planProblems = (selfCheck?.contradicted ?? 0) + open;
+  // Points the planner already answered by revising the plan (and the revision was not checked again) do not stand.
+  const planProblems = (selfCheck?.contradicted ?? 0) + standingBlockingPoints(workflow.critique);
   return planProblems === 0 ? {} : { planProblems };
 }
 
