@@ -247,3 +247,35 @@ describe("round 3: the pre-review's fixes", () => {
     expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("big", { max_tokens: 32_768 }))).status).toBe(200);
   });
 });
+
+describe("round 4: a reported cost is never lowered by the meter's history estimate", () => {
+  const noUsage = (): AsyncIterable<Uint8Array> => (async function* () { yield Buffer.from(JSON.stringify({ id: "x", choices: [{ message: { content: "hi" }, finish_reason: "stop" }] })); })();
+  const lastReceipt = async (w: Awaited<ReturnType<typeof world>>) => (await w.receipts()).filter((r) => r.usage.state !== "available").at(-1)!;
+  it("20+ earlier calls with usage, then a call with a reported cost and NO usage: it settles at no less than the hold and the reported cost, not at the history estimate", async () => {
+    let n = 0;
+    const w = await world({ models: [TYPED], reply: () => (n++ < 25 ? { status: 200, body: answer({ prompt_tokens: 10, completion_tokens: 5 }) } : { status: 200, body: noUsage(), reportedCostMicros: () => 1_500 }) });
+    for (let i = 0; i < 25; i++) expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team/typed"))).status).toBe(200);
+    const committedOf = async () => (await w.g.productMeter.read(productScope)).map((r) => r.committed);
+    const before = await committedOf();
+    expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team/typed"))).status).toBe(200);
+    const receipt = await lastReceipt(w);
+    expect(receipt.amountMicros).toMatchObject({ state: "available" });
+    expect((receipt.amountMicros as { value: number }).value).toBeGreaterThanOrEqual(1_500);
+    // What the meter holds for that call (every row): at least the reported cost, not the history estimate (about 570).
+    expect((await committedOf()).every((c, i) => c - before[i]! >= 1_500)).toBe(true);
+  });
+  it("a stream cut by the provider after the usage chunk that carries the cost, before [DONE], is the same", async () => {
+    let n = 0;
+    const broken = (): AsyncIterable<Uint8Array> => (async function* () {
+      yield Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`);
+      throw new Error("connection reset");
+    })();
+    const w = await world({ models: [TYPED], reply: () => (n++ < 25 ? { status: 200, body: answer({ prompt_tokens: 10, completion_tokens: 5 }) } : { status: 200, body: broken(), reportedCostMicros: () => 1_500 }) });
+    for (let i = 0; i < 25; i++) await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team/typed"));
+    const before = (await w.g.productMeter.read(productScope)).map((r) => r.committed);
+    await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team/typed", { stream: true }));
+    const receipt = await lastReceipt(w);
+    expect((receipt.amountMicros as { value: number }).value).toBeGreaterThanOrEqual(1_500);
+    expect((await w.g.productMeter.read(productScope)).every((r, i) => r.committed - before[i]! >= 1_500)).toBe(true);
+  });
+});

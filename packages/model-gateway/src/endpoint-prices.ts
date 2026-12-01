@@ -6,7 +6,7 @@
 //      match; the catalog model the admin pointed at, if they did). A gateway price BELOW the catalog price is shown, not used, unless the admin confirmed a discount;
 //   3. else whichever of the two is known;
 //   4. else the model is UNKNOWN: it runs at the cautious rate (a safe high flat rate, marked estimated, one call at a time per project through the meter's overrun marker), never refused, never $0.
-// A $0 or near-zero price (below $0.001 per million tokens in AND out) from the gateway is never taken silently: unknown, until `confirm.free` says it is free here.
+// A $0 or near-zero price (below $0.01 per million tokens in input OR output) from the gateway is never taken silently: unknown, until `confirm.free` says it is free here.
 // What the call counts as is a separate question (reported-cost.ts: the larger of the gateway's reported cost and tokens x this rate). Everything the gateway tells us here is an untrusted number from the
 // customer's own server: strictly parsed, bounded, and nothing of it (a name, an address) is kept beyond the model's name, its underlying model's name, two rates and one limit.
 import type { EndpointModelConfirm, EndpointTypedPrice } from "@preplabsai/rovara-gateway-client/endpoint-connection";
@@ -17,8 +17,8 @@ import { rateMicros } from "./price-classify.js";
 import { resolvePrice, typedResolvedPrice, UnknownPriceSource, validRate, type PriceSource, type ResolvedPrice } from "./price.js";
 import { maxEffectivePrice } from "./price-tiers.js";
 
-/** Below this (micros per million tokens, input AND output) a price is "free or near-free" and is never taken without the admin's explicit confirm. $0.001 per million. */
-export const NEAR_FREE_MICROS_PER_MTOK = 1_000;
+/** Below this (micros per million tokens, input OR output) a price is "free or near-free" and is never taken without the admin's explicit confirm. $0.01 per million. */
+export const NEAR_FREE_MICROS_PER_MTOK = 10_000;
 /** The catalog providers a gateway model may be matched on: Rovara's price rows (price-classify.ts priceProvider). */
 export const CATALOG_MATCH_PROVIDERS = ["anthropic", "openai", "gemini", "bedrock", "vertex", "openrouter"] as const;
 
@@ -141,7 +141,7 @@ const staleOf = (entry: { good?: GatewayModels; goodAt?: number }, at: number): 
 /** What the price of one gateway call is worked out from (carried on the checked call, RouteCall.priced). */
 export interface EndpointPricing { name: string; typed?: EndpointTypedPrice; catalog?: { provider: string; modelId: string }; confirm?: EndpointModelConfirm; gateway?: GatewayModelRow }
 export type EndpointPriceSource = "typed" | "gateway" | "catalog" | "gateway_and_catalog" | "confirmed_free" | "unknown";
-const nearFree = (input: number | undefined, output: number | undefined): boolean => (input ?? 0) < NEAR_FREE_MICROS_PER_MTOK && (output ?? 0) < NEAR_FREE_MICROS_PER_MTOK;
+const nearFree = (input: number | undefined, output: number | undefined): boolean => (input ?? 0) < NEAR_FREE_MICROS_PER_MTOK || (output ?? 0) < NEAR_FREE_MICROS_PER_MTOK;
 /** Two known prices: the larger per component. A floor-known row (estimated, but with a known token price) is a price too: it is compared, never replaced by the other. Estimated if either is. */
 function dearestKnown(a: ResolvedPrice, b: ResolvedPrice): ResolvedPrice {
   const version = a.priceVersion ?? b.priceVersion;

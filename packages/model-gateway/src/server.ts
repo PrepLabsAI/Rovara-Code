@@ -638,6 +638,8 @@ type ReviewSession = NonNullable<Awaited<ReturnType<ReviewerGrantStore["read"]>>
 const reviewUsable = (session: ReviewSession, bind: string, nowSeconds: number): boolean => session.status === "open" && session.bind === bind && session.endsAt > nowSeconds && session.roomMicros >= 1;
 /** The session of this review has already used up its ceiling (an own-Bedrock review is checked after its calls, so only a used-up ceiling stops the next one). */
 const reviewSpent = (session: ReviewSession | undefined, bind: string): boolean => session !== undefined && session.status === "open" && session.bind === bind && session.roomMicros < 1;
+/** The meter may replace a missing-usage hold with a history estimate: not for a run-priced call, own Bedrock, or a project's own gateway (its reported cost is a floor the estimate must never go under). */
+const provisionalAllowed = (claims: TaskClaims, customerBedrock: boolean, route: GatewayRoute): boolean => claims.runPrice === undefined && !customerBedrock && route.reportedFloor !== true;
 /** GATEWAY-PRICING-1: whether a settle reads the provider's reported cost: every receipted call, and a project's own gateway even without receipts. */
 const readsReportedCost = (charge: unknown, route: GatewayRoute): boolean => charge !== undefined || route.reportedFloor === true;
 /** A call with no usage in its answer keeps its hold: a run-priced call, and a project's own gateway (whose reported cost is only a floor under it). */
@@ -1041,7 +1043,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       routeClass: route.product ? "product" : "agent",
       // GATEWAY-RUN-CHARGES-ROUTE: every hold of a task call is findable by its run, so the run's charges are read whole or not at all.
       run: { operationId: claims.op },
-      ...(route.payer === "bedrock_byo" ? { customerSource: "bedrock_byo" as const } : route.provider === "openrouter" ? { customerSource: "openrouter" as const } : {}), ...(charge === undefined ? {} : { charge: { receipt: charge, kind: guarded.priceKind ?? "chat", requestFingerprint: createHash("sha256").update(guarded.bytes).digest("hex") }, ...(claims.runPrice !== undefined || customerBedrock ? {} : { provisional: { requestBytes: inputBytes, toolInputAllowanceTokens: guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, maxOutputTokens: guarded.maxTokens, price } }) }), ...(line === undefined ? {} : { line }),
+      ...(route.payer === "bedrock_byo" ? { customerSource: "bedrock_byo" as const } : route.provider === "openrouter" ? { customerSource: "openrouter" as const } : {}), ...(charge === undefined ? {} : { charge: { receipt: charge, kind: guarded.priceKind ?? "chat", requestFingerprint: createHash("sha256").update(guarded.bytes).digest("hex") }, ...(!provisionalAllowed(claims, customerBedrock, route) ? {} : { provisional: { requestBytes: inputBytes, toolInputAllowanceTokens: guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, maxOutputTokens: guarded.maxTokens, price } }) }), ...(line === undefined ? {} : { line }),
       ...(grant === undefined || customerReview ? {} : { sweepAfter: now() + (REVIEW_SESSION_SECONDS * 1000) + REVIEW_SESSION_CLOSE_GRACE_MS, review: { jti: claims.jti.toLowerCase() } }),
       ...(!overrunCapable ? {} : { overrun: { deadlineSeconds: Math.floor(deadline / 1000), tokenExpiresSeconds: admissionExpiresSeconds } }),
     });

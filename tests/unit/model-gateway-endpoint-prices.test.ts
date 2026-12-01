@@ -184,7 +184,7 @@ describe("the price ladder", () => {
     expect(r.price.knownTokenPrice).toBeUndefined();
     expect((await resolveEndpointPrice(undefined, 50_000_000, { name: "mystery" })).price.inputMicrosPerMTok).toBe(50_000_000);
   });
-  it.each([[0, 0], [1, 1], [NEAR_FREE_MICROS_PER_MTOK - 1, 999]])("a gateway price of (%i, %i) micros is never taken silently: unknown, even beside no catalog row", async (a, b) => {
+  it.each([[0, 0], [1, 1], [NEAR_FREE_MICROS_PER_MTOK - 1, NEAR_FREE_MICROS_PER_MTOK - 1], [1, 5_000_000], [5_000_000, 1], [0, 5_000_000], [5_000, 5_000]])("a gateway price of (%i, %i) micros (either side near zero) is never taken silently: unknown, even beside no catalog row", async (a, b) => {
     const r = await ladder({ name: "m", gateway: rowOf(a, b) });
     expect(r.source).toBe("unknown"); expect(r.price.estimated).toBe(true);
   });
