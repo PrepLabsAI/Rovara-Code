@@ -419,12 +419,15 @@ describe("PR-SYNC-2: the deciders say why an update was held, and Update now is 
     expect(await syncDecider(input({ autonomy: "suggest", itemOverrides: unapproved, ctx: { ...press, syncAskedAt: undefined } }))).toBeUndefined();
   });
 
-  it("lets Update now start the fix of a conflict under suggest, which asked first before", async () => {
+  it("a standing ask does not start a paid conflict fix under suggest: it still asks, whatever the ask's age or head (the Retry of the ask is the go-ahead, with its own money check)", async () => {
     const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
-    const asked = await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest" }));
-    expect(asked?.workflow.state, "asks first without the press").toBe("BLOCKED");
-    const pressed = await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", ctx: { syncAskedAt: NOW - MINUTE } }));
-    expect(pressed?.dispatch?.kind).toBe("SYNC");
-    expect(pressed?.workflow.branchSync?.reason).toBe("conflict");
+    for (const ctx of [{}, { syncAskedAt: NOW - MINUTE }]) {
+      const asked = await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", ctx }));
+      expect(asked?.workflow.state, "asks first").toBe("BLOCKED");
+      expect(asked?.dispatch).toBeUndefined();
+    }
+    // The go-ahead the Retry writes (per head) does start it.
+    const approved = await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", workflow: waiting({ conflictApproved: [HEAD_A] }) }));
+    expect(approved?.dispatch?.kind).toBe("SYNC");
   });
 });

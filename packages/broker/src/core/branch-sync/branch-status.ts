@@ -13,6 +13,8 @@ export const baseWords = (base: string): string => redactText(base).replace(/[\p
 
 /** The sentence a conflict fix adds when a person's approval stands: a fix changes the diff, so GitHub may drop the approval (a clean merge of the base does not change it). */
 export const NEEDS_NEW_APPROVAL_WORDS = "Updating will need a new approval.";
+/** PR-SYNC-2 (controller decision): a clean merge of the base adds a commit, and a base that dismisses an approval when commits are pushed (or whose setting is not known) may drop it. Said only while an approval stands. */
+export const MAY_NEED_NEW_APPROVAL_WORDS = "Updating may need a new approval.";
 
 /** What is said on the task when a hold begins: the kind of line (a wait, or a stop that needs someone) and its words. A queue is not a wait: nothing is said. */
 export const HOLD_LINES: Readonly<Record<SyncHold, { kind: "fixing" | "stuck"; words: (base: string, asked: boolean) => string } | undefined>> = {
@@ -58,7 +60,7 @@ function conflictNeedsYou(base: string, note: BranchNote | undefined): string {
   return `Conflicts with ${base} in ${String(count)} ${count === 1 ? "file" : "files"}. Needs you: ${names}.`;
 }
 
-type Ctx = { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined; base: string; approval: string; conflicted: boolean };
+type Ctx = { item: BranchStatusItem; workflow: BranchStatusWorkflow | undefined; note: BranchNote | undefined; base: string; approval: string; conflicted: boolean; /** The sentence for an update that is a clean merge: only while an approval stands, and unless the base is known not to dismiss it. */ mayApproval: string };
 
 /** A stop that waits for a person (the task is blocked at the merge wait with one of the branch-sync reasons). */
 function stoppedStatus(ctx: Ctx, reason: string): BranchStatus | undefined {
@@ -77,7 +79,7 @@ function runningStatus(ctx: Ctx): BranchStatus | undefined {
   const marker = workflow?.branchSync;
   const mine = marker !== undefined && marker.repositoryId === item.repositoryId && marker.number === item.number;
   if (ctx.conflicted && (workflow?.fixSource === "conflict" || (mine && marker.reason === "conflict"))) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${approval}`, updateNow: false };
-  return mine ? { kind: "updating", text: `Updating the branch with ${base} now.`, updateNow: false } : undefined;
+  return mine ? { kind: "updating", text: `Updating the branch with ${base} now.${ctx.conflicted ? "" : ctx.mayApproval}`, updateNow: false } : undefined;
 }
 
 /** An update that is due but held, said in the same words the task line used. */
@@ -86,7 +88,7 @@ function heldStatus(ctx: Ctx, hold: NonNullable<BranchNote["hold"]>): BranchStat
   if (hold === "merge_queue") return { kind: "merge_queue", text: `${behindWords(note, base)} The merge queue tests it with ${base}, so it needs no update.`, updateNow: false };
   const words = HOLD_LINES[hold]?.words(base, false);
   // Update now cannot help against a base whose required checks fail (the press is held by them too).
-  return words === undefined ? undefined : { kind: hold, text: ctx.conflicted ? `${words}${ctx.approval}` : words, updateNow: hold !== "base_failing" };
+  return words === undefined ? undefined : { kind: hold, text: `${words}${ctx.conflicted ? ctx.approval : ctx.mayApproval}`, updateNow: hold !== "base_failing" };
 }
 
 /** "4 commits behind main." (or "Behind main." when the count is not known). */
@@ -116,12 +118,15 @@ export function branchStatusOf(input: { item: BranchStatusItem; workflow: Branch
   if (item.branch === "up_to_date") return { kind: "up_to_date", text: `Up to date with ${base}`, updateNow: false };
   const conflicted = item.branch === "conflicted";
   if (!conflicted && item.branch !== "behind") return undefined;
-  const ctx: Ctx = { item, workflow, note, base, conflicted, approval: item.review === "approved" ? ` ${NEEDS_NEW_APPROVAL_WORDS}` : "" };
+  const approved = item.review === "approved";
+  const ctx: Ctx = { item, workflow, note, base, conflicted, approval: approved ? ` ${NEEDS_NEW_APPROVAL_WORDS}` : "", mayApproval: approved && note?.dismissesStale !== false ? ` ${MAY_NEED_NEW_APPROVAL_WORDS}` : "" };
   const left = leftToPerson(ctx);
   if (left !== undefined) return left;
   const waiting = waitingStatus(ctx);
   if (waiting !== undefined) return waiting;
   if (conflicted) return { kind: "conflict_fixing", text: `Conflicts with ${base}. Fixing now.${ctx.approval}`, updateNow: false };
-  const required = note?.required !== false;
-  return { kind: "behind", text: `${behindWords(note, base)} ${required ? "Rovara updates it when you merge." : "It can merge as it is."}`, updateNow: required };
+  // Whether the base needs the branch up to date is part of what the line says and of the button: where it is not known (no note for this head yet) the line says only how far behind it is, and offers nothing.
+  const required = note?.required;
+  const says = required === true ? " Rovara updates it when you merge." : required === false ? " It can merge as it is." : "";
+  return { kind: "behind", text: `${behindWords(note, base)}${says}${required === true ? ctx.mayApproval : ""}`, updateNow: required === true };
 }

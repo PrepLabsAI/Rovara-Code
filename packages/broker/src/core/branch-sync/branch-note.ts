@@ -22,6 +22,8 @@ export interface BranchNote {
   behindBy?: number | undefined;
   /** Whether the host calls the branch behind because the base requires up-to-date branches. */
   required?: boolean | undefined;
+  /** Whether the base dismisses an approval when commits are pushed (true/false when the host said); absent: not known, which the line reads as "may". */
+  dismissesStale?: boolean | undefined;
   /** Why an update that is due was not started (sync-rules.ts), while that stands. */
   hold?: SyncHold | undefined;
   /** The first conflicting files by name (one line each, cleaned), and how many conflicted in all. */
@@ -47,7 +49,7 @@ function parseNote(entry: unknown): BranchNote | undefined {
   const behindBy = count(note["behindBy"], 0), fileCount = count(note["fileCount"], 1);
   return {
     repositoryId: note["repositoryId"], number: note["number"], head: note["head"],
-    ...(behindBy === undefined ? {} : { behindBy }), ...(typeof note["required"] === "boolean" ? { required: note["required"] } : {}),
+    ...(behindBy === undefined ? {} : { behindBy }), ...(typeof note["required"] === "boolean" ? { required: note["required"] } : {}), ...(typeof note["dismissesStale"] === "boolean" ? { dismissesStale: note["dismissesStale"] } : {}),
     ...(hold === undefined ? {} : { hold }), ...(files.length === 0 ? {} : { files }), ...(fileCount === undefined ? {} : { fileCount }),
   };
 }

@@ -3,9 +3,10 @@
 import { describe, expect, it } from "vitest";
 import { type MergeTrackingItem, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { HOLD_LINES, NEEDS_NEW_APPROVAL_WORDS, branchStatusOf, type BranchStatusWorkflow } from "../../packages/broker/src/core/branch-sync/branch-status.js";
+import { HOLD_LINES, MAY_NEED_NEW_APPROVAL_WORDS, NEEDS_NEW_APPROVAL_WORDS, branchStatusOf, type BranchStatusWorkflow } from "../../packages/broker/src/core/branch-sync/branch-status.js";
 import { cleanFileName, noteConflictFiles, noteOf, parseBranchNotes, readBranchNotes, updateBranchNote, type BranchNote } from "../../packages/broker/src/core/branch-sync/branch-note.js";
 import { decideBranchSync, decideConflict } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
+import { dismissesStaleInBase } from "../../packages/broker/src/github-check-facts.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 
 const ORG = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
@@ -30,7 +31,11 @@ describe("the words on the pull request card", () => {
   it("counts the commits behind, and says Rovara updates it when you merge (and offers Update now)", () => {
     expect(status({}, waiting, note({ behindBy: 4, required: true }))).toEqual({ kind: "behind", text: "4 commits behind main. Rovara updates it when you merge.", updateNow: true });
     expect(status({}, waiting, note({ behindBy: 1, required: true }))?.text).toBe("1 commit behind main. Rovara updates it when you merge.");
-    expect(status({}, waiting, undefined)?.text).toBe("Behind main. Rovara updates it when you merge.");
+  });
+
+  it("says nothing about updating, and offers no button, where whether the base needs the branch up to date is not known (no note for this head)", () => {
+    expect(status({}, waiting, undefined)).toEqual({ kind: "behind", text: "Behind main.", updateNow: false });
+    expect(status({}, waiting, note({ behindBy: 3 }))).toEqual({ kind: "behind", text: "3 commits behind main.", updateNow: false });
   });
 
   it("does not say Rovara updates it when the base does not need the branch up to date, and does not offer Update now", () => {
@@ -41,8 +46,23 @@ describe("the words on the pull request card", () => {
     expect(status({ branch: "conflicted" })).toEqual({ kind: "conflict_fixing", text: "Conflicts with main. Fixing now.", updateNow: false });
     expect(status({ branch: "conflicted", review: "approved" })?.text).toBe(`Conflicts with main. Fixing now. ${NEEDS_NEW_APPROVAL_WORDS}`);
     expect(NEEDS_NEW_APPROVAL_WORDS).toBe("Updating will need a new approval.");
-    // A clean merge of the base does not change the diff: no warning on a branch that is only behind.
-    expect(status({ review: "approved" }, waiting, note({ behindBy: 2, required: true }))?.text).not.toContain("approval");
+    // No approval stands: nothing to lose, nothing said.
+    expect(status({ review: "requested" }, waiting, note({ behindBy: 2, required: true }))?.text).not.toContain("approval");
+  });
+
+  it("warns that a clean update may need a new approval when the base dismisses approvals on new commits, or when that is not known; not when it is known not to", () => {
+    const behind = (dismissesStale: boolean | undefined, over: Partial<MergeTrackingItem> = {}) => status({ review: "approved", ...over }, waiting, note({ behindBy: 2, required: true, ...(dismissesStale === undefined ? {} : { dismissesStale }) }));
+    expect(MAY_NEED_NEW_APPROVAL_WORDS).toBe("Updating may need a new approval.");
+    expect(behind(true)?.text).toBe(`2 commits behind main. Rovara updates it when you merge. ${MAY_NEED_NEW_APPROVAL_WORDS}`);
+    expect(behind(undefined)?.text, "not known: the safe side").toBe(`2 commits behind main. Rovara updates it when you merge. ${MAY_NEED_NEW_APPROVAL_WORDS}`);
+    expect(behind(false)?.text, "known not to dismiss").toBe("2 commits behind main. Rovara updates it when you merge.");
+    expect(behind(true, { review: "requested" })?.text, "no approval stands").not.toContain("approval");
+    // The same warning on the update under way and on a held update, never twice on a conflict (which says it will).
+    const marker = { ...waiting, state: "RUNNING" as const, branchSync: { repositoryId: "payments", number: 7, expectedHeadCommit: HEAD, reason: "behind" as const } };
+    expect(status({ review: "approved" }, marker, note({ dismissesStale: true }))?.text).toBe(`Updating the branch with main now. ${MAY_NEED_NEW_APPROVAL_WORDS}`);
+    expect(status({ review: "approved" }, waiting, note({ required: true, hold: "idle", dismissesStale: undefined }))?.text).toBe(`Paused: no activity for 3 days. ${MAY_NEED_NEW_APPROVAL_WORDS}`);
+    expect(status({ review: "approved", branch: "conflicted" }, waiting, note({ dismissesStale: true }))?.text).toBe(`Conflicts with main. Fixing now. ${NEEDS_NEW_APPROVAL_WORDS}`);
+    expect(parseBranchNotes([{ repositoryId: "a", number: 1, head: "h", dismissesStale: true }, { repositoryId: "a", number: 2, head: "h", dismissesStale: "yes" }])).toEqual([{ repositoryId: "a", number: 1, head: "h", dismissesStale: true }, { repositoryId: "a", number: 2, head: "h" }]);
   });
 
   it("says a running update: the conflict fix, or the merge of the base", () => {
@@ -100,8 +120,8 @@ describe("the words on the pull request card", () => {
   });
 
   it("ignores a note written for another head or pull request", () => {
-    expect(branchStatusOf({ item: item(), workflow: waiting, note: note({ head: "c".repeat(40), behindBy: 9, hold: "idle" }) })?.text).toBe("Behind main. Rovara updates it when you merge.");
-    expect(branchStatusOf({ item: item(), workflow: waiting, note: note({ number: 8, behindBy: 9, hold: "idle" }) })?.text).toBe("Behind main. Rovara updates it when you merge.");
+    expect(branchStatusOf({ item: item(), workflow: waiting, note: note({ head: "c".repeat(40), behindBy: 9, hold: "idle" }) })?.text).toBe("Behind main.");
+    expect(branchStatusOf({ item: item(), workflow: waiting, note: note({ number: 8, behindBy: 9, hold: "idle" }) })?.text).toBe("Behind main.");
   });
 
   it("puts the base's name in as one clean line", () => {
@@ -164,12 +184,31 @@ describe("Update now at the deciders", () => {
     expect(decideBranchSync({ item: behind, behindRequired: false, now: Date.parse("2026-11-30T12:00:00Z"), asked: true })).toBe("none");
   });
 
-  it("lets a standing ask be the go-ahead of a conflict under suggest, and still asks without one", () => {
+  it("a standing ask is NOT the go-ahead of a paid conflict fix under suggest: that is the Retry of the ask, with its own money check", () => {
     const conflicted = item({ branch: "conflicted" });
-    const workflow = { fixRounds: undefined, conflictApproved: undefined };
     const now = Date.parse("2026-11-30T12:00:00Z");
-    expect(decideConflict({ item: conflicted, workflow, autonomy: "suggest", now })).toBe("ask");
-    expect(decideConflict({ item: conflicted, workflow, autonomy: "suggest", now, asked: true })).toBe("sync");
-    expect(decideConflict({ item: conflicted, workflow, autonomy: "prepare", now })).toBe("sync");
+    expect(decideConflict({ item: conflicted, workflow: { fixRounds: undefined, conflictApproved: undefined }, autonomy: "suggest", now })).toBe("ask");
+    expect(decideConflict({ item: conflicted, workflow: { fixRounds: undefined, conflictApproved: [HEAD] }, autonomy: "suggest", now })).toBe("sync");
+    expect(decideConflict({ item: conflicted, workflow: { fixRounds: undefined, conflictApproved: undefined }, autonomy: "prepare", now })).toBe("sync");
+  });
+});
+
+describe("whether the base dismisses an approval on new commits (GitHub's answers)", () => {
+  const ok = (body: unknown) => ({ status: 200, body });
+  const notOffered = { status: 404, body: { message: "Not Found" } };
+  it("is yes when a ruleset's pull request rule says so", () => {
+    expect(dismissesStaleInBase({ protected: true }, ok([{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: true } }]))).toBe(true);
+    expect(dismissesStaleInBase({ protected: false }, ok([{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: true } }]))).toBe(true);
+  });
+  it("is no only for a branch that is not protected at all, with its rulesets read (or not offered)", () => {
+    expect(dismissesStaleInBase({ protected: false }, ok([]))).toBe(false);
+    expect(dismissesStaleInBase({ protected: false }, notOffered)).toBe(false);
+  });
+  it("is not known for a protected branch whose rulesets do not say yes (classic protection's setting needs an administrator read), and for anything that cannot be read", () => {
+    expect(dismissesStaleInBase({ protected: true }, ok([]))).toBeUndefined();
+    expect(dismissesStaleInBase({ protected: true }, ok([{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: false } }]))).toBeUndefined();
+    expect(dismissesStaleInBase({}, ok([]))).toBeUndefined();
+    expect(dismissesStaleInBase({ protected: false }, { status: 500, body: {} })).toBeUndefined();
+    expect(dismissesStaleInBase({ protected: false }, ok({ message: "x" }))).toBeUndefined();
   });
 });

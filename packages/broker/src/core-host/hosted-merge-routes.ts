@@ -76,6 +76,8 @@ export const HOSTED_MERGE_WORDS = {
   updateMoved: "This pull request changed since you looked. Reload the page and try again.",
   /** PR-SYNC-2: no line offering Update now stands for the pull requests the press named. */
   nothingToUpdate: "Rovara has nothing to update on this pull request right now.",
+  /** PR-SYNC-2: the ask could not be stored, so nothing was asked and nothing is said to have been. */
+  updateNotRecorded: "Rovara couldn't record that, so nothing was asked. Try again in a minute.",
   updateBody: "send the heads you were shown (expectedHeads), and nothing else",
   /** The core ended in a way that does not say what GitHub did (a lost answer, a fault): neutral words, and tracking reads GitHub again. */
   outcomeUnknown: "We couldn't confirm the result yet; checking GitHub. Reload this page in a moment.",
@@ -256,9 +258,20 @@ async function branchStatusesOf(input: HostedMergeInput, task: TaskRecord): Prom
   }
 }
 
-/** What the readiness answer says of each pull request's branch: the line, and whether "Update now" is offered (only to someone who may merge). */
-const branchLinesOf = (found: Awaited<ReturnType<typeof branchStatusesOf>>, mayPress: boolean): Array<{ repositoryId: string; number: number; kind: string; text: string; updateNow: boolean }> =>
-  found.map(({ repositoryId, number, status }) => ({ repositoryId, number, kind: status.kind, text: status.text, updateNow: mayPress && status.updateNow }));
+/** What the readiness answer says of each pull request's branch: the line, the head it was read for (the page sends it back with the press), and whether "Update now" is offered (only to someone who may merge, and only while the task itself allows an update). */
+const branchLinesOf = (found: Awaited<ReturnType<typeof branchStatusesOf>>, mayPress: boolean): Array<{ repositoryId: string; number: number; headSha: string; kind: string; text: string; updateNow: boolean }> =>
+  found.map(({ repositoryId, number, headSha, status }) => ({ repositoryId, number, headSha, kind: status.kind, text: status.text, updateNow: mayPress && status.updateNow }));
+
+/**
+ * PR-SYNC-2: the gates the Merge press applies to the TASK, applied to "Update now" too (the words are the readiness view's): a closed or released task, and a task held on an open scope question, are not updated by Rovara.
+ * Undefined when the task allows it.
+ */
+async function updateGateOf(input: HostedMergeInput, wiring: HostedMergeWiring, record: TaskRecord): Promise<string | undefined> {
+  const task = mergeTaskOf(record, input.companyId);
+  if (task === undefined || task.workflow === undefined) return M.changing;
+  if (task.closedAt !== undefined || task.releasedAt !== undefined) return M.taskClosed;
+  return (await scopeHoldOf({ store: depsOf(wiring, input.audit).store }, task)) ? SCOPE_HELD : undefined;
+}
 
 const UpdateBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS) }).strict();
 
@@ -268,9 +281,11 @@ const UpdateBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).ma
  * (`goAheadOnBranchSync`); any other task records the ask on its tracking row (`askForSync`, the same ask the Merge press makes) and the tracking pass is woken, so the existing deciders do the update with every rule they have
  * (the head Rovara recorded, a person's push wins, the day backstop, a base whose required checks fail). The ask is audited before anything is changed.
  */
-async function pressUpdate(input: HostedMergeInput, task: TaskRecord, basis: Basis): Promise<BrokerResponse> {
+async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, basis: Basis): Promise<BrokerResponse> {
   const parsed = UpdateBodySchema.safeParse(bodyOf(input.request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", HOSTED_MERGE_WORDS.updateBody);
+  const gate = await updateGateOf(input, wiring, task).catch(() => HOSTED_MERGE_WORDS.unavailable);
+  if (gate !== undefined) throw agentXError("MERGE_NOT_READY", gate);
   const found = await branchStatusesOf(input, task);
   const named = parsed.data.expectedHeads.map((head) => found.find((entry) => entry.repositoryId === head.repositoryId && entry.number === head.number && entry.headSha === head.headSha));
   if (named.some((entry) => entry === undefined)) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.updateMoved);
@@ -287,8 +302,9 @@ async function pressUpdate(input: HostedMergeInput, task: TaskRecord, basis: Bas
     throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.notRecorded);
   }
   if (!(await goAheadOnBranchSync(flow, task.taskId))) {
-    await askForSync(flow.store, task.taskId, now);
-    await wakeMergeTrackingForPerson(flow.store, task.taskId, now);
+    // The ask is only said to have been made when it is on the row; a failed wake leaves it to the next sweep (the ask stands).
+    if (!(await askForSync(flow.store, task.taskId, now))) throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.updateNotRecorded);
+    await wakeMergeTrackingForPerson(flow.store, task.taskId, now).catch(() => undefined);
   }
   return json(200, { status: "UPDATE_REQUESTED", pullRequests: named.map((entry) => ({ repositoryId: entry!.repositoryId, number: entry!.number })) });
 }
@@ -297,7 +313,8 @@ async function pressUpdate(input: HostedMergeInput, task: TaskRecord, basis: Bas
 async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, may: Basis | undefined): Promise<BrokerResponse> {
   await wiring.touch?.(task.taskId).catch(() => undefined);
   const pullRequests = openPullRequestsOf(task);
-  const branch = branchLinesOf(await branchStatusesOf(input, task), may !== undefined);
+  const gate = may === undefined ? undefined : await updateGateOf(input, wiring, task).catch(() => HOSTED_MERGE_WORDS.unavailable);
+  const branch = branchLinesOf(await branchStatusesOf(input, task), may !== undefined && gate === undefined);
   if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests, branch });
   const view = await readinessView(input, depsOf(wiring, input.audit), task);
   return json(200, { mayMerge: true, ...view, pullRequests, branch });
@@ -322,7 +339,7 @@ export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerR
     const { task, may } = await standingOf(input, wiring, taskId);
     if (!pressing) return await readAnswer(input, wiring, task, may);
     if (may === undefined) throw agentXError("FORBIDDEN", HOSTED_MERGE_WORDS.notAllowed);
-    return updating ? await pressUpdate(input, task, may) : await press(input, wiring, taskId, may);
+    return updating ? await pressUpdate(input, wiring, task, may) : await press(input, wiring, taskId, may);
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
     input.log?.({ event: "hosted_merge.failed", error: error instanceof Error ? error.name : "unknown" });

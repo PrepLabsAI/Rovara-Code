@@ -77,11 +77,11 @@ export function decideBranchSync(input: { item: Pick<MergeTrackingItem, "branch"
  * What to do about a branch that conflicts with its base: try the merge (the worker finds the conflicting files and a build round resolves them) while conflict rounds are left; ask first when the
  * agent is set to suggest; stop when the rounds are used up (the stop and the ask need no machine, so they do not wait for the day's count); wait when today's merges are used up.
  */
-export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "fixRounds" | "conflictApproved">; autonomy: Autonomy; now: number; asked?: boolean | undefined }): "sync" | "ask" | "stop" | "none" {
+export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "fixRounds" | "conflictApproved">; autonomy: Autonomy; now: number }): "sync" | "ask" | "stop" | "none" {
   if (input.item.branch !== "conflicted") return "none";
   if (workflowFixRoundsLeft(input.workflow, "conflict") === 0) return "stop";
-  // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on, and so does their standing "Update now" (PR-SYNC-2). (Asking uses no machine, so it does not wait for the day.)
-  if (input.autonomy === "suggest" && input.workflow.conflictApproved?.includes(input.item.headSha) !== true && input.asked !== true) return "ask";
+  // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on. A standing ask ("Update now", the Merge press) is NOT that go-ahead: a conflict fix is paid work and keeps its own ask and its own money check (the Retry of the ask). (Asking uses no machine, so it does not wait for the day.)
+  if (input.autonomy === "suggest" && input.workflow.conflictApproved?.includes(input.item.headSha) !== true) return "ask";
   return syncsToday(input.item.syncs, input.now) < BRANCH_SYNCS_PER_DAY_MAX ? "sync" : "none";
 }
 
@@ -375,7 +375,7 @@ async function startOrHold(input: MergeActionInput, reason: BranchSyncReason): P
 
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
 export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
-  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now, asked: isAsked(input.context?.syncAskedAt, input.now) });
+  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now });
   if (decision !== "sync") input.context?.noteHold?.(undefined);
   if (decision === "none") {
     // The day's count reads "none" for a used-up day too: that is the backstop, and it is said.

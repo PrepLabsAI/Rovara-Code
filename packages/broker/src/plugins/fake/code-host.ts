@@ -233,7 +233,7 @@ export class FakeCodeHost implements CodeHost {
       : checks.some((check) => check.state === "completed" && check.conclusion === "action_required") ? "action_required"
       : checks.some((check) => check.state !== "completed") ? "pending" : checks.length === 0 ? "none" : "passing";
     const committedAt = model.commitTimes.get(head);
-    return { headRevision: head, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict, ...(required.length === 0 ? {} : { checksBasis: "required" as const }), mergeQueue: model.mergeQueueBranches.has(branch) };
+    return { headRevision: head, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict, ...(required.length === 0 ? {} : { checksBasis: "required" as const }), mergeQueue: model.mergeQueueBranches.has(branch), ...(model.staleDismissal.has(branch) ? { dismissesStaleApprovals: model.staleDismissal.get(branch)! } : {}) };
   }
 
   async commitParents(repository: RepositoryRef, revision: string, scope: HostScope): Promise<string[]> {

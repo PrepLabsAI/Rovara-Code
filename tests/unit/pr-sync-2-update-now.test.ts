@@ -4,7 +4,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
 type Body = Record<string, any>;
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ON_THE_WEBSITE_MESSAGE, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
+import { SCOPE_HELD } from "../../packages/broker/src/core/merge/merge.js";
+import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
 import { HOSTED_MERGE_WORDS, MERGE_UPDATE_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { uninstallBranchSyncDeciders } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
@@ -12,10 +13,10 @@ import { uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { soleOwnerPeople } from "../../packages/broker/src/core/merge/people.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
-import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { recordMaintained } from "../../packages/broker/src/core/build-step/maintain.js";
-import { TASK_ID } from "../support/merge-world.js";
+import { TASK_ID, wrapStore } from "../support/merge-world.js";
 import { ORG, OWNER, host } from "../support/service-host.js";
 
 afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.restoreAllMocks(); });
@@ -23,7 +24,7 @@ afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.res
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 
-async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest"; behindBy?: number; idleDays?: number } = {}) {
+async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest"; behindBy?: number; idleDays?: number; scopeUnreadable?: boolean } = {}) {
   const w = await host();
   const pr = w.world.prs[0]!;
   const workspace = workspaceKey(ORG, "ws-1");
@@ -49,7 +50,9 @@ async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest
   const audited: AuditEvent[] = [];
   const audit = { stage: () => [], record: async (event: AuditEvent) => { audited.push(event); } };
   const wiring: HostedMergeWiring = {
-    projectGrantRole: async () => undefined, merge: () => w.world.deps, afterMerge: async () => undefined,
+    projectGrantRole: async () => undefined, afterMerge: async () => undefined,
+    // A scope question that cannot be read, on a task that skipped planning, is a hold (the core's rule).
+    merge: () => options.scopeUnreadable !== true ? w.world.deps : { ...w.world.deps, store: wrapStore(w.world.deps.store, { get: async (key: { pk: string; sk: string }) => { if (key.sk === "SCOPE_QUESTION") throw new Error("unreadable"); return w.world.deps.store.get(key); } }) },
   };
   const call = async (method: "GET" | "POST", who: { role?: OrgRole; webApp?: boolean; personId?: string; heads?: unknown; raw?: string } = {}, path = `/v1/app/tasks/${TASK_ID}/merge`) => {
     const answer = await routeHostedMerge({
@@ -76,7 +79,7 @@ describe("the readiness read says the line the pass kept", () => {
     const w = await world("behind", { behindBy: 4, idleDays: 4 });
     // Held by the pause (nobody touched it for 4 days), so the pull request stays behind.
     await w.pass();
-    expect(await w.lineOf()).toEqual({ repositoryId: "app", number: 1, kind: "idle", text: "Paused: no activity for 3 days.", updateNow: true });
+    expect(await w.lineOf()).toEqual({ repositoryId: "app", number: 1, headSha: w.pr.head, kind: "idle", text: "Paused: no activity for 3 days. Updating may need a new approval.", updateNow: true });
   });
 
   it("says the base is failing when the base's required checks fail, and offers no Update now (pressing would be held too)", async () => {
@@ -84,13 +87,13 @@ describe("the readiness read says the line the pass kept", () => {
     const base = w.pr.model.headOf(w.pr.model.defaultBranch);
     w.pr.model.setChecks(base, [{ name: "ci", state: "completed", conclusion: "failure", required: false, url: "", runId: "31" }]);
     await w.pass();
-    expect(await w.lineOf()).toMatchObject({ kind: "base_failing", text: "main is failing its checks. Waiting for it to pass.", updateNow: false });
+    expect(await w.lineOf()).toMatchObject({ kind: "base_failing", text: "main is failing its checks. Waiting for it to pass. Updating may need a new approval.", updateNow: false });
     expect(await w.update()).toMatchObject({ status: 409, body: { error: { code: "MERGE_NOT_READY", message: HOSTED_MERGE_WORDS.nothingToUpdate } } });
     // The hold clears the next pass after the base is green again, and the update starts on its own.
     w.pr.model.setChecks(base, [{ name: "ci", state: "completed", conclusion: "success", required: false, url: "", runId: "31" }]);
     await w.pass();
     expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });
-    expect(await w.lineOf()).toMatchObject({ kind: "updating", text: "Updating the branch with main now.", updateNow: false });
+    expect(await w.lineOf()).toMatchObject({ kind: "updating", text: "Updating the branch with main now. Updating may need a new approval.", updateNow: false });
   });
 
   it("keeps the commit count and whether the base needs the branch up to date beside the row", async () => {
@@ -106,6 +109,75 @@ describe("the readiness read says the line the pass kept", () => {
     const w = await world("behind", { idleDays: 4 });
     await w.pass();
     expect((await w.lineOf())?.updateNow).toBe(true);
+  });
+});
+
+describe("whether the base dismisses an approval on new commits", () => {
+  it("is read with the base, kept beside the row, and decides whether a clean update says it may need a new approval (true, false, not known)", async () => {
+    const lineAfter = async (stale: boolean | undefined) => {
+      const w = await world("behind", { behindBy: 4, idleDays: 4 });
+      if (stale !== undefined) w.pr.model.staleDismissal.set(w.pr.model.defaultBranch, stale);
+      // A base read happens when an update is due and nothing else says no (a quiet base with no hold): here the pause is cleared by a touch, the base is red so the update is held and said.
+      await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms)] });
+      const base = w.pr.model.headOf(w.pr.model.defaultBranch);
+      w.pr.model.setChecks(base, [{ name: "ci", state: "completed", conclusion: "failure", required: false, url: "", runId: "31" }]);
+      await w.pass();
+      return { text: (await w.lineOf())?.text, note: ((await w.trackingRow())?.["branchNotes"] as Array<Record<string, unknown>>)[0] };
+    };
+    const yes = await lineAfter(true), no = await lineAfter(false), unknown = await lineAfter(undefined);
+    expect(yes.note?.["dismissesStale"]).toBe(true);
+    expect(yes.text).toContain("Updating may need a new approval.");
+    expect(no.note?.["dismissesStale"]).toBe(false);
+    expect(no.text).not.toContain("approval");
+    expect(unknown.note).not.toHaveProperty("dismissesStale");
+    expect(unknown.text, "not known: the safe side").toContain("Updating may need a new approval.");
+  });
+});
+
+describe("Update now: the task's own gates, an ask that was not recorded, a standing ask under suggest", () => {
+  it("refuses on a closed task and on a task held on a scope question, with the Merge press's words, and records nothing; and offers no button there", async () => {
+    const w = await world("behind", { idleDays: 4, scopeUnreadable: true });
+    await w.pass();
+    expect(((await w.call("GET")).body as { branch: Array<{ updateNow: boolean }> }).branch[0]!.updateNow).toBe(true);
+    await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("closedAt", "2026-11-30T12:00:00.000Z")] });
+    expect(await w.lineOf()).toMatchObject({ updateNow: false });
+    expect(await w.update()).toMatchObject({ status: 409, body: { error: { code: "MERGE_NOT_READY", message: M.taskClosed } } });
+    await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.remove("closedAt")] });
+    await w.world.setWorkflow({ flow: { rulesVersion: 1, skippedSteps: ["PLAN"] } });
+    expect(await w.lineOf()).toMatchObject({ updateNow: false });
+    expect(await w.update()).toMatchObject({ status: 409, body: { error: { code: "MERGE_NOT_READY", message: SCOPE_HELD } } });
+    expect(w.audited).toEqual([]);
+    expect((await w.trackingRow())?.["syncAskedAt"]).toBeUndefined();
+  });
+
+  it("answers 503 in words, and says nothing was asked, when the ask could not be stored; and a wake that fails after the ask is stored still answers 200", async () => {
+    const w = await world("behind", { idleDays: 4 });
+    await w.pass();
+    const update = w.h.store.update.bind(w.h.store);
+    const spy = vi.spyOn(w.h.store, "update").mockImplementation(async (request) => {
+      if (request.ops.some((op) => "path" in op && JSON.stringify(op.path).includes("syncAskedAt"))) throw new Error("store down");
+      return update(request);
+    });
+    const failed = await w.update();
+    expect(failed).toMatchObject({ status: 503, body: { error: { message: HOSTED_MERGE_WORDS.updateNotRecorded } } });
+    expect((await w.trackingRow())?.["syncAskedAt"]).toBeUndefined();
+    spy.mockRestore();
+    // The ask is stored but the wake fails: the ask stands and the next sweep acts on it.
+    const wake = vi.spyOn(w.h.store, "update").mockImplementation(async (request) => {
+      if (request.ops.some((op) => "path" in op && JSON.stringify(op.path).includes("nextAttemptAt"))) throw new Error("wake down");
+      return update(request);
+    });
+    expect((await w.update()).status).toBe(200);
+    expect((await w.trackingRow())?.["syncAskedAt"]).toBe(w.clock.ms);
+    wake.mockRestore();
+  });
+
+  it("a Merge press's standing ask does not let a conflict be fixed under suggest without the question", async () => {
+    const w = await world("conflict", { autonomy: "suggest" });
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("syncAskedAt", w.clock.ms)] });
+    await w.pass();
+    expect(await w.workflow()).toMatchObject({ state: "BLOCKED", blockReason: "This pull request conflicts with main. Fix it?" });
+    expect((await w.workflow()).branchSync).toBeUndefined();
   });
 });
 
@@ -128,7 +200,7 @@ describe("Update now", () => {
     const w = await world("behind", { autonomy: "suggest" });
     await w.pass();
     expect((await w.workflow()).branchSync, "suggest: nothing on its own").toBeUndefined();
-    expect(await w.lineOf()).toMatchObject({ kind: "behind", text: "4 commits behind main. Rovara updates it when you merge.", updateNow: true });
+    expect(await w.lineOf()).toMatchObject({ kind: "behind", text: "4 commits behind main. Rovara updates it when you merge. Updating may need a new approval.", updateNow: true });
     expect((await w.update()).status).toBe(200);
     await w.pass();
     expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });

@@ -279,6 +279,8 @@ export const BaseBranchStateSchema = z.object({
   /** Which checks `checks` is the verdict of: the ones the branch REQUIRES (when the host says which), or every check on the head. Absent: every check. */
   checksBasis: z.enum(["required", "all"]).optional(),
   mergeQueue: z.boolean().optional(),
+  /** PR-SYNC-2: whether the base dismisses an approval when new commits are pushed to a pull request (a ruleset's `dismiss_stale_reviews_on_push`, or classic protection). Absent: not known, which is read as "may". */
+  dismissesStaleApprovals: z.boolean().optional(),
 }).strict();
 export type BaseBranchState = z.infer<typeof BaseBranchStateSchema>;
 

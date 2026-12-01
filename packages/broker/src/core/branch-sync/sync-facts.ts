@@ -35,18 +35,25 @@ export async function branchSyncFacts(input: {
     base ??= input.codeHost.baseBranchState === undefined ? Promise.resolve(undefined) : input.codeHost.baseBranchState(input.repository, input.baseBranch, input.scope, input.budget);
     return base;
   };
+  // PR-SYNC-2: whether the base dismisses an approval on new commits is a fact of the base read, which only runs when an update is about to start; a pass that did not read it keeps what the note had.
+  const dismissesStale = async (): Promise<boolean | undefined> => (base === undefined ? undefined : (await base.catch(() => undefined))?.dismissesStaleApprovals);
   // PR-SYNC-2: the deciders say why an update was held (or that nothing holds it); the pass keeps that, and what it read of the branch, beside the tracking row for the card's line. A pass whose deciders did not say keeps the hold it had.
   let said = false;
   let hold: SyncHold | undefined;
-  const settle = (): Promise<void> => updateBranchNote(input.store, input.taskId, { repositoryId: input.repositoryId, number: input.number, head: input.head }, (prior) => {
+  const settle = async (): Promise<void> => {
+    const dismisses = await dismissesStale();
+    await updateBranchNote(input.store, input.taskId, { repositoryId: input.repositoryId, number: input.number, head: input.head }, (prior) => {
     const kept = said ? hold : prior?.hold;
+    const staleKept = dismisses ?? prior?.dismissesStale;
     return {
       repositoryId: input.repositoryId, number: input.number, head: input.head,
       ...(input.behindBy === undefined ? {} : { behindBy: input.behindBy }), required: input.behindRequired,
+      ...(staleKept === undefined ? {} : { dismissesStale: staleKept }),
       ...(kept === undefined ? {} : { hold: kept }),
       ...(prior?.files === undefined ? {} : { files: prior.files }), ...(prior?.fileCount === undefined ? {} : { fileCount: prior.fileCount }),
     };
-  });
+    });
+  };
   const context: Awaited<ReturnType<typeof branchSyncFacts>>["context"] = {
     noteHold: (value) => { said = true; hold = value; },
     repositoryKey: input.repositoryKey,

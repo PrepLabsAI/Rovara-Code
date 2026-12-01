@@ -262,6 +262,18 @@ export function mergeQueueInRules(rules: unknown): boolean | undefined {
 }
 
 /**
+ * PR-SYNC-2: whether the base dismisses an approval when new commits are pushed. A ruleset's pull request rule says it (`dismiss_stale_reviews_on_push`), and any ruleset saying so is a yes. Classic protection's setting needs an
+ * administrator read the App does not have: a branch the host calls protected whose rulesets do not say yes is NOT KNOWN (undefined, read as "may"); only a branch that is not protected at all, with its rulesets read, is a no.
+ */
+export function dismissesStaleInBase(branch: unknown, rules: { status: number; body: unknown }): boolean | undefined {
+  const rulesRead = rules.status === 200 && Array.isArray(rules.body);
+  if (!rulesRead && !rulesetsNotOffered(rules)) return undefined;
+  if (rulesRead && (rules.body as unknown[]).some((rule) => record(rule)?.["type"] === "pull_request" && record(record(rule)?.["parameters"])?.["dismiss_stale_reviews_on_push"] === true)) return true;
+  const protectedBranch = record(branch)?.["protected"];
+  return protectedBranch === false ? false : undefined;
+}
+
+/**
  * The checks a base branch requires, from its protection (`GET branches/{branch}`) and its rulesets (`GET rules/branches/{branch}`) taken together, as the pull request status read takes them. Undefined when either answer
  * cannot be read or does not fit (then which checks are required is not known, and the verdict covers every check); an empty list says the branch requires none.
  */
