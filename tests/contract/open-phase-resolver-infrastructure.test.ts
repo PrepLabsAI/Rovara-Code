@@ -114,6 +114,24 @@ describe("the workers' side", () => {
     expect(egressRules(foundationOf("named", false)).filter((rule) => cidrOf(rule.CidrIp).startsWith("10.43."))).toEqual([]);
   });
 
+  it("every security group rule description of the foundation uses only the characters EC2 accepts (an apostrophe made the beta deploy fail and roll back on 12-01)", () => {
+    const allowed = /^[a-zA-Z0-9. _\-:/()#,@[\]+=&;{}!$*]{0,255}$/u;
+    const resources = foundationOf("legacy", true);
+    const rules = [...ofType(resources, "AWS::EC2::SecurityGroupEgress"), ...ofType(resources, "AWS::EC2::SecurityGroupIngress")];
+    expect(rules.some(([id]) => id.includes("OpenPhaseHttpEgress"))).toBe(true);
+    for (const [id, rule] of rules) {
+      const description = rule.Properties.Description;
+      if (typeof description === "string") expect(description, id).toMatch(allowed);
+    }
+    for (const [id, group] of ofType(resources, "AWS::EC2::SecurityGroup")) {
+      for (const key of ["SecurityGroupEgress", "SecurityGroupIngress"]) {
+        const inline = group.Properties[key];
+        if (!Array.isArray(inline)) continue;
+        for (const rule of inline as Array<Record<string, unknown>>) if (typeof rule.Description === "string") expect(rule.Description, `${id} ${key}`).toMatch(allowed);
+      }
+    }
+  });
+
   /** Whether an IPv4 CIDR contains an address. */
   const covers = (cidr: string, address: string): boolean => {
     const [base, bits] = cidr.split("/");
