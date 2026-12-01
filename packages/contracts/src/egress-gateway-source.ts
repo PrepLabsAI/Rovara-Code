@@ -392,8 +392,10 @@ function startNameServer(ip, cidr, role) {
   const udp = dgram.createSocket("udp4");
   udp.on("message", function (message, remote) {
     if (!peerIn(remote.address, cidr)) return;
+    // An answer that is ready after the server was closed (a slow upstream lookup; a test's cleanup) is dropped: send throws on a closed socket, and that must never become an unhandled rejection.
     answerChecked(message, ip, role).then(function (reply) {
-      if (reply !== undefined) udp.send(reply, remote.port, remote.address);
+      if (reply === undefined) return;
+      try { udp.send(reply, remote.port, remote.address, function () {}); } catch (error) { /* closed */ }
     }, function () {});
   });
   udp.on("error", function (error) { log("dns_error", { reason: error.code }); });
@@ -506,19 +508,33 @@ function parseDnsAnswer(message, id, host) {
   return { addresses: records.filter(function (record) { return record.type === 1 && record.owner === final; }).map(function (record) { return record.address; }), names: names };
 }
 // One question to one resolver: plain DNS over UDP (three seconds, then the next resolver), and over TCP when the answer is truncated. The reply must come from that resolver's own address and port.
-function dnsAsk(server, message) {
+function dnsAsk(server, message, timeoutMs) {
+  // INFRA-BETA-1130 (CI): settled once. The timer, an error, a late send callback and a late answer may race; every path goes through finish(), which closes the socket at most once and never throws, and anything
+  // after that is ignored (a close on a closed socket used to throw ERR_SOCKET_DGRAM_NOT_RUNNING, uncaught, which would end the gateway).
   return new Promise(function (resolve, reject) {
     const socket = dgram.createSocket("udp4");
-    const timer = setTimeout(function () { socket.close(); reject(new Error("unreachable")); }, 3000);
-    socket.on("error", function () { clearTimeout(timer); try { socket.close(); } catch (error) { /* already closed */ } reject(new Error("unreachable")); });
-    socket.on("message", function (reply, remote) {
-      if (remote.address !== server.address || remote.port !== server.port) return;
+    let settled = false;
+    let timer;
+    const finish = function (error, reply) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      socket.close();
-      if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
+      try { socket.close(); } catch (closeError) { /* already closed */ }
+      if (error) reject(error);
+      else if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
       else resolve(reply);
+    };
+    timer = setTimeout(function () { finish(new Error("unreachable")); }, timeoutMs === undefined ? 3000 : timeoutMs);
+    socket.on("error", function () { finish(new Error("unreachable")); });
+    socket.on("message", function (reply, remote) {
+      if (settled || remote.address !== server.address || remote.port !== server.port) return;
+      finish(undefined, reply);
     });
-    socket.send(message, server.port, server.address, function (error) { if (error) { clearTimeout(timer); socket.close(); reject(new Error("unreachable")); } });
+    try {
+      socket.send(message, server.port, server.address, function (error) { if (error) finish(new Error("unreachable")); });
+    } catch (error) {
+      finish(new Error("unreachable"));
+    }
   });
 }
 function dnsAskTcp(server, message) {
@@ -1082,7 +1098,7 @@ function main() {
 }
 
 if (process.env.ROVARA_GW_LIBRARY === "1") {
-  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, testLines: testLines, logNow: log, flushDropped: flushDropped, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
+  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, testLines: testLines, logNow: log, flushDropped: flushDropped, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, dnsAsk: dnsAsk, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
 } else {
   main();
 }

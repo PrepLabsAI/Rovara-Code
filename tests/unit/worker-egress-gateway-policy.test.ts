@@ -30,6 +30,7 @@ interface Gateway {
   currentPolicy(): { phase: string; hosts: string[] };
   parseDnsAnswer(message: Buffer, id: Buffer, host: string): { addresses: string[]; names: string[] };
   resolvePublic(host: string, route: string): Promise<string[]>;
+  dnsAsk(server: { address: string; port: number }, message: Buffer, timeoutMs?: number): Promise<Buffer>;
   blockedAddress(address: string): boolean;
   testLines: Array<Record<string, unknown>>;
   logNow(event: string, fields: Record<string, unknown>, budget?: string): void;
@@ -453,6 +454,54 @@ describe("the host route asks the host's resolvers with the program's own DNS cl
     const source = EGRESS_GATEWAY_SOURCE;
     expect(source).toContain('IPV4.test(entry) && entry.indexOf("127.") !== 0) return { address: entry, port: 53 }');
     expect(source).toContain("if (QUIET && entry && typeof entry === \"object\"");
+  });
+});
+
+// INFRA-BETA-1130 (CI run 46582496643): an unhandled ERR_SOCKET_DGRAM_NOT_RUNNING after a lookup was cut short. The UDP client must settle once and never throw, whatever order the timer, a late answer and a failed send come in.
+describe("the gateway's UDP DNS client survives every race (INFRA-BETA-1130)", () => {
+  const caught: unknown[] = [];
+  const onError = (error: unknown): void => { caught.push(error); };
+  const watch = (): void => { caught.length = 0; process.on("uncaughtException", onError); process.on("unhandledRejection", onError); cleanup.push(() => { process.off("uncaughtException", onError); process.off("unhandledRejection", onError); }); };
+
+  it("a late answer after the timeout is ignored: the lookup is refused once and nothing is thrown", async () => {
+    watch();
+    const gateway = await load(baseConfig(join(await folder(), "egress-policy.json")));
+    const server = createSocket("udp4");
+    await new Promise<void>((resolve) => { server.bind(0, "127.0.0.1", () => { resolve(); }); });
+    server.on("message", (message, remote) => { setTimeout(() => { try { server.send(dnsReply(message, questionOf(message).name, { a: ["93.184.216.34"] }, {}), remote.port, remote.address); } catch { /* closed */ } }, 150); });
+    cleanup.push(() => { server.close(); });
+    await expect(gateway.dnsAsk({ address: "127.0.0.1", port: server.address().port }, query("late.example.com"), 30)).rejects.toThrow("unreachable");
+    await settle(300);
+    expect(caught).toEqual([]);
+  });
+
+  it("the name server closed while a slow lookup is still running: the late answer is dropped, nothing is thrown (the CI unhandled rejection)", async () => {
+    watch();
+    hostResolver({});
+    await openResolver({ "slow.example.com": { a: ["93.184.216.34"], delay: 300 } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }) });
+    const one = gateway.main()[0]!;
+    cleanup.push(async () => { one.dns.tcp.close(); one.tls.close(); one.plain.close(); });
+    const port = await new Promise<number>((resolve) => { try { resolve(one.dns.udp.address().port); } catch { one.dns.udp.once("listening", () => resolve(one.dns.udp.address().port)); } });
+    const client = createSocket("udp4");
+    client.send(query("slow.example.com"), port, "127.0.0.1");
+    await settle(50);
+    one.dns.udp.close();
+    await settle(600);
+    client.close();
+    expect(caught).toEqual([]);
+  });
+
+  it("a send that fails after the timeout already closed the socket throws nothing (the close-twice crash)", async () => {
+    watch();
+    const gateway = await load(baseConfig(join(await folder(), "egress-policy.json")));
+    // Port 0 makes the send fail in its callback; a zero timeout closes the socket first.
+    await expect(gateway.dnsAsk({ address: "127.0.0.1", port: 0 }, query("x.example.com"), 0)).rejects.toThrow("unreachable");
+    await settle(100);
+    expect(caught).toEqual([]);
   });
 });
 
