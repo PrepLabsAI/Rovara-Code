@@ -3,6 +3,8 @@
 //   GET  /v1/app/tasks/{taskId}/merge   { mayMerge, ready, message?, reason?, risk?, heads?, pullRequests }: whether this person may press Merge, and whether it would merge now (the merge core's view, from what
 //                                        tracking last read), with the heads and the risk level a press would merge at
 //   POST /v1/app/tasks/{taskId}/merge   { requestId, expectedHeads, risk }: merges the task's pull requests through the merge core; what the person was shown (heads, risk, both required) must still be what merges
+//   PR-SYNC-2: the GET also carries `branch: [{ repositoryId, number, kind, text, updateNow }]` (the one status line of each open pull request and whether "Update now" is offered), and
+//   POST /v1/app/tasks/{taskId}/merge/update   { expectedHeads }: "Update now" (same WHERE and WHO as a press): asks Rovara to bring the branch up to date at once, at any autonomy
 //
 // What this file decides, and nothing else (every merge rule is the merge core's, core/merge/merge.ts `pressMergeAsPerson`, which runs every gate of the merge, with no approver proof):
 //   - WHERE: a press comes only from the Rovara website's own sign-in client (`webApp`, set by the broker's sign-in from the client's registration, never from a request; DEC 254zzz91). The CLI's token or an
@@ -32,21 +34,30 @@ import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
 import { readMergeTracking } from "../core/merge/store.js";
+import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
+import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
+import { askForSync } from "../core/branch-sync/human-activity.js";
+import { goAheadOnBranchSync } from "../core/task-flow/retry.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
-import { mergeTaskOf } from "../services/merge-tracking.js";
+import { mergeTaskOf, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { grantMay, roleMay } from "../developer/role-may.js";
 
 /** `/v1/app/tasks/<uuid>/merge`. */
 const HOSTED_MERGE_PATH = /^\/v1\/app\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/merge$/u;
 
-/** Whether this method and path is the hosted Merge button's. */
+/** PR-SYNC-2: `/v1/app/tasks/<uuid>/merge/update`, the "Update now" press. */
+const HOSTED_UPDATE_PATH = /^\/v1\/app\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/merge\/update$/u;
+
+/** Whether this method and path is the hosted Merge button's (or the "Update now" press beside it). */
 export function isHostedMergePath(path: string, method: string): boolean {
-  return HOSTED_MERGE_PATH.test(path) && (method === "GET" || method === "POST");
+  return (HOSTED_MERGE_PATH.test(path) && (method === "GET" || method === "POST")) || (HOSTED_UPDATE_PATH.test(path) && method === "POST");
 }
 
 /** The audit actions this route writes. */
 export const MERGE_PRESSED_AUDIT = "task.merge_pressed";
 export const MERGE_RESULT_AUDIT = "task.merge_result";
+/** PR-SYNC-2: a person pressed "Update now" on a pull request's status line. */
+export const MERGE_UPDATE_PRESSED_AUDIT = "task.merge_update_pressed";
 /** The most pull requests one press merges (the workflow's own limit). */
 const MAX_PULL_REQUESTS = 32;
 /** How long a press holds the task's merge lock before another press may take it (a press that died mid-way): every pull request's merge (15 s each at most) plus the reads around them, with room to spare. */
@@ -61,6 +72,11 @@ export const HOSTED_MERGE_WORDS = {
   requestReused: "That request was already used by someone else. Reload the page and press Merge again.",
   unavailable: "Rovara couldn't reach GitHub just now, so nothing was merged. Try again in a minute.",
   notRecorded: "Rovara couldn't record the merge just now, so nothing was merged. Try again in a minute.",
+  /** PR-SYNC-2: the "Update now" press names heads that are no longer the pull requests' heads. */
+  updateMoved: "This pull request changed since you looked. Reload the page and try again.",
+  /** PR-SYNC-2: no line offering Update now stands for the pull requests the press named. */
+  nothingToUpdate: "Rovara has nothing to update on this pull request right now.",
+  updateBody: "send the heads you were shown (expectedHeads), and nothing else",
   /** The core ended in a way that does not say what GitHub did (a lost answer, a fault): neutral words, and tracking reads GitHub again. */
   outcomeUnknown: "We couldn't confirm the result yet; checking GitHub. Reload this page in a moment.",
 } as const;
@@ -226,15 +242,68 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
   return json(200, { status: "MERGED", pullRequests: merged });
 }
 
+/** PR-SYNC-2: the one status line of each open pull request of the task (branch-status.ts), from what tracking last read and the notes beside it. Nothing is read from GitHub. A read that fails says nothing. */
+async function branchStatusesOf(input: HostedMergeInput, task: TaskRecord): Promise<Array<{ repositoryId: string; number: number; headSha: string; status: BranchStatus }>> {
+  try {
+    const items = await readMergeTracking(input.flow.store, task.taskId, input.companyId);
+    const notes = await readBranchNotes(input.flow.store, task.taskId);
+    return items.slice(0, MAX_PULL_REQUESTS).flatMap((item) => {
+      const status = branchStatusOf({ item, workflow: task.workflow, note: noteOf(notes, item.repositoryId, item.number, item.headSha) });
+      return status === undefined ? [] : [{ repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, status }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** What the readiness answer says of each pull request's branch: the line, and whether "Update now" is offered (only to someone who may merge). */
+const branchLinesOf = (found: Awaited<ReturnType<typeof branchStatusesOf>>, mayPress: boolean): Array<{ repositoryId: string; number: number; kind: string; text: string; updateNow: boolean }> =>
+  found.map(({ repositoryId, number, status }) => ({ repositoryId, number, kind: status.kind, text: status.text, updateNow: mayPress && status.updateNow }));
+
+const UpdateBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS) }).strict();
+
+/**
+ * PR-SYNC-2: "Update now". A person (who may merge this task, on the website's own client) asks Rovara to bring the branch up to date at once, whatever the autonomy and whatever automatic wait or pause holds it. It names the heads it
+ * was shown; a head that moved refuses it. Only a line that offers it counts. There is NO second way to update: a task blocked at the merge wait because Rovara asked first (or gave up) is let go on by the Retry of that block
+ * (`goAheadOnBranchSync`); any other task records the ask on its tracking row (`askForSync`, the same ask the Merge press makes) and the tracking pass is woken, so the existing deciders do the update with every rule they have
+ * (the head Rovara recorded, a person's push wins, the day backstop, a base whose required checks fail). The ask is audited before anything is changed.
+ */
+async function pressUpdate(input: HostedMergeInput, task: TaskRecord, basis: Basis): Promise<BrokerResponse> {
+  const parsed = UpdateBodySchema.safeParse(bodyOf(input.request));
+  if (!parsed.success) throw agentXError("CONFIG_INVALID", HOSTED_MERGE_WORDS.updateBody);
+  const found = await branchStatusesOf(input, task);
+  const named = parsed.data.expectedHeads.map((head) => found.find((entry) => entry.repositoryId === head.repositoryId && entry.number === head.number && entry.headSha === head.headSha));
+  if (named.some((entry) => entry === undefined)) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.updateMoved);
+  if (!named.some((entry) => entry?.status.updateNow === true)) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.nothingToUpdate);
+  const { companyId, principal, flow } = input;
+  const now = input.now();
+  try {
+    await input.audit.record({
+      eventId: `${MERGE_UPDATE_PRESSED_AUDIT}:${companyId}:${task.taskId}:${randomUUID()}`, companyId, at: new Date(now).toISOString(),
+      actor: { type: "person", id: principal.personId }, action: MERGE_UPDATE_PRESSED_AUDIT, subject: { type: "task", id: task.taskId },
+      details: { basis, pullRequests: named.map((entry) => ({ repository: entry!.repositoryId, number: entry!.number })) },
+    });
+  } catch {
+    throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.notRecorded);
+  }
+  if (!(await goAheadOnBranchSync(flow, task.taskId))) {
+    await askForSync(flow.store, task.taskId, now);
+    await wakeMergeTrackingForPerson(flow.store, task.taskId, now);
+  }
+  return json(200, { status: "UPDATE_REQUESTED", pullRequests: named.map((entry) => ({ repositoryId: entry!.repositoryId, number: entry!.number })) });
+}
+
 /** One request on the hosted Merge path (`isHostedMergePath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerResponse> {
   try {
-    const match = HOSTED_MERGE_PATH.exec(input.path);
+    const updating = HOSTED_UPDATE_PATH.exec(input.path);
+    const match = updating ?? HOSTED_MERGE_PATH.exec(input.path);
     if (match === null) throw routeNotServed();
     const taskId = match[1]!;
     const pressing = input.request.method === "POST";
     if (!pressing && input.request.method !== "GET") throw routeNotServed();
-    // WHERE first: a press from anything but the Rovara website is refused before anything is read.
+    if (updating !== null && !pressing) throw routeNotServed();
+    // WHERE first: a press comes only from the Rovara website; anything else is refused before anything is read.
     if (pressing && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
     const wiring = input.wiring;
     if (wiring === undefined) throw agentXError("NOT_FOUND", HOSTED_MERGE_WORDS.notSetUp);
@@ -242,11 +311,13 @@ export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerR
     if (!pressing) {
       await wiring.touch?.(taskId).catch(() => undefined);
       const pullRequests = openPullRequestsOf(task);
-      if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests });
+      const branch = branchLinesOf(await branchStatusesOf(input, task), may !== undefined);
+      if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests, branch });
       const view = await readinessView(input, depsOf(wiring, input.audit), task);
-      return json(200, { mayMerge: true, ...view, pullRequests });
+      return json(200, { mayMerge: true, ...view, pullRequests, branch });
     }
     if (may === undefined) throw agentXError("FORBIDDEN", HOSTED_MERGE_WORDS.notAllowed);
+    if (updating !== null) return await pressUpdate(input, task, may);
     return await press(input, wiring, taskId, may);
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);

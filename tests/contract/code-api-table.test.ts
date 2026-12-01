@@ -31,10 +31,11 @@ describe("the one route table", () => {
     // PACKAGE-KEY-WIRING: one developer row for "Skip for now", POST /v1/dev/projects/{project}/environment/session/skip, after the session stop row (195 became 196 with NETWORK-B merged first).
     // SAVE: four developer rows (a repository's revisions and restore, the project's builds read and Rebuild now), after the addresses rows (196 became 200).
     // SECRETS: three developer rows for a project's secrets, GET /v1/dev/projects/{project}/secrets and PUT/DELETE .../secrets/{name}, after SAVE's rows (200 became 203).
+    // PR-SYNC-2: one app row for "Update now", POST /v1/app/tasks/{taskId}/merge/update, after the merge press row (103 became 104). Only its scope: no schema, no version bump.
     // SETUP-AGENT-REMOVAL: one developer row (PUT .../setup-status/eval-none) and nineteen app rows (the old setup agent: start, view, stop, confirm, discard, decide, updates x3, limits x2, the setup-check rows x3 and the eval card, approve, wrapper, decide and health rows) are deleted, and one app row is added: POST .../ci-eval-check/approve, after the eval check's PUT (203/121 became 202/103 on top of the batch's rows). The address list's two rows stay: GET .../setup-agent/journal and POST .../setup-agent/host-decide (NETWORK-B Allow, live on prod)..
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 103]);
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 104]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("75486f79d599e61c2d84cf88ef55d90a4692208c86713cd5857bb8e2388ebfcf");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("6c290a100e0cdd2a9ca34c40cbf37bdaf32b0ae0ab04d61070b15f53e368d780");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("e0baa06e74c970bf93b3df4169f54b6ab017f745fb3badccd369a535208bde57");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

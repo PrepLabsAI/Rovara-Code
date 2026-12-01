@@ -18,6 +18,7 @@ import {
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
 import { branchSyncRequestId, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
+import { noteConflictFiles } from "../branch-sync/branch-note.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
 import { riskFromFiles } from "./changed-files.js";
 import { requireRepositoryKey } from "../merge/repository-key.js";
@@ -407,6 +408,10 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     kind, orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at: now, text: text.slice(0, 500),
     pullRequests: [{ repository: marker.repositoryId, number: marker.number, url: pullRequest.url }],
   }, n);
+  // PR-SYNC-2: the files a conflict named are kept for the card's line ("Conflicts with main in 2 files. Needs you: a.ts, b.ts."), for the head that conflicted. Best effort.
+  if (reported?.conflicts !== undefined && (outcome.kind === "conflict" || outcome.kind === "stopped" || outcome.kind === "asked")) {
+    await noteConflictFiles(deps.store, task.taskId, { repositoryId: marker.repositoryId, number: marker.number, head: binding.expectedHeadCommit, paths: reported.conflicts });
+  }
   let committed: boolean;
   // A merge that ends without being recorded (nothing pushed, a failed or lost run with no merge on the host, a stop): the pull request's record goes back to the head Rovara had, so a head it did not
   // accept is not read as its own. A merge the host shows with the right parents is recorded whatever the run's status: it is a new candidate that is checked and reviewed again (decision 67b).

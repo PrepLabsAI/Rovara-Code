@@ -12,9 +12,6 @@
 import {
   BRANCH_SYNCS_PER_DAY_MAX,
   BRANCH_WORKFLOW_FILES_MESSAGE,
-  BRANCH_SYNC_IDLE_DAYS,
-  BRANCH_SYNC_PENDING_WAIT_MINUTES,
-  BRANCH_SYNC_QUIET_MINUTES,
   baseBranchFailingMessage,
   branchConflictAskMessage,
   branchSyncGiveUpMessage,
@@ -40,6 +37,7 @@ import {
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
 import { HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
+import { HOLD_LINES, baseWords } from "./branch-status.js";
 import { BOUNDED_HOLDS, SYNC_HOLD_MAX_MS, baseFactsOf, holdOnSync, isAsked, isIdle, runningSyncItem, type BaseFacts, type SyncHold } from "./sync-rules.js";
 import { createHash } from "node:crypto";
 
@@ -68,9 +66,10 @@ export function bumpSyncs(syncs: MergeTrackingItem["syncs"], now: number): Merge
  * Whether to merge the base into a branch that is behind it: only when GitHub says the base requires up-to-date branches (`behindRequired`, its `mergeable_state` of `behind`; a branch that is
  * merely a commit behind a base that does not care is left alone), a person's approval counts (an approval none counts needs no up-to-date branch yet), and today's merges are not used up.
  */
-export function decideBranchSync(input: { item: Pick<MergeTrackingItem, "branch" | "review" | "approval" | "syncs">; behindRequired: boolean; now: number }): "sync" | "none" {
+export function decideBranchSync(input: { item: Pick<MergeTrackingItem, "branch" | "review" | "approval" | "syncs">; behindRequired: boolean; now: number; asked?: boolean | undefined }): "sync" | "none" {
   const { item } = input;
-  if (item.branch !== "behind" || !input.behindRequired || item.review !== "approved" || item.approval === undefined) return "none";
+  // A person's own ask ("Update now", PR-SYNC-2) needs no counted approval: they chose to update at once.
+  if (item.branch !== "behind" || !input.behindRequired || (input.asked !== true && (item.review !== "approved" || item.approval === undefined))) return "none";
   return syncsToday(item.syncs, input.now) < BRANCH_SYNCS_PER_DAY_MAX ? "sync" : "none";
 }
 
@@ -78,11 +77,11 @@ export function decideBranchSync(input: { item: Pick<MergeTrackingItem, "branch"
  * What to do about a branch that conflicts with its base: try the merge (the worker finds the conflicting files and a build round resolves them) while conflict rounds are left; ask first when the
  * agent is set to suggest; stop when the rounds are used up (the stop and the ask need no machine, so they do not wait for the day's count); wait when today's merges are used up.
  */
-export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "fixRounds" | "conflictApproved">; autonomy: Autonomy; now: number }): "sync" | "ask" | "stop" | "none" {
+export function decideConflict(input: { item: Pick<MergeTrackingItem, "branch" | "syncs" | "headSha">; workflow: Pick<WorkflowSnapshot, "fixRounds" | "conflictApproved">; autonomy: Autonomy; now: number; asked?: boolean | undefined }): "sync" | "ask" | "stop" | "none" {
   if (input.item.branch !== "conflicted") return "none";
   if (workflowFixRoundsLeft(input.workflow, "conflict") === 0) return "stop";
-  // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on. (Asking uses no machine, so it does not wait for the day.)
-  if (input.autonomy === "suggest" && input.workflow.conflictApproved?.includes(input.item.headSha) !== true) return "ask";
+  // With the agent set to suggest a conflict is asked about before any machine or paid round, never left silent; a person's go-ahead for this head lets it go on, and so does their standing "Update now" (PR-SYNC-2). (Asking uses no machine, so it does not wait for the day.)
+  if (input.autonomy === "suggest" && input.workflow.conflictApproved?.includes(input.item.headSha) !== true && input.asked !== true) return "ask";
   return syncsToday(input.item.syncs, input.now) < BRANCH_SYNCS_PER_DAY_MAX ? "sync" : "none";
 }
 
@@ -297,17 +296,6 @@ async function softly<T>(read: (() => Promise<T>) | undefined, fallback: T): Pro
   }
 }
 
-/** What is said on the task when a hold begins: the kind of line (a wait or a stop that needs someone) and its words. A queue is not a wait: nothing is said. Fixed words; the base's name is the only thing put in. */
-const HOLD_LINES: Readonly<Record<SyncHold, { kind: "fixing" | "stuck"; words: (base: string, asked: boolean) => string } | undefined>> = {
-  merge_queue: undefined,
-  idle: { kind: "stuck", words: () => `Paused: nobody has touched this pull request for ${String(BRANCH_SYNC_IDLE_DAYS)} days. Rovara updates the branch again as soon as someone does.` },
-  base_failing: { kind: "stuck", words: (base, asked) => `${baseBranchFailingMessage(base)}${asked ? " Rovara won't update this branch onto a base that fails its required checks." : " Rovara waits for it to pass."}` },
-  base_action_required: { kind: "stuck", words: (base) => `A check on ${base} waits for someone to approve it, so Rovara is not updating this branch yet.` },
-  base_pending: { kind: "fixing", words: (base) => `${base} is still running its checks. Rovara waits up to ${String(BRANCH_SYNC_PENDING_WAIT_MINUTES)} minutes for them, then updates the branch anyway.` },
-  base_busy: { kind: "fixing", words: (base) => `${base} changed a moment ago. Rovara fixes the conflict once it has been quiet for ${String(BRANCH_SYNC_QUIET_MINUTES)} minutes.` },
-  repository_busy: { kind: "fixing", words: () => "Other branches in this repository are being updated. This one is next." },
-};
-
 /** The number a hold's line is kept under: the same task, pull request, head and hold are said once. */
 const holdNumber = (context: MergeActionContext, hold: SyncHold): number =>
   Number.parseInt(createHash("sha256").update(`${context.taskId}\n${context.repositoryId}\n${String(context.pullRequestNumber)}\n${context.headSha}\n${hold}`).digest("hex").slice(0, 6), 16) % 1_000_000;
@@ -371,7 +359,7 @@ async function holdNotice(input: MergeActionInput, reason: BranchSyncReason, hol
   const n = holdNumber(context, hold);
   if (await softly(() => context.holdSaidAt?.(line.kind, n) ?? Promise.resolve(undefined), undefined) !== undefined) return undefined;
   const at = iso(input.now);
-  const base = redactText(input.item.baseBranch).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 80);
+  const base = baseWords(input.item.baseBranch);
   // The workflow is handed back as it is: the pass writes the line in its one transaction and changes nothing else.
   return { slot: reason === "conflict" ? "conflict" : "sync", workflow: input.workflow, steps: [], milestones: [{ n, milestone: { ...milestone(context, at, line.words(base, askedFor(input, reason))), kind: line.kind } }] };
 }
@@ -379,13 +367,16 @@ async function holdNotice(input: MergeActionInput, reason: BranchSyncReason, hol
 /** Starts the merge, or says why not. */
 async function startOrHold(input: MergeActionInput, reason: BranchSyncReason): Promise<MergeActionRequest | undefined> {
   const hold = await holdOf(input, reason);
+  // The card's line says what holds the update while it stands (PR-SYNC-2); the pass keeps it beside the tracking row.
+  input.context?.noteHold?.(hold === "backstop" ? undefined : hold);
   if (hold === "backstop") return undefined;
   return hold === undefined ? begin(input, reason) : holdNotice(input, reason, hold);
 }
 
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
 export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
-  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now });
+  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now, asked: isAsked(input.context?.syncAskedAt, input.now) });
+  if (decision !== "sync") input.context?.noteHold?.(undefined);
   if (decision === "none") {
     // The day's count reads "none" for a used-up day too: that is the backstop, and it is said.
     if (input.item.branch === "conflicted" && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await holdOf(input, "conflict");
@@ -403,11 +394,13 @@ export async function conflictDecider(input: MergeActionInput): Promise<MergeAct
 export async function syncDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
   // A task whose changes need browser or API checks is not brought up to date by Rovara: the merged code is a new candidate that must pass those checks again, and the merge worker exports no
   // source for them. The branch stays behind; merge tracking says so and the person updates it on the code host (or sends the task back). A merge for a conflict still runs: its fix goes through coding, which exports its source.
-  if (input.workflow.e2e?.required === true) return undefined;
-  const decision = decideBranchSync({ item: input.item, behindRequired: input.context?.behindRequired === true, now: input.now });
-  // With the agent set to suggest Rovara changes nothing on its own; a person's Merge press that found the branch behind is their go-ahead for this update.
-  if (input.autonomy === "suggest" && !isAsked(input.context?.syncAskedAt, input.now)) return undefined;
+  if (input.workflow.e2e?.required === true) { input.context?.noteHold?.(undefined); return undefined; }
+  const asked = isAsked(input.context?.syncAskedAt, input.now);
+  const decision = decideBranchSync({ item: input.item, behindRequired: input.context?.behindRequired === true, now: input.now, asked });
+  // With the agent set to suggest Rovara changes nothing on its own; a person's Merge press that found the branch behind (or their "Update now") is their go-ahead for this update.
+  if (input.autonomy === "suggest" && !asked) { input.context?.noteHold?.(undefined); return undefined; }
   if (decision === "none") {
+    input.context?.noteHold?.(undefined);
     if (input.item.branch === "behind" && input.context?.behindRequired === true && input.item.review === "approved" && input.item.approval !== undefined && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await holdOf(input, "behind");
     return undefined;
   }

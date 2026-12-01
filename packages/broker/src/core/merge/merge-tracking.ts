@@ -972,7 +972,10 @@ async function trackOne(
     if (ciWaitsFor.length > 0) noteCiWaits(deps, task, pullRequest.number, status.headRevision);
     let ranOut = false;
     // PR-SYNC-1: what the branch-sync rules need beyond the item (lazy readers; nothing for a branch that is neither behind nor conflicted).
-    const syncFacts = await branchSyncFacts({ store: deps.store, orgId: task.orgId, taskId: task.taskId, repositoryKey, repository: { url }, branch: deciding.branch, baseBranch: deciding.baseBranch, codeHost, scope, budget, reviews: status.reviews, now });
+    const { context: syncFacts, settle: settleBranchNote } = await branchSyncFacts({
+      store: deps.store, orgId: task.orgId, taskId: task.taskId, repositoryKey, repository: { url }, branch: deciding.branch, baseBranch: deciding.baseBranch, codeHost, scope, budget, reviews: status.reviews, now,
+      head: status.headRevision, repositoryId: pullRequest.repositoryId, number: pullRequest.number, behindBy: status.behindBy, behindRequired: status.mergeableState === "behind",
+    });
     const decision = await nextMergeAction(deciding, task.workflow, bound.autonomy, now, {
       ...(ciWaitsFor.length === 0 ? {} : { ciWaitsFor }),
       ...(deps.store.ttlAttribute === undefined ? {} : { ttlAttribute: deps.store.ttlAttribute }), orgId: task.orgId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }),
@@ -988,6 +991,8 @@ async function trackOne(
       noteCapped: () => { ranOut = true; },
     });
     if (ranOut) capped = true;
+    // PR-SYNC-2: the card's line (branch-status.ts) is kept beside the row, best effort.
+    await settleBranchNote();
     if (decision.slot !== "none") action = decision;
     if (unchanged && action === undefined) {
       // Nothing GitHub said changed, but an approval that stood unannounced now counts: the milestone is all there is to write.
