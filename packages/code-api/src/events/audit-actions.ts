@@ -229,6 +229,7 @@ export const CODE_AUDIT_ACTIONS = [
   "task.findings_resolved",
   "task.merge_pressed",
   "task.merge_result",
+  "task.merge_update_pressed",
   "task.pull_request",
   "task.questions_answered",
   "task.second_review_acknowledged",

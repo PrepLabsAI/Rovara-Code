@@ -16,7 +16,7 @@ import {
 
 export type { PullRequestCheck, PullRequestReview, PullRequestStatus } from "../../../github-pull-status.js";
 import { ARTIFACT_ZIP_BYTES_MAX, ZIP_REPORTS_TOTAL_BYTES_MAX, ZIP_REPORT_FILES_MAX, zipReports } from "../../../core/ci-evidence/zip.js";
-import { BASE_CHECKS_MAX, addSeenCheckNames, baseChecksOf, branchHeadCommittedAt, latestCheckRunOf, latestStatusOf, mergeQueueInRules, parseCheckRunFacts, requiredOfBase, recentPullRequestHeads, type BaseChecks, type CheckRunFacts, type LatestCheckRun, type SeenCheckName } from "../../../github-check-facts.js";
+import { BASE_CHECKS_MAX, addSeenCheckNames, baseChecksOf, branchHeadCommittedAt, dismissesStaleInBase, latestCheckRunOf, latestStatusOf, mergeQueueInRules, parseCheckRunFacts, requiredOfBase, recentPullRequestHeads, type BaseChecks, type CheckRunFacts, type LatestCheckRun, type SeenCheckName } from "../../../github-check-facts.js";
 export type { CheckRunFacts, LatestCheckRun, SeenCheckName } from "../../../github-check-facts.js";
 
 /** TE-E0 option A, setup: how many recently updated pull requests' heads the check-name listing reads. */
@@ -1525,7 +1525,7 @@ export class GitHubAppCredentialProvider {
    * branch behind a merge queue (a queue set up through classic branch protection only is not shown by REST, so it reads as no queue). A branch that does not exist, or an answer that does not fit, throws: the caller reads
    * that as "not known" and does not hold the update for it.
    */
-  async getBaseBranchState(repositoryUrl: string, branch: string, scope: GitHubTokenScope, budget?: GithubMergeReadBudget): Promise<{ headRevision: string; committedAt?: string; checks: "passing" | "failing" | "pending" | "action_required" | "none" | "unknown"; checksBasis?: "required" | "all"; mergeQueue?: boolean }> {
+  async getBaseBranchState(repositoryUrl: string, branch: string, scope: GitHubTokenScope, budget?: GithubMergeReadBudget): Promise<{ headRevision: string; committedAt?: string; checks: "passing" | "failing" | "pending" | "action_required" | "none" | "unknown"; checksBasis?: "required" | "all"; mergeQueue?: boolean; dismissesStaleApprovals?: boolean }> {
     if (!GitBranchNameSchema.safeParse(branch).success) throw agentXError("CONFIG_INVALID", "branch name is invalid");
     const provider = this.trackingProvider(budget);
     const repository = await provider.installed(parseGitHubRepository(repositoryUrl), scope);
@@ -1539,7 +1539,8 @@ export class GitHubAppCredentialProvider {
     const rules = await provider.trackingJson(`${root}/rules/branches/${path}`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
     const mergeQueue = rules.status === 200 && rules.tooLarge !== true ? mergeQueueInRules(rules.body) : rulesetsNotOffered(rules) ? false : undefined;
     const verdict = await this.baseHeadChecks(provider, root, sha, token, requiredOfBase(read.body, rules));
-    return { headRevision: sha, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict.checks, ...(verdict.checks === "unknown" ? {} : { checksBasis: verdict.basis }), ...(mergeQueue === undefined ? {} : { mergeQueue }) };
+    const dismisses = dismissesStaleInBase(read.body, rules);
+    return { headRevision: sha, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict.checks, ...(verdict.checks === "unknown" ? {} : { checksBasis: verdict.basis }), ...(mergeQueue === undefined ? {} : { mergeQueue }), ...(dismisses === undefined ? {} : { dismissesStaleApprovals: dismisses }) };
   }
 
   /** The verdict of a base head's checks: every page of its check runs (up to `BASE_CHECKS_MAX`) and of its commit statuses, read at the one commit. A page that cannot be read leaves it `unknown`. */

@@ -68,6 +68,18 @@ async function retryAtMergeWait(deps: TaskFlowDeps, task: TaskRecord, workflow: 
   return true;
 }
 
+/**
+ * PR-SYNC-2: a person's "Update now" on a task blocked at the merge wait because Rovara asked first about a conflict, or gave up bringing the branch up to date: the same go-ahead as the Retry of that block (the same money
+ * check, the same state change and wake), never a second path. False when the task is not blocked that way (the caller then records the ask in the tracking row instead).
+ */
+export async function goAheadOnBranchSync(deps: TaskFlowDeps, taskId: string): Promise<boolean> {
+  const task = await readTask(deps, taskId);
+  const workflow = task?.workflow;
+  if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "BLOCKED" || isCiFixRetryReason(workflow.blockReason) || !workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
+  await requireRoomForOwnerRetry(deps, task, false);
+  return retryAtMergeWait(deps, task, workflow, iso(deps), undefined);
+}
+
 export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;

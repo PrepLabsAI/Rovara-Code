@@ -64,6 +64,8 @@ export class FakeHostModel {
   readonly changeRequests: FakeChangeRequest[] = [];
   /** PR-SYNC-1: branches that merge through the host's merge queue (a test sets them; the base branch state says so). */
   readonly mergeQueueBranches = new Set<string>();
+  /** PR-SYNC-2: branches that say whether they dismiss an approval on new commits (absent: not known). */
+  readonly staleDismissal = new Map<string, boolean>();
   /** Names the target branch requires before a merge. */
   requiredChecks: string[] = [];
   /** TE-B4: the "Rovara" Checks Rovara posted, in order of creation (each update rewrites its entry). */

@@ -239,7 +239,7 @@ describe("PR-SYNC-1: when a sync may start", () => {
     expect(started(await syncDecider(input({ ctx: { readBase: base({ checks: "none" }) } })))).toBe(true);
     const sink = logged();
     const failing = said(await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), log: sink.log } })));
-    expect(failing).toEqual({ kind: "stuck", text: "main is failing its checks. Rovara waits for it to pass." });
+    expect(failing).toEqual({ kind: "stuck", text: "main is failing its checks. Waiting for it to pass." });
     expect(sink.events).toHaveLength(1);
     expect(sink.events[0]).toMatchObject({ event: "branch_sync.held", fields: { hold: "base_failing", reason: "behind", message: "main is failing its checks." } });
     expect(said(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ checks: "failing" }) } }))), "a conflict is not merged onto a red base either").toMatchObject({ kind: "stuck" });
@@ -271,7 +271,7 @@ describe("PR-SYNC-1: when a sync may start", () => {
   it("pauses a pull request nobody touched for 3 days, says so, and reads nothing about the base", async () => {
     let reads = 0;
     const counted: MergeActionContext["readBase"] = async () => { reads += 1; return GREEN_BASE; };
-    expect(said(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS, readBase: counted } })))).toEqual({ kind: "stuck", text: "Paused: nobody has touched this pull request for 3 days. Rovara updates the branch again as soon as someone does." });
+    expect(said(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS, readBase: counted } })))).toEqual({ kind: "stuck", text: "Paused: no activity for 3 days." });
     expect(said(await conflictDecider(input({ itemOverrides: conflicted, ctx: { humanActivityAt: NOW - 3 * DAY_MS - 1, readBase: counted } })))?.kind).toBe("stuck");
     expect(reads, "an idle pull request reads nothing about the base").toBe(0);
     expect(started(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS + 1_000 } })))).toBe(true);
@@ -380,5 +380,54 @@ describe("PR-SYNC-1: when a sync may start", () => {
     expect(request.steps).toHaveLength(1);
     expect(request.steps[0]).toMatchObject({ kind: "put", item: { orgId: ORG, taskId: TASK, number: 7, syncStartedAt: NOW } });
     expect((await syncDecider(input({ ctx: { repositoryKey: undefined } })))!.steps).toEqual([]);
+  });
+});
+
+describe("PR-SYNC-2: the deciders say why an update was held, and Update now is a go-ahead", () => {
+  const MINUTE = 60_000;
+  const DAY_MS = 86_400_000;
+  const noted = (): { noteHold: (hold: string | undefined) => void; calls: Array<string | undefined> } => {
+    const calls: Array<string | undefined> = [];
+    return { calls, noteHold: (hold) => { calls.push(hold); } };
+  };
+  const base = (over: Partial<BaseBranchState> = {}): MergeActionContext["readBase"] => async () => ({ ...GREEN_BASE, ...over });
+
+  it("tells the pass the hold (or that nothing holds the update) every time it decides", async () => {
+    const sink = noted();
+    await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), noteHold: sink.noteHold } }));
+    expect((await syncDecider(input({ ctx: { noteHold: sink.noteHold } })))?.dispatch?.kind).toBe("SYNC");
+    await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS, noteHold: sink.noteHold } }));
+    // Nothing due (no approval), and the agent set to suggest: nothing holds an update that is not due.
+    await syncDecider(input({ itemOverrides: { review: "requested", approval: undefined }, ctx: { noteHold: sink.noteHold } }));
+    await syncDecider(input({ autonomy: "suggest", ctx: { noteHold: sink.noteHold } }));
+    expect(sink.calls).toEqual(["base_failing", undefined, "idle", undefined, undefined]);
+  });
+
+  it("tells the pass the hold of a conflict too, and clears it when the conflict is only asked about", async () => {
+    const sink = noted();
+    const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
+    await conflictDecider(input({ itemOverrides: conflicted, ctx: { humanActivityAt: NOW - 3 * DAY_MS, noteHold: sink.noteHold } }));
+    await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", ctx: { noteHold: sink.noteHold } }));
+    expect(sink.calls).toEqual(["idle", undefined]);
+  });
+
+  it("lets Update now sync a branch that is behind with no counted approval, under suggest, through a pause and a red optional check", async () => {
+    const press = { syncAskedAt: NOW - MINUTE, humanActivityAt: NOW - 9 * DAY_MS, readBase: base({ checks: "failing", checksBasis: "all" }) };
+    const unapproved = { review: "requested" as const, approval: undefined };
+    expect((await syncDecider(input({ autonomy: "suggest", itemOverrides: unapproved, ctx: press })))?.dispatch?.kind).toBe("SYNC");
+    // Without the ask the same branch is left alone.
+    expect(await syncDecider(input({ autonomy: "suggest", itemOverrides: unapproved, ctx: { ...press, syncAskedAt: undefined } }))).toBeUndefined();
+  });
+
+  it("a standing ask does not start a paid conflict fix under suggest: it still asks, whatever the ask's age or head (the Retry of the ask is the go-ahead, with its own money check)", async () => {
+    const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
+    for (const ctx of [{}, { syncAskedAt: NOW - MINUTE }]) {
+      const asked = await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", ctx }));
+      expect(asked?.workflow.state, "asks first").toBe("BLOCKED");
+      expect(asked?.dispatch).toBeUndefined();
+    }
+    // The go-ahead the Retry writes (per head) does start it.
+    const approved = await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", workflow: waiting({ conflictApproved: [HEAD_A] }) }));
+    expect(approved?.dispatch?.kind).toBe("SYNC");
   });
 });

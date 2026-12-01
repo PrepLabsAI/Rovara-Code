@@ -19,19 +19,26 @@ export async function touchHumanActivity(store: Store, taskId: string, at: numbe
 }
 
 /**
- * A person asked for the branch to be brought up to date (the Merge press found it behind): a touch, and a standing ask (`syncAskedAt`, only grows) that automatic waits do not hold and that "suggest" counts as the go-ahead
- * for. Best effort.
+ * A person asked for the branch to be brought up to date (the Merge press found it behind, or "Update now"): a touch, and a standing ask (`syncAskedAt`, only grows) that automatic waits do not hold and that "suggest" counts as
+ * the go-ahead for a clean update (never for a paid conflict fix: that has its own ask and its own money check). Best effort for the press that found the branch behind; "Update now" reads the answer: TRUE only when the ask is
+ * on the row after this (written now, or already there at or after `at`), FALSE when the row is not there, a write failed or lost its race twice.
  */
-export async function askForSync(store: Store, taskId: string, at: number): Promise<void> {
+export async function askForSync(store: Store, taskId: string, at: number): Promise<boolean> {
   await touchHumanActivity(store, taskId, at);
   const key = recoveryRowKey(taskId);
-  try {
-    const row = await store.get(key);
-    if (row === undefined || row["kind"] !== "tracking") return;
-    const prior = typeof row["syncAskedAt"] === "number" ? row["syncAskedAt"] : undefined;
-    if (prior !== undefined && prior >= at) return;
-    await store.update({ key, ops: [change.set("syncAskedAt", at)], condition: when.and(when.present(), when.eq("kind", "tracking"), prior === undefined ? when.notExists("syncAskedAt") : when.eq("syncAskedAt", prior)) });
-  } catch { /* best effort: the Merge press still wakes the pass */ }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const row = await store.get(key);
+      if (row === undefined || row["kind"] !== "tracking") return false;
+      const prior = typeof row["syncAskedAt"] === "number" ? row["syncAskedAt"] : undefined;
+      if (prior !== undefined && prior >= at) return true;
+      const result = await store.update({ key, ops: [change.set("syncAskedAt", at)], condition: when.and(when.present(), when.eq("kind", "tracking"), prior === undefined ? when.notExists("syncAskedAt") : when.eq("syncAskedAt", prior)) });
+      if (result.applied) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /** The reviews a pass has read, as far as a touch is judged by them. */
