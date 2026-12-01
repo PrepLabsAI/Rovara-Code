@@ -66,6 +66,7 @@ export const INSTALL_AWS_HOSTS: ReadonlyArray<{ host: (region: string, account?:
   { host: (r) => `ssm.${r}.amazonaws.com`, why: "settings parameters" },
   { host: (r) => `ec2messages.${r}.amazonaws.com`, why: "Systems Manager agent's command channel: Image Builder runs the machine image bake and test through it (INFRA-BETA-1130: blocked, the bake never started)" },
   { host: (r) => `ssmmessages.${r}.amazonaws.com`, why: "Systems Manager agent's session channel (Session Manager, Image Builder's command output)" },
+  { host: (r) => `imagebuilder.${r}.amazonaws.com`, why: "Image Builder's task runner (AWSTOE) on the build and test machines downloads the machine image component from it (INFRA-BETA-1130: blocked, the bake failed before any step)" },
   { host: (r) => `ec2.${r}.amazonaws.com`, why: "worker instances (reaper, reconciler, the dispatcher's machine check before each worker POST)" },
   { host: (r) => `states.${r}.amazonaws.com`, why: "Step Functions (provisioner, deleter, dispatcher)" },
   { host: (r) => `lambda.${r}.amazonaws.com`, why: "Lambda API (dispatcher, reconciler)" },

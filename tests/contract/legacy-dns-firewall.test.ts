@@ -89,9 +89,9 @@ describe("the legacy production install's DNS firewall", () => {
 
 describe("the Systems Manager agent's channels (INFRA-BETA-1130)", () => {
   // In block mode the beta machine image bake never started: the build machine's agent asked ec2messages 278 times and got NXDOMAIN, so Image Builder's command stayed Pending.
-  it("allows the agent's two message endpoints of the install's region, as exact names", () => {
+  it("allows the agent's two message endpoints and Image Builder's own endpoint of the install's region, as exact names", () => {
     const list = installAwsAllowDomains("us-east-1");
-    expect(list).toEqual(expect.arrayContaining(["ssm.us-east-1.amazonaws.com", "ec2messages.us-east-1.amazonaws.com", "ssmmessages.us-east-1.amazonaws.com"]));
+    expect(list).toEqual(expect.arrayContaining(["ssm.us-east-1.amazonaws.com", "ec2messages.us-east-1.amazonaws.com", "ssmmessages.us-east-1.amazonaws.com", "imagebuilder.us-east-1.amazonaws.com"]));
     expect(installAwsAllowDomains("eu-west-1")).toEqual(expect.arrayContaining(["ec2messages.eu-west-1.amazonaws.com", "ssmmessages.eu-west-1.amazonaws.com"]));
     expect(list.filter((name) => /messages\./u.test(name)).every((name) => !name.startsWith("*"))).toBe(true);
   });
