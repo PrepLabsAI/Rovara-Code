@@ -8,9 +8,6 @@
   "contracts/shared/eval-authority-developer-id.v1.json": [
     "shared"
   ],
-  "contracts/shared/model-gateway-token.v1.json": [
-    "shared"
-  ],
   "contracts/shared/offered-agent-models.v1.json": [
     "shared"
   ],

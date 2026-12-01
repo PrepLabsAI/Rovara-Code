@@ -1,5 +1,7 @@
-// #1478 phase 2, point 3: the gateway stack records the Code commit it was deployed from as its own DeployedCodeSha output. The output adds no resource, and without the context
+// #1478 phase 2, point 3: the gateway stack records the Code commit it was deployed from as its own DeployedCodeSha output, and the gateway-client package version its image holds
+// as GatewayClientVersion (the release guard: Cloud's release stops, "ship the Code release first", when its gateway-client is newer than the live gateway's). The output adds no resource, and without the context
 // (a hand deploy, every pinned template) the template is what it was. The Cloud sha is not recorded here any more (Cloud's live sha is read from Cloud's web stack only).
+import { readFileSync } from "node:fs";
 import type { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
@@ -10,6 +12,7 @@ import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY } from "..
 const CODE_SHA_CONTEXT_KEY = "rovaraCodeSha";
 const DEPLOYED_CODE_SHA_OUTPUT = "DeployedCodeSha";
 const GATEWAY_SERVICE_ARN_OUTPUT = "ServiceArn";
+const GATEWAY_CLIENT_VERSION_OUTPUT = "GatewayClientVersion";
 
 interface Template_ { Resources: Record<string, unknown>; Outputs?: Record<string, { Value: unknown; Description?: string }>; Parameters?: Record<string, unknown> }
 const CODE = "c".repeat(40);
@@ -24,7 +27,14 @@ describe("the gateway's DeployedCodeSha output", () => {
     expect(stamped.Outputs?.[DEPLOYED_CODE_SHA_OUTPUT]).toMatchObject({ Value: CODE });
     expect(stamped.Outputs?.[GATEWAY_SERVICE_ARN_OUTPUT]).toBeDefined();
     const added = Object.keys(stamped.Outputs ?? {}).filter((name) => !(name in (plain.Outputs ?? {}))).sort();
-    expect(added).toEqual([DEPLOYED_CODE_SHA_OUTPUT, GATEWAY_SERVICE_ARN_OUTPUT]);
+    expect(added).toEqual([DEPLOYED_CODE_SHA_OUTPUT, GATEWAY_CLIENT_VERSION_OUTPUT, GATEWAY_SERVICE_ARN_OUTPUT]);
+  });
+
+  it("records the gateway-client version of the tree it is built from (the package manifest's own version), beside the commit, and only then", () => {
+    const version = (JSON.parse(readFileSync("packages/gateway-client/package.json", "utf8")) as { version: string }).version;
+    expect(stamped.Outputs?.[GATEWAY_CLIENT_VERSION_OUTPUT]).toMatchObject({ Value: version });
+    expect(plain.Outputs?.[GATEWAY_CLIENT_VERSION_OUTPUT]).toBeUndefined();
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/u);
   });
 
   it("changes no resource, parameter or rule: the templates are equal apart from the outputs", () => {
