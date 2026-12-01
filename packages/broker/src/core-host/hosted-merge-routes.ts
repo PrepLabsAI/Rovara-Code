@@ -266,11 +266,11 @@ const branchLinesOf = (found: Awaited<ReturnType<typeof branchStatusesOf>>, mayP
  * PR-SYNC-2: the gates the Merge press applies to the TASK, applied to "Update now" too (the words are the readiness view's): a closed or released task, and a task held on an open scope question, are not updated by Rovara.
  * Undefined when the task allows it.
  */
-async function updateGateOf(input: HostedMergeInput, wiring: HostedMergeWiring, record: TaskRecord): Promise<string | undefined> {
+async function updateGateOf(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord): Promise<string | undefined> {
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return M.changing;
   if (task.closedAt !== undefined || task.releasedAt !== undefined) return M.taskClosed;
-  return (await scopeHoldOf({ store: depsOf(wiring, input.audit).store }, task)) ? SCOPE_HELD : undefined;
+  return (await scopeHoldOf({ store: deps.store }, task)) ? SCOPE_HELD : undefined;
 }
 
 const UpdateBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS) }).strict();
@@ -284,7 +284,7 @@ const UpdateBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).ma
 async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, basis: Basis): Promise<BrokerResponse> {
   const parsed = UpdateBodySchema.safeParse(bodyOf(input.request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", HOSTED_MERGE_WORDS.updateBody);
-  const gate = await updateGateOf(input, wiring, task).catch(() => HOSTED_MERGE_WORDS.unavailable);
+  const gate = await updateGateOf(input, depsOf(wiring, input.audit), task).catch((error: unknown) => (error instanceof AgentXError ? error.message.slice(error.code.length + 2) : HOSTED_MERGE_WORDS.unavailable));
   if (gate !== undefined) throw agentXError("MERGE_NOT_READY", gate);
   const found = await branchStatusesOf(input, task);
   const named = parsed.data.expectedHeads.map((head) => found.find((entry) => entry.repositoryId === head.repositoryId && entry.number === head.number && entry.headSha === head.headSha));
@@ -313,10 +313,11 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
 async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, may: Basis | undefined): Promise<BrokerResponse> {
   await wiring.touch?.(task.taskId).catch(() => undefined);
   const pullRequests = openPullRequestsOf(task);
-  const gate = may === undefined ? undefined : await updateGateOf(input, wiring, task).catch(() => HOSTED_MERGE_WORDS.unavailable);
-  const branch = branchLinesOf(await branchStatusesOf(input, task), may !== undefined && gate === undefined);
-  if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests, branch });
-  const view = await readinessView(input, depsOf(wiring, input.audit), task);
+  if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests, branch: branchLinesOf(await branchStatusesOf(input, task), false) });
+  const deps = depsOf(wiring, input.audit);
+  const gate = await updateGateOf(input, deps, task).catch(() => HOSTED_MERGE_WORDS.unavailable);
+  const branch = branchLinesOf(await branchStatusesOf(input, task), gate === undefined);
+  const view = await readinessView(input, deps, task);
   return json(200, { mayMerge: true, ...view, pullRequests, branch });
 }
 
