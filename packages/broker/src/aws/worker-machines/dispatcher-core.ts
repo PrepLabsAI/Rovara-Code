@@ -249,7 +249,7 @@ export interface DispatcherCoreInputs {
    * AI-STORES V3-4 round 4: the host names of the customer's own AI addresses for one project (the project's own address and the company's Coding AI address), read from the model gateway for each invocation
    * (core-host/endpoint-hosts-http.ts). The egress policy then refuses them to the project's sandboxes in every phase. A reader that throws sends that invocation restricted with the base list only. Absent: nothing is added.
    */
-  endpointHosts?: (companyId: OrgId) => ((project: string) => Promise<readonly string[]>) | undefined;
+  endpointHosts?: (companyId: OrgId, env: NodeJS.ProcessEnv) => ((project: string) => Promise<readonly string[]>) | undefined;
   log: (entry: Record<string, unknown>) => void;
   now?: () => Date;
 }
@@ -326,7 +326,7 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
         // The gateway's origin goes to a hosted worker with an eval request (the worker has no setting of its own), only where the gateway is configured (the same checked origin the model route uses); otherwise nothing is sent.
         ...evalGatewayOf(env, modelAccess),
         // The customer's own AI addresses are refused to the project's sandboxes by name (AI-STORES V3-4 round 4): only where the deployment gave a reader.
-        ...gatewayHostsOf(inputs.endpointHosts?.(companyId)),
+        ...gatewayHostsOf(inputs.endpointHosts?.(companyId, env)),
         // The broker's switch controls whether it writes fresh validation rows. The dispatcher always uses a fresh row when present and otherwise its configured default.
         stepModels: dispatcherStoredAgentModelChoice({ store: registry.require("storage"), companyId, now: () => now().getTime(), defaultRoute: async () => modelAccess?.route(), log: inputs.log }),
         ...(learned === null || learned === undefined ? {} : { learned }),

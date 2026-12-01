@@ -513,9 +513,9 @@ export const handler = withCoreDispatch(workflowHandler, {
         },
         // AI-STORES V3-4 round 4: where the install gives the dispatcher the task key (TASK_TOKEN_KEY_ARN, with the right to sign) and the gateway's address, each invocation reads the host names of the project's own AI addresses from the gateway,
         // so no sandbox of the project can reach them. Without the key in its environment nothing is read (as before).
-        endpointHosts: (companyId) => {
-          const settings = gatewayModelAccessFromEnvironment(process.env);
-          const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration));
+        endpointHosts: (companyId, env) => {
+          const settings = gatewayModelAccessFromEnvironment(env);
+          const tokens = settings === undefined ? undefined : taskTokensFromEnvironment(env, new KMSClient(awsClientConfiguration));
           return settings === undefined || tokens === undefined ? undefined : endpointHostsReader({ gatewayUrl: settings.gatewayUrl, issuer: tokens.issuer, signer: tokens.signer }, companyId);
         },
         log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "dispatcher", ...entry })}\n`); }, // one JSON line on stderr, as logDispatchFailure's fallback (fixed fields only)
