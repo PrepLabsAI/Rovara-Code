@@ -234,8 +234,6 @@ describe("releaseMachineImageStep (what release-production.ts calls)", () => {
     expect(chain).toMatch(/\.catch\(\(error: unknown\) => process\.stdout\.write\(`\\nMACHINE-IMAGE-NOT-BAKED: /u);
     expect(chain).not.toMatch(/throw /u);
     // Nothing of the step runs before the chain: no describeStack or boot.sh read for it above.
-    // INFRA-BETA-1130: the release's own executor build (releaseExecutorImage) reads the parameter from the runtime description it already holds, and the runtime deploy passes it; neither is this
-    // step's read. What must not happen above the chain is the step's own reads: the verifier pin or a fresh describe-stacks of the executor parameter.
-    expect(source.slice(0, at)).not.toMatch(/verifierImageOf\(|readExecutorImage|describeStack\([^)]*\), "ExecutorImageUri"/u);
+    expect(source.slice(0, at)).not.toMatch(/verifierImageOf\(|"ExecutorImageUri"/u);
   });
 });

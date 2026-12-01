@@ -2,7 +2,7 @@
 // The per-machine gate (the egress gateway on each worker host) resolves a project's names itself.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { EGRESS_RESOLVER_ADDRESSES } from "../../packages/contracts/src/egress-policy.js";
+import { EGRESS_REFUSED_PORTS, EGRESS_RESOLVER_ADDRESSES } from "../../packages/contracts/src/egress-policy.js";
 
 const root = new URL("../../", import.meta.url);
 const text = (path: string): string => readFileSync(new URL(path, root), "utf8");
@@ -12,6 +12,16 @@ describe("the per-machine gate never touches the shared DNS firewall (the guard 
     for (const path of ["packages/contracts/src/egress-policy.ts", "packages/contracts/src/egress-gateway-source.ts", "packages/worker/src/sandbox-egress-policy.ts"]) {
       expect(text(path), path).not.toMatch(/agent-dns-firewall|aws-cdk-lib|route53resolver|ProjectAllowListId/u);
     }
+  });
+});
+
+// INFRA-BETA-1130: the gateway answers the other common ports with words, but the sandbox wall let only 53, 80 and 443 reach it, so on beta `github.com:22` from a sandbox gave nothing for 10 s instead of the words.
+describe("the sandbox wall lets the sandbox reach the gateway's refused-port listeners", () => {
+  it("the host wall's list is the contract's, every one is accepted to the gateway beside 80 and 443, and the restore unit carries the list", () => {
+    const script = text("packages/worker/ec2/sandbox-egress.sh");
+    expect(script).toContain(`readonly SE_REFUSED_PORTS="${EGRESS_REFUSED_PORTS.join(" ")}"`);
+    expect(script).toContain('for port in 80 443 $SE_REFUSED_PORTS; do se_rule iptables DOCKER-USER -i rvs+ -o rvs+ -d "$SE_INNER_IP/32" -p tcp --dport "$port" -j ACCEPT || return 1; done');
+    expect(script).toMatch(/SE_REFUSED_PORTS="%s"\\n' [^\n]*"\$SE_REFUSED_PORTS"/u);
   });
 });
 
