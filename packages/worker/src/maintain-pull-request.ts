@@ -1,5 +1,5 @@
 import { assertPushCarriesNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
-import { lstat, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
   workingBranchName,
@@ -14,6 +14,7 @@ import {
   type PullRequestLifecycleResult,
 } from "@agentx/contracts";
 import { AGENTX_GIT_EMAIL, AGENTX_GIT_NAME } from "./git.js";
+import { commitLock, lockIn, openDirectory, readFileIn, releaseLock, type DirectoryLock, type HeldDirectory } from "./candidate-fs.js";
 import { assertCredentialFreeRemote, type GitCredential } from "./git-auth.js";
 import { assertWorkspaceIsPlain, runIsolatedGit, withIsolatedRepository } from "./isolated-repository.js";
 import type { PullRequestUpdateSink } from "./callback-client.js";
@@ -29,6 +30,8 @@ import type { DevcontainerCli } from "./devcontainer.js";
 const MAX_GIT_OUTPUT = 1_048_576;
 /** The most a regenerated lockfile may be (the bytes are read into the worker). */
 const MAX_LOCKFILE_BYTES = 64 * 1024 * 1024;
+/** The most an index may be when it is read for comparing (the worker's own limit for copying it). */
+const INDEX_LIMIT_BYTES = 512 * 1024 * 1024;
 type MaintainInvocation = Extract<WorkerInvocation, { kind: "maintain" }>;
 
 /**
@@ -105,11 +108,56 @@ export async function lockfileLocationIsPlain(repositoryPath: string, path: stri
   return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
 }
 
+let lockfileReadHook: ((absolutePath: string) => Promise<void>) | undefined;
+/** For tests: called right before a listed file is read, to swap it the way a process left running in a devcontainer could. Returns the way back. */
+export function lockfileReadHookForTests(hook: (absolutePath: string) => Promise<void>): () => void {
+  lockfileReadHook = hook;
+  return () => { lockfileReadHook = undefined; };
+}
+
+/**
+ * The bytes of one listed file, read without ever following a link: the directories on the way are opened one by one without following a symbolic link and the file is opened with O_NOFOLLOW, as a regular file within a size limit
+ * (candidate-fs.ts). A check made earlier by path (lockfileLocationIsPlain) cannot cover a process the command left running in a devcontainer, which can swap the file or a directory for a link between the check and the read.
+ * Undefined when anything on the way is not plain or the file is missing or too big.
+ */
+async function readListedFile(workTree: string, path: string): Promise<Buffer | undefined> {
+  const parts = path.split("/");
+  let directory: HeldDirectory | undefined;
+  try {
+    directory = await openDirectory(join(workTree, ...parts.slice(0, -1)));
+    await lockfileReadHook?.(join(workTree, ...parts));
+    return await readFileIn(directory, parts.at(-1) ?? "", MAX_LOCKFILE_BYTES);
+  } catch {
+    return undefined;
+  } finally {
+    await directory?.close().catch(() => undefined);
+  }
+}
+
 /** The bytes of the workspace's index as they are now: the worker's own git calls keep it, and a command that ran in the workspace must not have changed it. */
-async function indexSnapshot(repositoryPath: string): Promise<{ path: string; bytes: Buffer | undefined }> {
+async function indexSnapshot(repositoryPath: string): Promise<{ gitDirectory: string; bytes: Buffer | undefined }> {
   const gitDirectory = await withIsolatedRepository(repositoryPath, "read", {}, async (repository) => repository.layout.gitDirectory);
-  const path = join(gitDirectory, "index");
-  return { path, bytes: await readFile(path).catch(() => undefined) };
+  const directory = await openDirectory(gitDirectory);
+  try {
+    // Read without following a link (a process left running by the command could have swapped `index` for one).
+    return { gitDirectory, bytes: await readFileIn(directory, "index", INDEX_LIMIT_BYTES) };
+  } finally {
+    await directory.close().catch(() => undefined);
+  }
+}
+
+/** Puts the saved index back through `index.lock` and a rename, as the worker's own git calls do: a link left at `index` is replaced, never written through. */
+async function restoreIndex(snapshot: { gitDirectory: string; bytes: Buffer | undefined }): Promise<void> {
+  if (snapshot.bytes === undefined) return;
+  const directory = await openDirectory(snapshot.gitDirectory);
+  let lock: DirectoryLock | undefined;
+  try {
+    lock = await lockIn(directory, "index");
+    await commitLock(lock, snapshot.bytes);
+  } finally {
+    if (lock !== undefined) await releaseLock(lock);
+    await directory.close().catch(() => undefined);
+  }
 }
 
 const sameBytes = (left: Buffer | undefined, right: Buffer | undefined): boolean => (left === undefined || right === undefined ? left === right : left.equals(right));
@@ -164,10 +212,9 @@ async function commitOfRegeneratedMerge(input: { repositoryPath: string; head: s
     const workTree = repository.layout.workTree;
     await repository.text(["read-tree", input.tree], options);
     for (const path of input.listed) {
-      const file = join(workTree, ...path.split("/"));
-      const stats = await lstat(file).catch(() => undefined);
-      if (stats === undefined || !stats.isFile() || stats.size > MAX_LOCKFILE_BYTES) return undefined;
-      const blob = (await repository.text(["hash-object", "-w", "--stdin"], { ...options, input: await readFile(file) })).trim();
+      const bytes = await readListedFile(workTree, path);
+      if (bytes === undefined) return undefined;
+      const blob = (await repository.text(["hash-object", "-w", "--stdin"], { ...options, input: bytes })).trim();
       if (!/^[a-f0-9]{40}$/u.test(blob)) return undefined;
       await repository.text(["update-index", "--add", "--cacheinfo", `${input.modes.get(path) ?? "100644"},${blob},${path}`], options);
     }
@@ -222,7 +269,7 @@ async function regenerateLockfiles(input: {
   } catch {
     // The index is put back as it was (the worker's own copy, never what project code left), what the command left behind is removed (edits to tracked files that are not part of the conflict, and files it created), and the
     // conflict is rebuilt from the index, so the fix round starts from the merge as it was and its candidate holds nothing of the command's.
-    if (before.bytes !== undefined) await writeFile(before.path, before.bytes).catch(() => undefined);
+    await restoreIndex(before).catch(() => { throw agentXError("CONFIG_INVALID", "the workspace's index could not be put back after a lockfile command, so nothing was merged"); });
     await git(input.repositoryPath, ["restore", "--worktree", "--ignore-unmerged", "--", "."]).catch(() => undefined);
     await git(input.repositoryPath, ["clean", "--force", "-d", "--quiet"]).catch(() => undefined);
     await git(input.repositoryPath, ["checkout", "--merge", "--", ...input.unmerged]).catch(() => undefined);

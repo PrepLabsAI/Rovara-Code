@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { WorkerInvocationSchema, type WorkerInvocation } from "@agentx/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowGitFileTransportForTests } from "../../packages/worker/src/git.js";
-import { lockfileLocationIsPlain, maintainPullRequest } from "../../packages/worker/src/maintain-pull-request.js";
+import { lockfileLocationIsPlain, lockfileReadHookForTests, maintainPullRequest } from "../../packages/worker/src/maintain-pull-request.js";
 import { temporaryIndexTree } from "../../packages/worker/src/publish.js";
 import { restoreFixStart } from "../../packages/worker/src/fix-start.js";
 
@@ -363,6 +363,22 @@ describe("a merge that conflicts only in lockfiles the project lists", () => {
     expect(result.conflicts).toContain("package-lock.json");
     await expect(readFile(marker, "utf8")).rejects.toThrow();
     expect(await remoteHead(fixture)).toBe(head);
+  });
+
+  it("R4-B1: a listed file swapped for a symbolic link to a file of the worker's machine between the check and the read is never committed or pushed: the regeneration fails and the conflict goes to the fix round", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const secret = join(fixture.root, "worker-secret.txt");
+    await writeFile(secret, "WORKER-HOST-SECRET-VALUE\n", "utf8");
+    // The command regenerates the file properly; then a process the command left running (in a devcontainer) swaps the file for a link, right when the worker is about to read it.
+    const restore = lockfileReadHookForTests(async (file) => { await rm(file); await symlink(secret, file); });
+    try {
+      const script = "require('fs').writeFileSync('package-lock.json','regenerated\\n')";
+      const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+      expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["package-lock.json"] });
+    } finally { restore(); }
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+    expect(await git(fixture.bare, ["log", "--all", "-p"])).not.toContain("WORKER-HOST-SECRET-VALUE");
+    expect(await git(fixture.checkout, ["log", "--all", "-p"])).not.toContain("WORKER-HOST-SECRET-VALUE");
   });
 
   it("S3: a failed command leaves nothing of its own in the workspace the fix round starts from: the files it created and its edits to tracked files are gone, the conflict is as the merge left it", async () => {
