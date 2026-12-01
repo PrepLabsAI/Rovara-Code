@@ -1,7 +1,6 @@
 // L4-EVW4 (DEC 254zzz43): the wrapper inside the setup flow. The setup run's eval report is only RECORDED (it opens nothing); an eval whose results Rovara cannot read is not approved for spend until its file is on the
 // project's DEFAULT branch (found by a read, whoever put it there); from then on the eval runs THROUGH the file, and the approval of the test run is the eval spend approval, in dollars, bound to what the person saw.
 // Fakes only: the fake code host, the company's own store, the real approval gate.
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { EVAL_OUTPUT_UNREADABLE_MESSAGE, EVAL_WRAPPER_PYTHON_PATH, evalWrapperFor } from "@agentx/contracts";
 import { FakeCodeHost, FakeHostModel } from "@agentx/broker/fakes";
@@ -27,19 +26,6 @@ function host(companyId: string) {
 }
 const fileOf = () => evalWrapperFor({ command, report: reportPath, output: ROWS })!;
 
-describe("the setup run's report opens NOTHING (DEC 254zzz43: no automatic proposal)", () => {
-
-  it("the setup callback has no code host seam at all, and only the card's route calls the pull request opener (a source guard)", () => {
-    const callback = readFileSync("packages/broker/src/core/setup-agent/callback.ts", "utf8");
-    expect(callback).not.toMatch(/eval-wrapper|evalWrapper|EvalWrapper|proposeEvalWrappers|openEvalWrapperPullRequest/u);
-    const routes = readFileSync("packages/broker/src/core-host/setup-run-routes.ts", "utf8");
-    expect(routes.match(/openEvalWrapperPullRequest\(/gu)).toHaveLength(1);
-    for (const file of ["packages/broker/src/core/setup-agent/eval-discovery.ts", "packages/broker/src/core/setup-agent/eval-card.ts", "packages/broker/src/aws/core-engine-root.ts"]) {
-      expect(readFileSync(file, "utf8"), file).not.toMatch(/openEvalWrapperPullRequest/u);
-    }
-  });
-});
-
 describe("an eval Rovara cannot read is not approved for spend until its file is on the default branch", () => {
 
   it("an out-of-date file, a file that is gone, and an edited file are told apart: only the first two are not approvable", async () => {
@@ -49,7 +35,6 @@ describe("an eval Rovara cannot read is not approved for spend until its file is
     h.model.commit("main", { [EVAL_WRAPPER_PYTHON_PATH]: fileOf().content.replace(/template: 1/u, "template: 0") });
     await detectEvalWrappers(h.wrapper(w), project, report, { force: true });
     await expect(r.approve()).rejects.toThrow(EVAL_OUTPUT_UNREADABLE_MESSAGE);
-    expect((await r.card()).wrappers[0]).toMatchObject({ step: "file_outdated" });
     // Edited by the person: judged by the outcome of the test run, so it is approvable.
     h.model.commit("main", { [EVAL_WRAPPER_PYTHON_PATH]: `${fileOf().content}# mine\n` });
     await detectEvalWrappers(h.wrapper(w), project, report, { force: true });

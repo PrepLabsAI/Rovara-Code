@@ -14,6 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { providerOf } from "../../plugins/routing.js";
 import {
   withoutOwnRovaraCheck,
+  reviewCleared,
   GROWTH_WORDS,
   MERGE_CLAIM_SECONDS,
   MERGE_NOT_READY_MESSAGES as M,
@@ -46,6 +47,8 @@ import {
   type OrgId,
   type Principal,
   type TransactItem,
+  type AcceptedFindingRef,
+  type WorkflowReviewReport,
   type WorkflowSnapshot,
 } from "@agentx/contracts";
 import {
@@ -97,6 +100,36 @@ export interface ReadinessWorkflow {
   feedbackReview?: { status?: string | undefined } | undefined;
   /** Whether the task's changes need browser or API checks: its branch is not brought up to date by Rovara, which could not check the merged code again. */
   e2e?: { required?: boolean | undefined } | undefined;
+  /** What Rovara's own checks and reviews recorded for the code (read where the repository has no CI: with none of CI's, Rovara's own are the only evidence a Merge rests on). */
+  candidate?: { digest: string } | undefined;
+  verification?: { candidateDigest: string; results: ReadonlyArray<{ status: string }>; reviewOnly?: boolean | undefined } | undefined;
+  reviews?: ReadonlyArray<WorkflowReviewReport> | undefined;
+  /** The pull requests as Rovara recorded them: the head it pushed and the candidate that head was published from. */
+  pullRequests?: ReadonlyArray<{ repositoryId: string; number: number; headSha?: string | undefined; candidateDigest?: string | undefined }> | undefined;
+  acceptedFindings?: readonly AcceptedFindingRef[] | undefined;
+}
+
+/**
+ * Whether Rovara's own checks and reviews passed on the code the workflow holds (MARK-READY round 2: where the repository has no CI, they are what a person's Merge rests on): the checks were run on exactly this
+ * candidate and every one passed (none were selected: review only), and every review of this candidate is finished and cleared. Evidence that is absent is "not run".
+ */
+export function ownChecksPassed(workflow: ReadinessWorkflow): boolean {
+  const digest = workflow.candidate?.digest;
+  const verification = workflow.verification;
+  if (digest === undefined || verification === undefined || verification.candidateDigest !== digest) return false;
+  if (verification.results.length === 0 ? verification.reviewOnly !== true : !verification.results.every((result) => result.status === "PASS")) return false;
+  return (workflow.reviews ?? []).filter((review) => review.candidateDigest === digest).every((review) => reviewCleared(review, workflow.acceptedFindings));
+}
+
+/**
+ * Round 3 (review F1): Rovara's own checks count for a no-CI pull request only on the head Rovara itself recorded for it, published from the candidate that was checked. A commit a person pushed since is code
+ * Rovara's checks and reviews never ran on, whatever the workflow's evidence says.
+ */
+export type OwnChecks = "passed" | "not_passed" | "other_head";
+export function ownChecksOf(workflow: ReadinessWorkflow, pr: Pick<MergePullRequestFacts, "repositoryId" | "number" | "headSha">): OwnChecks {
+  if (!ownChecksPassed(workflow)) return "not_passed";
+  const recorded = (workflow.pullRequests ?? []).find((entry) => entry.repositoryId === pr.repositoryId && entry.number === pr.number);
+  return recorded?.headSha === pr.headSha && recorded.candidateDigest === workflow.candidate?.digest ? "passed" : "other_head";
 }
 
 export interface ReadinessInput {
@@ -125,9 +158,11 @@ export interface ReadinessInput {
   requirePassingCi?: boolean | undefined;
 }
 
-export type Readiness = { ready: true } | { ready: false; message: string };
+/** Why a refusal is what it is, where a surface needs more than the words: `ci_unreadable` is the one refusal that a missing Checks permission explains (never the no-CI refusals). */
+export type ReadinessCode = "ci_unreadable";
+export type Readiness = { ready: true } | { ready: false; message: string; code?: ReadinessCode };
 export const pullRequestKey = (pr: { repositoryId: string; number: number }): string => `${pr.repositoryId}#${String(pr.number)}`;
-const notReady = (message: string): Readiness => ({ ready: false, message });
+const notReady = (message: string, code?: ReadinessCode): Readiness => ({ ready: false, message, ...(code === undefined ? {} : { code }) });
 
 function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pick<ReadinessInput, "allowSelfApproval" | "requesterName">): string {
   switch (reason) {
@@ -139,6 +174,16 @@ function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pic
     case "stale": return M.staleApproval;
     case "changes_requested": return M.changesRequested;
   }
+}
+
+/** What the pull request's CI state refuses, in the merge's words: unreadable checks, a required check that never reported, a draft (no CI at all says so), checks that have not passed (no CI at all says so). */
+function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own: OwnChecks): string | undefined {
+  if (pr.ci === "unreadable") return M.ciNotReadable;
+  if (pr.ci === "required_missing") return M.requiredMissing;
+  if (pr.draft) return pr.ci === "none" ? M.draftNoCi : M.draft;
+  // The hosted Merge needs a CI pass; where the repository has no CI at all, Rovara's own checks and reviews having passed on this code is the pass there is (MARK-READY round 2, owner 2026-11-30).
+  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? M.noCiNewHead : M.noCi) : M.checks;
+  return undefined;
 }
 
 function codeOwnerRefusal(verdict: CodeOwnerVerdict | undefined): string | undefined {
@@ -179,19 +224,17 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
     const key = pullRequestKey(pr);
     const approval = input.approvals.get(key) ?? { approved: false as const, reason: "none" as const };
     const owner = codeOwnerRefusal(input.codeOwners?.get(key));
+    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr));
     const reason = pr.state !== "open" ? M.notOpen
       : input.recordedBases.get(key) !== pr.baseBranch ? M.baseChanged(pr.baseBranch)
-      : pr.ci === "unreadable" ? M.ciNotReadable
-      : pr.ci === "required_missing" ? M.requiredMissing
-      : pr.draft ? (pr.ci === "none" ? M.draftNoCi : M.draft)
-      : !ciAllowsMerge(pr.ci) || (input.requirePassingCi === true && pr.ci !== "passing") ? M.checks
+      : checks !== undefined ? checks
       : pr.branch === "conflicted" ? M.conflicted(pr.baseBranch)
       : !approval.approved ? approvalMessage(approval.reason, pr.repositoryId, input)
       : owner !== undefined ? owner
       // Only a branch that is approved is brought up to date (an approval none counts needs no up-to-date branch yet).
       : pr.branch === "behind" && pr.behindRequired ? (input.workflow.e2e?.required === true ? M.behindByHand(pr.baseBranch) : M.behind(pr.baseBranch))
       : undefined;
-    if (reason !== undefined) return notReady(several ? M.repository(pr.repositoryId, reason) : reason);
+    if (reason !== undefined) return notReady(several ? M.repository(pr.repositoryId, reason) : reason, reason === M.ciNotReadable ? "ci_unreadable" : undefined);
   }
   // Whoever presses Merge must have a linked GitHub account, whether the org allows self-approval or not (controller ruling 2026-10-26).
   // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked.
@@ -344,11 +387,17 @@ async function readinessFromItems(
 
 /** The task view's `merge`: whether the viewer pressing Merge now would be allowed to, from what tracking last read. Undefined where nothing is tracked. */
 export async function mergeViewOf(deps: MergeDependencies, task: MergeTask, items: readonly MergeTrackingItem[], viewerPersonId: string | undefined): Promise<MergeView | undefined> {
+  return (await mergeStateOf(deps, task, items, viewerPersonId))?.view;
+}
+
+/** `mergeViewOf` with the refusal's code beside the view (the view itself is a contract that clients read strictly, so the code never goes into it). */
+export async function mergeStateOf(deps: MergeDependencies, task: MergeTask, items: readonly MergeTrackingItem[], viewerPersonId: string | undefined): Promise<{ view: MergeView; code?: ReadinessCode } | undefined> {
   if (items.length === 0 || task.orgId === undefined || !tracksMerge(task.workflow)) return undefined;
   const tracked = task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot };
   const { readiness } = await readinessFromItems(deps, tracked, items, viewerPersonId);
   const order = deps.orderInView === true ? await orderViewOf(deps, tracked) : undefined;
-  return { ...mergeViewFromReadiness(readiness), risk: riskOfTask(task.workflow, items), ...(order === undefined ? {} : { order }) };
+  const code = readiness.ready ? undefined : readiness.code;
+  return { view: { ...mergeViewFromReadiness(readiness), risk: riskOfTask(task.workflow, items), ...(order === undefined ? {} : { order }) }, ...(code === undefined ? {} : { code }) };
 }
 
 /** MR3b: the order the Merge section shows, from the same facts the press reads. Nothing for today's repository order. Lines are cut to the view's bound, and a read that fails says "no safe order" (never a guessed order). */

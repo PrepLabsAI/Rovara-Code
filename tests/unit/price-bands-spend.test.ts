@@ -8,8 +8,8 @@ import { RunPriceSchema, TaskTokenClaimsSchema, runPriceWithBaseBand, splitRunPr
 import { parseModelAccess } from "../../packages/worker/src/cx-c/model-access-response.js";
 import { acceptedRunPrice } from "../../packages/worker/src/cx-c/run-price-ceiling.js";
 import { runPriceReader } from "../../packages/broker/src/core-host/run-price-http.js";
-import { dearestInputPerMTok, invocationModelPrice, priceForInputTokens, turnCostUsd, type ModelPrice } from "../../packages/worker/src/setup-agent-price.js";
-import { SetupSpendMeter } from "../../packages/worker/src/setup-agent-spend.js";
+import { dearestInputPerMTok, invocationModelPrice, priceForInputTokens, turnCostUsd, type ModelPrice } from "../../packages/worker/src/model-price.js";
+import { SetupSpendMeter } from "../../packages/worker/src/run-spend.js";
 import { operationModelProxy } from "../../packages/worker/src/design-review-sessions.js";
 import { signingWorld } from "../support/model-gateway.js";
 import { runWikiBuild, type WikiRunInput, type WikiRunPorts } from "../../packages/worker/src/wiki-build-run.js";

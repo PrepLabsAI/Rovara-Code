@@ -208,13 +208,14 @@ describe("the product route end to end", () => {
     expect(g.logs).toContainEqual({ event: "settled", costMicros: 476, estimated: false, appliedMaxOutputTokens: 100, route: "product" });
   });
   it("an audio call on the project's own key has no receipt and is still checked after it runs: it is sent although its hold passes the month, settles in full through the plain settle, and the next call is refused", async () => {
-    const g = await productGateway({ media: source(), companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 100 }), transport: async () => ({ status: 200, body: geminiAnswer({ promptTokenCount: 200, candidatesTokenCount: 10, promptTokensDetails: [{ modality: "TEXT", tokenCount: 72 }, { modality: "AUDIO", tokenCount: 128 }] }) }) });
+    const g = await productGateway({ media: source(), ceilingMicros: 100, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 100 }), transport: async () => ({ status: 200, body: geminiAnswer({ promptTokenCount: 200, candidatesTokenCount: 10, promptTokensDetails: [{ modality: "TEXT", tokenCount: 72 }, { modality: "AUDIO", tokenCount: 128 }] }) }) });
     const first = await productCall(g.deps, streamPath, audioBody);
     expect(first.status).toBe(200);
     expect((await g.productMeter.read(productScope)).every((r) => r.spentMicros === 476 && r.reservedMicros === 0 && !r.overrun)).toBe(true);
     const second = await productCall(g.deps, streamPath, audioBody);
-    expect(second.status).toBe(422); expect(second.text()).toContain("Team=company");
-    expect(JSON.parse(second.text())).toMatchObject({ error: { limit: "company", afterSpend: true, overMicros: 376 } });
+    // An admin's ceiling also lowers every project to it, so the project row (equal, and read first) names the stop.
+    expect(second.status).toBe(422); expect(second.text()).toContain("Project=project");
+    expect(JSON.parse(second.text())).toMatchObject({ error: { limit: "project", afterSpend: true, overMicros: 376 } });
     expect(g.productCalls).toHaveLength(1);
   });
   it("a media call whose answer has no modality details bills every prompt token at the audio rate and still answers (REVIEW-1 M2)", async () => {

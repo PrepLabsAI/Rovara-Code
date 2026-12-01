@@ -19,7 +19,8 @@ export function hostedAutonomy(input: { store: DocumentStore; companyId: OrgId }
     if (task.companyId !== input.companyId) return { autonomy: "suggest", noCompany: true };
     try {
       const result = await readGuardrailsWithRevision({ store: input.store, now: Date.now }, input.companyId);
-      return result.revision === 0 ? { autonomy: "suggest", unreadable: true } : { autonomy: result.guardrails.maxAutonomy };
+      // A company that never saved its guardrails is on the default document (`prepare`, agent-guardrails.ts): not a setting that "cannot be read". Only a read that fails reads as `suggest`. (MARK-READY round 2, owner 2026-11-30.)
+      return { autonomy: result.guardrails.maxAutonomy };
     }
     catch { return { autonomy: "suggest", unreadable: true }; }
   };

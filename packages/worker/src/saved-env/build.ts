@@ -59,7 +59,7 @@ import {
   type TestEnvironmentBody,
 } from "@agentx/contracts";
 import { proveEnvironment } from "../prove.js";
-import { defaultRealPath, sharesWorkspace, type FreshSandbox } from "../setup-agent-prove.js";
+import { defaultRealPath, sharesWorkspace, type FreshSandbox } from "../workspace-prove.js";
 import { runIsolatedGit } from "../isolated-repository.js";
 import type { DockerCli } from "../docker-cli.js";
 import { blobKeyHash, environmentKeyFromRepositories, hashWorkspaceFile, isRegularBlobMode, type KeyRepository } from "./key.js";

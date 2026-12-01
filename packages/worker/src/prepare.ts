@@ -33,10 +33,14 @@ import {
   runDevcontainerCommand,
   type DevcontainerCli,
 } from "./devcontainer.js";
+import { assertPhaseAllowed, clonePhaseLeavesPending, isPrepared } from "./install-pending.js";
 import { assertWorkspaceReset } from "./workspace-quarantine.js";
 import { RunnerKillUnconfirmedError, runCollected, type CollectedProcess } from "./collected-process.js";
 import { describeCommandFailure } from "./command-failure.js";
 import { FRESH_RUN_FLOOR_SECONDS, SetupBudget, outcomeFailureOf, passingKeys, passingReadiness, setupOutcomeOf, type BestEffortOptions } from "./prepare-best-effort.js";
+import { projectSecretsOrNone, type ProjectSecretsInjection } from "./project-secrets.js";
+import { SECRET_LEAK_WORDS, ProjectSecretLeakError } from "./secret-line-guard.js";
+import { PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { closeShellSession, groupLimitSeconds, newShellSession, type ShellSession } from "./shell-session.js";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { evaluateReadiness, type CommandResult } from "./readiness.js";
@@ -134,6 +138,11 @@ export interface PreparationManifest {
    * package-manager output. A resumed preparation installs again only the repositories without an `installed` entry at the same lockfile digest.
    */
   privateInstall?: PrivateInstallEntry[];
+  /**
+   * START (two-phase prepare): the clone phase finished and the install phase (devcontainer-free setup steps and readiness commands) has not. The manifest is `complete` so the reading steps (understand, plan,
+   * plan check, review) can run on the clone; a step that edits or runs a check must not (`assertInstalled`). Absent = the install finished or was never split off: every manifest written before this reads that way.
+   */
+  installPending?: true;
 }
 
 export type RepositoryMaterializer = (
@@ -171,6 +180,8 @@ export interface PrepareWorkspaceOptions {
   materializer?: RepositoryMaterializer;
   credentialProvider?: RepositoryCredentialProvider;
   commandRunner?: PreparationCommandRunner;
+  /** SECRETS: the project secrets that person-written setup lines name (project-secrets.ts). Absent: a command that names one does not run. */
+  projectSecrets?: ProjectSecretsInjection;
   /** Test services (Prove, a candidate check): the plan's dependencies start for this preparation, its readiness test checks run sealed, and the usage record goes to `onUsageRecord`. Absent: today's preparation. */
   testServices?: PrepareTestServices;
   devcontainerCli?: DevcontainerCli;
@@ -207,6 +218,12 @@ export interface PrepareWorkspaceOptions {
    * workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
    */
   bestEffort?: BestEffortOptions;
+  /**
+   * START: split the preparation in two. `clone` clones (and the meta repository) and stops, leaving the manifest complete with `installPending` so the reading steps can start at once; `install` finishes it
+   * (private install step, setup steps, readiness commands) on that manifest. Absent = one pass, which also finishes a manifest left `installPending`. Best effort only, and never with a dev container (it must exist
+   * before any step runs): either combination throws.
+   */
+  phase?: "clone" | "install";
   /**
    * Meta repo lane A3: the project's meta repository, which the project's own repositories no longer list. It is cloned like the others (same credential exchange and retries), then only
    * the listed knowledge paths are materialized, read-only, at the default branch's head. The preparation fails if it cannot: a task never runs without the team's rules.
@@ -311,6 +328,8 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
   await assertWorkspaceReset(options.rootPath);
   // W-PREP: one setup budget for the whole prepare, so a saved-environment fallback does not get a second 600 s.
   if (options.bestEffort !== undefined && options.bestEffort.budget === undefined) options = { ...options, bestEffort: { ...options.bestEffort, budget: new SetupBudget(options.bestEffort) } };
+  assertPhaseAllowed(options.phase, { bestEffort: options.bestEffort !== undefined, readOnly: options.readOnly === true, devcontainer: StoredProjectDefinitionSchema.parse(options.project).devcontainer !== undefined, savedEnv: options.savedEnv !== undefined });
+  if (options.phase === "clone") return prepareClonePhase(options);
   if (options.savedEnv === undefined) return prepareWorkspaceOnce(options);
   try {
     return await prepareWorkspaceOnce(options);
@@ -332,6 +351,18 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
     options.savedEnv.onFallback?.(error.step);
     return manifest;
   }
+}
+
+/**
+ * START: the clone phase is the read-only preparation (clone and meta repository, no dev container, no setup step, no readiness command, no sandbox), marked `installPending` unless the install already ran
+ * (a best-effort install always leaves a `setupOutcome`), so the reading steps can start at once and the install phase finishes the same manifest.
+ */
+async function prepareClonePhase(options: PrepareWorkspaceOptions): Promise<PreparationManifest> {
+  // The clone phase is only a clone: no registry token is fetched or written, no private install, no test service (the install phase has its own grant and runs them).
+  const { phase: _phase, registries: _registries, registryCredentialProvider: _provider, privateInstall: _privateInstall, testServices: _testServices, ...rest } = options;
+  void _phase; void _registries; void _provider; void _privateInstall; void _testServices;
+  const manifest = await prepareWorkspaceOnce({ ...rest, readOnly: true });
+  return clonePhaseLeavesPending(manifest) ? writeManifest(resolve(options.rootPath), { ...manifest, installPending: true }) : manifest;
 }
 
 /** A preparation that failed after the saved environment had been used: the caller starts over without it. */
@@ -361,6 +392,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (projectRegistries.length > 0 && target !== undefined) {
     throw new Error("a project with a devcontainer cannot use private package registries yet");
   }
+  assertNoSecretsWithDevcontainer(target !== undefined, project.setup);
   if (projectRegistries.length > 0 && options.registryCredentialProvider === undefined) {
     throw new Error("package registries need the broker's credential exchange");
   }
@@ -378,6 +410,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   // A crashed preparation may have left a registry config (and a token) behind: removed before anything else runs.
   await removeLeftoverRegistryConfigs(canonicalRoot);
   let registrySession: RegistrySession | undefined;
+  const secrets = projectSecretsOrNone(options.projectSecrets);
   let services: PrepareServices | undefined;
   const hostArchitecture = options.hostArchitecture ?? process.arch;
   let manifest = await loadOrCreateManifest(
@@ -410,7 +443,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (manifest.complete && options.bestEffort === undefined && manifest.setupOutcome !== undefined && manifest.setupOutcome.setup !== "ok") {
     throw new Error("this workspace was prepared in best effort and the project's setup did not finish; a strict preparation will not reuse it");
   }
-  if (manifest.complete) {
+  // START: a manifest the clone phase left `installPending` is finished here, unless this call is the clone phase again (then it is already done).
+  if (isPrepared(manifest, options.phase)) {
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     return manifest;
   }
@@ -428,7 +462,9 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
         onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic,
       });
     }
-    const run: PreparationCommandRunner = registrySession === undefined ? commandRunner : registrySession.wrap(commandRunner);
+    const registryRun: PreparationCommandRunner = registrySession === undefined ? commandRunner : registrySession.wrap(commandRunner);
+    // SECRETS: a command that names project secrets gets them in its own environment for its one run, and its output is redacted; with no way to get them it does not run.
+    const run: PreparationCommandRunner = secrets.wrap(registryRun);
 
     for (const repository of project.repositories) {
       if (manifest.repositories.some((entry) => entry.name === repository.name)) continue;
@@ -526,16 +562,18 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // W-PREP: in best effort a failed setup step ends the setup (the rest depends on it) and is recorded; the time the setup may take in all is capped (prepare-best-effort.ts).
     const budget = options.bestEffort === undefined ? undefined : options.bestEffort.budget ?? new SetupBudget(options.bestEffort);
     let setupFailure: SetupOutcomeFailure | undefined;
+    let stateRemoved = true;
     try {
       ({ manifest, failure: setupFailure } = await runSetupSteps({ project, canonicalRoot, manifest, run, session: setupSession, budget, options }));
     } finally {
-      await closeShellSession(setupSession);
+      stateRemoved = await closeShellSession(setupSession);
     }
+    assertSetupLeftNoSecret(secrets, stateRemoved);
     // The test commands are the second group: their own shell session, started clean (a test line that needs the virtual environment activates it itself, or on an earlier test line). After a failed setup in best
     // effort they are not run: they depend on the install.
     const readiness = setupFailure === undefined ? await runReadiness({ project, canonicalRoot, run, services }) : undefined;
     // The readiness runner turns an error into a result; a leak found by a check's scan is thrown here instead.
-    const leak = registrySession?.leak();
+    const leak = firstLeak(registrySession, secrets);
     if (leak !== undefined) throw leak;
     // VL-1: a readiness command runs code of the repository's as well, after the last check of the setup steps. A link it left to somewhere outside the workspace is refused here,
     // before anything is recorded as the result (a failed readiness included), and before the check history under `.agentx` is written.
@@ -544,6 +582,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     await services?.finish();
     // A sandbox that could not be removed may still run a readiness command's background process, so the check below would prove nothing: the preparation is not complete (the manifest says so).
     if (await sandbox?.dispose() === false) throw new Error("the task sandbox could not be removed after the readiness commands, so the workspace was not checked for links and is not complete");
+    // SECRETS (round 3, R2): a process that shed the sweep's marker could still write the value after the last command's search; the sandbox is gone now, so one last search of the workspace closes that.
+    await secrets.finalCheck(canonicalRoot);
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     if (budget !== undefined) {
       // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
@@ -564,7 +604,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     };
     manifest = await writeManifest(
       canonicalRoot,
-      strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest,
+      withoutInstallPending(strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest),
     );
     if (readinessFailure !== undefined) throw new Error(readinessFailure);
     return manifest;
@@ -572,7 +612,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     const message = error instanceof Error ? error.message : "workspace preparation failed";
     // The manifest is on the workspace disk: a clone, Git or devcontainer error can carry a secret (#170).
     // A leaked registry token taints the workspace: it is not resumed, and the next attempt clones again.
-    await writeManifest(canonicalRoot, { ...manifest, complete: false, ...(error instanceof RegistryTokenLeakError ? { tainted: true } : {}), failure: registrySession === undefined ? redactText(message) : registrySession.scrub(redactText(message)) });
+    await writeManifest(canonicalRoot, { ...manifest, complete: false, ...(error instanceof RegistryTokenLeakError ? { tainted: true } : {}), failure: secrets.scrub(registrySession === undefined ? redactText(message) : registrySession.scrub(redactText(message))) });
     // After the saved environment was used, a failure to check out or to set up is reported to the caller, who wipes and starts over without it (`prepareWorkspace`). A leaked token is never retried.
     if (savedEnv?.used() === true && !(error instanceof RegistryTokenLeakError)) throw new SeededPreparationFailure(manifest.repositories.length < project.repositories.length ? "checkout" : "setup", error);
     throw error;
@@ -583,6 +623,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     try { await registrySession?.dispose(); } catch (disposeError) { removalFailure = disposeError; }
     await savedEnv?.dispose();
     await sandbox?.dispose();
+    // SECRETS (round 3b): a failed preparation gets the same last search (no-op when the success path already made it): a leak taints the workspace like a registry token's.
+    removalFailure ??= await lateSecretLeak(secrets, canonicalRoot);
     if (removalFailure !== undefined) {
       await writeManifest(canonicalRoot, { ...manifest, complete: false, tainted: true, failure: removalFailure instanceof Error ? removalFailure.message : "the package registry config could not be removed" }).catch(() => undefined);
       // Deliberate: a token that could not be removed fails the preparation, whatever the body returned or threw.
@@ -591,6 +633,32 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     }
   }
 }
+
+/**
+ * SECRETS (M2): the shell's saved state holds every value a line exported; a setup group that held a project secret and could not remove its state file stops the preparation (fail closed), as does a leak the secret
+ * guard found.
+ */
+function assertSetupLeftNoSecret(secrets: ProjectSecretsInjection, stateRemoved: boolean): void {
+  if (!stateRemoved && secrets.values().length > 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.state);
+  const leak = secrets.leak();
+  if (leak !== undefined) throw leak;
+}
+
+/**
+ * SECRETS (round 3, N1): a project with its own dev container runs setup in the container the agent's shell uses later, whose home, /tmp and private folders persist and are not scanned, so a value a line left there
+ * would reach the agent. Like a private package registry, project secrets refuse such a project, before anything runs, in words a person can read.
+ */
+function assertNoSecretsWithDevcontainer(hasDevcontainer: boolean, setup: ReadonlyArray<Pick<ProjectCommand, "secretNames">>): void {
+  if (hasDevcontainer && setup.some((step) => (step.secretNames?.length ?? 0) > 0)) throw new Error(PROJECT_SECRET_WORDS.devcontainer);
+}
+
+/** The last search for a project secret (project-secrets.ts `finalCheck`), as the error it found, if any. */
+async function lateSecretLeak(secrets: ProjectSecretsInjection, root: string): Promise<unknown> {
+  try { await secrets.finalCheck(root); return undefined; } catch (error) { return error; }
+}
+
+/** The leak a registry session or the project secrets' guard found, the registry's first. */
+const firstLeak = (registrySession: RegistrySession | undefined, secrets: ProjectSecretsInjection): RegistryTokenLeakError | undefined => registrySession?.leak() ?? secrets.leak();
 
 /**
  * Meta repo lane A3: clones the meta repository (once; a resumed preparation finds it recorded) and materializes its knowledge paths. The repository entry is the request's, whose
@@ -712,13 +780,13 @@ async function completeBestEffort(input: {
 }): Promise<PreparationManifest> {
   const passing = passingReadiness(input.project.readiness, input.readiness?.results);
   if (input.readiness !== undefined) await resetCheckHistory(input.canonicalRoot, passing, input.onDiagnostic);
-  return writeManifest(input.canonicalRoot, withoutFailure({
+  return writeManifest(input.canonicalRoot, withoutInstallPending(withoutFailure({
     ...input.manifest,
     readinessResults: input.readiness?.results ?? [],
     readinessCommandKeys: passingKeys(passing),
     setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed }),
     complete: true,
-  }));
+  })));
 }
 
 /** #154: the first failed readiness check, and how many more failed. */
@@ -1075,6 +1143,12 @@ async function pathKind(path: string): Promise<"missing" | "directory" | "other"
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
+}
+
+function withoutInstallPending(manifest: PreparationManifest): PreparationManifest {
+  const next = { ...manifest };
+  delete next.installPending;
+  return next;
 }
 
 function withoutFailure(manifest: PreparationManifest): PreparationManifest {

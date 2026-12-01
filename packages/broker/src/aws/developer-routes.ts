@@ -16,7 +16,7 @@ import { Membership, membershipKey, boundedCompanyReads, companyReadActions, own
 import { grantsPkFor, namedCompany, namedCompanyLatestRevisionRow, namedCompanyProjectArchived, noCompanyRefusal, requireNamedCompany } from "./company-layout.js";
 import { isProjectUnreadable, logProjectLeftOut } from "../core/project-left-out.js";
 import { slackChannelBindingPkFor } from "./slack-company-layout.js";
- import { putCodeSettings, readCodeSettings } from "./project-code-settings.js"; import { putEvalNone, putSkip, readProjectSetupStatus } from "./project-setup-status.js"; import { LIFECYCLE_NOT_FOUND, routeProjectLifecycle, type LifecycleAction } from "./project-lifecycle-routes.js";
+ import { putCodeSettings, readCodeSettings } from "./project-code-settings.js"; import { putSkip, readProjectSetupStatus } from "./project-setup-status.js"; import { LIFECYCLE_NOT_FOUND, routeProjectLifecycle, type LifecycleAction } from "./project-lifecycle-routes.js";
 // Spec 025 FR-009, FR-013, FR-014 and FR-016: GET projects, and the project access check the task
 // routes use. /v1/dev/* has no API Gateway authorizer (D17): the broker verifies the developer
 // access token itself, then checks the environment, the method and the sign-in session on every
@@ -40,9 +40,7 @@ import { isCompanyMemberPath, routeCompanyMembers, type CompanyMemberActions, ty
 import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "./slack-company-install.js";
 import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
 import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
-import {
-  AgentXNameSchema, AgentXError, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CLIENT_SCOPES, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord,
-} from "@agentx/contracts";
+import { AgentXNameSchema, AgentXError, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
 import { createChannelLinkWeb } from "./channel-link-web.js";
 import { listDeveloperLinks, previewLinkCode, redeemLinkCode, removeLink, type ChannelLinkDependencies } from "./channel-links.js";
 import { accessDeniedMessage, resolveDeveloperAccess } from "../developer/access.js";
@@ -98,6 +96,7 @@ import { PEOPLE_CONFIRM_PAGE } from "./people-confirm-web.js";
 import { PEOPLE_CONFIRM_API } from "./people-confirm-web.js";
 import { createPeopleConfirmWeb } from "./people-confirm-web.js";
 import { grantMay, holdsAdministratorGrant, roleMay, taskMay } from "../developer/role-may.js";
+import { CLIENT_SCOPES } from "@agentx/contracts";
 export type { ChannelMembersInvokeResult, SignInClientRegistry };
 
 export interface DeveloperApiConfiguration {
@@ -1506,7 +1505,7 @@ async function routeClientCodeSettings(deps: DeveloperRouteDependencies, request
     companyId, project, personId: person.developerId, clientId: person.client.clientId, mayChange, webApp: person.client.fullAccess === true && person.client.webApp === true, body: jsonBody(request),
   });
 }
-const CLIENT_SETUP_STATUS = /^\/v1\/dev\/client\/projects\/([^/]+)\/setup-status(\/skips|\/eval-none)?$/;
+const CLIENT_SETUP_STATUS = /^\/v1\/dev\/client\/projects\/([^/]+)\/setup-status(\/skips)?$/;
 
 /** The project's Slack channel links from the existing binding rows (ids; names only where the company's workspace can be asked, as the access check does). */
 async function projectChannelLinks(deps: DeveloperRouteDependencies, project: string, companyId: string | undefined): Promise<Array<{ channelId: string; name?: string; isPrivate?: boolean }>> {
@@ -1557,22 +1556,6 @@ async function resolveSetupStatusPermissions(
   return { role, projectAdmin, mayChange };
 }
 
-async function applyClientSetupEvalNone(
-  deps: DeveloperRouteDependencies,
-  scope: ReturnType<typeof boundedCompanyReads>,
-  person: Awaited<ReturnType<typeof authenticateClientToken>>,
-  loaded: Awaited<ReturnType<typeof loadClientSetupStatusProject>>,
-  companyId: string | undefined,
-  mayChange: boolean,
-  request: AdaptedHttpRequest,
-): Promise<unknown> {
-  if (request.method !== "PUT") throw routeNotServed();
-  const changed = await putEvalNone({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, revision: loaded.revision, personId: person.developerId, mayChange, body: () => jsonBody(request) });
-  scope.check();
-  logDeveloperEvent({ event: "client.project_setup_eval_none_changed", clientId: person.client.clientId, by: person.developerId, project: loaded.project, noEvals: changed.noEvals ? "true" : "false", ...(companyId === undefined ? {} : { companyId }) });
-  return changed;
-}
-
 async function applyClientSetupSkip(
   deps: DeveloperRouteDependencies,
   scope: ReturnType<typeof boundedCompanyReads>,
@@ -1589,7 +1572,7 @@ async function applyClientSetupSkip(
   return changed;
 }
 
-async function routeClientSetupStatus(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, rawProject: string, change: "/skips" | "/eval-none" | undefined, route: DevRoute): Promise<unknown> {
+async function routeClientSetupStatus(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, rawProject: string, change: "/skips" | undefined, route: DevRoute): Promise<unknown> {
   const person = await authenticateClientToken(deps, request.headers.authorization, Math.floor(deps.now() / 1000));
   requireRouteScope(route, person);
   await requireActiveClientProfile(deps, person.developerId);
@@ -1597,7 +1580,6 @@ async function routeClientSetupStatus(deps: DeveloperRouteDependencies, request:
   const companyId = await resolveCompany(deps.companies, person.developerId);
   const loaded = await loadClientSetupStatusProject(deps, scope.client, person.developerId, rawProject, companyId);
   const { role, projectAdmin, mayChange } = await resolveSetupStatusPermissions(deps, scope.client, person, loaded.project, companyId);
-  if (change === "/eval-none") return applyClientSetupEvalNone(deps, scope, person, loaded, companyId, mayChange, request);
   if (change === "/skips") return applyClientSetupSkip(deps, scope, person, loaded, companyId, mayChange, request);
   if (request.method !== "GET") throw routeNotServed();
   const status = await readProjectSetupStatus({
@@ -1891,7 +1873,7 @@ async function routeClientProjectSubroute(
   const settings = CLIENT_CODE_SETTINGS.exec(url.pathname);
   if (settings !== null && isReadOrWrite) return routeClientCodeSettings(deps, request, settings[1]!, route);
   const setupStatus = CLIENT_SETUP_STATUS.exec(url.pathname);
-  if (setupStatus !== null && isReadOrWrite) return routeClientSetupStatus(deps, request, setupStatus[1]!, setupStatus[2] as "/skips" | "/eval-none" | undefined, route);
+  if (setupStatus !== null && isReadOrWrite) return routeClientSetupStatus(deps, request, setupStatus[1]!, setupStatus[2] as "/skips" | undefined, route);
   const read = CLIENT_PROJECT.exec(url.pathname);
   if (read !== null && request.method === "GET") return routeClientReadProject(deps, request, read[1]!, route);
   const members = CLIENT_MEMBERS.exec(url.pathname);
@@ -2750,7 +2732,7 @@ async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: Deve
 }
 
 /** ENVREC: `GET .../environment` (any member who may use the project) and `PUT .../environment/{repo}` (the project's administrator, or a live company owner or admin). */
-async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined): Promise<unknown> {
+async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined, tail?: "revisions" | "restore"): Promise<unknown> {
   try {
     const companyId = await resolveCompany(deps.companies, caller.developerId);
     const project = decodeClientProjectName(rawProject);
@@ -2763,8 +2745,8 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
     try { repo = rawRepo === undefined ? undefined : decodeURIComponent(rawRepo); } catch { throw agentXError("NOT_FOUND", "repository not found"); }
     const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
     return await environmentRoute({
-      method: request.method === "PUT" ? "PUT" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
-      personId: caller.developerId, ...(request.method === "PUT" ? { body: jsonBody(request) } : {}),
+      method: request.method === "PUT" ? "PUT" : request.method === "POST" ? "POST" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
+      ...(tail === undefined ? {} : { tail }), personId: caller.developerId, ...(request.method === "PUT" || request.method === "POST" ? { body: jsonBody(request) } : {}),
       maySave: async () => {
         const membership = await deps.companies?.membershipOf?.(caller.developerId);
         if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.environment.save")) return true;
@@ -2918,17 +2900,24 @@ async function forwardToCore(deps: DeveloperRouteDependencies, caller: Developer
 const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");
 
 /**
- * SCAN and SESSION-1: `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
+ * SCAN and SESSION-1 (and SAVE's `GET|POST .../environment/builds`): `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop`, `POST .../environment/session/skip` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
  * environment-session-routes.ts). A repository literally named "scan" or "session" is still `PUT .../environment/{repo}` (a different method, handled by routeEnvironmentPath).
  */
 function routeEnvironmentCorePath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|session(?:\/stop|\/journal)?)$/u.exec(url.pathname);
+  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|builds|session(?:\/stop|\/skip|\/journal)?)$/u.exec(url.pathname);
   if (match === null) return undefined;
   const tail = match[1]!;
   const get = request.method === "GET";
   const post = request.method === "POST";
-  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" ? post : get || post)) return undefined;
-  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : "The Get ready session is not available on this install.");
+  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" || tail === "session/skip" ? post : get || post)) return undefined;
+  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : tail === "builds" ? "Saved machines are not available on this install." : "The Get ready session is not available on this install.");
+}
+
+/** SECRETS: `GET .../projects/{project}/secrets` and `PUT|DELETE .../secrets/{name}` are the core host's alone (core-host/project-secrets-routes.ts); the core checks the live standing and answers no value. */
+function routeProjectSecretsPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const match = /^\/v1\/dev\/projects\/[^/]+\/secrets(?:\/([^/]+))?$/u.exec(url.pathname);
+  if (match === null || (match[1] === undefined ? request.method !== "GET" : request.method !== "PUT" && request.method !== "DELETE")) return undefined;
+  return forwardToCore(deps, caller, request, "Project secrets are not available on this install.");
 }
 
 async function routeDeveloperProjectsList(deps: DeveloperRouteDependencies, caller: DeveloperCaller): Promise<unknown> {
@@ -3022,11 +3011,15 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   return result;
 }
 
-/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; any other method or shape is not this route's. */
+/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; SAVE: GET `.../{repo}/revisions` and POST `.../{repo}/restore`. Any other method or shape is not this route's. */
 function routeEnvironmentPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+))?$/u.exec(url.pathname);
-  if (match === null || (request.method === "GET") !== (match[2] === undefined) || !["GET", "PUT"].includes(request.method)) return undefined;
-  return routeEnvironment(deps, caller, request, match[1]!, match[2]);
+  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+)(?:\/(revisions|restore))?)?$/u.exec(url.pathname);
+  if (match === null) return undefined;
+  const tail = match[3] as "revisions" | "restore" | undefined;
+  // `GET` is the project's view (no repository) or a repository's history; `PUT` saves one repository; `POST .../restore` puts an earlier revision back.
+  const served = tail === "revisions" ? request.method === "GET" : tail === "restore" ? request.method === "POST" : request.method === "GET" ? match[2] === undefined : request.method === "PUT" && match[2] !== undefined;
+  if (!served) return undefined;
+  return routeEnvironment(deps, caller, request, match[1]!, match[2], tail);
 }
 
 function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
@@ -3034,6 +3027,8 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (/^\/v1\/dev\/projects\/([^/]+)\/start-estimates$/u.test(url.pathname)) return routeStartEstimates(deps, caller, request);
   const machineSize = /^\/v1\/dev\/projects\/([^/]+)\/machine-size$/u.exec(url.pathname);
   if (machineSize !== null && (request.method === "GET" || request.method === "POST")) return routeMachineSize(deps, caller, request, machineSize[1]!);
+  const projectSecrets = routeProjectSecretsPath(deps, caller, request, url);
+  if (projectSecrets !== undefined) return projectSecrets;
   const environmentCore = routeEnvironmentCorePath(deps, caller, request, url);
   if (environmentCore !== undefined) return environmentCore;
   const environment = routeEnvironmentPath(deps, caller, request, url);

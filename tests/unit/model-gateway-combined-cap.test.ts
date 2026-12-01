@@ -123,7 +123,7 @@ async function race(meters: { agent: Meter; product: Meter }, caps: { agent: num
   const agentTransport: ProviderTransport = async () => { await sample(); await opened; return { status: 200, body: answer() }; };
   const productTransport: ProviderTransport = async () => { await sample(); await opened; return { status: 200, body: geminiAnswer() }; };
   const g = await productGateway({
-    productMeter: meters.product, transport: productTransport, companyCaps: new FixedCapsSource({ task: big * 1000, projectMonth: big * 1000, companyMonth: caps.product }),
+    productMeter: meters.product, transport: productTransport, ceilingMicros: caps.product, companyCaps: new FixedCapsSource({ task: big * 1000, projectMonth: big * 1000, companyMonth: caps.product }),
     overrides: { meter: meters.agent, caps: new FixedCapsSource(agentCapsOf(caps.agent)), transport: agentTransport },
   });
   const products = Array.from({ length: perRoute }, () => productCall(g.deps));

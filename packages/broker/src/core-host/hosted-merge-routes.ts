@@ -1,6 +1,6 @@
 // Owner DEC 254zzz94 (and 254zzz104): the in-Rovara Merge button for a finished core task's pull requests on the hosted install, served AS the signed-in person:
 //
-//   GET  /v1/app/tasks/{taskId}/merge   { mayMerge, ready, message?, risk?, heads?, pullRequests }: whether this person may press Merge, and whether it would merge now (the merge core's view, from what
+//   GET  /v1/app/tasks/{taskId}/merge   { mayMerge, ready, message?, reason?, risk?, heads?, pullRequests }: whether this person may press Merge, and whether it would merge now (the merge core's view, from what
 //                                        tracking last read), with the heads and the risk level a press would merge at
 //   POST /v1/app/tasks/{taskId}/merge   { requestId, expectedHeads, risk }: merges the task's pull requests through the merge core; what the person was shown (heads, risk, both required) must still be what merges
 //
@@ -30,7 +30,7 @@ import type { TaskRecord } from "../core/task-flow/records.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
-import { SCOPE_HELD, mergeViewOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies } from "../core/merge/merge.js";
+import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
 import { readMergeTracking } from "../core/merge/store.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { mergeTaskOf } from "../services/merge-tracking.js";
@@ -76,6 +76,8 @@ export interface HostedMergeWiring {
   merge(audit: AuditSink): MergeDependencies;
   /** Makes the task's tracking row due now (`wakeMergeTracking`), after a merge. Best effort. */
   afterMerge(taskId: string): Promise<void>;
+  /** PR-SYNC-1: a person opened the task page (the readiness read): a touch that ends the 3-day idle pause of its pull requests. Best effort; absent: nothing is recorded. */
+  touch?(taskId: string): Promise<void>;
 }
 
 export interface HostedMergeInput {
@@ -138,19 +140,21 @@ function depsOf(wiring: HostedMergeWiring, audit: AuditSink): MergeDependencies 
 }
 
 /** The merge core's view for this person, from what tracking last read (nothing is read from GitHub here), with the scope hold the press also checks. */
-type Readiness = { ready: boolean; message?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }> };
+type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }> };
 async function readinessView(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord): Promise<Readiness> {
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return { ready: false, message: M.changing };
   if (task.closedAt !== undefined || task.releasedAt !== undefined) return { ready: false, message: M.taskClosed };
   if (await scopeHoldOf({ store: deps.store }, task)) return { ready: false, message: SCOPE_HELD };
   const items = await readMergeTracking(deps.store, task.taskId, input.companyId);
-  const view = await mergeViewOf(deps, task, items, input.principal.personId);
-  if (view === undefined) return { ready: false, message: M.notTrackedYet };
+  const state = await mergeStateOf(deps, task, items, input.principal.personId);
+  if (state === undefined) return { ready: false, message: M.notTrackedYet };
+  const { view } = state;
   // What a press would merge at: the heads tracking holds for the pull requests not merged yet, and the risk level. The page sends them back with the press.
   const heads = items.filter((item) => item.state !== "merged").slice(0, MAX_PULL_REQUESTS).map((item) => ({ repositoryId: item.repositoryId, number: item.number, headSha: item.headSha }));
   const shown = { ...(view.risk === undefined ? {} : { risk: view.risk.level }), heads };
-  return view.ready ? { ready: true, ...shown } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...shown };
+  // `reason` (optional; an older client ignores it): the one refusal a missing Checks permission explains, so the page shows that help only there.
+  return view.ready ? { ready: true, ...shown } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(state.code === undefined ? {} : { reason: state.code }), ...shown };
 }
 
 /** Whether a refusal is the core's half merge (some pull request merged, another did not). */
@@ -236,6 +240,7 @@ export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerR
     if (wiring === undefined) throw agentXError("NOT_FOUND", HOSTED_MERGE_WORDS.notSetUp);
     const { task, may } = await standingOf(input, wiring, taskId);
     if (!pressing) {
+      await wiring.touch?.(taskId).catch(() => undefined);
       const pullRequests = openPullRequestsOf(task);
       if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests });
       const view = await readinessView(input, depsOf(wiring, input.audit), task);

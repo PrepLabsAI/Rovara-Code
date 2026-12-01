@@ -30,14 +30,14 @@ import { overwriteRow, putRow } from "../automation/kit.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
 import { classifyNightlyHealth, type NightlyHealth } from "../test-env/nightly-health.js";
-import { buildSetupCheck, relayCheck, setupCheckRecordKey, setupStateOf, setupStateOfCheck, type SetupCheckMark, type SetupState } from "./check.js";
+import { buildSetupCheck, relayCheck, setupCheckRecordKey, setupStateOf, setupStateOfCheck, type SetupCheckMark, type SetupState } from "../workspace/task-less-check.js";
 import {
   driftTaskKey, isRow, recheckCurrentKey, recheckRowKey, repairNoticeKey, setupRepairCardOf,
   type DriftTaskRow, type RecheckRow, type RecheckState, type RepairNoticeRow, type SetupRepairCard,
 } from "./recheck-rows.js";
-import { expiryAfter } from "./keys.js";
+import { expiryAfter } from "../environment/keys.js";
 import { recordSystemRunUsage } from "../system-runs/usage.js";
-import { commitsOf, readCurrentSetupFiles, readSetupSnapshot, snapshotItem, takeSetupSnapshot, allowedHostsOf } from "./snapshot.js";
+import { commitsOf, readCurrentSetupFiles, readSetupSnapshot, snapshotItem, takeSetupSnapshot, allowedHostsOf } from "../environment/snapshot.js";
 
 export * from "./recheck-rows.js";
 const expiry = (deps: Pick<TaskFlowDeps, "now">) => expiryAfter((deps.now?.() ?? new Date()).getTime(), KEEP_SECONDS);

@@ -1,26 +1,21 @@
 // Guided onboarding PR 8: `GET /v1/dev/client/projects/{project}/setup-status` and `PUT .../setup-status/skips`.
 // Each row's state comes from fixture records; two companies never read or change each other's project; a member reads but cannot set skips; the existing route table is unchanged.
 import { eventsOf } from "../support/staged-events.js";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import {
-  AgentXError, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, ProjectSetupChecklistSchema, slackBindingPk, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, ProjectSetupEvalNoneResponseSchema, ProjectSetupSkipResponseSchema, SETUP_STATUS_ROWS, evalCommandFingerprintOf, workspaceProjectIndexValue,
-  type SetupEvalDiscoveryReport,
-} from "@agentx/contracts";
+import { AgentXError, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, ProjectSetupChecklistSchema, slackBindingPk, ProjectSetupSkipResponseSchema, workspaceProjectIndexValue } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import { DEV_ROUTES } from "../../packages/broker/src/aws/dev-route-scopes.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
 import {
-  EVAL_ALREADY_CONFIRMED, EVAL_NONE_BODY, EVAL_NONE_NEEDS_SETUP, NOT_AN_EVAL_ADMIN, NOT_A_SETUP_ADMIN, SETUP_SKIPS_BODY, SETUP_SKIPS_STALE, SETUP_STATUS_UNREADABLE, readProjectSetupStatus, readSkips, setupEvalNoneKey, setupSkipsKey,
+  NOT_A_SETUP_ADMIN, SETUP_SKIPS_BODY, SETUP_SKIPS_STALE, SETUP_STATUS_UNREADABLE, readProjectSetupStatus, readSkips, setupSkipsKey,
 } from "../../packages/broker/src/aws/project-setup-status.js";
 import { projectSettingsKey } from "../../packages/broker/src/aws/project-settings.js";
-import { setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
-import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/setup-agent/agent.js";
-import { evalDiscoveryDigest, evalDiscoveryKey } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
-import { journalKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
+import { evalDiscoveryKey } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
 import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
-import { OPERATION_SK_PREFIX, workspaceKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
+import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { companyWorkspaceKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -40,7 +35,6 @@ const A = COMPANY_A.orgId;
 const B = COMPANY_B.orgId;
 const PATH = (project = "alpha") => `/v1/dev/client/projects/${project}/setup-status`;
 const SKIPS = (project = "alpha") => `${PATH(project)}/skips`;
-const EVAL_NONE = (project = "alpha") => `${PATH(project)}/eval-none`;
 const TEAM = "T0123ABCD";
 const CHANNEL = "C0123ABCD";
 
@@ -101,81 +95,14 @@ type Harness = ReturnType<typeof harness>;
 const error = (code: string, message: string) => ({ error: { code, message } });
 const NOT_FOUND = { status: 404, body: error("NOT_FOUND", "project not found") };
 
-// ---- fixtures: what the setup run, the eval report, the settings and the tasks look like in the table
+// ---- fixtures: the saved Environment, the settings and the tasks as they look in the table
 
-const PROPOSAL = (commands: { setup?: string[]; tests?: string[] } = { setup: ["npm ci"], tests: ["npm test"] }) => {
-  const item = (id: string, list: string[]) => ({ id, value: { repo: "api", commands: list }, from: [{ kind: "inferred", note: "the package scripts" }], confidence: "high", risk: "safe" });
-  return {
-    version: 2, basedOnRevision: 1, repositories: [], setup: commands.setup === undefined ? [] : [item("setup-api", commands.setup)], tests: commands.tests === undefined ? [] : [item("tests-api", commands.tests)], checks: [], testEnvironment: [],
-    knowledge: [], sources: [], intake: [], allowedDomains: [], secretsNeeded: [], flaggedCommands: [], foundNotUsed: [], notes: "",
-  };
-};
-const SUMMARY = (over: Record<string, unknown> = {}) => ({ stop: "proposed", commandsRun: 4, spendCents: 37, elapsedMs: 91_000, hostAsks: 0, partial: false, ...over });
-
-type RunResult = Record<string, unknown> | undefined;
-function setupRun(h: Harness, company: string, project: string, result: RunResult, taskId = "11111111-1111-4111-8111-111111111111") {
-  h.db.set({ ...setupAgentKey(company, project), entityType: "SETUP_AGENT", orgId: company, project, taskId, requestId: "22222222-2222-4222-8222-222222222222", requestedBy: ADA, basedOnRevision: 1, startedAt: new Date(NOW - 120_000).toISOString(), limits: {} });
-  h.db.set({ pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", companyId: company, orgId: company, taskId, project, purpose: "setup_agent", workspaceId: "33333333-3333-4333-8333-333333333333", startingRevision: 1, ...(result === undefined ? {} : { setupAgentResult: result }) });
-  return taskId;
-}
-/**
- * L4-T2: the proposal row ("SETUP_APPLY") a person's "Use this setup" makes, with its candidate revision and the check's workspace. `state` is the row's; `check` is the check's own state: ready (workspace READY),
- * checking (PREPARING), failed (PREPARATION_FAILED, with the worker's recorded error) or none (no workspace row at all). `madeAt` is when the row was made (default: after the setup run started).
- */
-function setupApply(h: Harness, company: string, project: string, opts: { state: "checking" | "approved" | "rejected" | "discarded"; check: "ready" | "checking" | "failed" | "none"; madeAt?: string; row?: Record<string, unknown>; revision?: number; candidateGone?: true }) {
-  const workspaceId = randomUUID();
-  const revision = opts.revision ?? 2;
-  const command = (executable: string, args: string[]) => ({ cwd: "repo/api", executable, args, timeoutSeconds: 600 });
-  const definition = { name: project, revision, setup: [command("npm", ["ci"])], readiness: [command("npm", ["test"])], orchestratorInstructions: "Delegate work.",
-    repositories: [{ name: "api", url: "https://github.com/acme/api.git", path: "repo/api", defaultBranch: "main", credentialRef: "host-app" }] };
-  // A rejected or discarded candidate's revision is deleted by the decision (apply.ts), so `candidateGone` is what a real rejected row looks like.
-  if (opts.candidateGone !== true) h.db.set({ ...projectRevisionKey(company, project, revision), entityType: "PROJECT", candidate: true, definition });
-  const at = opts.madeAt ?? new Date(NOW - 60_000).toISOString();
-  if (opts.check !== "none") {
-    const status = opts.check === "ready" ? "READY" : opts.check === "checking" ? "PREPARING" : "PREPARATION_FAILED";
-    h.db.set({ ...workspaceKey(company, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId: company, orgId: company, status });
-    if (opts.check === "failed") h.db.set({ pk: workspaceKey(company, workspaceId).pk, sk: `${OPERATION_SK_PREFIX}${randomUUID()}`, kind: "prepare", error: "readiness check 0 (npm test) exited with 1", createdAt: at });
-  }
-  h.db.set({ ...setupApplyKey(company, project), entityType: "SETUP_APPLY", orgId: company, project, taskId: "11111111-1111-4111-8111-111111111111", requestId: randomUUID(), by: ADA, digest: "d".repeat(64), baseRevision: 1, candidateRevision: revision,
-    state: opts.state, check: { workspaceId, revision, startedAt: at, startedBy: ADA }, reply: {}, createdAt: at, ...(opts.state === "approved" ? { decidedAt: new Date(NOW - 30_000).toISOString(), decidedBy: ADA } : {}), ...opts.row });
-}
-/**
- * L4-T2b: a setup a person approved earlier, as a rejected or still-waiting newer proposal's row leaves it: the approved revision (the project's latest, so what tasks use), the catalog row that names it and the project's own
- * check mark (`setupCheck`, the mark a start reads), with `check` being that mark's workspace state. Returns the row field to merge into the newer proposal's row (`earlierApproval`).
- */
-function earlierApproval(h: Harness, company: string, project: string, check: "ready" | "checking" | "failed" | "none", at = new Date(NOW - 3_600_000).toISOString(), definitionExtra: Record<string, unknown> = {}): { earlierApproval: { revision: number; at: string } } {
-  const command = (executable: string, args: string[]) => ({ cwd: "repo/api", executable, args, timeoutSeconds: 600 });
-  const definition = { name: project, revision: 2, setup: [command("npm", ["ci"])], readiness: [command("npm", ["test"])], orchestratorInstructions: "Delegate work.",
-    repositories: [{ name: "api", url: "https://github.com/acme/api.git", path: "repo/api", defaultBranch: "main", credentialRef: "host-app" }], ...definitionExtra };
-  h.db.set({ ...projectRevisionKey(company, project, 2), entityType: "PROJECT", definition });
-  h.db.set({ ...orgProjectCatalogKey(company, project), entityType: "PROJECT_CATALOG", latestRevision: 2 });
-  const workspaceId = randomUUID();
-  if (check !== "none") {
-    const status = check === "ready" ? "READY" : check === "checking" ? "PREPARING" : "PREPARATION_FAILED";
-    h.db.set({ ...workspaceKey(company, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId: company, orgId: company, status });
-    if (check === "failed") h.db.set({ pk: workspaceKey(company, workspaceId).pk, sk: `${OPERATION_SK_PREFIX}${randomUUID()}`, kind: "prepare", error: "readiness check 0 (npm test) exited with 1", createdAt: at });
-  }
-  // The mark's start is recent so a check going reads as going (a preparation nobody finished for 50 minutes reads as failed).
-  h.db.set({ ...projectMetaKey(company, project), entityType: "PROJECT_META", status: "active", setupCheck: { workspaceId, revision: 2, startedAt: new Date(NOW - 60_000).toISOString(), startedBy: ADA } });
-  return { earlierApproval: { revision: 2, at } };
-}
-const READY = (over: Record<string, unknown> = {}) => ({ status: "ready", stop: "proposed", proposal: PROPOSAL(), summary: SUMMARY(), ...over });
-function journal(h: Harness, company: string, project: string, taskId: string, n: number, entry: Record<string, unknown>) {
-  h.db.set({ ...journalKey({ orgId: company, project, taskId }, n), entityType: "SETUP_JOURNAL", orgId: company, project, taskId, entry: { n, source: "agent", command: "npm test", exitCode: 0, durationMs: 1000, timedOut: false, flagged: false, blockedHosts: [], tail: "", startedAt: TIME, ...entry } });
-}
-const IMAGE = `registry.example/worker@sha256:${"e".repeat(64)}`;
-function evalReport(h: Harness, company: string, project: string, taskId: string, state: "reported" | "confirmed") {
-  const command = { executable: "node", args: ["evals/run.js"], cwd: "." };
-  const report = { cwd: ".", argument: "rovara-measures.json" };
-  const body = { schemaVersion: 1, suites: [{
-    selection: "evals/demo", questions: [{ id: "q1", category: "ordinary", path: "evals/demo/q1.txt" }, { id: "q2", category: "safety", path: "evals/demo/q2.txt" }],
-    command, report, commandFingerprint: evalCommandFingerprintOf(command, report), judge: { kind: "rule", scoringPath: "evals/demo/score.txt" }, subsetSupported: true,
-    catalogRowId: "gemini", model: "gemini-2.5-flash", modelVersion: "gemini-2.5-flash-001", image: IMAGE, route: "gateway", maxCallsPerQuestion: 2, maxCostMicrosPerQuestion: 10,
-  }] } as unknown as SetupEvalDiscoveryReport;
-  const commits = [{ repository: "api", commit: "a".repeat(40) }];
-  const row = { entityType: "EVAL_DISCOVERY", schemaVersion: 1, company, project, taskId, commits, report: body, state, reportedAt: TIME, reportDigest: evalDiscoveryDigest({ company, project, taskId, commits, report: body }),
-    ...(state === "confirmed" ? { confirmed: { personId: ADA, provider: "slack", role: "admin", at: TIME, selection: "evals/demo", planDigest: "d".repeat(64) } } : {}) };
-  h.db.set({ ...evalDiscoveryKey(company, project, taskId), ...row });
+/** A repository's saved Environment (a CURRENT pointer and its revision), as a Get ready save leaves it. `noTests` is the "no automated tests" fact the revision may carry. */
+function savedEnvironment(h: Harness, company: string, project: string, repo = "api", noTests?: { at: string; looked: string[] }, checks: Array<{ id: string; label: string; text: string }> = []) {
+  const body = { repo, repoUrl: `https://github.com/acme/${repo}`, install: [], checks: checks.map((check) => ({ ...check, source: { kind: "person" as const } })) };
+  const digest = environmentDigest(body);
+  h.db.set({ ...environmentRevisionKey(company, project, repo, 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: TIME, savedBy: { kind: "person", id: "p" }, via: "person", ...(noTests === undefined ? {} : { noAutomatedTests: noTests }) });
+  h.db.set({ ...environmentCurrentKey(company, project, repo), entityType: "ENV_CURRENT", repo, revision: 1, digest });
 }
 /** A task a person started: the workspace in the project's index, its pointer and the task. */
 function realTask(h: Harness, company: string, project: string, id: string, purpose?: string, legacy = false) {
@@ -196,22 +123,6 @@ function companyA(options: HarnessOptions = {}) {
 }
 
 describe("the checklist's rows, each from its own records", () => {
-  it("a new project: repos done, setup run waiting for a person, the rest not done", async () => {
-    const h = companyA();
-    const body = await h.ok();
-    expect(body.repos).toEqual({ state: "done", count: 1, items: [{ name: "api", defaultBranch: "main", fullName: "acme/api" }] });
-    expect(body.setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
-    expect(body.evalConfirm).toEqual({ state: "needs_you", report: "none", blockedBy: "setupRun" });
-    expect(body.aiAndSpend).toEqual({ state: "done", source: "default", companyModelSaved: false, modelBudgetUsd: null });
-    expect(body.slackChannel).toEqual({ state: "optional", channels: [] });
-    expect(body.linear).toEqual({ state: "optional", team: null });
-    expect(body.invites).toEqual({ state: "optional" });
-    expect(body.firstTask).toEqual({ state: "needs_you", hasTask: false, canStart: false });
-    expect(body.progress).toEqual({ done: 2, total: 8, percent: 25, nextRequired: "setupRun" });
-    expect(body.viewer).toEqual({ companyRole: "admin", projectAdmin: false, canSkip: true });
-    expect(ProjectSetupChecklistSchema.safeParse(body).success).toBe(true);
-    expect(SETUP_STATUS_ROWS.every((row) => row in body)).toBe(true);
-  });
 
   it("repos: a company's current revision with no readable repository is refused, never reported missing", async () => {
     // #1650: the built-in company's legacy project (read as stored, so unreadable or over-long repository lists reached this row) is gone; a company's project is read
@@ -224,220 +135,24 @@ describe("the checklist's rows, each from its own records", () => {
     expect(JSON.stringify(refused.body)).toContain("[project_revision_unreadable]");
   });
 
-  it("setup run: running", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", undefined);
-    expect((await h.ok()).setupRun).toEqual({ state: "running", status: "running", approval: "none", startedAt: new Date(NOW - 120_000).toISOString() });
-  });
 
-  it("setup run: ready with a proposal nobody used is Needs you (not done), with the commands found, time, cost and the test outcome from the run's own journal", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    journal(h, A, "alpha", task, 1, { command: "npm ci" });
-    journal(h, A, "alpha", task, 2, { command: "npm test", exitCode: 0 });
-    const run = (await h.ok()).setupRun;
-    expect(run).toEqual({
-      state: "needs_you", status: "ready", approval: "none", startedAt: new Date(NOW - 120_000).toISOString(), elapsedMs: 91_000, costCents: 37, commandsRun: 4, partial: false, stop: "proposed",
-      commandsFound: { setup: 1, tests: 1 }, testOutcome: "passed",
-    });
-    expect(run).not.toHaveProperty("failedCommand");
-  });
 
-  it("setup run: the test outcome is unknown with no matching journal entry, and failed only when every matching entry failed", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    expect((await h.ok()).setupRun.testOutcome).toBe("unknown");
-    journal(h, A, "alpha", task, 1, { command: "npm test", exitCode: 1 });
-    expect((await h.ok()).setupRun.testOutcome).toBe("failed");
-    journal(h, A, "alpha", task, 2, { command: "npm test", exitCode: 0 });
-    expect((await h.ok()).setupRun.testOutcome).toBe("unknown");
-  });
 
-  it("setup run: a run that stopped at a limit kept only a partial proposal: failed, with the fixed sentence", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY({ stop: "attempts_used", summary: SUMMARY({ stop: "attempts_used", partial: true }) }));
-    const run = (await h.ok()).setupRun;
-    expect(run).toMatchObject({ state: "failed", status: "ready", partial: true, stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used });
-  });
 
-  it("setup run: failed shows the broker's sentence, the failing command and the last lines of its output, redacted and bounded", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used, summary: SUMMARY({ stop: "attempts_used", partial: true }) });
-    // A credential-shaped string built at run time (push protection), in the command and in the output.
-    const secret = `ghp_${"A1b2C3d4E5".repeat(4)}`;
-    const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ${"x".repeat(i === 59 ? 900 : 5)}`);
-    journal(h, A, "alpha", task, 1, { command: "npm ci", exitCode: 0 });
-    journal(h, A, "alpha", task, 2, { command: `npm test --token ${secret}`, exitCode: 2, tail: `${lines.join("\n")}\nAuthorization: token ${secret}` });
-    journal(h, A, "alpha", task, 3, { command: "npm run lint", exitCode: 0 });
-    const run = (await h.ok()).setupRun;
-    expect(run).toMatchObject({ state: "failed", failure: SETUP_AGENT_FAILURES.attempts_used });
-    expect(run.failedCommand).toMatchObject({ n: 2, exitCode: 2, timedOut: false });
-    expect(run.failedCommand?.lastLines.length).toBeLessThanOrEqual(20);
-    expect(run.failedCommand?.lastLines.every((line: string) => line.length <= 300)).toBe(true);
-    expect(JSON.stringify(run)).not.toContain(secret);
-    expect(run.failedCommand?.lastLines.at(-1)).toContain("[REDACTED]");
-  });
 
-  it("setup run: a search that matched nothing is never 'the command that failed' (DEC 254zzz495, N1); a real failure before it still is", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used, summary: SUMMARY({ stop: "attempts_used", partial: true }) });
-    journal(h, A, "alpha", task, 1, { command: "npm ci", exitCode: 0 });
-    journal(h, A, "alpha", task, 2, { command: "grep -rn pytest .", exitCode: 1, tail: "" });
-    expect((await h.ok()).setupRun.failedCommand).toBeUndefined();
-    journal(h, A, "alpha", task, 3, { command: "pip install -r requirements.txt", exitCode: 1, tail: "ERROR: no matching distribution" });
-    journal(h, A, "alpha", task, 4, { command: "cd repo/x && find . -name '*test*' | grep -v node_modules", exitCode: 1, tail: "" });
-    expect((await h.ok()).setupRun.failedCommand).toMatchObject({ n: 3, exitCode: 1 });
-    journal(h, A, "alpha", task, 5, { command: "cd repo/x && source .venv/bin/activate && find . -name '*test*' | grep -v node_modules", exitCode: 1, tail: "" });
-    expect((await h.ok()).setupRun.failedCommand).toMatchObject({ n: 5, exitCode: 1 });
-  });
 
-  it("setup run: the saved Environment has no test command (DEC 254zzz495, N3, ENVREC): ready_no_tests, done by the same rule, with where the run looked; a repository with a check never reads so", async () => {
-    const h = companyA();
-    const fact = { at: "2026-11-24T10:00:00.000Z", looked: ["tests_folder", "pytest_config"] };
-    h.db.set(companyProjectRow(A, "alpha", 1, { repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }] }));
-    // The fact lives in the repository's saved Environment (the project's revision row carries none, and the old lists are not read).
-    const saved = (checks: Array<{ id: string; label: string; text: string }>) => {
-      const body = { repo: "api", repoUrl: "https://github.com/acme/api", install: [], checks: checks.map((check) => ({ ...check, source: { kind: "person" as const } })) };
-      const digest = environmentDigest(body);
-      h.db.set({ ...environmentRevisionKey(A, "alpha", "api", 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: fact.at, savedBy: { kind: "person", id: "p" }, via: "person", noAutomatedTests: fact });
-      h.db.set({ ...environmentCurrentKey(A, "alpha", "api"), entityType: "ENV_CURRENT", repo: "api", revision: 1, digest });
-    };
-    saved([]);
-    setupRun(h, A, "alpha", READY({ proposal: PROPOSAL({ setup: ["npm ci"] }) }));
-    // Waiting for a decision: not approved yet, so no end state.
-    setupApply(h, A, "alpha", { state: "checking", check: "ready" });
-    expect((await h.ok()).setupRun).not.toHaveProperty("endState");
-    setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    expect((await h.ok()).setupRun).toMatchObject({ state: "done", approval: "approved", endState: "ready_no_tests", noAutomatedTests: fact });
-    // A repository with a check ignores the stored fact (fail-safe).
-    saved([{ id: "unit", label: "Unit tests", text: "npm test" }]);
-    expect((await h.ok()).setupRun).not.toHaveProperty("endState");
-  });
 
-  it("setup run: the last lines of a long (4 KB) output are its END, not the start", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used });
-    const long = [...Array.from({ length: 70 }, (_, i) => `noise ${i} ${"y".repeat(40)}`), "THE-REAL-ERROR-AT-THE-END"].join("\n").slice(-4_000);
-    journal(h, A, "alpha", task, 1, { command: "npm test", exitCode: 1, tail: long });
-    const lines = (await h.ok()).setupRun.failedCommand?.lastLines ?? [];
-    expect(lines.at(-1)).toBe("THE-REAL-ERROR-AT-THE-END");
-  });
 
-  it("setup run: journal rows that name another company, project or run are ignored; a pointer naming another company is not applied", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used });
-    journal(h, A, "alpha", task, 1, { command: "npm ci", exitCode: 0 });
-    for (const [n, over] of [[2, { orgId: B }], [3, { project: "beta" }], [4, { taskId: "99999999-9999-4999-8999-999999999990" }]] as const) {
-      h.db.set({ ...(h.db.get(journalKey({ orgId: A, project: "alpha", taskId: task }, 1).pk, journalKey({ orgId: A, project: "alpha", taskId: task }, 1).sk) as object), ...journalKey({ orgId: A, project: "alpha", taskId: task }, n), ...over, entry: { n, source: "agent", command: `echo ${CANARY}`, exitCode: 1, durationMs: 1, timedOut: false, flagged: false, blockedHosts: [], tail: CANARY, startedAt: TIME } });
-    }
-    const run = (await h.ok()).setupRun;
-    expect(run.failedCommand).toBeUndefined();
-    expect(JSON.stringify(run)).not.toContain(CANARY);
-    h.db.set({ ...(h.db.get(setupAgentKey(A, "alpha").pk, "AGENT") as object), orgId: B });
-    expect((await h.ok()).setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
-  });
 
-  it("setup run: a timed-out command is the failing one; a failed run with no journal has none", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", { status: "failed", stop: "infrastructure", failure: SETUP_AGENT_FAILURES.infrastructure });
-    expect((await h.ok()).setupRun).toEqual({ state: "failed", status: "failed", approval: "none", startedAt: new Date(NOW - 120_000).toISOString(), testOutcome: "unknown", failure: SETUP_AGENT_FAILURES.infrastructure });
-    journal(h, A, "alpha", task, 1, { command: "npm ci", exitCode: null, timedOut: true, tail: "still going" });
-    expect((await h.ok()).setupRun.failedCommand).toEqual({ n: 1, command: "npm ci", exitCode: null, timedOut: true, lastLines: ["still going"] });
-  });
 
-  it("setup run: a stored proposal that no longer parses counts as no commands, never a guess", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY({ proposal: { version: 2, setup: "nope" } }));
-    const run = (await h.ok()).setupRun;
-    expect(run.state).toBe("needs_you");
-    expect(run).not.toHaveProperty("commandsFound");
-    expect(run.testOutcome).toBe("unknown");
-  });
 
-  it("eval confirm: reported waits for a person; confirmed is done; blocked while the setup run is not done", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", undefined);
-    evalReport(h, A, "alpha", task, "reported");
-    expect((await h.ok()).evalConfirm).toEqual({ state: "needs_you", report: "reported", suites: [{ selection: "evals/demo", questions: 2 }], blockedBy: "setupRun" });
-    h.db.set({ ...setupAgentKey(A, "alpha"), entityType: "SETUP_AGENT", orgId: A, project: "alpha", taskId: task, requestId: "22222222-2222-4222-8222-222222222222", requestedBy: ADA, basedOnRevision: 1, startedAt: TIME, limits: {} });
-    h.db.set({ pk: `DEVTASK#${task}`, sk: "META", entityType: "DEVELOPER_TASK", companyId: A, orgId: A, taskId: task, project: "alpha", purpose: "setup_agent", workspaceId: "33333333-3333-4333-8333-333333333333", startingRevision: 1, setupAgentResult: READY() });
-    expect((await h.ok()).evalConfirm).toEqual({ state: "needs_you", report: "reported", suites: [{ selection: "evals/demo", questions: 2 }] });
-    evalReport(h, A, "alpha", task, "confirmed");
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "confirmed", suites: [{ selection: "evals/demo", questions: 2 }], confirmedSelection: "evals/demo" });
-  });
 
-  it("eval confirm: only the LATEST run's report counts, and a report row that was edited reads as none", async () => {
-    const h = companyA();
-    const older = "66666666-6666-4666-8666-666666666666";
-    const latest = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", older, "confirmed");
-    expect((await h.ok()).evalConfirm.report).toBe("none");
-    evalReport(h, A, "alpha", latest, "confirmed");
-    h.db.set({ ...(h.db.get(evalDiscoveryKey(A, "alpha", latest).pk, evalDiscoveryKey(A, "alpha", latest).sk) as object), reportDigest: "0".repeat(64) });
-    expect((await h.ok()).evalConfirm).toEqual({ state: "needs_you", report: "none" });
-  });
 
   // L4-T5 (owner D9): the eval row is required only when evals were found. A finished run that found none leaves nothing to confirm, so the row is done by itself.
-  it("eval confirm (D9): a finished run that found no evals makes the row done by itself, and the first task can start", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    // L4-T2 (D1) + L4-T5 (D9) together: the eval row is done by itself on the proposal, but the first task still waits for the setup to be approved and checked.
-    const unapproved = await h.ok();
-    expect(unapproved.evalConfirm).toEqual({ state: "done", report: "none" });
-    expect(unapproved.setupRun.state).toBe("needs_you");
-    expect(unapproved.firstTask.canStart).toBe(false);
-    setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    const body = await h.ok();
-    expect(body.evalConfirm).toEqual({ state: "done", report: "none" });
-    expect(body.firstTask.canStart).toBe(true);
-    expect(body.progress).toEqual({ done: 4, total: 8, percent: 50, nextRequired: "firstTask" });
-  });
 
-  it("eval confirm (D9): not before the setup run is done (blocked while it runs, failed, partial or never started), and never when evals WERE found", async () => {
-    for (const result of [undefined, { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used, summary: SUMMARY({ stop: "attempts_used", partial: true }) },
-      READY({ stop: "attempts_used", summary: SUMMARY({ stop: "attempts_used", partial: true }) })] as const) {
-      const h = companyA();
-      setupRun(h, A, "alpha", result);
-      expect((await h.ok()).evalConfirm).toEqual({ state: "needs_you", report: "none", blockedBy: "setupRun" });
-    }
-    const never = companyA();
-    expect((await never.ok()).evalConfirm).toEqual({ state: "needs_you", report: "none", blockedBy: "setupRun" });
-    const found = companyA();
-    const task = setupRun(found, A, "alpha", READY());
-    evalReport(found, A, "alpha", task, "reported");
-    expect((await found.ok()).evalConfirm).toMatchObject({ state: "needs_you", report: "reported" });
-    expect((await found.ok()).firstTask.canStart).toBe(false);
-  });
 
-  it("eval confirm (D9): an eval report that is there but does not read back is NOT 'none found' (the row keeps waiting), and a report that is absent is", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "reported");
-    h.db.set({ ...(h.db.get(evalDiscoveryKey(A, "alpha", task).pk, evalDiscoveryKey(A, "alpha", task).sk) as object), reportDigest: "0".repeat(64) });
-    expect((await h.ok()).evalConfirm).toEqual({ state: "needs_you", report: "none" });
-    h.db.set({ ...(h.db.get(evalDiscoveryKey(A, "alpha", task).pk, evalDiscoveryKey(A, "alpha", task).sk) as object), report: { nonsense: true } });
-    expect((await h.ok()).evalConfirm).toEqual({ state: "needs_you", report: "none" });
-  });
 
-  it("eval confirm (D9): another company's report for a project of the same name never counts, and does not hide this company's none-found", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    const theirs = setupRun(h, B, "alpha", READY(), "99999999-9999-4999-8999-999999999999");
-    evalReport(h, B, "alpha", theirs, "reported");
-    // A's run has no report of its own: done by itself. B's report (and B's task id) is a row in B's partition and is never read for A.
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
-    expect(task).not.toBe(theirs);
-    // A report row stored under A's partition for a task that is not A's current run does not count either.
-    evalReport(h, A, "alpha", "66666666-6666-4666-8666-666666666666", "reported");
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
-  });
 
-  it("eval confirm (D9): a person's 'no evals' for the run still reads as no_evals, not as none", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: true })).status).toBe(200);
-    expect((await h.ok()).evalConfirm).toMatchObject({ state: "done", report: "no_evals" });
-  });
 
   it("AI and spend: the project's own budget, then the company's saved model, else the install's defaults", async () => {
     const h = companyA();
@@ -523,290 +238,90 @@ describe("the checklist's rows, each from its own records", () => {
     expect((await foreign.ok()).firstTask.hasTask).toBe(false);
   });
 
-  it("can start needs the setup run, the eval confirm and AI and spend all done; 100% needs every row done or skipped", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "reported");
-    expect((await h.ok()).firstTask.canStart).toBe(false);
-    evalReport(h, A, "alpha", task, "confirmed");
-    // L4-T2: a proposal nobody approved is not a finished setup, so the first task cannot start yet.
-    expect((await h.ok()).firstTask).toEqual({ state: "needs_you", hasTask: false, canStart: false });
-    expect((await h.ok()).progress).toEqual({ done: 3, total: 8, percent: 38, nextRequired: "setupRun" });
-    setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    expect((await h.ok()).firstTask).toEqual({ state: "needs_you", hasTask: false, canStart: true });
-    expect((await h.ok()).progress).toEqual({ done: 4, total: 8, percent: 50, nextRequired: "firstTask" });
-    realTask(h, A, "alpha", "5");
-    bindChannel(h, "alpha");
-    // Company A has no Slack link: it stays optional until skipped; skipped rows count toward 100%.
-    for (const row of ["slackChannel", "linear", "invites"]) expect(await h.call("PUT", SKIPS(), { row, skipped: true })).toMatchObject({ status: 200 });
-    expect((await h.ok()).progress).toEqual({ done: 8, total: 8, percent: 100, nextRequired: null });
-    expect(await h.call("PUT", SKIPS(), { row: "invites", skipped: false })).toMatchObject({ status: 200 });
-    expect((await h.ok()).progress).toMatchObject({ done: 7, percent: 88 });
-  });
 });
 
 // L4-T2 (setup review D1, G1, G6): "Setup run: Done" means a person APPROVED the setup and its check on a fresh machine is ready.
-describe("Done means approved (L4-T2)", () => {
-  type Apply = Parameters<typeof setupApply>[3];
-  const table: Array<{ name: string; run: "ready" | "none" | "running"; apply?: Apply; state: string; approval: string; check?: string; reason?: RegExp; newer?: string }> = [
-    { name: "a proposal only (nobody used it)", run: "ready", state: "needs_you", approval: "none" },
-    { name: "no run and no setup", run: "none", state: "needs_you", approval: "none" },
-    { name: "a candidate whose check is ready, waiting for a decision", run: "ready", apply: { state: "checking", check: "ready" }, state: "needs_you", approval: "candidate", check: "ready" },
-    { name: "a candidate whose check is going on a fresh machine", run: "ready", apply: { state: "checking", check: "checking" }, state: "running", approval: "checking", check: "checking" },
-    { name: "a candidate whose check failed: needs you, with the reason", run: "ready", apply: { state: "checking", check: "failed" }, state: "needs_you", approval: "candidate", check: "failed", reason: /^test: readiness check 0 \(npm test\)/u },
-    { name: "a candidate whose check has no workspace (stale)", run: "ready", apply: { state: "checking", check: "none" }, state: "needs_you", approval: "candidate", check: "unchecked" },
-    { name: "approved and its check ready", run: "ready", apply: { state: "approved", check: "ready" }, state: "done", approval: "approved", check: "ready" },
-    { name: "approved and its check failed: needs you, with the reason", run: "ready", apply: { state: "approved", check: "failed" }, state: "needs_you", approval: "approved", check: "failed", reason: /^test: readiness check 0 \(npm test\)/u },
-    { name: "approved and its check going", run: "ready", apply: { state: "approved", check: "checking" }, state: "running", approval: "approved", check: "checking" },
-    { name: "approved with no readable check", run: "ready", apply: { state: "approved", check: "none" }, state: "needs_you", approval: "approved", check: "unchecked" },
-    { name: "rejected: the proposal is waiting again", run: "ready", apply: { state: "rejected", check: "ready" }, state: "needs_you", approval: "none" },
-    { name: "discarded: the proposal is waiting again", run: "ready", apply: { state: "discarded", check: "ready" }, state: "needs_you", approval: "none" },
-    // L4-T2b: tasks keep using the approved setup, so a re-run's proposal nobody has used yet is named, not a reason to leave done.
-    { name: "approved, then a newer run with a proposal nobody used: still done, the proposal named", run: "ready", apply: { state: "approved", check: "ready", madeAt: new Date(NOW - 600_000).toISOString() }, state: "done", approval: "approved", check: "ready", newer: "needs_you" },
-    { name: "approved with a failed check, then a newer run with a proposal nobody used: needs you for the check", run: "ready", apply: { state: "approved", check: "failed", madeAt: new Date(NOW - 600_000).toISOString() }, state: "needs_you", approval: "approved", check: "failed", reason: /^test: readiness check 0 \(npm test\)/u, newer: "needs_you" },
-    { name: "approved with no run (a plan's setup update): done", run: "none", apply: { state: "approved", check: "ready" }, state: "done", approval: "approved", check: "ready" },
-    { name: "a candidate waiting while no run exists (a plan's setup update)", run: "none", apply: { state: "checking", check: "ready" }, state: "needs_you", approval: "candidate", check: "ready" },
-    { name: "a run going wins over an approved setup", run: "running", apply: { state: "approved", check: "ready" }, state: "running", approval: "approved", check: "ready" },
-  ];
-  for (const row of table) {
-    it(row.name, async () => {
-      const h = companyA();
-      if (row.run === "ready") setupRun(h, A, "alpha", READY());
-      if (row.run === "running") setupRun(h, A, "alpha", undefined);
-      if (row.apply !== undefined) setupApply(h, A, "alpha", row.apply);
-      const run = (await h.ok()).setupRun;
-      expect(run.state).toBe(row.state);
-      expect(run.approval).toBe(row.approval);
-      expect(run.check?.status).toBe(row.check);
-      if (row.reason === undefined) expect(run.check?.failedStep).toBeUndefined(); else expect(run.check?.failedStep).toMatch(row.reason);
-      expect(run.approvedAt !== undefined).toBe(row.approval === "approved");
-      expect(run.newerProposal).toBe(row.newer);
-    });
-  }
 
-  describe("an approval outlives a newer proposal (L4-T2b)", () => {
-    const rejected = (h: Harness, state: "rejected" | "discarded", earlier?: ReturnType<typeof earlierApproval>) =>
-      setupApply(h, A, "alpha", { state, check: "ready", revision: 3, candidateGone: true, ...(earlier === undefined ? {} : { row: earlier }) });
-
-    it("approved, then a re-run's proposal was rejected or discarded: still done, with the approval and ITS check, and the newer proposal named", async () => {
-      for (const state of ["rejected", "discarded"] as const) {
-        const h = companyA();
-        setupRun(h, A, "alpha", READY());
-        const earlier = earlierApproval(h, A, "alpha", "ready");
-        rejected(h, state, earlier);
-        const run = (await h.ok()).setupRun;
-        expect(run, state).toMatchObject({ state: "done", status: "ready", approval: "approved", check: { status: "ready" }, approvedAt: earlier.earlierApproval.at, newerProposal: "rejected" });
-        expect(run.check?.failedStep).toBeUndefined();
-      }
-    });
-
-    it("the approved revision holds a generic package registry entry a released version wrote: it still reads (arch rule 8), so the approval and its check still show", async () => {
-      const h = companyA();
-      setupRun(h, A, "alpha", READY());
-      const generic = [{ kind: "npm", name: "acme-npm", url: "https://npm.acme.dev/", credentialRef: "acme-npm-token" }, { kind: "pypi", name: "acme-pypi", url: "https://pypi.acme.dev/simple/" }];
-      const earlier = earlierApproval(h, A, "alpha", "ready", undefined, { registries: generic });
-      rejected(h, "rejected", earlier);
-      const run = (await h.ok()).setupRun;
-      expect(run).toMatchObject({ state: "done", approval: "approved", check: { status: "ready" }, approvedAt: earlier.earlierApproval.at, newerProposal: "rejected" });
-    });
-
-    it("approved, then a re-run's candidate is still waiting: done, with the newer proposal needing you (whatever its own check says)", async () => {
-      for (const [check, newer] of [["ready", "needs_you"], ["failed", "needs_you"], ["none", "needs_you"], ["checking", "checking"]] as const) {
-        const h = companyA();
-        setupRun(h, A, "alpha", READY());
-        setupApply(h, A, "alpha", { state: "checking", check, revision: 3, row: earlierApproval(h, A, "alpha", "ready") });
-        const run = (await h.ok()).setupRun;
-        expect(run, check).toMatchObject({ state: "done", approval: "approved", check: { status: "ready" }, newerProposal: newer });
-        // The candidate's failed check is not the setup tasks use: nothing of it shows as the row's check.
-        expect(run.check?.failedStep).toBeUndefined();
-      }
-    });
-
-    it("the row is exactly what tasks use: the approved setup's own check decides, whatever happened to the newer proposal", async () => {
-      for (const [check, state, status] of [["failed", "needs_you", "failed"], ["checking", "running", "checking"], ["none", "needs_you", "unchecked"], ["ready", "done", "ready"]] as const) {
-        const h = companyA();
-        setupRun(h, A, "alpha", READY());
-        rejected(h, "rejected", earlierApproval(h, A, "alpha", check));
-        const run = (await h.ok()).setupRun;
-        expect([run.state, run.approval, run.check?.status, run.newerProposal], check).toEqual([state, "approved", status, "rejected"]);
-        if (check === "failed") expect(run.check?.failedStep).toMatch(/^test: readiness check 0 \(npm test\)/u);
-      }
-    });
-
-    it("never approved, then rejected: needs you, no approval; never approved with a candidate waiting: the candidate's own states", async () => {
-      const h = companyA();
-      setupRun(h, A, "alpha", READY());
-      rejected(h, "rejected");
-      expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-      expect((await h.ok()).setupRun.newerProposal).toBeUndefined();
-      setupApply(h, A, "alpha", { state: "checking", check: "ready", revision: 3 });
-      expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "candidate" });
-    });
-
-    it("an earlier approval whose revision no longer reads back, or is another company's, is no approval", async () => {
-      const h = companyA();
-      setupRun(h, A, "alpha", READY());
-      rejected(h, "rejected", { earlierApproval: { revision: 9, at: new Date(NOW - 1_000).toISOString() } });
-      expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-      // Company B has revision 2 and a ready check under the same project name; company A's row naming revision 2 must not find them.
-      earlierApproval(h, B, "alpha", "ready");
-      rejected(h, "rejected", { earlierApproval: { revision: 2, at: new Date(NOW - 1_000).toISOString() } });
-      expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-    });
-
-    it("a row naming another project or company carries no approval, and a stored revision that is not the one named is no approval", async () => {
-      for (const over of [{ project: "beta" }, { orgId: B }]) {
-        const h = companyA();
-        setupRun(h, A, "alpha", READY());
-        rejected(h, "rejected", { ...earlierApproval(h, A, "alpha", "ready"), ...over });
-        expect((await h.ok()).setupRun, JSON.stringify(over)).toMatchObject({ state: "needs_you", approval: "none" });
-      }
-      const h = companyA();
-      setupRun(h, A, "alpha", READY());
-      const earlier = earlierApproval(h, A, "alpha", "ready");
-      const stored = h.db.get(projectRevisionKey(A, "alpha", 2).pk, projectRevisionKey(A, "alpha", 2).sk) as { definition: Record<string, unknown> };
-      h.db.set({ ...projectRevisionKey(A, "alpha", 2), entityType: "PROJECT", definition: { ...stored.definition, revision: 9 } });
-      rejected(h, "rejected", earlier);
-      expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-    });
-
-    it("a re-run that started after the rejected candidate has its own unused proposal: that is the newer one named", async () => {
-      const h = companyA();
-      setupRun(h, A, "alpha", READY());
-      setupApply(h, A, "alpha", { state: "rejected", check: "ready", revision: 3, candidateGone: true, madeAt: new Date(NOW - 600_000).toISOString(), row: earlierApproval(h, A, "alpha", "ready") });
-      expect((await h.ok()).setupRun).toMatchObject({ state: "done", approval: "approved", newerProposal: "needs_you" });
-    });
-
-    it("a malformed earlier approval is ignored, never guessed", async () => {
-      for (const bad of [{ revision: "2", at: "x" }, { revision: 2 }, { revision: -1, at: "x" }, { revision: 1.5, at: "x" }, { revision: 2, at: "" }, "approved", null]) {
-        const h = companyA();
-        setupRun(h, A, "alpha", READY());
-        earlierApproval(h, A, "alpha", "ready");
-        rejected(h, "rejected", { earlierApproval: bad } as never);
-        expect((await h.ok()).setupRun, JSON.stringify(bad)).toMatchObject({ state: "needs_you", approval: "none" });
-      }
-    });
-
-    it("the first task and the progress follow the kept approval, and a running run or a failed one still wins", async () => {
-      const h = companyA();
-      const task = setupRun(h, A, "alpha", READY());
-      evalReport(h, A, "alpha", task, "confirmed");
-      rejected(h, "rejected", earlierApproval(h, A, "alpha", "ready"));
-      const body = await h.ok();
-      expect([body.firstTask.canStart, body.progress.nextRequired, body.setupRun.state]).toEqual([true, "firstTask", "done"]);
-      const failed = companyA();
-      setupRun(failed, A, "alpha", { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used });
-      rejected(failed, "rejected", earlierApproval(failed, A, "alpha", "ready"));
-      expect((await failed.ok()).setupRun).toMatchObject({ state: "failed", approval: "approved" });
-      const running = companyA();
-      setupRun(running, A, "alpha", undefined);
-      rejected(running, "rejected", earlierApproval(running, A, "alpha", "ready"));
-      expect((await running.ok()).setupRun).toMatchObject({ state: "running", approval: "approved" });
-    });
-
-    it("two companies: B's approved project reads done for B alone, and A's rejected project with the same name never borrows it", async () => {
-      const h = companyA();
-      h.join(CAT, B, "admin"); h.project("beta", B);
-      setupRun(h, B, "beta", READY());
-      const earlier = earlierApproval(h, B, "beta", "ready");
-      setupApply(h, B, "beta", { state: "rejected", check: "ready", revision: 3, candidateGone: true, row: earlier });
-      // A's own project: a rejected proposal, no approval of its own.
-      setupRun(h, A, "alpha", READY(), "77777777-7777-4777-8777-777777777777");
-      setupApply(h, A, "alpha", { state: "rejected", check: "ready", revision: 3, candidateGone: true });
-      expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-      expect((await h.ok()).setupRun.approvedAt).toBeUndefined();
-      h.as(CAT, "s-cat");
-      expect((await h.ok(PATH("beta"))).setupRun).toMatchObject({ state: "done", approval: "approved", approvedAt: earlier.earlierApproval.at, newerProposal: "rejected" });
-    });
-  });
-
-  it("a failed or partial run stays failed whatever was approved before", async () => {
+describe("AI and spend: done only while a model call is possible (G6)", () => {
+  const read = async (modelCall?: () => Promise<boolean | null>) => {
     const h = companyA();
-    setupRun(h, A, "alpha", { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used });
-    setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    expect((await h.ok()).setupRun).toMatchObject({ state: "failed", status: "failed", approval: "approved" });
+    savedEnvironment(h, A, "alpha");
+    return ProjectSetupChecklistSchema.parse(await readProjectSetupStatus({
+      documentClient: h.db, tableName: "State", now: () => NOW, companyId: A, project: "alpha", definition: { revision: 1, repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }] },
+      viewer: { companyRole: "admin", projectAdmin: false }, readers: { channels: async () => [], ...(modelCall === undefined ? {} : { modelCall }) },
+    }));
+  };
+  it("no key (the gateway says no call is possible): needs you, the first task cannot start, the AI row is the next required one", async () => {
+    const body = await read(async () => false);
+    expect(body.aiAndSpend).toEqual({ state: "needs_you", source: "default", companyModelSaved: false, modelBudgetUsd: null, modelCall: "none" });
+    expect(body.firstTask.canStart).toBe(false);
+    expect(body.progress.nextRequired).toBe("aiAndSpend");
+    expect(body.setupRun.state).toBe("done");
   });
-
-  it("the first task, the next required row and the progress follow the approval", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "confirmed");
-    for (const [apply, canStart, next] of [[undefined, false, "setupRun"], [{ state: "checking", check: "ready" }, false, "setupRun"], [{ state: "approved", check: "failed" }, false, "setupRun"], [{ state: "approved", check: "ready" }, true, "firstTask"]] as const) {
-      if (apply !== undefined) setupApply(h, A, "alpha", apply);
-      const body = await h.ok();
-      expect([body.firstTask.canStart, body.progress.nextRequired]).toEqual([canStart, next]);
+  it("a call is possible: done", async () => {
+    const body = await read(async () => true);
+    expect(body.aiAndSpend).toMatchObject({ state: "done", modelCall: "possible" });
+    expect(body.firstTask.canStart).toBe(true);
+  });
+  it("the gateway could not say (null or a throw): not blocked on a guess, and said so", async () => {
+    for (const reader of [async () => null, async (): Promise<boolean> => { throw new Error("gateway down"); }]) {
+      const body = await read(reader);
+      expect(body.aiAndSpend).toMatchObject({ state: "done", modelCall: "unknown" });
+      expect(body.firstTask.canStart).toBe(true);
     }
   });
-
-  it("the eval row still waits on the run's proposal, not on the approval, and no other row changes with it", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "reported");
-    realTask(h, A, "alpha", "5");
-    const before = await h.ok();
-    expect(before.evalConfirm).toEqual({ state: "needs_you", report: "reported", suites: [{ selection: "evals/demo", questions: 2 }] });
-    setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    const after = await h.ok();
-    for (const row of ["repos", "evalConfirm", "aiAndSpend", "slackChannel", "linear", "invites", "firstTask", "viewer"] as const) expect(after[row], row).toEqual(before[row]);
-    expect(after.setupRun.state).toBe("done");
-    expect(before.setupRun.state).toBe("needs_you");
+  it("an install with no gateway to ask: as before, no field", async () => {
+    const body = await read();
+    expect(body.aiAndSpend).toEqual({ state: "done", source: "default", companyModelSaved: false, modelBudgetUsd: null });
   });
+});
 
-  it("a proposal row of another project or company is no approval, and company B's approval never reaches company A", async () => {
+describe("the setup row follows the saved Environment (SETUP-AGENT-REMOVAL)", () => {
+  const read = async (h: Harness, repositories = [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }]) => ProjectSetupChecklistSchema.parse(await readProjectSetupStatus({
+    documentClient: h.db, tableName: "State", now: () => NOW, companyId: A, project: "alpha", definition: { revision: 1, repositories },
+    viewer: { companyRole: "admin", projectAdmin: false }, readers: { channels: async () => [] },
+  }));
+  it("no saved Environment: the row needs you, and the first task cannot start", async () => {
     const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    setupApply(h, A, "alpha", { state: "approved", check: "ready", row: { project: "beta" } });
-    expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-    setupApply(h, A, "alpha", { state: "approved", check: "ready", row: { orgId: B } });
-    expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
-    h.db.delete(setupApplyKey(A, "alpha").pk, setupApplyKey(A, "alpha").sk);
-    setupApply(h, B, "alpha", { state: "approved", check: "ready" });
-    expect((await h.ok()).setupRun).toMatchObject({ state: "needs_you", approval: "none" });
+    const body = await read(h);
+    expect(body.setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
+    expect(body.firstTask.canStart).toBe(false);
   });
-
-  it("the check's reason is the broker's one redacted line, bounded", async () => {
+  it("every repository saved: the row is done (approved, check ready), the eval row is done by itself and the first task can start", async () => {
     const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    setupApply(h, A, "alpha", { state: "checking", check: "failed" });
-    const step = (await h.ok()).setupRun.check?.failedStep ?? "";
-    expect(step.length).toBeLessThanOrEqual(300);
-    expect(step).not.toMatch(/[\n\r]/u);
+    savedEnvironment(h, A, "alpha");
+    const body = await read(h);
+    expect(body.setupRun).toEqual({ state: "done", status: "ready", approval: "approved", check: { status: "ready" } });
+    expect(body.evalConfirm).toEqual({ state: "done", report: "none" });
+    expect(body.firstTask.canStart).toBe(true);
   });
-
-  describe("AI and spend: done only while a model call is possible (G6)", () => {
-    const read = async (modelCall?: () => Promise<boolean | null>) => {
-      const h = companyA();
-      const task = setupRun(h, A, "alpha", READY());
-      evalReport(h, A, "alpha", task, "confirmed");
-      setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-      return ProjectSetupChecklistSchema.parse(await readProjectSetupStatus({
-        documentClient: h.db, tableName: "State", now: () => NOW, companyId: A, project: "alpha", definition: { revision: 1, repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }] },
-        viewer: { companyRole: "admin", projectAdmin: false }, readers: { channels: async () => [], ...(modelCall === undefined ? {} : { modelCall }) },
-      }));
-    };
-    it("no key (the gateway says no call is possible): needs you, the first task cannot start, the AI row is the next required one", async () => {
-      const body = await read(async () => false);
-      expect(body.aiAndSpend).toEqual({ state: "needs_you", source: "default", companyModelSaved: false, modelBudgetUsd: null, modelCall: "none" });
-      expect(body.firstTask.canStart).toBe(false);
-      expect(body.progress.nextRequired).toBe("aiAndSpend");
-      expect(body.setupRun.state).toBe("done");
-    });
-    it("a call is possible: done", async () => {
-      const body = await read(async () => true);
-      expect(body.aiAndSpend).toMatchObject({ state: "done", modelCall: "possible" });
-      expect(body.firstTask.canStart).toBe(true);
-    });
-    it("the gateway could not say (null or a throw): not blocked on a guess, and said so", async () => {
-      for (const reader of [async () => null, async (): Promise<boolean> => { throw new Error("gateway down"); }]) {
-        const body = await read(reader);
-        expect(body.aiAndSpend).toMatchObject({ state: "done", modelCall: "unknown" });
-        expect(body.firstTask.canStart).toBe(true);
-      }
-    });
-    it("an install with no gateway to ask: as before, no field", async () => {
-      const body = await read();
-      expect(body.aiAndSpend).toEqual({ state: "done", source: "default", companyModelSaved: false, modelBudgetUsd: null });
-    });
+  it("one repository of two saved: not done", async () => {
+    const h = companyA();
+    savedEnvironment(h, A, "alpha", "api");
+    const body = await read(h, [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }, { name: "web", url: "https://github.com/acme/web", defaultBranch: "main" }]);
+    expect(body.setupRun.state).toBe("needs_you");
+  });
+  it("the saved Environment has no test command: ready_no_tests with where Rovara looked; a repository with a check never reads so", async () => {
+    const h = companyA();
+    const fact = { at: "2026-11-24T10:00:00.000Z", looked: ["tests_folder", "pytest_config"] };
+    savedEnvironment(h, A, "alpha", "api", fact);
+    expect((await read(h)).setupRun).toMatchObject({ state: "done", endState: "ready_no_tests", noAutomatedTests: fact });
+    savedEnvironment(h, A, "alpha", "api", fact, [{ id: "unit", label: "Unit tests", text: "npm test" }]);
+    expect((await read(h)).setupRun).not.toHaveProperty("endState");
+  });
+  it("an old setup-run record (the removed agent's pointer, proposal row or eval report) changes nothing: only the saved Environment counts", async () => {
+    const h = companyA();
+    h.db.set({ pk: setupPartition(A, "alpha"), sk: "APPLY", entityType: "SETUP_APPLY", orgId: A, project: "alpha", state: "approved" });
+    h.db.set({ ...evalDiscoveryKey(A, "alpha", "11111111-1111-4111-8111-111111111111"), entityType: "EVAL_DISCOVERY", state: "reported" });
+    const body = await read(h);
+    expect(body.setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
+    expect(body.evalConfirm).toEqual({ state: "done", report: "none" });
+  });
+  it("another company's saved Environment under the same project name never counts", async () => {
+    const h = companyA();
+    h.join(CAT, B, "admin"); h.project("beta", B);
+    savedEnvironment(h, B, "alpha");
+    expect((await read(h)).setupRun.state).toBe("needs_you");
   });
 });
 
@@ -854,10 +369,7 @@ describe("who may read, and which company's project it is", () => {
     h.join(CAT, B, "admin"); h.project("beta", B);
     // B's records for B's project, and (a corrupted or hostile layout) B's records filed under A's project name.
     for (const [company, name] of [[B, "beta"], [B, "alpha"]] as const) {
-      const task = setupRun(h, company, name, READY({ proposal: PROPOSAL({ setup: [`echo ${CANARY}`], tests: ["npm test"] }) }), company === B && name === "alpha" ? "88888888-8888-4888-8888-888888888888" : "99999999-9999-4999-8999-999999999999");
-      evalReport(h, company, name, task, "confirmed");
-      setupApply(h, company, name, { state: "approved", check: "ready" });
-      journal(h, company, name, task, 1, { command: `echo ${CANARY}`, exitCode: 1, tail: CANARY });
+      savedEnvironment(h, company, name);
       h.db.set({ ...setupSkipsKey(company, name), entityType: "PROJECT_SETUP_SKIPS", companyId: company, project: name, skipped: ["linear", "invites", "slackChannel"], revision: 1 });
       h.db.set({ ...projectSettingsKey(company, name), entityType: "PROJECT_SETTINGS", companyId: company, projectName: name, overrides: { model_budget_usd: 99 }, revision: 1, updatedAt: TIME, updatedBy: CAT });
       realTask(h, company, name, company === B && name === "alpha" ? "6" : "7");
@@ -865,8 +377,9 @@ describe("who may read, and which company's project it is", () => {
     h.db.set({ ...modelSelectionPolicyKey(B), entityType: "MODEL_SELECTION_POLICY", orgId: B, version: 1, revision: 5, rankingVersion: "g3-v1", stepOverrides: {} });
     const seenByA = await h.ok();
     expect(JSON.stringify(seenByA)).not.toContain(CANARY);
+    // B's saved Environment under A's project name is B's, never A's: A's setup row is not done.
     expect(seenByA.setupRun).toEqual({ state: "needs_you", status: "none", approval: "none" });
-    expect(seenByA.evalConfirm).toEqual({ state: "needs_you", report: "none", blockedBy: "setupRun" });
+    expect(seenByA.evalConfirm).toEqual({ state: "done", report: "none" });
     expect(seenByA.aiAndSpend).toEqual({ state: "done", source: "default", companyModelSaved: false, modelBudgetUsd: null });
     expect(seenByA.firstTask.hasTask).toBe(false);
     expect([seenByA.linear.state, seenByA.invites.state, seenByA.slackChannel.state]).toEqual(["optional", "optional", "optional"]);
@@ -1031,283 +544,11 @@ describe("setting a skipped optional row", () => {
 
 // L4-T5: a run whose worker is dead no longer reads "running" for 26 hours. A live worker talks to the broker every few seconds (and the broker notes it on the task once a minute); a run silent for
 // 10 minutes reads as stopped, and a run that has not spoken yet gets an hour from its start (its machine is still being made).
-describe("a setup run whose worker stopped talking (L4-T5)", () => {
-  const MIN = 60_000;
-  /** A run with no result, started `startedAgoMin` ago, whose worker was last heard `seenAgoMin` ago (undefined: never). */
-  function runningRun(h: Harness, startedAgoMin: number, seenAgoMin: number | undefined, company = A) {
-    const taskId = setupRun(h, company, "alpha", undefined);
-    h.db.set({ ...(h.db.get(setupAgentKey(company, "alpha").pk, setupAgentKey(company, "alpha").sk) as object), startedAt: new Date(NOW - startedAgoMin * MIN).toISOString() });
-    if (seenAgoMin !== undefined) h.db.set({ ...(h.db.get(`DEVTASK#${taskId}`, "META") as object), setupAgentSeenAt: new Date(NOW - seenAgoMin * MIN).toISOString() });
-    return taskId;
-  }
-  const row = async (h: Harness) => (await h.ok()).setupRun;
-  const STOPPED = { state: "failed", status: "failed", testOutcome: "unknown", failure: "The setup run stopped before it finished. Start it again." };
 
-  it("a worker heard from within 10 minutes is running, however long the run has been going (a run waiting on an admin's answer for hours still polls)", async () => {
-    const h = companyA();
-    runningRun(h, 20 * 60, 0.25);
-    expect(await row(h)).toMatchObject({ state: "running", status: "running" });
-    const waiting = companyA();
-    runningRun(waiting, 3, 9.9);
-    expect(await row(waiting)).toMatchObject({ state: "running", status: "running" });
-  });
-
-  // SETUP-PARK-LIMIT: the 2-hour park limit is the worker's own end of the run; the view's run-gone backstop stays 26 hours, so a heard-from worker is never read as failed on a clock just past 2 hours of waiting.
-  it("a heard-from worker stays running past the 2-hour park limit, up to the run-gone backstop", async () => {
-    const h = companyA();
-    runningRun(h, 45 + 24 * 60 + 59, 0.25);
-    expect(await row(h)).toMatchObject({ state: "running", status: "running" });
-    const pastParkLimit = companyA();
-    runningRun(pastParkLimit, 45 + 2 * 60 + 61, 0.25);
-    expect(await row(pastParkLimit)).toMatchObject({ state: "running", status: "running" });
-  });
-
-  it("a worker silent for more than 10 minutes reads as stopped, with the fixed 'start it again' sentence, and a later word makes it run again", async () => {
-    const h = companyA();
-    const task = runningRun(h, 30, 10.1);
-    expect(await row(h)).toMatchObject(STOPPED);
-    expect(SETUP_AGENT_FAILURES.stale).toBe(STOPPED.failure);
-    h.db.set({ ...(h.db.get(`DEVTASK#${task}`, "META") as object), setupAgentSeenAt: new Date(NOW - 5_000).toISOString() });
-    expect(await row(h)).toMatchObject({ state: "running", status: "running" });
-  });
-
-  it("a run that never spoke gets an hour from its start, then reads as stopped", async () => {
-    const early = companyA();
-    runningRun(early, 59, undefined);
-    expect(await row(early)).toMatchObject({ state: "running", status: "running" });
-    const late = companyA();
-    runningRun(late, 61, undefined);
-    expect(await row(late)).toMatchObject(STOPPED);
-  });
-
-  it("the old bound still holds: a run that has gone on past its wall clock and the longest wait on an admin (with 1 hour to end) reads as stopped even if something keeps talking", async () => {
-    const h = companyA();
-    runningRun(h, 45 + 24 * 60 + 61, 0.1);
-    expect(await row(h)).toMatchObject(STOPPED);
-  });
-
-  it("only this company's run counts: a worker's word on a task that names another company changes nothing for this company's run", async () => {
-    const h = companyA();
-    const mine = runningRun(h, 30, 20);
-    // Another company's task carries a fresh word; this company's pointer names its own task, which stays silent.
-    const theirs = "99999999-9999-4999-8999-999999999999";
-    h.db.set({ pk: `DEVTASK#${theirs}`, sk: "META", entityType: "DEVELOPER_TASK", companyId: B, orgId: B, taskId: theirs, project: "alpha", purpose: "setup_agent", setupAgentSeenAt: new Date(NOW - 1_000).toISOString() });
-    expect(mine).not.toBe(theirs);
-    expect(await row(h)).toMatchObject(STOPPED);
-    // And a pointer of this company that names the other company's task never reads as running.
-    h.db.set({ ...(h.db.get(setupAgentKey(A, "alpha").pk, setupAgentKey(A, "alpha").sk) as object), taskId: theirs });
-    expect(await row(h)).toMatchObject({ state: "failed", status: "failed" });
-  });
-});
-
-describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
-  const audits = (h: Harness) => eventsOf(h.db, "project.setup_eval_none_changed");
-  const fact = (event: ReturnType<typeof audits>[number], key: string) => event.changes?.find((one) => one.key === key)?.after;
-  const record = (h: Harness, company = A, project = "alpha") => h.db.get(setupEvalNoneKey(company, project).pk, setupEvalNoneKey(company, project).sk);
-
-  it("an admin confirms no evals for the finished setup run: the row is done and the first task can start; a repeat writes nothing", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    // L4-T5: with no eval found the row is already done; the answer is still taken (and bound to the run), and wins over nothing it contradicts.
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
-    const answer = await h.call("PUT", EVAL_NONE(), { noEvals: true });
-    expect(answer).toEqual({ status: 200, body: { project: "alpha", noEvals: true, taskId: task } });
-    expect(ProjectSetupEvalNoneResponseSchema.safeParse(answer.body).success).toBe(true);
-    const body = await h.ok();
-    expect(body.evalConfirm).toEqual({ state: "done", report: "no_evals", noEvals: { confirmedAt: new Date(NOW).toISOString() } });
-    expect(body.progress.nextRequired).toBe("firstTask");
-    expect(body.firstTask.canStart).toBe(true);
-    expect(record(h)).toMatchObject({ entityType: "PROJECT_SETUP_EVAL_NONE", companyId: A, project: "alpha", taskId: task, revision: 1, confirmedBy: ADA });
-    expect(audits(h)).toEqual([expect.objectContaining({ company: A, actor: { type: "person", id: ADA }, scope: { project: "alpha" }, changes: [{ key: "no_evals", after: true }, { key: "task_id", after: task }] })]);
-    const before = JSON.stringify(h.db.find(() => true));
-    expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual(answer);
-    expect(JSON.stringify(h.db.find(() => true))).toBe(before);
-  });
-
-  // DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 6): company isolation of the eval-none write. Company A's admin, with a grant on company B's same-shaped project, may not confirm "no evals" there;
-  // it answers like a missing project and writes nothing in either company.
-  it("another company's project (even with a grant on it), the implicit company's and an unknown one are the same 404, and nothing is written", async () => {
-    const h = companyA();
-    h.project("foreign", B); h.grant(ADA, "foreign", "administrator");
-    const task = setupRun(h, B, "foreign", READY());
-    setupApply(h, B, "foreign", { state: "approved", check: "ready" });
-    expect(task).toBeDefined();
-    h.project("legacy");
-    for (const project of ["foreign", "legacy", "nothing", CANARY]) expect(await h.call("PUT", EVAL_NONE(project), { noEvals: true }), project).toEqual(NOT_FOUND);
-    expect(record(h, B, "foreign")).toBeUndefined();
-    expect(record(h, A, "foreign")).toBeUndefined();
-    expect(audits(h)).toEqual([]);
-  });
-
-  it("the run's evals were found, but the person chooses none: done as no_evals, the suites still shown", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "reported");
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: true })).status).toBe(200);
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "no_evals", suites: [{ selection: "evals/demo", questions: 2 }], noEvals: { confirmedAt: new Date(NOW).toISOString() } });
-  });
-
-  it("refused before the setup run finished with a whole proposal (none, running, failed, partial): 409, nothing written", async () => {
-    for (const result of ["none", undefined, { status: "failed", stop: "attempts_used", failure: SETUP_AGENT_FAILURES.attempts_used, summary: SUMMARY({ stop: "attempts_used", partial: true }) },
-      READY({ stop: "attempts_used", summary: SUMMARY({ stop: "attempts_used", partial: true }) })] as const) {
-      const h = companyA();
-      if (result !== "none") setupRun(h, A, "alpha", result);
-      expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 409, body: error("CHANGE_STALE", EVAL_NONE_NEEDS_SETUP) });
-      expect(record(h)).toBeUndefined();
-      expect(audits(h)).toEqual([]);
-    }
-  });
-
-  it("refused once the run's eval is confirmed: no edit after confirmation", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "confirmed");
-    expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 409, body: error("CHANGE_STALE", EVAL_ALREADY_CONFIRMED) });
-    expect(record(h)).toBeUndefined();
-    // A "no evals" stored before a later confirmation never hides it: confirmed wins.
-    evalReport(h, A, "alpha", task, "reported");
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: true })).status).toBe(200);
-    evalReport(h, A, "alpha", task, "confirmed");
-    expect((await h.ok()).evalConfirm.report).toBe("confirmed");
-  });
-
-  it("a member is refused with fixed words whatever the body; the project's administrator may, though a plain member", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    h.as(BEN, "s-ben");
-    for (const body of [{ noEvals: true }, { nope: 1 }, "not json"]) expect(await h.call("PUT", EVAL_NONE(), body)).toEqual({ status: 403, body: error("FORBIDDEN", NOT_AN_EVAL_ADMIN) });
-    expect(record(h)).toBeUndefined();
-    expect((await h.ok()).viewer.canSkip).toBe(false);
-    h.grant(BEN, "alpha", "administrator");
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: true })).status).toBe(200);
-    expect(audits(h)[0]).toMatchObject({ actor: { type: "person", id: BEN } });
-    h.grant(BEN, "alpha", "developer");
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: false })).status).toBe(403);
-  });
-
-  it("an owner may; a removed admin may not", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    h.join(CAT, A, "owner"); h.as(CAT, "s-cat");
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: true })).status).toBe(200);
-    h.db.set({ ...(h.db.get(`COMPANY_MEMBER#${ADA}`, "COMPANY") as object), revokedAt: TIME });
-    h.as(ADA, "s-ada");
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: false })).status).toBe(401);
-    expect(record(h)).toBeDefined();
-  });
-
-  it("the answer belongs to one setup run: a newer run needs a new answer", async () => {
-    const h = companyA();
-    const first = setupRun(h, A, "alpha", READY());
-    await h.call("PUT", EVAL_NONE(), { noEvals: true });
-    const second = setupRun(h, A, "alpha", READY(), "77777777-7777-4777-8777-777777777777");
-    // The first run's answer does not carry over; the new run found no eval, so the row is done by itself (L4-T5), as "none" and not as the first run's "no_evals".
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
-    expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 200, body: { project: "alpha", noEvals: true, taskId: second } });
-    expect(record(h)).toMatchObject({ taskId: second, revision: 2 });
-    expect(audits(h).map((row) => String(fact(row, "task_id"))).sort()).toEqual([first, second].sort());
-    expect((await h.ok()).evalConfirm.state).toBe("done");
-    // A run that is still going (or failed) after the answer: not done.
-    setupRun(h, A, "alpha", undefined, second);
-    expect((await h.ok()).evalConfirm.state).not.toBe("done");
-  });
-
-  it("taking it back removes the answer with an audit row; taking back nothing writes nothing", async () => {
-    const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    await h.call("PUT", EVAL_NONE(), { noEvals: true });
-    expect(await h.call("PUT", EVAL_NONE(), { noEvals: false })).toEqual({ status: 200, body: { project: "alpha", noEvals: false, taskId: null } });
-    expect(record(h)).toBeUndefined();
-    expect(audits(h).map((row) => fact(row, "no_evals"))).toEqual(expect.arrayContaining([true, false]));
-    expect(fact(audits(h).find((row) => fact(row, "no_evals") === false)!, "task_id")).toBe(task);
-    expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
-    const before = JSON.stringify(h.db.find(() => true));
-    expect((await h.call("PUT", EVAL_NONE(), { noEvals: false })).status).toBe(200);
-    expect(JSON.stringify(h.db.find(() => true))).toBe(before);
-  });
-
-  it("refuses unknown fields, a missing or non-boolean flag, in fixed words that echo nothing", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    for (const body of [{}, { noEvals: "true" }, { noEvals: true, extra: CANARY }, { noEvals: 1 }, [true], `{"noEvals":true,"${CANARY}":1}`]) {
-      const answer = await h.call("PUT", EVAL_NONE(), typeof body === "string" ? JSON.parse(body) : body);
-      expect(answer).toEqual({ status: 400, body: error("CONFIG_INVALID", EVAL_NONE_BODY) });
-      expect(JSON.stringify(answer)).not.toContain(CANARY);
-    }
-    expect(record(h)).toBeUndefined();
-  });
-
-  it("two companies: A cannot answer for B's project, and B's answer is never read or changed", async () => {
-    const h = companyA();
-    h.join(CAT, B, "owner"); h.project("beta", B);
-    const bTask = setupRun(h, B, "beta", READY(), "88888888-8888-4888-8888-888888888888");
-    h.as(CAT, "s-cat");
-    expect((await h.call("PUT", EVAL_NONE("beta"), { noEvals: true })).status).toBe(200);
-    const bRecord = JSON.stringify(record(h, B, "beta"));
-    h.as(ADA, "s-ada");
-    expect(await h.call("PUT", EVAL_NONE("beta"), { noEvals: false })).toEqual(NOT_FOUND);
-    expect(JSON.stringify(record(h, B, "beta"))).toBe(bRecord);
-    // A's own project named like B's run: A's key only; a copy of B's record placed at A's key names B and is refused, never applied.
-    setupRun(h, A, "alpha", READY(), bTask);
-    h.db.set({ ...(record(h, B, "beta") as object), ...setupEvalNoneKey(A, "alpha") });
-    expect(await h.call("GET", PATH())).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
-    expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
-    expect(audits(h).filter((row) => row.company === A)).toEqual([]);
-  });
-
-  it("a change that loses a race is refused whole (revision condition): no record change and no audit row", async () => {
-    const h = companyA();
-    setupRun(h, A, "alpha", READY());
-    const original = h.db.send.bind(h.db);
-    let raced = false;
-    vi.spyOn(h.db, "send").mockImplementation(async (command: unknown) => {
-      if (!raced && (command as { constructor: { name: string } }).constructor.name === "TransactWriteCommand") {
-        raced = true;
-        h.db.set({ ...setupEvalNoneKey(A, "alpha"), entityType: "PROJECT_SETUP_EVAL_NONE", companyId: A, project: "alpha", taskId: "99999999-9999-4999-8999-999999999999", revision: 1, confirmedAt: TIME, confirmedBy: CAT });
-      }
-      return original(command as never);
-    });
-    expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 409, body: error("CHANGE_STALE", SETUP_SKIPS_STALE) });
-    expect(record(h)).toMatchObject({ confirmedBy: CAT, revision: 1 });
-    expect(audits(h)).toEqual([]);
-  });
-
-  it("a newer setup run or an eval confirm that lands while the answer is written: refused whole, nothing stored", async () => {
-    for (const race of ["run", "confirm"] as const) {
-      const h = companyA();
-      const task = setupRun(h, A, "alpha", READY());
-      evalReport(h, A, "alpha", task, "reported");
-      const original = h.db.send.bind(h.db);
-      let raced = false;
-      vi.spyOn(h.db, "send").mockImplementation(async (command: unknown) => {
-        if (!raced && (command as { constructor: { name: string } }).constructor.name === "TransactWriteCommand") {
-          raced = true;
-          if (race === "run") setupRun(h, A, "alpha", READY(), "77777777-7777-4777-8777-777777777777");
-          else evalReport(h, A, "alpha", task, "confirmed");
-        }
-        return original(command as never);
-      });
-      expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 409, body: error("CHANGE_STALE", SETUP_SKIPS_STALE) });
-      expect(record(h)).toBeUndefined();
-      expect(audits(h)).toEqual([]);
-    }
-  });
-
-  it("a stored answer that does not read back (wrong project, bad revision, unknown kind) is a fixed 503 on read and write", async () => {
-    for (const fields of [{ project: "other" }, { companyId: B }, { revision: 0 }, { revision: "1" }, { entityType: "PROJECT_SETUP_SKIPS" }, { taskId: 5 }, { confirmedAt: "Sun Nov 01 2026 09:00:00 GMT+0000 (Coordinated Universal Time)" }, { confirmedAt: "yesterday" }, { confirmedBy: "" }]) {
-      const h = companyA();
-      const task = setupRun(h, A, "alpha", READY());
-      h.db.set({ ...setupEvalNoneKey(A, "alpha"), entityType: "PROJECT_SETUP_EVAL_NONE", companyId: A, project: "alpha", taskId: task, revision: 1, confirmedAt: TIME, confirmedBy: ADA, ...fields });
-      expect(await h.call("GET", PATH())).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
-      expect(await h.call("PUT", EVAL_NONE(), { noEvals: false })).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
-    }
-  });
-});
 
 describe("what did not change", () => {
-  it("the route table keeps every existing row exactly; the three new rows are full-access only", () => {
-    const added = ["GET /v1/dev/client/projects/{project}/setup-status", "PUT /v1/dev/client/projects/{project}/setup-status/skips", "PUT /v1/dev/client/projects/{project}/setup-status/eval-none", "POST /v1/dev/projects/{project}/lessons/{lessonId}/keep"];
+  it("the route table keeps every existing row exactly; the new rows are full-access only", () => {
+    const added = ["GET /v1/dev/client/projects/{project}/setup-status", "PUT /v1/dev/client/projects/{project}/setup-status/skips", "POST /v1/dev/projects/{project}/lessons/{lessonId}/keep"];
     const rows = DEV_ROUTES.map((route) => `${route.method} ${route.path} ${route.requires}`);
     for (const row of added) expect(rows).toContain(`${row} full`);
     // INVITE-RESEND (DEC 254zzz184): preserve this lane's new company route outside the setup-status digest.
@@ -1345,19 +586,26 @@ describe("what did not change", () => {
     // ENVREC, SCAN and SESSION-1 (rule D): the Environment rows (read, one repository's scan, the session's four, save) are additive, full access only; removing exactly those rows gives back the pins below.
     const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full",
       // SESSION-1: the Get ready session's four rows (start, read, stop, the journal).
-      "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "GET /v1/dev/projects/{project}/environment/session/journal full",
-      "PUT /v1/dev/projects/{project}/environment/{repo} full"];
+      "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "POST /v1/dev/projects/{project}/environment/session/skip full", "GET /v1/dev/projects/{project}/environment/session/journal full",
+      "PUT /v1/dev/projects/{project}/environment/{repo} full",
+      // SAVE: a repository's revisions and restore, and the project's builds and Rebuild now.
+      "GET /v1/dev/projects/{project}/environment/{repo}/revisions full", "POST /v1/dev/projects/{project}/environment/{repo}/restore full", "GET /v1/dev/projects/{project}/environment/builds full", "POST /v1/dev/projects/{project}/environment/builds full"];
     expect(rows.filter((row) => environmentRows.includes(row))).toEqual(environmentRows);
+    // SECRETS (rule D): the project secrets' three rows (list, save, delete) are additive, full access only; removing exactly those rows gives back the pins below.
+    const secretsRows = ["GET /v1/dev/projects/{project}/secrets full", "PUT /v1/dev/projects/{project}/secrets/{name} full", "DELETE /v1/dev/projects/{project}/secrets/{name} full"];
+    expect(rows.filter((row) => secretsRows.includes(row))).toEqual(secretsRows);
     // NETWORK-B (rule D): the three allowed-address rows (read, add, remove) are additive, full access only; removing exactly those rows gives back the pins below.
     const addressRows = ["GET /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses/remove full"];
     expect(rows.filter((row) => addressRows.includes(row))).toEqual(addressRows);
-    const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && !environmentRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 35);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 42);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);
     existing.splice(existing.indexOf("GET /v1/dev/company/egress-addresses full") + 1, 0, ...movedIntake);
+    // SETUP-AGENT-REMOVAL: the setup-status rows were never part of this digest (they are in `added` above), so removing `PUT .../setup-status/eval-none` leaves it as it was.
+    expect(rows).not.toContain("PUT /v1/dev/client/projects/{project}/setup-status/eval-none full");
     // A digest of every other row, in order: any change to an existing route fails here and must be reviewed.
     expect(createHash("sha256").update(existing.join("\n")).digest("hex")).toBe(EXISTING_ROUTES_DIGEST);
     // L4-JA7 (rule D): the pin above moved only by the four hosted knowledge-switch rows; with exactly those removed the digest is the one the table had before.
@@ -1372,15 +620,14 @@ describe("what did not change", () => {
     expect(await h.call("GET", "/v1/dev/client/projects/alpha")).toEqual({ status: 200, body: { name: "alpha", latestRevision: 1, access: "administrator", repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main", fullName: "acme/api" }] } });
     expect((await h.call("GET", "/v1/dev/client/projects/alpha/code-settings")).status).toBe(200);
     expect((await h.call("GET", "/v1/dev/client/projects/alpha/members")).status).toBe(200);
-    for (const [method, path] of [["POST", PATH()], ["DELETE", PATH()], ["PUT", PATH()], ["GET", SKIPS()], ["POST", SKIPS()], ["DELETE", SKIPS()], ["GET", EVAL_NONE()], ["POST", EVAL_NONE()], ["DELETE", EVAL_NONE()]] as const) {
+    for (const [method, path] of [["POST", PATH()], ["DELETE", PATH()], ["PUT", PATH()], ["GET", SKIPS()], ["POST", SKIPS()], ["DELETE", SKIPS()], ["PUT", `${PATH()}/eval-none`]] as const) {
       expect((await h.call(method, path, method === "GET" ? undefined : { row: "linear", skipped: true })).status, `${method} ${path}`).toBe(404);
     }
   });
 
   it("reads are not writes: a status read changes no record", async () => {
     const h = companyA();
-    const task = setupRun(h, A, "alpha", READY());
-    evalReport(h, A, "alpha", task, "reported");
+    savedEnvironment(h, A, "alpha");
     const before = JSON.stringify(h.db.find(() => true));
     await h.ok();
     expect(JSON.stringify(h.db.find(() => true))).toBe(before);

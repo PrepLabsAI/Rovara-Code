@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { redactText, when, type DocumentStore } from "@agentx/contracts";
 import { SESSION_LOCATION_KINDS, type PromptLocation } from "@preplabsai/rovara-code-api";
-import { environmentLocationsKey, expiryOf, type RunScope } from "../setup-agent/keys.js";
+import { environmentLocationsKey, expiryOf, type RunScope } from "./keys.js";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 

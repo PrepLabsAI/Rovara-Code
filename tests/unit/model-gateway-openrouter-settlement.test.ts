@@ -30,7 +30,7 @@ it.each([
  expect(settle.mock.calls[0]?.[0].receipt).toMatchObject({ status: expected > held ? "estimated" : "awaiting_usage", reason: expected > held ? "derived_rate" : "missing_usage", amountMicros: { state: "available", value: expected } });
  expect((await w.meter.read(scope)).every(r => r.spentMicros === expected && r.estimatedMicros === expected)).toBe(true);
  expect(settle.mock.calls[0]?.[0].receipt.usage).toMatchObject({ state: "available", value: { input: 2, output } });
- const stop = await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent");
+ const stop = await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid);
  expect(stop?.stopped === true).toBe(expected > held);
  if (expected > held) {
   expect(stop).toMatchObject({ costMicros: expected, heldMicros: held });
@@ -91,7 +91,7 @@ it.each([false, true].flatMap(stream => [false, true].flatMap(durable => [0.02, 
  const held = reserve.mock.calls[0]![0].estimateMicros;
  const expected = Math.max(held, Math.ceil(debit * 1_000_000));
  expect(settle.mock.calls[0]?.[0].receipt).toMatchObject({ status: expected > held ? "estimated" : "awaiting_usage", amountMicros: { state: "available", value: expected }, usage: { value: { cacheWriteUnknown: 1 } } });
- expect(await meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent")).toMatchObject({ stopped: true });
+ expect(await meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid)).toMatchObject({ stopped: true });
  expect((await call(w.deps, body, token)).status).toBeGreaterThanOrEqual(400); expect(transport).toHaveBeenCalledTimes(1);
 });
 
@@ -130,6 +130,6 @@ it.each([false, true].flatMap(stream => [false, true].flatMap(durable => [
  expect(reserve.mock.calls[0]?.[0].estimateMicros).toBeGreaterThan(3840);
  expect(settle.mock.calls[0]?.[0].receipt).toMatchObject({ status: 'final', amountMicros: { value: expected }, providerCostMicros: { value: Math.ceil(debit * 1_000_000) }, usage: { value: { input: 10, output: 5 } } });
  expect((await meter.read(scope)).every(row => row.spentMicros === expected && row.estimatedMicros === 0)).toBe(true);
- expect((await meter.sourceStop(claims.iss, claims.cid, 'openrouter', 'agent'))?.stopped ?? false).toBe(false);
+ expect((await meter.sourceStop(claims.iss, claims.cid, 'openrouter', 'agent', claims.pid))?.stopped ?? false).toBe(false);
  expect(w.logs).toContainEqual({ event: 'settled', estimated: false, costMicros: expected, appliedMaxOutputTokens: 1280 });
 });

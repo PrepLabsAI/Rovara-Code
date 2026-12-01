@@ -21,10 +21,25 @@ const files = (...entries: [string, string][]): PackageKeyFile[] => entries.map(
 const repo = (name: string, scopes: string[] = ["@acme"], host = GH): InstallRepo => ({ repo: name, registries: [{ host, scopes }] });
 
 describe("static detection (before any install)", () => {
-  it("a GitHub Packages scope in .npmrc with no company token is untested: missing, and says it needs no install", () => {
-    const result = detectStaticPackageKeys({ repo: "web", files: files([".npmrc", `@acme:registry=https://${GH}\n`]), hasCompanyToken: noToken });
+  it("a lockfile that resolves from GitHub Packages (with its scope routed in .npmrc) and no company token is untested: missing, and says it needs no install", () => {
+    const result = detectStaticPackageKeys({ repo: "web", files: files([".npmrc", `@acme:registry=https://${GH}\n`], ["package-lock.json", JSON.stringify({ packages: { "node_modules/@acme/ui": { resolved: `https://${GH}/download/@acme/ui/1.2.3/abcdef`, version: "1.2.3" } } })]), hasCompanyToken: noToken });
     expect(result.untested).toEqual({ state: "untested", reason: "needs_package_key", detail: "missing", registryHost: GH, scopes: ["@acme"] });
     expect(PackageKeyUntestedSchema.parse(result.untested)).toEqual(result.untested);
+  });
+
+  it("a repository that only PUBLISHES to GitHub Packages (the scope in .npmrc, a lockfile of public packages) is not untested: it installs normally and the install decides", () => {
+    const publicLock = JSON.stringify({ packages: { "node_modules/left-pad": { resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz", version: "1.3.0" } } });
+    const result = detectStaticPackageKeys({ repo: "lib", files: files([".npmrc", `@acme:registry=https://${GH}\n//${GH}/:_authToken=\${NODE_AUTH_TOKEN}\n`], ["package-lock.json", publicLock]), hasCompanyToken: noToken });
+    expect(result.untested).toBeUndefined();
+    expect(result.registries).toEqual([{ host: GH, scopes: ["@acme"], sources: ["npmrc"] }]);
+    // No lockfile at all, or only a config file: the same (one install attempt, and the dynamic check catches a 401).
+    expect(detectStaticPackageKeys({ repo: "lib", files: files([".npmrc", `@acme:registry=https://${GH}\n`]), hasCompanyToken: noToken }).untested).toBeUndefined();
+    expect(detectStaticPackageKeys({ repo: "lib", files: files([".yarnrc", `"@acme:registry" "https://${GH}"\n`], ["yarn.lock", "# yarn lockfile v1\n"]), hasCompanyToken: noToken }).untested).toBeUndefined();
+  });
+
+  it("a yarn.lock with a GitHub Packages resolved URL stays untested (zero installs)", () => {
+    const yarn = `"@acme/ui@^1":\n  version "1.0.0"\n  resolved "https://${GH}/download/@acme/ui/1.0.0/aa#bb"\n`;
+    expect(detectStaticPackageKeys({ repo: "web", files: files([".npmrc", `@acme:registry=https://${GH}\n`], ["yarn.lock", yarn]), hasCompanyToken: noToken }).untested).toMatchObject({ detail: "missing", registryHost: GH, scopes: ["@acme"] });
   });
 
   it("the same scope WITH a company token for the host is not judged before install (the install decides)", () => {
@@ -35,7 +50,7 @@ describe("static detection (before any install)", () => {
 
   it("asks only whether a token is set for the host, once per known host, never anything else", () => {
     const asked: string[] = [];
-    detectStaticPackageKeys({ repo: "web", files: files([".npmrc", `@acme:registry=https://${GH}\n@b:registry=https://${GH}\n`]), hasCompanyToken: (host) => { asked.push(host); return false; } });
+    detectStaticPackageKeys({ repo: "web", files: files([".npmrc", `@acme:registry=https://${GH}\n@b:registry=https://${GH}\n`], ["package-lock.json", JSON.stringify({ packages: { "node_modules/@acme/ui": { resolved: `https://${GH}/download/@acme/ui/1.2.3/abcdef`, version: "1.2.3" } } })]), hasCompanyToken: (host) => { asked.push(host); return false; } });
     expect(new Set(asked)).toEqual(new Set([GH]));
   });
 
@@ -56,7 +71,8 @@ describe("static detection (before any install)", () => {
   it("reads Yarn Berry npmScopes and npmRegistryServer (scope names have no @ in the file)", () => {
     const yml = ["nodeLinker: node-modules", "npmScopes:", "  acme:", `    npmRegistryServer: "https://${GH}"`, "  \"other\":", "    npmRegistryServer: https://registry.npmjs.org", "npmRegistryServer: \"https://registry.yarnpkg.com\"", ""].join("\n");
     const result = detectStaticPackageKeys({ repo: "web", files: files([".yarnrc.yml", yml]), hasCompanyToken: noToken });
-    expect(result.untested).toMatchObject({ registryHost: GH, scopes: ["@acme"] });
+    // A Berry config alone says where scopes ROUTE, not what the lockfile resolves: one install attempt decides (the dynamic check catches a 401).
+    expect(result.untested).toBeUndefined();
     expect(result.registries).toEqual([{ host: GH, scopes: ["@acme"], sources: ["yarnrc"] }]);
   });
 
@@ -84,13 +100,14 @@ describe("static detection (before any install)", () => {
   });
 
   it("a nested file is read by its base name", () => {
-    const result = detectStaticPackageKeys({ repo: "web", files: files(["packages/ui/.npmrc", `@acme:registry=https://${GH}`]), hasCompanyToken: noToken });
+    const result = detectStaticPackageKeys({ repo: "web", files: files(["packages/ui/.npmrc", `@acme:registry=https://${GH}`], ["packages/ui/package-lock.json", JSON.stringify({ packages: { "node_modules/@acme/ui": { resolved: `https://${GH}/download/@acme/ui/1.2.3/abcdef` } } })]), hasCompanyToken: noToken });
     expect(result.untested?.scopes).toEqual(["@acme"]);
   });
 
   it("scopes are bounded, sorted and valid only", () => {
     const text = [...Array.from({ length: 12 }, (_, index) => `@s${String(index).padStart(2, "0")}:registry=https://${GH}`), `@BAD NAME:registry=https://${GH}`].join("\n");
-    const result = detectStaticPackageKeys({ repo: "web", files: files([".npmrc", text]), hasCompanyToken: noToken });
+    const lockText = JSON.stringify({ packages: { "node_modules/x": { resolved: `https://${GH}/download/@s00/x/1.0.0/aa` } } });
+    const result = detectStaticPackageKeys({ repo: "web", files: files([".npmrc", text], ["package-lock.json", lockText]), hasCompanyToken: noToken });
     expect(result.untested?.scopes).toEqual(["@s00", "@s01", "@s02", "@s03", "@s04", "@s05", "@s06", "@s07"]);
   });
 });
@@ -98,7 +115,7 @@ describe("static detection (before any install)", () => {
 describe("a token committed in a repository file is reported, never with its value", () => {
   it(".npmrc _authToken: file, line and host only", () => {
     const npmrc = `@acme:registry=https://${GH}\n//${GH}/:_authToken=${FAKE_TOKEN}\n`;
-    const result = detectStaticPackageKeys({ repo: "web", files: files([".npmrc", npmrc]), hasCompanyToken: noToken });
+    const result = detectStaticPackageKeys({ repo: "web", files: files([".npmrc", npmrc], ["package-lock.json", JSON.stringify({ packages: { "node_modules/@acme/ui": { resolved: `https://${GH}/download/@acme/ui/1.2.3/abcdef` } } })]), hasCompanyToken: noToken });
     expect(result.committedTokens).toEqual([{ file: ".npmrc", line: 2, host: GH }]);
     expect(JSON.stringify(result)).not.toContain(FAKE_TOKEN);
     expect(JSON.stringify(result)).not.toContain("Q".repeat(8));

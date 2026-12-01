@@ -23,8 +23,8 @@ import {
   claimEvalHealthRequest, evalHealthRequestKey, evalHealthApprovalStands, evalHealthRequestExpired, evalHealthRunExpired, failEvalHealthRequest, finishEvalHealthRequest, readEvalHealthRow,
   type EvalHealthRequestRecord, type EvalHealthResultSummary,
 } from "./eval-health-request.js";
-import { baseOf, createEvalPlanSources, type EvalPlanSourceDeps } from "./eval-plan-source.js";
-import { readApprovedEvalPlan, roleFor } from "./eval-spend.js";
+import { baseOf, createEvalPlanSources, type EvalPlanSourceDeps } from "../eval-plan/eval-plan-source.js";
+import { readApprovedEvalPlan, roleFor } from "../eval-plan/eval-spend.js";
 import { settleEvalWrapperTest } from "./eval-wrapper.js";
 
 export interface EvalHealthRunDeps {

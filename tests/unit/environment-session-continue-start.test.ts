@@ -9,7 +9,7 @@ import { taskSessionId } from "../../packages/broker/src/core/sessions/index.js"
 import { routeHostedEnvironmentSession, type HostedSessionInput } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { recordRepoResult } from "../../packages/broker/src/core/environment/session.js";
 import { recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
-import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { environmentRepoRowKey } from "../../packages/broker/src/core/environment/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMPANY, createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
 

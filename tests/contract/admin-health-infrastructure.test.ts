@@ -191,7 +191,7 @@ describe("the health route's grants (A13)", () => {
       // Second review: the track record rows (one per answered second opinion, and a pointer per task) expire after their retention (400 days).
       "packages/broker/src/core/second-review/track.ts",
       // The setup agent: a run's journal, a person's commands and their request marks, the website asks (with their counters and index rows) and the per-run refusal counts, which are kept 31 days like Cloud's setup rows; and the check's record (31 days).
-      "packages/broker/src/core/setup-agent/keys.ts", "packages/broker/src/core/setup-agent/check.ts", "packages/broker/src/core/setup-agent/command.ts", "packages/broker/src/core/setup-agent/host-ask.ts",
+      "packages/broker/src/core/environment/keys.ts", "packages/broker/src/core/workspace/task-less-check.ts", "packages/broker/src/core/environment/host-ask.ts",
       // The project's test environment: the proposal and approval bookkeeping, the saved-environment markers (a closed workspace's row and the rebuild-due marker), the candidate setup check's row and the nightly status rows expire after their own retention.
       "packages/broker/src/core/test-env/deps.ts", "packages/broker/src/core/test-env/saved-env-markers.ts", "packages/broker/src/core/test-env/night-status.ts",
       // SI-2: a saved-image rebuild's start record (kept 30 days) and its slot rows (a day past their lease) are small bookkeeping rows that expire on their own; no durable record shares their keys.

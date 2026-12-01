@@ -10,7 +10,7 @@ import { startTask } from "../../packages/broker/src/core/task-flow/start.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { locateWorkspace } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { hostedTaskAccess, setupRunStandingFrom, NOT_A_MEMBER_HERE } from "../../packages/broker/src/aws/core-engine-root.js";
-import { SETUP_RUN_NOT_ALLOWED } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { SETUP_RUN_NOT_ALLOWED } from "../../packages/broker/src/core-host/standing.js";
 import { createHarness, definition, type Harness } from "../support/task-flow-harness.js";
 import { API_SHA, area, fileMap, repoEntry } from "../support/wiki-build-fixtures.js";
 

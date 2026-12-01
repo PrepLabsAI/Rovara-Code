@@ -11,7 +11,7 @@ import { buildEnvironmentDraft } from "../../packages/worker/src/env-detect/prop
 import { emptyDetection, type Detection } from "../../packages/worker/src/env-detect/types.js";
 import { readSetupProposalAnswer } from "../../packages/worker/src/setup-draft.js";
 import type { ProveCommandResult, ProvePorts } from "../../packages/worker/src/prove.js";
-import { agentProposalOf, mergeAgentFindings, proveAfterAgent, ranCommand, type AgentSandboxHandle, type FreshSandbox } from "../../packages/worker/src/setup-agent-prove.js";
+import { agentProposalOf, mergeAgentFindings, proveAfterAgent, ranCommand, type AgentSandboxHandle, type FreshSandbox } from "../../packages/worker/src/workspace-prove.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });

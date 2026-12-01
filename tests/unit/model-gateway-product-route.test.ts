@@ -132,13 +132,13 @@ describe("product route: the Gemini journey", () => {
     }
   });
   it("#53: the company backend's monthly cap bounds the product meter's company row, together with the product ceiling", async () => {
-    const g = await productGateway({ companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1 }) });
+    const g = await productGateway({ ceilingMicros: 1_000_000, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1 }) });
     expect((await productCall(g.deps)).status).toBe(200);
     const refused = await productCall(g.deps);
     expect(refused.status).toBe(422); expect(refused.text()).toContain("Team=company");
     const companyCaps = await createProductCaps(g.kit.store, new FixedCapsSource({ task: 9, projectMonth: 9, companyMonth: 500 })).capsFor(productScope);
     expect(companyCaps.companyMonth).toBe(500);
-    await g.kit.store.setCeiling({ ...change("_company", 0), ceiling: { companyMonthMicros: 300 } });
+    await g.kit.store.setCeiling({ ...change("_company", 1), ceiling: { companyMonthMicros: 300 } });
     expect((await createProductCaps(g.kit.store, new FixedCapsSource({ task: 9, projectMonth: 9, companyMonth: 500 })).capsFor(productScope)).companyMonth).toBe(300);
   });
   it("#53: per-model output ceilings come from the price rows for Gemini; a model with no row uses the default", async () => {

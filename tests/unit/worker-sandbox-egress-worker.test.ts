@@ -14,10 +14,10 @@ vi.mock("../../packages/worker/src/collected-process.js", async (importOriginal)
 });
 
 const { TASK_SANDBOX_NETWORK, TaskSandbox, daemonProxyFromEnvironment, gatewayEgressFor, gatewayEgressFromEnvironment, sandboxDnsFromEnvironment } = await import("../../packages/worker/src/task-sandbox.js");
-const { setupSharedNetwork } = await import("../../packages/worker/src/setup-agent-invocation.js");
+const { setupSharedNetwork } = await import("../../packages/worker/src/environment-invocation.js");
 const { DEVCONTAINER_GATEWAY_DOCKER, createDevcontainerCli, ensureGatewayNetwork } = await import("../../packages/worker/src/devcontainer.js");
 const { evalInstallArgProblems, evalInstallRunArgs } = await import("../../packages/worker/src/verification/eval-bridged-exec.js");
-const { createSetupSandbox } = await import("../../packages/worker/src/setup-agent.js");
+const { createSetupSandbox } = await import("../../packages/worker/src/sandbox-shell.js");
 
 const IMAGE = `rovara/worker@sha256:${"c".repeat(64)}`;
 const TASK = "0b9f6a1e-6c1e-4c53-9d0a-5d3a1d6f2c11";

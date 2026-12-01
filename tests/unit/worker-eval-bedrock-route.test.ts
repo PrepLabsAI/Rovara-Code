@@ -49,6 +49,7 @@ function gateway(bedrock: Answer = () => json({ output: {} })) {
     sent.push(s);
     if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1 }); }
     if (s.path === "/v1/product/eval/release") return json({ released: 0 });
+    if (s.path === "/v1/product/eval/spent") return json({ costMicros: 0 });
     if (s.path.startsWith("/v1/product/bedrock/")) { open++; peak = Math.max(peak, open); try { return await bedrock(s, calls++); } finally { open--; } }
     const lines = [{ kind: "head", status: 200, headers: [["content-type", "application/json"]] }, { kind: "chunk", b64: Buffer.from("{}").toString("base64") }, { kind: "settle", status: 200, class: "ok", costMicros: 10, estimated: false }];
     return new Response(lines.map(l => JSON.stringify(l)).join("\n") + "\n", { status: 200, headers: { "content-type": "application/x-ndjson" } });
@@ -124,12 +125,13 @@ describe("the Bedrock lane of the stage's hold egress", () => {
     expect(settleOf(await events(hold)).class).toBe("cap");
     expect(g.bedrockSent()).toHaveLength(1);
   });
-  it("a call the caller stops reading before its settle leaves the cost unknown: the release says so and nothing more is sent", async () => {
+  it("a call the caller stops reading before its settle stops the stage and the release says unknown false; nothing more is sent", async () => {
     const g = gateway(() => eventStream(BINARY)); const hold = await holdOf(g);
     for await (const event of hold.egress.forward(hold.scope, bedrockFrame())) { if (event.kind === "head") break; }
     expect(settleOf(await events(hold)).class).toBe("cap");
     await hold.release({ calls: 1, costMicros: 0, unknown: false });
-    expect(g.releases()[0]).toMatchObject({ unknown: true });
+    // round 3 (M1): the gateway meters a Bedrock call itself, spend-first, so a call the caller stopped reading stops the stage but is not an unknown cost (it would book the whole hold again)
+    expect(g.releases()[0]).toMatchObject({ unknown: false });
     expect(g.bedrockSent()).toHaveLength(1);
   });
   it("the product egress's own refusals reach the stage with fixed words and send nothing: a model ARN, a feature header, another operation, a query, a wrong scope", async () => {
@@ -141,8 +143,9 @@ describe("the Bedrock lane of the stage's hold egress", () => {
       bedrockFrame({ query: "x=1" }),
       bedrockFrame({ method: "GET" }),
     ];
+    // Each refusal is a non-ok settle, which stops the stage (round 2): one hold per case.
     for (const frame of cases) {
-      const out = await events(hold, frame);
+      const out = await events(await holdOf(g), frame);
       expect(settleOf(out), JSON.stringify(frame.path)).toMatchObject({ class: "refused", costMicros: 0 });
     }
     expect(g.bedrockSent()).toEqual([]);

@@ -8,13 +8,14 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 import type { PiSessionHandle } from "./pi-session.js";
-import { SetupSpendMeter, createSetupUsageReporter, type SetupUsageReporter } from "./setup-agent-spend.js";
-import { checkTrackedFiles, type SetupAgentRepository, type SetupCommandRecord, type TrackedFilesVerdict } from "./setup-agent.js";
-import { SetupAgentGovernor, centsFromDollars, shellOneLine } from "./setup-agent-journal.js";
-import { createSetupWatchdog, type SetupWatchdog } from "./setup-agent-watchdog.js";
+import { SetupSpendMeter, createSetupUsageReporter, type SetupUsageReporter } from "./run-spend.js";
+import { checkTrackedFiles, type SetupAgentRepository, type SetupCommandRecord, type TrackedFilesVerdict } from "./sandbox-shell.js";
+import { SetupAgentGovernor, centsFromDollars, shellOneLine } from "./run-governor.js";
+import { createSetupWatchdog, type SetupWatchdog } from "./run-watchdog.js";
 import { createEnvironmentTools, type EnvironmentTools } from "./environment-tools.js";
 import { createRunNotes, type RunNotes } from "./environment-run-notes.js";
 import type { EnvironmentRunInput } from "./environment-run.js";
+import type { RepositoryPackageKeys } from "./package-key-files.js";
 
 /** Why the AI cannot be used now, as the row's reason and one fixed sentence (never a provider's or a model's words). */
 export interface AiOff { reason: "ai_not_set_up" | "run_budget_used"; note: string }
@@ -60,8 +61,8 @@ export interface RunContext {
   /** The scan of each repository and the trusted copy of its `.git`, both taken before the first command ran. */
   scans: Map<string, ScanRepo>;
   trusted: Map<string, string>;
-  /** Whether each repository names GitHub Packages and where the preparation's package cache was copied to, both read before the first command ran. */
-  namesPackagesHost: Map<string, boolean>;
+  /** The private registries each repository's files name (and whether it is untested for want of a package token), and where the preparation's package cache was copied to, both read before the first command ran. */
+  packageKeys: Map<string, RepositoryPackageKeys>;
   cacheSnapshot: { path: string | undefined };
   /** Websites already asked for in this run (each is asked once). */
   seenHosts: Set<string>;
@@ -106,7 +107,7 @@ export async function createRunContext(input: EnvironmentRunInput): Promise<RunC
   return {
     input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), notes: createRunNotes(input.environmentRun.note), spend, state, over, aiOff, refreshBlocked, runSpendCents,
     usage: createSetupUsageReporter({ report: ports.reportUsage?.bind(ports), cacheRetention: input.cacheRetention, ownUsd: () => spend?.bookedUsd ?? 0 }),
-    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), namesPackagesHost: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
+    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), packageKeys: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
     delegatingOps: { exec: (command, cwd, options) => { if (state.currentOps === undefined) throw new Error("no sandbox"); return state.currentOps.exec(command, cwd, options); } },
   };
 }

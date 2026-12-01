@@ -18,7 +18,7 @@ import { CallbackCapabilities, type CallbackAction } from "../../packages/broker
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { EVAL_AUTHORITY_PATH } from "../../packages/broker/src/core-host/eval-authority-http.js";
-import { evalSpendKey, proposeEvalSpendApproval } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
+import { evalSpendKey, proposeEvalSpendApproval } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { evalSettingsFingerprint } from "../../packages/worker/src/verification/eval-round.js";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";

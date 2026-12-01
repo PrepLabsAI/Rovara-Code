@@ -15,18 +15,21 @@ import { z } from "zod";
 import { agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
 import {
-  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
-  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, repoReadiness, reportOf, summaryOf, todosOf,
+  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
+  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf,
   type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo,
 } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
-import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "../setup-agent/agent.js";
-import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "../setup-agent/keys.js";
+import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "./run-state.js";
+import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "./keys.js";
 import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
+import { oneReason, reviewOf } from "./review.js";
 import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";
 import { earlierRowsOf, ownSpendOf, planCarry, type Carried } from "./session-carry.js";
 import { readLocations } from "./session-locations.js";
+import { pendingOf, readSkips } from "./session-skip.js";
+import type { AutoSaveRow } from "./auto-save.js";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
 
 /** The limits a session runs with: fixed numbers, not a setting. The run's AI total is `SESSION_BUDGET_CENTS.run` (the worker holds each repository to `repo`). */
@@ -111,10 +114,11 @@ export const cleanNote = (text: string): string => [...redactText(text).replace(
 interface RunPlan { descriptor: Pick<Descriptor, "repos"> & Partial<Pick<Descriptor, "continueOf" | "carried" | "earlierAiCents" | "note">>; carried: Carried[] }
 
 /** What the run covers and where each repository starts from: all code repositories (or the ones named) pinned at their heads; for a Continue, the ones the earlier run proved are kept and only the rest are run. */
-async function planRun(deps: EnvironmentSessionDeps, project: string, stored: unknown, body: { repos?: string[] | undefined; continueOf?: string | undefined; note?: string | undefined }, lastTaskId: string | undefined): Promise<RunPlan> {
+async function planRun(deps: EnvironmentSessionDeps, project: string, stored: unknown, body: { repos?: string[] | undefined; continueOf?: string | undefined; note?: string | undefined; only?: true | undefined }, lastTaskId: string | undefined): Promise<RunPlan> {
   const repositories = environmentRepositoriesOf(stored);
   const named = body.repos === undefined ? undefined : new Set(body.repos);
   if (repositories.length === 0 || (named !== undefined && (named.size === 0 || [...named].some((name) => !repositories.some((repository) => repository.name === name))))) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
+  if (body.only === true && (named === undefined || body.continueOf === undefined)) throw agentXError("CONFIG_INVALID", "only: needs continueOf and the repositories to run in repos");
   const image = await deps.image?.();
   const note = noteOf(deps, body.note);
   const now = await standingOfRepositories(deps, project, repositories.filter((entry) => body.continueOf !== undefined || named === undefined || named.has(entry.name)));
@@ -122,9 +126,10 @@ async function planRun(deps: EnvironmentSessionDeps, project: string, stored: un
   if (body.continueOf === undefined) return { descriptor: { repos: [...now].map(([repo, entry]) => pinOf(repo, entry.head, entry.saved, undefined)), ...common }, carried: [] };
   const earlier = await lastRunOf(deps, project, body.continueOf, lastTaskId);
   const rows = await earlierRowsOf(deps.store, { orgId: deps.companyId, project, taskId: body.continueOf });
-  const carried = planCarry({ repositories: [...now].map(([repo, entry]) => ({ repo, head: entry.head, revision: entry.saved.revision?.revision ?? 0 })), earlier: { taskId: body.continueOf, rows }, forced: named ?? new Set(), image });
+  // `only` (Try again for named repositories): the named ones run, every other repository is kept as its row stands, whatever its state; one that cannot be kept (no row, or past the copy bounds) is left out of the run, never run.
+  const carried = planCarry({ repositories: [...now].map(([repo, entry]) => ({ repo, head: entry.head, revision: entry.saved.revision?.revision ?? 0 })), earlier: { taskId: body.continueOf, rows }, forced: named ?? new Set(), image, ...(body.only === true ? { keep: "any" as const } : {}) });
   const kept = new Set(carried.map((entry) => entry.repo));
-  const toRun = [...now].filter(([repo]) => !kept.has(repo));
+  const toRun = [...now].filter(([repo]) => (body.only === true ? named!.has(repo) : !kept.has(repo)));
   if (toRun.length === 0) throw agentXError("CONFIG_INVALID", NOTHING_TO_CONTINUE);
   return {
     carried,
@@ -198,15 +203,19 @@ const RowSchema = z.object({
   baseRevision: z.number().int().min(0).optional().catch(undefined), change: z.enum(SESSION_CHANGES).optional().catch(undefined), carriedFrom: z.string().optional().catch(undefined), image: z.string().optional().catch(undefined),
   install: z.array(z.unknown()), checks: z.array(z.unknown()), noAutomatedTests: z.object({ at: z.string(), looked: z.array(z.string()) }).passthrough().optional(),
   verified: z.boolean(), asks: z.array(z.unknown()), aiCents: z.number().int().min(0), notes: z.array(z.string()), at: z.string(),
+  // SAVE: set on the row's ITEM (not in the row the worker's report made) when the draft was saved, by a person or by Rovara itself.
+  saved: z.object({ revision: z.number().int().min(1), via: z.enum(["auto_save", "session"]).catch("session"), at: z.string() }).optional().catch(undefined),
+  review: EnvironmentReviewSchema.optional().catch(undefined),
 }).passthrough();
-type Row = z.infer<typeof RowSchema>;
+export type Row = z.infer<typeof RowSchema>;
 
-async function readRows(deps: Pick<EnvironmentSessionDeps, "store">, scope: RunScope): Promise<Map<string, Row>> {
+/** One run's repository rows by repository (a row that does not read is skipped). */
+export async function readRows(deps: { store: Pick<DocumentStore, "query"> }, scope: RunScope): Promise<Map<string, Row>> {
   const out = new Map<string, Row>();
   const items = await queryAll(deps.store, { pk: setupPartition(scope.orgId, scope.project), sk: { op: "beginsWith", prefix: environmentRepoRowPrefix(scope.taskId) } });
   for (const item of items) {
     if (item["taskId"] !== scope.taskId || item["orgId"] !== scope.orgId || item["project"] !== scope.project) continue;
-    const row = RowSchema.safeParse(item["row"]);
+    const row = RowSchema.safeParse({ ...(item["row"] as object), saved: item["savedAs"] });
     if (row.success) out.set(row.data.repo, row.data);
   }
   return out;
@@ -240,7 +249,8 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
   const run = task.environmentRun;
   // The repositories kept from an earlier run come first (their copies are rows of this run), then the ones this run works on.
   const entries = [...(run.carried ?? []).map((entry) => ({ repo: entry.repo, commit: entry.commit, startedFrom: "scan" as const, carried: true })), ...run.repos.map((entry) => ({ ...entry, carried: false }))];
-  const repos: SessionRepo[] = entries.map((entry) => repoView(entry, rows.get(entry.repo), running));
+  const skips = await readSkips(deps.store, orgId, project).catch(() => new Map<string, string>());
+  const repos: SessionRepo[] = entries.map((entry) => repoView(entry, rows.get(entry.repo), running, pendingOf(rows.get(entry.repo) as Record<string, unknown> | undefined, id, skips)));
   const own = [...rows.values()].filter((row) => row.carriedFrom === undefined);
   const aiCents = own.reduce((sum, row) => sum + row.aiCents, 0);
   const todos = todosOf({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, hasRow: rows.has(entry.repo), fixed: !entry.carried && (rows.get(entry.repo)?.aiCents ?? 0) > 0, carried: entry.carried })) });
@@ -256,16 +266,22 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
 const reportPart = (report: ReturnType<typeof reportOf>): { report?: NonNullable<ReturnType<typeof reportOf>> } => (report === undefined ? {} : { report });
 
 /** One repository of the run as the view shows it: its pin, its readiness and, once it has a row, the draft and what the row was made against. */
-function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean): SessionRepo {
+function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean, pending: SessionRepo["pending"]): SessionRepo {
   return {
     repo: entry.repo, commit: entry.commit, startedFrom: row?.startedFrom ?? entry.startedFrom, readiness: repoReadiness({ row, running }),
-    ...(row === undefined ? {} : {
-      outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
-      draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
-      ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
-    }),
-    asks: (row?.asks ?? []) as SessionRepo["asks"], notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
+    ...(row === undefined ? {} : rowPart(row)),
+    asks: (row?.asks ?? []) as SessionRepo["asks"], pending, notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
   } as SessionRepo;
+}
+
+/** What a stored row adds to its repository's view: the draft, how it compares with the saved record, what it was made against and whether it was saved since. */
+function rowPart(row: Row) {
+  return {
+    outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
+    draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
+    ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
+    ...(row.saved === undefined ? {} : { saved: row.saved }), ...(row.review === undefined ? {} : { review: row.review }),
+  };
 }
 
 // ---- stop
@@ -297,11 +313,13 @@ function derivedStopId(taskId: string, requestId: string): string {
 
 // ---- the repository row (the worker's `repo_result`)
 
-const ReportedLine = z.object({ text: z.string().min(1).max(ENVIRONMENT_LIMITS.lineChars) }).strict();
+// `why`: the AI's one-line reason for a line it added or changed (shown to the person who reviews the draft); optional, and kept only when it reads as plain words (review.ts).
+const ReportedLine = z.object({ text: z.string().min(1).max(ENVIRONMENT_LIMITS.lineChars), why: z.string().max(400).optional() }).strict();
 const ReportedCheck = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u), label: z.string().min(1).max(ENVIRONMENT_LIMITS.labelChars), text: z.string().min(1).max(ENVIRONMENT_LIMITS.lineChars),
   kind: z.enum(["test", "lint", "typecheck", "security", "migration", "build", "smoke", "other"]).optional(),
   reportPath: z.string().max(256).optional(), coveragePath: z.string().max(256).optional(), sarifPath: z.string().max(256).optional(), selectArgs: z.array(z.string().max(256)).max(8).optional(),
+  why: z.string().max(400).optional(),
   /** What the run saw when it ran the check once: only the status and seconds (a slow check reads `slow`). */
   result: z.object({ status: z.enum(["passed", "failed", "slow"]), seconds: z.number().int().min(0).max(100_000) }).strict().optional(),
 }).strict();
@@ -309,17 +327,39 @@ const ReportedCheck = z.object({
 const unredacted = (text: string): boolean => redactText(text) === text;
 const ReportedAsk = z.object({
   kind: z.enum(SESSION_ASK_KINDS), name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,99}$/u).refine(unredacted).optional(), host: z.string().max(253).regex(/^[a-z0-9.-]+$/iu).optional(),
-  why: z.string().max(300).refine(unredacted).optional(),
-}).strict();
+  // A package-token ask (`detail` set) has its words rewritten from its members below, so the worker's `why` is read for its size only: one the redactor would change must not refuse the whole row.
+  why: z.string().max(400).optional(),
+  /** A package-token ask made by the worker's own check (additive): the npm scopes routed to the registry, and whether a token is missing, refused or stored but not usable here. */
+  scopes: z.array(z.string().regex(/^@[a-z0-9][a-z0-9._-]{0,63}$/u)).max(8).optional(), detail: z.enum(SESSION_PACKAGE_KEY_DETAILS).optional(),
+}).strict().refine((ask) => ask.detail !== undefined || ask.why === undefined || unredacted(ask.why), "why: words the redactor would change");
+/**
+ * A package-token ask the worker's own check made says its words in the broker's table, never the worker's. A scope or host the redactor would change reads like a value: it is left out of the words and the members,
+ * so the row is stored (the asker's wrong guess never makes a repository read "could not record").
+ */
+export function askOf(ask: RepoResultBody["asks"][number]): RepoResultBody["asks"][number] {
+  if (ask.kind !== "token" || ask.detail === undefined) return ask;
+  const scopes = (ask.scopes ?? []).filter(unredacted);
+  const host = ask.host !== undefined && unredacted(ask.host) ? ask.host : undefined;
+  const { host: _host, scopes: _scopes, ...rest } = ask;
+  void _host; void _scopes;
+  return { ...rest, ...(host === undefined ? {} : { host }), scopes, why: packageKeyWords(ask.detail, packageRegistryName(host), scopes) };
+}
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
   outcome: z.enum(SESSION_OUTCOMES), reason: z.enum(SESSION_REASONS).optional(),
   install: z.array(ReportedLine).max(ENVIRONMENT_LIMITS.install), checks: z.array(ReportedCheck).max(ENVIRONMENT_LIMITS.checks),
   noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).strict().optional(),
-  verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(300)).max(10),
+  verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(400)).max(10),
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
+
+/** The AI's one-line reason per line or check text, for the lines it gave one (a reason that does not read as plain words is dropped). */
+function whyOf(body: Pick<RepoResultBody, "install" | "checks">): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of [...body.install, ...body.checks]) { const reason = oneReason(line.why); if (reason !== undefined) out.set(line.text, reason); }
+  return out;
+}
 
 /** The scan of the row's repository through the memo; one of another commit, or not `read`, says nothing about this row's lines. */
 async function scanOfRow(deps: Pick<RepoResultDeps, "scan">, run: RunScope, body: Pick<RepoResultBody, "repo" | "commit">): Promise<ScanRepo | undefined> {
@@ -332,8 +372,10 @@ function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath:
   const notes = [...body.notes.map((note) => redactText(note))];
   let refused = false;
   const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
-    const source = sourceOf(basis, where, line.text);
-    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...line, source }];
+    const source = sourceOf(basis, where, line.text, (line as { id?: string }).id);
+    const { why: _why, ...plain } = line as T & { why?: unknown };
+    void _why;
+    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...plain, source } as unknown as T & { source: LineSource }];
     refused = true; notes.push(left); return [];
   };
   const install = body.install.flatMap((line) => keep(line, "install", "An install line was left out because it is not a plain command."));
@@ -341,7 +383,11 @@ function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath:
   return { install, checks, notes, refused };
 }
 
-export interface RepoResultDeps { store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined }
+export interface RepoResultDeps {
+  store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
+  /** SAVE: called once with the row that was just stored; saves it as the repository's next revision when it is clean (auto-save.ts). Best effort: whatever it does or throws, the row stands and the report is answered. */
+  autoSave?: ((run: RunScope, row: AutoSaveRow) => Promise<unknown>) | undefined;
+}
 
 /**
  * Keeps one repository's row of the run (the first write stands). The repository and its commit must be the ones the broker pinned for this run. Sources are assigned here (see the file header); a line that fails the
@@ -360,7 +406,9 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
     condition: when.absent(),
   });
-  return written.applied ? { stored: true } : { stored: false, repeated: true };
+  if (!written.applied) return { stored: false, repeated: true };
+  await Promise.resolve(deps.autoSave?.(run, row as unknown as AutoSaveRow)).catch(() => undefined);
+  return { stored: true };
 }
 
 /** The repository's pin in this run. A repository the run kept from an earlier one is not in `repos`, so the worker can never overwrite or confirm it; a start the run did not pin is refused. */
@@ -380,14 +428,15 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
   const earlier = pinned.draftFrom === undefined ? undefined : await earlierLinesOf(deps.store, { ...run, taskId: pinned.draftFrom }, body.repo);
   const { install, checks, notes, refused } = assignSources({ scan, base, earlier }, body, `repo/${body.repo}`);
   const change = changeOf(base, install, checks);
+  const review = reviewOf({ scan, base, install, checks, noAutomatedTests: body.noAutomatedTests !== undefined, why: whyOf(body) });
   const at = new Date(deps.now()).toISOString();
   return {
     repo: body.repo, commit: body.commit, startedFrom: body.startedFrom, outcome: refused && body.outcome === "ok" ? "limits" : body.outcome,
     ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
-    verified: body.verified && !refused, asks: body.asks, aiCents: body.aiCents, notes, at,
-    ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(image === undefined ? {} : { image }),
+    verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
+    ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }
 

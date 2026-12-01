@@ -14,8 +14,8 @@ import { resolve } from "node:path";
 import { AgentXError, WIKI_BUILD_TOOLS, agentXError, upkeepPauseReasonOfText, type StopLimit, type UpkeepPauseReason, type WikiBuildPins, type WikiBuildLimits } from "@agentx/contracts";
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { assistantOutcome, failedTurn } from "./session-events.js";
-import { SETUP_NEXT_TURN_MARGIN_TOKENS, dearestInputPerMTok, priceForInputTokens, tokensOfUsage, turnCostUsd, type ModelPrice } from "./setup-agent-price.js";
-import { SETUP_AGENT_MAX_OUTPUT_TOKENS, centsFromDollars, estimateNextTurnCents } from "./setup-agent-journal.js";
+import { SETUP_NEXT_TURN_MARGIN_TOKENS, dearestInputPerMTok, priceForInputTokens, tokensOfUsage, turnCostUsd, type ModelPrice } from "./model-price.js";
+import { SETUP_AGENT_MAX_OUTPUT_TOKENS, centsFromDollars, estimateNextTurnCents } from "./run-governor.js";
 import type { PiSessionHandle } from "./pi-session.js";
 
 /** What the preparation manifest says about a repository (the broker's own record of the commit the workspace holds). */

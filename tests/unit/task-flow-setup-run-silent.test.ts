@@ -5,7 +5,7 @@ import { change } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { SETUP_RUN_SILENT_MESSAGE } from "../../packages/broker/src/core/task-flow/run-watch.js";
-import { SETUP_RUN_SILENT_MS } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { SETUP_RUN_SILENT_MS } from "../../packages/broker/src/core/environment/run-state.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import type { MoneyStop } from "../../packages/broker/src/core/task-flow/money-stop.js";

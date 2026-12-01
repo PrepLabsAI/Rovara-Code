@@ -16,6 +16,7 @@ import { isSpendStopCode, recordSpendStopLine, spendStopOf, spendStopReason } fr
 import { recordedStopOf, stopOfEnd, stopOps } from "./typed-stop.js";
 import { blockStoppedStep, isCurrentRun } from "./stopped-step.js";
 import { acceptedCloseForRun } from "./close-recovery-state.js";
+import { workspaceAfterPrepare } from "./install-phase.js";
 
 const TERMINAL: ReadonlySet<string> = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"]);
 export const isTerminalStatus = (status: string): boolean => TERMINAL.has(status);
@@ -68,13 +69,14 @@ export async function recordOperationResult(deps: TaskFlowDeps, result: Operatio
     // The operation is no longer watched for a lost machine (`sweepLostRuns`); an end that does not pass here (a close) leaves the row for the sweep to drop.
     items.push({ kind: "delete", key: runWatchKey(deps.companyId, operation.workspaceId, operation.id) });
     if (holds) {
-      const prepared = operation.kind === "prepare";
+      // A preparation releases its workspace READY or PREPARATION_FAILED; the two-phase preparation's install mark and a Stop of its install phase are decided in `workspaceAfterPrepare` (install-phase.ts).
+      const after = operation.kind === "prepare" ? workspaceAfterPrepare(operation, status, result.outcome) : undefined;
       items.push({
         kind: "update",
         key: location.workspaceKey,
         ops: [
           change.set("activeOperationId", null), change.set("updatedAt", now),
-          change.set("status", prepared ? (status === "SUCCEEDED" ? "READY" : "PREPARATION_FAILED") : "READY"),
+          change.set("status", after?.status ?? "READY"), ...(after?.ops ?? []),
         ],
         condition: when.and(...recovery.workspace, when.eq("activeOperationId", operation.id), when.eq("fence", operation.fence)),
       });

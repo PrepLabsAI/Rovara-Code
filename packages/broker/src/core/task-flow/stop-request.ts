@@ -22,7 +22,7 @@ import { parseBody } from "./owner-round.js";
 import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { readWorkspace } from "./stage-machine.js";
-import { readSetupCheck, stopSetupCheck } from "../setup-agent/check-stop.js";
+import { readSetupCheck, stopSetupCheck } from "../workspace/task-less-check-stop.js";
 import { hashJson, iso, newId } from "./support.js";
 import { STOPPED_BY_ADMIN, pendingRowKey } from "../notify/pending-keys.js";
 import { developerIdOf } from "../sessions/create.js";

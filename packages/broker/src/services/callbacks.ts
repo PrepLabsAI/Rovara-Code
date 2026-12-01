@@ -37,7 +37,7 @@ import { acceptedCloseForRun } from "../core/task-flow/close-recovery-state.js";
 import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.js";
 import { iso } from "../core/task-flow/support.js";
 import { parseKnowledgeCommit } from "../core/meta-repo/prepare-meta.js";
-import { setupOfResult } from "../core/setup-agent/outcome.js";
+import { installPendingOfResult, setupOfResult } from "../core/prepare/outcome.js";
 import { stopOfBody } from "../core/task-flow/typed-stop.js";
 import { PLAN_RETENTION } from "../core/plan/store.js";
 import { processPlanAnswer } from "../core/plan/process.js";
@@ -48,20 +48,21 @@ import { CONTEXT_TOOLS_CALL_PATH, CONTEXT_TOOLS_PATH, GATEWAY_MCP_PATH, handleCo
 import type { ContextSourcesRuntime } from "../context-sources/runtime.js";
 import { readDesignTemplate } from "../core/design-review/template.js";
 import { DESIGN_REVIEW_RESULT_MAX_BYTES } from "../core/design-review/outcome.js";
-import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/setup-agent/callback.js";
+import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/environment/callback.js";
 import { handleWikiBuildCallback, type WikiBuildCallbackDeps } from "../core/wiki-build/callback.js";
 import type { RepositoryCredential, RepositoryGrantService } from "../repository-access.js";
-import { registryCredentialRoute } from "../core/project-registries/operations.js"; import { exchangeGitCredential } from "./repository-exchange.js";
+import { registryCredentialRoute } from "../core/project-registries/operations.js";
+import { projectSecretsRoute } from "../core/project-secrets/exchange.js"; import { exchangeGitCredential } from "./repository-exchange.js";
 
 import { handleModelAccess, MODEL_ACCESS_PATH, type ModelGateway } from "../core/model-gateway/route.js";
 
 /** A worker callback's path; the action is lower-case letters, digits and hyphens (`e2e-admission` has a digit). */
 export const ROUTE = /^\/v1\/internal\/workspaces\/([0-9a-f-]{36})\/operations\/([0-9a-f-]{36})\/([a-z0-9-]+)$/u;
-import { savedEnvLeaseContext, savedEnvLoginContext } from "../core/test-env/saved-env-operations.js";
 import { savedEnvPushLoginCore, savedEnvResultCore, savedEnvFallbackCore, type SavedEnvLeaseContext } from "../core/test-env/saved-env-lease.js";
 import { exchangeSavedEnvLoginCore } from "../core/test-env/saved-env-login.js";
 import { savedEnvPullLogin, type SavedEnvDeps } from "../core/test-env/saved-env.js";
 import { savedEnvWorkerRouteOf } from "../aws/dev-route-scopes.js";
+import { savedEnvLeaseContext, savedEnvLoginContext } from "../core/test-env/saved-env-operations.js";
 
 export const CAPABILITY_HEADER = "x-agentx-callback-capability";
 export { PLAN_RETENTION };
@@ -291,7 +292,7 @@ export async function readOutcome(deps: CallbackDeps, operation: OperationRecord
   if (operation.kind === "prepare") {
     const base = WorkflowReviewBaseSchema.safeParse((result as { preparedBase?: unknown } | undefined)?.preparedBase);
     const knowledgeCommit = parseKnowledgeCommit(result);
-    return { kind: "prepared", ...(base.success ? { base: base.data } : {}), ...(knowledgeCommit === undefined ? {} : { knowledgeCommit }), ...setupOfResult(result) };
+    return { kind: "prepared", ...(base.success ? { base: base.data } : {}), ...(knowledgeCommit === undefined ? {} : { knowledgeCommit }), ...setupOfResult(result), ...installPendingOfResult(result) };
   }
   if (operation.workflowMode === "SETUP_AGENT") return { kind: "setup-run", result: result ?? {} };
   // A wiki build's result carries nothing the broker reads: how the run ended is the build pointer's own word, written by the page loop (or by the task's end).
@@ -379,6 +380,7 @@ type GrantRoute = (deps: CallbackDeps, request: BrokerRequest, workspaceId: stri
 const GRANT_ROUTES: ReadonlyMap<string, GrantRoute> = new Map<string, GrantRoute>([
   ["repository-credentials", async (deps, request, workspaceId, operationId) => json(200, { credential: await exchangeCredential(deps, request, workspaceId, operationId) })],
   ["registry-credentials", (deps, request, workspaceId, operationId) => registryCredentialRoute(deps.flow, deps.grants, request, workspaceId, operationId, bodyOf(request))],
+  ["project-secrets", (deps, request, workspaceId, operationId) => projectSecretsRoute(deps.flow, deps.grants, request, workspaceId, operationId, bodyOf(request))],
 ]);
 
 export function createCallbackHandler(deps: CallbackDeps): (request: BrokerRequest) => Promise<BrokerResponse> {
@@ -400,7 +402,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       const match = ROUTE.exec((request.path.split("?")[0]) ?? "");
       if (request.method !== "POST" || match === null) throw routeNotServed();
       const [, workspaceId, operationId, action] = match as unknown as [string, string, string, string];
-      // The two routes the worker's own grant is the proof for (no capability): a repository credential, and a project's package registry credential (core/project-registries).
+      // The three routes the worker's own grant is the proof for (no capability): a repository credential, a project's package registry credential (core/project-registries), and the project secrets its person-written setup lines name (core/project-secrets).
       const grantRoute = GRANT_ROUTES.get(action);
       if (grantRoute !== undefined) return await grantRoute(deps, request, workspaceId, operationId);
       const token = request.headers[CAPABILITY_HEADER];
@@ -490,8 +492,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       if (action === "pull-request-update") return json(200, await updatePullRequest(deps.flow, operation, bodyOf(request)));
       if (action === "setup-agent") {
         const run = deps.setupAgent!;
-        return json(200, await handleSetupAgentCallback({ ...run, store: deps.flow.store, companyId: deps.flow.companyId, now: () => (deps.flow.now?.() ?? new Date()).getTime(),
-          log: (entry) => deps.flow.log?.({ component: "setup-agent", ...entry }) }, operation, bodyOf(request)));
+        return json(200, await handleSetupAgentCallback({ ...run, store: deps.flow.store, companyId: deps.flow.companyId, now: () => (deps.flow.now?.() ?? new Date()).getTime() }, operation, bodyOf(request)));
       }
       if (action === "wiki-build") {
         const run = deps.wikiBuild!;

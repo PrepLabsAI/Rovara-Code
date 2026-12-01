@@ -6,7 +6,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, change, type AuditEvent, type CodeHost, type OrgId, type OrgRole } from "@agentx/contracts";
+import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, change, createCandidateManifest, type AuditEvent, type CodeHost, type OrgId, type OrgRole } from "@agentx/contracts";
 import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
 import { HOSTED_MERGE_WORDS, MERGE_LOCK_MS, MERGE_PRESSED_AUDIT, MERGE_RESULT_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { SCOPE_HELD, riskOfTask } from "../../packages/broker/src/core/merge/merge.js";
@@ -173,11 +173,85 @@ describe("hosted Merge button: every merge-core gate holds (H1)", () => {
     expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false });
   });
 
-  it("no CI at all never merges (checks must have passed)", async () => {
+  it("no CI at all, and nothing recorded of Rovara's own checks: never merges", async () => {
     const h = await hosted();
     await h.world.seedTracking({ ci: "none" });
-    await refusedBy(h, M.checks);
-    expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.checks });
+    await refusedBy(h, M.noCi);
+    const body = (await h.call("GET")).body;
+    expect(body).toMatchObject({ mayMerge: true, ready: false, message: M.noCi });
+    // No CI is not a checks-permission problem: the page must not offer that help.
+    expect(body).not.toHaveProperty("reason");
+  });
+
+  describe("no CI at all, with Rovara's own checks and reviews passed (MARK-READY round 2)", () => {
+    const candidate = createCandidateManifest([{ repositoryId: "app", commitSha: "d".repeat(40), treeSha: "b".repeat(40), baseCommitSha: "e".repeat(40) }]);
+    const review = (role: string, over: Record<string, unknown> = {}) => ({ operationId: randomUUID(), candidateDigest: candidate.digest, role, provider: "scripted", version: "1", status: "PASS", findings: [], ...over });
+    const passed = (over: Record<string, unknown> = {}) => ({
+      candidate, verification: { candidateDigest: candidate.digest, producer: "broker", environmentId: "test", recordedAt: "2026-11-09T10:00:00.000Z", results: [{ checkId: "unit", status: "PASS" }] },
+      reviews: [review("CRITIC"), review("SECURITY")], ...over,
+    });
+    const noCi = async (workflow: Record<string, unknown>, tracking: Record<string, unknown> = {}) => {
+      const h = await hosted();
+      await h.world.seedTracking({ ci: "none", ...tracking } as never);
+      // The risk the person sees was judged for this code (a candidate the risk was not judged for reads as medium).
+      // The pull requests as Rovara recorded them: the head it pushed, published from the checked candidate.
+      const recorded = h.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, url: pr.model.crUrl(String(pr.number)), headSha: pr.head, headTreeSha: "d".repeat(40), candidateDigest: candidate.digest, required: true, state: "OPEN" }));
+      await h.world.setWorkflow({ risk: { level: "low", reasons: ["A small change with no sensitive paths."], candidateDigest: candidate.digest }, pullRequests: recorded, ...workflow });
+      return h;
+    };
+
+    it("shows Merge (a person presses it) and merges at the head Rovara checked", async () => {
+      const h = await noCi(passed());
+      expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: true });
+      const answer = await h.call("POST", h.press());
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(answer.body).toMatchObject({ status: "MERGED" });
+      expect(h.merges).toEqual([{ revision: h.world.prs[0]!.head }]);
+    });
+
+    it("refuses when Rovara's own checks failed or did not run, or a review blocked or did not finish", async () => {
+      const failed = { ...passed().verification, results: [{ checkId: "unit", status: "FAILED" }] };
+      const blocking = review("CRITIC", { status: "FINDINGS", findings: [{ text: "Builds SQL from input", origin: "INTRODUCED" }] });
+      for (const workflow of [passed({ verification: failed }), passed({ verification: undefined }), passed({ reviews: [blocking, review("SECURITY")] }), passed({ reviews: [review("CRITIC", { status: "UNKNOWN", failureReason: "TIMEOUT" })] })]) {
+        const h = await noCi(workflow);
+        await refusedBy(h, M.noCi);
+        expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.noCi });
+      }
+    });
+
+    it("refuses while the review stage is blocked, and while the pull request is still a draft", async () => {
+      const blocked = await noCi(passed({ stage: "REVIEW", state: "BLOCKED" }));
+      await refusedBy(blocked, M.changing);
+      const draft = await noCi(passed(), { draft: true });
+      await refusedBy(draft, M.draftNoCi);
+    });
+
+    it("refuses a head a person pushed after Rovara's checks, in the view and at the press, and names why", async () => {
+      const h = await noCi(passed());
+      const pr = h.world.prs[0]!;
+      const foreign = pr.model.commit(pr.model.getChangeRequest(String(pr.number)).sourceBranch, { "other.txt": "a person pushed" });
+      // Tracking has seen the new head (a person's push), and an approver approved it.
+      await h.world.seedTracking({ ci: "none", headSha: foreign, approval: { hostUserId: "1001", login: "priya", commitId: foreign } } as never);
+      expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.noCiNewHead });
+      const answer = await h.call("POST", { requestId: randomUUID(), expectedHeads: [{ repositoryId: pr.repositoryId, number: pr.number, headSha: foreign }], risk: "medium" });
+      expect(answer.status).toBe(409);
+      expect(h.merges).toEqual([]);
+    });
+
+    it("refuses once the head moved after the page was read", async () => {
+      const h = await noCi(passed());
+      const shown = h.press();
+      h.world.prs[0]!.model.commit(h.world.prs[0]!.model.getChangeRequest(String(h.world.prs[0]!.number)).sourceBranch, { "other.txt": "a person pushed" });
+      const answer = await h.call("POST", shown);
+      expect(answer.status).toBeGreaterThanOrEqual(400);
+      expect(h.merges).toEqual([]);
+    });
+  });
+
+  it("only unreadable CI answers with the reason that lets the page explain the Checks permission", async () => {
+    const h = await hosted();
+    await h.world.seedTracking({ ci: "unreadable" });
+    expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.ciNotReadable, reason: "ci_unreadable" });
   });
 
   it("a closed task never merges", async () => {

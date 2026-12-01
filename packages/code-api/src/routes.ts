@@ -7,11 +7,12 @@
 import { z } from "zod";
 import type { ClientScope } from "./scopes.js";
 import { SCAN_EXAMPLE, ScanRepoSchema } from "./environment-scan.js";
-import { ENVIRONMENT_SESSION_EXAMPLE, EnvironmentRunViewSchema, EnvironmentSessionJournalSchema, EnvironmentSessionStartRequestSchema, EnvironmentSessionStartedSchema, EnvironmentSessionStopRequestSchema } from "./environment-session.js";
+import { ENVIRONMENT_SESSION_EXAMPLE, EnvironmentRunViewSchema, EnvironmentSessionJournalSchema, EnvironmentSessionStartRequestSchema, EnvironmentSessionStartedSchema, EnvironmentSessionStopRequestSchema, EnvironmentSessionSkipRequestSchema, EnvironmentSessionSkippedSchema } from "./environment-session.js";
 import { COMPANY_LIMITS_EXAMPLE, CompanyAiSourceSaveRequestSchema, CompanyAiSourceViewSchema, CompanyLearningSwitchSaveRequestSchema, CompanyLearningSwitchViewSchema, CompanyLimitsSaveRequestSchema, CompanyLimitsSavedSchema, CompanyLimitsViewSchema, CompanyRulesSaveRequestSchema, CompanyRulesViewSchema } from "./company-records.js";
 import { PROJECT_ADDRESSES_EXAMPLE, ProjectAddressChangeRequestSchema, ProjectAddressChangedSchema, ProjectAddressesViewSchema } from "./project-addresses.js";
-import { ENVIRONMENT_EXAMPLE, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
+import { ENVIRONMENT_EXAMPLE, EnvironmentBuildStartRequestSchema, EnvironmentBuildStartedSchema, EnvironmentBuildsSchema, EnvironmentRestoreRequestSchema, EnvironmentRevisionsSchema, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
 import { ROUTE_NOT_SERVED_MESSAGE } from "./errors.js";
+import { PROJECT_SECRETS_EXAMPLE, ProjectSecretDeleteRequestSchema, ProjectSecretPutRequestSchema, ProjectSecretStatusSchema, ProjectSecretsViewSchema } from "./project-secrets.js";
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
@@ -85,12 +86,22 @@ export const ROUTES: readonly Route[] = [
   { id: "environment.session.start", method: "POST", path: "/v1/dev/projects/{project}/environment/session", requires: "full", request: EnvironmentSessionStartRequestSchema, response: EnvironmentSessionStartedSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "FORBIDDEN", status: 403 }, { code: "WORKSPACE_BUSY", status: 409 }, { code: "CONFIG_INVALID", status: 400 }], example: { request: { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e11" }, response: { sessionId: "a1b2c3", taskId: "a1b2c3", repos: [{ repo: "api", startedFrom: "scan" }] } } },
   { id: "environment.session.read", method: "GET", path: "/v1/dev/projects/{project}/environment/session", requires: "full", response: EnvironmentRunViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: ENVIRONMENT_SESSION_EXAMPLE } },
   { id: "environment.session.stop", method: "POST", path: "/v1/dev/projects/{project}/environment/session/stop", requires: "full", request: EnvironmentSessionStopRequestSchema, response: EnvironmentRunViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "FORBIDDEN", status: 403 }], example: { request: { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e12" }, response: ENVIRONMENT_SESSION_EXAMPLE } },
+  { id: "environment.session.skip", method: "POST", path: "/v1/dev/projects/{project}/environment/session/skip", requires: "full", request: EnvironmentSessionSkipRequestSchema, response: EnvironmentSessionSkippedSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "FORBIDDEN", status: 403 }, { code: "CONFIG_INVALID", status: 400 }], example: { request: { repo: "api", skipped: true }, response: { repo: "api", skipped: true } } },
   { id: "environment.session.journal", method: "GET", path: "/v1/dev/projects/{project}/environment/session/journal", requires: "full", response: EnvironmentSessionJournalSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "CONFIG_INVALID", status: 400 }], example: { response: { entries: [{ n: 1, command: "npm ci", exitCode: 0, tail: "added 120 packages" }], hosts: [] } } },
   { id: "environment.save", method: "PUT", path: "/v1/dev/projects/{project}/environment/{repo}", requires: "full", request: EnvironmentSaveRequestSchema, response: EnvironmentSavedSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "ENVIRONMENT_UNREADABLE", status: 409 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "PROJECT_NOT_FOUND", status: 404 }], example: { request: { expectedRevision: 0, install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }] }, response: { repo: "api", revision: 1, digest: "a".repeat(64) } } },
   // NETWORK-B: a project's allowed addresses (the websites its machines may reach beyond the built-in package sites). Read by any member of the project; added and removed by a company owner or admin. Exact host names only.
   { id: "addresses.read", method: "GET", path: "/v1/dev/projects/{project}/addresses", requires: "full", response: ProjectAddressesViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: PROJECT_ADDRESSES_EXAMPLE } },
   { id: "addresses.add", method: "POST", path: "/v1/dev/projects/{project}/addresses", requires: "full", request: ProjectAddressChangeRequestSchema, response: ProjectAddressChangedSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }] },
   { id: "addresses.remove", method: "POST", path: "/v1/dev/projects/{project}/addresses/remove", requires: "full", request: ProjectAddressChangeRequestSchema, response: ProjectAddressChangedSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }] },
+  // SAVE: a repository's earlier revisions and putting one back as a new revision (saved by the same people as a Save); the project's saved machines (builds) and Rebuild now (the project's administrator).
+  { id: "environment.revisions", method: "GET", path: "/v1/dev/projects/{project}/environment/{repo}/revisions", requires: "full", response: EnvironmentRevisionsSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: { repo: "api", current: 2, revisions: [{ revision: 2, parent: 1, digest: "b".repeat(64), savedAt: "2026-11-30T12:00:00.000Z", savedBy: { kind: "agent", id: "get-ready" }, via: "auto_save", installLines: 1, checks: 1 }, { revision: 1, parent: 0, digest: "a".repeat(64), savedAt: "2026-11-29T12:00:00.000Z", savedBy: { kind: "person", id: "person-1" }, via: "person", installLines: 1, checks: 1 }] } } },
+  { id: "environment.restore", method: "POST", path: "/v1/dev/projects/{project}/environment/{repo}/restore", requires: "full", request: EnvironmentRestoreRequestSchema, response: EnvironmentSavedSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "ENVIRONMENT_UNREADABLE", status: 409 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "PROJECT_NOT_FOUND", status: 404 }], example: { request: { revision: 1, expectedRevision: 2 }, response: { repo: "api", revision: 3, digest: "a".repeat(64) } } },
+  { id: "environment.builds.read", method: "GET", path: "/v1/dev/projects/{project}/environment/builds", requires: "full", response: EnvironmentBuildsSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: { builds: [{ id: "b1c2d3e4f5a6", reason: "key_changed", result: "ready", at: "2026-11-30T12:00:00.000Z", inUse: true }], canRebuild: true, enabled: true } } },
+  { id: "environment.builds.start", method: "POST", path: "/v1/dev/projects/{project}/environment/builds", requires: "full", request: EnvironmentBuildStartRequestSchema, response: EnvironmentBuildStartedSchema, errors: [{ code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }], example: { request: { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e13" }, response: { status: "queued", builds: { builds: [], canRebuild: true, enabled: true } } } },
+  // SECRETS: a project's secrets, status only (no route answers a value). Read by anyone who may read the project; saved and deleted by the project's administrator or a company owner or admin.
+  { id: "secrets.read", method: "GET", path: "/v1/dev/projects/{project}/secrets", requires: "full", response: ProjectSecretsViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: PROJECT_SECRETS_EXAMPLE } },
+  { id: "secrets.save", method: "PUT", path: "/v1/dev/projects/{project}/secrets/{name}", requires: "full", request: ProjectSecretPutRequestSchema, response: ProjectSecretStatusSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { request: { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e12", expectedRevision: 0, value: "example-value-0001" }, response: { name: "STRIPE_TEST_KEY", state: "set", revision: 1, setAt: "2026-11-30T12:00:00.000Z", setBy: "person-1" } } },
+  { id: "secrets.delete", method: "DELETE", path: "/v1/dev/projects/{project}/secrets/{name}", requires: "full", request: ProjectSecretDeleteRequestSchema, response: ProjectSecretStatusSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { request: { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e12", expectedRevision: 1 }, response: { name: "STRIPE_TEST_KEY", state: "being_removed", revision: 2, setAt: "2026-11-30T12:00:00.000Z", setBy: "person-1", removedAt: "2026-11-30T13:00:00.000Z" } } },
   // M4a slice 3 (TE-D8): the company administrator's read of every project against the company's bounds.
   { method: "GET", path: "/v1/dev/company/settings-compliance", requires: "full" },
   // DEC 253z, 254a: a person with no company makes their own with an operator's invite code; the web app only (the route checks it).
@@ -136,8 +147,6 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/client/projects/{project}/archive", requires: "full" },
   { method: "GET", path: "/v1/dev/client/projects/{project}/restore-preview", requires: "full" },
   { method: "POST", path: "/v1/dev/client/projects/{project}/restore", requires: "full" },
-  // L2-5 c: "no evals" for the project's latest finished setup run (the same people as the skips); full access only.
-  { method: "PUT", path: "/v1/dev/client/projects/{project}/setup-status/eval-none", requires: "full" },
   // Tasks: read.
   { method: "GET", path: "/v1/dev/projects", requires: "tasks:read" },
   // M1 STATUS (Code API 1.6): the task list, ordinary, `?detail=1` and `?involved=1`. Only each row's status members are named (`standing`, `statusView`: where the task stands for the reader, and the person-free status line); the list's other members
@@ -382,18 +391,10 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/test-environment/approve", requires: "full" },
   // L4-MF1: a project's saved environment image panel (read only: fixed words, counts and times; off with the install's saved-environments switch). Like the test environment: full access only.
   { method: "GET", path: "/v1/app/projects/{project}/environment-image", requires: "full" },
-  // Guided onboarding L2-3: a project's setup run (it spends model money and runs the repository's commands): full access only, then a live company owner or admin, or the project's
-  // administrator, to change; a project user may read it.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/stop", requires: "full" },
+  // NETWORK-B / L4-SF (d): the project's address list (core-host/host-decide-routes.ts), kept when the old setup agent's routes were removed: the run's journal with the addresses it asked for (any live role on the project reads;
+  // each open ask carries `canDecide` and its `approval`), and Allow or refuse one (a company owner or admin, or the project's administrator; bound to the exact ask). Full access only.
   { method: "GET", path: "/v1/app/projects/{project}/setup-agent/journal", requires: "full" },
-  // L4-P1: "Re-check setup" (core-host/setup-run-routes.ts `routeHostedSetupCheck`): the project's plain setup check, started by a person. Full access only; any live role on the project reads where it stands; a live company owner or
-  // admin, or the project's administrator, starts it (the audit record first). No AI, no model key.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-check", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-check", requires: "full" },
-  // SETUP-CHECK-WATCH: "Stop check" (the same routeHostedSetupCheck): ends the project's running check, closes its workspace and releases its machine. The same people as start; the audit record first.
-  { method: "POST", path: "/v1/app/projects/{project}/setup-check/stop", requires: "full" },
+  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/host-decide", requires: "full" },
   // Wiki W0: a project's free file map (code host listings only: no model call, nothing spent or stored): full access only, then a live company owner or admin, or the project's administrator, to make one;
   // any person with a role on the project reads a kept one.
   { method: "GET", path: "/v1/app/projects/{project}/wiki-map", requires: "full" },
@@ -407,11 +408,7 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/agents", requires: "full" },
   // Lead 4 L4-LP3W: the team's approved lessons an agent is told in the page's code area (any live role on the project; nothing is written).
   { method: "GET", path: "/v1/app/projects/{project}/wiki/pages/{pageId}/lessons", requires: "full" },
-  // L4-D (DEC 254z b): "Use this setup" (a candidate and its check), dropping it, and deciding it (the risk-based approver rule: a project maintainer for low and
   // medium risk, a company owner or admin for high).
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/confirm", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/discard", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/decide", requires: "full" },
   // Lead 4 C1: the wiki's corrections (core-host/wiki-corrections-routes.ts): full access only, then the caller's role on the project is read live (any role reads what it may do; a contributor adds notes and
   // marks; a maintainer approves, resolves and reads the disputed list). Additive: no existing row changed.
   { method: "GET", path: "/v1/app/projects/{project}/wiki/pages/{pageId}/corrections", requires: "full" },
@@ -440,10 +437,6 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/refresh", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/agents", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/delete", requires: "full" },
-  // L4-SC (DEC 254z c): "Update setup" after a merged plan's setup change: the offers (managers only), making a candidate from one (the same flow as confirm: check, then the risk-based decision above), and "Not now".
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/updates", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/updates/prepare", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/updates/dismiss", requires: "full" },
   // Lead 4 J3: the start box's path suggestion (core-host/start-suggest-routes.ts): full access only, then any live role on the project. Starts nothing, stores nothing.
   { method: "POST", path: "/v1/app/projects/{project}/code/suggest", requires: "full" },
   // Lead 4 J1: the smart Just answer (core-host/answer-routes.ts): full access only, then any live role on the project. It spends on the company's own key through the gateway's answers purpose.
@@ -452,17 +445,13 @@ export const ROUTES: readonly Route[] = [
   // Lead 4 J5: answers feed the wiki. "Not right" is the asker's own press (core-host/answer-routes.ts); the gap list is read from the answer records, maintainers only (core-host/wiki-corrections-routes.ts). Additive.
   { method: "POST", path: "/v1/app/projects/{project}/answers/{answerId}/not-right", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/wiki/gaps", requires: "full" },
-  // L4-SF (d): allow or refuse a website a setup run asked for: a company owner or admin (the high-risk rule), bound to the exact ask.
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/host-decide", requires: "full" },
-  // SETUP-LIMITS: the project's setup-run limits (core-host/setup-run-routes.ts, core/setup-agent/limits.ts): full access only, then any live role on the project reads them; the people who start a run change them.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/limits", requires: "full" },
-  { method: "PUT", path: "/v1/app/projects/{project}/setup-agent/limits", requires: "full" },
   // Lead 4 N1: the nightly upkeep switch (core-host/upkeep-routes.ts): full access only, then any live role on the project reads it; a live company owner or admin, or the project's administrator, switches it.
   { method: "GET", path: "/v1/app/projects/{project}/upkeep", requires: "full" },
   { method: "PUT", path: "/v1/app/projects/{project}/upkeep", requires: "full" },
   // L4-EVCI2: the setup card's "Eval check from your CI" (core-host/eval-check-routes.ts): full access only, then any live role on the project reads the confirmed check; a live company owner or admin, or the project's administrator, reads the proposals and confirms one (or none).
   { method: "GET", path: "/v1/app/projects/{project}/ci-eval-check", requires: "full" },
   { method: "PUT", path: "/v1/app/projects/{project}/ci-eval-check", requires: "full" },
+  { method: "POST", path: "/v1/app/projects/{project}/ci-eval-check/approve", requires: "full" },
   // Audit gap 11b: a project's ticket-sharing settings (core-host/ticket-updates-routes.ts, the laptop's core-host/app/intake.ts route): full access only, then any live role on the project reads; a live company
   // owner or admin, or the project's administrator, changes them.
   // R1 + L1 6.2b: a project's waiting tickets (Linear app intake on the core) at the one address the laptop, MCP and CLI use (core-host/intake-routes.ts); full access only, and the route checks the live standing on the project.
@@ -490,13 +479,6 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "PUT", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "DELETE", path: "/v1/app/company/package-registries", requires: "full" },
-  // L4-EVC (DEC 254zzz20): the project's ONE eval card (dollars), its single approval (confirm and approve the eval's spend in one act: the live owner/admin/maintainer rule). Full access only, like the setup candidate.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/eval", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-approve", requires: "full" },
-  // L4-EVW2 (DEC 254zzz20 D2): "Try again" for Rovara's proposed wrapper file (a pull request on the repository that a person merges; Rovara never merges it): full access only, then the live owner/admin/maintainer rule.
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-wrapper", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-decide", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-health", requires: "full" },
   // DEC 254zzz39 (6): the task owner's "Accept findings" on the web page, the one route that may accept a SECURITY finding on a core task (core-host/dev-routes.ts TASK_PAGE_FINDINGS): full access only, then the
   // web app's own client and the task's owner. Additive: no existing row changed.
   { method: "POST", path: "/v1/app/tasks/{taskId}/review-findings", requires: "full" },

@@ -1,7 +1,7 @@
 // Private packages P2a: the install container's `docker run` arguments are built by ONE function and checked by an exact allow-list assertion, value by value. An agent sandbox can never be given the token folder.
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { assertSetupSandboxRunArgs } from "../../packages/worker/src/setup-agent.js";
+import { assertSetupSandboxRunArgs } from "../../packages/worker/src/sandbox-shell.js";
 import {
   INSTALL_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installEnvironment, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installRepositoryKey,
   type InstallContainerInput,

@@ -8,7 +8,7 @@ import { createWorkspacePiSession, type PiSessionAdapter, type WorkspaceModelCon
 import type { PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import { runWikiBuild, type WikiSessionParts } from "./wiki-build-run.js";
-import { modelSpendIsMetered, invocationModelPrice } from "./setup-agent-price.js";
+import { modelSpendIsMetered, invocationModelPrice } from "./model-price.js";
 import { taskSandboxFor, taskShellSelection, type TaskShellSelection } from "./task-sandbox.js";
 
 export interface WikiInvocationDependencies {

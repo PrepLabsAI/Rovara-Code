@@ -1,0 +1,255 @@
+// START (S2): the broker's ordering of a task's two-phase preparation, on the task flow's fakes. The task starts with the clone phase only; Understand, the plan and the plan check run at once; the install phase (its own
+// prepare-kind operation, `phase: "install"`) starts when the plan is ready for its owner; a step that edits or checks waits for it. An older worker is never sent the phase and prepares in one pass. A failed install is the
+// failed preparation's own stop; a Stop of it keeps the task and starts it again with the next step that needs it; a close gives the machine back.
+import { describe, expect, it } from "vitest";
+import { PREPARE_PHASES_FEATURE, WORKER_INVOCATION_FEATURES, decideWorkflow } from "@agentx/contracts";
+import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
+import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
+import { isInstallPhase } from "../../packages/broker/src/core/task-flow/install-phase.js";
+import { OPERATION_SK_PREFIX, operationEventPrefix, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { prepareWatchKey } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
+import { taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
+import { fromDocument, type OperationRecord, type WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
+import { definition, newRequestId } from "../support/task-flow-harness.js";
+import { BASE, NOW, finish, nextJob, plannedStructured, saveInstallLine, taskOf, world, type World } from "../support/design-review-flow-world.js";
+import { planDocument } from "../support/plan-documents.js";
+
+const WITHOUT_PHASES = WORKER_INVOCATION_FEATURES.filter((feature) => feature !== PREPARE_PHASES_FEATURE);
+const prepared = (extra: Record<string, unknown> = {}) => ({ kind: "prepared", base: [{ repositoryId: "demo", baseCommitSha: BASE }], ...extra });
+const SETUP_OK = { setup: "ok", checks: "ok", steps: [] };
+
+const workspaceOf = async (w: World) => fromDocument<WorkspaceRecord>(await w.h.store.get(workspaceKey(w.company, w.workspaceId)))!;
+const operationsOf = async (w: World): Promise<OperationRecord[]> => {
+  const page = await w.h.store.query({ pk: workspaceKey(w.company, w.workspaceId).pk, sk: { op: "beginsWith", prefix: OPERATION_SK_PREFIX } });
+  return page.items.map((item) => fromDocument<OperationRecord>(item)!).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+};
+const prepares = async (w: World) => (await operationsOf(w)).filter((operation) => operation.kind === "prepare");
+const viewOf = async (w: World) => taskViewOf(w.h.deps, await taskOf(w));
+
+/** The clone phase's result: the workspace is readable and its install is pending. */
+async function startPhased(options: { features?: readonly string[]; reportPending?: boolean } = {}): Promise<{ w: World; clone: Awaited<ReturnType<typeof nextJob>> }> {
+  const w = await world({ mode: "never", install: true, ...(options.features === undefined ? {} : { features: options.features }) });
+  const clone = await nextJob(w);
+  await finish(w, clone.operation, prepared(options.reportPending === false ? {} : { installPending: true }));
+  return { w, clone };
+}
+
+/** Understand, the Quick plan and its check: the plan now waits for its owner. */
+async function toPlanForOwner(w: World): Promise<void> {
+  const understand = await nextJob(w);
+  expect(understand.invocation.payload).toMatchObject({ workflowMode: "UNDERSTAND" });
+  await finish(w, understand.operation, { kind: "understood", assessment: { kind: "ready", path: "QUICK", restatement: "Add refunds.", assumptions: [] } });
+  const planning = await nextJob(w);
+  expect(planning.invocation.payload).toMatchObject({ workflowMode: "PLAN" });
+  await finish(w, planning.operation, plannedStructured(w, planning.operation, planDocument({ claims: [{ id: "1", text: "Small.", evidence: [{ kind: "code", path: "src/a.ts", startLine: 1, endLine: 2 }] }] }), 1));
+  const check = await nextJob(w);
+  expect(check.invocation.payload).toMatchObject({ workflowMode: "PLAN_CRITIQUE" });
+  await finish(w, check.operation, { kind: "ended" });
+  expect((await taskOf(w)).workflow).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
+}
+
+/** The owner's approval of the plan waiting, as the decision gate applies it: the workflow moves to coding and its row is due. */
+async function approvePlan(w: World): Promise<void> {
+  const waiting = (await taskOf(w)).workflow;
+  const after = decideWorkflow(waiting, { requestId: newRequestId(), expectedRevision: waiting.revision, decision: "APPROVE", artifactDigest: waiting.artifacts.at(-1)!.sha256, reason: "ok" }, { actorId: waiting.ownerId, role: "TASK_OWNER" }, { now: NOW, allowedSkipStages: [] });
+  const written = await w.h.store.transact([
+    { kind: "update", key: taskKey(w.taskId), ops: [{ op: "set", path: ["workflow"], value: JSON.parse(JSON.stringify(after)) as never }], condition: { op: "eq", path: ["workflow", "revision"], value: waiting.revision } },
+    dispatchRowItem(w.h.deps, w.taskId, after.revision, "IMPLEMENT", NOW),
+  ]);
+  expect(written.applied).toBe(true);
+}
+
+describe("the clone phase and the old worker", () => {
+  it("a workflow task starts with the clone phase only; the clone's result leaves the install pending and Understand runs at once, with no install between", async () => {
+    const { w, clone } = await startPhased();
+    expect(clone.invocation).toMatchObject({ kind: "prepare", payload: { setupMode: "best_effort", phase: "clone" } });
+    expect(clone.operation.dispatch.payload).toMatchObject({ phase: "clone" });
+    expect(await workspaceOf(w), "the mark is kept and Understand holds the workspace already").toMatchObject({ installPending: true });
+    const understand = await nextJob(w);
+    expect(understand.invocation).toMatchObject({ kind: "task", payload: { workflowMode: "UNDERSTAND" } });
+    expect(await prepares(w), "the install does not run before the reading steps").toHaveLength(1);
+    // Where the task is: reading its request, not starting up, and not stopped.
+    expect(await viewOf(w)).toMatchObject({ status: "RUNNING" });
+  });
+
+  it("a worker that does not list the phases is sent no `phase`, prepares in one pass, reports nothing pending, and no install ever follows", async () => {
+    const { w, clone } = await startPhased({ features: WITHOUT_PHASES, reportPending: false });
+    expect(clone.invocation.payload).toMatchObject({ setupMode: "best_effort" });
+    expect(clone.invocation.payload).not.toHaveProperty("phase");
+    expect(await workspaceOf(w)).not.toHaveProperty("installPending");
+    await toPlanForOwner(w);
+    expect(await prepares(w), "one preparation, no install phase").toHaveLength(1);
+    expect(await workspaceOf(w)).toMatchObject({ status: "READY", activeOperationId: null });
+  });
+
+  it("a worker that lists the phases but ran one pass (it reports no pending install) is believed: nothing is started afterwards", async () => {
+    const { w } = await startPhased({ reportPending: false });
+    await toPlanForOwner(w);
+    expect(await prepares(w)).toHaveLength(1);
+  });
+
+  it("a project with a dev container stays one-phase (Q2), and so does a task that is not a workflow, and a project with nothing to install", async () => {
+    const other = await world({ mode: "never", install: true });
+    await other.h.registerProject({ ...definition, name: "boxed", devcontainer: { repository: "demo" } });
+    await saveInstallLine(other.h, other.company, "boxed");
+    const boxed = await other.h.flow.start(other.h.owner, { requestId: newRequestId(), project: "boxed", instructions: "Fix it", workflow: true });
+    expect((await prepareOf(other, boxed.task.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort" });
+    const plain = await other.h.flow.start(other.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Fix it" });
+    expect((await prepareOf(other, plain.task.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort" });
+    await other.h.registerProject({ ...definition, name: "bare" });
+    const bare = await other.h.flow.start(other.h.owner, { requestId: newRequestId(), project: "bare", instructions: "Fix it", workflow: true });
+    expect((await prepareOf(other, bare.task.workspaceId)).dispatch.payload, "nothing to run, no phase to wait for").toEqual({ setupMode: "best_effort" });
+  });
+});
+
+async function prepareOf(w: World, workspaceId: string): Promise<OperationRecord> {
+  const page = await w.h.store.query({ pk: workspaceKey(w.company, workspaceId).pk, sk: { op: "beginsWith", prefix: OPERATION_SK_PREFIX } });
+  return fromDocument<OperationRecord>(page.items.find((item) => item["kind"] === "prepare"))!;
+}
+
+describe("the install phase", () => {
+  it("starts when the plan is ready for its owner (not before, not on a plan check still to run), holds the workspace, and waits for the worker's feature", async () => {
+    const { w } = await startPhased();
+    const understand = await nextJob(w);
+    await finish(w, understand.operation, { kind: "understood", assessment: { kind: "ready", path: "QUICK", restatement: "Add refunds.", assumptions: [] } });
+    const planning = await nextJob(w);
+    await finish(w, planning.operation, plannedStructured(w, planning.operation, planDocument({ claims: [{ id: "1", text: "Small.", evidence: [{ kind: "code", path: "src/a.ts", startLine: 1, endLine: 2 }] }] }), 1));
+    // The plan check is next: a reading step runs at once, so no install is started between the plan and its check.
+    expect(await prepares(w)).toHaveLength(1);
+    const check = await nextJob(w);
+    expect(check.invocation.payload).toMatchObject({ workflowMode: "PLAN_CRITIQUE" });
+    await finish(w, check.operation, { kind: "ended" });
+
+    const install = await nextJob(w);
+    expect(install.invocation).toMatchObject({ kind: "prepare", payload: { setupMode: "best_effort", phase: "install" } });
+    expect(isInstallPhase(install.operation)).toBe(true);
+    expect(install.operation.dispatch.requires).toContain(PREPARE_PHASES_FEATURE);
+    expect(install.operation.dispatch.payload, "the install carries no meta and no pins: the clone made them").not.toHaveProperty("meta");
+    expect(await workspaceOf(w)).toMatchObject({ status: "BUSY", activeOperationId: install.operation.id, installPending: true });
+    // The person sees the plan while the install runs: the task is not "starting" and not failed.
+    expect((await taskOf(w)).workflow).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
+    expect((await viewOf(w)).status).not.toMatch(/STARTING|FAILED/u);
+    // The install is watched like any preparation (a lost start or a stuck run ends as a failed preparation).
+    expect(await w.h.store.get(prepareWatchKey(w.company, install.operation.createdAt, w.workspaceId))).toBeDefined();
+    // Its timeline starts with a line saying what it does.
+    const events = await w.h.store.query({ pk: workspaceKey(w.company, w.workspaceId).pk, sk: { op: "beginsWith", prefix: operationEventPrefix(install.operation.id) } });
+    expect(JSON.stringify(events.items)).toContain("Installing the project");
+  });
+
+  it("a coding step waits for it: approving the plan while the install runs starts nothing, and the install's end starts coding at once", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "no coding while the install runs").toEqual([]);
+    expect(await workspaceOf(w)).toMatchObject({ status: "BUSY", activeOperationId: install.operation.id });
+    await finish(w, install.operation, prepared({ setup: SETUP_OK }));
+    expect(await workspaceOf(w), "the install mark goes with the workspace's release").not.toHaveProperty("installPending");
+    expect(await w.h.store.get(prepareWatchKey(w.company, install.operation.createdAt, w.workspaceId)), "its watch row is gone").toBeUndefined();
+    // The install's own report is kept (the pull request's setup line reads it).
+    expect((await taskOf(w)) as unknown as { setupOutcome?: unknown }).toMatchObject({ setupOutcome: SETUP_OK });
+    const coding = (await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT");
+    expect(coding, "coding started when the install ended").toHaveLength(1);
+    expect(await prepares(w), "one clone and one install").toHaveLength(2);
+  });
+
+  it("a coding step that is due on an idle workspace with its install pending starts the install first (the gate in acceptStep), and does not start coding", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    // The person stopped the install (see below): the workspace is idle with the install still pending. Approving then makes the coding row due.
+    const install = await nextJob(w);
+    expect(await cancelTask(w.h.deps, w.taskId)).toEqual({ nothingRunning: false });
+    expect(await workspaceOf(w)).toMatchObject({ status: "READY", installPending: true, activeOperationId: null });
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    const all = await operationsOf(w);
+    expect(all.filter((operation) => operation.workflowMode === "IMPLEMENT"), "no coding yet").toEqual([]);
+    const installs = all.filter(isInstallPhase);
+    expect(installs.map((operation) => operation.status).sort()).toEqual(["ACCEPTED", "CANCELLED"]);
+    const stopped = installs.find((operation) => operation.status === "CANCELLED")!;
+    const again = installs.find((operation) => operation.status !== "CANCELLED")!;
+    expect(stopped.id).toBe(install.operation.id);
+    expect(await workspaceOf(w)).toMatchObject({ status: "BUSY", activeOperationId: again.id });
+  });
+
+  it("a failed install is the failed preparation's own stop: the task reads setup failed with the install's words, coding never starts, and the task's slot goes back", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    await finish(w, install.operation, undefined, "FAILED", "the install ran out of disk space");
+    expect(await workspaceOf(w)).toMatchObject({ status: "PREPARATION_FAILED", activeOperationId: null });
+    const view = await viewOf(w);
+    expect(view).toMatchObject({ status: "FAILED", failure: { category: "setup_failed" } });
+    expect(JSON.stringify(view)).toContain("the install ran out of disk space");
+    expect(await w.h.store.get(prepareWatchKey(w.company, install.operation.createdAt, w.workspaceId))).toBeUndefined();
+    expect(((await taskOf(w)) as unknown as { releasedAt?: string }).releasedAt, "the slot is given back, as for a failed preparation").toBeDefined();
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "nothing runs on a workspace that never installed").toEqual([]);
+    expect(await prepares(w)).toHaveLength(2);
+  });
+
+  it("a worker rolled back after the clone (it no longer lists the phases, and would read the pending clone as ready) is never sent the install: it ends as a failed preparation with the too-old words, and nothing is coded", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    // From here the machine's worker is an older build.
+    const health = w.h.machines.health.bind(w.h.machines);
+    w.h.machines.health = async (id) => ({ ...(await health(id)), features: WITHOUT_PHASES });
+    await w.h.flow.dispatchOnce({ maxMessages: 10 });
+    const install = (await prepares(w)).find(isInstallPhase)!;
+    expect(install).toMatchObject({ status: "FAILED", error: "this worker is too old to run this step; upgrade it" });
+    expect(await workspaceOf(w)).toMatchObject({ status: "PREPARATION_FAILED" });
+    expect(w.h.machines.delivered(((await workspaceOf(w)).machine)!.machineId).filter((job) => job.kind === "prepare" && job.payload["phase"] === "install"), "nothing was delivered").toEqual([]);
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT")).toEqual([]);
+  });
+
+  it("an install that never answers is ended by the preparation watch after its 50 minutes, never left hanging", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    w.h.clock.advance(51 * 60);
+    await w.h.flow.sweepRunsOnce();
+    const ended = (await operationsOf(w)).find((operation) => operation.id === install.operation.id)!;
+    expect(ended).toMatchObject({ status: "FAILED" });
+    expect(ended.error).toContain("setup did not finish");
+    expect(await workspaceOf(w)).toMatchObject({ status: "PREPARATION_FAILED" });
+    expect(await viewOf(w)).toMatchObject({ status: "FAILED" });
+  });
+
+  it("a Stop of the install stops its machine and keeps the task: the workspace is idle and still pending, nothing is given back, and the next step starts the install again", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    const machineId = ((await workspaceOf(w)).machine)!.machineId;
+    const stopped: string[] = [];
+    const stop = w.h.machines.stop.bind(w.h.machines);
+    w.h.machines.stop = async (id) => { stopped.push(id); return stop(id); };
+    expect(await cancelTask(w.h.deps, w.taskId)).toEqual({ nothingRunning: false });
+    expect(stopped, "the machine is released").toEqual([machineId]);
+    expect((await operationsOf(w)).find((operation) => operation.id === install.operation.id)).toMatchObject({ status: "CANCELLED" });
+    expect(await workspaceOf(w)).toMatchObject({ status: "READY", activeOperationId: null, installPending: true });
+    expect(((await taskOf(w)) as unknown as { releasedAt?: string }).releasedAt, "the task keeps its slot").toBeUndefined();
+    expect(await viewOf(w), "not failed").not.toMatchObject({ status: "FAILED" });
+    expect(await w.h.store.get(prepareWatchKey(w.company, install.operation.createdAt, w.workspaceId)), "the stopped install's watch row is gone").toBeUndefined();
+  });
+
+  it("closing the task while the install runs interrupts it, closes the workspace and terminates the machine", async () => {
+    const { w } = await startPhased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    const machineId = ((await workspaceOf(w)).machine)!.machineId;
+    const terminated: string[] = [];
+    const terminate = w.h.machines.terminate.bind(w.h.machines);
+    w.h.machines.terminate = async (id) => { terminated.push(id); return terminate(id); };
+    await w.h.flow.close(w.h.owner, w.taskId);
+    expect((await operationsOf(w)).find((operation) => operation.id === install.operation.id)).toMatchObject({ status: "INTERRUPTED" });
+    expect(await workspaceOf(w)).toMatchObject({ status: "CLOSED", activeOperationId: null });
+    expect(terminated).toEqual([machineId]);
+    // The install's late answer changes nothing (the workspace is closed under a new fence).
+    expect(await finish(w, install.operation, prepared({ setup: SETUP_OK }))).toEqual({ duplicate: true });
+    expect(await workspaceOf(w)).toMatchObject({ status: "CLOSED" });
+  });
+});

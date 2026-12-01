@@ -12,8 +12,8 @@ import {
 import { buildCoreRegistry, type CoreAdapterContext } from "../../packages/broker/src/core-host/registry.js";
 import { createAdapterRegistry, registerCodeDefaults } from "../../packages/broker/src/ports/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { evalSpendKey } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
-import { boundEvalMonthlyCap, boundEvalProviderConnected, boundEvalReservation, createBoundEvalSpendCapabilities } from "../../packages/broker/src/core/setup-agent/eval-reservation.js";
+import { evalSpendKey } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
+import { boundEvalMonthlyCap, boundEvalProviderConnected, boundEvalReservation, createBoundEvalSpendCapabilities } from "../../packages/broker/src/core/eval-plan/eval-reservation.js";
 import { evalSpendDigest, evalSpendInputsDigest } from "../../packages/contracts/src/eval-spend.js";
 import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";

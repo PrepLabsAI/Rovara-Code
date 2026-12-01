@@ -14,8 +14,8 @@ import {
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createDecisionGate, type DecisionAttempt } from "../../packages/broker/src/core/decisions/approval-gate.js";
-import { EVAL_SPEND_KIND, createEvalSpendSubject, evalPlanKey, evalSpendKey, proposeEvalSpendApproval, readApprovedEvalPlan } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
-import { createEvalPlanSources } from "../../packages/broker/src/core/setup-agent/eval-plan-source.js";
+import { EVAL_SPEND_KIND, createEvalSpendSubject, evalPlanKey, evalSpendKey, proposeEvalSpendApproval, readApprovedEvalPlan } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
+import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
 import type { EvalPlanSources } from "../../packages/broker/src/core/proof/eval-plan-delivery.js";
 import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";

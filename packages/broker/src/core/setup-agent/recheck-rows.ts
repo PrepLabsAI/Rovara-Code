@@ -1,7 +1,7 @@
 // L4-DR: the stored rows, keys, fixed words and the quiet evidence line of the setup re-check. Light on purpose (contracts and keys only): the task page's read imports it, and the re-check itself (recheck.ts) does not.
 import { setupDriftWords, type DocumentKey, type DocumentStore, type OrgId, type SetupDriftClass } from "@agentx/contracts";
-import type { SetupCheckMark } from "./check.js";
-import { setupPartition } from "./keys.js";
+import type { SetupCheckMark } from "../workspace/task-less-check.js";
+import { setupPartition } from "../environment/keys.js";
 
 export const RECHECK_STATES = ["running", "passed", "tests_failing", "unclear", "broken"] as const;
 export type RecheckState = (typeof RECHECK_STATES)[number];
@@ -169,4 +169,4 @@ export async function setupPullRequestLineOf(deps: EvidenceReader, project: stri
 }
 
 /** What the task's own preparation could not do with the project's setup (W-PREP), beside the re-check's line for the same "Test setup" section. */
-export { prepareLinesOf, setupOutcomeNotice } from "./outcome.js";
+export { prepareLinesOf, setupOutcomeNotice } from "../prepare/outcome.js";

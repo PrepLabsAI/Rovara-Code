@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTO_FIX_PERSON_GROUP_CODES, AUTO_FIX_TRANSIENT_GROUP_CODES, E2E_APPLICATION_SEND_BACK_CODES, WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX,
   WORKFLOW_APPLICATION_EVIDENCE_INCOMPLETE_PREFIX, WORKFLOW_APPLICATION_ROUND_REFUSED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE,
-  WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WorkflowDecisionRecordSchema, WorkflowSnapshotSchema, WorkflowTransitionError, autoFixDecision, createCandidateManifest,
+  CANDIDATE_CAPTURE_REASONS, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, candidateCaptureBlockReason, WorkflowDecisionRecordSchema, WorkflowSnapshotSchema, WorkflowTransitionError, autoFixDecision, createCandidateManifest,
   createWorkflowSnapshot, decideWorkflow, workflowFindingFingerprint, returnWorkflowToImplementation, returnWorkflowToImplementationAutomatically, submitWorkflowArtifact, workflowAutoActionRequestId,
   workflowAutoFixCounts, workflowAutomaticRetryDecision, wholeTaskSpendUsd,
   type AutoFixBudget, type AutoFixFacts, type WorkflowAutoSpend, type WorkflowDecision, type WorkflowSnapshot,
@@ -190,6 +190,22 @@ describe("AUTOFIX policy: reviews", () => {
 
   it("asks, and never sends back or retries by itself, when the checks stopped because the programs earlier work left running could not be stopped", () => {
     expect(decide(blocked("VERIFY", WORKFLOW_BLOCK_REASONS.leftoverProcesses))).toEqual({ action: "ASK", reason: "needs-a-person", codes: ["leftover-processes"] });
+  });
+
+  it("asks, and never sends back or retries by itself, when the worker could not capture the changed code, for every phrase of the table (REPORTS-FOLLOWUPS M8)", () => {
+    for (const phrase of Object.values(CANDIDATE_CAPTURE_REASONS)) {
+      for (const stage of ["VERIFY", "REVIEW"] as const) {
+        const stuck = blocked(stage, candidateCaptureBlockReason(phrase));
+        expect(decide(stuck)).toEqual({ action: "ASK", reason: "needs-a-person", codes: ["snapshot-failed"] });
+        expect(() => returnWorkflowToImplementationAutomatically(stuck, { expectedRevision: 7, reason: "r", spend: SPEND, now: NOW })).toThrow(/new code does not fix it/);
+        expect(() => workflowAutomaticRetryDecision(stuck, { expectedRevision: 7, stage, reason: "r", spend: SPEND, now: NOW })).toThrow(/a retry does not fix it/);
+      }
+    }
+  });
+
+  it("does not take free text that only starts like the capture reason for one (the table's sentences only)", () => {
+    const lookalike = blocked("VERIFY", "AgentX couldn't capture the changed code because the customer's secret file x.py was wrong. Retry, or close the task.");
+    expect(decide(lookalike)).not.toEqual({ action: "ASK", reason: "needs-a-person", codes: ["snapshot-failed"] });
   });
 
   it("asks, and never sends back or retries by itself, when the dev container's setup changed the project's files before the checks", () => {

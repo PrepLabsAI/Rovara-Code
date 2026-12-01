@@ -23,7 +23,7 @@ import { createEvalGatewayAccess } from "./eval-gateway-access.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EVAL_BEDROCK_ROW, EVAL_VERTEX_ROW, evalImageDigestOf, evalStandInsOn, type EvalEnvironment, type EvalStandInDescriptor, type TaskDependencyPlan } from "@agentx/contracts";
+import { EVAL_BEDROCK_ROW, EVAL_VERTEX_ROW, evalImageDigestOf, productPlainOf, evalStandInsOn, type EvalEnvironment, type EvalStandInDescriptor, type TaskDependencyPlan } from "@agentx/contracts";
 import { prepareEvalStandIns, type PreparedEvalStandIns } from "../eval-stand-in-plan.js";
 import type { EvalServicesStarter } from "./eval-services.js";
 import { createBridgedEvalExec, createFreshEvalSandbox, freshEvalSandboxOffered, FRESH_EVAL_RUN_MAX_MS, type FreshEvalSandbox, type FreshEvalSandboxConfig } from "./eval-bridged-exec.js";
@@ -178,10 +178,34 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 export function evalModelPathPattern(rowId: string, model: string): RegExp {
   // RF-5: the Bedrock row takes only the four product operations, for the plan's model alone. An AWS SDK writes the model id's colon as `%3A` (the helper's path rule lets that through, and the product egress decodes it); a literal colon is the same model.
   if (rowId === EVAL_BEDROCK_ROW) return new RegExp(`^/model/${escapeRegExp(model).replace(/:/gu, "(?::|%3[Aa])")}/(?:converse|converse-stream|invoke|invoke-with-response-stream)$`, "u");
+  // PRODUCT-AI S3: OpenAI, OpenRouter and Anthropic take only the row's own paths (the product family table); the model is in the BODY, so `evalModelBodyPin` pins it.
+  const plain = productPlainOf(rowId);
+  if (plain !== undefined) return new RegExp(`^(?:${plain.plain.paths.map(escapeRegExp).join("|")})$`, "u");
   const operations = "(?:generateContent|streamGenerateContent)";
   return rowId === EVAL_VERTEX_ROW
     ? new RegExp(`^/(?:v1|v1beta1)/projects/(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20})/locations/(?:global|[a-z]{2,15}-[a-z]{2,15}[0-9]{1,2})/publishers/google/models/${escapeRegExp(model)}:${operations}$`, "u")
     : new RegExp(`^/v1(?:beta)?/models/${escapeRegExp(model)}:${operations}$`, "u");
+}
+
+/**
+ * PRODUCT-AI S3: the model pin of a row that names its model in the BODY (OpenAI, OpenRouter, Anthropic): the JSON body's top-level `model` must be exactly the plan's model. A body that is not a JSON object, or names no model, or another one, is
+ * not allowed. A row that names the model in its path (Gemini, Vertex, Bedrock) has no body pin (`undefined`): the path pattern is its whole pin.
+ */
+export function evalModelBodyPin(rowId: string, model: string): ((body: Uint8Array) => boolean) | undefined {
+  if (productPlainOf(rowId) === undefined) return undefined;
+  return (body) => {
+    try {
+      const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)) as unknown;
+      return typeof value === "object" && value !== null && !Array.isArray(value) && (value as { model?: unknown }).model === model;
+    } catch { return false; }
+  };
+}
+
+/** The worker's whole model pin for a row and the plan's model: the frame names this row, its path is the row's one shape, and (for a row that names its model in the body) its body names exactly this model. */
+export function evalFramePin(rowId: string, model: string): (frame: ModelEgressFrame) => boolean {
+  const path = evalModelPathPattern(rowId, model);
+  const body = evalModelBodyPin(rowId, model);
+  return (frame) => frame.row === rowId && path.test(frame.path) && (body === undefined || body(frame.body));
 }
 
 /**
@@ -191,7 +215,7 @@ export function evalModelPathPattern(rowId: string, model: string): RegExp {
 export function plannedFreshEvalSandbox(host: EvalFreshHost, invocation: Pick<EvalSourceInvocation, "operationId"> & { readonly workspaceId?: string }, deliveredPlan: () => Promise<unknown>, deliveredEnvironment: () => Promise<EvalEnvironment | undefined> = async () => undefined, deliveredStandIns: () => Promise<EvalStandInDescriptor | undefined> = async () => undefined): Pick<EvalCheckHost, "sandbox" | "runDir" | "modelAllowed" | "standInSetVersion" | "fillMissingRows"> {
   const image = host.environment[EVAL_WORKER_IMAGE_VARIABLE]?.trim();
   // The model the running plan pins (set when a run has read its plan): a frame for another row or model is refused before the stage.
-  let pinned: { row: string; path: RegExp } | undefined;
+  let pinned: ((frame: ModelEgressFrame) => boolean) | undefined;
   // L4-EINT: the stand-in set of this check, prepared ONCE from the base commit (the version needs it before the first run, the runs need it after). Off unless the switch is "1" and the host asked for it.
   const standInsOn = host.standIns !== undefined && evalStandInsOn(host.environment);
   let prepared: Promise<PreparedEvalStandIns | undefined> | undefined;
@@ -238,7 +262,7 @@ export function plannedFreshEvalSandbox(host: EvalFreshHost, invocation: Pick<Ev
         ...(stand?.round === undefined ? {} : { standIns: { round: stand.round } }),
         ...(standInsOn ? { reportStandInDatabases: true } : {}),
       };
-      pinned = { row: check.rowId, path: evalModelPathPattern(check.rowId, check.model) };
+      pinned = evalFramePin(check.rowId, check.model);
       return await (host.make ?? createFreshEvalSandbox)(config).run(input);
     },
   };
@@ -246,7 +270,7 @@ export function plannedFreshEvalSandbox(host: EvalFreshHost, invocation: Pick<Ev
     sandbox,
     // Short and the worker's own: each run makes a private (0700) folder in it for the bridge socket and removes it.
     runDir: tmpdir(),
-    modelAllowed: (frame) => pinned !== undefined && frame.row === pinned.row && pinned.path.test(frame.path),
+    modelAllowed: (frame) => pinned !== undefined && pinned(frame),
     ...(standInsOn ? { standInSetVersion: async () => (await prepare())?.version, fillMissingRows: async request => (await prepare())?.databases?.fillMissingRows(request) ?? [] } : {}),
   };
 }

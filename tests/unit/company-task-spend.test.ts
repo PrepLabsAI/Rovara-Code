@@ -105,6 +105,8 @@ describe("the hosted task spend reader (L4-TSU)", () => {
     const fault = await broken(TASK).then(() => new Error("no refusal"), (error: unknown) => error as Error);
     expect(fault.message).toBe(TASK_SPEND_UNKNOWN);
     expect(seen).toEqual(["storage_unavailable"]);
+    // the refusal carries its reason, so a caller can tell "not booked yet" from a refusal that will not pass
+    expect((fault as { reason?: unknown }).reason).toBe("storage_unavailable");
     expect(JSON.stringify([fault.message, seen])).not.toContain("secret-detail");
     // a store whose runs read fine but whose total read fails is the same refusal (not the raw error)
     const healthy = await rowStore([total(A, TASK)]);

@@ -5,10 +5,10 @@ import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { AgentXError, gatewayStopOfText, redactText } from "@agentx/contracts";
 import { z } from "zod";
 import { ENVIRONMENT_LIMITS, SESSION_BUDGET_CENTS, type ScanRepo } from "@preplabsai/rovara-code-api";
-import { setupAgentSessionParts, setupAgentShell, type SetupAgentRepository, type SetupAgentShell, type SetupCommandRecord } from "./setup-agent.js";
-import { governorSessionListener } from "./setup-agent-journal.js";
-import { defaultRealPath, sharesWorkspace } from "./setup-agent-prove.js";
-import { serialize } from "./setup-agent-run.js";
+import { setupAgentSessionParts, setupAgentShell, type SetupAgentRepository, type SetupAgentShell, type SetupCommandRecord } from "./sandbox-shell.js";
+import { governorSessionListener } from "./run-governor.js";
+import { defaultRealPath, sharesWorkspace } from "./workspace-prove.js";
+import { serialize } from "./environment-manifest.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { assistantOutcome, failedTurn } from "./session-events.js";
 import { quotedContextJson } from "./context-text.js";
@@ -17,7 +17,7 @@ import { AI_NOT_ALLOWED_NOTE, gatewayWords, limitWords, type AiOff, type RunCont
 import type { SessionRow } from "./environment-run.js";
 import { defaultCopyRoot, seedPackageCache } from "./environment-run-git.js";
 import { removeTree } from "./registry-guard.js";
-import { GITHUB_PACKAGES_HOST } from "./private-install-plan.js";
+import { packageKeyAsk, packageKeyOfFailure, type PackageKeyRow } from "./package-key-files.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
 export const CHECK_SECONDS = 600;
@@ -26,11 +26,6 @@ export const INSTALL_SECONDS = 1_800;
 const NOT_FOUND_EXITS: ReadonlySet<number | null> = new Set([126, 127]);
 /** AI commands one repository may use (the run's own command limit is the governor's). */
 const AI_COMMANDS_PER_REPO = 25;
-/** What a repository that installs from GitHub Packages says when the company has stored no package token (Admin, Connections, Private packages). Plain words; used as the row's note and the ask's reason. */
-// No "token:" shape: the redactor reads "token: <word>" as a credential and the broker refuses any ask words it would change (the whole row was refused at 2ae02c002).
-export const PACKAGE_TOKEN_WORDS = "Needs a package token. Add one at Admin, Connections, Private packages, then run Get ready again.";
-/** A package token is stored, but the registry did not accept it for this repository's packages (its scopes do not cover them). */
-export const PACKAGE_TOKEN_REFUSED_WORDS = "The company's package token was not accepted for this repository's packages. Check its scopes at Admin, Connections, Private packages, then run Get ready again.";
 const CODE_CHANGED_NOTE = "A command changed a file of the repository; Rovara put it back. The setup needs a change in the code.";
 
 interface Failed { text: string; exitCode: number | null; tail: string }
@@ -55,11 +50,14 @@ export async function runRepo(ctx: RunContext, repository: SetupAgentRepository)
   const scan = ctx.scans.get(repository.name)!;
   const work = workOf(scan, await savedLinesOf(ctx, repository.name));
   const aiStart = ctx.runSpendCents();
+  // A repository that cannot be installed for want of a package token is marked before ANY command: no sandbox, no install, no check, no AI.
+  const untested = ctx.packageKeys.get(repository.name)?.untested;
+  if (untested !== undefined) { needsPackageToken(work, { host: untested.registryHost, scopes: untested.scopes, detail: untested.detail }); return rowOf(ctx, work, aiStart); }
   await openSandbox(ctx, repository);
   await runDeterministic(ctx, repository, work);
   if (!work.trackedChanged && needsAi(work)) {
-    const words = packageTokenWords(ctx, repository, work);
-    if (words !== undefined) needsPackageToken(work, words); else await aiStep(ctx, repository, work, aiStart);
+    const key = packageKeyAfterFailure(ctx, repository, work);
+    if (key !== undefined) needsPackageToken(work, key); else await aiStep(ctx, repository, work, aiStart);
   }
   if (work.trackedChanged) return closedForCodeChange(ctx, repository, work, aiStart);
   addressAsk(ctx, work);
@@ -171,22 +169,22 @@ async function closedForCodeChange(ctx: RunContext, repository: SetupAgentReposi
 const spentSince = (ctx: RunContext, aiStart: number): number => Math.max(0, ctx.runSpendCents() - aiStart);
 const startedFrom = (work: Work): SessionRow["startedFrom"] => work.from;
 
-// ---- a private package the company has no token for: said plainly, no AI
+// ---- a private package the company has no token for: said plainly, no AI, nothing installed
 
-/**
- * An install line failed in a repository that installs from GitHub Packages (read before any command ran): when the preparation's install step recorded nothing for it the company stored no package token; when it
- * recorded that the registry refused the token, the token's scopes do not cover it. Neither is the AI's to fix. Undefined: the AI may try.
- */
-function packageTokenWords(ctx: RunContext, repository: SetupAgentRepository, work: Work): string | undefined {
-  if (work.failed.length === 0 || ctx.namesPackagesHost.get(repository.name) !== true) return undefined;
-  const recorded = ctx.input.privateInstall?.find((entry) => entry.repo === repository.name);
-  if (recorded === undefined) return PACKAGE_TOKEN_WORDS;
-  return recorded.outcome === "untested_refused" ? PACKAGE_TOKEN_REFUSED_WORDS : undefined;
+/** An install line failed and its output shows a package key problem (401 / 403 / private 404) at a private registry the repository names: the same row as the static check. Undefined: the AI may try. */
+function packageKeyAfterFailure(ctx: RunContext, repository: SetupAgentRepository, work: Work): PackageKeyRow | undefined {
+  const failed = work.failed[0];
+  if (failed === undefined) return undefined;
+  return packageKeyOfFailure({
+    repo: repository.name, output: failed.tail, exitCode: failed.exitCode, keys: ctx.packageKeys.get(repository.name),
+    recorded: ctx.input.privateInstall?.find((entry) => entry.repo === repository.name),
+  });
 }
 
-function needsPackageToken(work: Work, words: string): void {
-  work.outcome = "needs_you"; work.reason = "needs_token"; work.notes.push(words);
-  work.asks = [{ kind: "token", host: GITHUB_PACKAGES_HOST, why: words }];
+/** The row of a repository that waits for a package token: not broken, read and edited, never tested; the person adds the token and presses Continue. The words are the Code API's one table. */
+function needsPackageToken(work: Work, key: PackageKeyRow): void {
+  work.outcome = "needs_you"; work.reason = "needs_token";
+  work.asks = [packageKeyAsk(key)];
 }
 
 // ---- the AI, only when needed and available
@@ -353,7 +351,7 @@ function lookedPlaces(scan: ScanRepo): string[] {
 }
 
 function rowOf(ctx: RunContext, work: Work, aiStart: number): SessionRow {
-  const noTests = work.checks.length === 0 && work.outcome !== "failed";
+  const noTests = work.checks.length === 0 && work.outcome !== "failed" && work.reason !== "needs_token";
   return {
     outcome: work.outcome, ...(work.reason === undefined ? {} : { reason: work.reason }), install: work.install, checks: work.checks,
     ...(noTests ? { noAutomatedTests: { looked: lookedPlaces(work.scan) } } : {}),

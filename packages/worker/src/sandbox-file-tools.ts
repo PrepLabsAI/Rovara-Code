@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { hostPath as devcontainerHostPath } from "./devcontainer.js";
 import { notMountedMessage, type FileMount, toContainerPath, toHostPath, virtualDirectoryEntries } from "./devcontainer-file-paths.js";
-import { FileOpsInterruptedError, fileOpsExec, type FileOpsReply, type FileOpsResult, type FileOpsTarget } from "./file-ops-exec.js";
+import { FileOpsInterruptedError, fileOpsExec, repairPermissions, type FileOpsReply, type FileOpsResult, type FileOpsTarget } from "./file-ops-exec.js";
 import type { SandboxFileRequest } from "./sandbox-file-ops.js";
 
 /** The names of the six Pi file tools these definitions replace. `bash` is not one of them. */
@@ -138,6 +138,18 @@ export async function sweepFileOps(target: FileOpsTarget, cwd: string, folder: s
   try { mapped = map(env, folder); } catch { return 0; }
   const reply = await fileOpsExec(target, { root: mapped.root, op: "sweep", path: mapped.path });
   return reply.ok ? reply.result.removed : 0;
+}
+
+/**
+ * Gives the files of `folder` (a host path) back to the sandbox's user, in the target's container, when the folder is inside the mount the tools reach (a folder no mount holds is refused without a call). The snapshot's own
+ * retry calls it after "permission denied". True when something changed.
+ */
+export async function repairFolderPermissions(target: FileOpsTarget, cwd: string, folder: string): Promise<boolean> {
+  let mapped: Mapped;
+  try { mapped = map({ target, cwd }, folder); } catch { return false; }
+  const inside = posix.relative(mapped.root, mapped.path);
+  if (inside === ".." || inside.startsWith("../") || isAbsolute(inside)) return false;
+  return repairPermissions(target, mapped.path);
 }
 
 // --- Pi operations ------------------------------------------------------------------------------------------------------

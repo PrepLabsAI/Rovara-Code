@@ -4,6 +4,7 @@
 // Customer commands in the sandbox now get PYTHONUSERBASE on the workspace volume, with its bin last on PATH; a project command's own `env` still wins.
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,9 +34,13 @@ function localContainer(home: string): DockerCli {
       if (args[0] !== "exec") return { exitCode: 0, stdout: "", stderr: "" };
       const flags: Record<string, string> = {};
       let index = 1;
-      while (args[index] === "--env") {
-        const [name, ...value] = args[index + 1]!.split("=");
-        flags[name!] = value.join("=");
+      // The exec's variables are `--env NAME=value` or, from the worker's env file (exec-env-file.ts), `--env-file <path>` (a file that exists only while the exec runs).
+      while (args[index] === "--env" || args[index] === "--env-file") {
+        const pairs = args[index] === "--env" ? [args[index + 1]!] : readFileSync(args[index + 1]!, "utf8").split("\n").filter((line) => line !== "");
+        for (const pair of pairs) {
+          const [name, ...value] = pair.split("=");
+          flags[name!] = value.join("=");
+        }
         index += 2;
       }
       const command = args.slice(index + 1);

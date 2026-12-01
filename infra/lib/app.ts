@@ -19,6 +19,7 @@ import { CiRunnerStack } from "./ci-runner.js";
 import { maybeApiAddressStack } from "./api-address.js";
 import { BetaDomainStack } from "./beta-domain.js";
 import { BetaReleaseAccessStack } from "./beta-release-access.js";
+import { maybeMachineImageStack } from "./machine-image.js";
 import { WorkerSettingsStack } from "./worker-settings.js";
 import { maybeModelGateway } from "./model-gateway-app.js";
 import { ModelGatewayStack } from "./model-gateway.js";
@@ -197,6 +198,8 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
       env: { region: deploymentRegion ?? "us-east-1" },
     });
   }
+  // MACHINE-IMAGE: the pre-built worker machine image pipeline, only when asked for (-c agentxMachineImage=enabled), legacy install, deployed by hand; the release step uses it when it exists.
+  maybeMachineImageStack(app, naming, deploymentRegion);
   // #1242: beta's address (beta.rovara.dev) in front of the beta control plane's API, only when asked for (-c agentxBetaDomain=enabled), by hand.
   if (naming.env === undefined && app.node.tryGetContext("agentxBetaDomain") === "enabled") {
     new BetaDomainStack(app, "AgentXBetaDomain", {

@@ -4,16 +4,16 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { TestEnvironmentBodySchema, orgScoped, testEnvDigest, type JsonValue } from "@agentx/contracts";
-import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
+import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
 import { PROJECT_ADDRESSES_LIMIT, PROJECT_ADDRESSES_WORDS } from "@preplabsai/rovara-code-api";
 import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
 import { addressesKey, readAddresses } from "../../packages/broker/src/core/addresses/store.js";
-import { hostAskKey } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { hostAskKey } from "../../packages/broker/src/core/environment/keys.js";
+import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/environment/host-refusal.js";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
 import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
-import { SETUP_HOST_NEEDS_ADMIN, setupHostCardOf } from "../../packages/broker/src/core-host/setup-approval.js";
-import { SETUP_NO_HOST_WAITING } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { SETUP_HOST_NEEDS_ADMIN, setupHostCardOf } from "../../packages/broker/src/core-host/host-approval.js";
+import { SETUP_NO_HOST_WAITING } from "../../packages/broker/src/core-host/host-decide-routes.js";
 import { SETUP_HOST_SUBJECT, SETUP_PROPOSAL_SUBJECT, APPROVAL_PROOF_METHOD, createHostedApprovers, issueSetupHostApprovalProof, issueSetupApprovalProof } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
 import type { FakeWorld } from "../support/core-host-fakes.js";
@@ -76,7 +76,7 @@ describe("L4-SF (d): who may allow or refuse a website for a hosted setup run", 
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
     expect(await allowedHostsOf(world)).toEqual([]);
     // Behind the route: the contributor's own valid proof, given to the gate directly, is refused by the subject's rule (the live standing, read inside the decision).
-    const approval = wirings.get(FAKE_COMPANY)!.approval!;
+    const approval = wirings.get(FAKE_COMPANY)!.hostApproval!;
     const subjectId = hostAskSubjectId(FAKE_COMPANY, "payments", HOST);
     const card = setupHostCardOf(subjectId, hostAskDigest(ask));
     const credential = await approval.issueHost({ companyId: FAKE_COMPANY, personId: "p-dev", requestId: hostDecisionRequestId(ask), kind: "setup_host", subjectId, revision: 1, artifactDigest: hostAskDigest(ask), outcome: "approve", card });
@@ -114,7 +114,7 @@ describe("NETWORK-B: a project's administrator may Allow or refuse an address of
     const { world, person, wirings } = await setupWorld();
     const ask = await seedAsk(world, FAKE_COMPANY, "payments");
     person("p-pa", FAKE_COMPANY, "member", { payments: "administrator" });
-    const approval = wirings.get(FAKE_COMPANY)!.approval!;
+    const approval = wirings.get(FAKE_COMPANY)!.hostApproval!;
     const subjectId = hostAskSubjectId(FAKE_COMPANY, "payments", HOST);
     const card = setupHostCardOf(subjectId, hostAskDigest(ask));
     const credential = await approval.issueHost({ companyId: FAKE_COMPANY, personId: "p-pa", requestId: hostDecisionRequestId(ask), kind: "setup_host", subjectId, revision: 1, artifactDigest: hostAskDigest(ask), outcome: "approve", card });
@@ -333,13 +333,13 @@ describe("L4-SF (d): companies and projects stay apart", () => {
     person("p-admin-a", FAKE_COMPANY, "admin");
     const subjectB = hostAskSubjectId(OTHER, "payments", HOST);
     const card = setupHostCardOf(subjectB, hostAskDigest(theirs));
-    const credential = await wirings.get(FAKE_COMPANY)!.approval!.issueHost({ companyId: FAKE_COMPANY, personId: "p-admin-a", requestId: hostDecisionRequestId(theirs), kind: "setup_host", subjectId: subjectB, revision: 1, artifactDigest: hostAskDigest(theirs), outcome: "approve", card });
+    const credential = await wirings.get(FAKE_COMPANY)!.hostApproval!.issueHost({ companyId: FAKE_COMPANY, personId: "p-admin-a", requestId: hostDecisionRequestId(theirs), kind: "setup_host", subjectId: subjectB, revision: 1, artifactDigest: hostAskDigest(theirs), outcome: "approve", card });
     // B's gate, A's person and A's proof: the proof names company A, so B's approvers point refuses it.
-    const result = await wirings.get(OTHER)!.approval!.gate.decide({ companyId: OTHER, kind: SETUP_HOST_KIND, subjectId: subjectB, requestId: hostDecisionRequestId(theirs), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(theirs) }, credentials: [credential], card });
+    const result = await wirings.get(OTHER)!.hostApproval!.gate.decide({ companyId: OTHER, kind: SETUP_HOST_KIND, subjectId: subjectB, requestId: hostDecisionRequestId(theirs), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(theirs) }, credentials: [credential], card });
     expect(result.status).toBe("refused");
     expect(await askOf(world, OTHER, "payments")).toMatchObject({ state: "open" });
     // And A's own gate has no such ask.
-    const own = await wirings.get(FAKE_COMPANY)!.approval!.gate.decide({ companyId: FAKE_COMPANY, kind: SETUP_HOST_KIND, subjectId: subjectB, requestId: hostDecisionRequestId(theirs), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(theirs) }, credentials: [credential], card });
+    const own = await wirings.get(FAKE_COMPANY)!.hostApproval!.gate.decide({ companyId: FAKE_COMPANY, kind: SETUP_HOST_KIND, subjectId: subjectB, requestId: hostDecisionRequestId(theirs), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(theirs) }, credentials: [credential], card });
     expect(own).toMatchObject({ status: "refused", reason: "not_found" });
   });
 });

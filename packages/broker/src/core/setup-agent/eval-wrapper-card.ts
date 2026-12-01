@@ -3,7 +3,7 @@
 // Everyone who can see the project may see the file and copy it; only a company owner, admin or project maintainer may open the pull request, set the card aside or approve the test run (`canManage`). Every sentence is fixed
 // words; the eval's name, the file's path and its text are the repository's own and are data.
 import { EVAL_NOT_READ_LINE, EVAL_WRAPPER_COPY_REASONS, evalWrapperTitleOf, type EvalWrapperCard, type EvalWrapperCopyReason, type EvalWrapperStep, type SetupEvalDiscoveryReport } from "@agentx/contracts";
-import { readEvalDiscovery } from "./eval-discovery.js";
+import { readEvalDiscovery } from "../eval-plan/eval-discovery.js";
 import { EVAL_WRAPPER_FAILURE_WORDS, listEvalWrapperFiles, listEvalWrappers, needsOf, readEvalWrapperDismissed, wrapperFileFor, type EvalWrapperDeps, type EvalWrapperFileRecord, type EvalWrapperRecord, type Need } from "./eval-wrapper.js";
 
 /** The sentence of each step. A pull request number is the host's. */

@@ -4,7 +4,7 @@
 //   - the task as the core reads it (`mergeTaskOf`; another company's task reads as absent), the project's pinned repository on the registry's code host (the company's own resolver; another company's asks
 //     resolve nothing), the base branch from Rovara's own pull request record (never GitHub's word), the linked pull requests, the people's code-host accounts (identity), the project's merge rules, the
 //     company's milestones and session lines, and the validated CI mode reader of the runtime;
-//   - `requirePassingCi`: the checks must have passed ("no CI" never shows the button: owner, DEC 254zzz104);
+//   - `requirePassingCi`: the checks must have passed; "no CI" shows the button only where Rovara's own checks and reviews passed on this code (owner, DEC 254zzz104, changed 2026-11-30: MARK-READY round 2);
 //   - a branch the host needs up to date makes the tracking row due now (the sync slot), as tracking's own wake.
 //   - the second review's merge wait (the task's second opinion and the owner's acknowledgements), and the merge order from the task's own repository edges (the company-bound evidence store);
 //   - while the install has a company rules service (the policy hook), nothing is built: that service is asked only at an approver's verdict, which a website press does not make, so a press there would
@@ -21,6 +21,7 @@ import { storeLinkedChangeRequests } from "../core/merge/linked.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { pullRequestRecordOf } from "../core/build-step/records.js";
+import { askForSync } from "../core/branch-sync/human-activity.js";
 import { createMilestoneService, createRepositoryResolver, mergeTaskOf, sessionTimeline, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
@@ -53,7 +54,8 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       scope: (orgId) => ({ orgId }),
       loadTask: async (taskId) => { const record = await readTask(flow, taskId); return record === undefined ? undefined : mergeTaskOf(record, companyId); },
       recordedBase: async (workspaceId, repositoryId, number) => (await pullRequestRecordOf(flow, workspaceId, repositoryId, number))?.baseBranch,
-      requireSyncForMerge: async (task) => { await wakeMergeTrackingForPerson(store, task.taskId, now()); },
+      // PR-SYNC-1: the press that found the branch behind is a person's ask: no automatic wait holds it, and "suggest" counts it as the go-ahead.
+      requireSyncForMerge: async (task) => { await askForSync(store, task.taskId, now()); await wakeMergeTrackingForPerson(store, task.taskId, now()); },
     },
     approvers,
     // The request's own sink when the route gives it (it names the client the press came through), else the flow's.

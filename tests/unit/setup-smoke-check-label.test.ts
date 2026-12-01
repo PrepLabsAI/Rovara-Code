@@ -1,10 +1,9 @@
 // SETUP-L2-RUNNABLE (owner Q6): a smoke check the setup agent wrote for a repository with no tests is the agent's, not the project's. It is proposed as a check (never a test, so setup apply never turns it into a test
-// command: off until a person turns it on), carries the label "Smoke check written by Rovara" in its name and in a citation note, and the agent's prompt says it must not write anything.
+// command: off until a person turns it on), carries the label "Smoke check written by Rovara" in its name and in a citation note. (SETUP-AGENT-REMOVAL: the prompt half went with the old run.)
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SETUP_AGENT_SMOKE_LINES, setupAgentInstructions } from "../../packages/worker/src/setup-agent-prompt.js";
 import { SETUP_SMOKE_CHECK_LABEL, labelSmokeChecks, readSetupProposalAnswer, setupProposalFormatLines } from "../../packages/worker/src/setup-draft.js";
 
 const block = (answer: unknown): string => `Done.\n\`\`\`agentx-setup-proposal\n${JSON.stringify(answer)}\n\`\`\``;
@@ -58,16 +57,7 @@ describe("smoke checks written by Rovara", () => {
   });
 });
 
-describe("what the setup agent is told", () => {
-  const prompt = setupAgentInstructions({ repositories: [{ name: "app", path: "app" }], limits: { commands: 40, sameStepTries: 3, wallClockMin: 45, budgetCents: 400, hostAsks: 5 } });
-  it("smoke checks go in checks, never tests, are labelled, and must not write", () => {
-    for (const line of SETUP_AGENT_SMOKE_LINES) expect(prompt).toContain(line);
-    const smoke = SETUP_AGENT_SMOKE_LINES.join("\n");
-    expect(smoke).toContain("never in `tests`");
-    expect(smoke).toContain(SETUP_SMOKE_CHECK_LABEL);
-    expect(smoke).toMatch(/must not write anything/);
-    expect(smoke).toContain("-B");
-  });
+describe("what the setup proposal rules say", () => {
   it("the rules no longer say a step with | or ; must be a script: they say the commands run as shell lines in one session", () => {
     const rules = setupProposalFormatLines(undefined).join("\n");
     expect(rules).not.toContain("No `|` or `;`");

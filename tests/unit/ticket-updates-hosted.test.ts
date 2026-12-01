@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_TICKET_UPDATES, TicketUpdatesViewSchema, ticketUpdatesSettingsKey, ticketWriteAccessKey, type AuditEvent, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { TICKET_UPDATES_WORDS, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "../../packages/broker/src/core-host/ticket-updates-routes.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { readTicketUpdates } from "../../packages/broker/src/core/ticket-updates/settings.js";
 import { COMPANY_A, COMPANY_B } from "../support/wiki-build-fixtures.js";
 

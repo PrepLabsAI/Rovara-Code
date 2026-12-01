@@ -1,7 +1,6 @@
 import { denyNetwork } from "./model-gateway-no-network.js";
 beforeAll(denyNetwork);
 import { beforeAll, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import type https from "node:https";
@@ -165,11 +164,10 @@ describe("Gemini transport", () => {
 });
 
 describe("engine bridge contract", () => {
-  it("the shared JSON equals the module and its SHA-256 is pinned (the same literal goes in Code's copy)", () => {
-    const bytes = readFileSync("contracts/shared/model-gateway-product-ai.v1.json");
+  it("the contract JSON equals the module (its SHA-256 is pinned in bridge-contracts-pins.test.ts)", () => {
+    const bytes = readFileSync("packages/model-gateway/contracts/model-gateway-product-ai.v1.json");
     expect(JSON.parse(bytes.toString())).toEqual(JSON.parse(JSON.stringify(PRODUCT_BRIDGE)));
     expect(bytes.toString().endsWith("}\n")).toBe(true); expect(bytes.toString()).not.toContain("\r");
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("edf5eab5748e1e8f4ba204cbede6b0c2140424cd9fc5ef7ef2b487213bf871c8");
     expect(PRODUCT_BRIDGE.token.keyPurpose).toBe("task");
   });
 });

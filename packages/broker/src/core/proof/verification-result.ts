@@ -92,7 +92,7 @@ export const RESULT_RULES: Readonly<Record<AutoFixCode, Rule>> = {
   "model-environment-unsafe": ASK, "model-route-changed-reapprove": ASK, "agent-route-not-approved": ASK, "model-route-not-tested": ASK,
   "selection-changed": ASK, "accounts-changed": ASK, "plan-not-approvable": ASK, "history-rewritten": ASK, "cancelled-by-owner": ASK, "unknown-group-code": ASK, "unreadable": ASK,
   "review-unusable": { kind: "review" }, "rule-files-unverified": { kind: "review" },
-  "pull-request-open": { kind: "neutral" },
+  "pull-request-open": { kind: "neutral" }, "snapshot-failed": ASK,
   "dispatch-exhausted": ASK, "run-lost": ASK, "owner-stopped": ASK, "base-merged": ASK,
   "e2e-evidence-unknown": { kind: "unclear" }, "check-result-unknown": { kind: "unclear" }, "check-failed-cause-unknown": { kind: "unclear" },
 };

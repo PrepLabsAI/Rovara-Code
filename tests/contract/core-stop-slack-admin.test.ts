@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, sharedTaskKey, type JsonValue, type ProjectDefinition, type StoredDocument } from "@agentx/contracts";
-import { startProjectSetupCheck } from "../../packages/broker/src/core/setup-agent/check.js";
+import { startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { taskKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";

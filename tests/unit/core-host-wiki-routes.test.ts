@@ -5,7 +5,7 @@ import { WIKI_PAGE_NOT_FOUND, WIKI_PROJECT_NOT_FOUND, WIKI_TRUST_LINE, WIKI_UNAV
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
 import { WIKI_FORMER_MEMBER_NAME, hostedEraseWiki, routeHostedWiki, type HostedWikiWiring } from "../../packages/broker/src/core-host/wiki-routes.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
 const B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;

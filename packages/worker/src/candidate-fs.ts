@@ -152,6 +152,12 @@ export async function kindIn(directory: HeldDirectory, name: string): Promise<"f
   return stat.isFile() ? "file" : stat.isDirectory() ? "directory" : "other";
 }
 
+/** The errors `lockIn` raised because the lock file was already there (another Git process's, or a crash's): the snapshot's own retry (verification/candidate.ts) waits for these and tries once more. */
+const heldLockErrors = new WeakSet<object>();
+export function isLockHeldError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && heldLockErrors.has(error);
+}
+
 export type DirectoryLock = { directory: HeldDirectory; name: string; handle: Awaited<ReturnType<typeof open>>; released: boolean };
 
 /** Creates `<name>.lock` in `directory` exclusively, as Git takes a lock; one that is already there is another Git process's, or a crash's, and is named. */
@@ -161,7 +167,9 @@ export async function lockIn(directory: HeldDirectory, name: string): Promise<Di
     return { directory, name, handle: await open(directory.entry(`${name}.lock`), "wx", 0o666), released: false };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      throw agentXError("OPERATION_INTERRUPTED", `the repository is locked by ${join(directory.path, `${name}.lock`)}: another Git process is using it, or a crash left the file behind. Remove it if no Git process is running, then try again.`);
+      const held = agentXError("OPERATION_INTERRUPTED", `the repository is locked by ${join(directory.path, `${name}.lock`)}: another Git process is using it, or a crash left the file behind. Remove it if no Git process is running, then try again.`);
+      heldLockErrors.add(held);
+      throw held;
     }
     throw error;
   }

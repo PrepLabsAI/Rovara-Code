@@ -1,7 +1,7 @@
 // S1: the task action registry's entries, one plain exported array (4.2). An entry says who may take the action (a named rule), when it is offered (pure over the stored task and the host's capability), what it asks of the person
 // (its form and confirm), and how it is performed (ONE call into the function the web already uses). There is no registration function and no hook; the feature interface of F4 later adds a feature's entries to this list.
 // The held entries (people add and role) are declared here so every surface lists them as excluded with their reason (`TASK_ACTION_NOTES`).
-import { ACTION_WORDS, stepRetryLabel, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
+import { ACTION_WORDS, mergeWaitRetryLabel, stepRetryLabel, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { closeRisk, closeWhen, describeClose, performClose } from "./effects/close.js";
 import { describeFix, feedbackChoiceWhen, feedbackRetryWhen, performAnswer as performFeedbackAnswer, performDismiss, performFix, performRetryReview, describeAnswer as describeFeedbackAnswer } from "./effects/feedback.js";
@@ -17,7 +17,7 @@ import type { TaskActionEntry } from "./types.js";
 const routine = (): TaskActionRisk => "routine";
 const money = (): TaskActionRisk => "money";
 const wordsOf = (id: TaskActionId) => (): string => ACTION_WORDS[id].label;
-const retryLabel = (task: TaskRecord): string => (task.workflow === undefined || retryKindOf(task.workflow) === "publish" ? stepRetryLabel("PULL_REQUEST") : stepRetryLabel(task.workflow.stage));
+const retryLabel = (task: TaskRecord): string => mergeWaitRetryLabel(task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" ? task.workflow.blockReason : undefined) ?? (task.workflow === undefined || retryKindOf(task.workflow) === "publish" ? stepRetryLabel("PULL_REQUEST") : stepRetryLabel(task.workflow.stage));
 
 export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "plan.approve", who: "owner", risk: planApproveRisk, dialog: () => false, label: wordsOf("plan.approve"), when: (env, task, caller) => planWhen(env, task, caller), describe: (env, caller, task) => describeApprove(env, caller, task), perform: performApprove },

@@ -14,6 +14,7 @@ const PLAN_SHAPE = [
   "  why: { text: string; author: string }[]; // 1 to 10 entries: why this is wanted, credited to the person who said it (text up to 500 characters, author up to 80)",
   "  claims: PlanClaim[]; // ranked, most important first, at every level",
   "  notChanging: string[]; // 1 to 10 entries of up to 200 characters; [\"None\"] when nothing stays as it is on purpose",
+  "  FILES_MEMBER",
   "  risks: string[]; // 1 to 10 entries of up to 200 characters; [\"None\"] when there are none",
   "  decisions: PlanDecision[]; // up to 20; [] when the owner has nothing to decide",
   "  CHECKS_MEMBER",
@@ -118,6 +119,7 @@ export function withoutPlanQualityText(prompt: string): string {
 /** Whether a planning prompt asks for the plan-quality members. */
 export const asksForPlanQuality = (prompt: string): boolean => prompt.includes(PLAN_QUALITY_OPEN);
 
+const FILES_MEMBER = "filesChanged?: string[]; // the files this plan changes, by workspace path, one entry each, up to 50: only files that are edited, added or deleted, never a file you only read or one that stays as it is";
 const CHECKS_MEMBER = "checks?: { checks: { label: string; cwd: string; executable: string; args: string[]; timeoutSeconds?: number; proves: string[] }[]; none_reason: string | null }; // the checks to run, described below; proves lists the claim IDs each check proves";
 
 
@@ -174,6 +176,25 @@ function previousPlannerJson(json: string): string {
   return JSON.stringify({ ...document, checks: { checks, none_reason: typeof stored.noneReason === "string" ? stored.noneReason : null } });
 }
 
+/** The plan's shape lines: the member placeholders become their line, or drop out when the plan does not carry the member. */
+function planShapeOf(input: { checks: boolean; e2eShapeLine: string | undefined; codeShape: string }): string {
+  const members = new Map<string, string | undefined>([
+    ["  FILES_MEMBER", input.checks ? `  ${FILES_MEMBER}` : undefined],
+    ["  CHECKS_MEMBER", input.checks ? `  ${CHECKS_MEMBER}` : undefined],
+    ["  E2E_MEMBER", input.e2eShapeLine],
+    ["  CODE_EVIDENCE_SHAPE", input.codeShape],
+  ]);
+  return PLAN_SHAPE.map((line) => (members.has(line) ? members.get(line) : line)).filter((line) => line !== undefined).join("\n");
+}
+
+/** The sentence that says which document this is. */
+function kindLineOf(path: string | undefined, kind: string): string {
+  if (path === "QUICK") return "This is a quick task: write the whole claim tree at once (what someone can do or see, how it works, where in the code), and the `checks` member.";
+  if (kind === "requirements") return "You are writing the requirements: the level 1 claims (what someone can do or see), notChanging, risks and decisions. Do not describe how it works or where in the code.";
+  if (kind === "design") return "You are writing the design: keep the approved requirements' claims and add level 2 \"how it works\" claims under them.";
+  return "You are writing the coding plan: keep the tree and add level 3 \"where in the code\" claims, and the `checks` member.";
+}
+
 /**
  * Spec 061: what a planning run is asked to produce, in plain imperative sentences: one `agentx-plan` block holding a
  * ranked claim tree with evidence, the decisions the owner should make, and (coding plans only) the checks. The worker
@@ -213,16 +234,8 @@ export function planDocumentInstructions(input: {
   const applicationPlan = offersApplication && input.applicationPlans !== false;
   const retiredIds = (input.retired ?? []).slice(0, RETIRED_CLAIM_IDS_MAX);
   const codeShape = input.anchors === true ? CODE_EVIDENCE_ANCHORED : CODE_EVIDENCE_PLAIN;
-  const shape = PLAN_SHAPE.map((line) => (line === "  CHECKS_MEMBER" ? (checks ? `  ${CHECKS_MEMBER}` : undefined)
-    : line === "  E2E_MEMBER" ? (featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined)
-      : line === "  CODE_EVIDENCE_SHAPE" ? codeShape : line)).filter((line) => line !== undefined).join("\n");
-  const kindLine = input.path === "QUICK"
-    ? "This is a quick task: write the whole claim tree at once (what someone can do or see, how it works, where in the code), and the `checks` member."
-    : input.kind === "requirements"
-      ? "You are writing the requirements: the level 1 claims (what someone can do or see), notChanging, risks and decisions. Do not describe how it works or where in the code."
-      : input.kind === "design"
-        ? "You are writing the design: keep the approved requirements' claims and add level 2 \"how it works\" claims under them."
-        : "You are writing the coding plan: keep the tree and add level 3 \"where in the code\" claims, and the `checks` member.";
+  const shape = planShapeOf({ checks, e2eShapeLine: featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined, codeShape });
+  const kindLine = kindLineOf(input.path, input.kind);
   return [
     `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}. It holds one JSON object of this shape, and AgentX reads nothing else from your answer. Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n\`\`\`ts\n${shape}\n\`\`\``,
     kindLine,
@@ -235,6 +248,7 @@ export function planDocumentInstructions(input: {
     ...(input.noChangeOption === true ? ["If the request needs no code change at all, keep the plan short and add a `noChangeNeeded` member: { answer: string; sources: { repository: string; path: string; line?: number }[] }, with the answer in plain text (at most 4,000 characters) and up to 10 sources. Leave it out whenever any code has to change."] : []),
     "IDs: keep a claim's ID from the previous version of this document when the claim still exists. Give new claims new IDs. Never reuse the ID of a claim that was removed.",
     ...(retiredIds.length === 0 ? [] : [`These claim IDs were removed earlier and must not be used again: ${retiredIds.join(", ")}.`]),
+    ...(checks ? ["`filesChanged` goes in the coding plan only: list each file the change edits, adds or deletes, and no file you only cite as evidence or that `notChanging` says stays."] : []),
     ...(checks ? ["`checks` goes in the coding plan only. Each check lists in `proves` the IDs of the claims it proves. Checks may prove Not changing items: use `nc1`, `nc2` and so on, counting the `notChanging` entries from 1."] : []),
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),

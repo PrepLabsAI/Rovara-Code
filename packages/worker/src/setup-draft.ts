@@ -11,8 +11,8 @@ import { join } from "node:path";
 import {
   DEVCONTAINER_PATH_PATTERN, MALFORMED_RUN_REASON, PROVENANCE_NOTE_MAX, SETUP_COMMANDS_MAX, SETUP_PROPOSAL_INFO_STRING, SETUP_SECRETS_MAX, isObject, malformedRunReason, sanitizeSetupProposal, setupProposalAnswerOf, type SetupProposal,
 } from "@agentx/contracts";
-import { scanRepositories, type SetupScan } from "./setup-scan.js";
-import { dropUntrackedCitations, isTracked, trackedScanOf, type TrackedPaths } from "./setup-citations.js";
+import { scanRepositories, type SetupScan } from "./environment-scan.js";
+import { dropUntrackedCitations, isTracked, trackedScanOf, type TrackedPaths } from "./environment-citations.js";
 
 export interface SetupDraftRepository { name: string; path: string; resolvedCommit?: string | undefined }
 

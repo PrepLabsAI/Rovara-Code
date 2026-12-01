@@ -7,7 +7,7 @@ import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 beforeAll(denyNetwork);
-for (const durable of [false, true]) it(`keeps the source quarantined across tasks, projects, months and process restart (${durable ? "Dynamo" : "memory"})`, async () => {
+for (const durable of [false, true]) it(`keeps the source quarantined for the project across tasks, months and process restart, and leaves another project alone (${durable ? "Dynamo" : "memory"})`, async () => {
  let clock = Date.UTC(2026, 10, 30, 23, 59);
  const tables = { meter: "meter", ledger: "ledger", markers: "markers" }; const wire = new WireDynamo(Object.values(tables));
  const create = () => durable ? new DynamoMeter({ db: new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "fixture", secretAccessKey: "fixture" }), transport: wire.transport }), tables, now: () => clock }) : new InMemoryMeter(() => clock);
@@ -20,13 +20,16 @@ for (const durable of [false, true]) it(`keeps the source quarantined across tas
  await meter.settleV2({ reservationId: held.reservation.id, receipt: finishCharge(first, { price, notSent: false, now: clock, reportedCostMicros: 60, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }) });
  clock = Date.UTC(2026, 11, 1);
  if (durable) meter = create();
- const nextScope = { ...scope, tid: "task_2", pid: "other" };
+ const nextScope = { ...scope, tid: "task_2" };
  const next = receipt(nextScope.tid, nextScope.pid);
- expect(await meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent")).toMatchObject({ stopped: true, costMicros: 60, heldMicros: 50 });
+ expect(await meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid)).toMatchObject({ stopped: true, costMicros: 60, heldMicros: 50 });
  expect(await meter.reserve({ scope: nextScope, caps, estimateMicros: 50, routeClass: "agent", charge: { receipt: next, requestFingerprint: "b".repeat(64) } })).toMatchObject({ ok: false, reason: "overrun" });
  const other = receipt(nextScope.tid, nextScope.pid, "src_other");
  // F's provider/class stop also survives credential rotation, not just a source-id row.
  expect(await meter.reserve({ scope: nextScope, caps, estimateMicros: 50, routeClass: "agent", charge: { receipt: other, requestFingerprint: "c".repeat(64) } })).toMatchObject({ ok: false, reason: "overrun" });
+ // AI-STORES V3-1: another project of the same company is not stopped by this project's overrun.
+ const elsewhereScope = { ...scope, tid: "task_3", pid: "other" }, elsewhere = receipt(elsewhereScope.tid, elsewhereScope.pid);
+ expect((await meter.reserve({ scope: elsewhereScope, caps, estimateMicros: 50, routeClass: "agent", charge: { receipt: elsewhere, requestFingerprint: "e".repeat(64) } })).ok).toBe(true);
  const unrelated = { ...other, model: { ...other.model, provider: "anthropic" }, source: { ...other.source, provider: "anthropic" } };
  expect((await meter.reserve({ scope: nextScope, caps, estimateMicros: 50, charge: { receipt: unrelated, requestFingerprint: "d".repeat(64) } })).ok).toBe(true);
 });

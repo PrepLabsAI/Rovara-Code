@@ -6,7 +6,7 @@ import type { PlanDocument, SetupOutcome, Stop, WorkflowArtifact, WorkflowCheckP
 
 export type StepOutcome =
   /** The workspace is prepared; `base` is the commit each repository was checked out at. */
-  | { kind: "prepared"; base?: WorkflowReviewBase; /** The meta repository's commit the worker materialized, when it reports one. Kept only if it is the one the broker chose for this preparation. */ knowledgeCommit?: string; /** W-PREP: what a best-effort preparation did with the project's setup (the worker's `setupOutcome`, read tolerantly). */ setup?: SetupOutcome }
+  | { kind: "prepared"; base?: WorkflowReviewBase; /** The meta repository's commit the worker materialized, when it reports one. Kept only if it is the one the broker chose for this preparation. */ knowledgeCommit?: string; /** W-PREP: what a best-effort preparation did with the project's setup (the worker's `setupOutcome`, read tolerantly). */ setup?: SetupOutcome; /** START: a clone-phase preparation says the project's install is still to run (the broker then starts the install phase before any step that edits or checks). Only a worker that lists `prepare.phases.v1` reports it. */ installPending?: true }
   /** Understand's assessment as the broker checked it; an answer also names the file it was read from. */
   | { kind: "understood"; assessment: unknown; answerArtifact?: { id: string; objectKey: string; createdAt: string } }
   /**

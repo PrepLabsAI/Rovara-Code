@@ -1,7 +1,7 @@
 // L4-E7: the setup card shows the sample-data writer's cost BEFORE the run, inside the run's own limit (the setup cap's wording), on the broker's view; with no AI connected it says to connect one first.
 import { describe, expect, it } from "vitest";
 import { SETUP_AGENT_LIMITS_DEFAULT, SetupAgentViewSchema, standInWriterCard } from "@agentx/contracts";
-import { type SetupAgentView } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { type SetupAgentView } from "../../packages/broker/src/core/environment/run-state.js";
 
 const none: SetupAgentView = { status: "none", basedOnRevision: 1, limits: { ...SETUP_AGENT_LIMITS_DEFAULT } };
 

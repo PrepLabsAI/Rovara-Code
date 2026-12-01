@@ -56,7 +56,7 @@ describe("a model whose price is not known (a router)", () => {
     expect((await task(w)).spentMicros).toBe(400);
     expect(w.logs.map((l) => (l as { event: string }).event)).not.toContain("openrouter_over_reservation");
     expect(w.logs.map((l) => (l as { event: string }).event)).not.toContain("customer_source_over_reservation");
-    expect(await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent")).toBeUndefined();
+    expect((await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid))?.stopped ?? false).toBe(false);
     // The next call goes through: nothing about an unknown price latches the company.
     { const r = await w.run(); expect(r.status, r.text() + JSON.stringify(w.logs)).toBe(200); }
   });
@@ -78,7 +78,7 @@ describe("a model whose price is not known (a router)", () => {
     expect(parseChargeReceiptV1(receipt)).toBeDefined();
     const row = await task(w);
     expect(row).toMatchObject({ spentMicros: 0, reservedMicros: 0, committed: 0, overrun: false });
-    expect(await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent")).toBeUndefined();
+    expect((await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid))?.stopped ?? false).toBe(false);
   });
 
   it("a call that was never sent is still 'was not sent' (from the send state, not from the amount)", async () => {
@@ -127,7 +127,7 @@ describe("a free call that reports a charge is never a silent stop (review F5)",
     const events = w.logs.map((l) => (l as { event: string }).event);
     expect(events).toContain("customer_source_over_reservation");
     expect(events).toContain("openrouter_over_reservation");
-    expect(await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent")).toMatchObject({ stopped: true });
+    expect(await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid)).toMatchObject({ stopped: true });
   });
 });
 

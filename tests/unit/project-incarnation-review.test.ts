@@ -25,7 +25,7 @@ it("local revisions never overwrite setup state added concurrently", async () =>
 });
 it("a setup check that raced retirement cannot attach content or start work on the tombstone", async () => {
   const { createHarness } = await import("../support/task-flow-harness.js");
-  const { startProjectSetupCheck } = await import("../../packages/broker/src/core/setup-agent/check.js");
+  const { startProjectSetupCheck } = await import("../../packages/broker/src/core/workspace/task-less-check.js");
   const h = createHarness({ companyId }); await h.registerProject(definition);
   const key = projectMetaKey(companyId, project), meta = { ...key, entityType: "PROJECT_META", companyId, project, incarnationRevision: 1, status: "active" };
   await h.store.put({ item: meta });

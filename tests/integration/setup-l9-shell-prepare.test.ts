@@ -1,6 +1,7 @@
 // SETUP-L9-SHELL (DEC 254zzz562): a real workspace preparation, in the task sandbox (a Docker CLI whose container is this machine, as sandbox-python-user-site.test.ts does), runs the saved setup lines and test lines
 // of a FIXTURE repository as shell lines: one shell session for the setup group, one for the test group. The clean-machine check, a task's machine and the setup proof all run `prepareWorkspace`, so this is the one journey.
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,9 +35,13 @@ function localContainer(home: string, stubBin: string): DockerCli {
       if (args[0] !== "exec") return { exitCode: 0, stdout: "", stderr: "" };
       const flags: Record<string, string> = {};
       let index = 1;
-      while (args[index] === "--env") {
-        const [name, ...value] = args[index + 1]!.split("=");
-        flags[name!] = value.join("=");
+      // The exec's variables are `--env NAME=value` or, from the worker's env file (exec-env-file.ts), `--env-file <path>` (a file that exists only while the exec runs).
+      while (args[index] === "--env" || args[index] === "--env-file") {
+        const pairs = args[index] === "--env" ? [args[index + 1]!] : readFileSync(args[index + 1]!, "utf8").split("\n").filter((line) => line !== "");
+        for (const pair of pairs) {
+          const [name, ...value] = pair.split("=");
+          flags[name!] = value.join("=");
+        }
         index += 2;
       }
       const command = args.slice(index + 1);

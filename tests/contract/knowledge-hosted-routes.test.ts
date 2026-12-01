@@ -182,19 +182,26 @@ describe("the knowledge routes at the developer router", () => {
     // #1673 (rule D): `rovara admin task share-mode`'s own row, as the signed-in person, is additive, full access only; removing exactly that row gives back the pins below.
     const taskShareMode = "POST /v1/dev/tasks/{taskId}/share-mode full";
     expect(all.filter((row) => row === taskShareMode)).toEqual([taskShareMode]);
-    // ENVREC + SCAN + SESSION-1 (rule D): the seven Environment rows (read, the free scan, the four Get ready session rows and save) are additive, full access only; removing exactly those rows gives back the pins below.
-    const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full", "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "GET /v1/dev/projects/{project}/environment/session/journal full", "PUT /v1/dev/projects/{project}/environment/{repo} full"];
+    // ENVREC + SCAN + SESSION-1 (rule D): the eleven Environment rows (read, the free scan, the four Get ready session rows, save, and SAVE's revisions, restore and builds) are additive, full access only; removing exactly those rows gives back the pins below.
+    const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full", "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "POST /v1/dev/projects/{project}/environment/session/skip full", "GET /v1/dev/projects/{project}/environment/session/journal full", "PUT /v1/dev/projects/{project}/environment/{repo} full", "GET /v1/dev/projects/{project}/environment/{repo}/revisions full", "POST /v1/dev/projects/{project}/environment/{repo}/restore full", "GET /v1/dev/projects/{project}/environment/builds full", "POST /v1/dev/projects/{project}/environment/builds full"];
     expect(all.filter((row) => environmentRows.includes(row))).toEqual(environmentRows);
+    // SECRETS (rule D): the three project-secret rows (list, save, delete) are additive, full access only; removing exactly those rows gives back the pins below.
+    const secretRows = ["GET /v1/dev/projects/{project}/secrets full", "PUT /v1/dev/projects/{project}/secrets/{name} full", "DELETE /v1/dev/projects/{project}/secrets/{name} full"];
+    expect(all.filter((row) => secretRows.includes(row))).toEqual(secretRows);
     // NETWORK-B (rule D): the three allowed-address rows (read, add, remove) are additive, full access only; removing exactly those rows gives back the pins below.
     const addressRows = ["GET /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses/remove full"];
     expect(all.filter((row) => addressRows.includes(row))).toEqual(addressRows);
-    const withPreview = all.filter((row) => !added.includes(row) && !environmentRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    const withPreview = all.filter((row) => !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 34);
+    expect(others).toHaveLength(DEV_ROUTES.length - 42);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);
     others.splice(others.indexOf("GET /v1/dev/company/egress-addresses full") + 1, 0, ...movedIntake);
+    // SETUP-AGENT-REMOVAL (rule D, declared change): the one row `PUT /v1/dev/client/projects/{project}/setup-status/eval-none` is gone (nothing finds evals for a person to confirm any more). It is put back where it stood, so the pin proves exactly that row is gone and every other row is as before.
+    const removedEvalNone = "PUT /v1/dev/client/projects/{project}/setup-status/eval-none full";
+    expect(all).not.toContain(removedEvalNone);
+    others.splice(others.indexOf("POST /v1/dev/client/projects/{project}/restore full") + 1, 0, removedEvalNone);
     expect(createHash("sha256").update(others.join("\n")).digest("hex")).toBe(OTHER_ROWS_DIGEST);
     // L4-JA7 (rule D): the pin above moved only by the four hosted knowledge-switch rows; with exactly those removed the digest is the one the table had before.
     const switchRows = others.filter((row) => row.includes("/lessons/local-tools "));

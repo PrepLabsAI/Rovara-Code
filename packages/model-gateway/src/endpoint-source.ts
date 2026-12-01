@@ -8,8 +8,10 @@ import dns from "node:dns";
 import https from "node:https";
 import type { ClientRequest } from "node:http";
 import { bodyFacts, OPENAI_AGENT_MODEL, translatedAnswer } from "./agent-openai.js";
+import { passthroughAnswer } from "./chat-passthrough.js";
 import { checkedAddress, ENDPOINT_RESOLVE_MS, endpointTarget, pinnedLookup, type EndpointResolver, type EndpointTarget } from "./endpoint-guard.js";
 import { record } from "./model-gateway-token.js";
+import { validRate } from "./price.js";
 import { NotSentError, type ProviderTransport } from "./provider.js";
 
 /** The contracts' MAX_MODELS_PER_SOURCE (this package imports no contracts). */
@@ -19,11 +21,48 @@ const CATALOG_PROVIDER = /^[a-z][a-z0-9-]{0,31}$/u;
 const CATALOG_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/u;
 export const ENDPOINT_CONNECTION_MAX_BYTES = 16 * 1024;
 
-export interface EndpointModel { name: string; catalog: { provider: string; modelId: string } }
+/**
+ * AI-STORES V3-3: what a registered model is priced by, exactly one of: the catalog model it stands for (its row's price and limits), or a price
+ * the admin typed (micros of a dollar per million input and output tokens). No price, no call: a model with neither is not a model.
+ */
+export interface EndpointTypedPrice { inputMicrosPerMTok: number; outputMicrosPerMTok: number }
+export interface CatalogEndpointModel { name: string; catalog: { provider: string; modelId: string }; price?: undefined }
+export interface TypedEndpointModel { name: string; price: EndpointTypedPrice; catalog?: undefined }
+export type EndpointModel = CatalogEndpointModel | TypedEndpointModel;
 export interface EndpointConnection { scheme: "openai_compatible"; baseUrl: string; key: string; models: EndpointModel[] }
+/** What the Coding AI endpoint holds (catalog-priced only: its agent route has no typed-price path). */
+export interface CatalogEndpointConnection extends EndpointConnection { models: CatalogEndpointModel[] }
 
-/** The sealed text of a connection, or undefined when it is not exactly that shape (the store refuses it as invalid). */
-export function parseEndpointConnect(text: unknown): EndpointConnection | undefined {
+const typedPriceOf = (value: unknown): EndpointTypedPrice | undefined => {
+  const p = record(value);
+  if (p === undefined || Object.keys(p).length !== 2 || !validRate(p.inputMicrosPerMTok) || !validRate(p.outputMicrosPerMTok)) return undefined;
+  return { inputMicrosPerMTok: p.inputMicrosPerMTok, outputMicrosPerMTok: p.outputMicrosPerMTok };
+};
+/** Catalog providers whose receipts, meter slot and overrun stop belong to the project's own Bedrock or OpenRouter source (source-stop.ts receiptCustomerSource). */
+const CUSTOMER_SOURCE_CATALOGS: ReadonlySet<string> = new Set(["bedrock", "openrouter"]);
+/** One registered model: its name and exactly one of a catalog model or (project only) a typed price. A project's catalog model is never Bedrock's or OpenRouter's. */
+function modelOf(each: unknown, project: boolean): EndpointModel | undefined {
+  const m = record(each);
+  if (m === undefined || Object.keys(m).length !== 2 || typeof m.name !== "string" || !OPENAI_AGENT_MODEL.test(m.name)) return undefined;
+  if (m.price !== undefined) {
+    const price = project ? typedPriceOf(m.price) : undefined;
+    return price === undefined || m.catalog !== undefined ? undefined : { name: m.name, price };
+  }
+  const catalog = record(m.catalog);
+  if (catalog === undefined || Object.keys(catalog).length !== 2) return undefined;
+  if (typeof catalog.provider !== "string" || !CATALOG_PROVIDER.test(catalog.provider) || typeof catalog.modelId !== "string" || !CATALOG_MODEL.test(catalog.modelId)) return undefined;
+  // A catalog provider that names a customer source (Bedrock, OpenRouter) would put the call on that source's receipts, in-flight slot and stop: a project types a price instead.
+  if (project && CUSTOMER_SOURCE_CATALOGS.has(catalog.provider)) return undefined;
+  return { name: m.name, catalog: { provider: catalog.provider, modelId: catalog.modelId } };
+}
+/**
+ * The sealed text of a connection, or undefined when it is not exactly that shape (the store refuses it as invalid). `project` false (the Coding AI
+ * endpoint: its agent route prices by catalog only) refuses a model that carries a typed price. `project` true (a project's own address) refuses a
+ * catalog model of Bedrock or OpenRouter (their calls would count on that source's receipts, slot and stop: type a price instead).
+ */
+export function parseEndpointConnect(text: unknown, options: { project: false }): CatalogEndpointConnection | undefined;
+export function parseEndpointConnect(text: unknown, options?: { project?: boolean }): EndpointConnection | undefined;
+export function parseEndpointConnect(text: unknown, options: { project?: boolean } = { project: true }): EndpointConnection | undefined {
   if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > ENDPOINT_CONNECTION_MAX_BYTES) return undefined;
   let value: unknown;
   try { value = JSON.parse(text) as unknown; } catch { return undefined; }
@@ -33,18 +72,16 @@ export function parseEndpointConnect(text: unknown): EndpointConnection | undefi
   const models: EndpointModel[] = [];
   const names = new Set<string>();
   for (const each of c.models) {
-    const m = record(each); const catalog = record(m?.catalog);
-    if (m === undefined || catalog === undefined || Object.keys(m).length !== 2 || Object.keys(catalog).length !== 2) return undefined;
-    if (typeof m.name !== "string" || !OPENAI_AGENT_MODEL.test(m.name) || names.has(m.name)) return undefined;
-    if (typeof catalog.provider !== "string" || !CATALOG_PROVIDER.test(catalog.provider) || typeof catalog.modelId !== "string" || !CATALOG_MODEL.test(catalog.modelId)) return undefined;
-    names.add(m.name);
-    models.push({ name: m.name, catalog: { provider: catalog.provider, modelId: catalog.modelId } });
+    const model = modelOf(each, options.project !== false);
+    if (model === undefined || names.has(model.name)) return undefined;
+    names.add(model.name);
+    models.push(model);
   }
   return { scheme: "openai_compatible", baseUrl: c.baseUrl as string, key: c.key, models };
 }
 
 export function serializeEndpointConnection(c: EndpointConnection): string {
-  return JSON.stringify({ scheme: c.scheme, baseUrl: c.baseUrl, key: c.key, models: c.models.map((m) => ({ name: m.name, catalog: { provider: m.catalog.provider, modelId: m.catalog.modelId } })) });
+  return JSON.stringify({ scheme: c.scheme, baseUrl: c.baseUrl, key: c.key, models: c.models.map((m) => m.price === undefined ? { name: m.name, catalog: { provider: m.catalog.provider, modelId: m.catalog.modelId } } : { name: m.name, price: { inputMicrosPerMTok: m.price.inputMicrosPerMTok, outputMicrosPerMTok: m.price.outputMicrosPerMTok } }) });
 }
 
 /** Per-try timeout of the endpoint resolver (one try each for A and AAAA). */
@@ -114,8 +151,15 @@ export class EndpointResolveLimiter {
     };
   }
 }
-/** The serving process's one limiter. */
+/** The serving process's one limiter (the Coding AI endpoint's: the agent route). */
 export const processResolveLimiter = new EndpointResolveLimiter();
+/**
+ * AI-STORES V3-3 round 2: the APP calls' own limiter, keyed by company and project: one project's parallel app calls (normal for a LiteLLM client) can make
+ * only that project "busy", never another project or the Coding AI endpoint, and its process cap is its own.
+ */
+export const ENDPOINT_RESOLVES_PER_PROJECT = 4;
+export const ENDPOINT_RESOLVES_PER_PROCESS_APP = 32;
+export const productResolveLimiter = new EndpointResolveLimiter(ENDPOINT_RESOLVES_PER_PROJECT, ENDPOINT_RESOLVES_PER_PROCESS_APP);
 
 export type EndpointRefusal = "address" | "busy";
 export interface EndpointTransportOptions {
@@ -124,6 +168,8 @@ export interface EndpointTransportOptions {
   onRefused?: (reason: EndpointRefusal) => void;
   /** The company the call is for (the limiter's per-company count) and the limiter. Default: an unnamed company on the process limiter. */
   company?: string; limiter?: EndpointResolveLimiter;
+  /** false (a project's own address, product-endpoint.ts): the endpoint's own bytes, untouched. Default true: Anthropic-shaped, for the agent route. */
+  translate?: boolean;
 }
 
 /**
@@ -159,7 +205,7 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
           const cancel = () => response.destroy();
           const raw = response as AsyncIterable<Uint8Array>;
           if (status < 200 || status >= 300) { done({ status, body: raw, cancel }); return; }
-          done(translatedAnswer("endpoint", facts, status, raw, cancel));
+          done(options.translate === false ? passthroughAnswer("openai", facts, status, raw, cancel) : translatedAnswer("endpoint", facts, status, raw, cancel));
         });
       } catch { reject(new NotSentError()); return; }
       const abort = () => { call.destroy(); fail(); };
@@ -171,4 +217,10 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
       else { try { call.end(input.body); } catch { call.destroy(); fail(); } }
     });
   };
+}
+
+/** The transport for a PROJECT's own address: answer passed through, name resolutions limited per project on the app limiter (never the coding one). */
+export function createProductEndpointTransport(target: EndpointTarget, options: Omit<EndpointTransportOptions, "company" | "translate"> & { company: string; project: string }): ProviderTransport {
+  const { company, project, ...rest } = options;
+  return createEndpointTransport(target, { limiter: productResolveLimiter, ...rest, company: JSON.stringify([company, project]), translate: false });
 }

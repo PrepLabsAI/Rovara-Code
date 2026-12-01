@@ -59,6 +59,7 @@ import { planUnreadablePrompt } from "../plan/process.js";
 import { readTask } from "./reads.js";
 import { fromDocument, READING_DISPATCH_KINDS, toDocument, type DispatchRowRecord, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { blockStoppedStep } from "./stopped-step.js";
+import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
 import { workflowWriteOps } from "./flow-guard.js"; import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../work-events/flow-events.js";
@@ -67,10 +68,10 @@ import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, environmentRunFeatures, redactBlockReason } from "@agentx/contracts";
-import { setupAgentWireOf } from "../setup-agent/agent.js";
-import { endSetupAgentTask } from "../setup-agent/end.js";
+import { setupAgentWireOf } from "../environment/run-state.js";
+import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
-import { closeSetupCheck } from "../setup-agent/check.js";
+import { closeSetupCheck } from "../workspace/task-less-check.js";
 
 type ChangeOp = ReturnType<typeof change.set>;
 
@@ -271,6 +272,11 @@ export async function acceptStep(deps: TaskFlowDeps, input: StepInput): Promise<
   const existing = await deps.store.get(location.operationRequestKey(workspace.ownerKey, input.requestId));
   if (existing !== undefined) return { result: "DUPLICATE" };
   if (workspace.status !== "READY" || workspace.activeOperationId !== null) return { result: "WAITING" };
+  // START: a step that edits, checks or publishes waits for the install phase of a two-phase preparation. It is started now (the workspace is idle) and the step is tried again when the install ends (`handlePrepareEnded`).
+  if (workspace.installPending === true && stepNeedsInstall(operationKind, input.workflowMode)) {
+    await startInstallPhase(deps, task, workspace);
+    return { result: "WAITING" };
+  }
   // The person the step runs for must still be allowed to have it run, asked now and fenced into the step's own transaction.
   const permitted = await deps.access.checkStep(task, await pressedBy(deps, input));
   if (!permitted.allowed) {
@@ -949,6 +955,12 @@ async function handleReadingStepSuccess(
 }
 
 export async function onOperationEnded(deps: TaskFlowDeps, operation: OperationRecord, ended: EndedOperation): Promise<void> {
+  await moveAfterEnd(deps, operation, ended);
+  // START: a plan (or its check) that left the workspace idle starts the install phase, which runs while the person reads the plan.
+  await startInstallAfterPlan(deps, operation, ended.status);
+}
+
+async function moveAfterEnd(deps: TaskFlowDeps, operation: OperationRecord, ended: EndedOperation): Promise<void> {
   const pointer = fromDocument<TaskPointerRecord>(await deps.store.get((await workspaceKeys(deps, operation.workspaceId)).taskPointerKey()));
   if (pointer === undefined) {
     // A workspace with no task is a project's setup check: its preparation ended, so its workspace and machine are closed.

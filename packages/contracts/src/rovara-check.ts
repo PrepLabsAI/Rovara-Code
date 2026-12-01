@@ -23,6 +23,7 @@ import { z } from "zod";
 import { inertEvidenceText } from "./evidence-inert.js";
 import type { ChangeRequestStatus } from "./plugins/code-host.js";
 import { PROOF_HOLD_REASONS, PROOF_HOLD_WORDS, proofHoldLine, type ProofHoldReason } from "./test-proof.js";
+import { NO_CI_OWN_CHECKS_WORDS } from "./rovara-code.js";
 
 /** The Check's name on the code host. One Check of this name per head, from Rovara's own App. */
 export const ROVARA_CHECK_NAME = "Rovara";
@@ -171,7 +172,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   if (input.fullSuite === "failed") return done("failure", FULL_SUITE_WORDS.failed);
   if (input.ciMode === "sandbox_only") return done("neutral", "Checked in Rovara's sandbox only, by the project's choice");
   if (input.ci === "unreadable") return done("neutral", "CI not readable: Rovara won't merge until it can read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub");
-  if (input.ci === "none") return done("neutral", "No CI (it does not block the merge)");
+  if (input.ci === "none") return done("neutral", `${NO_CI_OWN_CHECKS_WORDS.replace(/\.$/u, "")} (it does not block the merge)`);
   if (input.fullSuite === "pending") return running("Draft checked; full suite running");
   if (input.fullSuite === "not_run") return done("neutral", "Full suite not run (it does not block the merge)");
   // A proof is claimed only where one was judged and proved something; a head that is ready with nothing judged says only "Ready".

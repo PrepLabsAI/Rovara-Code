@@ -6,11 +6,13 @@ import { SessionStore, sessionEventItem } from "../sessions/store.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { earlierRowsOf } from "./session-carry.js";
 
+const stringOf = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
 /** The headline of a run as its rows stand now (kept repositories count: their rows are copies in this run). */
 export async function headlineOf(store: Pick<DocumentStore, "query">, task: Pick<TaskRecord, "companyId" | "project" | "taskId" | "environmentRun">): Promise<string> {
   const rows = await earlierRowsOf(store, { orgId: task.companyId, project: task.project, taskId: task.taskId });
   const names = [...(task.environmentRun?.carried ?? []).map((entry) => entry.repo), ...(task.environmentRun?.repos ?? []).map((entry) => entry.repo)];
-  return summaryOf(names.map((repo) => ({ readiness: repoReadiness({ row: rows.get(repo), running: false }) }))).headline;
+  return summaryOf(names.map((repo) => ({ readiness: repoReadiness({ row: rows.get(repo), running: false }), reason: stringOf(rows.get(repo)?.reason) }))).headline;
 }
 
 /** Writes the run's one line in its session (a repeat of the end writes nothing more). Never throws. */

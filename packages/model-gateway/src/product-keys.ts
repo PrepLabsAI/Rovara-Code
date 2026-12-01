@@ -5,9 +5,9 @@
 // Ported rules (PARKED-F1-HANDOFF section 1, F1-d), re-shaped for one table:
 // - revisioned documents with fenced operations: request id + keyed fingerprint (F1-d L4), replay-safe;
 // - a 7-day recovery window on removal; AWSCURRENT/AWSPREVIOUS promotion on rotation;
-// - company sources are LINKED by projects, never copied. There is no dual write, so a removed company source stops
-//   answering for every linked project at once (F1-d M1), and nothing can be left half-written (F1-d M2 b): the seal
-//   happens before one all-or-nothing transaction, so a failure leaves no state and no pending marker.
+// - a project's source is ITS OWN (PRODUCT-AI S4; AI-STORES V3-3: the same seven providers as Coding AI, `endpoint` by a company admin only): nothing is linked or borrowed from the company's documents, so a project's call opens
+//   only a key stored in that project's document. Nothing can be left half-written (F1-d M2 b): the seal happens before one
+//   all-or-nothing transaction, so a failure leaves no state and no pending marker.
 import { randomUUID } from "node:crypto";
 import { parseEndpointConnect, serializeEndpointConnection } from "./endpoint-source.js";
 import { COMPANY, PERSON, PROJECT, record, whole } from "./model-gateway-token.js";
@@ -24,19 +24,27 @@ export const PRODUCT_COMPANY_OWNER = "_company";
  */
 export const LEARNING_OWNER = "_learning";
 /**
- * The providers a company account in the learning document may be (learning-route.ts paths; Vertex learning is not connectable here).
- * "openrouter" and "endpoint" (DEC 254t) are used only by the agent route (`openrouter_key`, `custom_endpoint`); the learning route has no path for them.
+ * AI-STORES V3-3 (owner 2026-11-30): ONE provider list for both AI stores. Coding AI (the `_learning` document plus the `_company` Bedrock
+ * document, shown as one list) and Project AI (the project document) accept the same seven: Bedrock, Anthropic, OpenAI, OpenRouter, Gemini
+ * (AI Studio), Vertex, and an OpenAI-compatible address ("endpoint": LiteLLM and others). Which DOCUMENT holds which is the lists below.
+ * "openrouter" and "endpoint" (DEC 254t) are used by the agent route (`openrouter_key`, `custom_endpoint`); the learning route has no path for
+ * them. Gemini and Vertex serve lessons and a project's app calls; the agent route has no wire for them yet (V3-6).
  */
-export const LEARNING_KEY_PROVIDERS = ["anthropic", "openai", "gemini", "openrouter", "endpoint"] as const;
+export const AI_PROVIDERS = ["gemini", "vertex", "bedrock", "anthropic", "openai", "openrouter", "endpoint"] as const;
+export type ProductProvider = typeof AI_PROVIDERS[number];
+/** Every provider a stored document may name (the reader accepts all of them); which owner may WRITE which is the lists below. */
+export const PRODUCT_PROVIDERS = AI_PROVIDERS;
+/** The learning document (Coding AI): everything but Bedrock, which lives in the `_company` document (one Bedrock role claim per owner). */
+export const LEARNING_KEY_PROVIDERS = ["anthropic", "openai", "gemini", "vertex", "openrouter", "endpoint"] as const;
 export type LearningKeyProvider = typeof LEARNING_KEY_PROVIDERS[number];
-/** "anthropic", "openai" and "openrouter" are company accounts only (LEARNING_OWNER); "gemini" is both a product key and a learning account. */
-export const PRODUCT_PROVIDERS = ["gemini", "vertex", "anthropic", "openai", "bedrock", "openrouter", "endpoint"] as const;
-export type ProductProvider = typeof PRODUCT_PROVIDERS[number];
-const LEARNING_ONLY: ReadonlySet<ProductProvider> = new Set(["anthropic", "openai", "openrouter", "endpoint"]);
+/** A PROJECT document (Project AI): the same list. An `endpoint` is connected by a company admin only (`#check`, `rotate`). */
+export const PROJECT_PROVIDERS = AI_PROVIDERS;
+/** The `_company` document: Bedrock only (the agents' own AI). Old gemini or vertex rows in it still read; nothing new is written. */
+const COMPANY_PROVIDERS: readonly ProductProvider[] = ["bedrock"];
+const ALLOWED_PROVIDERS = (owner: string): readonly ProductProvider[] => owner === LEARNING_OWNER ? LEARNING_KEY_PROVIDERS : owner === PRODUCT_COMPANY_OWNER ? COMPANY_PROVIDERS : PROJECT_PROVIDERS;
 /**
- * DEC 238: the company document holds at most ONE Bedrock source (its agents' AI). Slice 2 (the product route): a project may also
- * connect its OWN role (for example a separate test account) or link to the company's; a project holds one source per provider, as
- * for every provider.
+ * DEC 238: the company document holds at most ONE Bedrock source (its agents' AI). A project connects its OWN role (for example a separate
+ * test account); a project holds one source per provider, as for every provider.
  */
 const ONE_PER_COMPANY: ReadonlySet<ProductProvider> = new Set(["bedrock"]);
 /** The company's one Bedrock connection's source id (Cloud's settings route uses it). */
@@ -52,13 +60,11 @@ export const PRODUCT_MAX_SOURCES = 20;
 export const PRODUCT_RECOVERY_DAYS = 7;
 export const PRODUCT_RECEIPT_SECONDS = 86_400;
 const DAY_MS = 86_400_000;
-/** DEC 157: Rovara suggests $2 per task at connect time; the company ceiling, when set, caps every project. */
-export const PRODUCT_DEFAULT_CAPS: Readonly<ProductCaps> = Object.freeze({ taskMicros: 2_000_000, projectMonthMicros: 50_000_000 });
 /**
- * App-test AI is its own cap (owner 2026-11-29); when a company sets no product ceiling (`ProductCeiling.companyMonthMicros`), its product company month is
- * this fixed $50 (owner 2026-11-30), never the coding month and never unlimited. It still never exceeds the company backend's monthly cap (createProductCaps).
+ * DEC 157: Rovara suggests $2 per task at connect time. AI-STORES V3-2 (owner 2026-11-30): the $50 month is each PROJECT's own default (a project's own
+ * caps, set by an admin, replace it); app AI has no company-wide default. Only a company ceiling an admin typed in (`ProductCeiling`) caps the company, and it caps every project too.
  */
-export const PRODUCT_DEFAULT_COMPANY_MONTH_MICROS = 50_000_000;
+export const PRODUCT_DEFAULT_CAPS: Readonly<ProductCaps> = Object.freeze({ taskMicros: 2_000_000, projectMonthMicros: 50_000_000 });
 /** DEC 203: about 400 calls and $4 per eval stage run (product-eval.ts EVAL_DEFAULT_BUDGET repeats it). */
 export const PRODUCT_DEFAULT_EVAL_BUDGET: Readonly<EvalBudget> = Object.freeze({ calls: 400, costMicros: 4_000_000 });
 export const PRODUCT_SOURCE_ID = /^src_[a-z0-9]{1,32}$/u;
@@ -83,7 +89,7 @@ const MESSAGES: Record<ProductKeyErrorCode, string> = {
   refused: "The provider refused this key. Check it, then try again.",
   aws_too_open: "This AWS role would trust another Rovara company. Create it again from the setup steps, then test again.",
   aws_refused: "AWS refused Rovara for this role. Check the role ARN and the setup steps, then test again.",
-  role_in_use: "This AWS role is already connected to another Rovara company. Create a role for this company from the setup steps.",
+  role_in_use: "This AWS role is already connected somewhere else in Rovara (another company, your company's agents, or another project). Create a separate role for this project from the setup steps.",
 };
 /** Fixed words per code. Never echoes input, a key or a cause. */
 export class ProductKeyError extends Error { constructor(readonly code: ProductKeyErrorCode) { super(MESSAGES[code]); this.name = "ProductKeyError"; } }
@@ -142,11 +148,11 @@ export class InMemoryProductKeyTable implements ProductKeyTable {
 // ---- Documents ---------------------------------------------------------------------------------------------------------
 interface SourceRecord {
   sourceId: string; provider: ProductProvider; connectedBy: string; connectedAt: number; updatedAt: number;
-  /** Own key: the current version. Absent for a link. */
+  /** Own key: the current version. Absent only for an old link record (see `link`). */
   currentVersion?: string;
-  /** A project's link to a company source (never a copy of its key). */
+  /** LEGACY (removed in PRODUCT-AI S4): an old project's link to a company source. Never written now; read only so an old document still parses. It holds no key and reads as not set up. */
   link?: string;
-  /** The linked company source's connectedAt: a source id re-used after its window is a different source (REVIEW-1 L2). */
+  /** LEGACY: the linked company source's connectedAt. */
   linkedAt?: number;
   warning?: { status: 401 | 403; at: number };
   /** Vertex own key: the non-secret summary (scheme, Google Cloud project, location, service account). */
@@ -168,7 +174,7 @@ export interface StoredEvalApproval {
 export interface EvalBudget { calls: number; costMicros: number }
 interface OwnerDoc { sources: SourceRecord[]; removed: RemovedRecord[]; caps?: ProductCaps; ceiling?: ProductCeiling; evalBudget?: EvalBudget; evalApproval?: StoredEvalApproval; lastRequestId?: string }
 export interface ProductSourceView {
-  sourceId: string; provider: ProductProvider; hasKey: boolean; linkedTo?: string; available: boolean;
+  sourceId: string; provider: ProductProvider; hasKey: boolean; available: boolean;
   connectedBy: string; connectedAt: number; updatedAt: number; warning?: { status: 401 | 403; at: number }; vertex?: VertexSummary; bedrock?: BedrockSummary;
 }
 export interface ProductKeysView {
@@ -291,15 +297,9 @@ export class ProductKeyStore {
   async view(iss: string, cid: string, owner: string): Promise<ProductKeysView> {
     this.#identity(iss, cid, owner);
     const { revision, doc } = await this.#read(iss, cid, owner);
-    const company = owner === PRODUCT_COMPANY_OWNER ? undefined : doc.sources.some((s) => s.link !== undefined) ? (await this.#read(iss, cid, PRODUCT_COMPANY_OWNER)).doc : undefined;
-    const view = this.#view(owner, revision, doc, company);
+    const view = this.#view(owner, revision, doc);
     if (view.evalApproval !== undefined) view.evalApprovalState = this.#approvalState(view.evalApproval, await this.#withdrawals(iss, cid), this.#now());
     return view;
-  }
-  /** Company sources a project may link to. A removed source is never offered (F1-d M1). */
-  async choices(iss: string, cid: string): Promise<Array<{ sourceId: string; provider: ProductProvider }>> {
-    this.#identity(iss, cid, PRODUCT_COMPANY_OWNER);
-    return (await this.#read(iss, cid, PRODUCT_COMPANY_OWNER)).doc.sources.map((s) => ({ sourceId: s.sourceId, provider: s.provider }));
   }
   /** The project's product caps (its own or the defaults, clamped by the company ceiling), whether or not a source is connected. */
   async capsFor(iss: string, cid: string, project: string): Promise<{ caps: ProductCaps; companyMonthMicros?: number }> {
@@ -309,18 +309,17 @@ export class ProductKeyStore {
     const company = (await this.#read(iss, cid, PRODUCT_COMPANY_OWNER)).doc;
     return { caps: clampProductCaps(own.caps ?? PRODUCT_DEFAULT_CAPS, company.ceiling), ...(company.ceiling?.companyMonthMicros === undefined ? {} : { companyMonthMicros: company.ceiling.companyMonthMicros }) };
   }
-  /** The project's source for a provider (its own, or a live company source it links to), with clamped caps. */
+  /** The project's OWN source for a provider (never a company source: PRODUCT-AI S4), with clamped caps. The company document is read only for the ceiling. */
   async resolve(iss: string, cid: string, project: string, provider: ProductProvider): Promise<ProductSourceResolution | undefined> {
     if (!PROJECT.test(project)) return undefined;
     this.#identity(iss, cid, project);
     const own = (await this.#read(iss, cid, project)).doc;
     const company = (await this.#read(iss, cid, PRODUCT_COMPANY_OWNER)).doc;
     const caps = clampProductCaps(own.caps ?? PRODUCT_DEFAULT_CAPS, company.ceiling);
-    const source = own.sources.find((s) => s.provider === provider);
-    if (source === undefined) return undefined;
-    const target = source.link === undefined ? { owner: project, record: source } : { owner: PRODUCT_COMPANY_OWNER, record: company.sources.find((s) => s.sourceId === source.link && s.connectedAt === source.linkedAt && s.provider === provider) };
-    if (target.record?.currentVersion === undefined) return undefined;
-    return { sourceId: target.record.sourceId, owner: target.owner, provider, caps, versionId: target.record.currentVersion, ...(company.ceiling?.companyMonthMicros === undefined ? {} : { companyMonthMicros: company.ceiling.companyMonthMicros }) };
+    // An old link record has no key of its own: it reads as not set up.
+    const source = own.sources.find((s) => s.provider === provider && s.currentVersion !== undefined && s.link === undefined);
+    if (source?.currentVersion === undefined) return undefined;
+    return { sourceId: source.sourceId, owner: project, provider, caps, versionId: source.currentVersion, ...(company.ceiling?.companyMonthMicros === undefined ? {} : { companyMonthMicros: company.ceiling.companyMonthMicros }) };
   }
   /**
    * A project's eval budget (its own or the default) and its current approval record with its state now, for the eval hold
@@ -390,13 +389,15 @@ export class ProductKeyStore {
   async connect(change: Change & { sourceId: string; provider: ProductProvider; key: string }): Promise<ProductKeysView> {
     this.#check(change);
     if (!PRODUCT_SOURCE_ID.test(change.sourceId) || !this.#providers.has(change.provider)) throw new ProductKeyError("invalid");
-    const secret = this.#secretOf(change.provider, change.key);
+    // AI-STORES V3-3: a custom address sends the app's prompts to any host, so only a company admin connects one (a maintainer connects the other six).
+    if (change.provider === "endpoint" && change.owner !== LEARNING_OWNER && change.actor.role !== "company_admin") throw new ProductKeyError("forbidden");
+    const secret = this.#secretOf(change.provider, change.key, change.owner);
     // No connection test configured: a Vertex connect is refused before anything else runs (no fingerprint, no KMS call).
     if (secret.vertex !== undefined && this.options.vertexCheck === undefined) throw new ProductKeyError("unavailable");
     if (secret.bedrock !== undefined && this.options.bedrockCheck === undefined) throw new ProductKeyError("unavailable");
-    // Learning accounts live only in the company's learning document (DEC 226), and nothing else does: a project or the company's
-    // product sources never hold an Anthropic or OpenAI account, and the learning document never holds a product-only provider.
-    if (change.owner === LEARNING_OWNER ? !LEARNING_KEY_PROVIDERS.some((p) => p === change.provider) : LEARNING_ONLY.has(change.provider)) throw new ProductKeyError("invalid");
+    // Each owner's document holds only its own providers (ALLOWED_PROVIDERS): the learning document the coding accounts (DEC 226), the company's
+    // document its Bedrock, a project the six project providers. A company coding key is never copied or linked into a project.
+    if (!ALLOWED_PROVIDERS(change.owner).includes(change.provider)) throw new ProductKeyError("invalid");
     const versionId = randomUUID();
     const keyPrint = await this.options.fingerprint({ cid: change.cid, owner: change.owner, sourceId: change.sourceId, key: secret.text });
     return this.#mutate(change, "connect", { sourceId: change.sourceId, provider: change.provider, keyPrint }, async (doc, now) => {
@@ -414,22 +415,6 @@ export class ProductKeyStore {
       return [{ key: keyRowKey(change.iss, change.cid, change.owner, change.sourceId, versionId), put: { stage: CURRENT_STAGE, sealed, fingerprint: keyPrint, createdAt: now }, condition: { absent: true } }, ...claim];
     });
   }
-  /** A project uses a company source for its test calls: a link, never a copy. */
-  async link(change: Change & { sourceId: string; companySourceId: string }): Promise<ProductKeysView> {
-    this.#check(change);
-    if (change.owner === PRODUCT_COMPANY_OWNER || change.owner === LEARNING_OWNER || !PRODUCT_SOURCE_ID.test(change.sourceId) || !PRODUCT_SOURCE_ID.test(change.companySourceId)) throw new ProductKeyError("invalid");
-    const company = await this.#read(change.iss, change.cid, PRODUCT_COMPANY_OWNER);
-    const target = company.doc.sources.find((s) => s.sourceId === change.companySourceId);
-    if (target === undefined) throw new ProductKeyError("not_found");
-    // Product test calls only: the company's learning account is never linked into a project.
-    if (LEARNING_ONLY.has(target.provider)) throw new ProductKeyError("invalid");
-    return this.#mutate(change, "link", { sourceId: change.sourceId, companySourceId: change.companySourceId }, (doc, now) => {
-      this.#ensureNew(doc, change.sourceId, target.provider, change.owner, now);
-      doc.sources.push({ sourceId: change.sourceId, provider: target.provider, connectedBy: change.actor.id, connectedAt: now, updatedAt: now, link: target.sourceId, linkedAt: target.connectedAt });
-      // The company document's version is part of the transaction: a link can't commit against a source removed meanwhile.
-      return [{ key: docKey(change.iss, change.cid, PRODUCT_COMPANY_OWNER), check: { version: company.revision } }];
-    });
-  }
   async rotate(change: Change & { sourceId: string; key: string }): Promise<ProductKeysView> {
     this.#check(change);
     if (!PRODUCT_SOURCE_ID.test(change.sourceId) || typeof change.key !== "string") throw new ProductKeyError("invalid");
@@ -440,7 +425,9 @@ export class ProductKeyStore {
       const source = doc.sources.find((s) => s.sourceId === change.sourceId);
       if (source === undefined) throw new ProductKeyError("not_found");
       if (source.currentVersion === undefined) throw new ProductKeyError("invalid");
-      const secret = this.#secretOf(source.provider, change.key);
+      // The address and key are replaced whole on a rotate: the same admin-only rule as connecting one.
+      if (source.provider === "endpoint" && change.owner !== LEARNING_OWNER && change.actor.role !== "company_admin") throw new ProductKeyError("forbidden");
+      const secret = this.#secretOf(source.provider, change.key, change.owner);
       // A changed role is claimed (refused when another company holds it) and the old one released at once: a replaced version
       // can't be restored, so the old role is free for its account's other uses.
       const claim = secret.bedrock === undefined ? [] : await this.#claimRole(change, secret.bedrock.roleArn, now);
@@ -479,7 +466,7 @@ export class ProductKeyStore {
       return [];
     });
   }
-  /** Removal schedules the key's deletion with a 7-day recovery window. A company source stops answering for every linked project at once. */
+  /** Removal schedules the key's deletion with a 7-day recovery window. */
   async remove(change: Change & { sourceId: string }): Promise<ProductKeysView> {
     this.#check(change);
     if (!PRODUCT_SOURCE_ID.test(change.sourceId)) throw new ProductKeyError("invalid");
@@ -488,7 +475,7 @@ export class ProductKeyStore {
       if (at < 0) throw new ProductKeyError("not_found");
       const [source] = doc.sources.splice(at, 1) as [SourceRecord];
       const recoverUntil = now + PRODUCT_RECOVERY_DAYS * DAY_MS;
-      if (source.currentVersion === undefined) return []; // An unlinked link holds no key.
+      if (source.currentVersion === undefined) return []; // An old link record holds no key: removing it only clears the record.
       doc.removed.push({ source, removedAt: now, recoverUntil });
       // The role stays this company's through the recovery window (a recover gets it back), then is free.
       const release = source.bedrock === undefined ? [] : await this.#releaseRole(change, source.bedrock.roleArn, recoverUntil);
@@ -502,6 +489,8 @@ export class ProductKeyStore {
     return this.#mutate(change, "recover", { sourceId: change.sourceId }, async (doc, now) => {
       const at = doc.removed.findIndex((r) => r.source.sourceId === change.sourceId && r.recoverUntil > now);
       if (at < 0) throw new ProductKeyError("not_found");
+      // An address a company admin took off comes back only by a company admin (a maintainer may not connect, rotate or restore one).
+      if (doc.removed[at]!.source.provider === "endpoint" && change.owner !== LEARNING_OWNER && change.actor.role !== "company_admin") throw new ProductKeyError("forbidden");
       const [removed] = doc.removed.splice(at, 1) as [RemovedRecord];
       if (doc.sources.length >= PRODUCT_MAX_SOURCES || ((change.owner !== PRODUCT_COMPANY_OWNER || ONE_PER_COMPANY.has(removed.source.provider)) && doc.sources.some((s) => s.provider === removed.source.provider))) throw new ProductKeyError("invalid");
       doc.sources.push({ ...removed.source, updatedAt: now });
@@ -558,12 +547,12 @@ export class ProductKeyStore {
 
   // ---- internals ----
   /** The text to seal: a Gemini key as given, a Vertex credential in its canonical form (only the fields the token flow needs). */
-  #secretOf(provider: ProductProvider, key: unknown): { text: string; vertex?: VertexCredential; bedrock?: BedrockConnection } {
+  #secretOf(provider: ProductProvider, key: unknown, owner: string): { text: string; vertex?: VertexCredential; bedrock?: BedrockConnection } {
     // Gemini (AI Studio), Anthropic and OpenAI (learning accounts) keys are one printable token.
     if (provider === "gemini" || provider === "anthropic" || provider === "openai" || provider === "openrouter") { if (!validTokenKey(key)) throw new ProductKeyError("invalid"); return { text: key }; }
     // DEC 254t (A3): a company's own endpoint, sealed whole (address, key and models): its address passes the SSRF guard's URL check here
     // and again, with DNS, on every call (endpoint-source.ts).
-    if (provider === "endpoint") { const c = parseEndpointConnect(key); if (c === undefined) throw new ProductKeyError("invalid"); return { text: serializeEndpointConnection(c) }; }
+    if (provider === "endpoint") { const c = parseEndpointConnect(key, { project: owner !== LEARNING_OWNER }); if (c === undefined) throw new ProductKeyError("invalid"); return { text: serializeEndpointConnection(c) }; }
     if (provider === "bedrock") {
       const bedrock = typeof key === "string" ? parseBedrockConnect(key) : undefined;
       if (bedrock === undefined) throw new ProductKeyError("invalid");
@@ -644,6 +633,9 @@ export class ProductKeyStore {
     doc.removed = doc.removed.filter((r) => r.recoverUntil > now);
     // F1-d M2 (a): a source id inside its recovery window is refused BEFORE anything is written, so the document never freezes.
     if (doc.removed.some((r) => r.source.sourceId === sourceId)) throw new ProductKeyError("in_recovery");
+    // An old link record (no key of its own, read as not set up) never blocks the provider's own source, not even one with the same source id
+    // (the old Cloud wrote both as `src_bedrock`): it is replaced by it, BEFORE the id and count checks. Only a legacy link of THIS provider is dropped.
+    doc.sources = doc.sources.filter((s) => !(s.link !== undefined && s.provider === provider));
     if (doc.sources.some((s) => s.sourceId === sourceId) || doc.sources.length >= PRODUCT_MAX_SOURCES) throw new ProductKeyError("invalid");
     // One source per provider per project, so the product route never has to guess.
     if (owner !== PRODUCT_COMPANY_OWNER && doc.sources.some((s) => s.provider === provider)) throw new ProductKeyError("invalid");
@@ -664,13 +656,13 @@ export class ProductKeyStore {
     return { revision: row.version, doc: parseDoc(row.item) };
   }
   #docItem(doc: OwnerDoc): Record<string, unknown> { return structuredClone(doc) as unknown as Record<string, unknown>; }
-  #view(owner: string, revision: number, doc: OwnerDoc, company?: OwnerDoc): ProductKeysView {
+  #view(owner: string, revision: number, doc: OwnerDoc): ProductKeysView {
     const now = this.#now();
     return {
       revision, owner, pending: false, ...(doc.lastRequestId === undefined ? {} : { lastRequestId: doc.lastRequestId }),
       sources: doc.sources.map((s) => ({
-        sourceId: s.sourceId, provider: s.provider, hasKey: s.currentVersion !== undefined, available: s.link === undefined || company?.sources.some((c) => c.sourceId === s.link && c.connectedAt === s.linkedAt) === true,
-        connectedBy: s.connectedBy, connectedAt: s.connectedAt, updatedAt: s.updatedAt, ...(s.link === undefined ? {} : { linkedTo: s.link }), ...(s.warning === undefined ? {} : { warning: { ...s.warning } }), ...(s.vertex === undefined ? {} : { vertex: { ...s.vertex } }), ...(s.bedrock === undefined ? {} : { bedrock: structuredClone(s.bedrock) }),
+        sourceId: s.sourceId, provider: s.provider, hasKey: s.currentVersion !== undefined, available: s.link === undefined,
+        connectedBy: s.connectedBy, connectedAt: s.connectedAt, updatedAt: s.updatedAt, ...(s.warning === undefined ? {} : { warning: { ...s.warning } }), ...(s.vertex === undefined ? {} : { vertex: { ...s.vertex } }), ...(s.bedrock === undefined ? {} : { bedrock: structuredClone(s.bedrock) }),
       })),
       removed: doc.removed.filter((r) => r.recoverUntil > now).map((r) => ({ sourceId: r.source.sourceId, provider: r.source.provider, recoverUntil: r.recoverUntil })),
       ...(owner === LEARNING_OWNER ? {} : owner === PRODUCT_COMPANY_OWNER ? (doc.ceiling === undefined ? {} : { ceiling: { ...doc.ceiling } }) : { caps: { ...(doc.caps ?? PRODUCT_DEFAULT_CAPS) } }),

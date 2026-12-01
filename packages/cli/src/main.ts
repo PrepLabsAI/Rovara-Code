@@ -56,7 +56,6 @@ import { registerRecordCommands, type RecordCommandContext } from "./record/regi
 import { registerSessionCommands } from "./session/register.js";
 import { registerCompanyCommands } from "./company/commands.js";
 import { registerProjectSettingsCommand } from "./project/settings.js";
-import { registerProjectSetupLimitsCommands } from "./project/setup-limits.js";
 import { registerProjectMergeRulesCommands } from "./project/merge-rules.js";
 import { registerProjectMachineSizeCommand } from "./project/machine-size.js";
 import { loadDeploymentSettings, type DeploymentSettings } from "./deployment.js";
@@ -1378,8 +1377,6 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
   registerCompanyCommands(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text), tell: (line) => { services.stderr.write(`${line}\n`); }, confirmer: changeConfirmer });
   // #1699: `project settings <project>`.
   registerProjectSettingsCommand(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text) });
-  // #1700, #1701: `project setup-limits` and `project setup-limits set`.
-  registerProjectSetupLimitsCommands(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text), tell: (line) => { services.stderr.write(`${line}\n`); }, confirmer: changeConfirmer });
   // #1702, #1703: `project merge-rules` and `project merge-rules set`.
   registerProjectMergeRulesCommands(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text), tell: (line) => { services.stderr.write(`${line}\n`); }, confirmer: changeConfirmer });
   // #1704: `project machine-size <project>`.

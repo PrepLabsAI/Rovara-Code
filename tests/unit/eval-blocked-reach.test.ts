@@ -14,7 +14,6 @@ import { EvalSandboxRunFailure, diagnoseEvalFailure, findBlockedReach } from "..
 import { runEvalHealthJob, type EvalHealthJobPorts } from "../../packages/worker/src/verification/eval-health-job.js";
 import { deliverEvalHealthPlan, recordEvalHealthResult, startEvalHealthRun, type EvalHealthRunDeps } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";
 import { readEvalHealthRow, readEvalHealthView, requestEvalHealthCheck } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
-import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
 import { A, B, CAP, NOW, ROLES, filesOf, company, person, project, reportOf } from "../support/eval-card-world.js";
 import { createEvalFinalCheckWorld } from "../support/eval-final-check.js";
 
@@ -208,22 +207,17 @@ describe("the health run says what the eval tried to reach", () => {
     if (outcome.outcome !== "started") throw new Error("not started");
     return { w, deps, clock, requestId: row.requestId, claimId: outcome.claimId };
   }
-  const card = (b: Awaited<ReturnType<typeof brokerWorld>>) => readEvalCard({ store: b.w.store, companyId: A, members: b.w.members, monthlyCap: async () => CAP, healthRuns: true, now: () => b.clock.now }, project, person(A, "admin"));
 
-  it("the broker keeps the list with the not-run reason and the card says it in fixed words, inside the 300 characters Cloud's card takes", async () => {
+  it("the broker keeps the list with the not-run reason and the view reads it back", async () => {
     const b = await brokerWorld();
     const result = { status: "not_run", reason: "blocked_connection", blocked: { items: [{ kind: "database", port: 5432 }, { kind: "service", host: "api.tiktok.com" }] } };
     expect((await recordEvalHealthResult(b.deps(), project, { requestId: b.requestId, claimId: b.claimId, result })).outcome).toBe("not_run");
     expect(await readEvalHealthRow({ store: b.w.store, companyId: A }, project)).toMatchObject({ state: "not_run", notRun: { reason: "blocked_connection", blocked: { items: [{ kind: "database", port: 5432 }, { kind: "service", host: "api.tiktok.com" }] } } });
     const view = await readEvalHealthView({ store: b.w.store, companyId: A, members: b.w.members, now: () => b.clock.now }, project);
     expect(view).toMatchObject({ state: "not_run", reason: "blocked_connection", blocked: { items: [{ kind: "database", port: 5432 }, { kind: "service", host: "api.tiktok.com" }] } });
-    const read = await card(b);
-    const words = read?.health?.words;
-    expect(words).toBe("Not run: your eval tried to reach a database (port 5432) and an outside service (api.tiktok.com). Rovara's sealed check can't reach those yet.");
-    expect(words!.length).toBeLessThanOrEqual(300);
   });
 
-  it("two companies: another company's runner cannot record into, and its card never shows, this company's blocked list", async () => {
+  it("two companies: another company's runner cannot record into, and its view never shows, this company's blocked list", async () => {
     const b = await brokerWorld();
     const other = company(B, { ...ROLES }, b.w.store);
     const result = { status: "not_run", reason: "blocked_connection", blocked: { items: [{ kind: "service", host: "api.tiktok.com" }] } };

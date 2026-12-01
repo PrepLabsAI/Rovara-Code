@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_AGENT_ALLOW_DOMAINS, hostMatchesDomain, isAllowedDomain } from "@agentx/contracts";
 import { VERTEX_LOCATIONS } from "../../packages/contracts/src/vertex-locations.js";
-import { hostAlreadyAllowed } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { hostAlreadyAllowed } from "../../packages/broker/src/core/environment/host-refusal.js";
 
 const EXACT_LIST = [
   "*.compute.internal", "*.ec2.internal", "*.42.10.in-addr.arpa",

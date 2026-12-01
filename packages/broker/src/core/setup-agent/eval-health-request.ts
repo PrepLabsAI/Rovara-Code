@@ -16,8 +16,8 @@ import {
 import type { SessionMembers } from "../sessions/access.js";
 import { developerIdOf } from "../sessions/create.js";
 import { dollarsOf } from "./eval-cost.js";
-import { readApprovedEvalPlan, readEvalSpendItem, roleFor } from "./eval-spend.js";
-import { setupPartition } from "./keys.js";
+import { readApprovedEvalPlan, readEvalSpendItem, roleFor } from "../eval-plan/eval-spend.js";
+import { setupPartition } from "../environment/keys.js";
 
 export const EVAL_HEALTH_REQUEST_ENTITY = "EVAL_HEALTH_REQUEST";
 export const evalHealthRequestKey = (company: string, project: string) => ({ pk: setupPartition(company, project), sk: "EVAL_HEALTH_REQUEST" });

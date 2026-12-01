@@ -30,6 +30,7 @@ import {
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import { prepareWatchItem } from "./prepare-watch.js";
+import { clonePhaseFields } from "./install-phase.js";
 import { buildOperation } from "./accept.js";
 import { recordAudit, releaseAdmission, stageAdmission, stageAudit } from "./admission.js";
 import { taskWorkflowCheckPolicy } from "./check-policy.js";
@@ -45,7 +46,7 @@ import { hashJson, iso, limitsOf, log, newId, redactedTitle, storedRequestText }
 import { assertRepositoryHostsKnown } from "../../plugins/routing.js";
 import { codeHostMetaHeadReader } from "../meta-repo/head-reader.js";
 import { META_PREPARE_FEATURE, metaPrepareFor } from "../meta-repo/prepare-meta.js";
-import { setupAgentPointerItem } from "../setup-agent/agent.js";
+import { setupAgentPointerItem } from "../environment/run-state.js";
 import { developerIdOf } from "../sessions/create.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
 import { setupDriftAtStart } from "../setup-agent/recheck.js";
@@ -80,10 +81,11 @@ export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string 
  * What a preparation that only CLONES (a wiki build, a Get ready session: SESSION-1) adds to the prepare payload, pinned to the commits the broker read; anything else runs in best effort (W-PREP: a task never
  * fails because the project's setup or tests fail; only a task's start sets this, the setup check stays strict).
  */
-function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined): { requires: boolean; installs: boolean; payload: Record<string, JsonValue> } {
+function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined, phase: Record<string, JsonValue>): { requires: boolean; installs: boolean; payload: Record<string, JsonValue> } {
   const pins = run?.wikiBuild?.wire.pins.map((pin) => ({ repository: pin.repo, commit: pin.commit })) ?? run?.setupAgent?.environment?.repos.map((pin) => ({ repository: pin.repo, commit: pin.commit }));
   // A Get ready session's install lines run in the setup sandbox right after, so its preparation also installs the company's private packages (and so needs a worker that can: `prepareInstallsCompanyPackages`).
-  return pins === undefined ? { requires: false, installs: false, payload: { setupMode: "best_effort" } } : { requires: true, installs: run?.setupAgent?.environment !== undefined, payload: { readOnly: true, pins } };
+  // START: a workflow task whose project has no dev container is started in two phases (owner Q1, Q2): the clone now, the install after the plan. It goes only to a worker that lists `prepare.phases.v1`; an older worker prepares in one pass.
+  return pins === undefined ? { requires: false, installs: false, payload: { setupMode: "best_effort", ...phase } } : { requires: true, installs: run?.setupAgent?.environment !== undefined, payload: { readOnly: true, pins } };
 }
 
 /** The worker features a clone-only preparation needs: pinned and read-only, and for a Get ready session also the company's install step. */
@@ -252,7 +254,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     if (error instanceof AgentXError) return refused(error);
     throw error;
   }
-  const clone = clonePrepareOf(run);
+  const clone = clonePrepareOf(run, clonePhaseFields(asWorkflow, project.definition, environment));
   const prepare = buildOperation(deps, {
     workspace, kind: "prepare", requestId: newId(deps), operationId: prepareOperationId, now: receivedAt, recordRequest: false,
     // A wiki build's or a Get ready session's preparation only clones (read-only: no devcontainer, no setup command) and refuses a repository that is not at the commit the broker pinned.

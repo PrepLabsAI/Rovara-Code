@@ -288,14 +288,14 @@ describe("the day's count of merges", () => {
     expect(utcDay(Date.parse("2026-10-25T23:59:59.999Z"))).toBe("2026-10-25");
     expect(utcDay(Date.parse("2026-10-26T00:00:00.000Z"))).toBe("2026-10-26");
     expect(syncsToday({ day: "2026-10-25", count: 3 }, DAY)).toBe(3);
-    expect(syncsToday({ day: "2026-10-24", count: 4 }, DAY)).toBe(0);
+    expect(syncsToday({ day: "2026-10-24", count: BRANCH_SYNCS_PER_DAY_MAX }, DAY)).toBe(0);
     expect(bumpSyncs({ day: "2026-10-25", count: 3 }, DAY)).toEqual({ day: "2026-10-25", count: 4 });
-    expect(bumpSyncs({ day: "2026-10-24", count: 4 }, DAY)).toEqual({ day: "2026-10-25", count: 1 });
+    expect(bumpSyncs({ day: "2026-10-24", count: BRANCH_SYNCS_PER_DAY_MAX }, DAY)).toEqual({ day: "2026-10-25", count: 1 });
   });
 
-  it("is capped: the fifth of a day is not counted past the schema's bound", () => {
-    expect(BRANCH_SYNCS_PER_DAY_MAX).toBe(4);
-    expect(() => bumpSyncs({ day: "2026-10-25", count: 4 }, DAY)).toThrow(/day/);
+  it("is a hidden backstop of ten, capped at the schema's bound", () => {
+    expect(BRANCH_SYNCS_PER_DAY_MAX).toBe(10);
+    expect(() => bumpSyncs({ day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX }, DAY)).toThrow(/day/);
   });
 });
 
@@ -310,11 +310,11 @@ describe("when to merge the base", () => {
     // Behind by a commit count alone, with a base that does not require it: not needed.
     expect(decide(itemOf(), false)).toBe("none");
     for (const branch of ["up_to_date", "conflicted", "unknown"] as const) expect(decide(itemOf({ branch }))).toBe("none");
-    expect(decide(itemOf({ syncs: { day: "2026-10-25", count: 3 } }))).toBe("sync");
-    expect(decide(itemOf({ syncs: { day: "2026-10-25", count: 4 } }))).toBe("none");
-    // Yesterday's four do not count today.
-    expect(decide(itemOf({ syncs: { day: "2026-10-24", count: 4 } }))).toBe("sync");
-    expect(decide(itemOf({ syncs: { day: "2026-10-25", count: 4 } }), true, Date.parse("2026-10-26T00:00:00.000Z"))).toBe("sync");
+    expect(decide(itemOf({ syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX - 1 } }))).toBe("sync");
+    expect(decide(itemOf({ syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }))).toBe("none");
+    // Yesterday's count does not count today.
+    expect(decide(itemOf({ syncs: { day: "2026-10-24", count: BRANCH_SYNCS_PER_DAY_MAX } }))).toBe("sync");
+    expect(decide(itemOf({ syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), true, Date.parse("2026-10-26T00:00:00.000Z"))).toBe("sync");
   });
 
   it("a conflict is a merge to try, until the conflict rounds are used up; then the stop; with the day's merges used up it waits", () => {
@@ -323,9 +323,9 @@ describe("when to merge the base", () => {
     expect(decide(itemOf({ branch: "conflicted", review: "requested", approval: undefined }))).toBe("sync");
     expect(decide(itemOf({ branch: "conflicted" }), 1)).toBe("sync");
     expect(decide(itemOf({ branch: "conflicted" }), CONFLICT_ROUNDS_MAX)).toBe("stop");
-    expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: 4 } }), 0)).toBe("none");
+    expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), 0)).toBe("none");
     // The stop does not wait for the day: it needs no machine.
-    expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: 4 } }), CONFLICT_ROUNDS_MAX)).toBe("stop");
+    expect(decide(itemOf({ branch: "conflicted", syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }), CONFLICT_ROUNDS_MAX)).toBe("stop");
     for (const branch of ["behind", "up_to_date", "unknown"] as const) expect(decide(itemOf({ branch }))).toBe("none");
     expect(decideConflict({ item: itemOf({ branch: "conflicted" }), workflow: {}, autonomy: "run", now: DAY })).toBe("sync");
     // With the agent set to suggest a conflict is asked about, never left silent (even when the day's merges are used up: asking needs no machine); a go-ahead for this head lets it go on.

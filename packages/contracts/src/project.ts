@@ -71,6 +71,11 @@ export const ProjectCommandSchema = z
     timeoutSeconds: z.number().int().positive().max(86_400),
     /** Variables for this command only (#54). Not for secrets; see ProjectCommandEnvSchema. */
     env: ProjectCommandEnvSchema.optional(),
+    /**
+     * SECRETS: the NAMES of the project secrets the worker may fetch for this command and add to its environment for this one run (never a value: this shape is stored, logged and shown). Set only for a line a person
+     * wrote; the worker asks the broker, which releases a name only if the pinned Environment's person-written lines declare it (core/project-secrets/exchange.ts).
+     */
+    secretNames: z.array(z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/u)).min(1).max(8).optional(),
   })
   .strict();
 

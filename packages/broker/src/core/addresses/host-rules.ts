@@ -13,7 +13,7 @@
 // "At least two labels below the public suffix" is read as: the base is the registrable domain (public suffix plus one label) or deeper, so `*.example.com` is accepted and `*.co.uk` is not.
 import { AI_PROVIDER_BLOCK, EXTRA_MODEL_API_HOSTS, builtinModelHostLists, getPublicSuffixRules, isAiProviderHost, isAllowedDomain, isSandboxS3Name, isTestAccountModelHost, prodDenyMatchesHost, type TestEnvProdDeny } from "@agentx/contracts";
 import { PROJECT_ADDRESSES_WORDS } from "@preplabsai/rovara-code-api";
-import { NEVER_ALLOWED_SUFFIXES, SETUP_HOST_REFUSAL_WORDS, isInternationalName, refuseSetupHost } from "../setup-agent/host-refusal.js";
+import { NEVER_ALLOWED_SUFFIXES, SETUP_HOST_REFUSAL_WORDS, isInternationalName, refuseSetupHost } from "../environment/host-refusal.js";
 
 /** Cloud providers' shared name spaces: anyone with an account makes names under them. A wildcard over one, or under one, is always refused; the bare apex is refused as an exact host too. */
 export const PROVIDER_APEXES: readonly string[] = [

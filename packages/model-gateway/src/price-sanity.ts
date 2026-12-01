@@ -146,6 +146,13 @@ function addMaximum(maxima: Map<string, Price>, provider: string, kind: PriceKin
     const key = JSON.stringify([provider, k]); const old = maxima.get(key); maxima.set(key, old === undefined ? price : maxPrice(old, price));
   }
 }
+/**
+ * AI-STORES V3-3: the price of a call on a project's own OpenAI-compatible address, from the rates its admin typed (a call with no catalog row).
+ * Not an estimate: it is the price the admin stated. Cache rates the admin did not give are derived upward (completePrice), never below the input rate.
+ */
+export function typedResolvedPrice(rates: { inputMicrosPerMTok: number; outputMicrosPerMTok: number }): ResolvedPrice {
+  return { ...completePrice({ inputMicrosPerMTok: rates.inputMicrosPerMTok, outputMicrosPerMTok: rates.outputMicrosPerMTok }), estimated: false, knownTokenPrice: true };
+}
 export function resolved(p: ResolvedPrice): ResolvedPrice {
   return { ...copyRates(p) as Price, ...(p.derived === undefined ? {} : { derived: structuredClone(p.derived) }), ...(p.uncertain === undefined ? {} : { uncertain: structuredClone(p.uncertain) }), ...(p.longContext === undefined ? {} : { longContext: p.longContext.map((t) => ({ aboveTokens: t.aboveTokens, ...copyRates(t) })) }), ...(p.operatorReview ? { operatorReview: true } : {}), estimated: p.estimated, ...(p.knownTokenPrice ? { knownTokenPrice: true } : {}) };
 }

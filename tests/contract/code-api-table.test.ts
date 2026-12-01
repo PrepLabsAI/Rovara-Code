@@ -25,11 +25,16 @@ describe("the one route table", () => {
     // SCAN: one developer row for a repository's free scan, GET /v1/dev/projects/{project}/environment/scan (187 became 188).
     // SESSION-1: four developer rows for the Get ready session (start, read, stop, journal) under .../environment/session, after the scan row (192 after 188).
     // COMPANY-MOVE part A: eight app rows for the company's own limits, rules, AI choice and lessons switch (GET and PUT each), before the package registries' rows (113 became 121).
+    // SAVE: four developer rows after the save row (revisions, restore, builds read and start): 192 became 196.
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
     // NETWORK-B: three developer rows for a project's allowed addresses (read, add, remove) under /v1/dev/projects/{project}/addresses, after the Environment save row (192 became 195).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([195, 121]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("7b037b5973cab24929136ccdb6df45fcf58dd00b5f6376662a5429f33ccef671");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
+    // PACKAGE-KEY-WIRING: one developer row for "Skip for now", POST /v1/dev/projects/{project}/environment/session/skip, after the session stop row (195 became 196 with NETWORK-B merged first).
+    // SAVE: four developer rows (a repository's revisions and restore, the project's builds read and Rebuild now), after the addresses rows (196 became 200).
+    // SECRETS: three developer rows for a project's secrets, GET /v1/dev/projects/{project}/secrets and PUT/DELETE .../secrets/{name}, after SAVE's rows (200 became 203).
+    // SETUP-AGENT-REMOVAL: one developer row (PUT .../setup-status/eval-none) and nineteen app rows (the old setup agent: start, view, stop, confirm, discard, decide, updates x3, limits x2, the setup-check rows x3 and the eval card, approve, wrapper, decide and health rows) are deleted, and one app row is added: POST .../ci-eval-check/approve, after the eval check's PUT (203/121 became 202/103 on top of the batch's rows). The address list's two rows stay: GET .../setup-agent/journal and POST .../setup-agent/host-decide (NETWORK-B Allow, live on prod)..
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 103]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("75486f79d599e61c2d84cf88ef55d90a4692208c86713cd5857bb8e2388ebfcf");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("6c290a100e0cdd2a9ca34c40cbf37bdaf32b0ae0ab04d61070b15f53e368d780");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
@@ -44,7 +49,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });

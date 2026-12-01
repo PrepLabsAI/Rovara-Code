@@ -7,7 +7,7 @@ import { installBuildSystemProfiles } from "../../packages/worker/src/build-syst
 import { BUILT_IN_DETECTOR_NAMES, boundedReader, runDetectors } from "../../packages/worker/src/env-detect/index.js";
 import { runDetectorsGuarded } from "../../packages/worker/src/env-detect/guarded.js";
 import { loadPluginDetectors, vetDetectorModules, type PluginDetector } from "../../packages/worker/src/env-detect/plugin-detectors.js";
-import { setExtraSubcommandPrograms } from "../../packages/worker/src/setup-agent-journal.js";
+import { setExtraSubcommandPrograms } from "../../packages/worker/src/run-governor.js";
 import type { Detection, Detector } from "../../packages/worker/src/env-detect/types.js";
 
 const folders: string[] = [];

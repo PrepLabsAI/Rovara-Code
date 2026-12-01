@@ -94,7 +94,9 @@ describe("product key store: write-only, sealed, revisioned", () => {
     const kit = storeKit();
     expect(await code(kit.store.connect({ ...change(COMPANY, 0, maintainer), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("forbidden");
     expect(await code(kit.store.setCeiling({ ...change(COMPANY, 0, maintainer), ceiling: { taskMicros: 1 } }))).toBe("forbidden");
-    expect(await code(kit.store.connect({ ...change(COMPANY, 0, admin), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("ok");
+    expect(await code(kit.store.connect({ ...change(COMPANY, 0, admin), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("invalid"); // V3-3: the company document is Bedrock only
+    expect(await code(kit.store.connect({ ...change("_learning", 0, maintainer), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("forbidden");
+    expect(await code(kit.store.connect({ ...change("_learning", 0, admin), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("ok");
   });
   it("the company ceiling clamps project caps (DEC 157)", async () => {
     const kit = await connected();
@@ -107,7 +109,7 @@ describe("product key store: write-only, sealed, revisioned", () => {
     const secret = geminiKey();
     for (const bad of [
       { ...change(pid, 0), sourceId: "SRC", provider: "gemini", key: secret },
-      { ...change(pid, 0), sourceId: "src_a", provider: "openai", key: secret },
+      { ...change(pid, 0), sourceId: "src_a", provider: "endpoint", key: secret }, // An endpoint is company coding only.
       { ...change(pid, 0), sourceId: "src_a", provider: "vertex", key: secret }, // A Gemini key is not a Vertex credential (and this store has no Vertex check).
       { ...change(pid, 0), sourceId: "src_a", provider: "gemini", key: "has space in it" },
       { ...change(pid, 0), requestId: "nope", sourceId: "src_a", provider: "gemini", key: secret },

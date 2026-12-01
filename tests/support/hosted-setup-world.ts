@@ -1,14 +1,11 @@
-// L4-SF: a hosted company world for the setup approval's follow-ups (website asks): two companies, two projects, people with live roles and grants, the real hosted approval over the
+// L4-SF / NETWORK-B: a hosted company world for the address asks (Allow or refuse): two companies, two projects, people with live roles and grants, the real hosted approval over the
 // real approvers point. Shared by tests/unit/core-host-setup-host-approval.test.ts and tests/unit/setup-park-limit-ask.test.ts.
-import { randomUUID } from "node:crypto";
 import { orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type AuditEvent, type JsonValue, type OrgId, type OrgRole, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import type { HostedSetupRunWiring, SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
-import { createHostedSetupApproval, setupDecisionRequestId } from "../../packages/broker/src/core-host/setup-approval.js";
+import type { HostedSetupRunWiring, SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
+import { createHostedHostApproval } from "../../packages/broker/src/core-host/host-approval.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "./core-host-fakes.js";
@@ -37,21 +34,6 @@ export async function register(world: FakeWorld, companyId: string, name: string
   await world.store.put({ item: { ...projectRevisionKey(companyId, name, 1), entityType: "PROJECT", definition: json(projectDefinition(name)) } });
   await world.store.put({ item: { ...orgProjectCatalogKey(companyId, name), entityType: "PROJECT_CATALOG", latestRevision: 1 } });
   await world.store.put({ item: { ...projectMetaKey(companyId, name), entityType: "PROJECT_META", status: "active" } });
-}
-
-/** A candidate revision 2 waiting for a decision, its check on a workspace in `status` (READY: passed). */
-export async function seedCandidate(world: FakeWorld, companyId: string, name: string, changes: Record<string, unknown>, status = "READY"): Promise<{ digest: string; workspaceId: string }> {
-  const definition = { ...projectDefinition(name), revision: 2, ...changes };
-  await world.store.put({ item: { ...projectRevisionKey(companyId, name, 2), entityType: "PROJECT", candidate: true, definition: json(definition) } });
-  const workspaceId = randomUUID();
-  await world.store.put({ item: { ...workspaceKey(companyId, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId, orgId: companyId, status } });
-  const digest = setupApplyDigest(definition.setup, definition.readiness);
-  const at = new Date(world.clock.now).toISOString();
-  await world.store.put({ item: {
-    ...setupApplyKey(companyId, name), entityType: "SETUP_APPLY", orgId: companyId, project: name, taskId: "", requestId: randomUUID(), by: "p-runner", digest, baseRevision: 1, candidateRevision: 2,
-    state: "checking", check: { workspaceId, revision: 2, startedAt: at, startedBy: "p-runner" }, reply: {}, createdAt: at,
-  } });
-  return { digest, workspaceId };
 }
 
 export const get = (path: string) => ({ method: "GET", path, headers: {}, body: "" });
@@ -97,7 +79,7 @@ export async function setupWorld(): Promise<SetupWorld> {
   const sink = { stage: (event: AuditEvent) => { audit.push(event); return []; }, record: async (event: AuditEvent) => { audit.push(event); } };
   const wiringFor = (companyId: OrgId): HostedSetupRunWiring => ({
     standing, modelAccessConfigured: () => true,
-    approval: createHostedSetupApproval({
+    hostApproval: createHostedHostApproval({
       flow: { store: world.store, companyId, now: () => new Date(world.clock.now) }, store: world.store, approvers, audit: sink, identity,
       people: { membershipOf, projectGrantRole }, proofKey: KEY, now: () => new Date(world.clock.now),
     }),
@@ -114,7 +96,3 @@ export async function setupWorld(): Promise<SetupWorld> {
   };
   return { world, person, call, routes, audit, wirings };
 }
-
-export const decideBody = (digest: string, outcome: "approve" | "reject" = "approve", revision = 2) => ({ requestId: setupDecisionRequestId(digest, revision) + randomUUID().slice(0, 8), outcome, seen: { revision, artifactDigest: digest } });
-export const latestOf = async (world: FakeWorld, companyId: string, name = "payments") => (await world.store.get(orgProjectCatalogKey(companyId, name)))?.["latestRevision"];
-export const applyRow = (world: FakeWorld, companyId: string, name = "payments") => world.store.get(setupApplyKey(companyId, name));

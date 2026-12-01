@@ -3,14 +3,14 @@
 //   - `healthRuns` (the card's button and the route) is true only where a run can really happen: the install's model gateway is configured (a run is metered by it) AND a reservation adapter is bound AND a monthly cap source exists;
 //   - the callback layer (`eval-plan` for the run's own preparation, `eval-health-result`) gets the same deps; its `mainHeads` and `launch` are never used there and answer nothing.
 import { evalStandInsOn, type AdapterRegistry, type AuditSink, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { createEvalStandInDescriptorSource } from "../core/setup-agent/eval-stand-in-descriptor.js";
+import { createEvalStandInDescriptorSource } from "../core/eval-plan/eval-stand-in-descriptor.js";
 import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import type { SessionMembers } from "../core/sessions/access.js";
 import { launchEvalHealthRun } from "../core/setup-agent/eval-health-launch.js";
 import { startEvalHealthRun, type EvalHealthRunDeps, type EvalHealthStart } from "../core/setup-agent/eval-health-run.js";
-import { boundEvalMonthlyCap, boundEvalReservation } from "../core/setup-agent/eval-reservation.js";
+import { boundEvalMonthlyCap, boundEvalReservation } from "../core/eval-plan/eval-reservation.js";
 import { readEvalHealthRow } from "../core/setup-agent/eval-health-request.js";
-import { headOf } from "../core/setup-agent/snapshot.js";
+import { headOf } from "../core/environment/snapshot.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { codeHostForRecord } from "../plugins/routing.js";
 

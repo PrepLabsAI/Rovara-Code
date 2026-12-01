@@ -46,9 +46,20 @@ export const DECISION_KINDS = [
   // Decision journey slice 3b: an outside approval (an agent's approval `apr_`, a spend request `spr_`) decided on its card by the people the confirmation page let decide it, with the same checks (a recent
   // sign-in, always: high).
   "approve_request",
+  // ASK slice 1: something Get ready needs from a person that only a person can give (a package token, a secret, a tool version, a choice). Opens the Environment tab; never carries a value. See `DECISION_KINDS_LATER`.
+  "setup_ask",
 ] as const;
 export const DecisionKindSchema = z.enum(DECISION_KINDS);
+
 export type DecisionKind = z.infer<typeof DecisionKindSchema>;
+
+/**
+ * Kinds added after clients first copied this contract. A client's reader keeps what a newer server adds, but one card it cannot place makes the whole list unreadable, so Code lists a kind named here only for a client
+ * that says it reads it (`GET /v1/app/decisions?also=<kind>,<kind>`; the same rule as `?merging=1`). A client sends exactly the kinds of this list that its own copy knows. A new kind is added here when it is added above.
+ */
+export const DECISION_KINDS_LATER = ["setup_ask"] as const satisfies readonly (typeof DECISION_KINDS)[number][];
+/** The query value a client sends for the kinds of `DECISION_KINDS_LATER` it reads. */
+export const DECISION_ALSO_PARAM = "also";
 
 export const DECISION_RISKS = ["low", "medium", "high"] as const;
 export const DecisionRiskSchema = z.enum(DECISION_RISKS);
@@ -82,6 +93,7 @@ export const DECISION_KIND_FLOOR_RISK: Record<DecisionKind, DecisionRisk> = {
   second_review_notice: "low",
   approve_fixture_set: "medium",
   approve_request: "high",
+  setup_ask: "low",
 };
 
 export const DecisionFrictionSchema = z.object({ expandEvidenceFirst: z.boolean(), secondPerson: z.boolean() }).strict();
@@ -154,7 +166,9 @@ export const PlanFeatureSchema = z.object({
 export type PlanFeature = z.infer<typeof PlanFeatureSchema>;
 
 export const DECISION_CARD_STATUSES = ["pending", "approved", "rejected", "answered_by_rule", "expired", "cancelled"] as const;
-export const DECISION_CARD_ID_PATTERN = new RegExp(`^(?:${DECISION_KINDS.join("|")}):[A-Za-z0-9_-]{1,150}$`, "u");
+// The kind is any lower-case word, not the list above: a client built before a kind existed still places the card (`kind` reads as "unknown") instead of failing the whole list. The card's own check below keeps
+// `id` and `kind` together, and a server only acts on a kind it knows.
+export const DECISION_CARD_ID_PATTERN = /^[a-z][a-z0-9_]{0,39}:[A-Za-z0-9_-]{1,150}$/u;
 export const DecisionCardIdSchema = z.string().regex(DECISION_CARD_ID_PATTERN);
 
 export const DecisionCardSchema = z

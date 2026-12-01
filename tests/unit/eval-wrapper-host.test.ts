@@ -18,7 +18,7 @@ describe("no dependency on the lessons repo-file code", () => {
   it("no eval wrapper module imports from lessons/, and the wrapper pull request code names no lesson branch or path", () => {
     const dir = join(import.meta.dirname, "../../packages/broker/src/core/setup-agent");
     const files = readdirSync(dir).filter((name) => /^eval-wrapper.*\.ts$/u.test(name) || name === "eval-card.ts" || name === "eval-discovery.ts");
-    expect(files.length).toBeGreaterThanOrEqual(5);
+    expect(files.length).toBeGreaterThanOrEqual(4);
     for (const file of files) {
       const text = readFileSync(join(dir, file), "utf8");
       expect(text, file).not.toMatch(/from "\.\.\/\.\.\/lessons\//u);

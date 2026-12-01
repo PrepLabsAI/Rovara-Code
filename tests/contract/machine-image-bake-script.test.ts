@@ -1,0 +1,142 @@
+// MACHINE-IMAGE: infra/machine-image.sh run against fake docker, aws and systemctl (no AWS, no root).
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const script = new URL("../../infra/machine-image.sh", import.meta.url).pathname;
+const WORKER = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production@sha256:${"a".repeat(64)}`;
+const EXECUTOR = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-executor@sha256:${"c".repeat(64)}`;
+const VERIFIER = `node@sha256:${"b".repeat(64)}`;
+
+function machine(settings: Record<string, string>, options: { missing?: string[]; leftLogin?: boolean; tokenBytes?: number } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "machine-image-"));
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const seed = join(root, "seed");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(home, ".docker"), { recursive: true });
+  const log = join(root, "calls.log");
+  const fake = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+  fake("aws", `echo "aws $*" >>${log}
+case "$*" in
+  *"ssm get-parameter"*) set -- "$@"; while [ "$1" != --name ]; do shift; done; name=$2; v=$(grep "^$name=" ${join(root, "settings")} | cut -d= -f2-); [ -n "$v" ] || exit 254; echo "$v" ;;
+  *"ecr get-login-password"*) if [ -n "${options.tokenBytes ?? ""}" ]; then head -c ${options.tokenBytes ?? 0} /dev/zero | tr '\\0' 't'; echo; else echo token; fi ;;
+esac`);
+  fake("docker", `echo "docker $*" >>${log}
+case "$1" in info) exit 0 ;; image) grep -q "^pulled $3$" ${log} || grep -q "docker pull $3" ${log} ;; esac`);
+  fake("systemctl", `echo "systemctl $*" >>${log}`);
+  fake("dnf", `echo "dnf $*" >>${log}`);
+  fake("uname", `echo x86_64`);
+  writeFileSync(join(root, "dnf.conf"), "[main]\n");
+  writeFileSync(join(root, "settings"), Object.entries(settings).map(([k, v]) => `${k}=${v}`).join("\n"));
+  if (options.leftLogin === true) writeFileSync(join(home, ".docker", "config.json"), "{}");
+  const run = (command: "bake" | "verify") => spawnSync("bash", ["-c", `sed 's#/root/\\.docker#${home}/.docker#g; s#/root/\\.aws#${home}/.aws#g; s#/home/\\*/\\.[a-z]*#${home}/.nothing#g; s#/etc/docker#${root}/etc-docker#g; s#/etc/dnf/dnf.conf#${root}/dnf.conf#g; s#/root/\\.ssh/authorized_keys#${home}/ak#g' ${script} >${root}/script.sh; bash ${root}/script.sh ${command} us-east-1 /agentx/production/ ${VERIFIER}`], {
+    encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, ROVARA_SEED_DIR: seed, HOME: home },
+  });
+  return { root, seed, home, run, calls: () => (existsSync(log) ? readFileSync(log, "utf8") : "") };
+}
+
+describe("machine-image.sh bake", () => {
+  it("pulls the worker, executor and verifier images into the seed, records them, and leaves no login behind", () => {
+    const m = machine({ "/agentx/production/worker-image": WORKER, "/agentx/production/worker-executor-image": EXECUTOR }, { leftLogin: true });
+    const ran = m.run("bake");
+    expect(ran.status, ran.stderr).toBe(0);
+    const calls = m.calls();
+    for (const ref of [WORKER, EXECUTOR, VERIFIER]) expect(calls).toContain(`docker pull ${ref}`);
+    expect(calls.match(/docker login/g)).toHaveLength(1); // one registry
+    expect(JSON.parse(readFileSync(join(m.seed, "manifest.json"), "utf8"))).toEqual({ schema: 1, images: [WORKER, EXECUTOR, VERIFIER] });
+    expect(existsSync(join(m.seed, ".complete"))).toBe(true);
+    expect(existsSync(join(m.home, ".docker"))).toBe(false);
+    expect(calls).toContain("systemctl stop docker.service docker.socket");
+  });
+
+  it("holds two images when the release has no executor image", () => {
+    const m = machine({ "/agentx/production/worker-image": WORKER, "/agentx/production/worker-executor-image": "none" });
+    expect(m.run("bake").status).toBe(0);
+    expect((JSON.parse(readFileSync(join(m.seed, "manifest.json"), "utf8")) as { images: string[] }).images).toEqual([WORKER, VERIFIER]);
+  });
+
+  it("fails, and writes no completion marker, when the worker image setting cannot be read", () => {
+    const m = machine({});
+    expect(m.run("bake").status).not.toBe(0);
+    expect(existsSync(join(m.seed, ".complete"))).toBe(false);
+  });
+});
+
+describe("machine-image.sh bake and a login that stops reading early", () => {
+  it("is not failed by SIGPIPE (141) when docker login exits without draining a long token (the fake docker never reads stdin)", () => {
+    const m = machine({ "/agentx/production/worker-image": WORKER, "/agentx/production/worker-executor-image": "none" }, { tokenBytes: 1_000_000 });
+    const ran = m.run("bake");
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(existsSync(join(m.seed, ".complete"))).toBe(true);
+  });
+});
+
+describe("machine-image.sh verify", () => {
+  const baked = (settings: Record<string, string>) => {
+    const m = machine(settings);
+    expect(m.run("bake").status).toBe(0);
+    return m;
+  };
+  const settings = { "/agentx/production/worker-image": WORKER, "/agentx/production/worker-executor-image": "none" };
+
+  it("passes on a clean seed that matches the settings", () => {
+    const ran = baked(settings).run("verify");
+    expect(ran.status, ran.stderr).toBe(0);
+  });
+
+  it("refuses an image whose seed is older than the settings (a release landed during the bake)", () => {
+    const m = baked(settings);
+    writeFileSync(join(m.root, "settings"), `/agentx/production/worker-image=${WORKER.replace("a".repeat(64), "f".repeat(64))}\n/agentx/production/worker-executor-image=none\n`);
+    const ran = m.run("verify");
+    expect(ran.status).not.toBe(0);
+    expect(ran.stderr).toContain("the settings changed during the bake");
+  });
+});
+
+describe("machine-image.sh arguments", () => {
+  it("refuses an unknown command and a wrong argument count", () => {
+    expect(spawnSync("bash", [script, "bake"], { encoding: "utf8" }).status).not.toBe(0);
+    expect(spawnSync("bash", [script, "frobnicate", "a", "b", "c"], { encoding: "utf8" }).status).not.toBe(0);
+  });
+});
+
+describe("machine-image.sh seed", () => {
+  const seedRun = (layout: (paths: { seed: string; root: string }) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), "machine-image-seed-"));
+    const seed = join(dir, "seed");
+    const root = join(dir, "vol", ".docker");
+    mkdirSync(seed, { recursive: true });
+    mkdirSync(join(dir, "vol"), { recursive: true });
+    writeFileSync(join(seed, ".complete"), "");
+    writeFileSync(join(seed, "image"), "layers");
+    layout({ seed, root });
+    const result = spawnSync("bash", [script, "seed", root], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ROVARA_SEED_DIR: seed, HOME: dir } });
+    return { result, root, dir };
+  };
+
+  it("starts a volume with no Docker store as a copy of the seed, and clears the temporary copies an earlier killed boot left", () => {
+    const { result, root, dir } = seedRun(({ root: r }) => { mkdirSync(`${r}.seed.AbC123`, { recursive: true }); writeFileSync(`${r}.seed.AbC123/partial`, "x"); mkdirSync(`${r}.seed.ZzZ999`); });
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, "image"), "utf8")).toBe("layers");
+    expect(existsSync(`${root}.seed.AbC123`)).toBe(false);
+    expect(existsSync(`${root}.seed.ZzZ999`)).toBe(false);
+    expect(readdirSync(join(dir, "vol")).sort()).toEqual([".docker"]);
+  });
+
+  it("seeds a clean volume when no temporary copy was left", () => {
+    const { result, root } = seedRun(() => undefined);
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, "image"), "utf8")).toBe("layers");
+  });
+
+  it("leaves a volume that already has a Docker store alone, and removes nothing beside it", () => {
+    const { result, root } = seedRun(({ root: r }) => { mkdirSync(join(r, "volumes"), { recursive: true }); writeFileSync(join(r, "volumes", "f"), "mine"); mkdirSync(`${r}.seed.OLD000`); });
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, "volumes", "f"), "utf8")).toBe("mine");
+    expect(existsSync(join(root, "image"))).toBe(false);
+    expect(existsSync(`${root}.seed.OLD000`)).toBe(true);
+  });
+});

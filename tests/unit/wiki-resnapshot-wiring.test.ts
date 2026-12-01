@@ -10,7 +10,7 @@ import { createWikiBuildStarter } from "../../packages/broker/src/core/wiki-buil
 import { continueWikiBuild, readWikiBuildPointer, resnapshotWikiBuild, startWikiBuild, type WikiBuildDeps } from "../../packages/broker/src/core/wiki-build/run.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { locateWorkspace } from "../../packages/broker/src/core/task-flow/workspace-location.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { createHarness, type Harness } from "../support/task-flow-harness.js";
 import { area, fileMap, repoEntry } from "../support/wiki-build-fixtures.js";
 

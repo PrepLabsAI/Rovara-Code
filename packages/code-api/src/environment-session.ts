@@ -3,7 +3,8 @@
 // through `GET .../environment/session/journal`; both are tolerant readers (unknown members pass through). The words and the one derivation of "how a repository stands" are here, so Code and a client say the same thing.
 // This package imports nothing of Code's.
 import { z } from "zod";
-import { EnvironmentCheckSchema, EnvironmentLineSchema, EnvironmentNoTestsSchema } from "./environment.js";
+import { EnvironmentCheckSchema, EnvironmentLineSchema, EnvironmentNoTestsSchema, EnvironmentReviewSchema } from "./environment.js";
+import { PendingSchema, SESSION_PACKAGE_KEY_DETAILS, packageKeyWords, packageRegistryName } from "./package-key-words.js";
 
 /** How a repository's part of the run ended. */
 export const SESSION_OUTCOMES = ["ok", "limits", "needs_you", "failed"] as const;
@@ -15,6 +16,9 @@ export const SESSION_REASONS = [
 export const SESSION_STATUSES = ["none", "running", "done", "stopped", "failed"] as const;
 export const SESSION_TODO_STATES = ["todo", "doing", "done", "skipped"] as const;
 export const SESSION_ASK_KINDS = ["token", "secret", "address", "version", "choice"] as const;
+/** The asks a person answers on the Environment tab: every kind but an address, which the website card carries until NETWORK-B (ASK slice 1). */
+export const SESSION_ASK_NEEDS = ["token", "secret", "version", "choice"] as const satisfies readonly (typeof SESSION_ASK_KINDS)[number][];
+export type SessionAskNeed = (typeof SESSION_ASK_NEEDS)[number];
 /** Where a repository's first lines came from: the saved record, an earlier run's draft that is newer than the record, the free scan, or nothing readable. */
 export const SESSION_STARTED_FROM = ["record", "draft", "scan", "none"] as const;
 /** How a repository's lines compare with what is saved: nothing saved yet, the same, or different. */
@@ -62,11 +66,16 @@ export const SESSION_HEADLINES = {
   none: "There are no repositories to get ready.",
   all: (total: number) => (total === 1 ? "The repository is ready." : `All ${total} repositories are ready.`),
   some: (ready: number, total: number) => `${ready} of ${total} ${total === 1 ? "repository is" : "repositories are"} ready.`,
+  /** Appended when repositories wait only for a package token: the run is finished for the rest, and tasks may start (those repositories are read and edited, never tested). */
+  needsToken: (count: number) => `${count} ${count === 1 ? "needs" : "need"} a package token, so tasks can start now and will read and edit ${count === 1 ? "it" : "them"}, never test ${count === 1 ? "it" : "them"}.`,
 } as const;
 
-const Ask = z.object({ kind: z.enum(SESSION_ASK_KINDS).catch("choice"), name: z.string().max(200).optional(), host: z.string().max(300).optional(), why: z.string().max(400).optional() }).passthrough();
+const Ask = z.object({
+  kind: z.enum(SESSION_ASK_KINDS).catch("choice"), name: z.string().max(200).optional(), host: z.string().max(300).optional(), why: z.string().max(400).optional(),
+  /** A package-token ask made by the run's own check: the npm scopes routed to the registry, and whether the token is missing, refused, or stored but not usable here. */
+  scopes: z.array(z.string().max(100)).max(8).optional().catch(undefined), detail: z.enum(SESSION_PACKAGE_KEY_DETAILS).optional().catch(undefined),
+}).passthrough();
 export type SessionAsk = z.infer<typeof Ask>;
-
 export const SessionReadinessSchema = z.object({ key: z.enum(SESSION_READINESS_KEYS).catch("not_started"), words: z.string(), detail: z.string() }).passthrough();
 export type SessionReadiness = z.infer<typeof SessionReadinessSchema>;
 
@@ -85,7 +94,13 @@ export const SessionRepoSchema = z.object({
   change: z.enum(SESSION_CHANGES).optional().catch(undefined),
   /** The earlier run this row was kept from (Continue): the repository was not run again. */
   carriedFrom: z.string().max(100).optional().catch(undefined),
+  /** SAVE: this draft was saved as `revision` (by `via`: Rovara itself when the repository was clean, or a person), so it is no longer waiting for a Save. */
+  saved: z.object({ revision: z.number().int().min(1), via: z.enum(["auto_save", "session"]).catch("session"), at: z.string() }).passthrough().optional().catch(undefined),
+  /** SAVE: what the AI changed against the repository's files, the scan or the saved revision, for a person to review before saving. Absent when it changed nothing. */
+  review: EnvironmentReviewSchema.optional().catch(undefined),
   asks: z.array(Ask).default([]),
+  /** What the repository waits for (a package token), with the person's skip. Derived from the row; absent when nothing is pending. */
+  pending: z.array(PendingSchema).default([]),
   notes: z.array(z.string()).default([]),
   aiCents: z.number().int().min(0).default(0),
 }).passthrough();
@@ -94,6 +109,8 @@ export type SessionRepo = z.infer<typeof SessionRepoSchema>;
 export const SessionSummarySchema = z.object({
   ready: z.number().int().min(0), worksWithLimits: z.number().int().min(0), needsYou: z.number().int().min(0), failed: z.number().int().min(0), notStarted: z.number().int().min(0), gettingReady: z.number().int().min(0),
   total: z.number().int().min(0), headline: z.string(),
+  /** How many repositories wait only for a package token (read and edited, never tested). */
+  needsToken: z.number().int().min(0).optional().catch(undefined),
 }).passthrough();
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 
@@ -148,6 +165,8 @@ export type EnvironmentRunView = z.infer<typeof EnvironmentRunViewSchema>;
 export const EnvironmentSessionStartRequestSchema = z.object({
   requestId: z.string().uuid(), repos: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u)).min(1).max(32).optional(),
   continueOf: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u).optional(), note: z.string().min(1).max(500).optional(),
+  /** With `continueOf` and `repos`: run ONLY the named repositories (Try again for one repository). Every other repository of the earlier run is kept as its row stands, whatever its state. Without it `repos` means "these always run" and Continue still runs every other repository that is not finished. */
+  only: z.literal(true).optional(),
 }).strict();
 export type EnvironmentSessionStartRequest = z.infer<typeof EnvironmentSessionStartRequestSchema>;
 export const EnvironmentSessionStartedSchema = z.object({
@@ -157,6 +176,10 @@ export const EnvironmentSessionStartedSchema = z.object({
 }).passthrough();
 export type EnvironmentSessionStarted = z.infer<typeof EnvironmentSessionStartedSchema>;
 export const EnvironmentSessionStopRequestSchema = z.object({ requestId: z.string().uuid() }).strict();
+/** `POST .../environment/session/skip`: the person chose to go on without a package token for one repository (`skipped: true`) or took that back (`false`). Kept per project and repository, for the run whose row says the repository waits for a token: a later run's row replaces it. */
+export const EnvironmentSessionSkipRequestSchema = z.object({ repo: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u), skipped: z.boolean() }).strict();
+export type EnvironmentSessionSkipRequest = z.infer<typeof EnvironmentSessionSkipRequestSchema>;
+export const EnvironmentSessionSkippedSchema = z.object({ repo: z.string(), skipped: z.boolean() }).passthrough();
 
 /** The commands the run ran, in order (the read-only Terminal): redacted, each with the last 4 KiB of its output. */
 export const EnvironmentSessionJournalSchema = z.object({
@@ -179,12 +202,15 @@ export function repoReadiness(input: { row?: { outcome?: string | undefined; ver
 }
 
 /** How many repositories stand how, and the headline, from the same readiness every repository's own words come from. ONE function: the run's read and the Environment's read both use it. */
-export function summaryOf(repos: ReadonlyArray<{ readiness: { key: string } }>): SessionSummary {
+export function summaryOf(repos: ReadonlyArray<{ readiness: { key: string }; reason?: string | undefined }>): SessionSummary {
   const count = (key: SessionReadinessKey): number => repos.filter((repo) => repo.readiness.key === key).length;
   const ready = count("ready");
   const total = repos.length;
-  const headline = total === 0 ? SESSION_HEADLINES.none : ready === total ? SESSION_HEADLINES.all(total) : SESSION_HEADLINES.some(ready, total);
-  return { ready, worksWithLimits: count("works_with_limits"), needsYou: count("needs_you"), failed: count("failed"), notStarted: count("not_started"), gettingReady: count("getting_ready"), total, headline };
+  // Repositories that wait only for a package token (they are not broken: read and edited, never tested). Said in the headline so "ready, N untested" is plain.
+  const needsToken = repos.filter((repo) => repo.readiness.key === "needs_you" && repo.reason === "needs_token").length;
+  const base = total === 0 ? SESSION_HEADLINES.none : ready === total ? SESSION_HEADLINES.all(total) : SESSION_HEADLINES.some(ready, total);
+  const headline = needsToken > 0 && total > 0 ? `${base} ${SESSION_HEADLINES.needsToken(needsToken)}` : base;
+  return { ready, worksWithLimits: count("works_with_limits"), needsYou: count("needs_you"), failed: count("failed"), notStarted: count("not_started"), gettingReady: count("getting_ready"), total, headline, ...(needsToken > 0 ? { needsToken } : {}) };
 }
 
 type ReportRepo = Pick<SessionRepo, "repo" | "readiness" | "outcome" | "reason" | "verified" | "asks" | "change"> & { draft?: { install?: ReadonlyArray<{ source?: unknown }>; checks?: ReadonlyArray<{ source?: unknown; result?: { status?: string } | undefined }> } | undefined };
@@ -218,7 +244,7 @@ function actionOf(repo: ReportRepo): z.infer<typeof SessionActionSchema> | undef
   const key = repo.readiness.key;
   if (key === "ready") return repo.change === "same_as_saved" ? undefined : act("save", SESSION_FIX_WORDS.save);
   const ask = repo.asks[0];
-  if (ask !== undefined) return act("ask", SESSION_ASK_WORDS[ask.kind]);
+  if (ask !== undefined) return act("ask", ask.kind === "token" && ask.detail !== undefined ? packageKeyWords(ask.detail, packageRegistryName(ask.host), ask.scopes ?? []) : SESSION_ASK_WORDS[ask.kind]);
   if (repo.reason === "needs_code_change") return act("code_change", SESSION_FIX_WORDS.code_change);
   if (repo.reason === "ai_not_set_up") return act("continue", SESSION_FIX_WORDS.ai);
   if (key === "not_started" || key === "getting_ready" || repo.reason === "run_budget_used") return act("continue", SESSION_FIX_WORDS.continue);
@@ -273,7 +299,7 @@ export const ENVIRONMENT_SESSION_EXAMPLE: EnvironmentRunView = {
   todos: [{ id: "scan", label: "Read each repository's own files and CI", state: "done" }, { id: "install:api", label: "Run the install lines of api", state: "done" }, { id: "verify:api", label: "Check api on a clean copy", state: "done" }, { id: "report", label: "Report what is ready", state: "done" }],
   repos: [{
     repo: "api", commit: "a".repeat(40), startedFrom: "scan", readiness: { key: "ready", words: SESSION_WORDS.ready.words, detail: SESSION_WORDS.ready.detail }, outcome: "ok", verified: true,
-    draft: { install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json" } }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "scan", detector: "node", file: "package.json" } }] }, asks: [], notes: [], aiCents: 0,
+    draft: { install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json" } }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "scan", detector: "node", file: "package.json" } }] }, asks: [], pending: [], notes: [], aiCents: 0,
   }],
   promptLocations: [], summary: { ready: 1, worksWithLimits: 0, needsYou: 0, failed: 0, notStarted: 0, gettingReady: 0, total: 1, headline: SESSION_HEADLINES.all(1) },
   report: { headline: SESSION_HEADLINES.all(1), validation: [{ repo: "api", install: "passed", checks: { passed: 0, failed: 0, slow: 0, notRun: 1, total: 1 }, cleanCopy: "checked", sources: "2 found in the repository's files" }], actionRequired: [{ repo: "api", fix: "save", words: SESSION_FIX_WORDS.save }] },

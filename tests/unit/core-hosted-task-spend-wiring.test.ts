@@ -104,7 +104,7 @@ describe("the broker's core root gives each company's flow a taskCapUsd that is 
 describe("the automatic fix reads the spend and cap a host wires", () => {
   it("treats a host without taskSpendUsd as nothing spent and asks the host's cap for the round", () => {
     const autofix = readFileSync(new URL("../../packages/broker/src/core/build-step/autofix.ts", import.meta.url), "utf8");
-    expect(autofix).toContain("deps.taskSpendUsd === undefined ? 0 : (await deps.taskSpendUsd(task.taskId)) ?? 0");
+    expect(autofix).toContain("deps.taskSpendUsd === undefined ? 0 : (await deps.taskSpendUsd(taskId)) ?? 0");
     expect(autofix).toContain("const capUsd = await autofixCapUsd(deps, task, config.capUsd);");
   });
 });

@@ -1,7 +1,7 @@
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { DigestSchema } from "./workflow-dependencies.js";
 import {
-  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
+  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
 } from "./rovara-code.js";
 import { INTENT_NOT_WAITING_MESSAGE } from "./errors.js";
 import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, workflowIsDesignReviewing } from "./design-review-state.js";
@@ -42,6 +42,50 @@ export const WORKFLOW_LEFTOVER_PROCESSES_MESSAGE = "couldn't stop the programs l
 
 /** The worker's one fixed reason when the checks' fresh dev container ran its setup and that changed the project's files: the checks are not run on code nobody wrote or reviewed. */
 export const WORKFLOW_SETUP_CHANGED_FILES_MESSAGE = "the dev container's setup changed the project's files";
+
+/**
+ * Why the worker could not take a snapshot of the code a task changed (read it, or commit it), one plain phrase per cause, keyed by the worker's fixed Git cause labels (worker/src/git-failure-cause.ts). The worker
+ * appends a phrase to its error message and the broker finds it there; no Git text, path or command is ever carried. A cause with no phrase here (`other`) is not named.
+ */
+export const CANDIDATE_CAPTURE_REASONS = {
+  "ignored-path": "a file Git ignores was in the way",
+  "beyond-symlink": "a link points outside the workspace",
+  "index-lock": "Git's index was locked",
+  "pathspec-no-match": "a file Git was asked to read was missing",
+  "bad-object": "part of the saved Git history was missing or damaged",
+  "no-space": "the disk was full",
+  "permission-denied": "Git was not allowed to read or write a file",
+  "ignore-check-failed": "Git could not check which files it ignores",
+  // A failure with no label of its own (REPORTS-FOLLOWUPS M7): one fixed phrase, never the failure's text.
+  "other": "of a problem AgentX could not name",
+} as const;
+export type CandidateCaptureCause = keyof typeof CANDIDATE_CAPTURE_REASONS;
+
+/** The phrase of `CANDIDATE_CAPTURE_REASONS` that a worker error text carries, if any. */
+export function candidateCaptureReasonIn(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : Object.values(CANDIDATE_CAPTURE_REASONS).find((phrase) => text.includes(phrase));
+}
+
+/** The start of every block reason `candidateCaptureBlockReason` makes. */
+export const CANDIDATE_CAPTURE_BLOCK_PREFIX = "AgentX couldn't capture the changed code because";
+
+/**
+ * What a task page says when the worker could not take a snapshot of the changed code, for a phrase of `CANDIDATE_CAPTURE_REASONS`. The worker has already repaired what it can and tried once more
+ * (worker/src/candidate-self-repair.ts), so only a person's Retry, or closing the task, is left.
+ */
+export const candidateCaptureBlockReason = (phrase: string): string => `${CANDIDATE_CAPTURE_BLOCK_PREFIX} ${phrase}. Retry, or close the task.`;
+
+/** Whether `reason` is exactly one of the block reasons `candidateCaptureBlockReason` makes (a fixed table sentence; never free text that merely starts the same way). */
+export function isCandidateCaptureBlockReason(reason: string | undefined): boolean {
+  return reason !== undefined && reason.startsWith(CANDIDATE_CAPTURE_BLOCK_PREFIX)
+    && Object.values(CANDIDATE_CAPTURE_REASONS).some((phrase) => reason === candidateCaptureBlockReason(phrase));
+}
+
+/** The block reason for a worker error text that carries one of the phrases; nothing when it carries none. */
+export function candidateCaptureBlockReasonIn(text: string | undefined): string | undefined {
+  const phrase = candidateCaptureReasonIn(text);
+  return phrase === undefined ? undefined : candidateCaptureBlockReason(phrase);
+}
 
 /** Shown to the owner when the code no longer descends from the commit the task started from. */
 export const WORKFLOW_HISTORY_REWRITTEN_MESSAGE = "The change history was rewritten past where this task started, so AgentX can't compare it. Ask for the change again in a new task.";
@@ -212,8 +256,21 @@ const STEP_RETRY_STAGES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "P
 export function workflowStepRetryOffered(workflow: { stage: string; state: string; blockReason?: string | undefined; revision: number }): boolean {
   if (workflow.state !== "BLOCKED" || !STEP_RETRY_STAGES.has(workflow.stage)) return false;
   if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason)) return false;
-  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) return false;
+  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed && !workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
   return Number.isSafeInteger(workflow.revision) && workflow.revision >= 1;
+}
+
+/**
+ * MARK-READY round 2: the blocks of the merge wait that a person's press lets Rovara go on from: the conflict ask ("Fix conflict"), a merge of the base that failed twice ("Try again"), and a CI fix that waited for a
+ * person ("Fix CI"). `retryBlockedStep` runs the matching `retryWorkflow...` and the next tracking pass starts the round. Every other block of the merge wait is a person's to resolve on the code host.
+ */
+export function workflowMergeWaitRetryOffered(blockReason: string | undefined): boolean {
+  return isBranchConflictAskReason(blockReason) || isBranchSyncGiveUpReason(blockReason) || isCiFixRetryReason(blockReason);
+}
+
+/** The label of the button for such a block (the conflict ask's is "Fix conflict"). */
+export function mergeWaitRetryLabel(blockReason: string | undefined): string | undefined {
+  return isBranchConflictAskReason(blockReason) ? "Fix conflict" : isBranchSyncGiveUpReason(blockReason) ? "Update the branch again" : isCiFixRetryReason(blockReason) ? "Fix CI" : undefined;
 }
 
 /**
@@ -2439,7 +2496,9 @@ export function workflowAutoFixCounts(decisions: readonly WorkflowDecision[]): W
 
 /** Block reasons only a person can resolve: sending the work back to coding never helps, so the broker never does it on its own. */
 function personOnlyBlock(blockReason: string | undefined): boolean {
+  // A snapshot the worker could not take, after it repaired what it can and tried again (REPORTS-FOLLOWUPS): new code does not fix it, and the same workspace gives the same answer, so a retry is a person's choice.
   return blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE || blockReason === WORKFLOW_BLOCK_REASONS.leftoverProcesses || blockReason === WORKFLOW_BLOCK_REASONS.setupChangedFiles
+    || isCandidateCaptureBlockReason(blockReason)
     || [WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX]
       .some((prefix) => blockReason?.startsWith(prefix) === true);
 }

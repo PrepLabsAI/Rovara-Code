@@ -37,7 +37,8 @@ function agentWorld(durable: boolean, task = caps.task) {
 async function productWorld(w: ReturnType<typeof agentWorld>, blocked?: Promise<void>, input = 2) {
   const kit = storeKit({ bedrockCheck: async (_cid, c) => ({ result: "ok", models: Object.fromEntries(Object.values(c.models).map(model => [model, "ready"])) }) });
   await kit.store.connect({ iss: claims.iss, cid: claims.cid, owner: PRODUCT_COMPANY_OWNER, requestId: crypto.randomUUID(), expectedRevision: 0, actor: admin, sourceId: "src_bedrock", provider: "bedrock", key: JSON.stringify({ scheme: "assume_role", roleArn: "arn:aws:iam::111111111111:role/RovaraBedrockInvoke-fixture", region: "us-west-2", models: { [alias]: id }, allowGlobal: false }) });
-  await kit.store.link({ iss: claims.iss, cid: claims.cid, owner: claims.pid, requestId: crypto.randomUUID(), expectedRevision: 0, actor: maintainer, sourceId: "src_link", companySourceId: "src_bedrock" });
+  // PRODUCT-AI S4: the project holds its OWN role (a second role; nothing is linked from the company).
+  await kit.store.connect({ iss: claims.iss, cid: claims.cid, owner: claims.pid, requestId: crypto.randomUUID(), expectedRevision: 0, actor: maintainer, sourceId: "src_bedrock", provider: "bedrock", key: JSON.stringify({ scheme: "assume_role", roleArn: "arn:aws:iam::111111111111:role/RovaraBedrockInvoke-fixtureproject", region: "us-west-2", models: { [alias]: id }, allowGlobal: false }) });
   const send = vi.fn(async () => { await blocked; return { status: 200, body: (async function* () { yield Buffer.from(JSON.stringify({ output: { message: { role: "assistant", content: [{ text: "hi" }] } }, stopReason: "end_turn", usage: { inputTokens: input, outputTokens: 1, totalTokens: input + 1 } })); })() }; });
   const g = await productGateway({ kit, connect: false, productMeter: w.product, overrides: { meter: w.agent, chargeReceipts: { source: (_c, _m, resolved) => resolved } }, bedrock: { sessions: { credentials: w.assumed, forget: () => undefined }, transport: () => send } });
   return { ...g, send, invoke: (tid: string, headers: Record<string, string> = {}) => productCall(g.deps, `/v1/product/bedrock/model/${encodeURIComponent(id)}/converse`, { messages: [{ role: "user", content: [{ text: "hello" }] }], inferenceConfig: { maxTokens: 10 } }, mint({ mdl: [alias], tid }), headers) };
@@ -62,28 +63,29 @@ for (const durable of [false, true]) {
     expect((await g.invoke("task_product_blocked")).status).toBe(422);
     expect(g.send).toHaveBeenCalledTimes(1); expect(w.send).toHaveBeenCalledTimes(1);
   });
-  it(`S1 four real product calls cannot bypass a live agent source slot (${durable})`, async () => {
+  it(`S1 a live agent call holds only the agent slot of its project: the product calls of that project are not told busy (${durable})`, async () => {
     const w = agentWorld(durable); const h = await w.agent.reserve({ scope, caps, estimateMicros: 10, customerSource: "bedrock_byo", routeClass: "agent" });
     expect(h.ok).toBe(true);
     const g = await productWorld(w); w.assumed.mockClear();
-    const results = await Promise.all(Array.from({ length: 4 }, (_, i) => g.invoke(`task_product_${i}`)));
-    expect(results.map(result => result.status)).toEqual([429, 429, 429, 429]);
-    expect(w.assumed).not.toHaveBeenCalled(); expect(g.send).not.toHaveBeenCalled();
-    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo"))?.inFlight).toBe(h.ok ? h.reservation.id : "");
+    expect((await g.invoke("task_product")).status).toBe(200);
+    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", scope.pid))?.inFlight).toBe(h.ok ? h.reservation.id : "");
+    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.inFlight).toBeUndefined();
   });
-  it(`S1 product hold owns the shared slot and settles one external-provider receipt (${durable})`, async () => {
+  it(`S1 a product hold owns its project's product slot and settles one external-provider receipt; the same project's agent calls and other projects' product calls are not blocked (${durable})`, async () => {
     const w = agentWorld(durable); let release!: () => void; const barrier = new Promise<void>(resolve => { release = resolve; });
     const g = await productWorld(w, barrier); const settled = vi.spyOn(w.product, "settleV2"), reserve = vi.spyOn(w.product, "reserve");
     const pending = g.invoke("task_product");
     try {
       await vi.waitFor(() => expect(g.send).toHaveBeenCalledTimes(1));
       expect(reserve.mock.calls[0]![0]).toMatchObject({ customerSource: "bedrock_byo", routeClass: "product", charge: { receipt: { billing: "external_provider", source: { id: "src_bedrock", provider: "bedrock" } } } });
-      expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(429);
+      expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.inFlight).toBe((reserve.mock.calls[0]![0] as { charge: { receipt: { callId: string } } }).charge.receipt.callId);
+      expect((await g.invoke("task_product_second")).status).toBe(429);
+      expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
     } finally { release(); }
     expect((await pending).status).toBe(200);
     expect(settled).toHaveBeenCalledTimes(1);
     expect(settled.mock.calls[0]![0].receipt).toMatchObject({ billing: "external_provider", source: { kind: "company_key", id: "src_bedrock", provider: "bedrock" }, amountMicros: { value: 4 }, billableMicros: { value: 0 } });
-    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo"))?.inFlight).toBeUndefined();
+    expect((await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "product", scope.pid))?.inFlight).toBeUndefined();
     expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
   });
   it(`S2 Bedrock-to-Anthropic review switch takes a new hold and enforces the task cap (${durable})`, async () => {

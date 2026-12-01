@@ -8,9 +8,9 @@ import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
-import { PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider, type ProductSourceResolution } from "./product-keys.js";
-import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
-import type { GatewayRoute, GatewaySink, ProductControl, ProductRouteResolver, RouteCall, RouteRefusal } from "./server.js";
+import type { ProductProvider, ProductSourceResolution } from "./product-keys.js";
+import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_SPENT_PATH, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
+import { ENDPOINT_BUSY, ENDPOINT_REFUSED, type GatewayRoute, type GatewaySink, type ProductControl, type ProductRouteResolver, type RouteCall, type RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
 import { EVAL_VERTEX_PLACEHOLDER, guardVertex, parseVertexPath, type VertexPath, type VertexTarget } from "./product-vertex.js";
 import { parseStoredVertexCredential } from "./product-vertex-credential.js";
@@ -21,8 +21,12 @@ import { parseBedrockConnect, type BedrockConnection } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS, type BedrockSessionSource } from "./bedrock-byo-sessions.js";
 import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrockUsageKind, guardBedrockProduct, parseBedrockProductPath, PRODUCT_BEDROCK_FEATURE, PRODUCT_BEDROCK_MODEL_NOT_ENABLED, PRODUCT_BEDROCK_NOT_CONNECTED, PRODUCT_BEDROCK_QUOTA, PRODUCT_BEDROCK_REFUSED, PRODUCT_BEDROCK_THROTTLED, type BedrockFamily, type BedrockProductPath } from "./product-bedrock.js";
 import { NotSentError } from "./provider.js";
-import { mountedWires, productWireOf, type ProductWire, type ProductWireTransports } from "./product-wires.js";
+import { mountedWires, productWireOf, PRODUCT_WIRES, type ProductWire, type ProductWireTransports } from "./product-wires.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
+import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
+import { parseEndpointConnect, type EndpointConnection, type EndpointModel } from "./endpoint-source.js";
+import { OpenAiUsageCollector } from "./learning-openai.js";
+import { guardEndpointProduct, PRODUCT_ENDPOINT_PATH } from "./product-endpoint.js";
 
 /** What the route needs from the product key store (ProductKeyStore implements it). */
 export interface ProductKeySource {
@@ -76,6 +80,12 @@ export interface ProductRouteOptions {
    * Without it `/v1/product/bedrock/...` is 404.
    */
   bedrock?: { sessions: BedrockSessionSource; transport(region: string, credentials: CredentialSource): ProviderTransport };
+  /**
+   * AI-STORES V3-3: a project's own OpenAI-compatible address (product-endpoint.ts, endpointRoute below). `transport` is the endpoint transport for ONE
+   * checked target (endpoint-source.ts createEndpointTransport with the answer passed through): DNS checked on every call, pinned, no redirect.
+   * Without it `/v1/product/endpoint/...` is 404.
+   */
+  endpoint?: { transport(target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string): ProviderTransport };
 }
 /**
  * Every provider's own row of max output tokens from the price snapshot (the provider passes through: openai, openrouter, anthropic, gemini,
@@ -86,9 +96,10 @@ export function productModelLimitsFrom(rows: { maxOutputTokens(provider: string,
   return { maxOutputTokens: (provider, model) => rows.maxOutputTokens(provider, model) };
 }
 /**
- * Product caps for a scope: the project's product caps (clamped by the product ceiling), with the product meter's OWN company month bounded
- * by the smaller of the company backend's monthly cap and the product ceiling (an unset ceiling is the fixed $50 default, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS). Used by the route and by the product meter's corrections.
- * Anything unreadable or a company with no monthly cap answers caps that validCaps refuses (503, nothing held or sent).
+ * Product caps for a scope: the project's product caps (its own or the $50 per-project default, clamped by the product ceiling). The product meter's OWN
+ * company month row carries a cap ONLY when an admin set the product ceiling (then the smaller of the company backend's monthly cap and the ceiling);
+ * with none set the row counts spend and has no cap (AI-STORES V3-2: no company default for app AI). Used by the route and by the product meter's corrections.
+ * Anything unreadable or a company with no monthly cap answers caps that validCaps refuses (503, nothing held or sent): the company's settings row still gates every call.
  * PRODUCT-AI S2 (owner 2026-11-29, supersedes DEC 228c for product spend): the company's coding month does NOT include app-test AI, so these caps carry
  * no `combinedCompanyMonth`: the product meter takes no row of the agent meter (Meter.combinedCompanyRow false).
  */
@@ -98,7 +109,7 @@ export function createProductCaps(keys: ProductKeySource, companyCaps: CapsSourc
       const company = await companyCaps.capsFor(scope, signal);
       if (!validCaps(company) || company.companyMonth === undefined) return UNAVAILABLE_CAPS;
       const product = await keys.capsFor(scope.iss, scope.cid, scope.pid);
-      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, companyMonth: Math.min(company.companyMonth, product.companyMonthMicros ?? PRODUCT_DEFAULT_COMPANY_MONTH_MICROS) };
+      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, ...(product.companyMonthMicros === undefined ? {} : { companyMonth: Math.min(company.companyMonth, product.companyMonthMicros) }) };
     },
   };
 }
@@ -116,8 +127,8 @@ function chargeSourceOf(wire: ProductWire | undefined, resolution: ProductSource
   if (wire !== undefined) return resolution === undefined ? undefined : own(resolution.sourceId, wire.label, wire.priced, resolution.versionId);
   return bedrockRow === undefined ? undefined : own(bedrockRow.sourceId, "Product Bedrock", "bedrock", bedrockRow.versionId);
 }
-/** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and, except Bedrock's older company link (removed with the store's `link`, S4), this project's own. */
-const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || (provider !== "bedrock" && resolution.owner !== project);
+/** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and this project's own (the store's `resolve` returns nothing else since S4; this is the second lock). */
+const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || resolution.owner !== project;
 /** A provider's non-2xx answer other than a refused key (401/403) and Bedrock's own: nothing generated costs nothing; an overload or an unknown failure after the send is charged as for every provider. */
 function plainFailure(provider: ProductProvider, status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } {
   const free = (refusal: RouteRefusal) => ({ charged: false, refusal });
@@ -172,14 +183,14 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   const bedrockOn = options.bedrock !== undefined;
   const wires = mountedWires(options.transports, options.openRouter);
   /**
-   * The providers an eval STAGE can run on: "connected" for the stage hold. The plain-token wires are left out until S3 gives them eval rows: their calls
-   * are 404 under a stage scope, so a project with only such a key must not open (and hold budget for) a stage nothing can use.
+   * The providers an eval STAGE can run on: "connected" for the stage hold. A plain-token wire counts once it is mounted (PRODUCT-AI S3 gave OpenAI, OpenRouter and Anthropic their eval rows): the worker sends
+   * their calls unscoped, one at a time, as Bedrock's are, so a project with only such a key may open a stage.
    */
-  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : [])];
+  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...new Set(PRODUCT_WIRES.filter((w) => wires.has(w.id)).map((w) => w.provider))];
   options.evalStages?.bind({
     meter: options.meter,
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },
-    // A project with any served source counts: its own key or role (a Bedrock link to the company's saved role still resolves until S4: resolve answers a link only while the company's source is current).
+    // A project with any served source counts: its own key or role (the store resolves only the project's own source; an old link record reads as not set up, PRODUCT-AI S4).
     connected: async (claims) => { for (const provider of served) if ((await options.keys.resolve(claims.iss, claims.cid, claims.pid, provider)) !== undefined) return true; return false; },
     blocked: (claims) => options.overrun.isBlocked(claims.iss, claims.cid, claims.tid),
     block: (claims) => options.overrun.block(claims.iss, claims.cid, claims.tid),
@@ -208,7 +219,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     return { row, target: { projectId: credential.projectId, location: credential.location }, token: minted.token };
   }
   /**
-   * Bedrock admission, before any hold: the project's own connection, or the company's one it links to (resolve), opened and parsed
+   * Bedrock admission, before any hold: the project's own connection (resolve answers only the project's own source), opened and parsed
    * as the store sealed it. Nothing is held or sent when it is missing or unreadable; the model and the operation are checked by the
    * guard against what the company picked.
    */
@@ -234,12 +245,12 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     const wire = productWireOf(path, query, wires);
     return wire === undefined ? undefined : { wire, provider: wire.provider };
   };
-  return {
+  return withEndpointRoute({
     caps: productCaps,
     // The maintenance pass releases expired stages from here when startServe is not given them separately.
     ...(options.evalStages === undefined ? {} : { evalStages: options.evalStages }),
     route(path, query, headers): GatewayRoute | ProductControl | undefined {
-      if (path === EVAL_HOLD_PATH || path === EVAL_RELEASE_PATH) return query === "" ? options.evalStages?.control(path) : undefined;
+      if (path === EVAL_HOLD_PATH || path === EVAL_RELEASE_PATH || path === EVAL_SPENT_PATH) return query === "" ? options.evalStages?.control(path) : undefined;
       const named = classify(path, query);
       if (named === undefined) return undefined;
       const { parsed, vertexPath, bedrockPath, wire, provider } = named;
@@ -296,8 +307,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
           } catch { return unavailable; }
           if (resolution === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
           // Company coding keys are NEVER borrowed (owner 2026-11-29): a source that is not this project's own (another owner, such as the company's
-          // `_learning` or `_company` documents) or is another provider's is answered as "nothing connected", and its key is never opened. Bedrock's
-          // company link is the one older path, removed with the store's `link` (S4).
+          // `_learning` or `_company` documents) or is another provider's is answered as "nothing connected", and its key is never opened (the store's `resolve`
+          // already answers only the project's own source since S4; this is the second lock).
           if (notTheProjectsOwn(resolution, provider, claims.pid)) { resolution = undefined; return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP }; }
           if (scopeId !== undefined && stages !== undefined) {
             // Missing, another company's, another project's or another task's stage: one answer.
@@ -400,5 +411,92 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         events: { sink: (real: GatewaySink) => { const out = new EvalEventSink(real); return Object.assign(out, { finish: (outcome: { completed: boolean; code?: string }) => out.close(outcome, callMeter?.settled()) }); } },
       };
     },
+  }, options, productCaps);
+}
+
+// ---- A project's own OpenAI-compatible address (AI-STORES V3-3) --------------------------------------------------------------
+/** Mounts the endpoint path in front of the route table: only when the install gave a transport, only POST path with no query and no eval scope (an endpoint call is never a stage call). */
+function withEndpointRoute<R extends ProductRouteResolver>(base: R, options: ProductRouteOptions, productCaps: CapsSource): R {
+  const mounted = options.endpoint;
+  if (mounted === undefined) return base;
+  const route: ProductRouteResolver["route"] = (path, query, headers) => {
+    if (path !== PRODUCT_ENDPOINT_PATH) return base.route(path, query, headers);
+    return query === "" && headers?.[EVAL_SCOPE_HEADER] === undefined ? endpointRoute(options, mounted, productCaps) : undefined;
+  };
+  return { ...base, route };
+}
+type EndpointState = { connection: EndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: EndpointModel; refused?: "address" | "busy" };
+/**
+ * The project's own address, before any hold: the sealed connection (resolve answers only the project's own source), opened and parsed as the store sealed
+ * it, and its address checked again by the same rules as at save (a refused address answers the fixed words, free). The name's DNS is checked per call by
+ * the transport. Nothing is held or sent when it is missing or unreadable.
+ */
+async function admitEndpoint(options: ProductRouteOptions, mounted: NonNullable<ProductRouteOptions["endpoint"]>, claims: TaskClaims, resolution: ProductSourceResolution): Promise<RouteRefusal | EndpointState> {
+  let text: string | undefined;
+  try { text = await options.keys.useKey(claims.iss, claims.cid, resolution); } catch { return unavailable; }
+  if (text === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
+  const connection = parseEndpointConnect(text);
+  if (connection === undefined) return unavailable;
+  const target = endpointTarget(connection.baseUrl);
+  if (target === undefined) return ENDPOINT_REFUSED;
+  const state = { connection, target } as EndpointState;
+  state.transport = mounted.transport(target, (reason) => { state.refused = reason; }, claims.cid, claims.pid);
+  return state;
+}
+/**
+ * One endpoint call's route (a fresh one per request, like the others): the same money core, meter, caps and words as the plain-token wires, on the
+ * project's OWN source only; the address and key stay in this call's memory. A model that stands for a catalog model is priced and logged as it
+ * (as the agent route's endpoint is); a typed price rides on the checked call.
+ */
+function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<ProductRouteOptions["endpoint"]>, productCaps: CapsSource): GatewayRoute {
+  let resolution: ProductSourceResolution | undefined;
+  let admitted: TaskClaims | undefined;
+  let state: EndpointState | undefined;
+  return {
+    get provider() { return state?.model?.catalog?.provider ?? "endpoint"; },
+    product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
+    // Every endpoint call is on the project's own saved key: checked after the call (spend-first).
+    get ownKey() { return resolution === undefined ? undefined : true as const; },
+    get chargeSource() { return resolution === undefined ? undefined : { source: { kind: "company_key" as const, id: resolution.sourceId, name: "Product endpoint", provider: "endpoint", connectionRevision: resolution.versionId }, billing: "external_provider" as const }; },
+    async admit(claims) {
+      admitted = claims;
+      try {
+        if (await options.overrun.isBlocked(claims.iss, claims.cid, claims.tid)) return { ok: false, status: 422, code: "budget_exceeded", message: PRODUCT_OVER_BY_ONE_CALL };
+        resolution = await options.keys.resolve(claims.iss, claims.cid, claims.pid, "endpoint");
+      } catch { return unavailable; }
+      if (resolution === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
+      // Company coding keys are never borrowed: only this project's own endpoint source (the store's `resolve` answers nothing else; this is the second lock).
+      if (notTheProjectsOwn(resolution, "endpoint", claims.pid)) { resolution = undefined; return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP }; }
+      const opened = await admitEndpoint(options, mounted, claims, resolution);
+      if ("ok" in opened) return opened;
+      state = opened;
+      return undefined;
+    },
+    guard(bytes, headers) {
+      if (state === undefined) return unavailableGuard;
+      const checked = guardEndpointProduct(bytes, headers, state.connection, state.target, options.modelLimits);
+      if (checked.ok) state.model = checked.registered;
+      return checked;
+    },
+    scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid }),
+    async caps(scope, _claims, signal): Promise<Caps | RouteRefusal> {
+      if (resolution === undefined || !separateCap(options.meter)) return unavailable;
+      return productCaps.capsFor(scope, signal);
+    },
+    // The key was opened with the address at admission (one sealed secret); an empty answer is "not sent" ($0).
+    async key() { return state?.connection.key ?? ""; },
+    transport: async (request) => { if (state === undefined) throw new NotSentError(); return state.transport(request); },
+    usage: () => new OpenAiUsageCollector("openai"),
+    failureBody: true,
+    // The address's own refusals (its DNS answered an address the guard refuses, or too many resolutions at once): nothing was sent, in fixed words that never repeat the address.
+    notSent: () => state?.refused === "address" ? ENDPOINT_REFUSED : state?.refused === "busy" ? ENDPOINT_BUSY : undefined,
+    providerFailure(status, body) {
+      if (status === 401 || status === 403) {
+        if (resolution !== undefined && admitted !== undefined) void options.keys.recordWarning(admitted.iss, admitted.cid, resolution, status).catch(() => undefined);
+        return { charged: false, refusal: { ok: false, status: 502, code: "product_key_refused", message: PRODUCT_KEY_REFUSED } };
+      }
+      return plainFailure("endpoint", status, body);
+    },
+    async overReservation(claims) { await options.overrun.block(claims.iss, claims.cid, claims.tid); },
   };
 }

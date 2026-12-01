@@ -106,13 +106,13 @@ it.each(
   expect(receipt).toMatchObject({ status: expected > held ? "estimated" : "awaiting_usage", amountMicros: { state: "available", value: expected } });
   expect(receipt.usage).toMatchObject({ state: "available", value: { cacheWriteUnknown: 1 } });
   // ... and the ROUTE IS REFUSED afterwards (the durable source stop), with no second call sent.
-  expect(await meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent")).toMatchObject({ stopped: true });
+  expect(await meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid)).toMatchObject({ stopped: true });
   expect((await call(w.deps, body, token)).status).toBeGreaterThanOrEqual(400);
   expect(transport).toHaveBeenCalledTimes(1);
  } else {
   expect(stream ? result.destroyed : result.status === 200).toBe(stream ? false : true);
   expect(receipt.status === "final" || debit <= held / 1_000_000).toBe(true);
-  expect((await meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent"))?.stopped ?? false).toBe(debit * 1_000_000 > held);
+  expect((await meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid))?.stopped ?? false).toBe(debit * 1_000_000 > held);
  }
  void scope; void caps;
 });

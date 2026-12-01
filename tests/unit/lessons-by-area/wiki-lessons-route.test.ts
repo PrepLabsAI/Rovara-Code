@@ -6,7 +6,7 @@ import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-d
 import { createWikiStore } from "../../../packages/broker/src/core/wiki/store.js";
 import { modulePageId } from "../../../packages/broker/src/core/wiki-build/plan.js";
 import { isWikiPath, routeHostedWiki, type HostedWikiWiring } from "../../../packages/broker/src/core-host/wiki-routes.js";
-import type { SetupRunStanding } from "../../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../../packages/broker/src/core-host/standing.js";
 import type { LoadDeps } from "../../../packages/broker/src/lessons/load.js";
 import { InMemoryLessonStore } from "../../../packages/broker/src/lessons/store.js";
 import type { Lesson } from "../../../packages/broker/src/lessons/types.js";

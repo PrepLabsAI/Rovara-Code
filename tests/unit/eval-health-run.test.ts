@@ -7,8 +7,7 @@ import { EVAL_HEALTH_MAX_AGE_MS, EVAL_HEALTH_RUN_MAX_MS, EvalHealthResultBodySch
 import { deliverEvalHealthPlan, recordEvalHealthResult, startEvalHealthRun, type EvalHealthRunDeps } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";
 import { evalHealthKeyOf } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";
 import { evalHealthRequestKey, readEvalHealthRow, readEvalHealthView, requestEvalHealthCheck } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
-import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { createEvalPlanSources } from "../../packages/broker/src/core/setup-agent/eval-plan-source.js";
+import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
 import { A, CAP, NOW, ROLES, filesOf, company, person, project, reportOf, type Role } from "../support/eval-card-world.js";
 
 import { handleEvalPlanDelivery } from "../../packages/broker/src/core/proof/eval-plan-delivery.js";
@@ -285,9 +284,6 @@ describe("the result", () => {
     expect(await w.row()).toMatchObject({ state: "finished", result: { questionCount: 2, passedAnswers: 4, totalAnswers: 6, differing: 1, saved: true, reused: false, cases: [{ id: "q1", passes: 3 }, { id: "q2", passes: 1 }] } });
     expect(await w.cache().readMeasurement!(parts)).toBe("idle");
     expect(w.audits.map(a => a.action)).toEqual(["eval.health_claimed", "eval.health_finished"]);
-    // The card shows it.
-    const card = await readEvalCard({ store: w.w.store, companyId: A, members: w.w.members, monthlyCap: async () => CAP, healthRuns: true, now: () => w.clock.now }, project, person(A, "admin"));
-    expect(card.health).toMatchObject({ state: "finished", result: { questionCount: 2, cases: [{ id: "q1", passes: 3 }, { id: "q2", passes: 1 }] } });
   });
   it("is checked against the broker's own plan: wrong, missing, extra or repeated questions, wrong sample counts and a wrong case count keep nothing", async () => {
     const bad: Array<[string, unknown]> = [

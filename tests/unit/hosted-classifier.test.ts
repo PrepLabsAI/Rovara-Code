@@ -14,7 +14,7 @@ import { ANSWERS_PAUSE_HEADER, hostedAnswersModel } from "../../packages/broker/
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
 import { START_ROUTER_CEILING_CENTS, START_ROUTER_MAX_OUTPUT_TOKENS, createModelStartRouter, hostedStartRoute } from "../../packages/broker/src/core/answers/model-start-router.js";
 import { AnswerModelRefused, type AnswerModel, type AnswerModelTurn } from "../../packages/broker/src/core/answers/ports.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 
 const A = "org_hcaaaaaaaaaaaaaaaaaa" as OrgId;
 const B = "org_hcbbbbbbbbbbbbbbbbbb" as OrgId;

@@ -15,7 +15,7 @@ import {
 } from "../../packages/broker/src/aws/core-engine-root.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { CORE_APP_UNAVAILABLE } from "../../packages/broker/src/aws/core-app-routes.js";
-import { SETUP_RUN_NOT_ALLOWED } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { SETUP_RUN_NOT_ALLOWED } from "../../packages/broker/src/core-host/standing.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { adminCall, createAdminBroker } from "../support/admin-broker.js";
 

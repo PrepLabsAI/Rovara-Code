@@ -1,16 +1,13 @@
-// L4-E12 (E2, DEC 254zzz55 N6): the free dry run's dependency list on the broker's side. It arrives through the setup run's EXISTING callback (`eval_dry_run`), is kept once per company and project (the newest run's), is read only at
+// L4-E12 (E2, DEC 254zzz55 N6): the free dry run's dependency list on the broker's side. It used to arrive through the setup run's callback (`eval_dry_run`, gone with the old run); the writer stays and is called directly here. It is kept once per company and project (the newest run's), is read only at
 // the caller's own company's key, and is shown through the TH1 words. Two-company cases, a fixed-words refusal, and the hosted wiring.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   EVAL_TEST_SERVICES_OFF_WORDS, EvalDependencyListSchema, evalBlockedReachClause, evalDependencyListToBlockedReach, evalDependencyListWords, type EvalDependencyList,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
-import { EVAL_DEPENDENCY_LIST_ENTITY, evalDependencyListKey, readEvalDependencyList } from "../../packages/broker/src/core/setup-agent/eval-dependency-list.js";
-import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { EVAL_DEPENDENCY_LIST_ENTITY, evalDependencyListKey, evalReachesView, readEvalDependencyList, recordEvalDependencyList } from "../../packages/broker/src/core/eval-plan/eval-dependency-list.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { workspaceKey, } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { taskKey } from "../../packages/broker/src/developer/task-records.js";
@@ -37,7 +34,8 @@ async function world(companyId: string, store = new MemoryDocumentStore()) {
   await store.put({ item: { ...setupAgentKey(companyId, project), entityType: "SETUP_AGENT", taskId } });
   const operation = { kind: "task", workflowMode: "SETUP_AGENT", status: "RUNNING", workspaceId, companyId };
   const logs: Array<{ event: string; reason?: string }> = [];
-  const callback = (body: unknown, op: object = operation, as = companyId) => handleSetupAgentCallback({ store, companyId: as, now: () => NOW, log: (e) => logs.push(e) }, op as never, body);
+  // SETUP-AGENT-REMOVAL: the worker's `eval_dry_run` callback kind is gone with the old run; the writer is what is tested, called as the callback used to call it.
+  const callback = (body: { kind: string; list?: unknown }, as: string = companyId) => recordEvalDependencyList({ store, now: () => NOW, log: (e) => logs.push(e) }, { orgId: as, project, taskId }, body.list);
   return { store, taskId, workspaceId, operation, logs, callback };
 }
 
@@ -80,7 +78,7 @@ describe("the contract: the list and its words", () => {
   });
 });
 
-describe("the list through the setup run's existing callback", () => {
+describe("the list as the old callback kept it", () => {
   it("keeps the list under the run's company and project, and the newest run's list replaces the older one", async () => {
     const w = await world(A);
     expect(await w.callback({ kind: "eval_dry_run", list: LIST })).toEqual({ recorded: true });
@@ -132,32 +130,22 @@ describe("two companies: the list never crosses", () => {
   });
 });
 
-describe("what a page shows: the TH1 words, and 'test services are off' read from the install NOW", () => {
 
-  it("the hosted card carries `reaches`, only this company's, and the off words follow the host's switch", async () => {
+describe("what a page shows: the TH1 words, and 'test services are off' read from the install NOW", () => {
+  it("`reaches` is this company's only, and the off words follow the switch given (the card that carried it is gone; the view stays until the eval remainder slice)", async () => {
     const w = await world(A);
     const b = await world(B, w.store);
     await w.callback({ kind: "eval_dry_run", list: LIST });
-    const principal = { companyId: A, personId: "p", provider: "test", displayName: "p", roles: [] };
-    const card = await readEvalCard({ store: w.store, companyId: A, testServicesOff: () => true }, project, principal);
-    expect(card.reaches?.words).toContain("a database (port 5432)");
-    expect(card.reaches?.words).toContain(EVAL_TEST_SERVICES_OFF_WORDS);
-    const on = await readEvalCard({ store: w.store, companyId: A, testServicesOff: () => false }, project, principal);
-    expect(on.reaches?.words).not.toContain("Test services");
-    // no switch given: read as on
-    expect((await readEvalCard({ store: w.store, companyId: A }, project, principal)).reaches?.words).not.toContain("Test services");
-    // a switch that throws reads as on, never fails the card
-    expect((await readEvalCard({ store: w.store, companyId: A, testServicesOff: () => { throw new Error("x"); } }, project, principal)).reaches).toBeDefined();
-    // B's card has none
-    expect((await readEvalCard({ store: b.store, companyId: B, testServicesOff: () => true }, project, { ...principal, companyId: B })).reaches).toBeUndefined();
-    // a project that has no dry run has none
-    expect((await readEvalCard({ store: w.store, companyId: A }, "other-project", principal)).reaches).toBeUndefined();
+    const off = await evalReachesView({ store: w.store, companyId: A }, project, { servicesOff: true });
+    expect(off?.words).toContain("a database (port 5432)");
+    expect(off?.words).toContain(EVAL_TEST_SERVICES_OFF_WORDS);
+    expect((await evalReachesView({ store: w.store, companyId: A }, project, { servicesOff: false }))?.words).not.toContain("Test services");
+    expect(await evalReachesView({ store: b.store, companyId: B }, project, { servicesOff: true })).toBeUndefined();
+    expect(await evalReachesView({ store: w.store, companyId: A }, "other-project", { servicesOff: false })).toBeUndefined();
   });
 });
 
 describe("hosted wiring", () => {
-  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-
   it("hosted: test services count as off unless the operator set TestServiceImages=mirrored and the switch is on (the same rule that starts them on the workers)", () => {
     const off = (env: Record<string, string>) => !hostedWorkersRunTestServices(env);
     expect(off({})).toBe(true);
@@ -165,11 +153,6 @@ describe("hosted wiring", () => {
     expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "mirrored" })).toBe(false);
     expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "mirrored", ROVARA_TEST_SERVICES: "0" })).toBe(true);
     expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "Mirrored" })).toBe(true);
-  });
-
-  it("hosted: the deployed root hands the card that very rule, and the route passes it on (source pins: a root that forgot it would say nothing)", () => {
-    expect(read("packages/broker/src/aws/core-engine-root.ts")).toMatch(/testServicesOff: \(\) => !hostedWorkersRunTestServices\(env\),/u);
-    expect(read("packages/broker/src/core-host/setup-run-routes.ts")).toMatch(/healthRuns: input\.wiring\.eval\.healthRuns, testServicesOff: input\.wiring\.eval\.testServicesOff, now: input\.now/u);
   });
 
   it("the install's own switch (testServicesEnabled): on unless turned off or the images are unavailable", () => {

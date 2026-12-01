@@ -26,14 +26,16 @@
 //   round Not run" all apply) but not its dollars. The hold's own cost is released unspent. The words for a person: "counted by the company's gateway cap".
 // - No header, token, provider word or error text leaves this file: faults are fixed words.
 import {
-  MODEL_EGRESS_CLASSES, MODEL_EGRESS_REFUSALS, parseModelEgressFrame, refusalResponse, sanitizeResponseHeaders,
-  type ModelEgress, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
+  MODEL_EGRESS_CLASSES, MODEL_EGRESS_REFUSALS, PRODUCT_PLAIN_ROWS, parseModelEgressFrame, productFamilyOf, productPlainOf, refusalResponse, sanitizeResponseHeaders,
+  type ModelEgress, type ModelEgressEvent, type ModelEgressFamily, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
 } from "@agentx/contracts";
 import { createProductGatewayEgress } from "../product-gateway-egress.js";
 import type { EvalModelAccess, EvalModelHold } from "./eval-model-access.js";
 
 export const EVAL_GATEWAY_HOLD_PATH = "/v1/product/eval/hold";
 export const EVAL_GATEWAY_RELEASE_PATH = "/v1/product/eval/release";
+/** PRODUCT-AI S3 round 2: what this task has settled on the product meter (read before each unscoped call, so the stage stops at its approved dollars). */
+export const EVAL_GATEWAY_SPENT_PATH = "/v1/product/eval/spent";
 export const EVAL_GATEWAY_GEMINI_PREFIX = "/v1/product/gemini";
 export const EVAL_GATEWAY_VERTEX_PREFIX = "/v1/product/vertex";
 export const EVAL_GATEWAY_SCOPE_HEADER = "x-rovara-eval-scope";
@@ -80,6 +82,24 @@ const whole = (n: unknown): n is number => typeof n === "number" && Number.isSaf
 const positive = (n: unknown, fallback: number): number => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : fallback);
 const rec = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : undefined);
 
+/** A settle that is not ok, or that passed its reservation, stops the stage: the round is Not run, and no call queued behind it goes out. */
+const stopsStage = (settle: ModelEgressSettle): boolean => settle.class !== "ok" || settle.overrun === true;
+/**
+ * PRODUCT-AI S3 round 2 (F2): the dollar line of an unscoped lane. `read` answers what the task has settled on the gateway's product meter (a whole number of micros) or anything else for "could not read". Each call asks first: the stage may go on only while
+ * what was spent since the FIRST read, plus the dearest single call seen so far, stays under the approved dollars. An unreadable answer is a stop, never a guess.
+ */
+function approvedDollarsGuard(read: () => Promise<unknown>, approved: number): () => Promise<boolean> {
+  let first: number | undefined; let last: number | undefined; let dearest = 0;
+  return async () => {
+    const now = await read();
+    if (!whole(now)) return false;
+    first ??= now;
+    if (last !== undefined) dearest = Math.max(dearest, now - last);
+    last = now;
+    return now - first + dearest < approved;
+  };
+}
+
 /** The gateway's base: https, or http only to this machine (tests, a local gateway); no credentials, query or fragment. */
 function gatewayBase(raw: string): string {
   let url: URL | undefined;
@@ -110,7 +130,7 @@ async function boundedText(response: Response, limit: number): Promise<string | 
 async function discard(response: Response): Promise<void> { try { await response.body?.cancel(); } catch { /* nothing to read */ } }
 
 /** One of the adapter's own refusals as events: a head with the fixed refusal answer, its body, and a settle at cost 0. Nothing was sent. */
-function* ownRefusal(word: Extract<ModelEgressRefusal, "cap" | "not_allowed" | "not_found">, family: "gemini" | "vertex" | "bedrock" = "gemini"): Generator<ModelEgressEvent> {
+function* ownRefusal(word: Extract<ModelEgressRefusal, "cap" | "not_allowed" | "not_found">, family: ModelEgressFamily = "gemini"): Generator<ModelEgressEvent> {
   const answer = refusalResponse(family, word);
   yield { kind: "head", status: answer.status, headers: answer.headers };
   yield { kind: "chunk", bytes: answer.body };
@@ -151,6 +171,15 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
   const transport = options.fetch ?? fetch;
   // RF-5: the Bedrock product route of the same gateway, with the same task token source and transport. Made once; it never sees the stage's scope.
   const bedrockEgress = createProductGatewayEgress({ gatewayUrl: base, family: "bedrock", tokenSource, fetch: transport });
+  // PRODUCT-AI S3: the plain-token rows (OpenAI, OpenRouter, Anthropic) go the same way: one egress per row (its own paths, queries and gateway path from the product family table), no scope header, one call at a time.
+  const plainEgress = new Map(PRODUCT_PLAIN_ROWS.map((row) => [row as string, createProductGatewayEgress({ gatewayUrl: base, family: row, tokenSource, fetch: transport })] as const));
+  /** The unscoped lane a frame takes, or undefined for the stage's own route. A plain-token row's frames are named by their ROW (OpenAI and OpenRouter share their paths); Bedrock's by the path's own shape (RF-5). */
+  const laneOf = (frame: unknown): { readonly egress: ModelEgress; readonly wire: ModelEgressFamily } | undefined => {
+    const row = rec(frame)?.["row"];
+    const plain = productPlainOf(row) === undefined ? undefined : plainEgress.get(row as string);
+    if (plain !== undefined) return { egress: plain, wire: productFamilyOf(row)?.wire ?? "gemini" };
+    return BEDROCK_PATH.test(String(rec(frame)?.["path"])) ? { egress: bedrockEgress, wire: "bedrock" } : undefined;
+  };
   const controlTimeoutMs = positive(options.controlTimeoutMs, EVAL_GATEWAY_CONTROL_TIMEOUT_MS);
   const streamLimit = positive(options.streamBytes, EVAL_GATEWAY_STREAM_BYTES);
   const token = async (): Promise<string | undefined> => {
@@ -203,28 +232,46 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
   function stageHold(scope: string, heldCalls: number, heldCost: number): EvalModelHold {
     const handle = Object.freeze({}) as unknown as ModelEgressScope;
     let forwarded = 0; let known = 0; let unknown = false; let stopped = false; let released = false; let open = 0;
+    // PRODUCT-AI S3 round 3 (M1): the stage's own (scoped) calls are charged by the stage's hold, so a lost cost there keeps the whole hold (`unknown`). An unscoped lane call (Bedrock, the plain-token rows) is charged by the gateway
+    // itself, spend-first, on the real rows: a lost one only STOPS the stage. Reporting it as unknown would make the gateway book the whole approved hold again on top of the real spend.
+    let scopedForwarded = 0; let laneUsed = false;
     const lost = (): EvalGatewayUnknownCost => { unknown = true; return new EvalGatewayUnknownCost(); };
+    const laneLost = (): EvalGatewayUnknownCost => { stopped = true; return new EvalGatewayUnknownCost(); };
 
-    // RF-5: Bedrock calls go one at a time (the gateway admits one call in flight per company and source; a second at once would read `busy`, which is a cap refusal and would make the round Not run).
-    let bedrockTurn: Promise<void> = Promise.resolve();
-    /** One Bedrock product call, outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), the same unknown-cost rule (no settle: unknown), and the settle's cost (0) is added to the known spend. */
-    async function* bedrockCall(input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
-      if (released || stopped || unknown || forwarded >= heldCalls || known >= heldCost) { yield* ownRefusal("cap", "bedrock"); return; }
-      forwarded++; open++;
+    // RF-5: Bedrock calls (and, PRODUCT-AI S3, the plain-token rows') go one at a time (the gateway admits one call in flight per company and source; a second at once would read `busy`, which is a cap refusal and would make the round Not run).
+    let laneTurn: Promise<void> = Promise.resolve();
+    // PRODUCT-AI S3 round 2 (F2): these calls carry no stage scope and settle cost 0 here, so the approved dollars are enforced by reading what the task has really settled on the gateway's product meter before each call: the stage
+    // stops before a call that could take it past the approved amount (what was spent since the first read, plus the dearest single call seen so far). A read that fails or is malformed is a stop (nothing was sent), never a guess.
+    const fitsApprovedDollars = approvedDollarsGuard(async () => {
+      const apiKey = await token();
+      if (apiKey === undefined) return undefined;
+      try { return (await control(EVAL_GATEWAY_SPENT_PATH, {}, apiKey))?.["costMicros"]; } catch { return undefined; }
+    }, heldCost);
+    /** The stage's second lines (#704): released, stopped, a lost cost, or the known spend at the held cost. Asked again right before anything is sent. */
+    const closed = (): boolean => released || stopped || unknown || known >= heldCost;
+    const canSend = async (): Promise<boolean> => !closed() && await fitsApprovedDollars() && !closed();
+    /** One unscoped product call (Bedrock, OpenAI, OpenRouter, Anthropic), outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), checked again AFTER waiting for the previous call and after the dollar read (a queued call never goes out behind a lost cost or a release), the same unknown-cost rule (no settle: unknown), and a non-ok or overrun settle stops the stage. */
+    async function* laneCall(lane: { readonly egress: ModelEgress; readonly wire: ModelEgressFamily }, input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
+      if (closed() || forwarded >= heldCalls) { yield* ownRefusal("cap", lane.wire); return; }
+      forwarded++; laneUsed = true;
       let delivered = false;
-      const before = bedrockTurn;
+      const before = laneTurn;
       let next!: () => void;
-      bedrockTurn = new Promise<void>(resolve => { next = resolve; });
+      laneTurn = new Promise<void>(resolve => { next = resolve; });
       try {
         await before;
-        if (signal?.aborted === true) throw lost();
-        for await (const event of bedrockEgress.forward(handle, input, signal === undefined ? undefined : { signal })) {
-          if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw lost(); delivered = true; }
+        // Aborted while it waited: nothing was sent, so it is not counted and costs nothing.
+        if (signal?.aborted === true) { forwarded--; delivered = true; throw laneLost(); }
+        // Nothing is sent when the stage closed while this call waited or the next call could pass the approved dollars: the call is not counted and its cost is not unknown.
+        if (!(await canSend())) { stopped = true; forwarded--; delivered = true; yield* ownRefusal("cap", lane.wire); return; }
+        for await (const event of lane.egress.forward(handle, input, signal === undefined ? undefined : { signal })) {
+          if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw laneLost(); delivered = true; stopped = stopped || stopsStage(event); }
           yield event;
         }
       } finally {
-        open--; next();
-        if (!delivered) unknown = true;
+        next();
+        // A call that was sent and did not settle (cut, or the caller stopped reading): the gateway meters it itself; the stage stops.
+        if (!delivered) stopped = true;
       }
     }
 
@@ -247,7 +294,7 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
       // The #704 rule's second line, checked after the last await before sending: nothing more once the stage was released or
       // stopped (an overrun settle, an unknown cost), its held count is used, or its known spend reached the held cost.
       if (released || stopped || unknown || forwarded >= heldCalls || known >= heldCost) { yield* ownRefusal("cap", family); return; }
-      forwarded++; open++;
+      forwarded++; scopedForwarded++; open++;
       // Set when the settle is handed over. A caller that stops reading before it (the meter's own answer limit) leaves the
       // call's cost unknown here too, and its body is cancelled at once.
       let delivered = false; let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -320,8 +367,8 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
 
     return {
       scope: handle,
-      // The path's own shape decides the lane (RF-5): a Bedrock product path under this hold's own scope goes to the Bedrock lane, anything else to the stage's own route.
-      egress: { capabilities: { schemes: [] }, forward: (given, frame, opts) => (given === handle && BEDROCK_PATH.test(String(frame?.path)) ? bedrockCall(frame, opts?.signal) : forward(given, frame, opts?.signal)) } satisfies ModelEgress,
+      // The frame's row or its path's own shape decides the lane (RF-5, S3): a plain-token row's frame, or a Bedrock product path, under this hold's own scope goes to the unscoped lane, anything else to the stage's own route.
+      egress: { capabilities: { schemes: [] }, forward: (given, frame, opts) => { const lane = given === handle ? laneOf(frame) : undefined; return lane !== undefined ? laneCall(lane, frame, opts?.signal) : forward(given, frame, opts?.signal); } } satisfies ModelEgress,
       async release(spent) {
         if (released) throw new Error("eval hold already released");
         released = true;
@@ -331,7 +378,7 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
         const final = {
           calls: Math.max(theirs.calls, forwarded),
           costMicros: Math.max(theirs.costMicros, known),
-          unknown: theirs.unknown || unknown || open > 0,
+          unknown: (theirs.unknown && !(laneUsed && scopedForwarded === 0)) || unknown || open > 0,
         };
         if (!(await release(scope, final))) throw new Error("eval hold could not be released");
       },

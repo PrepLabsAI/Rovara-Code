@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { queryAll, type AuditEvent, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { routeHostedUpkeep, isUpkeepPath, type HostedUpkeepWiring } from "../../packages/broker/src/core-host/upkeep-routes.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { upkeepSwitchControl } from "../../packages/broker/src/core/upkeep/settings.js";
 import { systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
 import { COMPANY_A, COMPANY_B } from "../support/wiki-build-fixtures.js";

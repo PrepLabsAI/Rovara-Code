@@ -78,6 +78,7 @@ export * from "./package-key.js";
 export * from "./package-key-detect.js";
 export { PUBLIC_PACKAGE_HOSTS, hostOfUrl, parseNpmrc } from "./package-key-parse.js";
 export * from "./company-package-registries.js";
+export * from "./project-secrets.js";
 export * from "./attribution.js";
 export * from "./provenance.js";
 export * from "./meta-project.js";
@@ -494,6 +495,8 @@ export * from "./eval-dependency-list.js";
 // DEC 253j(1): the trusted EVAL_PLAN record (stored next to EVAL_SPEND, bound by its digest).
 export * from "./eval-plan-record.js";
 export * from "./eval-stand-in-version.js";
+// PRODUCT-AI S3: the one table of the product families an eval and the worker's product bridge run on (rows, wire, variables, plain-token paths).
+export * from "./product-families.js";
 export * from "./eval-discovery-report.js";
 export * from "./eval-wrapper.js";
 export * from "./eval-wrapper-templates.js";
@@ -540,3 +543,4 @@ export * from "./run-price.js";
 export * from "./gateway-model-identity.js";
 export * from "./slack-company-tokens.js";
 export * from "./task-person-attributes.js";
+export * from "./machine-image.js";
