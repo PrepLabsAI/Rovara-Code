@@ -206,6 +206,19 @@ place; this records what it is, so a change to any piece can be made deliberatel
   smoke test fails with a message that names the fix:
   `colima ssh -- sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (temporary; it resets when the VM
   restarts). Never work around it with `--no-sandbox`. The Docker VM also needs at least 2 CPUs for `--cpus 2`.
+- **The release pipeline builds the executor for the install that has one.** `npm run release:prod` (the hosted CodeBuild
+  release, `releaseExecutorImage` in `scripts/release-production.ts`) builds `environments/e2e-executor/Dockerfile` for
+  linux/amd64 through the same path as the worker (native x86 host required, platform asserted before the smoke test
+  and the push, immutable tag, digest-pinned) whenever the runtime's `ExecutorImageUri` is not `none`, or reuses the
+  deployed one when its inputs are unchanged and the registry shows one linux/amd64 image (an arm64-only index is never
+  reused). Production (`none`) builds and passes nothing. The release host's kernel (CodeBuild, Linux before 5.9) does not
+  report `Seccomp_filters` in `/proc/<pid>/status`, so the release, and only the release, runs the smoke with
+  `--allow-kernel-without-seccomp-filter-count`: Chromium still starts with its own sandbox under the pinned profile, and
+  every renderer must be in its own PID namespace and user namespace, distinct from the browser, with a seccomp filter
+  attached; only the filter count is not read, and the release log then carries a `SANDBOX-ATTESTATION-PARTIAL:` line. A
+  kernel that reports the count is judged in full even with the flag. The worker checks the full facts before every
+  browser run (`executor/run.ts`: `chromium-sandbox-unverifiable` or `chromium-unsandboxed` refuse the run), so nothing a
+  worker enforces is weakened. CI and `test-deploy` stay strict.
 - **The npm package.** `@preplabsai/rovara-code`, owned by the `preplabsai` npm organization
   (publishing needs an owner or developer role there; GitHub access does not grant it). Version
   0.1.0 was published by hand from the tag's commit, because npm trusted publishing can only be

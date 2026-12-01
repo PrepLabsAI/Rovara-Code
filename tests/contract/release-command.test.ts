@@ -18,10 +18,12 @@ import {
   type Runner,
 } from "../../scripts/release-common.js";
 import {
+  EXECUTOR_IMAGE_INPUTS,
   SLACK_ORCHESTRATOR_IMAGE_INPUTS,
   SLACK_ORCHESTRATOR_REPOSITORY,
   WORKER_IMAGE_INPUTS,
   parseProductionReleaseArgs,
+  releaseExecutorImage,
   releaseRevisionFromTags,
   reusableWorkerImage,
 } from "../../scripts/release-production.js";
@@ -220,6 +222,91 @@ describe("worker image reuse", () => {
     expect(WORKER_IMAGE_INPUTS).toContain("environments/base/Dockerfile");
     expect(WORKER_IMAGE_INPUTS).toContain(".dockerignore");
     expect(WORKER_IMAGE_INPUTS.filter((input) => !existsSync(input))).toEqual([]);
+  });
+});
+
+// INFRA-BETA-1130: beta's executor image was pushed by hand once as an arm64-only index, so its x86 workers could not pull it and the machine image bake refused it. A release now builds the
+// executor for linux/amd64 wherever the runtime has one, and never reuses a deployed executor the registry does not show as one linux/amd64 image.
+describe("executor image release", () => {
+  const repositoryUri = "123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production";
+  const deployedExecutor = `${repositoryUri}@sha256:${"d".repeat(64)}`;
+  const options = parseProductionReleaseArgs(["--reuse-unchanged-worker"], {});
+  const runtime = (value: string) => ({ Parameters: [{ ParameterKey: "ExecutorImageUri", ParameterValue: value }] });
+  let stdout: MockInstance<typeof process.stdout.write>;
+  beforeEach(() => { stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true); });
+  afterEach(() => stdout.mockRestore());
+  const output = () => stdout.mock.calls.map((call) => String(call[0])).join("");
+
+  /** A registry holding the deployed executor as `manifest`: one linux/<arch> image, or an index (which the single-image read cannot take). */
+  function fakeRunner(manifest: { kind: "image"; architecture: string } | { kind: "index" }) {
+    const calls: string[][] = [];
+    const result = (status: number, stdoutText = "", stderr = "") => ({ status, stdout: stdoutText, stderr });
+    const runner = {
+      aws(args: readonly string[]) {
+        calls.push(["aws", ...args]);
+        if (args[0] === "cloudformation" && !args.includes("--query")) return result(0);
+        if (args[0] === "cloudformation") return result(0, JSON.stringify(runtime(deployedExecutor)));
+        if (args[0] === "ecr" && args[1] === "batch-get-image") {
+          return manifest.kind === "index" ? result(0, "None") : result(0, JSON.stringify({ schemaVersion: 2, config: { digest: `sha256:${"c".repeat(64)}` } }));
+        }
+        if (args[0] === "ecr" && args[1] === "get-download-url-for-layer") return result(0, "https://registry.example/config-blob\n");
+        if (args[0] === "ecr" && args[1] === "describe-images") return result(0, JSON.stringify(["release-20261126T033216Z-8dfd5856e382"]));
+        throw new Error(`unexpected aws ${args.join(" ")}`);
+      },
+      capture(command: string, args: readonly string[]) {
+        calls.push([command, ...args]);
+        if (command === "git") return result(0);
+        if (command === "curl") return result(0, JSON.stringify({ os: "linux", architecture: manifest.kind === "image" ? manifest.architecture : "" }));
+        // The build starts by checking the Docker host (buildAndPushImage): this test stops there, having shown a build was asked for.
+        if (command === "docker") throw new Error(`BUILD ${command} ${args.join(" ")}`);
+        throw new Error(`unexpected ${command} ${args.join(" ")}`);
+      },
+      run(command: string, args: readonly string[]) {
+        calls.push([command, ...args]);
+        // The build is where this test stops: what matters is that a build was asked for, for linux/amd64.
+        throw new Error(`BUILD ${command} ${args.join(" ")}`);
+      },
+    };
+    return { runner: runner as unknown as Runner, calls };
+  }
+
+  it("leaves an install with no executor (production: none) alone: nothing built, nothing passed", async () => {
+    for (const value of ["none", ""]) {
+      const { runner, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
+      await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", runtime(value))).resolves.toBeUndefined();
+      expect(calls).toEqual([]);
+    }
+    const { runner } = fakeRunner({ kind: "image", architecture: "amd64" });
+    await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", undefined)).resolves.toBeUndefined();
+  });
+
+  it("reuses the deployed executor only when its inputs are unchanged and the registry shows one linux/amd64 image", async () => {
+    const { runner, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
+    const verified = { ...runner, aws: (args: readonly string[]) => (args[1] === "describe-images" && args.includes("imageDetails[0].imageDigest") ? { status: 0, stdout: `sha256:${"d".repeat(64)}`, stderr: "" } : (runner as unknown as { aws: (a: readonly string[]) => unknown }).aws(args)) } as unknown as Runner;
+    await expect(releaseExecutorImage(verified, options, repositoryUri, "8dfd5856e382", runtime(deployedExecutor))).resolves.toBe(deployedExecutor);
+    expect(calls).toContainEqual(["git", "diff", "--quiet", "8dfd5856e382", "HEAD", "--", ...EXECUTOR_IMAGE_INPUTS]);
+  });
+
+  it.each([
+    ["an arm64-only index (beta's hand-pushed executor)", { kind: "index" } as const, /deployed executor image is of a platform the registry did not say/u],
+    ["one linux/arm64 image", { kind: "image", architecture: "arm64" } as const, /deployed executor image is linux\/arm64, not linux\/amd64/u],
+  ])("never reuses %s: it builds a linux/amd64 executor instead", async (_name, manifest, reason) => {
+    const { runner, calls } = fakeRunner(manifest);
+    await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", runtime(deployedExecutor))).rejects.toThrow(/BUILD/u);
+    expect(output()).toMatch(reason);
+    expect(calls.some((call) => call[0] === "docker")).toBe(true);
+  });
+
+  it("builds the executor from its own Dockerfile for linux/amd64, and every file that Dockerfile copies is one of its inputs", () => {
+    const source = readFileSync("scripts/release-production.ts", "utf8");
+    expect(source).toContain('dockerfile: "environments/e2e-executor/Dockerfile"');
+    expect(source).toContain("smokeTestExecutor(smokeRunner, built, { kernelMayLackFilterCount: true })");
+    expect(source).toContain("`${RUNTIME_STACK}:ExecutorImageUri=${executorImage}`");
+    expect(source).toContain("...executorImageArguments(executorImage),");
+    const sources = dockerfileSources("environments/e2e-executor/Dockerfile");
+    expect(sources.length).toBeGreaterThan(0);
+    expect(sources.filter((path) => !EXECUTOR_IMAGE_INPUTS.some((input) => path === input || path.startsWith(`${input}/`)))).toEqual([]);
+    expect(EXECUTOR_IMAGE_INPUTS.filter((input) => !existsSync(input))).toEqual([]);
   });
 });
 

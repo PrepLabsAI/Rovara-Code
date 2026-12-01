@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executorSmokeDockerArgs, explainExecutorSmokeFailure, repoExecutorSeccompProfilePath } from "../../scripts/executor-smoke.js";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { executorSmokeDockerArgs, explainExecutorSmokeFailure, repoExecutorSeccompProfilePath, SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG } from "../../scripts/executor-smoke.js";
+import { smokeTestExecutor, type Runner } from "../../scripts/release-common.js";
 
 const dirs: string[] = [];
 afterAll(async () => { await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))); });
@@ -45,5 +47,50 @@ describe("the release path's executor smoke test", () => {
       expect(explainExecutorSmokeFailure(text), text).not.toBeNull();
     }
     expect(explainExecutorSmokeFailure("unexpected page text: nope")).toBeNull();
+  });
+});
+
+describe("smokeTestExecutor on the release host (EXECUTOR-AMD64-2)", () => {
+  const ran = (status: number, stdout = "", stderr = "") => ({ status, stdout, stderr });
+  function runnerReturning(result: ReturnType<typeof ran>) {
+    const calls: string[][] = [];
+    const runner = { capture: (command: string, args: readonly string[]) => { calls.push([command, ...args]); return result; } } as unknown as Runner;
+    return { runner, calls };
+  }
+  let stdout: MockInstance<typeof process.stdout.write>;
+  beforeEach(() => { vi.spyOn(process.stderr, "write").mockImplementation(() => true); stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true); });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const printed = () => stdout.mock.calls.map((call) => String(call[0])).join("");
+
+  it("is strict by default: no flag reaches the container, so CI and test-deploy refuse a kernel that cannot show the filter count", async () => {
+    const { runner, calls } = runnerReturning(ran(0, "chromium ok (sandboxed)\n"));
+    await smokeTestExecutor(runner, "img");
+    expect(calls[0]).not.toContain(SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG);
+    expect(calls[0]!.slice(-3)).toEqual(["img", "node", "/opt/agentx/packages/verifier/dist/executor/smoke.js"]);
+    expect(printed()).toBe("");
+  });
+
+  it("with the release's option passes the flag to the smoke script only, and carries the partial notice into the release log", async () => {
+    const notice = "SANDBOX-ATTESTATION-PARTIAL: kernel 4.14 does not report Seccomp_filters";
+    const { runner, calls } = runnerReturning(ran(0, `${notice}\n`));
+    await smokeTestExecutor(runner, "img", { kernelMayLackFilterCount: true });
+    expect(calls[0]!.slice(-2)).toEqual(["/opt/agentx/packages/verifier/dist/executor/smoke.js", SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG]);
+    expect(calls[0]!.indexOf(SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG)).toBe(calls[0]!.length - 1);
+    expect(printed()).toBe(`${notice}\n`);
+  });
+
+  it("a full verdict on a kernel that reports the count prints no partial notice, and any failure still fails the release", async () => {
+    const full = runnerReturning(ran(0, "chromium ok (sandboxed)\n"));
+    await smokeTestExecutor(full.runner, "img", { kernelMayLackFilterCount: true });
+    expect(printed()).toBe("");
+    const failed = runnerReturning(ran(1, "", "chromium smoke failed: chromium is not sandboxed: renderer-shares-pid-namespace\n"));
+    await expect(smokeTestExecutor(failed.runner, "img", { kernelMayLackFilterCount: true })).rejects.toThrow(/executor image smoke test failed|sandbox/);
+  });
+
+  it("only the release's executor build passes the option", () => {
+    expect(readFileSync("scripts/release-production.ts", "utf8")).toContain("smokeTestExecutor(smokeRunner, built, { kernelMayLackFilterCount: true })");
+    expect(readFileSync("scripts/test-deploy.ts", "utf8")).toContain("smokeTest: smokeTestExecutor,");
+    expect(readFileSync(".github/workflows/ci.yml", "utf8")).not.toContain("allow-kernel-without-seccomp-filter-count");
+    expect(readFileSync(".github/workflows/release.yml", "utf8")).not.toContain("allow-kernel-without-seccomp-filter-count");
   });
 });
