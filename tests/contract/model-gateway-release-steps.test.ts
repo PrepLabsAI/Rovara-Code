@@ -214,6 +214,11 @@ describe("ECR helpers, rollback floors, and gateway-source-switch", () => {
     expect(judgeGatewaySwitch(live, nextOk, SHA_A).failures).toEqual([]);
     const nextBad = { Resources: { A: { Type: "AWS::SNS::Topic", Properties: { X: 1 } } }, Outputs: { DeployedCodeSha: { Value: SHA_A }, ServiceArn: { Value: "arn:x" } } };
     expect(judgeGatewaySwitch(live, nextBad, SHA_A).failures[0]).toContain("differs from the live stack outside Outputs");
+    // The stamp that writes DeployedCodeSha also writes GatewayClientVersion (release guard): the first change set may carry it, and no other new output.
+    const stamped = { ...nextOk, Outputs: { ...nextOk.Outputs, GatewayClientVersion: { Value: "0.2.0" } } };
+    expect(judgeGatewaySwitch(live, stamped, SHA_A).failures).toEqual([]);
+    const stray = { ...nextOk, Outputs: { ...nextOk.Outputs, Other: { Value: "x" } } };
+    expect(judgeGatewaySwitch(live, stray, SHA_A).failures[0]).toContain("only DeployedCodeSha and GatewayClientVersion may be new");
   });
 });
 

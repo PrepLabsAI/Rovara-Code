@@ -29,7 +29,7 @@
   },
   "tryGetContext": {
     "infra/lib/api-address.ts": 1,
-    "infra/lib/app.ts": 7,
+    "infra/lib/app.ts": 8,
     "infra/lib/machine-image.ts": 1,
     "infra/lib/control-plane.ts": 4,
     "infra/lib/core-engine.ts": 1,

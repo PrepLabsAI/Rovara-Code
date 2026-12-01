@@ -47,7 +47,9 @@ describe("check 1: no new copied contract file", () => {
     expect(scan["packages/contracts/src/task-words.ts"]).toContain("marked");
     expect(scan["packages/contracts/src/audit-record-v1.ts"]).toContain("pinned");
     expect(scan["packages/contracts/src/start-estimates.ts"]).toContain("pinned");
-    expect(Object.keys(scan).length).toBeGreaterThanOrEqual(18);
+    // 18 until the token ("pass") contract moved into packages/gateway-client (the one copy), then 17.
+    expect(Object.keys(scan).length).toBeGreaterThanOrEqual(17);
+    expect(scan["contracts/shared/model-gateway-token.v1.json"]).toBeUndefined();
   });
 
   it("does not take an ordinary contract, or a frozen-interface hash with no copy word near it, for a copy", () => {

@@ -19,7 +19,7 @@ describe("TC-1 task tokens", () => {
     for (const pay of [{ kind: "project", project: "web" }, { kind: "chain", chainId: `chn_${"a".repeat(20)}` }, { kind: "agent", agentId: "rovara-code" }]) expect(parseTaskClaims({ ...claims, pay })).toBeDefined();
   });
   it("agrees byte for byte with the shared contract and pins its digest", () => {
-    const bytes = readFileSync("contracts/shared/model-gateway-token.v1.json");
+    const bytes = readFileSync("packages/gateway-client/contracts/model-gateway-token.v1.json");
     const contract = JSON.parse(bytes.toString()) as { constants: unknown; claims: unknown; testVector: { header: unknown; claims: { runPrice?: unknown }; expectedVerifyResult: boolean } };
     expect(contract.constants).toEqual({ typ: TASK_TOKEN_TYPE, aud: TASK_TOKEN_AUDIENCE, alg: TASK_TOKEN_ALGORITHM, lifetime: TASK_TOKEN_SECONDS, keyPurpose: TASK_KEY_PURPOSE, keyPurposeMember: TASK_KEY_PURPOSE_MEMBER });
     expect(contract.claims).toEqual(TASK_TOKEN_CLAIMS);
@@ -39,7 +39,7 @@ it("rejects a valid RSA signature from a JWKS key that is not the pinned task ke
 it("accepts the shared JSON vector signed by an injected runtime signer", async () => {
   const { kid, keys } = await import("./model-gateway-fixture.js");
   const { sign } = await import("node:crypto");
-  const vector = (JSON.parse(readFileSync("contracts/shared/model-gateway-token.v1.json", "utf8")) as { testVector: { header: Record<string, unknown>; claims: Record<string, unknown> } }).testVector;
+  const vector = (JSON.parse(readFileSync("packages/gateway-client/contracts/model-gateway-token.v1.json", "utf8")) as { testVector: { header: Record<string, unknown>; claims: Record<string, unknown> } }).testVector;
   const signer = { kid, sign: (input: Uint8Array) => sign("RSA-SHA256", input, keys.privateKey) };
   const input = [JSON.stringify({ ...vector.header, kid: signer.kid }), JSON.stringify(vector.claims)].map((p) => Buffer.from(p).toString("base64url")).join(".");
   expect(await verifier()(`${input}.${signer.sign(Buffer.from(input)).toString("base64url")}`)).toEqual(vector.claims);

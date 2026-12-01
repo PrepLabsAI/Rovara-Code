@@ -76,6 +76,8 @@ export const TURN_DETAILS_READ_ATTRIBUTES = [
 
 export interface ControlPlaneStackProps extends StackProps {
   naming?: AgentXNaming;
+  /** INFRA-BETA-1130: the legacy install's recorded open phase (open-phase-resolver.ts) puts the workers behind the egress gateway whatever the WorkerSandboxEgress parameter holds. Absent: the parameter decides, as before. */
+  workerSandboxEgress?: "gateway";
 }
 
 /**
@@ -100,6 +102,11 @@ function unlistedAlarms(scope: Construct, prefix: string, egressPrefix: string =
     if (name !== undefined && !Token.isUnresolved(name) && listed.has(name)) return [];
     return [`the health probe does not read alarm ${construct.node.path} (${String(name)}): name it ${prefix}<suffix> and add the suffix to HEALTH_ALARM_SUFFIXES`];
   });
+}
+
+/** INFRA-BETA-1130: the recorded open phase's `gateway`, else the WorkerSandboxEgress parameter (as before). */
+function workerSandboxEgressValue(props: ControlPlaneStackProps | undefined, parameter: CfnParameter): string {
+  return props?.workerSandboxEgress ?? parameter.valueAsString;
 }
 
 export class ControlPlaneStack extends Stack {
@@ -1258,7 +1265,7 @@ export class ControlPlaneStack extends Stack {
         type: "String", default: WORKER_SANDBOX_EGRESS_DEFAULT, allowedValues: [...WORKER_SANDBOX_EGRESS_VALUES],
         description: "How a worker host's task sandboxes and devcontainers reach the internet: bridge (the default, today's behaviour) or gateway (an internal network whose only exit is the host's egress gateway; the worker boot fails if the gateway cannot start)",
       });
-      sessions.steps.addEnvironment(WORKER_SANDBOX_EGRESS_SETTING_VARIABLE, workerSandboxEgress.valueAsString);
+      sessions.steps.addEnvironment(WORKER_SANDBOX_EGRESS_SETTING_VARIABLE, workerSandboxEgressValue(props, workerSandboxEgress));
     }
     // L4-EGR: Rovara's fixed outbound addresses (the foundation's NatEgressAddresses output, which the release and `agentx deploy` pass when the foundation has it), shown to a company's owners
     // and admins (aws/company-egress-routes.ts). Empty until then. A plain variable, not a packed setting: a packed value cannot hold the commas, and the broker has the room.

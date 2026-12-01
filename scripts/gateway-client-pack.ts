@@ -8,7 +8,7 @@
 // name, version, Code sha, file, sha256, bytes, packed files, the Node and TypeScript versions). Without --code-sha it uses HEAD and refuses a tree that
 // has uncommitted changes under the package (the sha inside the tarball must name what is in it).
 //
-// How the bytes stay the same: the package is copied (package.json, tsconfig.json, src, the base tsconfig) into a fresh folder and compiled there with
+// How the bytes stay the same: the package is copied (package.json, tsconfig.json, src, contracts, the base tsconfig) into a fresh folder and compiled there with
 // the repository's TypeScript, with no project build state and no declaration maps (their paths would name the build folder); the manifest gets one
 // added field, `rovaraCodeSha`; `npm pack` writes the files in sorted order with fixed times and owners.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -58,6 +58,8 @@ function copyPackage(root: string, work: string): void {
   cpSync(join(root, "tsconfig.base.json"), join(work, "tsconfig.base.json"));
   for (const file of ["package.json", "tsconfig.json"]) cpSync(join(from, file), join(to, file));
   cpSync(join(from, "src"), join(to, "src"), { recursive: true, filter: (path) => !path.endsWith(".test.ts") });
+  // The contract files the package carries (the "pass" contract), copied as they are: the tarball holds the same bytes the repository does.
+  if (existsSync(join(from, "contracts"))) cpSync(join(from, "contracts"), join(to, "contracts"), { recursive: true });
 }
 
 /** Builds and packs the package from `root` into the empty (or new) `outDir`. */

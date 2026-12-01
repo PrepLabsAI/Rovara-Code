@@ -1,4 +1,4 @@
-import { type CfnTag, RemovalPolicy, aws_ec2 as ec2, aws_logs as logs, aws_route53resolver as resolver } from "aws-cdk-lib";
+import { CfnOutput, type CfnTag, RemovalPolicy, aws_ec2 as ec2, aws_logs as logs, aws_route53resolver as resolver } from "aws-cdk-lib";
 import { Construct } from "constructs";
 import { EGRESS_RESOLVER_ADDRESSES, EGRESS_RESOLVER_SUBNETS, EGRESS_RESOLVER_VPC_CIDR } from "@agentx/contracts";
 
@@ -109,4 +109,37 @@ export function assertOpenPhaseResolverHasFirewall(openPhaseResolver: boolean | 
 /** Adds the resolver path to a foundation when the property is on, and does nothing otherwise (so the foundation's template is exactly what it was). */
 export function addOpenPhaseResolver(scope: Construct, openPhaseResolver: boolean | undefined, props: OpenPhaseResolverProps): void {
   if (openPhaseResolver === true) new OpenPhaseResolver(scope, "OpenPhaseResolver", props);
+}
+
+/**
+ * INFRA-BETA-1130 (owner 2026-11-30): the legacy install's recorded switch for the open phase, the #1277 pattern (like agentxDnsFirewall). The beta and production installs are both the
+ * legacy install (one app, no account in any file), so a per-install switch cannot be a line in app.ts: it is this context key, given once on a hand foundation deploy, recorded as the
+ * foundation's OPEN_PHASE_OUTPUT, and read back by every release (scripts/release-production.ts foundationFirewallContext) into the same context for every stack it deploys.
+ * `enabled` turns on, together: the open-phase resolver (the foundation's `openPhaseResolver`) and the egress gateway on the workers (the control plane's session steps carry `gateway`
+ * whatever the WorkerSandboxEgress parameter holds), because the open phase needs both and the resolver must be in place before a gateway asks it. Absent: every template is unchanged.
+ * Not a parameter row: a new parameter would change the template of every install that leaves it off (production must stay byte-identical).
+ */
+export const OPEN_PHASE_CONTEXT_KEY = "agentxOpenPhase";
+export const OPEN_PHASE_OUTPUT = "OpenPhase";
+export const OPEN_PHASE_ENABLED = "enabled";
+
+/** The switch from its context value: absent is off; only `enabled` is on, and only for the legacy install (a named environment sets the stack property in its own app path). Fixed refusal text. */
+export function openPhaseFromContext(value: unknown, legacyInstall: boolean): boolean {
+  if (value === undefined) return false;
+  if (value !== OPEN_PHASE_ENABLED) throw new Error(`${OPEN_PHASE_CONTEXT_KEY} must be ${OPEN_PHASE_ENABLED} or absent`);
+  if (!legacyInstall) throw new Error(`${OPEN_PHASE_CONTEXT_KEY} is only for the legacy install (beta, production); a named environment does not record it`);
+  return true;
+}
+
+/** The foundation's and the control plane's properties for the switch (kept out of app.ts, which only reads the key): off gives none, so both templates are unchanged. */
+export function foundationOpenPhaseProps(openPhase: boolean): { openPhaseResolver?: true; recordOpenPhase?: true } {
+  return openPhase ? { openPhaseResolver: true, recordOpenPhase: true } : {};
+}
+export function controlPlaneOpenPhaseProps(openPhase: boolean): { workerSandboxEgress?: "gateway" } {
+  return openPhase ? { workerSandboxEgress: "gateway" } : {};
+}
+
+/** The legacy install records the switch it was deployed with, for the release to read back; a named environment records nothing. */
+export function recordOpenPhaseOutput(scope: Construct, record: boolean | undefined, legacyInstall: boolean): void {
+  if (record === true && legacyInstall) new CfnOutput(scope, OPEN_PHASE_OUTPUT, { value: OPEN_PHASE_ENABLED });
 }
