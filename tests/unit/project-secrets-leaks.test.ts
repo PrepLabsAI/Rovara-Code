@@ -4,7 +4,8 @@
 //   M2  after every command the workspace and the repositories' history are searched for the value (a hit stops the preparation and taints the workspace); no process the line started stays alive with the value in its
 //       environment (the sweep); the shell's state file is removed and proved gone; the container's exec carries variables in an env file, never an argument.
 import { execFile, spawn } from "node:child_process";
-import { chmod, utimes, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { chmod, utimes, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -209,7 +210,11 @@ describe("M2: no process the line started keeps the value", () => {
     await runContainerCommand(exec, root, { ...parseCommandLine("true", ".", 30), env: { [SECRET_LINE_MARKER]: "line-id-1" } });
     const sweeps = calls.filter((call) => call[2] === SWEEP_SCRIPT);
     expect(sweeps).toHaveLength(1);
-    expect(sweeps[0]!.slice(3)).toEqual(["bash", "line-id-1"]);
+    expect(sweeps[0]!.slice(3, 5)).toEqual(["bash", "line-id-1"]);
+    // The sweep is told how long ago the command began (its own run, plus a margin), for an unreadable process that is older than that.
+    expect(sweeps[0]![5]).toBe("/proc");
+    expect(Number(sweeps[0]![7])).toBeGreaterThanOrEqual(30);
+    expect(Number(sweeps[0]![7])).toBeLessThan(60);
     expect(calls.indexOf(sweeps[0]!)).toBe(calls.length - 1);
     calls.length = 0;
     await runContainerCommand(exec, root, parseCommandLine("true", ".", 30));
@@ -237,7 +242,19 @@ describe("M2: no process the line started keeps the value", () => {
     await writeFile(join(proc, String(pid), "environ"), `PATH=/usr/bin\0${marked ? `${SECRET_LINE_MARKER}=${id}\0` : ""}HOME=/root\0`);
     return { proc, pid, alive: () => !exited, stop: () => { child.kill("SIGKILL"); } };
   }
-  const sweep = (id: string, proc: string) => new Promise<number | null>((resolve) => { const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", id, proc], { stdio: "ignore" }); child.on("close", resolve); });
+  /** Polls (every 20 ms, for at most `ms`) until the condition holds: the wait is for the event, not a fixed time. */
+  const waitUntil = async (condition: () => boolean, ms: number): Promise<void> => {
+    for (const deadline = Date.now() + ms; !condition() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  /** The process is gone, or only a zombie is left (state Z in /proc: its parent has not collected it yet; it has no memory, so no environment). */
+  const hasEnded = (pid: number): boolean => {
+    try { process.kill(pid, 0); } catch { return true; }
+    try { return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "").startsWith("Z"); } catch { return true; }
+  };
+  const sweep = (id: string, proc: string, seconds?: number, env?: NodeJS.ProcessEnv) => new Promise<number | null>((resolve) => {
+    const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", id, proc, ...(seconds === undefined ? [] : [String(seconds)])], { stdio: "ignore", ...(env === undefined ? {} : { env }) });
+    child.on("close", resolve);
+  });
 
   it("the sweep script kills the process that carries the marker, leaves one that does not, and ends 0 once none is left alive", async () => {
     const mine = await fakeProc(true, "id-mine");
@@ -256,6 +273,202 @@ describe("M2: no process the line started keeps the value", () => {
     } finally { mine.stop(); other.stop(); }
   }, 30_000);
 
+  // MUTANT M2i: the sweep kills once, at its first look, and afterwards only watches (CI runs 46570342904 and 46574706437: the first look missed a daemon that was still starting, nothing killed it later, and the sweep gave up after its
+  // whole wait). A process the first look cannot see must be killed by a later look. The process's environment reads as empty at first (what a process half way through its exec reads as); a FIFO in the next entry holds the
+  // first look there, so the test changes the environment after the look passed the process and before the look ends, in the same order every run.
+  it("a process the first look did not see (still starting) is ended by a later look, not waited for", async () => {
+    const child = spawn("sleep", ["60"], { env: { PATH: process.env["PATH"] ?? "" }, stdio: "ignore" });
+    const pid = child.pid!;
+    let exited = false;
+    child.on("exit", () => { exited = true; });
+    const proc = join(root, "proc-late");
+    await mkdir(join(proc, String(pid)), { recursive: true });
+    await writeFile(join(proc, String(pid), "environ"), "");
+    const gate = join(proc, `${pid}9`);
+    await mkdir(gate);
+    await execFileAsync("mkfifo", [join(gate, "environ")]);
+    try {
+      const sweeping = sweep("id-late", proc);
+      const holdOpen = await open(join(gate, "environ"), "w"); // returns when the sweep's first look is reading the gate: it has passed the process above
+      await writeFile(join(proc, String(pid), "environ"), `PATH=/usr/bin\0${SECRET_LINE_MARKER}=id-late\0`);
+      await rm(gate, { recursive: true, force: true });
+      await holdOpen.close();
+      expect(await sweeping).toBe(0);
+      await waitUntil(() => exited, 5_000);
+      expect(exited).toBe(true);
+    } finally { child.kill("SIGKILL"); }
+  }, 30_000);
+
+  // MUTANT M2j: an environ the sweep cannot open is skipped as "not a holder" (it fails open). A process of the sweep's own user whose environ cannot be read counts as still holding the value; the bound is shortened for the test.
+  // (As root every file is readable, and a different owner cannot be made without root: this test runs as an ordinary user, which is what CI and a laptop are.)
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a process of our own user whose environ cannot be opened is fail closed (exit 3); one that can be read and is clean is not", async () => {
+    const proc = join(root, "proc-unreadable");
+    await mkdir(join(proc, "4242421"), { recursive: true });
+    await writeFile(join(proc, "4242421", "environ"), "PATH=/usr/bin\0");
+    expect(await sweep("id-x", proc, 2)).toBe(0);
+    await chmod(join(proc, "4242421", "environ"), 0o000);
+    expect(await sweep("id-x", proc, 2)).toBe(3);
+    // The sweep says why it gave up, with the process's name, state and user and never an environment.
+    const said = await new Promise<string>((resolve) => {
+      const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", "id-x", proc, "1"], { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
+      child.on("close", () => { resolve(out); });
+    });
+    expect(said).toContain("sweep gave up: own-user process whose environ cannot be opened");
+    expect(said).toContain("unreadable: pid=4242421");
+    expect(said).not.toContain("PATH=");
+    // And the leak error carries it.
+    const exec: ContainerExec = async () => ({ exitCode: 3, stdout: said, stderr: "" });
+    const leak = await sweepSecretProcesses(exec, "id-x").then(() => undefined, (caught: ProjectSecretLeakError) => caught);
+    expect(leak?.message).toBe(SECRET_LEAK_WORDS.process);
+    expect(leak?.diagnostic).toContain("own-user process whose environ cannot be opened");
+  }, 30_000);
+
+  /** A fake /proc entry for a process of ours that started `startedTicks` after boot, whose environ is unreadable (mode 000), and an uptime. Needs a user that is not root (root reads everything). */
+  async function unreadableOwn(proc: string, pid: number, startedTicks: number): Promise<void> {
+    await mkdir(join(proc, String(pid)), { recursive: true });
+    await writeFile(join(proc, String(pid), "environ"), "PATH=/usr/bin\0");
+    await chmod(join(proc, String(pid), "environ"), 0o000);
+    // pid (comm with spaces and a bracket) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime priority nice threads itrealvalue starttime ...
+    await writeFile(join(proc, String(pid), "stat"), `${pid} (sd-pam) x) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 ${startedTicks} 0 0\n`);
+    await writeFile(join(proc, "uptime"), "1000.50 3000.10\n");
+  }
+  const asUser = process.platform === "win32" || process.getuid?.() === 0;
+  const sweepAged = (proc: string, age: number, seconds = 2) => new Promise<number | null>((resolve) => {
+    const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", "id-age", proc, String(seconds), String(age)], { stdio: "ignore" });
+    child.on("close", resolve);
+  });
+
+  // MUTANT M2n: an unreadable process of ours is fail closed whatever its age (CI run 46590823448: the runner user's own systemd manager and its pam helper, started at login, are not dumpable, so every sweep ended 3). With the
+  // command's age given, one that started before the command is not counted; one that started during it still is. Uptime 1000 s, 100 ticks a second: the cutoff for an age of 60 s is tick 94000.
+  it.skipIf(asUser)("an unreadable process of ours that started before the command is not a holder; one that started during the command still is; with no age given every one is", async () => {
+    const proc = join(root, "proc-aged");
+    await unreadableOwn(proc, 4242422, 5_000);
+    expect(await sweepAged(proc, 60)).toBe(0);
+    await rm(proc, { recursive: true, force: true });
+    await unreadableOwn(proc, 4242423, 99_000);
+    expect(await sweepAged(proc, 60)).toBe(3);
+    expect(await sweep("id-age", proc, 2)).toBe(3);
+    await rm(proc, { recursive: true, force: true });
+    await unreadableOwn(proc, 4242424, 5_000);
+    expect(await sweep("id-age", proc, 2)).toBe(3);
+  }, 30_000);
+
+  // A look reads every environ in one grep; the answer is the same as with the builtin reader the sweep falls back to when the image's grep has no -z (the probe at the top of the script). A grep that fails the probe stands in for that image.
+  it("with a grep that cannot do -z, the sweep still ends the marked process and leaves the other", async () => {
+    const shim = join(root, "shim");
+    await mkdir(shim, { recursive: true });
+    await writeFile(join(shim, "grep"), "#!/bin/sh\nexit 2\n");
+    await chmod(join(shim, "grep"), 0o755);
+    const env = { PATH: `${shim}:${process.env["PATH"] ?? ""}` };
+    const mine = await fakeProc(true, "id-fb");
+    const other = await fakeProc(false, "id-fb");
+    try {
+      expect(await sweep("id-fb", mine.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !mine.alive(), 5_000);
+      expect(mine.alive()).toBe(false);
+      expect(other.alive()).toBe(true);
+    } finally { mine.stop(); other.stop(); }
+  }, 30_000);
+
+  /** A `grep` that passes the script's probe (`-qzxF`) and then does what `body` says; the real one is at $REAL_GREP. */
+  async function shimmedSweepEnv(body: string): Promise<NodeJS.ProcessEnv> {
+    const shim = join(root, `shim-${Math.random().toString(36).slice(2)}`);
+    await mkdir(shim, { recursive: true });
+    await writeFile(join(shim, "grep"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = "-qzxF" ] && exec "$REAL_GREP" "$@"; done\n${body}\n`);
+    await chmod(join(shim, "grep"), 0o755);
+    const real = (await execFileAsync("sh", ["-c", "command -v grep"])).stdout.trim();
+    return { PATH: `${shim}:${process.env["PATH"] ?? ""}`, REAL_GREP: real };
+  }
+
+  // MUTANT M2k: a look whose grep failed (exit 2: killed, or a file vanished while it read) with nothing listed is taken as a clean look. It is made again with the builtin reader.
+  it("a look whose grep FAILED is not a clean look: the marked process is still found and ended", async () => {
+    const env = await shimmedSweepEnv("exit 2");
+    const mine = await fakeProc(true, "id-gf");
+    const other = await fakeProc(false, "id-gf");
+    try {
+      expect(await sweep("id-gf", mine.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !mine.alive(), 5_000);
+      expect(mine.alive()).toBe(false);
+      expect(other.alive()).toBe(true);
+    } finally { mine.stop(); other.stop(); }
+  }, 30_000);
+
+  // MUTANT M2l: the process a look listed is killed without asking again. Between the look and the kill its pid may belong to another process (here: the grep's last act is to take the marker out of the environment, as a
+  // reused pid's would not have it). A process that is no longer a holder is not killed.
+  it("a process that is no longer a holder when the kill comes (a reused pid) is not killed", async () => {
+    const env = await shimmedSweepEnv([
+      'out=$("$REAL_GREP" "$@"); rc=$?',
+      "printf '%s\\n' \"$out\"",
+      "for f in $out; do printf 'PATH=/usr/bin\\0' > \"$f\"; done",
+      "exit $rc",
+    ].join("\n"));
+    const bystander = await fakeProc(true, "id-reuse");
+    try {
+      expect(await sweep("id-reuse", bystander.proc, undefined, env)).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(bystander.alive()).toBe(true);
+    } finally { bystander.stop(); }
+  }, 30_000);
+
+  /**
+   * A grep that does the real search, hides one marked process from its list (so a pass that asks the builtin reader about EVERY process can be told from one that asks only about the files grep named), adds a line
+   * of its own to what it says, and exits 2. `extra` is that line.
+   */
+  async function hidingGrepEnv(hidden: number, proc: string, extra: string): Promise<NodeJS.ProcessEnv> {
+    const env = await shimmedSweepEnv([
+      'out=$("$REAL_GREP" "$@" 2>&1); rc=$?',
+      'printf "%s\\n" "$out" | "$REAL_GREP" -v "/$HIDDEN/environ"',
+      `printf '%s\\n' "${extra}"`,
+      "exit 2",
+    ].join("\n"));
+    return { ...env, HIDDEN: String(hidden), SHIM_PROC: proc };
+  }
+
+  // MUTANT M2m: any grep exit of 2 or more makes the whole look again with the builtin reader, so on a busy machine (a process ends between the listing and the read, every few looks) every look is the slow one. A file grep says
+  // it could not read, whose process is gone, is only gone; the listed holder is still ended, and the look is not made again for everyone.
+  it("a process that ended between the listing and grep's read does not make the whole look slow, and the holder grep listed is still ended", async () => {
+    const listed = await fakeProc(true, "id-gone");
+    const hidden = await fakeProc(true, "id-gone");
+    const env = await hidingGrepEnv(hidden.pid, listed.proc, `grep: ${listed.proc}/4999999/environ: No such process`);
+    try {
+      expect(await sweep("id-gone", listed.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !listed.alive(), 5_000);
+      expect(listed.alive()).toBe(false);
+      // The builtin reader was asked about the vanished file's pid only: the process grep did not list was not looked for by it.
+      expect(hidden.alive()).toBe(true);
+    } finally { listed.stop(); hidden.stop(); }
+  }, 30_000);
+
+  it("a grep that says anything else than \"could not read this file\" makes the whole look again with the builtin reader", async () => {
+    const hidden = await fakeProc(true, "id-odd");
+    const env = await hidingGrepEnv(hidden.pid, hidden.proc, "grep: write error: No space left on device");
+    try {
+      expect(await sweep("id-odd", hidden.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !hidden.alive(), 5_000);
+      expect(hidden.alive()).toBe(false);
+    } finally { hidden.stop(); }
+  }, 30_000);
+
+  // 300 processes with a few KB of environment each (a CI runner's own): one look is one grep, and the marked one among them is still the one that is ended.
+  it("among 300 processes with 8 KB environments, the marked one is ended and the rest are not touched", async () => {
+    const proc = join(root, "proc-many");
+    const big = "V=" + "x".repeat(8_000);
+    for (let i = 0; i < 300; i += 1) {
+      await mkdir(join(proc, String(5_000_000 + i)), { recursive: true });
+      await writeFile(join(proc, String(5_000_000 + i), "environ"), `PATH=/usr/bin\0${big}\0HOME=/root\0`);
+    }
+    const mine = await fakeProc(true, "id-many");
+    await mkdir(join(proc, String(mine.pid)), { recursive: true });
+    await writeFile(join(proc, String(mine.pid), "environ"), `PATH=/usr/bin\0${big}\0${SECRET_LINE_MARKER}=id-many\0HOME=/root\0`);
+    try {
+      expect(await sweep("id-many", proc)).toBe(0);
+      await waitUntil(() => !mine.alive(), 5_000);
+      expect(mine.alive()).toBe(false);
+    } finally { mine.stop(); }
+  }, 30_000);
+
   // On a machine with a real /proc: a daemon the line really started is gone after it, the unmarked one is not.
   it.skipIf(process.platform !== "linux")("a daemon a marked command started with the value in its environment is ended with it (real /proc)", async () => {
     const exec: ContainerExec = (argv, options) => new Promise((resolve) => {
@@ -265,12 +478,20 @@ describe("M2: no process the line started keeps the value", () => {
       child.on("close", (code) => resolve({ exitCode: code, stdout, stderr: "" }));
     });
     const pidFile = join(root, "daemon.pid");
-    const line = parseCommandLine(`bash -c 'setsid sleep 60 >/dev/null 2>&1 & echo $! > ${pidFile}'`, ".", 30);
-    const result = await runContainerCommand(exec, root, { ...line, env: { [SECRET_LINE_MARKER]: "linux-id", NPM_TOKEN: VALUE } });
-    expect(result.exitCode).toBe(0);
-    const pid = Number((await readFile(pidFile, "utf8")).trim());
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(() => process.kill(pid, 0)).toThrow();
+    const bystander = spawn("sleep", ["60"], { env: { PATH: process.env["PATH"] ?? "" }, stdio: "ignore" });
+    try {
+      const line = parseCommandLine(`bash -c 'setsid sleep 60 >/dev/null 2>&1 & echo $! > ${pidFile}'`, ".", 30);
+      const result = await runContainerCommand(exec, root, { ...line, env: { [SECRET_LINE_MARKER]: "linux-id", NPM_TOKEN: VALUE } }).catch((caught: Error & { diagnostic?: string }) => {
+        throw new Error(`${caught.message}\n--- why the sweep gave up ---\n${caught.diagnostic ?? "(no diagnostic)"}`, { cause: caught });
+      });
+      expect(result.exitCode).toBe(0);
+      const pid = Number((await readFile(pidFile, "utf8")).trim());
+      // The sweep has already proved no holder is alive when it returns. What is awaited here is the kernel and the daemon's new parent (the reaper) finishing the end of the process: the wait is for that event, with a bound.
+      await waitUntil(() => hasEnded(pid), 10_000);
+      expect(hasEnded(pid)).toBe(true);
+      // The sweep ends the marked daemon only: a process the line did not mark is still running.
+      expect(() => process.kill(bystander.pid!, 0)).not.toThrow();
+    } finally { bystander.kill("SIGKILL"); }
   }, 30_000);
 });
 
