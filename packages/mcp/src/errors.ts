@@ -51,6 +51,9 @@ export const NEXT_STEPS: Record<ToolErrorCode, string> = {
 /** BUDGET_REACHED's next steps: the task's own budget is raised by continuing the task; any other budget by whoever runs the install. */
 const OTHER_BUDGET_STEP = "ask whoever runs this AgentX to raise the budget";
 const TASK_BUDGET_STEP = "continue the task with agentx_continue_task to give it a fresh budget";
+/** The company's own limit (its day or its month) comes back by itself: waiting is an answer beside asking for more. */
+const COMPANY_BUDGET_STEP = "ask whoever runs this AgentX to raise the budget, or try again after the company's limit resets";
+const budgetStepOf = (code: string | undefined, message: string): string => (message.startsWith(TASK_BUDGET_EXCEEDED_PREFIX) ? TASK_BUDGET_STEP : code === "ORG_BUDGET_EXCEEDED" ? COMPANY_BUDGET_STEP : OTHER_BUDGET_STEP);
 
 /**
  * Ruling S1: UPGRADE_REQUIRED's next step when the control plane, not this CLI, is too old
@@ -140,7 +143,7 @@ export function toolErrorFromResponse(status: number, value: unknown, signInComm
   const message = plainText(error?.message, `AgentX answered HTTP ${status}`, secrets);
   if (status === 401 || code === "AUTH_REQUIRED") return new ToolError("SIGN_IN_REQUIRED", message, `run ${signInCommand}`);
   // Refused before any work started: the broker's own words are the answer, and so is its next step.
-  if (isBudgetCode(code)) return new ToolError("BUDGET_REACHED", message, message.startsWith(TASK_BUDGET_EXCEEDED_PREFIX) ? TASK_BUDGET_STEP : OTHER_BUDGET_STEP);
+  if (isBudgetCode(code)) return new ToolError("BUDGET_REACHED", message, budgetStepOf(code, message));
   if (code === "TOO_MANY_REQUESTS") return new ToolError("RATE_LIMITED", message);
   // By the broker's code, never by its words. An older client does not know the code and falls through to the 4xx answer below, as before.
   if (code === "NOT_AVAILABLE_HERE") return new ToolError("NOT_ON_THIS_INSTALL", message);

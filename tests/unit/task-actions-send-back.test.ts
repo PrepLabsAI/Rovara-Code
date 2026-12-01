@@ -104,6 +104,10 @@ describe("send back to coding", () => {
     await expect(createTaskActions(refused.h.deps).sendBack(refused.caller, TASK_ID, body(6))).rejects.toMatchObject({ code: "BUDGET_EXCEEDED", message: expect.stringContaining("monthly budget") as string });
     expect(await stateOf(refused.h)).toEqual(before);
     expect(asked[0]).toMatchObject({ action: OWNER_ROUND_ADMISSION_ACTION, projectName: "payments", subject: { type: "task", id: TASK_ID }, idempotencyKey: expect.stringMatching(new RegExp(`^task\\.round:${TASK_ID}:${REQUEST_A}:`, "u")) as string });
+    // Beta 2026-11-30: the hosted adapter's money refusals answer 402 with their reason, and the owner round (which asks before it writes) says nothing was written.
+    const dayCap: Admission = { ...createAllowAllAdmission(), async admit() { return { allowed: false, code: "company_day_cap", message: "This company has reached today's spending limit on this install. Try again tomorrow (UTC)." }; } };
+    const capped = await seed({ harness: { admission: dayCap } });
+    await expect(createTaskActions(capped.h.deps).sendBack(capped.caller, TASK_ID, body(6))).rejects.toMatchObject({ code: "ORG_BUDGET_EXCEEDED", statusCode: 402, detail: { reason: "over_limit", writes: "none" } });
     const holding: Admission = { ...createAllowAllAdmission(), async admit() { return { allowed: true, reservationId: "res-1" }; }, async release(id) { released.push(id); } };
     const held = await seed({ harness: { admission: holding } });
     await createTaskActions(held.h.deps).sendBack(held.caller, TASK_ID, body(6));

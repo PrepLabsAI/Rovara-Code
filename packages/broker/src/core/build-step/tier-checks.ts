@@ -449,7 +449,7 @@ const limitToken = (result: GrownReviewResult): string => (result.failure === "c
 /** The words of a stop for the person's status line, one per cause. */
 const stopWords: Readonly<Record<CapLimit, string>> = {
   task: "The task's spending limit", project: "The project's per-task spending limit", day: "The company's spending limit for today",
-  spend_unknown: "Not being able to read what the task has spent", no_room: "The task having no spending room left", room_short: "What is left of the task's spending limit being less than the reviews could cost",
+  spend_unknown: "Not being able to work out what has been spent", no_room: "The task having no spending room left (or its room not being readable)", room_short: "What is left of the task's spending limit being less than the reviews could cost",
 };
 
 /** What the grown reviews found, in one sentence for the person. */

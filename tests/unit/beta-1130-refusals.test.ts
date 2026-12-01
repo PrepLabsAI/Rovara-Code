@@ -3,6 +3,7 @@
 //      `admissionRefusal` to FORBIDDEN; they are money (402, a stable reason, nothing written). Every refused owner move leaves one log line with the code, the status, the reason and the words.
 //   2. The tier pass said only `grown=did_not_run`; the line now carries the failure kind, the hosted meter says WHY it refused (its reasons were one `false`), and a failed review call names its error and the gateway's status.
 //   3. A no-CI draft held by the reviews a grown change owes said the general "Rovara marks it ready once its own checks and reviews pass"; it now says the reviews' own words.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { GROWTH_WORDS, MERGE_NOT_READY_MESSAGES as M } from "../../packages/contracts/src/index.js";
 import { admissionRefusal } from "../../packages/broker/src/core/task-flow/admission.js";
@@ -21,9 +22,11 @@ describe("a refused admission is money, not 'forbidden'", () => {
     ["project_task_cap", PROJECT_TASK_CAP_REACHED, "PROJECT_BUDGET_EXCEEDED", 402, "over_limit"],
     ["company_day_cap", COMPANY_DAY_CAP_REACHED, "ORG_BUDGET_EXCEEDED", 402, "over_limit"],
     ["spend_unknown", SPEND_UNKNOWN, "BUDGET_EXCEEDED", 402, "unavailable"],
-  ] as const)("%s answers %s (%s) with its own words, its reason and nothing written", (code, message, expected, status, reason) => {
+  ] as const)("%s answers %s (%s) with its own words and its reason", (code, message, expected, status, reason) => {
     const refusal = admissionRefusal({ allowed: false, code, message });
-    expect(refusal).toMatchObject({ code: expected, statusCode: status, detail: { reason, writes: "none" } });
+    // The adapter's refusal names the reason only: whether anything was written depends on where it is asked (the owner round says `none`, it asks before it writes; a task start has already set marks).
+    expect(refusal).toMatchObject({ code: expected, statusCode: status, detail: { reason } });
+    expect(refusal.detail.writes).toBeUndefined();
     expect(refusal.message).toContain(message);
   });
   it("keeps every other refusal as it was (an unknown code is FORBIDDEN, the budget codes keep theirs)", () => {
@@ -119,7 +122,8 @@ describe("a no-CI pull request held by the reviews a grown change owes says so",
   const owed = GROWTH_WORDS.cap("standard");
   it("a no-CI draft says the reviews' own words, not the general promise", () => {
     expect(mergeReadiness(input(facts({ draft: true, ci: "none" })))).toEqual({ ready: false, message: M.draftNoCi });
-    expect(mergeReadiness(input(facts({ draft: true, ci: "none" }), { growthOwedWords: owed }))).toEqual({ ready: false, message: owed });
+    // The way out the general words give (mark it ready on GitHub) stays beside the reason.
+    expect(mergeReadiness(input(facts({ draft: true, ci: "none" }), { growthOwedWords: owed }))).toEqual({ ready: false, message: `${owed} You can also mark it ready on GitHub.` });
   });
   it("a no-CI pull request that is not a draft, and a hosted Merge on it, say the same", () => {
     expect(mergeReadiness(input(facts({ ci: "none" }), { requirePassingCi: true }))).toEqual({ ready: false, message: M.noCi });
@@ -139,9 +143,10 @@ describe("the card says what stopped the reviews", () => {
     expect(words[0]).toContain("task's spending limit");
     expect(words[1]).toContain("project's per-task spending limit");
     expect(words[2]).toContain("company's spending limit for today");
-    expect(words[3]).toContain("could not read what this task has spent");
+    expect(words[3]).toContain("could not work out what has been spent");
     expect(words[3]).not.toContain("spending limit");
     expect(words[4]).toContain("no spending room left");
+    expect(words[4], "an unreadable room is worded too: the room read answers 0 when it cannot be read").toContain("could not read how much is left");
     expect(words[5]).toContain("less than the standard reviews could cost");
     for (const sentence of words) { expect(sentence.length).toBeLessThanOrEqual(200); expect(sentence).not.toMatch(/\d/u); expect(sentence).toContain("standard"); }
     expect(new Set([GROWTH_WORDS.nextRaiseLimit, GROWTH_WORDS.nextRaiseProjectLimit, GROWTH_WORDS.nextDayLimit, GROWTH_WORDS.nextSpendUnknown]).size).toBe(4);
@@ -196,5 +201,26 @@ describe("the reviews record a stop by a limit under the old kind, with the limi
     const result = await run("unavailable");
     expect(result).toMatchObject({ completed: false, failure: "unavailable" });
     expect(result.capLimit).toBeUndefined();
+  });
+});
+
+describe("a refusal's words are redacted before they are logged", () => {
+  it("a key-shaped key name a person sent never reaches the log", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const deps = { companyId: "org_corehost00000000000a", log: (entry: Record<string, unknown>) => { lines.push(entry); } } as never;
+    const caller = { principal: { personId: "p1", companyId: "org_corehost00000000000a", roles: [] } } as never;
+    const secret = "sk-ant-api03-AbCdEf0123456789AbCdEf0123456789AbCdEf0123456789";
+    await expect(createTaskActions(deps).sendBack(caller, "7c1d4529-4491-4c70-bacf-db72cad3e030", { requestId: "11111111-1111-4111-8111-111111111111", instructions: "x", [secret]: 1 })).rejects.toBeDefined();
+    expect(lines, "the refusal is logged").toHaveLength(1);
+    expect(JSON.stringify(lines)).not.toContain(secret);
+  });
+});
+
+describe("the CLI's exit code for a money refusal (docs/cli-reference.md says 7)", () => {
+  it("the four money refusals exit 7, the code a lost grant (4) no longer shares with them", async () => {
+    const { exitCodeForError } = await import("../../packages/cli/src/output.js");
+    for (const code of ["BUDGET_EXCEEDED", "PROJECT_BUDGET_EXCEEDED", "ORG_BUDGET_EXCEEDED"] as const) expect(exitCodeForError(code), code).toBe(7);
+    expect(exitCodeForError("FORBIDDEN")).toBe(4);
+    expect(readFileSync(new URL("../../docs/cli-reference.md", import.meta.url), "utf8")).toContain("a spent limit (HTTP 402");
   });
 });
