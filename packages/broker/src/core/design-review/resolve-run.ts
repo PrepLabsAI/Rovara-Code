@@ -17,7 +17,7 @@ import { textReaderOf } from "../build-step/plan-input.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { resolveRowItem } from "../task-flow/dispatch-rows.js";
 
-import type { OperationRecord, TaskRecord as DeveloperTaskRecord } from "../task-flow/records.js";
+import { baseOf, type OperationRecord, type TaskRecord as DeveloperTaskRecord } from "../task-flow/records.js";
 import { acceptStep, commitWorkflow, readWorkspace } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { RESOLVE_PROMPT } from "./prompts/index.js";
@@ -143,7 +143,8 @@ export async function startDesignResolveRun(
   const requestId = workflowRequestId("agentx-design-resolve", task.taskId, workflow.revision);
   const next: WorkflowSnapshot = { ...workflow, revision: workflow.revision + 1, state: "RUNNING", updatedAt: iso(deps) };
   const prompt = designResolvePrompt({ design: { ref: `design-v${String(artifact.version)}`, revision: artifact.sha256.slice(0, 12), text: loaded.markdown }, round });
-  const accepted = await acceptStep(deps, { task, workspace, requestId, prompt, workflowMode: "PLAN", workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, workflow.revision)], requires: ["task.workflowMode"] });
+  const base = baseOf(task, workflow);
+  const accepted = await acceptStep(deps, { task, workspace, requestId, prompt, workflowMode: "PLAN", workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, workflow.revision)], requires: ["task.workflowMode", ...(base.workflowBase === undefined ? [] : ["task.workflowBase"])], ...(base.workflowBase === undefined ? {} : { payload: base }) });
   if (accepted.result === "DUPLICATE") await deps.store.transact([resolveRowItem(deps, task.taskId, workflow.revision)]);
   return accepted.result;
 }

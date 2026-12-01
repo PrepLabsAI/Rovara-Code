@@ -74,13 +74,17 @@ export function readPlanDryRunOutcome(input: {
 export function planDryRunFindings(input: { outcome: PlanDryRunOutcome; expectOnBase?: Readonly<Record<string, "pass" | "fail">> | undefined }): PlanQualityFinding[] {
   if (input.outcome.status !== "TRIED") return [];
   const broken = input.outcome.results.filter((result) => result.class === "broken").map((result) => result.checkId);
+  const observed: Record<string, "passed" | "failed"> = {};
   const mismatched = input.outcome.results.filter((result) => {
     const expected = input.expectOnBase?.[result.checkId];
-    return (expected === "pass" && result.class === "failed") || (expected === "fail" && result.class === "passed");
+    const contradicted = (expected === "pass" && result.class === "failed") || (expected === "fail" && result.class === "passed");
+    // What the unchanged code gave goes to the planner (never to the owner's sentence): it cannot tell which of its two statements is wrong without it.
+    if (contradicted) observed[result.checkId] = result.class === "passed" ? "passed" : "failed";
+    return contradicted;
   }).map((result) => result.checkId);
   return [
     ...(broken.length === 0 ? [] : [planQualityFinding({ code: "check-broken-on-base", checkIds: broken })]),
-    ...(mismatched.length === 0 ? [] : [planQualityFinding({ code: "check-base-mismatch", checkIds: mismatched })]),
+    ...(mismatched.length === 0 ? [] : [planQualityFinding({ code: "check-base-mismatch", checkIds: mismatched, observed })]),
   ];
 }
 

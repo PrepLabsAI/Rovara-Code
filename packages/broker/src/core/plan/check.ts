@@ -19,7 +19,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 
 import { readTask, workspaceOperations } from "../task-flow/reads.js";
-import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
+import { baseOf, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
 import { acceptStep, blockTaskWorkflow, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
@@ -75,12 +75,14 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
   const conversationId = planCheckConversationId(task.taskId, workflow.revision);
   const next: WorkflowSnapshot = { ...workflow, revision: workflow.revision + 1, state: "RUNNING", updatedAt: now };
   const request = task.requestText === undefined ? undefined : Array.from(redactText(task.requestText)).slice(0, PLAN_CHECK_REQUEST_MAX_CHARS).join("");
+  const base = baseOf(task, workflow);
   const accepted = await acceptStep(deps, {
     task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request }),
     workflowMode: "PLAN_CRITIQUE", programStepId: step.id, conversationId, workflow: { current: workflow, next },
     // The check's conversation is its own record, written with the step.
     extra: [{ kind: "put", item: { ...(await workspaceKeys(deps, workspace.id)).conversationKey(conversationId), entityType: "CONVERSATION", id: conversationId, workspaceId: workspace.id, createdAt: now, updatedAt: now }, condition: when.absent() }],
-    requires: ["task.workflowMode", "task.workflowPlanCritique"],
+    // The check judges someone else's words: it reads the repositories' rule files at the base commit, never from a working tree (without the base it skips them: "no usable base commit").
+    requires: ["task.workflowMode", "task.workflowPlanCritique", ...(base.workflowBase === undefined ? [] : ["task.workflowBase"])], ...(base.workflowBase === undefined ? {} : { payload: base }),
   });
   return settled(deps, row, accepted.result);
 }
@@ -116,7 +118,7 @@ export async function startCriticRevision(deps: TaskFlowDeps, row: RowRef): Prom
     structured: { rules: structured.rules, previous: { kind: current.kind, version: current.version, plan: current.plan } },
     revision: `${PLAN_REVISION_REQUEST}\n\n${planCriticBlock(points)}`,
   });
-  const dispatch = structuredPlanDispatch(structured, workflow);
+  const dispatch = structuredPlanDispatch(structured, workflow, baseOf(task, workflow));
   const accepted = await acceptStep(deps, {
     task, workspace, requestId: workflowRequestId("agentx-plan-revision", task.taskId, workflow.revision), prompt, workflowMode: "PLAN", workflow: { current: workflow, next },
     requires: dispatch.requires, ...(dispatch.payload === undefined ? {} : { payload: dispatch.payload }),

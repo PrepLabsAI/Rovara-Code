@@ -5,6 +5,7 @@ import { redactText } from "./redaction.js";
 import { WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck } from "./task-workflow.js";
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import { builtinFileCheckOf } from "./workflow-check-input.js";
+import { readerChecksShapeIssues } from "./workflow-check-shape-issues.js";
 import { WorkflowCheckExpectOnBaseSchema, extractProposedChecks, hasControlCharacter, isNotChangingReference, lastFencedBlock, notChangingReference, proposedCheckProblem, proposedCheckTextIssues, replaceLastFencedBlock } from "./workflow-proposed-checks.js";
 import { TaskGraphV1Schema, taskGraphOrder, type TaskGraphV1 } from "./workflow-dependencies-node.js";
 import { E2EFeaturePlanIntentAnySchema, type E2EApplicationPlanIntent } from "./e2e-application.js";
@@ -445,6 +446,8 @@ export function parsePlanDocument(answer: string, input: {
   /** `listRequired` (Rovara Code version 2): the plan's Checks section also lists the project's required checks, which always run. */
   checks?: { repositoryPaths: string[]; required: WorkflowCheck[]; optionalCount?: number; listRequired?: boolean };
   retiredClaimIds?: ReadonlySet<string>;
+  /** The task's repositories, for a reader that does not read the checks itself (`checks` absent): each proposed check's folder must be one of them, or inside one. */
+  repositoryPaths?: readonly string[];
 }): PlanParseResult {
   const block = lastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING);
   if (block === undefined) return { ok: false, errors: [`Your answer has no ${PLAN_DOCUMENT_INFO_STRING} block. End it with a fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}.`] };
@@ -477,6 +480,8 @@ export function parsePlanDocument(answer: string, input: {
   if (!parsed.success) return { ok: false, errors: capErrors([...errors, ...zodIssueMessages(body, parsed.error)]) };
   const plan: PlanDocument = parsed.data;
   errors.push(...treeIssues(plan, input.retiredClaimIds));
+  // The worker does not read the checks the way the broker does, and the broker drops every proposed check when one is malformed: the shape is held here, so the planner's one format retry fixes it.
+  errors.push(...readerChecksShapeIssues({ document: json, kind: input.kind, readsChecks: input.checks !== undefined, claimIds: new Set(planClaimIds(plan)), notChangingCount: plan.notChanging.length, repositoryPaths: input.repositoryPaths }));
   if (Object.hasOwn(json, "scenarioProves") && input.kind !== "plan") errors.push("the plan: scenarioProves belongs only in the coding plan");
   else errors.push(...scenarioProvesIssues(plan));
   if (errors.length > 0) return { ok: false, errors: capErrors(errors) };

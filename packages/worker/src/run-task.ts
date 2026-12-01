@@ -2082,7 +2082,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
     // Rovara Code version 2 (Plan 6 Task 7): the broker's prompt asks a coding plan to name what changes, which files and how it is tested; a plan missing a part is a problem to fix, like any unreadable plan.
     const asksForParts = kind === "plan" && asksForPlanParts(invocation.payload.prompt);
     const readPlan = (answer: string): ReturnType<typeof parsePlanDocument> => {
-      const parsed = parsePlanDocument(answer, { kind });
+      const parsed = parsePlanDocument(answer, { kind, repositoryPaths: manifest.repositories.map((repository) => repository.path) });
       if (parsed.ok && parsed.plan.e2e?.schemaVersion === 2 && invocation.payload.workflowE2EPlanVersion !== 2) {
         return { ok: false, errors: ["the plan: e2e schemaVersion 2 was not offered for this planning step; use the schemaVersion 1 portable intent, or leave e2e out"] };
       }

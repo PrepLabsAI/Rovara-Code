@@ -80,11 +80,17 @@ export const APPLICATION_PLAN_FEATURE = "task.workflowE2EApplicationPlan";
  * intent is allowed (`workflowE2EPlanVersion: 2`), exactly when the planner's prompt asks for it (`offersApplicationE2EPlan`, the legacy path's own test). Without that flag the worker and
  * `processPlanAnswer` refuse the v2 plan the planner was asked to write. Every other project's dispatch is what it always was.
  */
-export function structuredPlanDispatch(structured: Awaited<ReturnType<typeof structuredPlanContextOf>>, workflow: Pick<WorkflowSnapshot, "path" | "reviewPhase">): { payload?: Record<string, JsonValue>; requires: string[] } {
-  if (structured === undefined) return { requires: ["task.workflowMode"] };
+export function structuredPlanDispatch(
+  structured: Awaited<ReturnType<typeof structuredPlanContextOf>>,
+  workflow: Pick<WorkflowSnapshot, "path" | "reviewPhase">,
+  /** The task's base commits (`baseOf`): the planning run reads the repositories' rule files at them, never from a working tree an earlier round wrote. Absent for a task that recorded none. */
+  base: { workflowBase?: Record<string, JsonValue>[] } = {},
+): { payload?: Record<string, JsonValue>; requires: string[] } {
+  const baseRequires = base.workflowBase === undefined ? [] : ["task.workflowBase"];
+  if (structured === undefined) return { ...(base.workflowBase === undefined ? {} : { payload: { ...base } }), requires: ["task.workflowMode", ...baseRequires] };
   const application = offersApplicationE2EPlan(structured.rules.e2ePlanningContext);
   return {
-    payload: { planFormat: "structured", ...(application ? { workflowE2EPlanVersion: 2 } : {}), ...(workflow.path === "FULL" && workflow.reviewPhase !== undefined ? { workflowPhase: workflow.reviewPhase } : {}) },
-    requires: ["task.workflowMode", "task.structuredPlans", ...(application ? [APPLICATION_PLAN_FEATURE] : [])],
+    payload: { planFormat: "structured", ...(application ? { workflowE2EPlanVersion: 2 } : {}), ...(workflow.path === "FULL" && workflow.reviewPhase !== undefined ? { workflowPhase: workflow.reviewPhase } : {}), ...base },
+    requires: ["task.workflowMode", "task.structuredPlans", ...(application ? [APPLICATION_PLAN_FEATURE] : []), ...baseRequires],
   };
 }
