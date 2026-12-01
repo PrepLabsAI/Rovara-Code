@@ -18,6 +18,7 @@ import { record, whole } from "./model-gateway-token.js";
 import { MAX_RESPONSE_BYTES, NotSentError, type ProviderResponse, type ProviderTransport } from "./provider.js";
 import { parseReportedCost, reportedCostFloor } from "./reported-cost.js";
 import { passthroughAnswer } from "./chat-passthrough.js";
+import { OPENAI_AGENT_MODEL } from "@preplabsai/rovara-gateway-client/endpoint-connection";
 
 export type OpenAiAgentProvider = "openai" | "openrouter";
 /** The Chat Completions dialects: the two fixed providers and a company's own OpenAI-compatible endpoint (A3, endpoint-source.ts). */
@@ -29,8 +30,8 @@ export const OPENAI_AGENT_UPSTREAM: Readonly<Record<OpenAiAgentProvider, { host:
 });
 /** For a model with no known output limit: the most a call is held to. */
 export const OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
-/** The model names these sources accept (OpenAI ids; OpenRouter `vendor/model[:variant]`). */
-export const OPENAI_AGENT_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+/** The model names these sources accept (OpenAI ids; OpenRouter `vendor/model[:variant]`): defined with the sealed endpoint connection in the shared client package. */
+export { OPENAI_AGENT_MODEL };
 
 type Json = Record<string, unknown>;
 const text = (v: unknown): v is string => typeof v === "string";

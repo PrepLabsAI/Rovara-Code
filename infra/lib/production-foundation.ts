@@ -16,6 +16,7 @@ import { NAT_EGRESS_ADDRESSES_OUTPUT } from "@agentx/contracts";
 import { declarePublicApiUrl, publicApiHostEntry } from "./public-api-url.js";
 import { AgentDnsFirewall, DNS_FIREWALL_CONTEXT_KEY, DNS_FIREWALL_MODE_OUTPUT, EGRESS_ALLOW_DOMAINS_CONTEXT_KEY, EGRESS_ALLOW_DOMAINS_OUTPUT, dnsFirewallMode, installAgentAllowDomains, parseExtraAllowDomains } from "./agent-dns-firewall.js";
 import { EgressAlarms, alertsTopicFromName } from "./egress-alarms.js";
+import { addOpenPhaseResolver, assertOpenPhaseResolverHasFirewall } from "./open-phase-resolver.js";
 import { Ec2WorkerFoundation } from "./ec2-workers.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 
@@ -46,6 +47,11 @@ export interface ProductionFoundationStackProps extends StackProps {
   deploymentRegion: string;
   configuration?: Partial<Omit<ProductionFoundationConfiguration, "region">>;
   naming?: AgentXNaming;
+  /**
+   * NETWORK-B slice 2 (round 3): add the open-phase resolver path (open-phase-resolver.ts) and the workers' DNS egress to it. Off (absent): the template is exactly what it was. It is a property, not a CDK context key or a hand-made parameter, because the
+   * settings lints allow neither for a new flag; switching it on for an environment is one line in app.ts together with its install row, which is the owner's infra go (nothing is deployed by this slice).
+   */
+  openPhaseResolver?: boolean;
 }
 
 export function defaultProductionAvailabilityZoneIds(
@@ -80,6 +86,9 @@ export class ProductionFoundationStack extends Stack {
   constructor(scope: Construct, id: string, props: ProductionFoundationStackProps) {
     super(scope, id, props);
     const naming = props.naming ?? legacyNaming();
+    // N4a (round 4): the open-phase resolver sits beside the DNS firewall; an install without one (the legacy install by default) has nothing to bypass, and switching it on would add only the workers' DNS egress and no resolver.
+    const firewallMode = dnsFirewallMode(this.node.tryGetContext(DNS_FIREWALL_CONTEXT_KEY), (props.naming ?? legacyNaming()).env === undefined);
+    assertOpenPhaseResolverHasFirewall(props.openPhaseResolver, firewallMode);
     const configuration = validateProductionFoundationConfiguration({
       region: props.deploymentRegion,
       availabilityZoneIds:
@@ -213,18 +222,18 @@ export class ProductionFoundationStack extends Stack {
     });
 
     // EC2 worker launch template, role and security groups.
-    new Ec2WorkerFoundation(this, "Ec2Workers", {
+    const workers = new Ec2WorkerFoundation(this, "Ec2Workers", {
       naming,
       vpcId: vpc.ref,
       privateSubnets,
       workspaceKey,
       instanceType: configuration.instanceType,
+      openPhaseResolver: props.openPhaseResolver,
     });
 
     // The machines in the VPC resolve only an allowlist, and unusual egress raises an alarm. A named environment always has it (block by default). The legacy production install
     // gets it only when asked (`-c agentxDnsFirewall=watch|block`, owner 2026-11-20); absent, its template stays as it is. It then uses its own names (agentx-production-*,
     // /agentx/production/dns-firewall) and its existing operator alerts topic.
-    const firewallMode = dnsFirewallMode(this.node.tryGetContext(DNS_FIREWALL_CONTEXT_KEY), naming.env === undefined);
     if (firewallMode !== "off") {
       const firewallEnv = naming.env ?? naming.environmentTagValue;
       // CODE-PUBLIC-URL (rev 9.2): the install's permanent public address is one exact name on the base list while the foundation's PublicApiUrl (the same value as the control plane's) is set.
@@ -244,6 +253,17 @@ export class ProductionFoundationStack extends Stack {
         new CfnOutput(this, DNS_FIREWALL_MODE_OUTPUT, { value: firewallMode });
         if (extraAllowDomains.length > 0) new CfnOutput(this, EGRESS_ALLOW_DOMAINS_OUTPUT, { value: extraAllowDomains.join(",") });
       }
+      // NETWORK-B slice 2 (round 3): the open-phase resolver, a separate VPC with a Resolver inbound endpoint that is NOT behind the firewall, peered with this VPC, for the egress gateway's lookups during Get ready and for a project's own
+      // hosts. Only where asked (`openPhaseResolver`); absent, the template is unchanged. The install's own resolver and firewall are not touched.
+      addOpenPhaseResolver(this, props.openPhaseResolver, {
+        env: firewallEnv,
+        tags: (name) => resourceTags(name, naming),
+        workerVpcId: vpc.ref,
+        workerVpcCidr: AGENTX_PRODUCTION_VPC_CIDR,
+        workerRouteTableIds: privateRouteTables.map((routeTable) => routeTable.ref),
+        workerSecurityGroupId: workers.workerSecurityGroup.attrGroupId,
+        availabilityZoneIds: configuration.availabilityZoneIds,
+      });
       // The project list's id, for whatever keeps the approved project domains on it (the template never owns its contents).
       new CfnOutput(this, "ProjectAllowListId", { value: dnsFirewall.projectAllowListId });
       new EgressAlarms(this, "EgressAlarms", {

@@ -297,7 +297,8 @@ describe("release pipeline trigger", () => {
     // F3 cut 1: packages/code-api (the Code API package) is copied into both images and built through contracts, but it is not in the trigger list yet: the legacy production template must stay byte-identical
     // (tests/contract/legacy-templates.test.ts), and every commit that changes it so far also changes contracts or the broker, which start the pipeline. Adding it is a change to the production pipeline's own stack.
     // #1478: the model gateway's manifest likewise (the gateway is its own image and stacks; the worker and Slack images never run it).
-    const notTriggered = new Set(["packages/aws-adapters/package.json", "packages/testing/package.json", "packages/code-api", "packages/environment", "packages/environment/package.json"]);
+    // The shared gateway client package's manifest (packages/gateway-client): copied so npm ci sees the workspace the gateway depends on; it is not in the trigger list for the same reason (the legacy template stays byte-identical), and a change to its code reaches the gateway image's hash.
+    const notTriggered = new Set(["packages/aws-adapters/package.json", "packages/testing/package.json", "packages/code-api", "packages/environment", "packages/environment/package.json", "packages/gateway-client/package.json"]);
     const samples = [...WORKER_IMAGE_INPUTS, ...SLACK_ORCHESTRATOR_IMAGE_INPUTS].filter((input) => !notTriggered.has(input)).map((input) =>
       statSync(input).isDirectory() ? `${input}/src/index.ts` : input);
     expect(samples.filter((sample) => !triggered(sample))).toEqual([]);

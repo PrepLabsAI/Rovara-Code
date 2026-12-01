@@ -271,15 +271,16 @@ describe("no callers yet", () => {
     });
   it("nothing outside the new files (and their tests and the contracts barrel) imports them", () => {
     // FIX-0518: the test-account model-host check is the first caller (a test account is never for a model host), and it reads the catalog's rows, so it is allowed to import them.
+    // NETWORK-B slice 2: packages/contracts/src/egress-policy.ts reads the catalog's hosts and suffixes to build the ONE list of AI provider hosts (what a Get ready sandbox may not reach and what a person may not allow).
     // General fakes (DEC 234): packages/contracts/src/general-fakes.ts imports the catalog's MODEL_REDIRECT_ENV_NAMES only to REFUSE them as a fake's base-URL variable, so a fake can never take a model client's traffic.
-    const own = new Set([...NEW_MODULES.map((name) => `packages/contracts/src/${name}.ts`), "packages/contracts/src/test-account-model-hosts.ts", "packages/contracts/src/general-fakes.ts"]);
+    const own = new Set([...NEW_MODULES.map((name) => `packages/contracts/src/${name}.ts`), "packages/contracts/src/test-account-model-hosts.ts", "packages/contracts/src/general-fakes.ts", "packages/contracts/src/egress-policy.ts"]);
     const importers: string[] = [];
     for (const root of ["packages", "tests", "scripts"]) {
       for (const file of walk(root)) {
         // TE-F1b (the helper network and the by-name block, packages/worker/src/model-helper-*.ts and model-sandbox-env.ts) is the second caller, by design, and the guard below excludes its files and tests.
         // TE-F1a (the first caller, by design: it is built on F0a) lives in `packages/contracts/src/model-egress/`, `packages/testing/` and its own tests.
         // TE-F2 part A stacks on F0a too: exactly its F2A_FILES may import F0a's modules (its guard model-replies-contracts-guard.test.ts proves nothing else calls them).
-        if (own.has(file) || file === "packages/contracts/src/index.ts" || F4_FILES.has(file) || F2A_FILES.has(file) || F2B_FILE.test(file) || SDK_COMPAT_TESTS.has(file) || file.startsWith("packages/contracts/src/model-egress/") || file.startsWith("packages/testing/src/ports/model-egress-") || /tests\/unit\/model-egress-/u.test(file) || /tests\/unit\/model-(catalog|family-gemini|egress-block)\.test\.ts$/u.test(file)) continue;
+        if (own.has(file) || file === "packages/contracts/src/index.ts" || F4_FILES.has(file) || F2A_FILES.has(file) || F2B_FILE.test(file) || SDK_COMPAT_TESTS.has(file) || file.startsWith("packages/contracts/src/model-egress/") || file.startsWith("packages/testing/src/ports/model-egress-") || file === "tests/contract/egress-policy.test.ts" || /tests\/unit\/model-egress-/u.test(file) || /tests\/unit\/model-(catalog|family-gemini|egress-block)\.test\.ts$/u.test(file)) continue;
         const text = readFileSync(file, "utf8");
         if (NEW_MODULES.some((name) => new RegExp(`(?:from|import\\()\\s*["'][^"']*\\/${name}\\.js["']`, "u").test(text))) importers.push(file);
       }
@@ -291,7 +292,7 @@ describe("no callers yet", () => {
     const pattern = names.join("|");
     const search = (): string => {
       try {
-        return execFileSync("git", ["grep", "-lE", pattern, "--", "packages", "scripts", "tests", ":!packages/contracts/src", ":!packages/worker/src/model-helper*", ":!packages/worker/src/model-reply*", ":!packages/worker/src/model-failure*", ":!tests/unit/worker-model-*", ":!tests/support/model-*", ":!tests/unit/model-catalog.test.ts", ":!tests/unit/model-family-gemini.test.ts", ":!tests/unit/model-egress-block.test.ts", ":!tests/unit/prompt-change-detect.test.ts", ":!packages/testing/src/ports/model-egress-fixtures.ts", ":!tests/unit/model-egress-*.test.ts", ":!packages/worker/src/model-helper-*.ts", ":!packages/worker/src/model-sandbox-env.ts", ":!tests/unit/model-helper-*.test.ts", ":!tests/unit/model-sandbox-env.test.ts", ":!tests/unit/worker-model-helper-network.test.ts", ":!tests/contract/test-account-model-hosts.test.ts", ...F2A_TESTS.map((file) => `:!${file}`), ...[...SDK_COMPAT_TESTS].map((file) => `:!${file}`)], { encoding: "utf8" });
+        return execFileSync("git", ["grep", "-lE", pattern, "--", "packages", "scripts", "tests", ":!packages/contracts/src", ":!packages/worker/src/model-helper*", ":!packages/worker/src/model-reply*", ":!packages/worker/src/model-failure*", ":!tests/unit/worker-model-*", ":!tests/support/model-*", ":!tests/unit/model-catalog.test.ts", ":!tests/unit/model-family-gemini.test.ts", ":!tests/unit/model-egress-block.test.ts", ":!tests/unit/prompt-change-detect.test.ts", ":!packages/testing/src/ports/model-egress-fixtures.ts", ":!tests/unit/model-egress-*.test.ts", ":!packages/worker/src/model-helper-*.ts", ":!packages/worker/src/model-sandbox-env.ts", ":!tests/unit/model-helper-*.test.ts", ":!tests/unit/model-sandbox-env.test.ts", ":!tests/unit/worker-model-helper-network.test.ts", ":!tests/contract/test-account-model-hosts.test.ts", ":!tests/contract/egress-policy.test.ts", ...F2A_TESTS.map((file) => `:!${file}`), ...[...SDK_COMPAT_TESTS].map((file) => `:!${file}`)], { encoding: "utf8" });
       } catch (error) {
         if ((error as { status?: number }).status === 1) return ""; // git grep exits 1 when nothing matches; any other failure is a failure
         throw error;
