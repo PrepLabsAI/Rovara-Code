@@ -210,7 +210,11 @@ describe("M2: no process the line started keeps the value", () => {
     await runContainerCommand(exec, root, { ...parseCommandLine("true", ".", 30), env: { [SECRET_LINE_MARKER]: "line-id-1" } });
     const sweeps = calls.filter((call) => call[2] === SWEEP_SCRIPT);
     expect(sweeps).toHaveLength(1);
-    expect(sweeps[0]!.slice(3)).toEqual(["bash", "line-id-1"]);
+    expect(sweeps[0]!.slice(3, 5)).toEqual(["bash", "line-id-1"]);
+    // The sweep is told how long ago the command began (its own run, plus a margin), for an unreadable process that is older than that.
+    expect(sweeps[0]![5]).toBe("/proc");
+    expect(Number(sweeps[0]![7])).toBeGreaterThanOrEqual(30);
+    expect(Number(sweeps[0]![7])).toBeLessThan(60);
     expect(calls.indexOf(sweeps[0]!)).toBe(calls.length - 1);
     calls.length = 0;
     await runContainerCommand(exec, root, parseCommandLine("true", ".", 30));
@@ -319,6 +323,36 @@ describe("M2: no process the line started keeps the value", () => {
     const leak = await sweepSecretProcesses(exec, "id-x").then(() => undefined, (caught: ProjectSecretLeakError) => caught);
     expect(leak?.message).toBe(SECRET_LEAK_WORDS.process);
     expect(leak?.diagnostic).toContain("own-user process whose environ cannot be opened");
+  }, 30_000);
+
+  /** A fake /proc entry for a process of ours that started `startedTicks` after boot, whose environ is unreadable (mode 000), and an uptime. Needs a user that is not root (root reads everything). */
+  async function unreadableOwn(proc: string, pid: number, startedTicks: number): Promise<void> {
+    await mkdir(join(proc, String(pid)), { recursive: true });
+    await writeFile(join(proc, String(pid), "environ"), "PATH=/usr/bin\0");
+    await chmod(join(proc, String(pid), "environ"), 0o000);
+    // pid (comm with spaces and a bracket) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime priority nice threads itrealvalue starttime ...
+    await writeFile(join(proc, String(pid), "stat"), `${pid} (sd-pam) x) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 ${startedTicks} 0 0\n`);
+    await writeFile(join(proc, "uptime"), "1000.50 3000.10\n");
+  }
+  const asUser = process.platform === "win32" || process.getuid?.() === 0;
+  const sweepAged = (proc: string, age: number, seconds = 2) => new Promise<number | null>((resolve) => {
+    const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", "id-age", proc, String(seconds), String(age)], { stdio: "ignore" });
+    child.on("close", resolve);
+  });
+
+  // MUTANT M2n: an unreadable process of ours is fail closed whatever its age (CI run 46590823448: the runner user's own systemd manager and its pam helper, started at login, are not dumpable, so every sweep ended 3). With the
+  // command's age given, one that started before the command is not counted; one that started during it still is. Uptime 1000 s, 100 ticks a second: the cutoff for an age of 60 s is tick 94000.
+  it.skipIf(asUser)("an unreadable process of ours that started before the command is not a holder; one that started during the command still is; with no age given every one is", async () => {
+    const proc = join(root, "proc-aged");
+    await unreadableOwn(proc, 4242422, 5_000);
+    expect(await sweepAged(proc, 60)).toBe(0);
+    await rm(proc, { recursive: true, force: true });
+    await unreadableOwn(proc, 4242423, 99_000);
+    expect(await sweepAged(proc, 60)).toBe(3);
+    expect(await sweep("id-age", proc, 2)).toBe(3);
+    await rm(proc, { recursive: true, force: true });
+    await unreadableOwn(proc, 4242424, 5_000);
+    expect(await sweep("id-age", proc, 2)).toBe(3);
   }, 30_000);
 
   // A look reads every environ in one grep; the answer is the same as with the builtin reader the sweep falls back to when the image's grep has no -z (the probe at the top of the script). A grep that fails the probe stands in for that image.

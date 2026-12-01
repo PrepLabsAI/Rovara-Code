@@ -38,6 +38,8 @@ export const SWEEP_TIMEOUT_MS = 30_000;
 export const SWEEP_LEFT_EXIT = 3;
 /** The longest the script itself keeps ending and looking again (wall clock, whatever a busy machine does to each look). Under SWEEP_TIMEOUT_MS, so the script's own exit 3 is what reports a process it could not end. */
 export const SWEEP_LOOK_SECONDS = 10;
+/** Added to how long the command ran when the sweep is told its age: the exec that starts the command, the time before the sweep runs, and two clocks that are not read at the same moment. */
+export const SWEEP_AGE_MARGIN_SECONDS = 30;
 
 /**
  * `bash -c <this> bash <id> [proc root] [seconds]`. Every look reads `<proc root>/<pid>/environ` (default /proc) of every process except itself, and kills (SIGKILL) each one that is alive and holds `AGENTX_SECRET_LINE=<id>`.
@@ -55,9 +57,10 @@ export const SWEEP_LOOK_SECONDS = 10;
  *
  * Which processes are read: those of the sweep's own user (the setup lines run as the container's remote user, and so does this sweep). A process of another user cannot hold the value unless a line made it (`sudo`, `su`,
  * a daemon started by the container's own init): the value is given to the line's own process only, and a process that changes user, like one that strips the marker from its environment, is outside what a sweep that
- * follows the marker can catch. Its /proc entry is owned by that user, so it is left alone. A process of OUR user whose environ cannot be opened (the open is refused, for example by a security module) is FAIL CLOSED: it counts as
- * still holding the value, so the sweep ends 3 and the preparation stops; the agent, as the same user, may be able to read what the sweep cannot. (A process that dropped its privileges and is not dumpable has its
- * /proc entry owned by root, so it is not ours by this test; the same-user agent cannot read it either.)
+ * follows the marker can catch. Its /proc entry is owned by that user, so it is left alone. A process of OUR user whose environ cannot be opened (the open is refused: the process is not dumpable, or a security
+ * module says no) is FAIL CLOSED: it counts as still holding the value, so the sweep ends 3 and the preparation stops. One exception, found on GitHub's ubuntu-26.04 runner (the user's own `systemd --user` and its pam
+ * helper are not dumpable, and made every sweep end 3): when the caller gives the command's age (the fourth argument), an unreadable process that STARTED BEFORE THE COMMAND is not counted. Its environment was fixed when
+ * it started, before this line's marker existed, so it cannot hold it; and the agent, the same user with the same rights, cannot read it either. A process that started during the command still counts.
  */
 export const SWEEP_SCRIPT = String.raw`
 id=$1
@@ -68,6 +71,31 @@ want="${SECRET_LINE_MARKER}=$id"
 export LC_ALL=C
 fast=0
 if printf 'A=1\0%s\0' "$want" | grep -qzxF -- "$want" 2>/dev/null && ! printf 'A=1\0%sX\0' "$want" | grep -qzxF -- "$want" 2>/dev/null; then fast=1; fi
+# Age: the caller says how long ago the line's command began (seconds, with a margin). A process that started before that cannot have been started by the command, and an environment is fixed when a process
+# starts, so it cannot hold this line's marker. Used ONLY to decide that an unreadable process of ours is not one the command could have left (for example the user's own systemd manager, which is not dumpable).
+# No age, no uptime or no readable start time: nothing is old, which is the fail-closed answer.
+age=\${4:-}
+cutoff=
+if [ -n "$age" ]; then
+  hz=$(getconf CLK_TCK 2>/dev/null)
+  case "$hz" in ''|*[!0-9]*) hz=100;; esac
+  up=
+  { read -r up _ < "$proc/uptime"; } 2>/dev/null
+  case "$up" in
+    [0-9]*) cutoff=$(( (\${up%%.*} - age) * hz ));;
+  esac
+fi
+# True if the process $1 started before the cutoff (field 22 of its stat, in clock ticks since boot, read after the command name, which may hold spaces and brackets).
+old_process() {
+  local line rest pid=$1
+  [ -n "$cutoff" ] || return 1
+  { IFS= read -r line < "$proc/$pid/stat"; } 2>/dev/null || return 1
+  rest=\${line##*) }
+  set -- $rest
+  shift 19 2>/dev/null || return 1
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  [ "$1" -lt "$cutoff" ]
+}
 # Is the process $1 a holder RIGHT NOW (its environ read with the builtin)? Asked again just before a kill: the pid may have been reused since the look listed it.
 holder_now() {
   local v
@@ -87,7 +115,7 @@ look() {
   for d in "$proc"/[0-9]*; do
     p=\${d##*/}
     [ "$p" = "$me" ] && continue
-    if { : < "$d/environ"; } 2>/dev/null; then ok[\${#ok[@]}]="$d/environ"; elif [ -O "$d" ]; then echo "U:$p"; fi
+    if { : < "$d/environ"; } 2>/dev/null; then ok[\${#ok[@]}]="$d/environ"; elif [ -O "$d" ]; then old_process "$p" || echo "U:$p"; fi
   done
   if [ "$fast" = 1 ] && [ "\${#ok[@]}" -gt 0 ]; then
     out=$(grep -lzxF -- "$want" "\${ok[@]}" 2>&1); rc=$?
@@ -110,7 +138,7 @@ look() {
             "$proc"/[0-9]*/environ)
               errs=$((errs + 1)); d=\${f%/environ}; p=\${d##*/}
               if [ -d "$d" ]; then
-                if { : < "$f"; } 2>/dev/null; then strike "$p"; elif [ -O "$d" ]; then echo "U:$p"; fi
+                if { : < "$f"; } 2>/dev/null; then strike "$p"; elif [ -O "$d" ]; then old_process "$p" || echo "U:$p"; fi
               fi;;
             *) bad=1;;
           esac;;
@@ -188,15 +216,20 @@ exit ${SWEEP_LEFT_EXIT}
  * Ends every process a marked command left behind, in the container it ran in. A sweep that cannot run, or that leaves a process alive, is a leak: the value may be in that process's environment, readable by the agent
  * that shares the container's user.
  */
-export async function sweepSecretProcesses(exec: ContainerExec, id: string, procRoot?: string): Promise<void> {
+export async function sweepSecretProcesses(exec: ContainerExec, id: string, procRoot?: string, commandAgeSeconds?: number): Promise<void> {
   let result: Awaited<ReturnType<ContainerExec>>;
+  // The script's arguments are positional: id, proc root, look seconds, command age. An empty one is the default.
+  const rest = commandAgeSeconds !== undefined ? [procRoot ?? "/proc", "", String(Math.max(0, Math.ceil(commandAgeSeconds)))] : procRoot !== undefined ? [procRoot] : [];
   try {
-    result = await exec(["bash", "-c", SWEEP_SCRIPT, "bash", id, ...(procRoot === undefined ? [] : [procRoot])], { timeoutMs: SWEEP_TIMEOUT_MS });
+    result = await exec(["bash", "-c", SWEEP_SCRIPT, "bash", id, ...rest], { timeoutMs: SWEEP_TIMEOUT_MS });
   } catch (caught) {
     throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process, `the sweep could not run: ${caught instanceof Error ? caught.name : "not an error"}`);
   }
   if (result.exitCode !== 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process, `exit ${String(result.exitCode)}; ${result.stdout.trim()}`);
 }
 
-/** The sweep, for a command that carried the marker (`id` is its value); a command with no marker has nothing to sweep. */
-export const sweepMarkedProcesses = async (exec: ContainerExec, id: string | undefined): Promise<void> => { if (id !== undefined) await sweepSecretProcesses(exec, id); };
+/**
+ * The sweep, for a command that carried the marker (`id` is its value); a command with no marker has nothing to sweep. `commandAgeSeconds` is how long ago the command began (the caller adds a margin): a process of the
+ * sweep's own user that cannot be read and that started before then is not one the command left (see SWEEP_SCRIPT).
+ */
+export const sweepMarkedProcesses = async (exec: ContainerExec, id: string | undefined, commandAgeSeconds?: number): Promise<void> => { if (id !== undefined) await sweepSecretProcesses(exec, id, undefined, commandAgeSeconds); };

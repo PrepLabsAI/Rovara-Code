@@ -39,7 +39,7 @@ import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import { hiddenWorkspaceDirectories, isMaskVolumeName } from "./workspace-state.js";
 import { assertNoInstallSecrets } from "./install-secrets.js";
 import { SHELL_SESSION_SCRIPT, remainingMs, type ShellSession } from "./shell-session.js";
-import { SECRET_LINE_MARKER, sweepMarkedProcesses } from "./secret-line-guard.js";
+import { SECRET_LINE_MARKER, SWEEP_AGE_MARGIN_SECONDS, sweepMarkedProcesses } from "./secret-line-guard.js";
 
 const execFile = promisify(execFileCallback);
 const UP_TIMEOUT_MS = 20 * 60_000;
@@ -594,6 +594,7 @@ export async function runContainerCommand(
   const left = remainingMs(session);
   if (left !== undefined && left <= 0) return groupLimitResult(session);
   const lineTimeoutMs = command.timeoutSeconds * 1_000;
+  const commandStartedAt = Date.now();
   const timeoutMs = left === undefined ? lineTimeoutMs : Math.min(lineTimeoutMs, left);
   const plan = shellPlan(command, session);
   let run: Awaited<ReturnType<typeof runInContainerGroup>>;
@@ -609,7 +610,7 @@ export async function runContainerCommand(
     });
   } finally {
     // SECRETS (M2): a command that ran while project secrets were held (it carries the marker) leaves no process behind that holds them, whatever its own end was: a finished command, a stopped one, an exec that failed.
-    await sweepMarkedProcesses(exec, command.env?.[SECRET_LINE_MARKER]);
+    await sweepMarkedProcesses(exec, command.env?.[SECRET_LINE_MARKER], (Date.now() - commandStartedAt) / 1_000 + SWEEP_AGE_MARGIN_SECONDS);
   }
   // A shell line has run (or tried to): from now on every line of the session runs in its shell, and the state file is the session's to remove.
   if (plan.line !== undefined && session !== undefined) { session.stateful = true; session.exec = exec; }
