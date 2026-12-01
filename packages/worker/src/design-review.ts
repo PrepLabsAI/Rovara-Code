@@ -227,7 +227,7 @@ export async function runDesignReview(binding: DesignReviewBinding, ports: Desig
         // The better of the two answers is kept, with ITS answer: the broker reads only the stored answer again.
         if (!read.ok || lostFindingsOf(read) > 0) {
           retried = true;
-          await say(`The ${entry.role} reviewer's answer ${read.ok ? "had findings that could not be used" : "could not be read"}; it is asked to answer again.`);
+          await say(`The ${entry.role} reviewer's answer ${read.ok ? "had findings Rovara could not use" : "wasn't in the shape Rovara needs"}, so it is asked to answer again.`);
           const earlier = { read, answer };
           try {
             answer = await within(session.prompt(designReviewRetryPrompt(read.ok ? DESIGN_REVIEW_LOST_FINDINGS_PROBLEM : read.error)), own.promise);

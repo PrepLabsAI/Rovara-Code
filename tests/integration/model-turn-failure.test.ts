@@ -103,7 +103,7 @@ describe("a task whose model call fails", () => {
 
     expect(result).toMatchObject({ workflowMode: "PLAN" });
     expect(artifacts.find((artifact) => artifact.name === "plan.md")?.content).toContain("Update the route");
-    expect(events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan could not be read; the agent is asked to answer again.")).toEqual([]);
+    expect(events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan wasn't in the shape Rovara needs, so the agent is asked to write it again.")).toEqual([]);
     expect(artifacts.some((artifact) => artifact.name === "checks.json")).toBe(false);
     expect(artifacts.some((artifact) => artifact.name === "workspace.diff")).toBe(false);
     expect(events.find((event) => event.type === "result")?.payload).toMatchObject({ workflowMode: "PLAN" });
@@ -148,7 +148,7 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
     const base = taskInvocation();
     return { ...base, payload: { ...base.payload, workflowMode: "PLAN" as const, planFormat: "structured" as const, ...(workflowPhase === undefined ? {} : { workflowPhase }) } };
   };
-  const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan could not be read; the agent is asked to answer again.");
+  const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan wasn't in the shape Rovara needs, so the agent is asked to write it again.");
 
   it("neither checks nor asks again when the broker did not ask for a structured plan", async () => {
     const { asked, steps } = planner(["## Plan\n\n1. Update the route.", planAnswer(planDocument())]);

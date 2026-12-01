@@ -714,7 +714,7 @@ export const MERGE_NOT_READY_MESSAGES = {
   baseMerged: "The base branch was merged into this pull request, so the merged code needs its checks and reviews again before it can be merged.",
   taskClosed: "This task is closed.",
   presserLostRight: "You can no longer merge this task, so nothing was merged.",
-  notTrackedYet: "I haven't finished reading this pull request from GitHub yet. Try again in a minute.",
+  notTrackedYet: "Rovara is still loading this pull request from GitHub, so it can't check it yet. Try again in a minute.",
   notMerged: (repository: string, reason: string): string => `${repository} didn't merge: ${reason}. Check it on GitHub, then press Merge again.`,
   /** An approval a press already used and did not give back (that press may have merged, or its outcome is unknown): say what happened and what to do. */
   approvalUsed: "An earlier press already used this approval, and it may have merged. Check the pull request on GitHub; if it is not merged, approve it again and press Merge.",

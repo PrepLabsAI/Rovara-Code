@@ -87,7 +87,7 @@ async function run(adapter: PiSessionAdapter, invocation: WorkerInvocation) {
 
 const good = `The plan is sound.\n\n\`\`\`${PLAN_CRITIQUE_INFO_STRING}\n${JSON.stringify({ verdict: "revise", points: [{ id: "p1", severity: "blocking", text: "No limit on retries." }] })}\n\`\`\`\n`;
 const unreadable = "Looks good to me. Approved.";
-const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan check could not be read; the agent is asked to answer again.");
+const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan check wasn't in the shape Rovara needs, so the agent is asked to write it again.");
 
 describe("the plan check run", () => {
   it("is not refused: the worker advertises the feature, and the run uploads the critic's answer and reports the mode", async () => {

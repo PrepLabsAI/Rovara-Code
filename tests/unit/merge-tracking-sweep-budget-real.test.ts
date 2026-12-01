@@ -30,7 +30,7 @@ it("a changed-files read that hangs under the sweep ends with its phase: the tra
   });
   const at = w.clock.ms;
   expect(await w.tracking.sweep({ budgetMs: 1_500 })).toEqual({ attempted: 1 });
-  // The item Merge reads exists (its risk stays high with the existing reason), so "I haven't finished reading this pull request" is gone.
+  // The item Merge reads exists (its risk stays high with the existing reason), so the "still loading this pull request" refusal is gone.
   expect(await w.h.store.get(mergeTrackingKey(TASK_ID, "app", 1))).toBeDefined();
   expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 1, readState: "github_read_incomplete", lastAttemptAt: at, nextAttemptAt: at + 60_000 });
   w.codeHost.changedFiles = fast;
