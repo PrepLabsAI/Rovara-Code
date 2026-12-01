@@ -16,7 +16,7 @@ import {
 } from "../decisions/change-tier.js";
 import { floorOwed, reviewTextOf, withoutTierReviews } from "../decisions/tier-floor-state.js";
 import { applyReviewerFloor, recordReviewerFloor, type ReviewerFloorResult } from "../decisions/tier-reviewer.js";
-import { REVIEW_RUNS_MAX, failureKindsOf, owedLevelOf, reviewAttempt } from "../merge/grown-owed.js";
+import { REVIEW_RUNS_MAX, failureKindsOf, owedLevelOf, reviewAttempt, type CapLimit } from "../merge/grown-owed.js";
 import { baseCommitsOf, boundCommits, readTierInput, seenHeadsOf, unseenCommits, type TierReadTarget, type UnseenCommitsRead } from "../merge/change-tier-read.js";
 import { changeRequestRef } from "../merge/host-port.js";
 import { inertLine } from "../proof/inert-text.js";
@@ -305,7 +305,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
         // The task's spending limit is not a run of the reviewer: it does not use up the runs (the review is asked again once the limit lets it through).
         const runs = (earlier === undefined ? 0 : runsOf(earlier)) + (grown.result.failure === "cap" ? 0 : 1);
         const noted = withQuickChecks(current, [...rolePassEntries(current, grown.result, grown.level, head, at), quickCheckEntry({ kind: "code_config", outcome: "failed", at,
-          detail: `${reviewAttempt(grown.level, head)} ${String(grown.result.findings)} findings, ${String(grown.result.mustFix)} must be fixed${grown.result.completed ? "" : `; did not run (${grown.result.failure ?? "unknown"}); runs=${String(runs)}`}` })]);
+          detail: `${reviewAttempt(grown.level, head)} ${String(grown.result.findings)} findings, ${String(grown.result.mustFix)} must be fixed${grown.result.completed ? "" : `; did not run (${grown.result.failure ?? "unknown"}); runs=${String(runs)}${limitToken(grown.result)}`}` })]);
         return withoutTierReviews(noted, head);
       }
       const noted = withQuickChecks(current, [quickCheckEntry({ kind: "code_config", outcome: passed ? "passed" : "failed", at,
@@ -347,7 +347,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     if (finalFlow !== undefined && scoped.question !== undefined) await scopeNotice(deps, task, { flow: finalFlow, question: scoped.question, asked: scoped.asked, at, targets });
     // The person is told what grew, once per head and level (the review's own record says whether it passed).
     if (grown !== undefined && draft?.tier !== undefined) await growthNotice(deps, task, { tier: draft.tier, lighter, grown, head, at });
-    log(deps, { event: "tier_checks.done", taskId: task.taskId, level: draft?.tier?.level, floor: floor === undefined ? "not_asked" : floor.answered === true ? (floor.raised ? "yes" : "no") : "failed_closed", grown: grown === undefined ? "none" : grown.result.completed ? "ran" : "did_not_run", reviewer: call === undefined ? "missing" : "wired" });
+    log(deps, { event: "tier_checks.done", taskId: task.taskId, level: draft?.tier?.level, floor: floor === undefined ? "not_asked" : floor.answered === true ? (floor.raised ? "yes" : "no") : "failed_closed", grown: grown === undefined ? "none" : grown.result.completed ? "ran" : "did_not_run", ...failureOf(grown?.result), reviewer: call === undefined ? "missing" : "wired" });
     return "checked";
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
@@ -355,6 +355,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     return "unavailable";
   }
 }
+
+/** The kind of failure a review that did not run says (`cap`, `unavailable`, `refused`, ...), for the pass's log line: nothing when it ran or was not asked. */
+const failureOf = (result: GrownReviewResult | undefined): { failure?: string } => (result === undefined || result.completed ? {} : { failure: result.failure ?? "unknown" });
 
 /** The banner at the top of the pull request description (only a description Rovara wrote and nobody edited since) and the person's notice, once per question. Best effort: the question itself is already recorded. */
 async function scopeNotice(deps: TaskFlowDeps, task: TaskRecord, input: { flow: WorkflowFlow; question: ScopeQuestionRecord; asked: boolean; at: string; targets: ReadonlyArray<TierReadTarget & { headSha: string }> }): Promise<void> {
@@ -440,10 +443,19 @@ function reviewAttempted(flow: WorkflowFlow | undefined, level: TierLevel, head:
   });
 }
 
+/** The separate `limit=` token of an attempt's detail: whose limit (or which unreadable spend) stopped the reviews. Only for a stop by a limit; the failure kind stays `cap`, so an older build reads the record as it always did. */
+const limitToken = (result: GrownReviewResult): string => (result.failure === "cap" && result.capLimit !== undefined ? `; limit=${result.capLimit}` : "");
+
+/** The words of a stop for the person's status line, one per cause. */
+const stopWords: Readonly<Record<CapLimit, string>> = {
+  task: "The task's spending limit", project: "The project's per-task spending limit", day: "The company's spending limit for today",
+  spend_unknown: "Not being able to read what the task has spent", no_room: "The task having no spending room left", room_short: "What is left of the task's spending limit being less than the reviews could cost",
+};
+
 /** What the grown reviews found, in one sentence for the person. */
 function growthOutcome(level: TierLevel, result: GrownReviewResult): string {
   if (result.completed) return result.mustFix === 0 ? `The ${level} reviews ran on the current version and found nothing that must be fixed.` : `The ${level} reviews found ${String(result.mustFix)} things that must be fixed before it can merge.`;
-  return result.failure === "cap" ? `The task's spending limit stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
+  return result.failure === "cap" ? `${stopWords[result.capLimit ?? "task"]} stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
 }
 
 /** The person is told what grew and what the reviews found, once per head and level (a status line of the session). Best effort. */

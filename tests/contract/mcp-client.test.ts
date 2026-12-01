@@ -108,6 +108,9 @@ describe("the control-plane client (FR-027)", () => {
   it.each([
     ["BUDGET_EXCEEDED", "The budget for this install is used up ($29 of $29).", /raise the budget/],
     ["BUDGET_EXCEEDED", "This task has used its AI budget ($25 of $25). Choose Continue to resume this task with a fresh budget.", /agentx_continue_task/],
+    // Beta 2026-11-30: the company's day limit and the project's per-task limit answer 402 (they were a 403 "forbidden").
+    ["ORG_BUDGET_EXCEEDED", "This company has reached today's spending limit on this install. Try again tomorrow (UTC).", /raise the budget/],
+    ["PROJECT_BUDGET_EXCEEDED", "This task has reached its project's per-task spending limit.", /raise the budget/],
   ] as const)("maps %s (HTTP 402) to BUDGET_REACHED with the broker's words and its own next step", async (brokerCode, message, step) => {
     const error = await client(async () => reply(402, { error: { code: brokerCode, message } })).startTask(start).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ToolError);

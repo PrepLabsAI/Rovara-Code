@@ -36,3 +36,9 @@ export async function reviewerRoomUsd(input: { store: DocumentStore; metering: M
     return spent === undefined ? 0 : Math.max(0, cap.micros / 1_000_000 - spent);
   } catch { return 0; }
 }
+
+/** Whose cap `reviewerRoomUsd` held the task to (the same resolver): its project's own per-task limit when that is the lower, else the task's. Only the words a stop is told in depend on it; a read that fails says the task's. */
+export async function reviewerRoomLimit(input: { store: DocumentStore; companyId: OrgId; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }, task: { companyId: string; taskId: string; project: string }): Promise<"task" | "project"> {
+  if (input.settings === undefined || task.companyId !== input.companyId) return "task";
+  try { return (await taskCapOf({ ...input, settings: input.settings }, input.companyId, task.taskId, task.project)).project ? "project" : "task"; } catch { return "task"; }
+}

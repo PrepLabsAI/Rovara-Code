@@ -1,5 +1,5 @@
 // TIER-GROWTH-MERGE (from the Sonnet pre-review's probe): one test per line of the hosted tier review meter (core-host/hosted-tier-review.ts `meter`).
-// Each refusal says WHY: `false` is the task's spending limit (admission, no room), "unavailable" is a read that could not be made (nothing is told about a limit).
+// Each refusal says WHY: `false` is the task's own spending limit (admission), `no_room` and the other stops have their own answers, "unavailable" is a read that could not be made (nothing is told about a limit).
 import { describe, expect, it } from "vitest";
 import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
@@ -13,7 +13,7 @@ const OPEN = { pk: "TASK#t1", sk: "TASK", taskId: "t1", companyId: COMPANY, proj
 
 function meterOf(input: { task?: Record<string, unknown>; admit?: boolean; room?: number; quote?: boolean; alias?: string | undefined }) {
   const task = { ...OPEN, ...(input.task ?? {}) };
-  const flow = { store: { get: async () => task, query: async () => ({ items: [] }), put: async () => undefined, delete: async () => undefined }, companyId: COMPANY, admission: { admit: async () => ({ allowed: input.admit !== false }) }, modelAccess: { route: async () => (input.alias === undefined && "alias" in input ? undefined : { alias: input.alias ?? MODEL }) } };
+  const flow = { store: { get: async () => task, query: async () => ({ items: [] }), put: async () => undefined, delete: async () => undefined }, companyId: COMPANY, admission: { admit: async () => (input.admit === false ? { allowed: false, code: "task_cap", message: "the task cap" } : { allowed: true }) }, modelAccess: { route: async () => (input.alias === undefined && "alias" in input ? undefined : { alias: input.alias ?? MODEL }) } };
   const fetchStub = (async () => (input.quote === false ? new Response("{}", { status: 503 }) : Response.json({ runPrice: { ...price, expiresAt: Date.now() + 300_000 } }))) as unknown as typeof fetch;
   return hostedTierReview({
     env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: () => new Date(),
@@ -34,8 +34,8 @@ describe("the hosted tier review meter: every line refuses on its own", () => {
   it("refuses a task with no workflow", async () => { expect(await ask(meterOf({ task: { workflow: undefined } }))).toBe("unavailable"); });
   it("refuses when the admission does not let a run start", async () => { expect(await ask(meterOf({ admit: false }))).toBe(false); });
   it("refuses when the task has no room (0) or unknown room", async () => {
-    expect(await ask(meterOf({ room: 0 }))).toBe(false);
-    expect(await ask(meterOf({ room: Number.NaN }))).toBe(false);
+    expect(await ask(meterOf({ room: 0 }))).toBe("no_room");
+    expect(await ask(meterOf({ room: Number.NaN }))).toBe("no_room");
   });
   it("refuses when the gateway's price cannot be read", async () => { expect(await ask(meterOf({ quote: false }))).toBe("unavailable"); });
   it("refuses when no model can be named", async () => { expect(await ask(meterOf({ alias: undefined }))).toBe("unavailable"); });
