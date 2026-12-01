@@ -64,6 +64,8 @@ export const INSTALL_AWS_HOSTS: ReadonlyArray<{ host: (region: string, account?:
   { host: (r) => `al2023-repos-${r}-de612dc2.s3.dualstack.${r}.amazonaws.com`, why: "Amazon Linux 2023 package repository: a worker's boot installs Docker from it (exact bucket host)" },
   { host: (r) => `kms.${r}.amazonaws.com`, why: "session Lambdas sign and verify with the invoke key" },
   { host: (r) => `ssm.${r}.amazonaws.com`, why: "settings parameters" },
+  { host: (r) => `ec2messages.${r}.amazonaws.com`, why: "Systems Manager agent's command channel: Image Builder runs the machine image bake and test through it (INFRA-BETA-1130: blocked, the bake never started)" },
+  { host: (r) => `ssmmessages.${r}.amazonaws.com`, why: "Systems Manager agent's session channel (Session Manager, Image Builder's command output)" },
   { host: (r) => `ec2.${r}.amazonaws.com`, why: "worker instances (reaper, reconciler, the dispatcher's machine check before each worker POST)" },
   { host: (r) => `states.${r}.amazonaws.com`, why: "Step Functions (provisioner, deleter, dispatcher)" },
   { host: (r) => `lambda.${r}.amazonaws.com`, why: "Lambda API (dispatcher, reconciler)" },
