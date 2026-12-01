@@ -363,18 +363,31 @@ se_allow_dir() { install -d -o 1000 -g 1000 -m 0700 "$SE_ALLOW_DIR"; }
 
 # The gateway container: no capability (it binds 53, 80, 443 and the common other ports that answer with words, 21 and up, only because the namespace's unprivileged port start is 21; round 2), read-only, bounded, no forwarding, restarted by Docker if it dies. Created on the outer network, joined to the
 # inner one at a fixed address, then started (so the program finds both its addresses).
+# INFRA-BETA-1130: the gateway's lines (refusals, allowed destinations, lookup failures) go to the worker's own CloudWatch log group, in a stream of their own beside the worker's (<workspace>/<generation>/<instance>-egress),
+# so they can be read without a shell on the machine. The instance role already writes any stream of that group (infra ec2-workers.ts WorkerLogs): no IAM change. Non-blocking, so a slow CloudWatch can never stall the
+# gateway. Without the boot's files (a test, an older boot) nothing is added and Docker's default driver stays.
+se_log_args() {
+  local group instance region workspace generation
+  group=$(cat /etc/agentx/log-group 2>/dev/null) && instance=$(cat /etc/agentx/instance-id 2>/dev/null) || return 0
+  region=$(sed -n 's/^AWS_REGION=//p' "$WORKER_ENV_FILE" 2>/dev/null | head -n 1)
+  workspace=$(sed -n 's/^AGENTX_WORKSPACE_ID=//p' "$WORKER_ENV_FILE" 2>/dev/null | head -n 1)
+  generation=$(sed -n 's/^AGENTX_SESSION_GENERATION=//p' "$WORKER_ENV_FILE" 2>/dev/null | head -n 1)
+  [[ -n "$group" && -n "$instance" && -n "$region" && -n "$workspace" && -n "$generation" ]] || return 0
+  printf '%s\n' --log-driver awslogs --log-opt "awslogs-region=$region" --log-opt "awslogs-group=$group" --log-opt "awslogs-stream=$workspace/$generation/$instance-egress" --log-opt mode=non-blocking --log-opt max-buffer-size=4m
+}
 se_gateway() {
-  local program config resolver dns=()
+  local program config resolver line dns=() logs=()
   # The gateway asks the host's own resolvers (the VPC resolver), by name: the daemon's default name server is the gateway itself, which would loop.
   # (Loopback stubs such as systemd-resolved's 127.0.0.53 are no use inside a container; the real resolver is in /run/systemd/resolve/resolv.conf.)
   for resolver in $(se_host_resolvers); do dns+=(--dns "$resolver"); done
   ((${#dns[@]} > 0)) || return 1
   program=$(se_program) && ((${#program} >= SE_PROGRAM_BYTES_MIN)) && [[ "$program" == '"use strict";'* ]] || return 1
   config=$(se_config) || return 1
+  while IFS= read -r line; do logs+=("$line"); done < <(se_log_args)
   se_allow_dir || return 1
   docker rm --force "$SE_GATEWAY" >/dev/null 2>&1 || true
   docker create --name "$SE_GATEWAY" --label rovara.sandbox-egress=gateway --restart unless-stopped \
-    --network "$SE_OUTER_NET" --ip "$SE_OUTER_IP" "${dns[@]}" --user 1000:1000 --volume "$SE_ALLOW_DIR:$SE_ALLOW_DIR:ro" \
+    --network "$SE_OUTER_NET" --ip "$SE_OUTER_IP" "${dns[@]}" ${logs[@]+"${logs[@]}"} --user 1000:1000 --volume "$SE_ALLOW_DIR:$SE_ALLOW_DIR:ro" \
     --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
     --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv4.ip_unprivileged_port_start=21 --pids-limit 512 --memory 512m \
     --env "ROVARA_GW_CONFIG=$config" --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$program" >/dev/null || return 1
