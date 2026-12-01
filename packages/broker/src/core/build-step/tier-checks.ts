@@ -347,7 +347,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     if (finalFlow !== undefined && scoped.question !== undefined) await scopeNotice(deps, task, { flow: finalFlow, question: scoped.question, asked: scoped.asked, at, targets });
     // The person is told what grew, once per head and level (the review's own record says whether it passed).
     if (grown !== undefined && draft?.tier !== undefined) await growthNotice(deps, task, { tier: draft.tier, lighter, grown, head, at });
-    log(deps, { event: "tier_checks.done", taskId: task.taskId, level: draft?.tier?.level, floor: floor === undefined ? "not_asked" : floor.answered === true ? (floor.raised ? "yes" : "no") : "failed_closed", grown: grown === undefined ? "none" : grown.result.completed ? "ran" : "did_not_run", reviewer: call === undefined ? "missing" : "wired" });
+    log(deps, { event: "tier_checks.done", taskId: task.taskId, level: draft?.tier?.level, floor: floor === undefined ? "not_asked" : floor.answered === true ? (floor.raised ? "yes" : "no") : "failed_closed", grown: grown === undefined ? "none" : grown.result.completed ? "ran" : "did_not_run", ...failureOf(grown?.result), reviewer: call === undefined ? "missing" : "wired" });
     return "checked";
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
@@ -355,6 +355,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     return "unavailable";
   }
 }
+
+/** The kind of failure a review that did not run says (`cap`, `unavailable`, `refused`, ...), for the pass's log line: nothing when it ran or was not asked. */
+const failureOf = (result: GrownReviewResult | undefined): { failure?: string } => (result === undefined || result.completed ? {} : { failure: result.failure ?? "unknown" });
 
 /** The banner at the top of the pull request description (only a description Rovara wrote and nobody edited since) and the person's notice, once per question. Best effort: the question itself is already recorded. */
 async function scopeNotice(deps: TaskFlowDeps, task: TaskRecord, input: { flow: WorkflowFlow; question: ScopeQuestionRecord; asked: boolean; at: string; targets: ReadonlyArray<TierReadTarget & { headSha: string }> }): Promise<void> {

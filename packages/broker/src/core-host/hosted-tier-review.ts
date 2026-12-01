@@ -25,6 +25,7 @@ import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
+import { log } from "../core/task-flow/support.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { readWorkspace } from "../core/task-flow/stage-machine.js";
 import { gatewayCallUsd } from "./gateway-call-price.js";
@@ -88,7 +89,8 @@ const provablyNotSent = (error: unknown, aborted: boolean): boolean => !aborted 
 
 async function refuseBeforeSend(response: Response): Promise<void> {
   if (!GATEWAY_REFUSALS.has(response.status)) return;
-  if (response.status !== 422) throw new Error(TIER_REVIEW_CALL_FAILED);
+  // The status rides on the error's cause, so the log can tell a gateway that does not know the reviewer kind (401) from a limit or an outage; it is never shown to a person.
+  if (response.status !== 422) throw new Error(TIER_REVIEW_CALL_FAILED, { cause: { gatewayStatus: response.status } });
   // A 422 with the code `budget_exceeded` is the limit of the task, the person, the project or the company, unless it is about the grant itself ("Key=reviewer": a source or an estimate the grant cannot serve, for example an
   // OpenRouter model): that one is not the spending limit. Any other or unreadable 422 is not read as the limit either.
   let refusal: { type?: unknown; message?: unknown } = {};
@@ -167,25 +169,33 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     return price === undefined || worst === undefined ? undefined : { price, worst };
   };
 
+  /** A log line never changes an answer: a flow whose log cannot be written (no company) still refuses and fails as it did. */
+  const note = (entry: Record<string, unknown>): void => { try { log(flow, entry); } catch { /* the answer stands */ } };
+  /** Why the meter said no (one fixed word, with the task): the reviews' "cap" failure is one word for several causes, and the log is where they are told apart (beta 2026-11-30: a standard-level review that never ran, every pass). */
+  const refused = (taskId: string, reason: "run_not_admitted" | "no_room" | "worst_case_over_room", extra: Record<string, unknown> = {}): false => {
+    note({ event: "tier_review.meter_refused", taskId, reason, ...extra });
+    return false;
+  };
   const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt }) => {
     try {
       const task = await openTask(taskId);
       if (task === undefined || !(await bookPending(taskId))) return "unavailable";
       const verdict = await flow.admission.admit({ companyId, action: RUN_START_ACTION, idempotencyKey: `tier-review:${taskId}:${randomUUID()}`, projectName: task.project, subject: { type: "task", id: taskId } });
-      if (!verdict.allowed) return false;
+      if (!verdict.allowed) return refused(taskId, "run_not_admitted", { admission: verdict.code });
       const room = await options.taskRoomUsd({ taskId, companyId, project: task.project });
-      if (!(room > 0)) return false;
+      if (!(room > 0)) return refused(taskId, "no_room");
       const alias = await modelOf(model);
       if (alias === undefined) return "unavailable";
       // The prompt actually sent when the caller has it; else the widest it could be (the patch's characters, each at its widest in JSON, and the framing around it).
       const priced = await worstOf(alias, prompt ?? "x".repeat(Math.max(0, promptChars) * FALLBACK_BYTES_PER_CHAR + FRAMING_BYTES));
-      return priced === undefined ? "unavailable" : priced.worst <= room;
+      if (priced === undefined) return "unavailable";
+      return priced.worst <= room ? true : refused(taskId, "worst_case_over_room", { worstUsd: priced.worst, roomUsd: room });
     } catch {
       return "unavailable";
     }
   };
 
-  const call: TierReviewCall = async ({ model, prompt, purpose, signal }) => {
+  const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal }) => {
     const taskId = tierReviewTask.getStore()?.taskId;
     if (taskId === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     const task = await openTask(taskId);
@@ -244,6 +254,18 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
     return textOf(blocks);
+  };
+  /** A review call that failed for a reason other than the task's limit leaves one line (the error's name and the gateway's status when it refused): the reviews' failure words are the same for every outage. */
+  const call: TierReviewCall = async (input) => {
+    try {
+      return await callOnce(input);
+    } catch (error) {
+      if (!(error instanceof TierReviewCapError)) {
+        const status = (error as { cause?: { gatewayStatus?: unknown } } | undefined)?.cause?.gatewayStatus;
+        note({ event: "tier_review.call_failed", taskId: tierReviewTask.getStore()?.taskId, purpose: input.purpose, error: error instanceof Error ? error.name : "unknown", ...(typeof status === "number" ? { gatewayStatus: status } : {}) });
+      }
+      throw error;
+    }
   };
   return { call, meter };
 }

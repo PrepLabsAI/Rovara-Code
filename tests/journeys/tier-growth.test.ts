@@ -267,6 +267,9 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(pressed.view).toEqual({ mayMerge: true, ready: false, message: words, risk: "low" });
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
     expect(reviewer.calls, "no call was made past the limit").toEqual([]);
+    // The log says which limit stopped it and that the review did not run for that reason (beta 2026-11-30: `grown=did_not_run` alone could not be told from an outage).
+    expect(w.coreLogs.filter((line) => line["event"] === "tier_checks.done" && line["failure"] === "cap").length, "the pass logs the failure kind").toBeGreaterThan(0);
+    expect(w.coreLogs.filter((line) => line["event"] === "tier_review.meter_refused").map((line) => line["reason"]).length, "the meter logs why it said no").toBeGreaterThan(0);
     expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRaiseLimit));
     await w.runJobs();
     expect((await whatTheOwnerSees(w, taskId)).summary, "the list says it too (the stored summary is refreshed by the session sweep)").toMatchObject(owedSummary("standard", "needs_you"));
@@ -338,6 +341,9 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const pressed = await press(w, taskId);
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
     expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRetry));
+    // The gateway's refusal is in the log: its status, and the kind of failure on the pass line (beta 2026-11-30).
+    expect(w.coreLogs.filter((line) => line["event"] === "tier_review.call_failed" && line["gatewayStatus"] === 401).length, "the failed call logs the gateway's status").toBeGreaterThan(0);
+    expect(w.coreLogs.filter((line) => line["event"] === "tier_checks.done" && line["failure"] === "unavailable").length, "the pass logs the failure kind").toBeGreaterThan(0);
     expect(w.harness.db.find((row) => String(row.sk).startsWith("ENTRY#tier-review:")), "a refused call spent nothing").toHaveLength(0);
     expect(tierReviews(await flowOf(w, taskId))).toEqual([]);
     expect(pullRequest.draft.state).toBe("open");

@@ -156,6 +156,12 @@ export interface ReadinessInput {
   secondReviewWait?: string | undefined;
   /** DEC 254zzz94/104: the checks must have PASSED ("no CI" is not enough). The hosted Merge button sets it; absent: today's rule (`ciAllowsMerge`). */
   requirePassingCi?: boolean | undefined;
+  /**
+   * The words of the reviews a grown change still owes on its current head (`growthOwedOf(...).words`: the limit that stopped them, a review that could not run, a finding). A pull request with no CI that waits for
+   * Rovara's own checks says THIS instead of the general "Rovara marks it ready once its own checks and reviews pass", which is true but never says why it is still waiting (beta 2026-11-30: a no-CI draft held by
+   * a standard-level review that did not run). Absent: nothing is owed.
+   */
+  growthOwedWords?: string | undefined;
 }
 
 /** Why a refusal is what it is, where a surface needs more than the words: `ci_unreadable` is the one refusal that a missing Checks permission explains (never the no-CI refusals). */
@@ -176,13 +182,17 @@ function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pic
   }
 }
 
+/** What a no-CI pull request waiting for Rovara's own checks says: the reviews a grown change owes when there are any (they are why it still waits), else the general promise. */
+type NoCiWords = { draft: string; pending: string };
+const noCiWordsOf = (owedWords: string | undefined): NoCiWords => ({ draft: owedWords ?? M.draftNoCi, pending: owedWords ?? M.noCi });
+
 /** What the pull request's CI state refuses, in the merge's words: unreadable checks, a required check that never reported, a draft (no CI at all says so), checks that have not passed (no CI at all says so). */
-function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own: OwnChecks): string | undefined {
+function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own: OwnChecks, noCi: NoCiWords): string | undefined {
   if (pr.ci === "unreadable") return M.ciNotReadable;
   if (pr.ci === "required_missing") return M.requiredMissing;
-  if (pr.draft) return pr.ci === "none" ? M.draftNoCi : M.draft;
+  if (pr.draft) return pr.ci === "none" ? noCi.draft : M.draft;
   // The hosted Merge needs a CI pass; where the repository has no CI at all, Rovara's own checks and reviews having passed on this code is the pass there is (MARK-READY round 2, owner 2026-11-30).
-  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? M.noCiNewHead : M.noCi) : M.checks;
+  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? M.noCiNewHead : noCi.pending) : M.checks;
   return undefined;
 }
 
@@ -224,7 +234,7 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
     const key = pullRequestKey(pr);
     const approval = input.approvals.get(key) ?? { approved: false as const, reason: "none" as const };
     const owner = codeOwnerRefusal(input.codeOwners?.get(key));
-    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr));
+    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr), noCiWordsOf(input.growthOwedWords));
     const reason = pr.state !== "open" ? M.notOpen
       : input.recordedBases.get(key) !== pr.baseBranch ? M.baseChanged(pr.baseBranch)
       : checks !== undefined ? checks
@@ -379,6 +389,7 @@ async function readinessFromItems(
   const base = mergeReadiness({
     pullRequests: facts, approvals, workflow: task.workflow, recordedBases: bases, presser, requirePresserAccount: deps.requirePresserAccount ?? true,
     allowSelfApproval: settings.allowSelfApproval, requesterName: requesterNameOf(task), ...(wait === undefined ? {} : { secondReviewWait: wait }), ...(deps.requirePassingCi === true ? { requirePassingCi: true } : {}),
+    ...(owed === undefined ? {} : { growthOwedWords: owed.words }),
   });
   // A change that grew owes the code and security reviews of the higher level on its current head: never ready while they are owed (the press refuses it in the same words).
   const readiness: Readiness = base.ready && owed !== undefined ? notReady(owed.words) : base;
