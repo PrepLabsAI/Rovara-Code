@@ -1,5 +1,9 @@
 // NETWORK-B slice 2 (owner decision 2026-11-30): NO shared DNS union sync. The install-wide Route 53 Resolver DNS firewall is one resolver for every project, company and Lambda of the VPC, so it must not be widened for one project.
 // The per-machine gate (the egress gateway on each worker host) resolves a project's names itself.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync as writeFileSyncNode } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { EGRESS_RESOLVER_ADDRESSES } from "../../packages/contracts/src/egress-policy.js";
@@ -32,5 +36,31 @@ describe("the gate resolves open-phase names through the install's own AWS resol
     expect(text("infra/lib/ec2-workers.ts")).toContain("if (props.openPhaseResolver === true) {");
     expect(text("infra/lib/production-foundation.ts")).toContain("addOpenPhaseResolver(this, props.openPhaseResolver, {");
     expect(text("infra/lib/open-phase-resolver.ts")).toContain("if (openPhaseResolver === true) new OpenPhaseResolver(scope, \"OpenPhaseResolver\", props);");
+  });
+});
+
+// INFRA-BETA-1130: the gateway's own lines go to the worker's CloudWatch group in a stream of their own, non-blocking; without the boot's files nothing is added.
+describe("the gateway's log lines reach CloudWatch beside the worker's", () => {
+  const script = text("packages/worker/ec2/sandbox-egress.sh");
+  const fn = /\nse_log_args\(\) \{[\s\S]*?\n\}\n/u.exec(script)![0];
+  const run = (files: boolean): string[] => {
+    const dir = mkdtempSync(joinPath(tmpdir(), "se-logs-"));
+    const env = joinPath(dir, "worker.env");
+    writeFileSyncNode(env, "AWS_REGION=us-east-1\nAGENTX_WORKSPACE_ID=ws-1\nAGENTX_SESSION_GENERATION=3\n");
+    if (files) { writeFileSyncNode(joinPath(dir, "log-group"), "/agentx/production/worker\n"); writeFileSyncNode(joinPath(dir, "instance-id"), "i-0abc\n"); }
+    const body = fn.split("/etc/agentx/").join(`${dir}/`);
+    const out = spawnSync("bash", ["-c", `WORKER_ENV_FILE=${env}\n${body}\nse_log_args`], { encoding: "utf8" });
+    expect(out.status).toBe(0);
+    return out.stdout.split("\n").filter((line) => line !== "");
+  };
+  it("names the worker's group, a stream of its own, and the non-blocking mode", () => {
+    expect(run(true)).toEqual(["--log-driver", "awslogs", "--log-opt", "awslogs-region=us-east-1", "--log-opt", "awslogs-group=/agentx/production/worker", "--log-opt", "awslogs-stream=ws-1/3/i-0abc-egress", "--log-opt", "mode=non-blocking", "--log-opt", "max-buffer-size=4m"]);
+  });
+  it("adds nothing without the boot's files", () => {
+    expect(run(false)).toEqual([]);
+  });
+  it("the gateway is created with them", () => {
+    expect(script).toContain('"${dns[@]}" ${logs[@]+"${logs[@]}"} --user 1000:1000');
+    expect(script).toContain('while IFS= read -r line; do logs+=("$line"); done < <(se_log_args)');
   });
 });
