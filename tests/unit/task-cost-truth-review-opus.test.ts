@@ -43,7 +43,8 @@ describe("a long run's later sessions keep the gateway's rates", () => {
     expect(asked).toBe(2);
     vi.setSystemTime(readAt);
     const stated = await proxy.gatewayPricing();
-    expect(asked).toBe(2); // still the renewed answer
+    // INFRA-BETA-1202: the source now renews 60 s before the run price ends, so a read late in the renewed price's life may ask a third time; the pricing below must hold on whichever answer it reads.
+    expect(asked).toBeGreaterThanOrEqual(2);
     return gatewayModelCost({ ...stated, now: Date.now() });
   }
 

@@ -406,6 +406,17 @@ function eventModel(data: { model?: unknown; message?: { model?: unknown }; resp
   return data.model ?? data.message?.model ?? data.response?.model;
 }
 
+/** An iterator's first step, already taken, followed by the rest. */
+async function* replayed<T>(first: IteratorResult<T>, rest: AsyncIterator<T>): AsyncGenerator<T> {
+  if (first.done === true) return;
+  try {
+    yield first.value;
+    for (let next = await rest.next(); next.done !== true; next = await rest.next()) yield next.value;
+  } finally {
+    await rest.return?.();
+  }
+}
+
 /** A routed call that holds tool calls or results and declares no tools (tool-history.ts). Never sent. */
 class ToolDeclarationsMissing extends Error {}
 
@@ -533,20 +544,33 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
           return await fallBack(plan.fallback, "revoked");
         }
       }
-      // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
-      if (proxyKey !== undefined) {
-        const proxied = await proxyKey(model);
-        key = { apiKey: proxied.apiKey };
-        pinned = proxied.caCertificate === undefined ? undefined : pinnedOriginFetch(model.baseUrl, proxied.caCertificate, transport);
+      const open = async () => {
+        // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
+        if (proxyKey !== undefined) {
+          const proxied = await proxyKey(model);
+          key = { apiKey: proxied.apiKey };
+          pinned = proxied.caCertificate === undefined ? undefined : pinnedOriginFetch(model.baseUrl, proxied.caCertificate, transport);
+        }
+        // ChatGPT requests are not retried here: a plan's limit does not lift in seconds, and the fallback is ready.
+        // Pi 1.4+ hands each request an identity: a detailed User-Agent and, while install telemetry is on, attribution to Pi (OpenRouter's HTTP-Referer and X-OpenRouter-Title, and the like). Rovara's settings turn
+        // telemetry off, and the attribution is dropped here as well, so no request announces Pi whatever a caller's settings say.
+        const upstreamOptions = { ...options, ...key, ...(plan === undefined ? {} : { maxRetries: 0 }), identity: { ...options?.identity, attribution: null }, fetch: observedFetch };
+        return route?.api === "openai-completions" ? openAICompletionsStream(model as Model<"openai-completions">, context, upstreamOptions)
+          : upstreamStream(provider, model, context, upstreamOptions, routing);
+      };
+      let upstream = await open();
+      // INFRA-BETA-1202: the gateway cuts a call still running when its run price expires (no status, nothing came back). Such a call, and only one that failed BEFORE ANY RESPONSE (no status, no body handed on, not stopped by the caller),
+      // is tried once more on a fresh key and price, so a call that reached the provider is never sent twice. The first event decides: an error first means nothing reached Pi yet.
+      let events = upstream[Symbol.asyncIterator]();
+      let first = await events.next();
+      if (first.done !== true && first.value.type === "error" && first.value.reason !== "aborted" && options?.signal?.aborted !== true
+        && proxyKey !== undefined && plan === undefined && failureStatus === undefined && !streamBegan) {
+        upstream = await open();
+        events = upstream[Symbol.asyncIterator]();
+        first = await events.next();
       }
-      // ChatGPT requests are not retried here: a plan's limit does not lift in seconds, and the fallback is ready.
-      // Pi 1.4+ hands each request an identity: a detailed User-Agent and, while install telemetry is on, attribution to Pi (OpenRouter's HTTP-Referer and X-OpenRouter-Title, and the like). Rovara's settings turn
-      // telemetry off, and the attribution is dropped here as well, so no request announces Pi whatever a caller's settings say.
-      const upstreamOptions = { ...options, ...key, ...(plan === undefined ? {} : { maxRetries: 0 }), identity: { ...options?.identity, attribution: null }, fetch: observedFetch };
-      const upstream = route?.api === "openai-completions" ? openAICompletionsStream(model as Model<"openai-completions">, context, upstreamOptions)
-        : upstreamStream(provider, model, context, upstreamOptions, routing);
       let started = false;
-      for await (const event of upstream) {
+      for await (const event of replayed(first, events)) {
         // Pi's first event comes only once OpenAI accepted the request, so an error first means nothing reached Pi yet.
         if (!started && event.type === "error" && refusal !== undefined && plan?.fallback !== undefined && event.reason !== "aborted") {
           return await fallBack(plan.fallback, refusal);

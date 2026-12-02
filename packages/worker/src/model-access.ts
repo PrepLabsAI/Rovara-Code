@@ -5,7 +5,7 @@ import { MODEL_ACCESS_ADDRESS_CA_HEADER, type RateQuoteV1, type RunPrice, agentX
 import { parseModelAccess, refuseModelAccess } from "./cx-c/model-access-response.js";
 import { acceptedRunPrice } from "./cx-c/run-price-ceiling.js";
 
-/** Asked for again this long before the key expires, so no request carries one about to lapse. */
+/** Asked for again this long before the key OR the run price expires, so no request carries either about to lapse (the gateway aborts a call still running when the run price expires: INFRA-BETA-1202). */
 export const MODEL_ACCESS_MARGIN_MS = 60_000;
 
 export interface ModelAccess {
@@ -67,7 +67,7 @@ export function modelAccessSource(input: ModelAccessSourceInput): () => Promise<
   let ceiling: RunPrice | undefined;
   let pending: Promise<ModelAccess> | undefined;
   return async () => {
-    if (current !== undefined && Math.min(current.expiresAt - MODEL_ACCESS_MARGIN_MS, current.runPrice?.expiresAt ?? Infinity) > now()) return current;
+    if (current !== undefined && Math.min(current.expiresAt, current.runPrice?.expiresAt ?? Infinity) - MODEL_ACCESS_MARGIN_MS > now()) return current;
     pending ??= (async () => {
       try {
         // #1690: this worker trusts an address's own certificate authority when the answer sends one (model-runtime pinned-origin-fetch.ts), so it may be told the gateway's internal entrance.

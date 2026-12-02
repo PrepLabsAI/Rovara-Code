@@ -818,7 +818,7 @@
     "packages/model-runtime/src/e2e-provider-invoke.ts": 105,
     "packages/model-runtime/src/e2e-route-derive.ts": 4,
     "packages/model-runtime/src/e2e-route.ts": 61,
-    "packages/model-runtime/src/index.ts": 106,
+    "packages/model-runtime/src/index.ts": 103,
     "packages/model-runtime/src/model-discovery.ts": 107,
     "packages/model-runtime/src/provider-failure.ts": 3,
     "packages/model-runtime/src/tool-history.ts": 5,
