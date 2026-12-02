@@ -2,11 +2,10 @@
 // and audit records. No I/O; aws/developer-tasks.ts and the broker's result hook call these.
 import type { StoredSecondOpinion } from "../core/second-review/store.js";
 import { createHash } from "node:crypto";
-import { inertName, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome } from "@agentx/contracts";
+import { inertName, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome, type PlanUnreadableCategory } from "@agentx/contracts";
 import { isHeartbeat, modelCallView } from "./model-call-view.js";
 import type { ShareDecision } from "./share.js";
 import type { PlanGroundingHold, PlanSelfCheckState } from "./plan-self-check.js";
-import type { PlanUnreadableCategory } from "./plan-check-summary.js";
 import type { AutoFixAsk } from "./autofix-messages.js";
 
 /** Whether a block reason is one of the two that send a task back to plan review for a corrected E2E plan: a source reference that does not match the candidate, or an application plan that can no longer run as written. */

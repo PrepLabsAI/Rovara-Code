@@ -9,6 +9,8 @@ export const PLAN_ONE_SCREEN_MAX_CHARS = 1_500;
 export const PLAN_ONE_SCREEN_APPROACH_MAX = 5;
 export const PLAN_ONE_SCREEN_FILES_MAX = 8;
 export const PLAN_ONE_SCREEN_RISKS_MAX = 3;
+/** The most "Not in this plan" lines the one-screen plan lists: the plan document holds at most this many, so none is left off. */
+export const PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX = 5;
 
 /** How a top claim will be proved, in fixed words. `not_planned` means no check in the plan names the claim. */
 export const PLAN_ONE_SCREEN_PROOF_KINDS = ["test", "api", "browser", "check", "not_planned"] as const;
@@ -24,6 +26,8 @@ export const PlanOneScreenSchema = z
     /** How many more files the plan names than this lists. */
     filesMore: z.number().int().min(0).max(100_000),
     risks: z.array(oneLine(120)).max(PLAN_ONE_SCREEN_RISKS_MAX),
+    /** What the request asked for that the plan does not do, with the reason, one line each; absent when the plan covers every ask. */
+    notInPlan: z.array(oneLine(160)).min(1).max(PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX).optional(),
     /** "about $1.20 to $3.10, 12 to 25 minutes"; absent when the task has no estimate. */
     cost: oneLine(120).optional(),
     proof: z.array(z.object({ claim: oneLine(120), how: z.enum(PLAN_ONE_SCREEN_PROOF_KINDS) }).strict()).max(PLAN_ONE_SCREEN_APPROACH_MAX),

@@ -1,8 +1,7 @@
 // Lane L6a, task flow core: what the worker's terminal result meant, already read. The callback layer reads the worker's artifacts and checks them
 // (Cloud's `aws/broker/terminal-result.ts`, not ported here: there is no object-storage port yet) and hands the flow one of these.
-import type { PlanUnreadableCategory } from "../../developer/plan-check-summary.js";
 import type { PlanSelfCheckState } from "../../developer/plan-self-check.js";
-import type { PlanDocument, SetupOutcome, Stop, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
+import type { PlanDocument, PlanUnreadableCategory, SetupOutcome, Stop, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
 
 export type StepOutcome =
   /** The workspace is prepared; `base` is the commit each repository was checked out at. */

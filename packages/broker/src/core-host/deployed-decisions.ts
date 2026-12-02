@@ -69,6 +69,24 @@ export interface DeployedPeople {
   projectGrantRole: (personId: string, project: string) => Promise<"developer" | "administrator" | undefined>;
 }
 
+/**
+ * The cost a plan's card shows: the whole range of the task's own estimate, and the time when it has one, so the card says what the start box said ("about $1.00 to $3.00"), not only its high end. The low end and the
+ * minutes are kept only when they are sound numbers; the high end alone (what an older estimate gives) still reads as the one amount it is.
+ */
+function planCostOf(estimate: { lowUsd?: unknown; minutes?: { low?: unknown; high?: unknown } } | undefined, highUsd: number): { lowUsd?: number; highUsd: number; minutes?: { low: number; high: number } } {
+  const low = estimate?.lowUsd;
+  const minutesLow = estimate?.minutes?.low;
+  const minutesHigh = estimate?.minutes?.high;
+  return {
+    highUsd,
+    ...(typeof low === "number" && Number.isFinite(low) && low >= 0 && low <= highUsd ? { lowUsd: low } : {}),
+    ...(typeof minutesLow === "number" && typeof minutesHigh === "number" && Number.isInteger(minutesLow) && Number.isInteger(minutesHigh) && minutesLow >= 0 && minutesLow <= minutesHigh ? { minutes: { low: minutesLow, high: minutesHigh } } : {}),
+  };
+}
+
+/** What the plan leaves out of the request, for its card; nothing when it covers every ask. */
+const notInPlanOf = (loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { notInPlan?: string[] } => (loaded?.format === "structured" && (loaded.plan.notInPlan?.length ?? 0) > 0 ? { notInPlan: loaded.plan.notInPlan! } : {});
+
 /** The most bytes of a plan's self-check record read for its card. */
 const PLAN_SELF_CHECK_READ_BYTES = 70_000;
 /**
@@ -341,7 +359,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     };
     const claims = loaded?.format === "structured" ? loaded.plan.claims.length : 0;
     if (type === "plan") {
-      const estimate = (task as { runEstimate?: { highUsd?: unknown } }).runEstimate?.highUsd;
+      const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
+      const estimate = runEstimate?.highUsd;
       // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
       // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.
       const mayFile = await deps.access.canAct(viewer.principal, task).catch(() => false);
@@ -351,7 +370,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         ...(planFeature === undefined ? {} : { planFeature }),
         ...(await planProblemsOf(blobs, artifact, workflow)),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
-        ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: { highUsd: estimate } } : {}),
+        ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate) } : {}),
+        ...notInPlanOf(loaded),
       };
     }
     if (type === "requirements") return { ...base, kind: "approve_requirements", claims };

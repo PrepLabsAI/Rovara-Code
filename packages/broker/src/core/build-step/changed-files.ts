@@ -151,6 +151,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     log(deps, { event: "build_step.changed_files_unavailable", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return "unavailable";
   }
+  // A host that lists no file for a pull request that holds a change has not finished reading it (a list can be empty for a moment after the pull request opens): never judge, or keep, an empty list.
+  if (all.length === 0) return "unavailable";
   // L4-SC (DEC 254z c): the coding agent never writes its own mock. A mock source the approved plan did not name is marked here, from the plan the broker read back by digest and the project's fakes, so the risk below is high.
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const read: ChangedFilesRead = { files: flagUnplannedMocks(all, mockFactsOf(project?.definition, plan?.setupChanges)), complete };
@@ -174,9 +176,13 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   // The description says what changed, read from the host. A description a person edited is left as they left it.
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
   const { failed } = await updateDescriptions(deps, task, { workflow: judged.risk === undefined ? workflow : { ...workflow, risk: judged.risk }, inputs, hosts, read, location, beforeRequest });
-  // The ones that failed are kept on the row and asked again by a later pass (the row says the list and the risk are done; only the words are owed).
-  if (failed.length > 0) await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("descriptionPending", failed), change.set("descriptionTries", 0)], condition: when.present() }).catch(() => undefined);
+  await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return "verified";
+}
+
+/** The descriptions that failed are kept on the row and asked again by a later pass (the row says the list and the risk are done; only the words are owed). */
+async function keepPendingDescriptions(deps: TaskFlowDeps, key: ReturnType<typeof verifiedFilesKey>, failed: readonly number[]): Promise<void> {
+  if (failed.length > 0) await deps.store.update({ key, ops: [change.set("descriptionPending", [...failed]), change.set("descriptionTries", 0)], condition: when.present() }).catch(() => undefined);
 }
 
 /** The most times a description that could not be written is asked again (a code host that keeps refusing is not asked for ever). */

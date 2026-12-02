@@ -85,6 +85,16 @@ describe("a setup ask (what Get ready needs from a person)", () => {
 });
 
 describe("risk tiers are deterministic and only go up", () => {
+  it("says a plan's cost in the start box's words: the whole range and the time, and one amount only when both ends are the same", () => {
+    const plan = ITEMS.approve_plan as Extract<DecisionItem, { kind: "approve_plan" }>;
+    expect(cardOf({ ...plan, cost: { lowUsd: 1, highUsd: 3 } }).next.text).toBe("Builds in a few minutes, about $1.00 to $3.00, and opens a pull request.");
+    expect(cardOf({ ...plan, cost: { lowUsd: 3, highUsd: 3, minutes: { low: 20, high: 45 } } }).next.text).toBe("Builds in about 20\u201345 minutes, about $3.00, and opens a pull request.");
+    // An estimate that kept only its high end still says the one amount it has.
+    expect(cardOf({ ...plan, cost: { highUsd: 3 } }).next.text).toBe("Builds in a few minutes, about $3.00, and opens a pull request.");
+    // The figures the card carries for tools are unchanged: the high end and the longest time.
+    expect(cardOf({ ...plan, cost: { lowUsd: 1, highUsd: 3, minutes: { low: 20, high: 45 } } }).next).toMatchObject({ costUsd: 3, minutes: 45 });
+  });
+
   it("raises a plan that touches infrastructure to high and a sensitive path or an unproven claim to medium", () => {
     const plan = ITEMS.approve_plan as Extract<DecisionItem, { kind: "approve_plan" }>;
     expect(cardOf({ ...plan, files: ["infra/stack.ts"] }).risk).toBe("high");

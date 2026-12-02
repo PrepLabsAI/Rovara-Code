@@ -1,11 +1,10 @@
 // The retired workflow's additional thread moments, using its message builders and the core's
 // company/member checks and durable notice claims. Re-read on every session refresh: a failed
 // post is retried even when the summary did not change, and an old event never narrates an old step.
-import { isPlanUnreadableBlockReason, type OrgId, type RichMessage, type WorkflowSnapshot } from "@agentx/contracts";
+import { isPlanUnreadableBlockReason, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { workflowMessage, workflowMessageKey, type WorkflowMessageContext } from "../../developer/workflow-messages.js";
 import { AutoFixAskSchema } from "../../developer/autofix-messages.js";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
-import { PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "../../developer/plan-check-summary.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { taskKey } from "../task-flow/keys.js";
 import { readTaskThread } from "./threads.js";

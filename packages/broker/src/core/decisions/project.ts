@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -68,6 +68,8 @@ export type DecisionItem =
     claims: number; untestedClaims: number; cost?: Cost | undefined; tooBig?: boolean | undefined;
     /** Slice 2: the run limit approving sets (`proposedUsd`) and the one the task has now (`currentUsd`, absent: none). The card shows it and, when it raises the limit, asks for a tick. */
     runLimit?: { currentUsd?: number | undefined; proposedUsd: number } | undefined;
+    /** What the request asked for and the plan leaves out ("Not in this plan"); the card asks the person to accept it. Absent: the plan covers every ask. */
+    notInPlan?: readonly string[] | undefined;
     /** Lead 4 PCF: the task's feature as one line, and whether this person may change it (`core/report/plan-feature.ts`). It is not in the digest; one that does not read is left off, never a reason to drop the card. */
     planFeature?: PlanFeature | undefined;
     /** Slice 2 review fix: the files or the checks could not be read from the plan. The card shows neither chip and is at least medium (risk-tier). */
@@ -195,9 +197,7 @@ const plural = (count: number, one: string, many: string): string => `${String(c
 const chip = (kind: EvidenceChip["kind"], label: string, value: string, state: EvidenceChip["state"]): EvidenceChip => ({ kind, label: plainLine(label, 60), value: plainLine(value, 80), state });
 
 function costText(cost: Cost | undefined): string | undefined {
-  if (cost === undefined) return undefined;
-  const money = cost.lowUsd === undefined || cost.lowUsd === cost.highUsd ? `about ${usd(cost.highUsd)}` : `about ${usd(cost.lowUsd)} to ${usd(cost.highUsd)}`;
-  return cost.minutes === undefined ? money : `${money}, ${String(cost.minutes.low)} to ${String(cost.minutes.high)} minutes`;
+  return cost === undefined ? undefined : estimateMoneyWords(cost.lowUsd, cost.highUsd);
 }
 
 /** The words of a setup ask's card: the fixed question for what is needed (`SESSION_ASK_WORDS`), the repository, and the name the run gave (never a value). */
@@ -237,7 +237,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
       const money = item.revealMoney === true ? costText(item.cost) : undefined;
       return {
         question: item.path === "full" ? "Approve this coding plan?" : "Approve this plan and start the build?",
-        next: `${money === undefined ? "Rovara builds the change and opens a pull request" : `Builds in ${item.cost?.minutes === undefined ? "a few minutes" : `${String(item.cost.minutes.low)} to ${String(item.cost.minutes.high)} minutes`}, ${money}, and opens a pull request`}.`,
+        next: `${money === undefined ? "Rovara builds the change and opens a pull request" : `Builds in ${item.cost?.minutes === undefined ? "a few minutes" : formatMinutes(item.cost.minutes.low, item.cost.minutes.high)}, ${money}, and opens a pull request`}.`,
         ...(item.revealMoney !== true || item.cost === undefined ? {} : { costUsd: item.cost.highUsd }),
         ...(item.cost?.minutes === undefined ? {} : { minutes: item.cost.minutes.high }),
         // A plan whose files or checks could not be read shows neither chip: never "0 files" or "every claim has a check" for something unknown.
@@ -480,6 +480,7 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     actions: closed ? [] : actions,
     ...(item.revealMoney === true && item.kind === "approve_plan" && item.runLimit !== undefined && Number.isFinite(item.runLimit.proposedUsd)
       ? { runLimit: { proposedUsd: item.runLimit.proposedUsd, ...(item.runLimit.currentUsd === undefined || !Number.isFinite(item.runLimit.currentUsd) ? {} : { currentUsd: item.runLimit.currentUsd }) } } : {}),
+    ...(item.kind === "approve_plan" && item.notInPlan !== undefined && item.notInPlan.length > 0 ? { notInPlan: item.notInPlan.slice(0, 5).map((entry) => plainLine(entry, 200)) } : {}),
     ...(item.kind === "approve_plan" && !closed && item.planFeature !== undefined && PlanFeatureSchema.safeParse(item.planFeature).success ? { planFeature: item.planFeature } : {}),
     rejectReasons: closed || !actions.some((action) => action.kind === "reject") ? [] : [...REJECTABLE_REASONS],
     ...(answered === undefined ? {} : { answeredByRule: { ruleId: plainLine(answered.ruleId, 64), at: answered.at } }),

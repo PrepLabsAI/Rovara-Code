@@ -27,6 +27,8 @@ import { workflowThreadRefresh } from "../core/channel/workflow-notices.js";
 import { taskKey } from "../core/task-flow/keys.js";
 import { workflowMessage } from "../developer/workflow-messages.js";
 import { agentSessionKey } from "@agentx/contracts";
+import { currentDocumentType } from "../core/decisions/workflow-subject.js";
+import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import type { ChatThreads } from "./chat-threads.js";
 
 export interface HostedThreadNotificationInputs {
@@ -108,6 +110,13 @@ export function hostedThreadHandler(input: HostedThreadHandlerInputs): CodeMiles
     // The task's page on the web app: its session's when it has one, else its project's (the same rule as a decision card's "Open", `taskOpenPath`).
     taskUrl: (_taskId, task) => (task?.sessionId === undefined ? projectPageUrl(input.origin(), task?.project) : sessionPageUrl(input.origin(), task.sessionId)),
     setupUrl: (project) => projectPageUrl(input.origin(), project),
+    // A plan that lists parts of the request it leaves out is accepted on the task page: its chat card carries no Approve button.
+    leavesOut: async (_taskId, workflow) => {
+      const artifact = workflow.artifacts.filter((entry) => entry.type === currentDocumentType(workflow)).at(-1);
+      if (artifact === undefined || artifact.format !== "structured") return false;
+      const loaded = await loadWorkflowDocument((key) => documents.readArtifact(key), artifact, {});
+      return loaded?.format !== "structured" || (loaded.plan.notInPlan?.length ?? 0) > 0;
+    },
     document: async (taskId, workflow, thread) => {
       const task = await documents.store.get(taskKey(taskId));
       if (task?.["companyId"] !== companyId) return {};

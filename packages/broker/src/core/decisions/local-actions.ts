@@ -3,7 +3,7 @@
 //
 // What L8 assumes beyond this stays with the task flow and is NOT here: the reads of `LocalPageData` (pending list, plan and design pages, lessons, proof report), `LocalPageActions.addComment` and
 // `lessonAction`, and `PrCommandWorld.pendingFor`, `lesson` and `stop` (they need the task index, page comments, lessons and the pull request to task map: lanes L6a, L7a/b and L11).
-import { spendUnreadableWords, type ApprovalProof } from "@agentx/contracts";
+import { NOT_IN_PLAN_REFUSAL, spendUnreadableWords, type ApprovalProof } from "@agentx/contracts";
 import type { ApprovalOffer, LocalActionResult } from "../page-views.js";
 import type { DecisionAttempt, DecisionGate, GateRefusalReason, GateResult } from "./approval-gate.js";
 import { WORKFLOW_DOCUMENT_KIND } from "./workflow-subject.js";
@@ -33,6 +33,8 @@ export function localResultOf(result: GateResult, done?: string): LocalActionRes
   if (result.status !== "refused") return { ok: true, ...(done === undefined ? {} : { message: done }) };
   // A rule of the document's own (a design with an open blocker needs a reason) says so in its own words, which are fixed text.
   if (result.reason === "invalid" && result.detail.startsWith("reason: ")) return { ok: false, reason: "invalid", message: result.detail.slice("reason: ".length) };
+  // A plan that leaves parts of the request out is approved only after the person accepted that on the web: say so, not "not ready".
+  if (result.reason === "invalid_outcome" && result.detail === NOT_IN_PLAN_REFUSAL) return { ok: false, reason: "refused", message: NOT_IN_PLAN_REFUSAL };
   return { ok: false, ...WORDS[result.reason] };
 }
 

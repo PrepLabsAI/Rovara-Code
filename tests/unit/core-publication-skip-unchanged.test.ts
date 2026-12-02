@@ -42,7 +42,7 @@ async function world(count: number, changed: number) {
   w.h.deps.artifacts = { get: async () => planBytes };
   const publications = async () => (await workspaceOperations(w.h.deps, task.workspaceId)).filter((operation) => operation.kind === "publish");
   /** Runs one publication through the worker's callback to the broker's record of it, as the worker would after pushing `repo.commit`. */
-  const publishNext = async () => {
+  const publishNext = async (between?: (opened: { number: number }) => Promise<void>) => {
     const pending = async () => (await publications()).find((entry) => !done.has(entry.id));
     // A recorded pull request dispatches the next publication by itself (when one is due); the first is started here.
     if (await pending() === undefined) {
@@ -56,6 +56,7 @@ async function world(count: number, changed: number) {
     const repo = repos.find((entry) => entry.name === operation.publication!.repository)!;
     repo.model.branches.set(operation.publication!.headBranch, repo.commit);
     const opened = await openPullRequest(w.h.deps, operation, { repository: repo.name, repositoryUrl: `https://github.com/acme/${repo.name}`, headBranch: operation.publication!.headBranch, baseBranch: "main", title: operation.publication!.title, body: operation.publication!.body, commit: repo.commit });
+    await between?.(opened);
     // The operation ends and frees the workspace before its result is recorded.
     await w.h.store.put({ item: toDocument({ ...operation, status: "SUCCEEDED" }) });
     await w.h.store.put({ item: toDocument({ ...(await readWorkspace(w.h.deps, task.workspaceId))!, status: "READY", activeOperationId: null }) });
@@ -134,5 +135,52 @@ describe("a repository the task left as it was gets no pull request", () => {
     expect(task.workflow!.blockReason).toBeUndefined();
     expect(task.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
     expect(task.workflow!.pullRequests!.map((pullRequest) => [pullRequest.repositoryId, pullRequest.state])).toEqual([["repo0", "MERGED"], ["repo1", "UNKNOWN"]]);
+  });
+});
+
+describe("the risk is judged when the last pull request is registered", () => {
+  const bodyOf = async (w: Awaited<ReturnType<typeof world>>, name: string, number: number): Promise<string> => {
+    const url = `https://github.com/acme/${name}`;
+    const codeHost = (w.registry as unknown as { get(kind: string, name: string): unknown }).get("code-host", "github") as { getChangeRequest(ref: unknown, scope: unknown): Promise<{ body: string }> };
+    return (await codeHost.getChangeRequest({ repository: { url }, id: String(number), url: `${url}/pull/${String(number)}` }, { orgId: ORG })).body;
+  };
+
+  it("does not leave 'Risk not judged yet' on the pull request until the next sweep", async () => {
+    const w = await world(1, 1);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    const task = await w.current();
+    const body = await bodyOf(w, "repo0", task.workflow!.pullRequests![0]!.number);
+    expect(body).not.toContain("Risk not judged yet");
+    expect(body).not.toContain("changed files have not been read yet");
+    expect(task.workflow!.risk?.level).toBe("low");
+  });
+
+  it("never judges on a file list the host has not filled in yet (an empty list is asked again, not trusted)", async () => {
+    const w = await world(1, 0);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    const task = await w.current();
+    expect(task.workflow!.risk?.level).toBe("high");
+    expect(await bodyOf(w, "repo0", task.workflow!.pullRequests![0]!.number)).toContain("Risk not judged yet");
+  });
+
+  it("waits for the last repository: the first of two pull requests is not judged on a list that is not whole", async () => {
+    const w = await world(2, 2);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    expect((await w.current()).workflow!.risk?.level).toBe("high");
+    expect((await w.publishNext()).repository).toBe("repo1");
+    expect((await w.current()).workflow!.risk?.level).toBe("low");
+  });
+
+  it("leaves a description a person edited before the pull request was registered as they left it", async () => {
+    const w = await world(1, 1);
+    const edited = "A person's own words, written before Rovara judged the risk.";
+    expect((await w.publishNext(async (opened) => {
+      const codeHost = (w.registry as unknown as { get(kind: string, name: string): unknown }).get("code-host", "github") as { updateChangeRequest(ref: unknown, patch: { body: string }, scope: unknown): Promise<unknown> };
+      const url = "https://github.com/acme/repo0";
+      await codeHost.updateChangeRequest({ repository: { url }, id: String(opened.number), url: `${url}/pull/${String(opened.number)}` }, { body: edited }, { orgId: ORG });
+    })).repository).toBe("repo0");
+    const task = await w.current();
+    expect(task.workflow!.risk?.level).toBe("low");
+    expect(await bodyOf(w, "repo0", task.workflow!.pullRequests![0]!.number)).toBe(edited);
   });
 });
