@@ -14,6 +14,7 @@ import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { EGRESS_OPEN_HEARTBEAT_MS, agentXError, normalizeEgressPolicy, policyFileOf, RESTRICTED_NO_HOSTS, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import { gatewayEgressFromEnvironment, sandboxNetworkFromEnvironment } from "./task-sandbox.js";
+import { EGRESS_GATEWAY_LABEL, isPinnedEgressGateway, pinnedEgressGatewayId } from "./workspace-containers.js";
 
 /** Fixed: the gateway reads exactly this folder; nothing in the environment or the project can name another. */
 export const EGRESS_POLICY_DIRECTORY = "/var/lib/rovara-egress";
@@ -40,22 +41,20 @@ export function combineEgressPolicies(policies: readonly EgressPolicy[]): Egress
   return { phase: policies.every((policy) => policy.phase === "open") ? "open" : "restricted", hosts, ...(blocked.length === 0 ? {} : { blocked }) };
 }
 
-/** What the keeper needs to know about a container attached to the sandbox network. `createdMs` is when it was created (undefined: unknown, which counts as before). */
-export interface SandboxMember { readonly id: string; readonly name: string; readonly task: string; readonly createdMs: number | undefined }
-/** The gateway's own name: it is on the sandbox network by design. */
-export const EGRESS_GATEWAY_CONTAINER = "rovara-egw";
+/** What the keeper needs to know about a container attached to the sandbox network. `createdMs` is when it was created (undefined: unknown, which counts as before). `gatewayLabel` is the value of the gateway's creation label (`rovara.sandbox-egress`), empty when it has none. */
+export interface SandboxMember { readonly id: string; readonly name: string; readonly task: string; readonly createdMs: number | undefined; readonly gatewayLabel?: string }
 const DOCKER_TIMEOUT_MS = 20_000;
 
-/** The running containers attached to the sandbox network, with the `agentx.task` label and their creation time. Throws when Docker cannot say (the caller then does not open). */
+/** The running containers attached to the sandbox network, with the `agentx.task` and gateway labels and their creation time. Throws when Docker cannot say (the caller then does not open). */
 export async function listSandboxNetworkMembers(docker: DockerCli, network: string): Promise<SandboxMember[]> {
-  const listed = await docker.run(["ps", "--no-trunc", "--filter", `network=${network}`, "--format", '{{.ID}}\t{{.Names}}\t{{.Label "agentx.task"}}'], { timeoutMs: DOCKER_TIMEOUT_MS });
+  const listed = await docker.run(["ps", "--no-trunc", "--filter", `network=${network}`, "--format", `{{.ID}}\t{{.Names}}\t{{.Label "agentx.task"}}\t{{.Label "${EGRESS_GATEWAY_LABEL}"}}`], { timeoutMs: DOCKER_TIMEOUT_MS });
   if (listed.exitCode !== 0) throw new Error("docker ps failed");
   const rows = listed.stdout.split("\n").map((line) => line.trimEnd()).filter((line) => line !== "").map((line) => line.split("\t"));
   if (rows.length === 0) return [];
   const inspected = await docker.run(["inspect", "--format", "{{.Id}}\t{{.Created}}", ...rows.map(([id]) => id!)], { timeoutMs: DOCKER_TIMEOUT_MS });
   if (inspected.exitCode !== 0) throw new Error("docker inspect failed");
   const created = new Map(inspected.stdout.split("\n").filter((line) => line.trim() !== "").map((line) => { const [id, at] = line.trim().split("\t"); return [id!, Date.parse(at ?? "")] as const; }));
-  return rows.map(([id, name, task]) => ({ id: id!, name: name ?? "", task: task ?? "", createdMs: Number.isFinite(created.get(id!)) ? created.get(id!) : undefined }));
+  return rows.map(([id, name, task, gatewayLabel]) => ({ id: id!, name: name ?? "", task: task ?? "", gatewayLabel: gatewayLabel ?? "", createdMs: Number.isFinite(created.get(id!)) ? created.get(id!) : undefined }));
 }
 
 export interface EgressPolicyKeeperOptions {
@@ -70,6 +69,8 @@ export interface EgressPolicyKeeperOptions {
   onDiagnostic?: (event: string) => void;
   /** Test seam: the timer that renews an open lease. */
   timer?: { start(run: () => void, milliseconds: number): () => void };
+  /** Test seam: the full container ID of the gateway this worker pinned at boot (main.ts `pinEgressGateway`); production reads that pin. None pinned: nothing counts as the gateway. */
+  gatewayId?: () => string | undefined;
 }
 
 export class EgressPolicyKeeper {
@@ -91,12 +92,14 @@ export class EgressPolicyKeeper {
   /** When the machine first wanted to be open (an open invocation began): what the guard measures "created before" against; cleared when no open invocation runs. */
   private intentSince: number | undefined;
   private readonly sandboxMembers: () => Promise<readonly SandboxMember[]>;
+  private readonly gatewayId: () => string | undefined;
 
   constructor(options: EgressPolicyKeeperOptions = {}) {
     this.environment = options.environment ?? process.env;
     this.directory = options.directory ?? EGRESS_POLICY_DIRECTORY;
     this.now = options.now ?? Date.now;
     this.settle = options.settle ?? ((milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }));
+    this.gatewayId = options.gatewayId ?? pinnedEgressGatewayId;
     this.onDiagnostic = options.onDiagnostic ?? (() => undefined);
     this.sandboxMembers = options.sandboxMembers ?? (() => listSandboxNetworkMembers(createDockerCli(), sandboxNetworkFromEnvironment(this.environment) ?? "rovara-snet"));
     this.timer = options.timer ?? { start: (run, milliseconds) => { const handle = setInterval(run, milliseconds); handle.unref(); return () => { clearInterval(handle); }; } };
@@ -155,25 +158,30 @@ export class EgressPolicyKeeper {
     try { members = await this.sandboxMembers(); } catch { this.onDiagnostic("egress.policy.sandbox_network_unreadable"); return true; }
     const foreign = members.filter((member) => !this.isOwn(member));
     if (foreign.length > 0) this.onDiagnostic("egress.policy.open_refused_foreign_container");
-    else members.forEach((member) => { if (member.name !== EGRESS_GATEWAY_CONTAINER) this.knownOwn.add(member.id); });
+    else members.forEach((member) => { if (!this.isGateway(member)) this.knownOwn.add(member.id); });
     return foreign.length > 0;
   }
 
   /**
-   * Whether a container on the sandbox network is the Get ready run's own: the gateway; one the session already made (`knownOwn`); one labelled with the operation id of an invocation that is running (the workspace id does not count: an earlier
+   * Whether a container on the sandbox network is the Get ready run's own: the gateway (`isGateway`: the pinned ID, never the name alone; with no pin nothing is the gateway, so the machine stays restricted); one the session already made (`knownOwn`); one labelled with the operation id of an invocation that is running (the workspace id does not count: an earlier
    * invocation's sandbox carries it); or one created after the machine first wanted to open. A label on a container made before that moment proves nothing, so a label is checked together with the creation time when there is one.
    */
   private isOwn(member: SandboxMember): boolean {
-    if (member.name === EGRESS_GATEWAY_CONTAINER || this.knownOwn.has(member.id)) return true;
+    if (this.isGateway(member) || this.knownOwn.has(member.id)) return true;
     const since = this.intentSince ?? this.now();
     const created = member.createdMs !== undefined && member.createdMs >= since;
     const labelled = member.task !== "" && [...this.owners.keys()].some((operation) => member.task.includes(operation));
     return created || (labelled && member.createdMs === undefined);
   }
 
+  /** The gateway this worker pinned at boot: the exact full container ID, the creation label and the exact name (the same test the container sweep uses). No pin: false, so nothing is trusted as the gateway (fail closed). */
+  private isGateway(member: SandboxMember): boolean {
+    return isPinnedEgressGateway({ id: member.id, names: [`/${member.name}`], labels: { [EGRESS_GATEWAY_LABEL]: member.gatewayLabel ?? "" }, state: "running" }, this.gatewayId());
+  }
+
   /** At the end of an open invocation: the containers that are its own now are remembered for the session's next invocation (N2). Best effort: a Docker answer that does not come only means the next invocation starts without them. */
   private async rememberOwn(): Promise<void> {
-    try { for (const member of await this.sandboxMembers()) if (this.isOwn(member) && member.name !== EGRESS_GATEWAY_CONTAINER) this.knownOwn.add(member.id); } catch { /* the guard of the next invocation decides on what it sees */ }
+    try { for (const member of await this.sandboxMembers()) if (this.isOwn(member) && !this.isGateway(member)) this.knownOwn.add(member.id); } catch { /* the guard of the next invocation decides on what it sees */ }
   }
 
   /**
