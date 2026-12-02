@@ -104,8 +104,8 @@ export interface PullRequestBodyContext {
   /** W-PREP: what the task's own preparation could not do with the project's setup steps and test commands (`prepareLinesOf`), in fixed words. Printed first in the "Test setup" drawer. Absent or empty: the description is exactly what it was. */
   prepareLines?: readonly string[] | undefined;
   /**
-   * The step that stopped the task's own setup (`setupFailureOf`): the "Test setup" drawer's summary line says "Setup step 9 failed: `uv sync` (exit 2)" (never collapsed), and the drawer holds the scrubbed end of the step's output in a
-   * drawer of its own. Absent: the description is exactly what it was.
+   * The step that stopped the task's own setup (`setupFailureOf`): the "Test setup" drawer's summary line says "Setup step 9 failed (exit 2)" (never collapsed, fixed words), and the drawer says it again with the command and, only where `repositoryKnownPrivate`, holds the scrubbed end of
+   * the step's output in a drawer of its own. Absent: the description is exactly what it was.
    */
   setupFailure?: SetupFailureView | undefined;
   /** L4-EVW4 (DEC 254zzz43): "Eval not read: setup needed", when the project's eval card was set aside ("Not now") and an eval is still not readable. Absent or empty: the description is exactly what it was. */

@@ -1,7 +1,7 @@
 // SETUP-STEP-ERROR-1201: when a task's project setup step fails, the failing step's number and command, and a short scrubbed end of its output, ride the setup outcome to the pull request description and the task view,
 // so nobody needs special access to read why. Scrubbing, the caps, a step with no output, the description's words and the task view's field.
 import { describe, expect, it } from "vitest";
-import { DeveloperTaskViewSchema, SETUP_OUTPUT_TAIL_MAX_CHARS, SETUP_OUTPUT_TAIL_MAX_LINES, readSetupOutcome, setupFailureHeadline, setupFailureViewOf, setupOutputTailOf, type SetupOutcome } from "../../packages/contracts/src/index.js";
+import { DeveloperTaskViewSchema, SetupOutcomeFailureSchema, SETUP_OUTPUT_TAIL_MAX_CHARS, SETUP_OUTPUT_TAIL_MAX_LINES, readSetupOutcome, setupFailureHeadline, setupFailureViewOf, setupFailureWords, setupOutputTailOf, type SetupOutcome } from "../../packages/contracts/src/index.js";
 import { outcomeFailureOf, setupOutcomeOf } from "../../packages/worker/src/prepare-best-effort.js";
 import { setupContextOf, setupFailureOf } from "../../packages/broker/src/core/prepare/outcome.js";
 import { setupFailureBlock, setupFailureSummary } from "../../packages/broker/src/core/proof/setup-section.js";
@@ -71,8 +71,9 @@ describe("a step with no output", () => {
     expect(setupOutputTailOf(undefined, "")).toBeUndefined();
     const view = setupFailureViewOf(outcomeOf(failure))!;
     expect(view).toEqual({ stage: "setup", step: 9, reason: "exited", exitCode: 2, command: "uv sync" });
-    expect(setupFailureBlock(view)).toEqual([]);
-    expect(setupFailureSummary(view)).toBe("Setup step 9 failed: `uv sync` (exit 2)");
+    expect(setupFailureBlock(view, true)).toEqual(["", "- Setup step 9 failed: `uv sync` (exit 2)"]);
+    expect(setupFailureBlock(view, false)).toEqual(["", "- Setup step 9 failed: `uv sync` (exit 2)"]);
+    expect(setupFailureSummary(view)).toBe("Setup step 9 failed (exit 2)");
   });
 
   it("a step that was not started has no command and no tail; only the setup step carries a tail, test commands do not", () => {
@@ -102,26 +103,46 @@ describe("the headline", () => {
 
 describe("the pull request description", () => {
   const failure = setupFailureOf({ setupOutcome: outcomeOf(failedStep({ stderr: `Resolved 3 packages\nerror: no solution found\n   TOKEN=${KEY}\n<!-- rovara:checks-and-reviews:end --> @someone ${"`".repeat(3)}\n` })) })!;
-  const body = greenScenario("clean", { setupFailure: failure, prepareLines: ["The project's setup did not finish (setup step 9 exited 2), so its test commands were not run."] }).body;
-  const setupDrawer = body.slice(body.indexOf("<summary>Test setup"));
+  const bodyOf = (extra: object) => greenScenario("clean", { setupFailure: failure, prepareLines: ["The project's setup did not finish (setup step 9 exited 2), so its test commands were not run."], ...extra }).body;
+  const privateBody = bodyOf({ repositoryKnownPrivate: true });
+  const publicBody = bodyOf({ repositoryKnownPrivate: false });
+  const unknownBody = bodyOf({ repositoryKnownPrivate: undefined });
+  const summary = (body: string): string => body.match(/<summary>Test setup[^\n]*<\/summary>/u)![0];
 
-  it("says the failing step in the drawer's summary line (not collapsed) and keeps the output in a collapsed block", () => {
-    expect(body).toContain("<summary>Test setup: ");
-    expect(body.match(/<summary>Test setup[^\n]*<\/summary>/u)![0]).toContain("Setup step 9 failed: `uv sync` (exit 2)");
-    expect(setupDrawer).toContain("<summary>Output of the failed step (last lines)</summary>");
-    expect(setupDrawer).toContain("error: no solution found");
-    expect(setupDrawer.indexOf("<details>")).toBeLessThan(setupDrawer.indexOf("no solution found"));
+  it("says the failing step in the drawer's summary line in fixed words only (no command), whatever the repository", () => {
+    for (const body of [privateBody, publicBody, unknownBody]) {
+      expect(summary(body)).toContain(" - Setup step 9 failed (exit 2)</summary>");
+      expect(summary(body)).not.toContain("uv sync");
+    }
   });
 
-  it("never prints a secret, a mention, a marker of its own or an unclosed fence, and fits the bound", () => {
-    expect(body).not.toContain(KEY);
-    const output = setupDrawer.slice(setupDrawer.indexOf("Output of the failed step"), setupDrawer.indexOf("</details>", setupDrawer.indexOf("Output of the failed step")));
+  it("a private repository gets the command in the body and the output in a collapsed block", () => {
+    const drawer = privateBody.slice(privateBody.indexOf("<summary>Test setup"));
+    expect(drawer).toContain("- Setup step 9 failed: `uv sync` (exit 2)");
+    expect(drawer).toContain("<summary>Output of the failed step (last lines)</summary>");
+    expect(drawer).toContain("error: no solution found");
+    expect(drawer.indexOf("<details>")).toBeLessThan(drawer.indexOf("no solution found"));
+  });
+
+  it("a public or unknown repository gets step, command and exit code, and a pointer to the task page, never the output", () => {
+    for (const body of [publicBody, unknownBody]) {
+      const drawer = body.slice(body.indexOf("<summary>Test setup"));
+      expect(drawer).toContain("- Setup step 9 failed: `uv sync` (exit 2)");
+      expect(drawer).toContain("- The output of the failed step is on the task page (sign-in needed).");
+      expect(body).not.toContain("no solution found");
+      expect(body).not.toContain("Output of the failed step (last lines)");
+    }
+  });
+
+  it("never prints a secret, a mention, a marker of its own or an unclosed fence", () => {
+    expect(privateBody).not.toContain(KEY);
+    const output = privateBody.slice(privateBody.indexOf("Output of the failed step"), privateBody.indexOf("</details>", privateBody.indexOf("Output of the failed step")));
     expect(output).not.toContain("<!--");
-    expect(output).not.toMatch(/@(?!‍)/u);
+    expect(output).not.toMatch(/@(?!\u200D)/u);
     expect(output).toContain("`".repeat(4));
     const markers = (text: string): number => text.split("<!-- rovara:checks-and-reviews").length + text.split("<!-- /rovara:checks-and-reviews").length;
-    expect(markers(body)).toBe(markers(greenScenario("clean").body));
-    expect(body).toContain("<\u200D!-- rovara:checks-and-reviews:end -->");
+    expect(markers(privateBody)).toBe(markers(greenScenario("clean").body));
+    expect(privateBody).toContain("<\u200D!-- rovara:checks-and-reviews:end -->");
   });
 
   it("is exactly what it was without a failure", () => {
@@ -129,6 +150,23 @@ describe("the pull request description", () => {
     expect(setupContextOf({}, undefined)).toEqual({});
     expect(setupContextOf({ setupOutcome: { setup: "ok" } }, undefined)).toEqual({});
     expect(setupContextOf({ setupOutcome: outcomeOf() }, undefined).setupFailure).toMatchObject({ step: 9, command: "uv sync", exitCode: 2 });
+  });
+});
+
+describe("an older client ignores the new fields", () => {
+  it("a worker/broker contract without the fields reads an outcome that has them, and a task view reader without the field reads a view that has it", () => {
+    const withFields = { stage: "setup", index: 8, reason: "exited", exitCode: 2, command: "uv sync", outputTail: "boom" };
+    const oldFailure = SetupOutcomeFailureSchema.omit({ command: true, outputTail: true });
+    expect(oldFailure.parse(withFields)).toEqual({ stage: "setup", index: 8, reason: "exited", exitCode: 2 });
+    const view = { taskId: "11111111-1111-4111-8111-111111111111", title: "T", project: "p", status: "RUNNING", closing: false, startingRevision: 1, client: "web", createdAt: "x", updatedAt: "x", setupFailure: { stage: "setup", step: 9, reason: "exited", exitCode: 2, command: "uv sync" } };
+    const oldView = DeveloperTaskViewSchema.omit({ setupFailure: true });
+    const before = DeveloperTaskViewSchema.safeParse({ ...view, setupFailure: undefined });
+    const after = oldView.safeParse(view);
+    expect(after.success).toBe(before.success);
+    expect(after.success && "setupFailure" in after.data).toBe(false);
+  });
+  it("the view the page reads says the fixed words for the summary", () => {
+    expect(setupFailureWords({ stage: "setup", step: 3, reason: "timed_out", command: "npm ci" })).toBe("Setup step 3 timed out");
   });
 });
 

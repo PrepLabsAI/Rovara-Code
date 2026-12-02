@@ -176,3 +176,6 @@ export function setupFailureHeadline(failure: SetupFailureView, code: (command: 
   const verb = failure.reason === "timed_out" ? "timed out" : "failed";
   return `${what} ${verb}${failure.command === undefined ? "" : `: ${code(failure.command)}`}${how === undefined || verb === how ? "" : ` (${how})`}`;
 }
+
+/** The fixed-format words for a place that takes no repository text (a drawer's summary line): "Setup step 9 failed (exit 2)", "Setup step 9 timed out". Never the command. */
+export const setupFailureWords = ({ command: _command, ...rest }: SetupFailureView): string => setupFailureHeadline(rest);
