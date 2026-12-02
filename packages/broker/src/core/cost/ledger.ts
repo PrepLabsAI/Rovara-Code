@@ -16,8 +16,11 @@ export const UNKNOWN_CALL_HOLD_MICROS = 1_000_000;
 
 const ENTRY_KEPT_SECONDS = 400 * 86_400;
 
-/** Calls counted on the day's load at the unknown-call hold: only on a ledger that keeps holds, and only a call with no price at all (another currency stays "uncounted"). */
-const heldUnknownCalls = (keepsHolds: boolean, cost: Cost | null, calls: number): number => (keepsHolds && cost === null ? calls : 0);
+/**
+ * Calls counted on the day's load at the unknown-call hold: only on a ledger that keeps holds, only a call with no price at all (another currency stays "uncounted"), and only a REAL call: one that sent tokens, or one
+ * known to have started with its usage missing. A marker (a lost run's unknown tail, the gateway-record marker: no tokens, no missing calls) stands for spend that is counted elsewhere, so it is left as it was.
+ */
+const heldUnknownCalls = (keepsHolds: boolean, cost: Cost | null, calls: number, call: boolean): number => (keepsHolds && cost === null && call ? calls : 0);
 /** The day row's changes for calls that have no dollar figure: held ones are counted (and noted), the rest are uncounted. */
 function noFigureOps(cost: Cost | null, heldUnknown: number, calls: number): UpdateOp[] {
   const uncounted = cost !== null && cost.currency === "USD" ? 0 : calls - heldUnknown;
@@ -138,7 +141,7 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
     };
     const usdMicros = result.cost !== null && result.cost.currency === "USD" ? result.cost.micros : 0;
     // With holds: a call with no price (or still waiting for its usage) is counted on the day's load at the unknown-call hold, never as "cannot work out the day" (PRICING-REVIEW-1202 B4). Another currency is still unknown.
-    const heldUnknown = heldUnknownCalls(deps.holds !== undefined, result.cost, calls);
+    const heldUnknown = heldUnknownCalls(deps.holds !== undefined, result.cost, calls, accounting?.missingCalls !== undefined || tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite > 0);
     const heldMicros = heldUnknown * UNKNOWN_CALL_HOLD_MICROS;
     const today = utcDayOf(at);
     // With holds: the booked dollars (and the unknown calls' hold) join the day's load, less what they draw from the task's own hold (that part was on the load already). Without: the row is written as it always was.

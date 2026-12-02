@@ -48,11 +48,17 @@ describe("the cost ledger's company day", () => {
 
 describe("the staging admission", () => {
 
-  it("refuses when the spend cannot be read as dollars: an unpriced usage today, a non-dollar task, or an estimate that is not dollars", async () => {
+  it("an unpriced call of another task counts at the unknown-call hold and does not block the day (PRICING-REVIEW-1202 B4)", async () => {
     const unpriced = setup();
-    // On ANOTHER task: only the company's day can refuse it here.
     await unpriced.ledger.recordUsage({ ...entry("u", 0), usage: usage("unpriced", 1, 0), taskId: "11111111-2222-4333-8444-555555555555" });
-    expect(await unpriced.admission.admit(start())).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+    expect(await unpriced.admission.admit(start())).toMatchObject({ allowed: true });
+  });
+
+  it("refuses when the spend cannot be read as dollars: usage in another currency today, a non-dollar task, or an estimate that is not dollars", async () => {
+    const euro = setup();
+    // On ANOTHER task: only the company's day can refuse it here.
+    await euro.ledger.recordUsage({ ...entry("e", 0), usage: usage("euro", 1, 0), taskId: "11111111-2222-4333-8444-555555555555" });
+    expect(await euro.admission.admit(start())).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
     const { admission } = setup();
     for (const cost of [{ micros: 1, currency: "EUR" }, { micros: -1, currency: "USD" }, { micros: 1.5, currency: "USD" }, null]) {
       expect(await admission.admit(start({ estimate: { cost: cost as never } }))).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
