@@ -6,6 +6,7 @@ import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
 import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
 import { EgressPolicyKeeper, withEgressPolicy } from "./sandbox-egress-policy.js";
+import { pinEgressGateway } from "./workspace-containers.js";
 import { installPendingResult, preparePhaseOf } from "./install-pending.js";
 import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
@@ -119,6 +120,8 @@ if (taskShellSelection().kind === "sandbox") {
 // NETWORK-B slice 2: the machine's egress gate starts closed whatever an earlier worker left in its policy file (a gateway-mode EC2 worker only; nothing runs yet).
 const egressPolicy = new EgressPolicyKeeper({ onDiagnostic: (event) => { console.log(JSON.stringify({ component: "worker", event })); } });
 console.log(JSON.stringify({ component: "worker", event: "egress.policy.boot", result: await egressPolicy.reset() }));
+// The egress gateway's container ID, read before any task code can run: the container sweeps keep exactly this one (workspace-containers.ts), so a task cannot make a container that survives them by copying its name or label.
+if (egressPolicy.enabled) console.log(JSON.stringify({ component: "worker", event: "egress.gateway.pin", result: await pinEgressGateway().catch(() => "failed" as const) }));
 const workerScratch = await checkWorkerScratch();
 console.log(JSON.stringify({ component: "worker", event: "worker.scratch.checked", ...workerScratch }));
 const containedRuntimeReadiness: ContainedRuntimeReadiness = await inspectContainedRuntimeReadiness().catch((): ContainedRuntimeReadiness => ({ status: "unavailable", reason: "private-runtime-paths-unavailable" }));

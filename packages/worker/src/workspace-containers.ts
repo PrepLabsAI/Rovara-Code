@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { agentXError } from "@agentx/contracts";
 import { isMaskVolumeName } from "./workspace-state.js";
 import { workspaceProcessScope, type WorkspaceProcessScope } from "./workspace-processes.js";
+import { gatewayEgressFromEnvironment, sandboxNetworkFromEnvironment } from "./task-sandbox.js";
 
 /**
  * Before a push token exists, every container other than the worker's own is removed (stopped and deleted).
@@ -17,6 +18,12 @@ import { workspaceProcessScope, type WorkspaceProcessScope } from "./workspace-p
  * repository folder in this workspace, and finds or recreates it on the next `devcontainer up`) and any other container,
  * running or stopped (a stopped one can be restarted).
  *
+ * The one exception is the sandbox egress gateway of a gateway-mode EC2 worker (sandbox-egress.sh): it is the task network's only name server and only exit, so a sweep that removed it would leave every later step with no DNS (INFRA-BETA-1202,
+ * `uv sync` exit 2). It is kept by an identity a task cannot copy: the worker pins the gateway's full container ID at boot, before any task code runs (`pinEgressGateway`), and the sweep keeps only the container with that exact ID that also carries
+ * Rovara's creation label and the gateway's exact name. A container made by a task with the same name or label has another ID and is removed; the name cannot be reused while the real gateway lives, and if it is gone the check below fails. After
+ * the sweep the worker checks, from a fresh listing, that the pinned gateway is running on exactly its two networks, that the task network is still internal (no route but the gateway), and that nothing else is attached to it: any other
+ * answer fails closed.
+ *
  * Fails closed (RUNTIME_UNAVAILABLE), so nothing is pushed, when the socket is mounted but Docker does not answer, when
  * the worker cannot tell which container is its own, or when a container cannot be removed. Outside the worker
  * container (a developer machine, tests) it does nothing: the containers there are not the worker's to remove. In the
@@ -26,6 +33,12 @@ import { workspaceProcessScope, type WorkspaceProcessScope } from "./workspace-p
 /** The devcontainer CLI's label for the folder a dev container was started for. */
 export const WORKSPACE_FOLDER_LABEL = "devcontainer.local_folder";
 export const DOCKER_SOCKET_PATH = "/var/run/docker.sock";
+/** The egress gateway as sandbox-egress.sh creates it: this exact name and this label (`docker create --name rovara-egw --label rovara.sandbox-egress=gateway`). Neither proves identity alone: the pinned container ID does. */
+export const EGRESS_GATEWAY_NAME = "/rovara-egw";
+export const EGRESS_GATEWAY_LABEL = "rovara.sandbox-egress";
+export const EGRESS_GATEWAY_LABEL_VALUE = "gateway";
+/** The gateway's second network (sandbox-egress.sh SE_OUTER_NET); the task network is `AGENTX_SANDBOX_NETWORK`. */
+export const EGRESS_OUTER_NETWORK = "rovara-xnet";
 const DOCKER_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -34,6 +47,16 @@ export interface DockerContainer {
   names: string[];
   labels: Record<string, string>;
   state: string;
+  /** The names of the networks it is attached to, when Docker's list says (the gateway check reads it). */
+  networks?: string[];
+}
+
+/** What the gateway check needs of a network. */
+export interface DockerNetwork {
+  /** Docker's `Internal`: no route out of the network but through a container attached to both it and another. */
+  internal: boolean;
+  /** The full IDs of the containers attached to it. */
+  containerIds: string[];
 }
 
 export interface DockerApi {
@@ -41,6 +64,8 @@ export interface DockerApi {
   listContainers(): Promise<DockerContainer[]>;
   /** Stops (SIGKILL) and deletes a container; one already gone counts as removed. */
   removeContainer(id: string): Promise<void>;
+  /** One network, for the gateway check. */
+  inspectNetwork?(name: string): Promise<DockerNetwork>;
   /** The names of the volumes. */
   listVolumes?(): Promise<string[]>;
   /** Deletes a volume; one already gone counts as removed. */
@@ -58,15 +83,73 @@ export interface SweepWorkspaceContainersOptions {
   rounds?: number;
   /** Whether this process is inside the worker's container (workspace-processes.ts). */
   inContainer?: () => boolean;
+  /** Test seam: the egress gateway this worker keeps; production reads the environment and the ID pinned at boot. */
+  egressGateway?: EgressGatewaySetting;
+}
+
+/** `enabled`: a gateway-mode EC2 worker (the sweep must keep and check the gateway). `id`: the full container ID pinned at boot. */
+export interface EgressGatewaySetting {
+  enabled: boolean;
+  id?: string | undefined;
+  innerNetwork?: string | undefined;
+  outerNetwork?: string | undefined;
+}
+
+let pinnedGatewayId: string | undefined;
+
+/** Whether a listed container is the gateway this worker pinned: the exact full ID, plus Rovara's label and the exact name (all three, never one). */
+export function isPinnedEgressGateway(entry: DockerContainer, gatewayId: string | undefined): boolean {
+  return gatewayId !== undefined && entry.id === gatewayId
+    && entry.labels[EGRESS_GATEWAY_LABEL] === EGRESS_GATEWAY_LABEL_VALUE
+    && entry.names.length === 1 && entry.names[0] === EGRESS_GATEWAY_NAME;
+}
+
+/**
+ * At worker boot (main.ts), before any task code can run: reads the gateway's container ID from Docker and keeps it for the sweeps of this process. Exactly one container may look like the gateway (name, label, running, on exactly the two networks);
+ * none, or more than one, pins nothing, and a sweep then fails closed instead of guessing.
+ */
+export async function pinEgressGateway(options: { docker?: DockerApi; innerNetwork?: string; outerNetwork?: string } = {}): Promise<"pinned" | "none" | "ambiguous"> {
+  const docker = options.docker ?? dockerSocketApi(DOCKER_SOCKET_PATH);
+  const wanted = [options.innerNetwork ?? sandboxNetworkFromEnvironment() ?? "rovara-snet", options.outerNetwork ?? EGRESS_OUTER_NETWORK].sort();
+  const candidates = (await docker.listContainers()).filter((entry) => entry.labels[EGRESS_GATEWAY_LABEL] === EGRESS_GATEWAY_LABEL_VALUE && entry.names.length === 1 && entry.names[0] === EGRESS_GATEWAY_NAME
+    && entry.state === "running" && sameNetworks(entry.networks, wanted));
+  pinnedGatewayId = candidates.length === 1 ? candidates[0]!.id : undefined;
+  return candidates.length === 1 ? "pinned" : candidates.length === 0 ? "none" : "ambiguous";
+}
+
+/** The ID this process pinned (for tests and diagnostics). */
+export function pinnedEgressGatewayId(): string | undefined { return pinnedGatewayId; }
+export function resetPinnedEgressGatewayForTest(): void { pinnedGatewayId = undefined; }
+
+function sameNetworks(networks: readonly string[] | undefined, wanted: readonly string[]): boolean {
+  return networks !== undefined && networks.length === wanted.length && [...networks].sort().every((name, index) => name === wanted[index]);
+}
+
+function gatewaySetting(options: SweepWorkspaceContainersOptions): EgressGatewaySetting {
+  if (options.egressGateway !== undefined) return options.egressGateway;
+  return { enabled: gatewayEgressFromEnvironment(), id: pinnedGatewayId, innerNetwork: sandboxNetworkFromEnvironment() ?? "rovara-snet", outerNetwork: EGRESS_OUTER_NETWORK };
+}
+
+const GATEWAY_LOST = "AgentX could not confirm the sandbox egress gateway is still running with the task network behind it, so it did not continue";
+
+/** After the sweep: the pinned gateway is running on exactly its two networks, the task network is still internal, and only the gateway (or the worker itself) is attached to it. Anything else throws. */
+async function assertEgressGateway(docker: DockerApi, containers: readonly DockerContainer[], setting: EgressGatewaySetting, selfId: string): Promise<void> {
+  const inner = setting.innerNetwork ?? "rovara-snet";
+  const wanted = [inner, setting.outerNetwork ?? EGRESS_OUTER_NETWORK].sort();
+  const gateway = containers.find((entry) => isPinnedEgressGateway(entry, setting.id));
+  if (gateway === undefined || gateway.state !== "running" || !sameNetworks(gateway.networks, wanted) || docker.inspectNetwork === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
+  let network: DockerNetwork;
+  try { network = await docker.inspectNetwork(inner); } catch { throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST); }
+  if (!network.internal || network.containerIds.some((id) => id !== gateway.id && id !== selfId)) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
 }
 
 /** The containers to remove: all but the worker's own, each marked when the devcontainer CLI started it for this workspace. */
 export function containersToRemove(
   containers: readonly DockerContainer[],
-  input: { selfId: string; rootPath: string },
+  input: { selfId: string; rootPath: string; gatewayId?: string | undefined },
 ): Array<DockerContainer & { workspace: boolean }> {
   const root = resolve(input.rootPath);
-  return containers.filter((entry) => entry.id !== input.selfId).map((entry) => {
+  return containers.filter((entry) => entry.id !== input.selfId && !isPinnedEgressGateway(entry, input.gatewayId)).map((entry) => {
     const folder = entry.labels[WORKSPACE_FOLDER_LABEL];
     const fromRoot = folder === undefined ? ".." : relative(root, resolve(folder));
     return { ...entry, workspace: fromRoot === "" || (!fromRoot.startsWith("..") && !isAbsolute(fromRoot)) };
@@ -90,31 +173,19 @@ export async function sweepWorkspaceContainers(options: SweepWorkspaceContainers
   if (selfId === undefined) {
     throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not identify its own container in Docker, so it could not check for containers left from the workspace and did not push");
   }
+  const gateway = gatewaySetting(options);
+  if (gateway.enabled && gateway.id === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
   const rounds = options.rounds ?? 6;
   let removed = 0;
   for (let round = 0; round < rounds; round += 1) {
-    let containers: DockerContainer[];
-    try {
-      containers = await docker.listContainers();
-    } catch (error) {
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not reach Docker to check for containers left from the workspace, so it did not push: ${errorMessage(error)}`.slice(0, 512));
-    }
-    if (!containers.some((entry) => entry.id === selfId)) {
-      throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not find its own container in Docker's list, so it did not push");
-    }
-    const found = containersToRemove(containers, { selfId, rootPath: options.rootPath });
+    const containers = await listWithSelf(docker, selfId);
+    const found = containersToRemove(containers, { selfId, rootPath: options.rootPath, gatewayId: gateway.enabled ? gateway.id : undefined });
     if (found.length === 0) {
+      if (gateway.enabled) await assertEgressGateway(docker, containers, gateway, selfId);
       await removeMaskVolumes(docker, log);
       return { removed };
     }
-    for (const entry of found) {
-      try {
-        await docker.removeContainer(entry.id);
-      } catch (error) {
-        const name = entry.names[0]?.replace(/^\//u, "") ?? entry.id.slice(0, 12);
-        throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not remove the container ${name} left from the workspace (${errorMessage(error)}), so it did not push`.slice(0, 512));
-      }
-    }
+    await removeAll(docker, found);
     removed += found.length;
     log({
       event: "publish.containers.removed",
@@ -124,6 +195,32 @@ export async function sweepWorkspaceContainers(options: SweepWorkspaceContainers
     });
   }
   throw agentXError("RUNTIME_UNAVAILABLE", "AgentX kept finding new containers started from the workspace, so it did not push");
+}
+
+/** Every container, which must include the worker's own: Docker not answering, or the worker's container missing, fails closed. */
+async function listWithSelf(docker: DockerApi, selfId: string): Promise<DockerContainer[]> {
+  let containers: DockerContainer[];
+  try {
+    containers = await docker.listContainers();
+  } catch (error) {
+    throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not reach Docker to check for containers left from the workspace, so it did not push: ${errorMessage(error)}`.slice(0, 512));
+  }
+  if (!containers.some((entry) => entry.id === selfId)) {
+    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not find its own container in Docker's list, so it did not push");
+  }
+  return containers;
+}
+
+/** Removes each, stopping at the first that cannot be removed. */
+async function removeAll(docker: DockerApi, found: readonly DockerContainer[]): Promise<void> {
+  for (const entry of found) {
+    try {
+      await docker.removeContainer(entry.id);
+    } catch (error) {
+      const name = entry.names[0]?.replace(/^\//u, "") ?? entry.id.slice(0, 12);
+      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not remove the container ${name} left from the workspace (${errorMessage(error)}), so it did not push`.slice(0, 512));
+    }
+  }
 }
 
 /**
@@ -200,8 +297,16 @@ export function dockerSocketApi(socketPath: string, timeoutMs = DOCKER_TIMEOUT_M
             ? Object.fromEntries(Object.entries(value.Labels).filter((label): label is [string, string] => typeof label[1] === "string"))
             : {},
           state: typeof value.State === "string" ? value.State : "",
+          ...networksOf((entry as { NetworkSettings?: unknown }).NetworkSettings),
         };
       });
+    },
+    async inspectNetwork(name) {
+      const response = await dockerRequest(socketPath, "GET", `/networks/${encodeURIComponent(name)}`, timeoutMs);
+      if (response.status !== 200) throw new Error(`Docker answered ${response.status}: ${dockerMessage(response.body)}`);
+      const parsed = JSON.parse(response.body) as { Internal?: unknown; Containers?: unknown };
+      const members = parsed.Containers !== null && typeof parsed.Containers === "object" ? Object.keys(parsed.Containers) : [];
+      return { internal: parsed.Internal === true, containerIds: members };
     },
     async listVolumes() {
       const response = await dockerRequest(socketPath, "GET", `/volumes?filters=${encodeURIComponent(JSON.stringify({ name: ["agentx-"] }))}`, timeoutMs);
@@ -222,6 +327,12 @@ export function dockerSocketApi(socketPath: string, timeoutMs = DOCKER_TIMEOUT_M
       throw new Error(`Docker answered ${response.status}: ${dockerMessage(response.body)}`);
     },
   };
+}
+
+/** The network names of a listed container, when Docker's list carries them (absent: no `networks` key at all). */
+function networksOf(settings: unknown): { networks?: string[] } {
+  const networks = settings !== null && typeof settings === "object" ? (settings as { Networks?: unknown }).Networks : undefined;
+  return networks !== null && typeof networks === "object" ? { networks: Object.keys(networks) } : {};
 }
 
 function dockerRequest(socketPath: string, method: string, path: string, timeoutMs: number): Promise<{ status: number; body: string }> {
