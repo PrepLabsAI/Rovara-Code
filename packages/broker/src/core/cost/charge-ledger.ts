@@ -5,6 +5,7 @@ import { chargeReceiptContent, chargeValue, companyScoped, parseChargeReceiptV1,
 import { companyDayKey, costPartition, taskCostFromTotal, type LedgerHolds } from "./ledger.js";
 
 import { estimatePathOf, recordRunCost, runCostInputOf } from "./estimate.js";
+import { recordEstimateActual } from "./estimate-actual.js";
 
 const value = (r: ChargeReceiptV1 | undefined): number => r === undefined ? 0 : chargeValue(r.amountMicros) ?? 0;
 const unpriced = (r: ChargeReceiptV1 | undefined): number => r?.amountMicros.state === "unavailable" ? 1 : 0;
@@ -31,6 +32,8 @@ export async function applyChargeReceipt(deps: { store: DocumentStore; now?: () 
     const cost = taskCostFromTotal(r.taskId, await deps.store.get({ pk, sk: "TOTAL" }));
     const workflow = task["workflow"] as { path?: string } | undefined;
     await recordRunCost({ store: deps.store }, { orgId: r.companyId, project: task["project"], taskId: r.taskId, path: estimatePathOf({ ...(workflow === undefined ? {} : { workflow }) }), endedAt: task["runCostRecordedAt"], ...(typeof task["purpose"] === "string" ? { purpose: task["purpose"] } : {}), ...runCostInputOf(cost) });
+    // PRICING PR8: a receipt that lands after the close revises the task's estimate-versus-actual row (measurement only; never fails the charge).
+    try { await recordEstimateActual({ store: deps.store }, { companyId: r.companyId, taskId: r.taskId, endedAt: task["runCostRecordedAt"] }); } catch { /* the charge is recorded; the report row catches up at the next receipt */ }
   };
   for (let attempt = 0; attempt < 5; attempt++) {
     const earlier = await deps.store.get(onceKey);
