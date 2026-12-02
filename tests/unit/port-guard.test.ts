@@ -15,6 +15,8 @@ import {
   importFindings,
   lineFindings,
   loadPrivatePatterns,
+  accessKeyFindings,
+  PLACEHOLDER_ACCESS_KEYS,
   main,
   nameSourceFromWords,
   runGuard,
@@ -407,6 +409,33 @@ describe("port-guard on a temp repository", () => {
       lane.commit();
       const files = lane.guard().filter((f) => f.rule === "private-name").map((f) => f.file).sort();
       expect(files).toEqual(["packages/worker/a/b.c.d", "packages/worker/engine.ts-E", "packages/worker/noext", "packages/worker/notes.weird"]);
+    });
+
+    // The guard's own access-key rule: every AKIA/ASIA shape is reported whatever its entropy (gitleaks skips a regular-looking one), but an explicitly listed placeholder is not.
+    it("reports a low-entropy key-shaped string the gitleaks rule skips, and one inside a longer line, with no scan by gitleaks", () => {
+      const flat = `${j("AK", "IA")}${"A".repeat(16)}`;
+      const regular = `${j("AS", "IA")}${"ABAB".repeat(4)}`;
+      lane.write("packages/worker/flat.txt", `value = "${flat}"\n`);
+      lane.write("packages/worker/regular.ts", `export const k = '${regular}';\n`);
+      lane.commit();
+      const findings = lane.guard().filter((f) => f.rule === "secret");
+      expect(findings.map((f) => f.file).sort()).toEqual(["packages/worker/flat.txt", "packages/worker/regular.ts"]);
+      for (const finding of findings) expect(formatFinding(finding)).not.toContain(flat);
+      expect(accessKeyFindings(`x ${flat} y`)).toHaveLength(1);
+      expect(accessKeyFindings(`${flat}`.toLowerCase())).toEqual([]);
+      expect(accessKeyFindings(`${flat}Z`)).toEqual([]); // a longer run of letters is not a key id
+      expect(accessKeyFindings(`${j("AK", "IA")}${"A".repeat(15)}`)).toEqual([]);
+    });
+
+    it("does not report the explicit placeholder keys, and reports one that only looks like them", () => {
+      const placeholders = [...PLACEHOLDER_ACCESS_KEYS];
+      expect(placeholders).toContain(`${j("AK", "IA")}IOSFODNN7EXAMPLE`);
+      lane.write("docs/example.md", `${placeholders.map((key) => `key: ${key}`).join("\n")}\n`);
+      lane.commit();
+      expect(lane.guard().filter((f) => f.rule === "secret")).toEqual([]);
+      lane.write("docs/other.md", `key: ${j("AK", "IA")}IOSFODNN7EXAMPLF\n`);
+      lane.commit();
+      expect(lane.guard().filter((f) => f.rule === "secret").map((f) => f.file)).toEqual(["docs/other.md"]);
     });
 
     it.skipIf(!hasGitleaks)("reports every key the generator makes, across many seeds (the access-key rule skips a low-entropy draw, so the generator never makes one)", () => {
