@@ -342,7 +342,7 @@ describe("the open phase refuses to open while a container that is not the Get r
       resetPinnedEgressGatewayForTest();
       try {
         expect(await run([gateway()])).toBe("restricted");
-        await pinEgressGateway({ docker: docker as never, innerNetwork: "rovara-snet", outerNetwork: "rovara-xnet" });
+        await pinEgressGateway({ docker, innerNetwork: "rovara-snet", outerNetwork: "rovara-xnet" });
         expect(await run([gateway()])).toBe("open");
         expect(await run([gateway({ id: "b".repeat(64), createdMs: NOW - 3_600_000 })])).toBe("restricted");
       } finally { resetPinnedEgressGatewayForTest(); }
