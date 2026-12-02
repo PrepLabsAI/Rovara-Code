@@ -7,6 +7,7 @@ import { EGRESS_OPEN_HEARTBEAT_MS, EGRESS_OPEN_MAX_MS, parsePolicyFile, type Egr
 import {
   EGRESS_POLICY_DIRECTORY, EGRESS_POLICY_FILE, EGRESS_POLICY_WRITE_FAILED, EGRESS_SWITCH_SETTLE_MS, EgressPolicyKeeper, combineEgressPolicies, egressPolicyOf, listSandboxNetworkMembers, withEgressPolicy, type SandboxMember,
 } from "../../packages/worker/src/sandbox-egress-policy.js";
+import { pinEgressGateway, resetPinnedEgressGatewayForTest } from "../../packages/worker/src/workspace-containers.js";
 
 const dirs: string[] = [];
 afterAll(async () => { while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true }); });
@@ -325,6 +326,26 @@ describe("the open phase refuses to open while a container that is not the Get r
 
     it("the real pinned gateway (ID, label and name) does not count against opening", async () => {
       expect(await opens([gateway()])).toBe("open");
+    });
+
+    it("production wiring: a keeper built without the test seam reads the ID the worker pinned at boot (no pin: restricted; the pinned gateway: open; a same-name look-alike: restricted)", async () => {
+      const real = { id: GATEWAY_ID, names: ["/rovara-egw"], labels: { "rovara.sandbox-egress": "gateway" }, state: "running", networks: ["rovara-snet", "rovara-xnet"] };
+      const docker = { listContainers: async () => [real], removeContainer: async () => undefined };
+      const run = async (members: SandboxMember[]): Promise<string> => {
+        const directory = await folder();
+        const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory, now: () => NOW, settle: async () => undefined, timer: { start() { return () => undefined; } }, sandboxMembers: async () => members });
+        const end = await keeper.begin(ready(1));
+        const phase = parsePolicyFile(await readFile(join(directory, "egress-policy.json"), "utf8"), NOW).phase;
+        await end();
+        return phase;
+      };
+      resetPinnedEgressGatewayForTest();
+      try {
+        expect(await run([gateway()])).toBe("restricted");
+        await pinEgressGateway({ docker: docker as never, innerNetwork: "rovara-snet", outerNetwork: "rovara-xnet" });
+        expect(await run([gateway()])).toBe("open");
+        expect(await run([gateway({ id: "b".repeat(64), createdMs: NOW - 3_600_000 })])).toBe("restricted");
+      } finally { resetPinnedEgressGatewayForTest(); }
     });
 
     it("no pin (the worker could not read the gateway at boot): even the real gateway is not trusted, so the machine stays restricted (fail closed)", async () => {
