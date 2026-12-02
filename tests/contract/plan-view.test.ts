@@ -6,7 +6,8 @@ import {
   type PlanDocument,
 } from "@agentx/contracts";
 import { shortenMarkdown } from "../../packages/broker/src/developer/plan-artifacts.js";
-import { PLAN_UNREADABLE_CATEGORIES, PLAN_UNREADABLE_SENTENCES, planCheckSummary, planUnreadableCategory } from "../../packages/broker/src/developer/plan-check-summary.js";
+import { PLAN_UNREADABLE_CATEGORIES, PLAN_UNREADABLE_SENTENCES, planUnreadableCategory } from "@agentx/contracts";
+import { planCheckSummary } from "../../packages/broker/src/developer/plan-check-summary.js";
 import { plainBlockReason, workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
 import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { readTaskPlanDocument } from "../../packages/broker/src/aws/task-plan-document.js";

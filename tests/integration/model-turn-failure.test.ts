@@ -103,7 +103,7 @@ describe("a task whose model call fails", () => {
 
     expect(result).toMatchObject({ workflowMode: "PLAN" });
     expect(artifacts.find((artifact) => artifact.name === "plan.md")?.content).toContain("Update the route");
-    expect(events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan wasn't in the shape Rovara needs, so the agent is asked to write it again.")).toEqual([]);
+    expect(events.filter((event) => event.type === "progress" && typeof (event.payload as { message?: unknown }).message === "string" && ((event.payload as { message: string }).message).startsWith("The plan could not be used: "))).toEqual([]);
     expect(artifacts.some((artifact) => artifact.name === "checks.json")).toBe(false);
     expect(artifacts.some((artifact) => artifact.name === "workspace.diff")).toBe(false);
     expect(events.find((event) => event.type === "result")?.payload).toMatchObject({ workflowMode: "PLAN" });
@@ -148,7 +148,7 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
     const base = taskInvocation();
     return { ...base, payload: { ...base.payload, workflowMode: "PLAN" as const, planFormat: "structured" as const, ...(workflowPhase === undefined ? {} : { workflowPhase }) } };
   };
-  const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan wasn't in the shape Rovara needs, so the agent is asked to write it again.");
+  const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && typeof (event.payload as { message?: unknown }).message === "string" && ((event.payload as { message: string }).message).startsWith("The plan could not be used: "));
 
   it("neither checks nor asks again when the broker did not ask for a structured plan", async () => {
     const { asked, steps } = planner(["## Plan\n\n1. Update the route.", planAnswer(planDocument())]);
@@ -184,6 +184,9 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
     ]);
     expect(artifacts.filter((artifact) => artifact.name === "plan.md").map((artifact) => artifact.content)).toEqual([fixed.trim()]);
     expect(retryProgress(events)).toHaveLength(1);
+    // UX-PLANNING-BATCH-1202 item 4: the line says why, in one plain line, and that this is the one more try.
+    expect(retryProgress(events).map((event) => (event.payload as { message: string }).message)).toEqual(["The plan could not be used: its answer did not match the required format. The agent is asked to write it again, once."]);
+    expect(events.filter((event) => event.type === "progress" && String((event.payload as { message?: unknown }).message).startsWith("The plan still could not be used"))).toEqual([]);
   });
 
   it("names a check whose arguments hold a line break in the retry message, and uploads the corrected answer", async () => {
@@ -238,9 +241,15 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
 
   it("asks only once: a second unreadable answer is uploaded as it is, for the broker to decide", async () => {
     const { asked, steps } = planner(["## Plan one", "## Plan two", planAnswer(planDocument())]);
-    const { artifacts, outcome } = await run(await realPi(steps), undefined, planning("DESIGN"));
+    const { artifacts, outcome, events } = await run(await realPi(steps), undefined, planning("DESIGN"));
     expect(outcome).toBe("SUCCEEDED");
     expect(asked).toHaveLength(2);
+    // The feed says plainly that the one more try failed too and the agent is not asked again here.
+    const said = events.filter((event) => event.type === "progress").map((event) => (event.payload as { message?: unknown }).message).filter((message) => typeof message === "string" && message.startsWith("The plan "));
+    expect(said).toEqual([
+      "The plan could not be used: its answer did not match the required format. The agent is asked to write it again, once.",
+      "The plan still could not be used: its answer did not match the required format. The agent is not asked again in this step.",
+    ]);
     expect(artifacts.filter((artifact) => artifact.name === "plan.md").map((artifact) => artifact.content)).toEqual(["## Plan two"]);
   });
 
@@ -256,7 +265,7 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
       expect(result).toMatchObject({ workflowMode: "PLAN" });
       expect(asked).toEqual(["add the footer", sizeSentence(Buffer.byteLength(long.trim(), "utf8"))]);
       expect(artifacts.filter((artifact) => artifact.name === "plan.md").map((artifact) => artifact.content)).toEqual([fixed.trim()]);
-      expect(retryProgress(events)).toHaveLength(0);
+      expect(retryProgress(events).map((event) => (event.payload as { message: string }).message)).toEqual(["The plan could not be used: the plan was longer than the limit. The agent is asked to write it again, once."]);
     });
 
     it("lists both problems in the one retry when the answer is also unreadable", async () => {
@@ -328,7 +337,7 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
       expect(asked[1]).toContain("evidence 1#1 repo/app/README.md: the anchor line is not in the file; copy one exact line from the lines you cite");
       expect(asked).toHaveLength(2);
       expect(asked[1]).toMatch(/^Your answer cites code that does not match the files in the workspace\. Fix these problems/u);
-      expect(events).toContainEqual(expect.objectContaining({ type: "progress", payload: { message: "The plan cites code that does not match the files; the agent is asked to answer again." } }));
+      expect(events).toContainEqual(expect.objectContaining({ type: "progress", payload: { message: "The plan could not be used: the plan cites code that does not match the files. The agent is asked to write it again, once." } }));
       expect(planned(artifacts)).toEqual([fixed.trim()]);
     });
 

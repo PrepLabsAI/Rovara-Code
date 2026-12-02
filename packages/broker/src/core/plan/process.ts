@@ -3,8 +3,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // answer is read as a plan document (`answer.ts`); an answer that cannot be read is sent back to the planner once by itself (the same automatic second run a plan the self-check sends back gets),
 // else it blocks planning with the problems kept for Retry planning; a readable plan is stored as canonical JSON in the object-storage point under Cloud's key layout and handed to the flow as
 // the artifact to submit. The cited code is read afterwards (`store.ts`), so a slow code host never holds a plan up.
-import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact } from "@agentx/contracts";
-import { planUnreadableCategory } from "../../developer/plan-check-summary.js";
+import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planUnreadableCategory } from "@agentx/contracts";
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";

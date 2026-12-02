@@ -90,7 +90,7 @@ const untested = planAnswer(planDocument({ claims: [{ id: "1", text: "Payments t
 const tested = planAnswer(planDocument({ claims: [{ id: "1", text: "Payments that time out are retried.", evidence: CODE }, { id: "2", text: "A test proves a timed-out payment is retried once." }] }));
 const ASKING = `Planning phase only.\n\n${PLAN_PARTS_SENTENCE}\n\nRequest:\nadd a retry`;
 const NOT_ASKING = "Planning phase only.\n\nRequest:\nadd a retry";
-const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && (event.payload as { message?: unknown }).message === "The plan wasn't in the shape Rovara needs, so the agent is asked to write it again.");
+const retryProgress = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress" && typeof (event.payload as { message?: unknown }).message === "string" && ((event.payload as { message: string }).message).startsWith("The plan could not be used: "));
 
 describe("a version 2 coding plan with a part missing", () => {
   it("asks once more, in the same session, with the exact words, and uploads the new answer", async () => {
