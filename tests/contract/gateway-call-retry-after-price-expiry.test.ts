@@ -22,16 +22,27 @@ const keyOf = (init?: RequestInit): string => new Headers(init?.headers).get("x-
 const BEDROCK_MODEL = "us.anthropic.claude-sonnet-4-6";
 
 /** A runtime whose proxy key is `key-1`, `key-2`, ... one per ask, and whose transport is `respond(key)`. */
-async function runtime(respond: (key: string, call: number) => Response | Promise<Response>, own = false) {
+async function runtime(respond: (key: string, call: number) => Response | Promise<Response>, own = false, source: "company_key" | "rovara_ai" | "no-quote" = "company_key") {
   let asked = 0;
   const calls: string[] = [];
   const transport = vi.fn(async (_input: unknown, init?: RequestInit) => { const key = keyOf(init); calls.push(key); return respond(key, calls.length); }) as unknown as typeof fetch;
   // `own`: Rovara's own Bedrock through the proxy (no route); otherwise a routed model (the company's own key).
   const configured = own
     ? await createConfiguredModelRuntime({ provider: "amazon-bedrock", modelId: BEDROCK_MODEL }, { fetch: transport, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: async () => `key-${String(++asked)}` } })
-    : await createConfiguredModelRuntime({ provider: "anthropic", modelId: route.alias }, { fetch: transport, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: async () => `key-${String(++asked)}`, route } });
+    : await createConfiguredModelRuntime({ provider: "anthropic", modelId: route.alias }, { fetch: transport, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: async () => `key-${String(++asked)}`, route, ...(source === "no-quote" ? {} : { gatewayPricing: async () => ({ rateQuote: { source: { kind: source } } as never }) }) } });
   return { configured, model: own ? configured.getModel("amazon-bedrock", BEDROCK_MODEL)! : configured.getModel("rovara-route", route.alias)!, asked: () => asked, calls };
 }
+
+describe("a call on Rovara AI (the default source) or one whose source is not known is never sent again", () => {
+  it.each([["rovara_ai" as const], ["no-quote" as const]])("a routed call on source %s cut before any answer ends with plain retryable words after ONE send", { timeout: 30_000 }, async (source) => {
+    const { configured, model, asked, calls } = await runtime(() => { throw new TypeError("fetch failed"); }, false, source);
+    const message = await configured.completeSimple(model, context, {});
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe(CUT_BEFORE_ANSWER_WORDS);
+    expect(asked()).toBe(2);
+    expect(new Set(calls).size).toBe(1);
+  });
+});
 
 describe("Rovara's own Bedrock is never sent again", () => {
   it("a call cut before any answer ends with plain retryable words after ONE send (the gateway charges its input estimate once)", { timeout: 30_000 }, async () => {

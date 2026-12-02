@@ -367,7 +367,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
       compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog, isGatewayChatModel(route)),
     }],
-    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity }),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy) }),
   });
   try { await runtime.setRuntimeApiKey(ROUTE_PROVIDER, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -406,8 +406,16 @@ function eventModel(data: { model?: unknown; message?: { model?: unknown }; resp
   return data.model ?? data.message?.model ?? data.response?.model;
 }
 
-/** Rovara's own Bedrock, a call that got no answer and no status (the gateway cut it, or the connection broke): not sent again, so it is never charged twice. */
+/** A call on Rovara AI (or any source not known to be the company's own key) that got no answer and no status (the gateway cut it, or the connection broke): not sent again, so it is never charged twice. */
 export const CUT_BEFORE_ANSWER_WORDS = "The connection to the model was cut before it answered. Nothing was lost; retry the step.";
+
+/**
+ * Whether the gateway bills this run on the company's own key (own provider key, Bedrock account or endpoint), as its rate quote states for the run (`source.kind`, the same source the gateway settles on). It is the gateway's rule
+ * that such a call, cut before any answer, settles at zero (a Rovara AI call settles at its input estimate). An answer with no quote (an older broker, a laptop run) or one that cannot be read is NOT known to be the company's key: false.
+ */
+async function isCompanyKeySource(proxy: ModelProxyOptions): Promise<boolean> {
+  try { return (await proxy.gatewayPricing?.())?.rateQuote?.source.kind === "company_key"; } catch { return false; }
+}
 
 /** A call through the model proxy that failed before ANY response: no status, no stream begun, and not stopped by the caller (the gateway cut it, or the connection broke). */
 function cutBeforeAnswerOf(reason: string, viaProxy: boolean, status: number | undefined, began: boolean): boolean {
@@ -416,14 +424,14 @@ function cutBeforeAnswerOf(reason: string, viaProxy: boolean, status: number | u
 
 /**
  * INFRA-BETA-1202: the gateway cuts a call still running when its run price expires (no status, nothing came back). The stream is opened and its FIRST event read; when that is an error `retryable` accepts (nothing reached Pi, so the call
- * did not complete), it is opened once more on a fresh key and price, and that answer is the step's. `retryable` holds the rule: only a ROUTED model (the company's own key, Bedrock account or endpoint), where the gateway settles such a cut
- * call at zero; Rovara's own Bedrock settles it at its input estimate, so a second send would be charged beside it.
+ * did not complete), it is opened once more on a fresh key and price, and that answer is the step's. `retryable` holds the rule: only a run the gateway bills on the company's OWN key (`isCompanyKeySource`), where it settles such a cut
+ * call at zero; Rovara AI settles it at its input estimate, so a second send would be charged beside it.
  */
-async function openWithRetry(open: () => Promise<AssistantMessageEventStream>, retryable: (event: AssistantMessageEvent) => boolean): Promise<{ upstream: AssistantMessageEventStream; events: AsyncIterator<AssistantMessageEvent>; first: IteratorResult<AssistantMessageEvent> }> {
+async function openWithRetry(open: () => Promise<AssistantMessageEventStream>, retryable: (event: AssistantMessageEvent) => boolean | Promise<boolean>): Promise<{ upstream: AssistantMessageEventStream; events: AsyncIterator<AssistantMessageEvent>; first: IteratorResult<AssistantMessageEvent> }> {
   let upstream = await open();
   let events = upstream[Symbol.asyncIterator]();
   let first = await events.next();
-  if (first.done !== true && retryable(first.value)) {
+  if (first.done !== true && await retryable(first.value)) {
     upstream = await open();
     events = upstream[Symbol.asyncIterator]();
     first = await events.next();
@@ -452,7 +460,7 @@ async function installPauseOf(response: Response, routed: boolean, chatgpt: bool
 
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
-  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier }) {
+  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean> }) {
   model = { ...model };
   const output = createAssistantMessageEventStream();
   const chatgpt = plan !== undefined;
@@ -583,8 +591,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         return route?.api === "openai-completions" ? openAICompletionsStream(model as Model<"openai-completions">, context, upstreamOptions)
           : upstreamStream(provider, model, context, upstreamOptions, routing);
       };
-      // INFRA-BETA-1202 (comment at openWithRetry): a routed call cut before any answer is tried once more; Rovara's own Bedrock call is never sent again (CUT_BEFORE_ANSWER_WORDS).
-      const { upstream, first, events } = await openWithRetry(open, (event) => event.type === "error" && options?.signal?.aborted !== true && route !== undefined && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan));
+      // INFRA-BETA-1202 (comment at openWithRetry): a call cut before any answer on the company's own key is tried once more; a call on Rovara AI is never sent again (CUT_BEFORE_ANSWER_WORDS).
+      const { upstream, first, events } = await openWithRetry(open, async (event) => event.type === "error" && options?.signal?.aborted !== true && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() === true);
       let started = false;
       for await (const event of replayed(first, events)) {
         // Pi's first event comes only once OpenAI accepted the request, so an error first means nothing reached Pi yet.
@@ -593,7 +601,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         }
         started = true;
         if (event.type === "error") {
-          const cutBeforeAnswer = route === undefined && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
+          const cutBeforeAnswer = cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() !== true;
           event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
