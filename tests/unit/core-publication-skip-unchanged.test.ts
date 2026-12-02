@@ -136,3 +136,37 @@ describe("a repository the task left as it was gets no pull request", () => {
     expect(task.workflow!.pullRequests!.map((pullRequest) => [pullRequest.repositoryId, pullRequest.state])).toEqual([["repo0", "MERGED"], ["repo1", "UNKNOWN"]]);
   });
 });
+
+describe("the risk is judged when the last pull request is registered", () => {
+  const bodyOf = async (w: Awaited<ReturnType<typeof world>>, name: string, number: number): Promise<string> => {
+    const url = `https://github.com/acme/${name}`;
+    const codeHost = (w.registry as unknown as { get(kind: string, name: string): unknown }).get("code-host", "github") as { getChangeRequest(ref: unknown, scope: unknown): Promise<{ body: string }> };
+    return (await codeHost.getChangeRequest({ repository: { url }, id: String(number), url: `${url}/pull/${String(number)}` }, { orgId: ORG })).body;
+  };
+
+  it("does not leave 'Risk not judged yet' on the pull request until the next sweep", async () => {
+    const w = await world(1, 1);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    const task = await w.current();
+    const body = await bodyOf(w, "repo0", task.workflow!.pullRequests![0]!.number);
+    expect(body).not.toContain("Risk not judged yet");
+    expect(body).not.toContain("changed files have not been read yet");
+    expect(task.workflow!.risk?.level).toBe("low");
+  });
+
+  it("never judges on a file list the host has not filled in yet (an empty list is asked again, not trusted)", async () => {
+    const w = await world(1, 0);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    const task = await w.current();
+    expect(task.workflow!.risk?.level).toBe("high");
+    expect(await bodyOf(w, "repo0", task.workflow!.pullRequests![0]!.number)).toContain("Risk not judged yet");
+  });
+
+  it("waits for the last repository: the first of two pull requests is not judged on a list that is not whole", async () => {
+    const w = await world(2, 2);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    expect((await w.current()).workflow!.risk?.level).toBe("high");
+    expect((await w.publishNext()).repository).toBe("repo1");
+    expect((await w.current()).workflow!.risk?.level).toBe("low");
+  });
+});

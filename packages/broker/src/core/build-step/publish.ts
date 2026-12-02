@@ -14,7 +14,7 @@ import {
   type ChangeRequestRef, type CodeHost, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
-import { lessonsUsedOf, riskFromFiles, ticketIssueKeyOf } from "./changed-files.js";
+import { lessonsUsedOf, riskFromFiles, ticketIssueKeyOf, verifyPublishedChanges } from "./changed-files.js";
 import { openBranchWriters } from "../branch-sync/branch-writers.js";
 import { linkedChangeRequestStep } from "../proof/revert/linked-change-requests.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
@@ -26,7 +26,7 @@ import { stageAudit } from "../task-flow/admission.js";
 import { dispatchRowItem, resolveRowItem } from "../task-flow/dispatch-rows.js";
 import { newId } from "../task-flow/support.js";
 import { fromDocument, toDocument, type OperationRecord, type PublicationExpectation, type TaskRecord } from "../task-flow/records.js";
-import { workspaceOperations } from "../task-flow/reads.js";
+import { readTask, workspaceOperations } from "../task-flow/reads.js";
 import { acceptStep, commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
@@ -309,6 +309,20 @@ async function readPublicationHead(deps: TaskFlowDeps, operation: OperationRecor
 // ---- the end of a publication
 
 /**
+ * Reads the changed files from the code host and judges the risk now (`verifyPublishedChanges`), once the last repository has its pull request (a list read while another repository's is still to come is not the whole change).
+ * Best effort: a host that cannot answer leaves it to merge tracking's sweep, which asks again.
+ */
+async function judgeRiskAtOnce(deps: TaskFlowDeps, taskId: string, registered: Pick<WorkflowSnapshot, "stage" | "state">): Promise<void> {
+  if (registered.stage === "PULL_REQUEST" && registered.state === "READY") return;
+  try {
+    const fresh = await readTask(deps, taskId);
+    if (fresh !== undefined) await verifyPublishedChanges(deps, fresh);
+  } catch (error) {
+    log(deps, { event: "build_step.risk_not_judged_at_once", taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+/**
  * After a publication ended. Failed: the task stops with Retry opening the pull request, and nothing starts it again by itself. Succeeded: the worker's result is read against the record the
  * callback wrote and against the host once more; the pull request is registered with the workflow, linked back to the task, its head indexed, the branch recorded as Rovara's alone
  * (`openBranchWriters`), and merge tracking enrolled, all in one commit. The last repository's pull request moves the task on to wait for the merge.
@@ -365,6 +379,9 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
     if (!(await commitWorkflow(deps, task, next, items))) return;
     // Rovara created this branch and opened its pull request: from now on a pass may tell whether anyone else wrote to it. Created once, so a repeat leaves it as it is.
     await openBranchWriters(deps.store, { orgId: deps.companyId, repositoryId: published.data.repository, branch: recorded.headBranch }, now);
+    // The description was written before the host could say which files changed, so it says the risk is not judged yet. Once the last repository has its pull request, judge it now and rewrite the description,
+    // so a person who opens the pull request straight away does not read "not judged yet" until the sweep's next turn.
+    await judgeRiskAtOnce(deps, task.taskId, next);
     if (next.stage === "PULL_REQUEST" && next.state === "READY") {
       await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
     }
