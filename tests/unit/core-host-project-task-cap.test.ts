@@ -3,7 +3,7 @@
 // (spend unknown); no reader means today's install cap, nothing read. Two companies throughout.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { companyScoped, type AdmissionRequest, type MeterEntry, type OrgId } from "@agentx/contracts";
+import { companyScoped, spentOfLimitWords, withFigureWords, type AdmissionRequest, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
 import {
@@ -18,6 +18,7 @@ import { ISSUER, fakeService, makeKey, settingsFor, signerOf } from "./policy-ho
 import { COMPANY_A_ID, COMPANY_B_ID } from "../../packages/testing/src/isolation/two-company.js";
 
 const A = COMPANY_A_ID as OrgId;
+const atCap = (code: "task_cap" | "project_task_cap", spentMicros: number, limitMicros: number) => ({ allowed: false, code, message: withFigureWords(code === "task_cap" ? TASK_CAP_REACHED : PROJECT_TASK_CAP_REACHED, spentOfLimitWords(spentMicros, limitMicros)), figures: { spentMicros, limitMicros } });
 const B = COMPANY_B_ID as OrgId;
 const DAY = "2026-11-17";
 const NOW = new Date(`${DAY}T10:00:00.000Z`);
@@ -67,7 +68,7 @@ describe("a project's own per-task limit lowers the task cap", () => {
     expect(await heldMicros(w, A, staged.decision.allowed ? staged.decision.reservationId : undefined)).toBe(2_000_000);
     await w.book(A, taskId, 2_000_000);
     const again = await w.admission.stage({ ...w.startRequest(A, taskId, "web"), idempotencyKey: `task.start:${taskId}:2` });
-    expect(again.decision).toEqual({ allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED });
+    expect(again.decision).toEqual(atCap("project_task_cap", 2_000_000, 2_000_000));
     expect(again.items).toEqual([]);
     expect(w.asked.every((entry) => entry === `${A}/web`)).toBe(true);
   });
@@ -78,8 +79,10 @@ describe("a project's own per-task limit lowers the task cap", () => {
     await w.book(A, taskId, 2_000_000);
     // The booking reads the task's state without the project's name (the task's own row names it).
     expect(await w.state(A, taskId)).toBe("project_task_cap");
-    expect(await w.runStart(A, taskId, "web")).toEqual({ allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED });
+    expect(await w.runStart(A, taskId, "web")).toEqual(atCap("project_task_cap", 2_000_000, 2_000_000));
     expect(spendStopReason("project_task_cap")).toBe(PROJECT_TASK_CAP_REACHED);
+    // With the task's own figures the stop says what it spent and the limit, in the same words as the refusal.
+    expect(spendStopReason("project_task_cap", { spentMicros: 2_000_000, limitMicros: 2_000_000 })).toBe(atCap("project_task_cap", 2_000_000, 2_000_000).message);
     expect(isSpendStopCode("project_task_cap")).toBe(true);
   });
 
@@ -91,7 +94,7 @@ describe("a project's own per-task limit lowers the task cap", () => {
       expect((await w.store.transact([...staged.items])).applied).toBe(true);
       expect(await heldMicros(w, A, staged.decision.allowed ? staged.decision.reservationId : undefined)).toBe(5_000_000);
       await w.book(A, taskId, 5_000_000);
-      expect((await w.admission.stage({ ...w.startRequest(A, taskId, "web"), idempotencyKey: "again" })).decision).toEqual({ allowed: false, code: "task_cap", message: TASK_CAP_REACHED });
+      expect((await w.admission.stage({ ...w.startRequest(A, taskId, "web"), idempotencyKey: "again" })).decision).toEqual(atCap("task_cap", 5_000_000, 5_000_000));
       expect(await taskCapOf({ store: w.store, settings: SETTINGS, projectTaskCap: async () => limit }, A, taskId, "web")).toEqual({ micros: 5_000_000, project: false });
     }
   });

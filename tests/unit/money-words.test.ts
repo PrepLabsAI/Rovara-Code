@@ -1,0 +1,54 @@
+// PRICING-REVIEW-1202 PR2: the shared money words (an estimate, what a task spent against its limit) and a stop's figures. Words only: no figure here is computed or enforced.
+import { describe, expect, it } from "vitest";
+import { budgetExhaustedWords, estimateWords, readStop, spentOfLimitWords, stopWords, withFigureWords, workflowStopOf } from "@agentx/contracts";
+
+describe("the shared money words", () => {
+  it("says an estimate as one phrase, two places, the same everywhere", () => {
+    expect(estimateWords(0.5, 2)).toBe("about $0.50 to $2.00");
+    expect(estimateWords(3, 3)).toBe("about $3.00");
+  });
+
+  it("says spent against a limit, both rounded up to the cent, and nothing for a figure that is not a whole micro-dollar count", () => {
+    expect(spentOfLimitWords(4_980_000, 5_000_000)).toBe("$4.98 spent of $5.00");
+    expect(spentOfLimitWords(4_980_001, 5_000_000)).toBe("$4.99 spent of $5.00");
+    expect(spentOfLimitWords(undefined, 5_000_000)).toBeUndefined();
+    expect(spentOfLimitWords(-1, 5)).toBeUndefined();
+    expect(spentOfLimitWords(1.5, 5)).toBeUndefined();
+    expect(spentOfLimitWords("4", 5)).toBeUndefined();
+  });
+
+  it("puts the figures after the first sentence, or at the end of a one-sentence line", () => {
+    expect(withFigureWords("Stopped: it stopped. Raise it.", "$1.00 spent of $2.00")).toBe("Stopped: it stopped ($1.00 spent of $2.00). Raise it.");
+    expect(withFigureWords("It stopped.", "$1.00 spent of $2.00")).toBe("It stopped ($1.00 spent of $2.00).");
+    expect(withFigureWords("It stopped.", undefined)).toBe("It stopped.");
+  });
+});
+
+describe("a stop's figures", () => {
+  const figures = { spentMicros: 4_980_000, limitMicros: 5_000_000 };
+
+  it("are kept only for the task's own limits and only as a pair", () => {
+    expect(readStop({ limit: "task", ...figures })).toEqual({ limit: "task", ...figures });
+    expect(readStop({ limit: "project_task", ...figures })).toEqual({ limit: "project_task", ...figures });
+    for (const limit of ["org", "member", "project", "company_day", "upkeep", "other"]) expect(readStop({ limit, ...figures })).toEqual({ limit });
+    expect(readStop({ limit: "task", spentMicros: 1 })).toEqual({ limit: "task" });
+    expect(readStop({ limit: "task", spentMicros: -1, limitMicros: 5 })).toEqual({ limit: "task" });
+  });
+
+  it("are in the words of the task's own limits, and the other limits' words are what they were", () => {
+    expect(stopWords({ limit: "task", ...figures })).toBe("Stopped: this task reached its own spending limit ($4.98 spent of $5.00). A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.");
+    expect(stopWords({ limit: "task" })).toBe(budgetExhaustedWords("task"));
+    expect(stopWords({ limit: "company_day", ...figures })).toBe(budgetExhaustedWords("company_day"));
+  });
+
+  it("a stop that went over keeps its own over-limit words", () => {
+    expect(stopWords({ limit: "task", overMicros: 40_000, ...figures })).toContain("went $0.04 over its limit");
+  });
+
+  it("a blocked step shows its stop only with the very words (figures included) it was blocked with", () => {
+    const stop = { limit: "task", ...figures };
+    const state = "BLOCKED";
+    expect(workflowStopOf({ state, blockReason: stopWords({ limit: "task", ...figures }), stop })).toEqual(stop);
+    expect(workflowStopOf({ state, blockReason: budgetExhaustedWords("task"), stop })).toBeUndefined();
+  });
+});
