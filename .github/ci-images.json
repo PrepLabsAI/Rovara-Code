@@ -1,5 +1,5 @@
 {
-  "comment": "Every public image CI pulls, by the digest it is pinned to everywhere else (environments/*/Dockerfile, packages/verifier WEB_API_BUILD_IMAGE, tests/support/linux-dind.ts). The Mirror CI images workflow copies each one, digest for digest, to ghcr.io/<owner>/rovara-ci/<name>; CI pulls from there first (scripts/ci-images.ts). Changing a digest here without changing it where it is pinned fails tests/contract/ci-images.test.ts.",
+  "comment": "Every public image CI pulls, by the digest it is pinned to everywhere else (environments/*/Dockerfile, packages/verifier WEB_API_BUILD_IMAGE, tests/support/linux-dind.ts, tests/support/dynamodb-local-image.ts). The Mirror CI images workflow copies each one, digest for digest, to ghcr.io/<owner>/rovara-ci/<name>; CI pulls from there first (scripts/ci-images.ts). Changing a digest here without changing it where it is pinned fails tests/contract/ci-images.test.ts.",
   "images": [
     {
       "name": "node-build",
@@ -10,6 +10,11 @@
       "name": "docker-dind",
       "upstream": "public.ecr.aws/docker/library/docker:25.0.5-dind",
       "digest": "sha256:b41d0183012e2334aacd4e0b8e339b89246c4fdb7eada6cc86b0355f41328549"
+    },
+    {
+      "name": "dynamodb-local",
+      "upstream": "docker.io/amazon/dynamodb-local:2.6.1",
+      "digest": "sha256:1856c05cc66a0e49dc1099e483ad2851477eeebe2135250ac11a1d1227db54b1"
     }
   ]
 }

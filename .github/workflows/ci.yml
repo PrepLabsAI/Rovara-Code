@@ -290,6 +290,9 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner == 'codebuild' && format('codebuild-rovara-ci-tests-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     # 40, not 25: shard 2 passed 25 minutes on 2026-11-14 as code/next grew (PRs #612, #517 cancelled at the limit); shards 1, 3, 4 take 17-21.
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -303,6 +306,16 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
+      # tests/unit/model-gateway-dynamodb-local.test.ts runs DynamoDB Local in Docker. Pull it from the GHCR mirror (.github/ci-images.json, copied by the Mirror CI images workflow) with
+      # GITHUB_TOKEN, not anonymously from Docker Hub, whose rate limit fails a shard. Only where a Docker daemon runs (the test skips itself without one); a failed pull here only
+      # warns, because the test pulls the pinned image itself, with a bounded retry, when its alias is missing.
+      - name: Pull DynamoDB Local (GHCR mirror first)
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! docker info > /dev/null 2>&1; then echo "no Docker daemon here; the DynamoDB Local test is skipped"; exit 0; fi
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || echo "::warning::GHCR login failed; the image will come from its upstream registry"
+          node scripts/ci-images.ts pull --github-env dynamodb-local || echo "::warning::could not pre-pull DynamoDB Local; the test pulls it itself"
       # tests/unit/port-guard.test.ts runs the real secret scan, and its re-check 3 cases fail loudly without gitleaks (they never skip). Same pinned
       # release and checksum as the port-guard job below; keep the two in step.
       # #1200: the x64 or the arm64 build, for the machine it runs on (every CI runner and CodeBuild project is x64 now; the arm64 branch is for a developer's own ARM machine); the arm64 checksum is the release's (infra/lib/release-pipeline.ts).

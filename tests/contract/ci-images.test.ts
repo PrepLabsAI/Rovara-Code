@@ -7,6 +7,7 @@ import {
   aliasEnvName, assertDigest, isMissingFromMirror, loadManifest, localAlias, mirrorImage, mirrorRef, mirrorTagRef, parseManifest, pinnedRef, pullImage, rewriteDockerfile,
   type CiImage, type Deps, type RunResult,
 } from "../../scripts/ci-images.js";
+import { DYNAMODB_LOCAL_PINNED } from "../support/dynamodb-local-image.js";
 import { DOCKER_25_DIND_IMAGE } from "../support/linux-dind.js";
 
 const read = (path: string) => readFileSync(path, "utf8");
@@ -69,7 +70,7 @@ const REGISTRY_REF = /(?:public\.ecr\.aws|docker\.io|ghcr\.io|quay\.io|gcr\.io|r
 
 describe("the public images CI pulls are all digest-pinned, and every one is mirrored", () => {
   it("lists images pinned by a sha256 digest, with an upstream tag", () => {
-    expect(images.map((image) => image.name).sort()).toEqual(["docker-dind", "node-build"]);
+    expect(images.map((image) => image.name).sort()).toEqual(["docker-dind", "dynamodb-local", "node-build"]);
     for (const image of images) {
       expect(image.digest, image.name).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(pinnedRef(image), image.name).toMatch(/^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/);
@@ -84,6 +85,7 @@ describe("the public images CI pulls are all digest-pinned, and every one is mir
     expect(pinnedRef(byName("node-build"))).toBe("public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5");
     expect(pinnedRef(byName("docker-dind"))).toBe(DOCKER_25_DIND_IMAGE);
     expect(pinnedRef(byName("docker-dind"))).toBe("public.ecr.aws/docker/library/docker:25.0.5-dind@sha256:b41d0183012e2334aacd4e0b8e339b89246c4fdb7eada6cc86b0355f41328549");
+    expect(pinnedRef(byName("dynamodb-local"))).toBe(DYNAMODB_LOCAL_PINNED);
     for (const dockerfile of ["environments/base/Dockerfile", "environments/slack/Dockerfile", "environments/e2e-executor/Dockerfile"]) {
       for (const from of read(dockerfile).match(/^\s*FROM\s.*$/gim) ?? []) expect(from, dockerfile).toContain(pinnedRef(byName("node-build")));
     }
@@ -103,7 +105,7 @@ describe("the public images CI pulls are all digest-pinned, and every one is mir
         seen.add(ref);
       }
     }
-    // Both images are really referenced, so the list has no dead entry.
+    // Every listed image is really referenced, so the list has no dead entry.
     expect([...seen].sort()).toEqual([...pinned].sort());
   });
 
@@ -330,16 +332,29 @@ describe("the workflows", () => {
     expect(job.steps.some((step) => (step.uses ?? "").startsWith("aws-actions/"))).toBe(false);
   });
 
-  it("is read-only by default; only plan (commit statuses, #1262, and a merge-queue run's pull request labels, #1278) and local (commit statuses), linux-runtime (packages: read) and live-aws (OIDC) widen it, each in its own permissions", () => {
+  it("is read-only by default; only plan (commit statuses, #1262, and a merge-queue run's pull request labels, #1278) and local (commit statuses), test and linux-runtime (packages: read) and live-aws (OIDC) widen it, each in its own permissions", () => {
     expect(ci.permissions).toEqual({ contents: "read" });
     const widened = Object.entries(ci.jobs).filter(([, job]) => job.permissions !== undefined).map(([name, job]) => [name, job.permissions]);
     expect(widened).toEqual([
       ["plan", { contents: "read", statuses: "read", issues: "read", "pull-requests": "read" }],
+      ["test", { contents: "read", packages: "read" }],
       ["linux-runtime", { contents: "read", packages: "read" }],
       ["worker-image", { contents: "read", packages: "read" }],
       ["local", { contents: "read", statuses: "write" }],
       ["live-aws", { "id-token": "write", contents: "read" }],
     ]);
+  });
+
+  it("pulls DynamoDB Local for the test shards from the GHCR mirror, after npm ci and a read-only login, and only warns when it cannot", () => {
+    const job = ci.jobs.test!;
+    expect(job.permissions).toEqual({ contents: "read", packages: "read" });
+    const step = job.steps.find((candidate) => (candidate.run ?? "").includes("ci-images.ts pull --github-env dynamodb-local"))!;
+    expect(step.env).toEqual({ REGISTRY_TOKEN: "${{ secrets.GITHUB_TOKEN }}" });
+    expect(step.run).toContain("docker login ghcr.io");
+    expect(step.run).toMatch(/pull --github-env dynamodb-local \|\| echo "::warning::/);
+    const runs = job.steps.map((candidate) => candidate.run ?? "");
+    expect(runs.findIndex((run) => run.includes("ci-images.ts pull"))).toBeGreaterThan(runs.indexOf("npm ci"));
+    expect(read("tests/unit/model-gateway-dynamodb-local.test.ts")).toContain("ensureLocalImage(IMAGE, DYNAMODB_LOCAL_PINNED)");
   });
 
   it("runs the mirror by hand only, with packages: write and no cloud credentials, over the whole list", () => {
