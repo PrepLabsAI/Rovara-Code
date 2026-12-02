@@ -773,6 +773,39 @@ describe("the retired workflow decision wire shape on deployed core", () => {
       const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
       await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId, { acknowledgedNotInPlan: undefined }))).rejects.toThrow("left out");
     });
+
+    it("refuses a forged empty list sent by a surface: the stored plan's list still asks for the acceptance, and nothing is recorded", async () => {
+      const { deps, waitingTask, stored, runtime, registry } = await setup();
+      runtime.flow.deps.artifacts = registry.require("object-storage");
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
+      const before = await stored(taskId);
+      await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId, { notInPlan: [] }))).rejects.toThrow("This plan leaves out part of the request.");
+      expect(await stored(taskId)).toEqual(before);
+    });
+
+    it("never lets an approval bound to an older plan version approve the newer one that leaves parts out", async () => {
+      const { deps, waitingTask, stored, runtime, registry, world } = await setup();
+      runtime.flow.deps.artifacts = registry.require("object-storage");
+      // Version 1 covered every ask; version 2 (now waiting) leaves a part out.
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok" });
+      const v1 = (await stored(taskId)).artifacts.at(-1)!;
+      const text = canonicalPlanJson(planDocument({ notInPlan: LEFT }));
+      const objectKey = v1.objectKey.replace("plan-v1", "plan-v2");
+      await registry.require("object-storage").put(objectKey, new TextEncoder().encode(text), { contentType: "text/markdown", metadata: {}, retention: "evidence-std" });
+      const v2 = { ...v1, id: "plan-v2", version: 2, sha256: createHash("sha256").update(text).digest("hex"), objectKey, createdAt: "2026-11-15T10:00:30.000Z" };
+      const row = (await world.store.get(taskKey(taskId)))!;
+      const workflow = await stored(taskId);
+      await world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify({ ...workflow, artifacts: [...workflow.artifacts, v2] })) as JsonValue } });
+      const before = await stored(taskId);
+      // Naming version 1's digest (as a stale page would, with or without its acceptance) is out of date; the new version still needs its own acceptance.
+      for (const extra of [{}, { acknowledgedNotInPlan: true }]) {
+        await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, { ...await requestOf(stored, taskId, extra), artifactDigest: v1.sha256 })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+      }
+      await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId))).rejects.toThrow("This plan leaves out part of the request.");
+      expect(await stored(taskId)).toEqual(before);
+      await deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId, { acknowledgedNotInPlan: true }));
+      expect(await stored(taskId)).toMatchObject({ stage: "IMPLEMENT" });
+    });
   });
 
   it("keeps live owner, membership, grant and company checks before issuing a proof", async () => {
