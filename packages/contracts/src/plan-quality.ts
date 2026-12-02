@@ -50,6 +50,7 @@ export const PLAN_QUALITY_LINTS = [
   "grep-invert-match",
   "grep-count",
   "wc-line-count",
+  "git-worktree-state",
   "exit-ignores-match",
   "quoted-literal",
 ] as const;
@@ -162,6 +163,10 @@ const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }
   "wc-line-count": {
     owner: "counts the lines of a file with wc -l, which counts newline characters, so a file whose last line has no newline at its end counts one line short",
     planner: "uses wc -l on a file; wc -l counts newline characters, so a last line without a newline is not counted. Count with awk (`awk 'END{exit NR==1?0:1}' file`) instead, which counts it",
+  },
+  "git-worktree-state": {
+    owner: "reads the state of the working tree (git status, or git diff with no base commit), but AgentX commits the agent's change before it runs the checks, so the tree always looks clean and the check fails correct work",
+    planner: "reads the working tree with git status, git diff or git ls-files --others and no base commit; AgentX commits the change before the checks run, so the tree is always clean. Compare with the base commit instead (`git diff --name-only <base sha> HEAD`, the sha from `git rev-parse HEAD` in the repository you read) or use a file-contains check",
   },
   "exit-ignores-match": {
     owner: "ends with a command (sed, awk, wc, head...) that succeeds whether or not the text is found, so it can pass without proving anything",

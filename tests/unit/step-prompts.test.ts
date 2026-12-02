@@ -14,7 +14,7 @@ import { planContextOf } from "../../packages/broker/src/core/task-flow/stage-ma
 import { UNDERSTAND_REQUEST_HEADER, PLAN_UNDERSTANDING_HEADER, ANSWERS_BLOCK_HEADER } from "../../packages/broker/src/rovara-code/understand.js";
 import { approvedCodingPlan } from "../../packages/broker/src/core/build-step/plan-input.js";
 import { TEXT_FILE_NEWLINE_NOTE, implementPrompt, sendBackPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
-import { LINE_COUNT_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
+import { CHANGED_FILES_GUIDANCE, LINE_COUNT_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { documentSummary } from "../../packages/broker/src/core/decisions/plan-summary.js";
 import { planFactsOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { loadWorkflowDocument } from "../../packages/broker/src/developer/plan-document-reader.js";
@@ -154,5 +154,19 @@ describe("CHECK-AND-WORDING: files end with a newline, and a line-count check do
     expect(LINE_COUNT_GUIDANCE).toContain("last line without a newline");
     expect(LINE_COUNT_GUIDANCE).toContain("unless the task asks for one");
     expect(text).not.toMatch(/robust check commands \([^)]*wc -l/u);
+  });
+});
+
+describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change is committed", () => {
+  it("says git status and a base-less git diff show nothing, and to compare with the base commit", () => {
+    const text = planChecksInstructions(["repo"]);
+    expect(text).toContain(CHANGED_FILES_GUIDANCE);
+    expect(CHANGED_FILES_GUIDANCE).toContain("after AgentX has committed");
+    expect(CHANGED_FILES_GUIDANCE).toContain("`git status`");
+    expect(CHANGED_FILES_GUIDANCE).toContain("git rev-parse HEAD");
+    expect(CHANGED_FILES_GUIDANCE).toContain("git diff --name-only <base sha> HEAD");
+    expect(CHANGED_FILES_GUIDANCE).toContain("paste the 40-character sha it prints into the check as a literal");
+    expect(CHANGED_FILES_GUIDANCE).toContain("never put the command itself in a check");
+    expect(CHANGED_FILES_GUIDANCE).toContain("Not changing");
   });
 });
