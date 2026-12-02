@@ -56,10 +56,27 @@ const INVENTED: NameSource = nameSourceFromWords(
   ["quennith", "zinkforge", "acmewidgetworks"],
 );
 
-/** A key-shaped string built at run time: gitleaks's access-key rule wants four letters and sixteen of A-Z and 2-7. */
-function fakeAccessKey(): string {
+/** Shannon entropy (bits per character) of a string. */
+function shannonEntropy(text: string): number {
+  const counts = new Map<string, number>();
+  for (const char of text) counts.set(char, (counts.get(char) ?? 0) + 1);
+  return -[...counts.values()].reduce((sum, n) => sum + (n / text.length) * Math.log2(n / text.length), 0);
+}
+
+/** gitleaks's access-key rule ignores a key whose 16 random characters have an entropy of 3 or less (it reads them as a placeholder); a random draw falls there about once in 3,000. */
+const KEY_ENTROPY_FLOOR = 3.5;
+
+/**
+ * A key-shaped string built at run time: gitleaks's access-key rule wants four letters and sixteen of A-Z and 2-7. The draw is repeated until its
+ * sixteen characters clear the entropy the rule needs (with room to spare), so the string is always one the scan is meant to report. `bytes`
+ * stands in for the random source in the tests of this function.
+ */
+function fakeAccessKey(bytes: (count: number) => Uint8Array = randomBytes): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  return `${j("AK", "IA")}${Array.from(randomBytes(16), (byte) => alphabet[byte % alphabet.length]).join("")}`;
+  for (;;) {
+    const body = Array.from(bytes(16), (byte) => alphabet[byte % alphabet.length]).join("");
+    if (shannonEntropy(body) >= KEY_ENTROPY_FLOOR) return `${j("AK", "IA")}${body}`;
+  }
 }
 
 const hasGitleaks = spawnSync("gitleaks", ["version"], { encoding: "utf8" }).status === 0;
@@ -390,6 +407,26 @@ describe("port-guard on a temp repository", () => {
       lane.commit();
       const files = lane.guard().filter((f) => f.rule === "private-name").map((f) => f.file).sort();
       expect(files).toEqual(["packages/worker/a/b.c.d", "packages/worker/engine.ts-E", "packages/worker/noext", "packages/worker/notes.weird"]);
+    });
+
+    it.skipIf(!hasGitleaks)("reports every key the generator makes, across many seeds (the access-key rule skips a low-entropy draw, so the generator never makes one)", () => {
+      const dir = mkdtempSync(join(tmpdir(), "port-guard-keys-"));
+      roots.push(dir);
+      let seed = 12345;
+      const seeded = (count: number): Uint8Array => Uint8Array.from({ length: count }, () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24));
+      const total = 4000;
+      const keys = Array.from({ length: total }, () => fakeAccessKey(seeded));
+      // the worst draw the old generator could make is turned away, a flat one included
+      let first = true;
+      const flatThenSeeded = (count: number): Uint8Array => { if (first) { first = false; return new Uint8Array(count); } return seeded(count); };
+      expect(fakeAccessKey(flatThenSeeded)).not.toContain("AAAAAAAAAAAAAAAA");
+      keys.forEach((key, i) => writeFileSync(join(dir, `k${i}.txt`), `value = "${key}"\n`));
+      const report = join(dir, "report.json");
+      const run = spawnSync("gitleaks", ["dir", dir, "--no-banner", "--redact", "--exit-code", "0", "--report-format", "json", "--report-path", report, "-l", "error"], { encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+      const found = new Set((JSON.parse(readFileSync(report, "utf8")) as Array<{ File: string }>).map((leak) => leak.File.split("/").pop()));
+      const missed = keys.map((key, i) => ({ key, name: `k${i}.txt` })).filter(({ name }) => !found.has(name)).map(({ key }) => `${key.slice(0, 4)}…${shannonEntropy(key.slice(4)).toFixed(2)}`);
+      expect(missed).toEqual([]);
     });
 
     it.skipIf(!hasGitleaks)("finds a secret in added text whatever the file is called", () => {
