@@ -43,6 +43,7 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),
     ...(view.failure === undefined ? {} : { failure: view.failure }),
     ...(view.setupRecheck === undefined ? {} : { setupRecheck: view.setupRecheck }),
+    setupFailure: view.setupFailure, // the step that stopped the task's own setup; undefined drops out below
     environment: view.environment, // undefined drops out below
     ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }),
     // What the run is expected to cost (kept with the plan), for the tools and the CLI.

@@ -52,7 +52,7 @@ export function describeCommandFailure(
 }
 
 /** The executable and its arguments, redacted as an argv array (so `--token x` hides x) and as text. */
-function shownCommand(command: ProjectCommand): string {
+export function shownCommand(command: ProjectCommand): string {
   // A shell line (`bash -c <line>`) is shown as the line it is, redacted as text.
   const line = shellLineOf(command);
   if (line !== undefined) return cut(redactText(formatCommandLine(command).replace(/\s+/g, " ").trim()), COMMAND_SHOWN_MAX);

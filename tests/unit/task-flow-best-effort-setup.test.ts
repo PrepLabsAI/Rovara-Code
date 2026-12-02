@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { PREPARE_BEST_EFFORT_FEATURE, WORKER_INVOCATION_FEATURES, projectMetaKey, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { readOutcome } from "../../packages/broker/src/services/callbacks.js";
 import { buildSetupCheck, relayCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
-import { prepareLinesOf, setupOutcomeFacts, setupOutcomeNotice } from "../../packages/broker/src/core/prepare/outcome.js";
+import { prepareLinesOf, setupFailureOf, setupOutcomeFacts, setupOutcomeNotice } from "../../packages/broker/src/core/prepare/outcome.js";
 import { readTask, taskViewOf, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -88,6 +88,17 @@ describe("the setup outcome the worker reports", () => {
     expect(setupOutcomeFacts(stored)).toEqual({ setupFailedInTask: true });
     const view = await taskViewOf(h.deps, stored);
     expect(view.setupRecheck, "one line on the task, through the line the re-check uses").toBe("Setup did not finish; work continues.");
+  });
+
+  it("keeps the failing step's command and scrubbed output through the prepare result, and the task view shows them (SETUP-STEP-ERROR-1201)", async () => {
+    const { h } = await world();
+    const started = await start(h);
+    const failed = { setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 8, reason: "exited", exitCode: 2, command: "uv sync", outputTail: "error: no solution found" }] };
+    await finishPrepare(h, started.task.workspaceId, failed);
+    const stored = (await readTask(h.deps, started.task.taskId))!;
+    expect(stored.setupOutcome).toEqual(failed);
+    expect((await taskViewOf(h.deps, stored)).setupFailure).toEqual({ stage: "setup", step: 9, reason: "exited", exitCode: 2, command: "uv sync", outputTail: "error: no solution found" });
+    expect(setupFailureOf(stored)?.step).toBe(9);
   });
 
   it("is kept once: an outcome already on the task is never replaced by a later report", async () => {

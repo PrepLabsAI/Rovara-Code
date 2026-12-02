@@ -14,7 +14,7 @@ import {
 import { boundEvidence } from "./evidence-lines.js";
 import { evidencePublicAiLines, evidenceV2Lines } from "./evidence-v2-lines.js";
 import { inertLine } from "./inert-text.js";
-import { setupSectionLines } from "./setup-section.js";
+import { setupDrawerSummary, setupFailureBlock, setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
 import { plainText, testingTableLines } from "./testing-section.js";
@@ -226,7 +226,7 @@ export function layoutBlockLines(input: LayoutInput, level: number): { verdict: 
   })();
   const checksBody = [...resultLine, ...testingTableLines(rows, tableLevel), ...(input.checksExtra.length === 0 ? [] : ["", ...input.checksExtra]), ...(render === undefined || render.checksEvidence.length === 0 ? [] : ["", ...render.checksEvidence.map((line) => `- ${line}`)]), ...(evidenceOpen.length === 0 ? [] : ["", ...evidenceOpen])];
   // Test setup
-  const setupLines = [...setupSectionLines(context), ...(render === undefined ? [] : render.setupEvidence.map((line) => `- ${line}`))];
+  const setupLines = [...setupSectionLines(context), ...(render === undefined ? [] : render.setupEvidence.map((line) => `- ${line}`)), ...setupFailureBlock(context.setupFailure, context.repositoryKnownPrivate)];
   const setupNotTested = render !== undefined && render.notTested.length > 0 && !hasRequirements ? ["", "What wasn't tested:", ...render.notTested] : [];
   const setupBody = setupLines.length + setupNotTested.length === 0 ? ["No test setup details were recorded for this code."] : [...setupLines, ...setupNotTested];
   // Reviews
@@ -238,7 +238,8 @@ export function layoutBlockLines(input: LayoutInput, level: number): { verdict: 
     ...(verdict.drawers.requirements === undefined ? [] : details(verdict.drawers.requirements, bodyOf(requirementsBody.length === 0 ? ["No requirement table was recorded."] : requirementsBody))),
     // A task whose AI evaluation got worse keeps the AI evidence (the label, the counts, the question that broke a safety rule) in the drawer even at the last shrink level: it is bad news with detail the list above cannot hold.
     ...details(verdict.drawers.checks, at >= 4 && verdict.items.some((item) => item.kind === "eval_worse") && evidenceOpen.length > 0 ? [DRAWER_LEFT_OUT, "", ...evidenceOpen] : bodyOf(checksBody.length === 0 ? ["No checks were recorded for this code."] : checksBody)),
-    ...details(verdict.drawers.setup, bodyOf(setupBody)),
+    // The step that stopped the task's own setup is in the summary line, so it shows with the drawer closed (and stays at every shrink level); its output is in the drawer.
+    ...details(setupDrawerSummary(verdict.drawers.setup, context.setupFailure), bodyOf(setupBody)),
     ...details(verdict.drawers.reviews, bodyOf(reviewsBody)),
     ...(verdict.drawers.screenshots === undefined ? [] : details(verdict.drawers.screenshots, bodyOf(screenshots))),
     ...(verdict.drawers.used === undefined ? [] : details(verdict.drawers.used, bodyOf(used))),

@@ -240,6 +240,14 @@ export const DeveloperTaskViewSchema = z.object({
    * "Setup may be out of date after ... changed.", "Couldn't re-check setup ...". Fixed words (only the check's own redacted failing step is repository text); absent when there was no drift.
    */
   setupRecheck: z.string().min(1).max(600).optional(),
+  /**
+   * The step that stopped the task's own setup, so nobody needs special access to see why: its number (from 1), its command, how it ended and the scrubbed end of its output (redacted, at most 20 lines and 2 KB). Present only
+   * when the project's setup did not finish. Read tolerantly like the other optional fields: a value this release cannot read is absent.
+   */
+  setupFailure: z.object({
+    stage: z.enum(["setup", "readiness"]), step: z.number().int().min(1).max(10_001), reason: z.enum(["exited", "timed_out", "killed", "could_not_run"]),
+    exitCode: z.number().int().min(-1).max(255).optional(), command: z.string().min(1).max(120).optional(), outputTail: z.string().min(1).max(2_048).optional(),
+  }).optional().catch(undefined),
   /** ENVREC: the Environment of each repository the task started with, as a client shows it: the revision the task used, or why none (a plain word: `not_set_up`, `unreadable`, `address_changed`). Absent before the Environment existed. */
   environment: z.array(z.object({ repo: z.string().min(1).max(63), state: z.string().min(1).max(40), revision: z.number().int().min(1).optional() }).passthrough()).max(64).optional(),
   /** Plan 6, Task 12 (version 2 only, like `verificationReport`): the review round whose problems are being fixed, with the sentence the thread says. */
