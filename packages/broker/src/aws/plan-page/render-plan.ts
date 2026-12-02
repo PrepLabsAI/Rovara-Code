@@ -386,6 +386,9 @@ function whyHtml(plan: PlanDocument): string {
 const list = (label: string, className: string, items: string[]): string =>
   `<section class="${className}"><h3>${label}</h3><ul>${items.map((item) => `<li>${t(item)}</li>`).join("")}</ul></section>`;
 
+/** What the request asked for and the plan does not do, as a list; nothing at all when the plan covers every ask. */
+const notInPlanHtml = (items: string[] | undefined): string => (items === undefined || items.length === 0 ? "" : list("Not in this plan", "not-in-plan", items));
+
 /** The element ID of the Nth (1-based) Not changing item: `coding-plan-v2-nc-1`. A check that proves `nc1` links to it. */
 const notChangingAnchor = (context: Context, number: number): string => `${context.input.anchor}-v${context.input.version}-nc-${number}`;
 
@@ -564,6 +567,7 @@ export async function renderPlanDocument(input: RenderPlanInput): Promise<string
     planSelfCheckHtml(context),
     planChecksAddedHtml(context),
     notChangingHtml(context, plan.notChanging),
+    notInPlanHtml(plan.notInPlan),
     list("Risks", "risks", plan.risks),
     checksHtml(context),
     documentCommentsHtml(context),

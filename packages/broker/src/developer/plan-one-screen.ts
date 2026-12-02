@@ -1,7 +1,7 @@
 // The one-screen plan: a pure function of a parsed plan document and the run estimate. No model call, no clock, no storage: the same plan
 // gives the same screen every time. Text that came from a plan is flattened to one line and cut at a word; nothing here is markup.
 import {
-  PLAN_ONE_SCREEN_APPROACH_MAX, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_RISKS_MAX, PLAN_PROOF_WORDS, PlanOneScreenSchema, formatMinutes,
+  PLAN_ONE_SCREEN_APPROACH_MAX, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_RISKS_MAX, PLAN_PROOF_WORDS, PlanOneScreenSchema, formatMinutes,
   type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type RunEstimate,
 } from "@agentx/contracts";
 
@@ -12,7 +12,8 @@ const CLAIM_MAX = 160;
 const RISK_MAX = 120;
 const FILE_MAX = 80;
 const PROOF_CLAIM_MAX = 120;
-const HEADINGS = ["Problem", "Approach", "Files that change", "Biggest risks", "Cost and time", "How we'll know"];
+const NOT_IN_PLAN_MAX = 160;
+const HEADINGS = ["Problem", "Approach", "Files that change", "Biggest risks", "Cost and time", "How we'll know", "Not in this plan"];
 
 const flat = (value: string): string => value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim();
 
@@ -98,7 +99,7 @@ export function costLine(estimate: RunEstimate | undefined): string | undefined 
 }
 
 /** The text the person reads, with section headings; its length is what the cap counts. */
-export function planOneScreenText(view: Pick<PlanOneScreen, "problem" | "approach" | "files" | "filesMore" | "risks" | "cost" | "proof">): string {
+export function planOneScreenText(view: Pick<PlanOneScreen, "problem" | "approach" | "files" | "filesMore" | "risks" | "cost" | "proof" | "notInPlan">): string {
   const more = view.filesMore > 0 ? [`and ${String(view.filesMore)} more`] : [];
   return [
     `${HEADINGS[0]}: ${view.problem}`,
@@ -107,10 +108,15 @@ export function planOneScreenText(view: Pick<PlanOneScreen, "problem" | "approac
     ...(view.risks.length === 0 ? [] : [`${HEADINGS[3]}:`, ...view.risks.map((line) => `- ${line}`)]),
     ...(view.cost === undefined ? [] : [`${HEADINGS[4]}: ${view.cost}`]),
     `${HEADINGS[5]}:`, ...view.proof.map((entry) => `- ${entry.claim}: ${PLAN_PROOF_WORDS[entry.how]}`),
+    ...(view.notInPlan === undefined ? [] : [`${HEADINGS[6]}:`, ...view.notInPlan.map((line) => `- ${line}`)]),
   ].join("\n");
 }
 
 const lengthOf = (text: string): number => [...text].length;
+
+/** The "Not in this plan" lines, or nothing when the plan covers every ask. */
+const notInPlanOf = (plan: PlanDocument, max: number): Pick<PlanOneScreen, "notInPlan"> | Record<string, never> =>
+  plan.notInPlan === undefined || plan.notInPlan.length === 0 ? {} : { notInPlan: plan.notInPlan.slice(0, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX).map((entry) => cutWords(entry, max)) };
 
 /** What the plan would take on screen with nothing cut: every top-level claim, every file and risk, at the fields' own widths, plus room for the cost line. */
 export function planFullCharacters(plan: PlanDocument): number {
@@ -121,6 +127,7 @@ export function planFullCharacters(plan: PlanDocument): number {
     files,
     risks: plan.risks.map(flat),
     proof: plan.claims.map((claim) => ({ claim: flat(claim.text), how: proofKind(plan, claim) })),
+    ...notInPlanOf(plan, 200),
   };
   return lengthOf(planOneScreenText({ ...whole, filesMore: 0 })) + COST_LINE_RESERVE;
 }
@@ -143,14 +150,15 @@ export function planOneScreen(plan: PlanDocument, estimate?: RunEstimate): PlanO
     files,
     filesMore: allFiles.length - files.length,
     risks: plan.risks.slice(0, PLAN_ONE_SCREEN_RISKS_MAX).map((risk) => cutWords(risk, RISK_MAX)),
+    ...notInPlanOf(plan, NOT_IN_PLAN_MAX),
     ...(cost === undefined ? {} : { cost }),
     proof: top.map((claim) => ({ claim: cutWords(claim.text, PROOF_CLAIM_MAX), how: proofKind(plan, claim) })),
   };
   // Shrink in a fixed order until it fits: fewer files, fewer risks, shorter claims, fewer claims. The problem and the cost stay as long as they can.
   const steps: Array<(view: Draft) => Draft> = [
     (view) => keepFiles(view, 4), (view) => keepFiles(view, 2), (view) => ({ ...view, risks: view.risks.slice(0, 2) }), (view) => ({ ...view, risks: view.risks.slice(0, 1) }),
-    (view) => shorten(view, 100), (view) => shorten(view, 70), (view) => keepClaims(view, 3), (view) => keepClaims(view, 2), (view) => keepClaims(view, 1),
-    (view) => keepFiles({ ...view, risks: [] }, 0), (view) => ({ ...view, problem: cutWords(view.problem, 120) }), (view) => ({ ...view, problem: cutWords(view.problem, 60), approach: view.approach.map((line) => cutWords(line, 40)), proof: view.proof.map((entry) => ({ ...entry, claim: cutWords(entry.claim, 40) })) }),
+    (view) => shorten(view, 100), (view) => shorten(view, 70), (view) => shortenNotInPlan(view, 100), (view) => keepClaims(view, 3), (view) => keepClaims(view, 2), (view) => keepClaims(view, 1),
+    (view) => keepFiles({ ...view, risks: [] }, 0), (view) => ({ ...view, problem: cutWords(view.problem, 120) }), (view) => shortenNotInPlan({ ...view, problem: cutWords(view.problem, 60), approach: view.approach.map((line) => cutWords(line, 40)), proof: view.proof.map((entry) => ({ ...entry, claim: cutWords(entry.claim, 40) })) }, 60),
   ];
   for (const step of steps) {
     if (measure(draft) <= PLAN_ONE_SCREEN_MAX_CHARS) break;
@@ -161,6 +169,7 @@ export function planOneScreen(plan: PlanDocument, estimate?: RunEstimate): PlanO
   return PlanOneScreenSchema.parse({ ...draft, characters: measure(draft), fullCharacters, tooBig: fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS });
 }
 
+const shortenNotInPlan = (view: Draft, max: number): Draft => (view.notInPlan === undefined ? view : { ...view, notInPlan: view.notInPlan.map((line) => cutWords(line, max)) });
 const keepFiles = (view: Draft, keep: number): Draft => (view.files.length <= keep ? view : { ...view, filesMore: view.filesMore + view.files.length - keep, files: view.files.slice(0, keep) });
 const shorten = (view: Draft, max: number): Draft => ({ ...view, approach: view.approach.map((line) => cutWords(line, max)), proof: view.proof.map((entry) => ({ ...entry, claim: cutWords(entry.claim, max) })) });
 const keepClaims = (view: Draft, keep: number): Draft => ({ ...view, approach: view.approach.slice(0, keep), proof: view.proof.slice(0, keep) });

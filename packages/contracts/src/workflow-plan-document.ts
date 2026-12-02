@@ -69,7 +69,12 @@ export interface PlanDocument {
   scenarioProves?: Record<string, string[]> | undefined;
   /** Coding plans only (L4-SC, DEC 254z c). The setup changes the task makes (a mock, a command, a variable name, a dependency), proposed by the planner and approved with the plan. Absent: the task changes no setup. */
   setupChanges?: PlanSetupChanges | undefined;
+  /** Coding plans only. What the request asked for that this plan does not do, each as "<what was asked>: <why not>". Shown on the plan card as "Not in this plan". Absent: the plan covers every ask. */
+  notInPlan?: string[] | undefined;
 }
+
+/** The most "Not in this plan" entries a plan lists (the one-screen plan shows all of them). */
+export const PLAN_NOT_IN_PLAN_MAX = 5;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 /** A string in one exact form; a mismatch says what the form is, so the planner can fix it. */
@@ -204,6 +209,7 @@ const planBodyShape = {
   noChangeNeeded: NoChangeNeededSchema.optional(),
   scenarioProves: ScenarioProvesSchema.optional(),
   setupChanges: PlanSetupChangesSchema.optional(),
+  notInPlan: z.array(text(200)).min(1).max(PLAN_NOT_IN_PLAN_MAX).optional(),
 };
 
 /** The document as the planner writes it: everything but `checks`, which is read separately. */
@@ -936,10 +942,14 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
     }
   }
   out.push("## Not changing", ...plan.notChanging.map((entry) => `- ${line(entry)}`));
+  out.push(...notInPlanLines(plan));
   out.push("## Risks", ...plan.risks.map((entry) => `- ${line(entry)}`));
   out.push(...ownerCommentLines(owner?.comments ?? []));
   return `${out.join("\n")}\n`;
 }
+
+/** The plan's "Not in this plan" section, or nothing when the plan covers every ask. */
+const notInPlanLines = (plan: PlanDocument): string[] => (plan.notInPlan === undefined || plan.notInPlan.length === 0 ? [] : ["## Not in this plan", ...plan.notInPlan.map((entry) => `- ${line(entry)}`)]);
 
 /** The text of the top-level claims in ranked order, one line each, for Slack cards and prompts. */
 export function planSummaryLines(plan: PlanDocument, max = 3): string[] {
