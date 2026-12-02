@@ -217,6 +217,50 @@ const countsFileLines = (commands: readonly SimpleCommand[]): boolean => command
 
 const lineCountLints = (commands: readonly SimpleCommand[]): PlanQualityLint[] => (countsFileLines(commands) ? ["wc-line-count"] : []);
 
+/** The git options that take a value (`-C`/`-c` before the subcommand, a few after it): their value is not a revision. */
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--diff-filter", "--relative", "-O", "--output", "--src-prefix", "--dst-prefix"]);
+
+/** Whether a git word list (the subcommand first) reads the working tree or index with no base commit: `status`, `ls-files --others`, `diff` or `diff --cached` with no revision other than `HEAD`. */
+function readsWorktreeState(words: readonly string[]): boolean {
+  let at = 0;
+  while (at < words.length && words[at]!.startsWith("-")) at += GIT_OPTIONS_WITH_VALUE.has(words[at]!) ? 2 : 1;
+  const subcommand = words[at];
+  const rest = words.slice(at + 1);
+  if (subcommand === "status") return true;
+  if (subcommand === "ls-files") return rest.some((arg) => /^--(?:others|modified|deleted)$/u.test(arg) || /^-[A-Za-z]*[omd][A-Za-z]*$/u.test(arg));
+  if (subcommand !== "diff") return false;
+  const operands: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (arg === "--") break;
+    if (GIT_OPTIONS_WITH_VALUE.has(arg)) index += 1;
+    else if (!arg.startsWith("-")) operands.push(arg);
+  }
+  // A revision other than HEAD (a sha, a branch, a range) is a base; HEAD alone is the tree AgentX has just committed.
+  return operands.every((operand) => /^(?:HEAD|@)$/u.test(operand));
+}
+
+/** The programs that run a script string, in which `git status` can sit as text (an awk `"git status" | getline`). */
+const SCRIPT_RUNNERS = new Set(["awk", "gawk", "mawk", "python", "python3", "node", "perl", "ruby"]);
+
+const GIT_TEXT = /\bgit\s+([^"'`|;&)\n]*)/gu;
+const GIT_SUBSTITUTION_TEXT = /(?:\$\(|`)\s*git\s+([^"'`|;&)\n]*)/gu;
+
+/** Whether some `git ...` text in a script argument reads the working tree. */
+const textReadsWorktree = (text: string, pattern: RegExp): boolean =>
+  [...text.matchAll(pattern)].some((match) => readsWorktreeState(match[1]!.split(/\s+/u).filter((word) => word !== "")));
+
+/**
+ * Whether a check reads the working tree: as a git command, as git inside a command substitution in a quoted argument (`test "$(git status -s)" = ...`),
+ * or as git commands inside the script a runner is given (an awk `"git status" | getline`).
+ */
+function worktreeStateLints(commands: readonly SimpleCommand[]): PlanQualityLint[] {
+  const found = commands.some((item) =>
+    (item.executable.startsWith("git ") && readsWorktreeState([item.executable.slice(4), ...item.args]))
+    || item.args.some((arg) => textReadsWorktree(arg, SCRIPT_RUNNERS.has(item.executable) ? GIT_TEXT : GIT_SUBSTITUTION_TEXT)));
+  return found ? ["git-worktree-state"] : [];
+}
+
 /** A quote in code style: a double quote, a backtick, or a single quote that is not between two letters (so "we'll" and "don't" are prose, `('id')` is code). */
 const hasQuote = (text: string): boolean => /["`]|(?<![\p{L}])'|'(?![\p{L}])/u.test(text);
 
@@ -229,7 +273,7 @@ function lintOf(check: WorkflowCheck, wording: string): PlanQualityLint | undefi
   if (builtinFileCheckOf(check.command) !== undefined) return undefined;
   const commands = simpleCommands(check.command);
   // `wc -l` counts newline characters: on a file a last line without a newline is not counted.
-  const found = new Set<PlanQualityLint>(lineCountLints(commands));
+  const found = new Set<PlanQualityLint>([...lineCountLints(commands), ...worktreeStateLints(commands)]);
   const absence = ABSENCE_WORDS.test(wording);
   for (const item of commands.filter((entry) => GREPS.has(entry.executable) || entry.executable === "git grep")) {
     const { letters, patterns } = grepShape(item.args);

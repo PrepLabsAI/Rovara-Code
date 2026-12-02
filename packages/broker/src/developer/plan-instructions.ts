@@ -97,6 +97,13 @@ const PLAN_QUALITY_CLOSE = "End of plan quality guidance.";
 export const LINE_COUNT_GUIDANCE = "Count lines robustly. Never use `wc -l` to count a file's lines: it counts newline characters, so a last line without a newline is not counted (a file holding `hello` with no newline counts 0). Use `awk`, which counts a last line without a newline and needs no shell: executable `awk`, args `END{exit NR==1?0:1}` and the file (its exit status is the answer). Do not make a check depend on a trailing newline unless the task asks for one.";
 
 /**
+ * Checks about which files changed. AgentX commits the coding agent's change before it runs the checks (`commitCandidateWorktree`), so `git status`, `git diff` and `git ls-files --others`
+ * with no base commit always show a clean tree, and a check built on them fails correct work (the plan lint `git-worktree-state` sends such a plan back). No variable holds the base commit:
+ * the planner reads the repository checked out at it, so its `git rev-parse HEAD` is the base. Exported so the guidance text stays pinned by a test.
+ */
+export const CHANGED_FILES_GUIDANCE = "Checks run after AgentX has committed the coding agent's change, so `git status`, `git diff`, `git diff --cached` and `git ls-files --others` with no base commit always show a clean tree, and a check built on them fails correct work. Never write one. To check which files changed, compare with the task's base commit: the repository you are reading is checked out at it, so run `git rev-parse HEAD` there now and write that full 40-character sha into the check (no variable holds it), for example `git diff --name-only <base sha> HEAD`. To show that nothing else changed, prefer a Not changing item proved by a `file-contains` check.";
+
+/**
  * Asked only of a worker that lists the plan-quality feature (it also parses the members named here), for every coding plan, Quick and Full alike:
  * AgentX runs the same checks on a Quick plan as on a Full one and sends the plan back to the planner once when they find a problem.
  */
@@ -105,6 +112,7 @@ const PLAN_QUALITY_GUIDANCE = [
   "AgentX checks every coding plan before the owner sees it, and sends it back once if a check finds a problem. A quick plan is held to the same standard as a full one. Before you answer, go through this list.",
   "- Mocks: when the pinned E2E context lists a mock fixture usable on a target (`requestedTargetIds`), give `mockFixtureRefs` one entry for every requested target whose scenarios run the app, and never list that component in `requiredRealComponentIds` on a target where you mock it.",
   "- Every claim is proved: each level 1 claim of code behaviour needs a check that runs the app or its code, not only one that reads files (`grep`, `cat`, `test`); a Not changing item, and any claim of a documentation-only change, is proved by a `file-contains` check of the text. Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
+  `- Changed files: ${CHANGED_FILES_GUIDANCE}`,
   "- Expected values (a CSV row, a label, a status text, a count) come from the current code, which you read, not from memory.",
   "- A claim that says something is hidden needs a scenario that asserts it is not visible, as the account that must not see it.",
   "- An AI navigation step (`agent`) takes no more actions than the request allows, and never more than 8.",
@@ -335,6 +343,7 @@ export function planChecksInstructions(
     `- cwd: one of these repository paths, or a folder under one: ${repositoryPaths.join(", ")}.`,
     "Prefer simple, robust check commands (`grep -q`, `test`, `awk`) over inline scripts. If an inline script is needed, keep it to one line without backslash escapes. A check's label and arguments may not contain line breaks or other control characters.",
     LINE_COUNT_GUIDANCE,
+    CHANGED_FILES_GUIDANCE,
     "Checks run on the AgentX worker, which has git, python3, node and npm, and uv and uvx, plus whatever the project's setup installs.",
     own,
     `Put the checks in the plan's \`checks\` member, in exactly this JSON shape:\n\n\`\`\`json\n${example}\n\`\`\`\n\nIn \`proves\`, list the IDs of the claims each check proves; \`expectOnBase\` is the result you expect of the check on the code as it is today, before your change ("pass" or "fail"). A check may also prove a Not changing item: write \`nc1\`, \`nc2\` and so on, counting the \`notChanging\` entries from 1. If no check sensibly applies, give an empty checks list and set none_reason to one sentence saying why.`,

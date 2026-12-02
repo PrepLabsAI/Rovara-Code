@@ -479,6 +479,72 @@ describe("fix round 1: a waived check list is shown, and only coding plans are j
   });
 });
 
+const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
+
+describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which AgentX has committed before the checks run", () => {
+  const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "only README.md changed", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint");
+  /** The check the failing task proposed: an awk script counting the lines `git status --porcelain=1` prints. */
+  const awkOnStatus = 'BEGIN{c=0; while(("git status --porcelain=1" | getline l)>0) c++; exit c==1?0:1}';
+
+  it("flags git status, git diff with no base, git ls-files --others, in a shell script or an awk script", () => {
+    expect(lint("git", ["status", "--porcelain"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("git", ["-C", "repo", "status", "-s"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("git", ["diff", "--name-only"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("git", ["diff", "--cached", "--name-only"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("git", ["diff", "--name-only", "HEAD"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("git", ["diff", "--quiet", "--", "README.md"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("git", ["ls-files", "--others", "--exclude-standard"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("sh", ["-c", "test \"$(git status --porcelain | wc -l)\" = 1"])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("awk", [awkOnStatus])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("python3", ["-c", "import os; os.system('git status --porcelain')"])).toMatchObject([{ lint: "git-worktree-state" }]);
+  });
+
+  it("accepts a diff against a base commit or range, and git read of a committed state", () => {
+    expect(lint("git", ["diff", "--name-only", BASE_SHA, "HEAD"])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", `${BASE_SHA}..HEAD`])).toEqual([]);
+    expect(lint("git", ["diff", "--quiet", BASE_SHA, "--", "src"])).toEqual([]);
+    expect(lint("sh", ["-c", `test "$(git diff --name-only ${BASE_SHA} HEAD)" = README.md`])).toEqual([]);
+    expect(lint("awk", [`BEGIN{c=0; while(("git diff --name-only ${BASE_SHA} HEAD" | getline l)>0) c++; exit c==1?0:1}`])).toEqual([]);
+    expect(lint("git", ["log", "--oneline"])).toEqual([]);
+    expect(lint("grep", ["-q", "git status", "README.md"])).not.toMatchObject([{ lint: "git-worktree-state" }]);
+  });
+
+  it("tells the planner and the owner what is wrong and what to use", () => {
+    const [finding] = lint("git", ["status", "--porcelain"]);
+    expect(finding?.plannerLine).toContain("base commit");
+    expect(finding?.plannerLine).toContain("git diff --name-only <base sha> HEAD");
+    expect(finding?.ownerSentence).toContain("always looks clean");
+  });
+
+  it("end to end: after the change is committed, 'only README.md changed' fails written on git status and passes written against the base", () => {
+    const folder = mkdtempSync(join(tmpdir(), "git-state-"));
+    const git = (...args: string[]): string => execFileSync("git", args, { cwd: folder, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" } });
+    git("init", "-q");
+    writeFileSync(join(folder, "README.md"), "old\n");
+    writeFileSync(join(folder, "app.py"), "print(1)\n");
+    git("add", "README.md", "app.py");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD").trim();
+    writeFileSync(join(folder, "README.md"), "new\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "candidate");
+    const run = (executable: string, args: string[]): number => { try { execFileSync(executable, args, { cwd: folder, stdio: "ignore" }); return 0; } catch (error) { return (error as { status: number }).status; } };
+    // Awk exits 0 when the command printed exactly one line, which is README.md.
+    const awkOn = (command: string): string => `BEGIN{c=0; while(("${command}" | getline l)>0) { c++; f=l }; exit (c==1 && f ~ /README.md$/) ? 0 : 1}`;
+    const oldWay = awkOn("git status --porcelain=1");
+    const newWay = awkOn(`git diff --name-only ${base} HEAD`);
+    expect(run("awk", [oldWay])).toBe(1);
+    expect(run("awk", [newWay])).toBe(0);
+    expect(lint("awk", [oldWay])).toMatchObject([{ lint: "git-worktree-state" }]);
+    expect(lint("awk", [newWay])).toEqual([]);
+    // A second changed file makes the new-way check fail, as the task asks.
+    writeFileSync(join(folder, "app.py"), "print(2)\n");
+    git("add", "app.py");
+    git("commit", "-q", "-m", "stray");
+    expect(run("awk", [newWay])).toBe(1);
+  });
+});
+
 describe("CHECK-AND-WORDING: a line count must not depend on a trailing newline", () => {
   const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "notes.txt has one line", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint");
 
@@ -491,7 +557,7 @@ describe("CHECK-AND-WORDING: a line count must not depend on a trailing newline"
   });
 
   it("does not flag counting the lines another command printed, nor the robust awk form", () => {
-    expect(lint("sh", ["-c", "git diff --name-only | wc -l | grep -qx 1"])).toEqual([]);
+    expect(lint("sh", ["-c", `git diff --name-only ${BASE_SHA} HEAD | wc -l | grep -qx 1`])).toEqual([]);
     expect(lint("awk", ["END{exit NR==1?0:1}", "notes.txt"])).toEqual([]);
     expect(lint("wc", ["-c", "notes.txt"])).toMatchObject([{ lint: "exit-ignores-match" }]);
   });
