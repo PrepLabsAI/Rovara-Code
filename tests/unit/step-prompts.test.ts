@@ -165,6 +165,8 @@ describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change 
     expect(CHANGED_FILES_GUIDANCE).toContain("`git status`");
     expect(CHANGED_FILES_GUIDANCE).toContain("git rev-parse HEAD");
     expect(CHANGED_FILES_GUIDANCE).toContain("git diff --name-only <base sha> HEAD");
+    expect(CHANGED_FILES_GUIDANCE).toContain("paste the 40-character sha it prints into the check as a literal");
+    expect(CHANGED_FILES_GUIDANCE).toContain("never put the command itself in a check");
     expect(CHANGED_FILES_GUIDANCE).toContain("Not changing");
   });
 });

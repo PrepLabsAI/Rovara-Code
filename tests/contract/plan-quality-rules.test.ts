@@ -502,6 +502,7 @@ describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which Agen
   it("accepts a diff against a base commit or range, and git read of a committed state", () => {
     expect(lint("git", ["diff", "--name-only", BASE_SHA, "HEAD"])).toEqual([]);
     expect(lint("git", ["diff", "--name-only", `${BASE_SHA}..HEAD`])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", `${BASE_SHA}...HEAD`])).toEqual([]);
     expect(lint("git", ["diff", "--quiet", BASE_SHA, "--", "src"])).toEqual([]);
     expect(lint("sh", ["-c", `test "$(git diff --name-only ${BASE_SHA} HEAD)" = README.md`])).toEqual([]);
     expect(lint("awk", [`BEGIN{c=0; while(("git diff --name-only ${BASE_SHA} HEAD" | getline l)>0) c++; exit c==1?0:1}`])).toEqual([]);
