@@ -135,7 +135,7 @@ describe("a call that failed after it was sent settles at what was used (streami
     expect(settled(g)).toEqual([[inputEstimate(g) + 1 * 4, true]]);
   });
 
-  it("a call WE cut short is never free: the caller leaves before any event, and the input estimate is charged", async () => {
+  it("a call WE cut short is never free on Rovara's own Bedrock: the caller leaves before any event, and the input estimate is charged", async () => {
     const g = gateway(["hang"]);
     const controller = new AbortController();
     const sink = new MemorySink();

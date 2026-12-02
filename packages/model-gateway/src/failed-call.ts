@@ -102,6 +102,8 @@ export function failedCallMicros(input: FailedCallInput): number | undefined {
  * answer whose head arrived): the caller keeps the hold, marked estimated, as before.
  */
 export function cutCallMicros(input: FailedCallInput & { /** The route is Bedrock on Rovara's own account (`GatewayRoute.settlesFailedCalls`). */ ownBedrock: boolean; /** The call can bill reasoning that is never streamed (`mayReasonUnseen`): not knowable, the hold stands. */ reasoningUnseen?: boolean }): number | undefined {
+  // The company's own key, and no response head came: nothing was produced to bill (not even hidden reasoning): free. Rovara's own Bedrock keeps the input estimate (failedCallMicros).
+  if (!input.ownBedrock && input.cause === "aborted" && input.phase === "before_events" && input.wholeAnswer !== true) return 0;
   if (!input.ownBedrock && (input.cause !== "aborted" || input.reasoningUnseen === true)) return undefined;
   return failedCallMicros(input);
 }
