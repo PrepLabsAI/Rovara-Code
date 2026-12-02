@@ -210,13 +210,14 @@ describe("the sandbox egress gateway survives the sweep, and only the real one",
   it("does not let a look-alike take the real gateway's place: with the pinned one gone, the look-alike is removed and the sweep fails closed", async () => {
     const lookAlike = container(FORGED, { names: ["/rovara-egw"], labels: { "rovara.sandbox-egress": "gateway" }, networks: [INNER, OUTER] });
     const { docker, removed } = gatewayDocker([container(SELF), lookAlike]);
-    await expect(sweep(docker)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: expect.stringMatching(/egress gateway.*did not continue/) as unknown });
+    await expect(sweep(docker)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: expect.stringMatching(/the internet gateway was replaced; restart needed/) as unknown });
     expect(removed).toEqual([FORGED]);
   });
 
   it("fails closed when the gateway is stopped, on another network set, or the task network is no longer internal or has another member", async () => {
     const failing = async (entries: DockerContainer[], network: Partial<DockerNetwork> = {}) => sweep(gatewayDocker(entries, network).docker);
     const expected = { code: "RUNTIME_UNAVAILABLE", message: expect.stringMatching(/egress gateway.*did not continue/) as unknown };
+    await expect(failing([container(SELF)])).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: expect.stringMatching(/internet gateway was replaced; restart needed/) as unknown });
     await expect(failing([container(SELF), gatewayEntry({ state: "exited" })])).rejects.toMatchObject(expected);
     await expect(failing([container(SELF), gatewayEntry({ networks: [INNER] })])).rejects.toMatchObject(expected);
     await expect(failing([container(SELF), gatewayEntry({ networks: [INNER, OUTER, "bridge"] })])).rejects.toMatchObject(expected);
@@ -232,7 +233,7 @@ describe("the sandbox egress gateway survives the sweep, and only the real one",
 
   it("fails closed before removing anything when this worker has no pinned gateway", async () => {
     const { docker, removed } = gatewayDocker([container(SELF), gatewayEntry(), container(DEVCONTAINER)]);
-    await expect(sweep(docker, { egressGateway: { enabled: true } })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    await expect(sweep(docker, { egressGateway: { enabled: true } })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: expect.stringMatching(/internet gateway was replaced; restart needed/) as unknown });
     expect(removed).toEqual([]);
   });
 

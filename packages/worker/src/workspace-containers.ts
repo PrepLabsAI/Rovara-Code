@@ -130,6 +130,8 @@ function gatewaySetting(options: SweepWorkspaceContainersOptions): EgressGateway
   return { enabled: gatewayEgressFromEnvironment(), id: pinnedGatewayId, innerNetwork: sandboxNetworkFromEnvironment() ?? "rovara-snet", outerNetwork: EGRESS_OUTER_NETWORK };
 }
 
+/** The pinned gateway is gone from Docker's list (removed or re-created under a new ID), or this worker never pinned one: only a restart pins the new one. */
+const GATEWAY_REPLACED = "AgentX stopped here: the internet gateway was replaced; restart needed";
 const GATEWAY_LOST = "AgentX could not confirm the sandbox egress gateway is still running with the task network behind it, so it did not continue";
 
 /** After the sweep: the pinned gateway is running on exactly its two networks, the task network is still internal, and only the gateway (or the worker itself) is attached to it. Anything else throws. */
@@ -137,7 +139,8 @@ async function assertEgressGateway(docker: DockerApi, containers: readonly Docke
   const inner = setting.innerNetwork ?? "rovara-snet";
   const wanted = [inner, setting.outerNetwork ?? EGRESS_OUTER_NETWORK].sort();
   const gateway = containers.find((entry) => isPinnedEgressGateway(entry, setting.id));
-  if (gateway === undefined || gateway.state !== "running" || !sameNetworks(gateway.networks, wanted) || docker.inspectNetwork === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
+  if (gateway === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_REPLACED);
+  if (gateway.state !== "running" || !sameNetworks(gateway.networks, wanted) || docker.inspectNetwork === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
   let network: DockerNetwork;
   try { network = await docker.inspectNetwork(inner); } catch { throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST); }
   if (!network.internal || network.containerIds.some((id) => id !== gateway.id && id !== selfId)) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
@@ -174,7 +177,7 @@ export async function sweepWorkspaceContainers(options: SweepWorkspaceContainers
     throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not identify its own container in Docker, so it could not check for containers left from the workspace and did not push");
   }
   const gateway = gatewaySetting(options);
-  if (gateway.enabled && gateway.id === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_LOST);
+  if (gateway.enabled && gateway.id === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_REPLACED);
   const rounds = options.rounds ?? 6;
   let removed = 0;
   for (let round = 0; round < rounds; round += 1) {
