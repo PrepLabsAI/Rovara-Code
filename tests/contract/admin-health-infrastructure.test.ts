@@ -154,6 +154,8 @@ describe("the health route's grants (A13)", () => {
       // The Code port lanes' core (packages/broker/src/core, on the document store port). Each file was read for it: every one writes a row that is meant to expire after a named retention, none a durable record.
       // L6b: the notice batch rows (pending and sent), the run cost estimate history and the cost ledger's entry and once-markers, the approval proofs and their used/spent markers, the decision records, and the task sessions' events, requests, messages and ended summaries.
       "packages/broker/src/core/notify/attention.ts", "packages/broker/src/core/cost/estimate.ts", "packages/broker/src/core/cost/ledger.ts", "packages/broker/src/core/cost/run-usage.ts",
+      // PRICING PR8: the per-task estimate-versus-actual row (ESTIMATE_ACTUAL, kept 365 days like RUN_USAGE), then expired. A measurement for the weekly accuracy report, not a durable record.
+      "packages/broker/src/core/cost/estimate-actual.ts",
       "packages/broker/src/core/decisions/approval-gate.ts", "packages/broker/src/core/decisions/store.ts",
       // D-CORE reuses the existing session REQUEST/event retention in the atomic close plan.
       "packages/broker/src/core/sessions/close-acceptance.ts",
