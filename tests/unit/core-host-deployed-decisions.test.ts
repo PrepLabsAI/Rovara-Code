@@ -373,6 +373,16 @@ describe("the deployed decision cards: People co-owners (web task channel C6)", 
     payer.mockRestore();
   });
 
+  it("gives a plan's card the whole range of the task's own estimate (and its time), not only the high end, so it reads like the start box", async () => {
+    const t = await peopleWorld([[PA, "owner"]]);
+    const costOf = async () => (await listFor(t, PA)).find((item) => item.taskId === t.taskId && item.kind === "approve_plan") as { cost?: unknown } | undefined;
+    await t.world.store.put({ item: { ...await t.world.store.get(taskKey(t.taskId)), runEstimate: { lowUsd: 1, highUsd: 3, runLimitUsd: 6, stopAtUsd: 6, basis: "default", samples: 0, minutes: { low: 20, high: 45, basis: "default", samples: 0 } } } as never });
+    expect((await costOf())?.cost).toEqual({ lowUsd: 1, highUsd: 3, minutes: { low: 20, high: 45 } });
+    // An estimate with nothing but a high end, or an unsound low end, is shown as the one amount it has.
+    await t.world.store.put({ item: { ...await t.world.store.get(taskKey(t.taskId)), runEstimate: { lowUsd: 9, highUsd: 3 } } as never });
+    expect((await costOf())?.cost).toEqual({ highUsd: 3 });
+  });
+
   const decided = async (t: World) => (await t.stored(t.taskId)).stage !== "PLAN_REVIEW";
 
   it("lists the card for a co-owner and approves it; the decision is recorded as the co-owner, with the point's proof for the co-owner", async () => {

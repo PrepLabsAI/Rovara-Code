@@ -1,7 +1,7 @@
 // The one-screen plan: a pure function of a parsed plan document and the run estimate. No model call, no clock, no storage: the same plan
 // gives the same screen every time. Text that came from a plan is flattened to one line and cut at a word; nothing here is markup.
 import {
-  PLAN_ONE_SCREEN_APPROACH_MAX, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_RISKS_MAX, PLAN_PROOF_WORDS, PlanOneScreenSchema, formatMinutes,
+  PLAN_ONE_SCREEN_APPROACH_MAX, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_RISKS_MAX, PLAN_PROOF_WORDS, PlanOneScreenSchema, estimateMoneyWords, formatMinutes,
   type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type RunEstimate,
 } from "@agentx/contracts";
 
@@ -93,8 +93,7 @@ function proofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScreenProofKind
 /** The cost and time line of an estimate, or undefined when there is none. */
 export function costLine(estimate: RunEstimate | undefined): string | undefined {
   if (estimate === undefined) return undefined;
-  const usd = (value: number) => `$${value.toFixed(2)}`;
-  const cost = estimate.lowUsd === estimate.highUsd ? `about ${usd(estimate.lowUsd)}` : `about ${usd(estimate.lowUsd)} to ${usd(estimate.highUsd)}`;
+  const cost = estimateMoneyWords(estimate.lowUsd, estimate.highUsd);
   return estimate.minutes === undefined ? cost : `${cost}, ${formatMinutes(estimate.minutes.low, estimate.minutes.high)}`;
 }
 

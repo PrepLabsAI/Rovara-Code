@@ -20,6 +20,15 @@ export const DEFAULT_RUN_ESTIMATE_USD = {
   AGENT: { lowUsd: 0.5, highUsd: 2 },
 } as const satisfies Record<"QUICK" | "FULL" | "TASK" | "AGENT", RunEstimateRange>;
 
+/**
+ * A cost estimate in the one wording every screen uses (the start box, the plan card, the "what happens next" line): "about $3.00" when both ends are the same amount, else "about $1.00 to $3.00".
+ * A card that knows only the high end says that one amount; it is given the low end whenever the task's estimate has it.
+ */
+export const estimateMoneyWords = (lowUsd: number | undefined, highUsd: number): string => {
+  const usd = (value: number): string => `$${value.toFixed(2)}`;
+  return lowUsd === undefined || lowUsd === highUsd ? `about ${usd(highUsd)}` : `about ${usd(lowUsd)} to ${usd(highUsd)}`;
+};
+
 /** The longest time an estimate of a task's duration may show, in minutes: a task that sat waiting for a person is counted as no more than this. */
 export const RUN_MINUTES_MAX = 480;
 
