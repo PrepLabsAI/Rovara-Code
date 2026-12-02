@@ -30,7 +30,7 @@ function setup(settings: HostedAdmissionSettings = SETTINGS) {
   const ledger = createHostedLedger({ store, metering: meter, now });
   const admission = createHostedAdmission({ settings, store, ledger, now, runStopWired: true });
   const book = (entryId: string, modelId: string, micros = 0, taskId = TASK) =>
-    ledger.recordUsage({ companyId: ORG, entryId, at: NOW.toISOString(), taskId, usage: { provider: "anthropic", modelId, tokens: { input: micros, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+    ledger.recordUsage({ companyId: ORG, entryId, at: NOW.toISOString(), taskId, usage: { provider: "anthropic", modelId, tokens: { input: modelId === "unpriced" ? Math.max(1, micros) : micros, output: 0, cacheRead: 0, cacheWrite: 0 } } });
   const day = async (company: string = ORG) => store.get(companyDayKey(company, DAY));
   const start = (key: string) => admission.admit({ companyId: ORG, idempotencyKey: key, action: "task.start", subject: { type: "task", id: `t-${key}` }, taskStart: { workflow: true, path: "QUICK" } } as unknown as AdmissionRequest);
   return { store, ledger, admission, book, day, start };
@@ -107,6 +107,13 @@ describe("B4: a call booked with no price counts at its hold; it no longer block
     const before = (await s.day())!["loadMicros"];
     await s.book("u1", "unpriced");
     expect((await s.day())!["loadMicros"]).toBe(before);
+  });
+
+  it("a marker with no tokens and no missing calls (a lost run's tail) is not a call: it is left as it was", async () => {
+    const s = setup();
+    await s.ledger.recordUsage({ companyId: ORG, entryId: "m1", at: NOW.toISOString(), taskId: TASK, usage: { provider: "marker", modelId: "unpriced", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } }, { status: "awaiting_usage" });
+    expect(await s.day()).toMatchObject({ uncountedEntries: 1 });
+    expect((await s.day())!["heldUnknownEntries"] ?? 0).toBe(0);
   });
 
   it("another currency or a ledger without holds is unchanged: still an uncounted entry", async () => {

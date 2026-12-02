@@ -85,9 +85,9 @@ describe("where a run stands against the caps (runSpendState)", () => {
     expect(await w.state(A, task)).toBe("spend_unknown");
     const throwing = { taskCost: async () => { throw new Error("down"); } };
     expect(await runSpendState({ store: w.store, ledger: throwing, settings: SETTINGS, now: () => NOW }, A, randomUUID())).toBe("spend_unknown");
-    // Another task of the company booked an unreadable usage: the day is unknown, so this run stops too.
+    // Another task of the company booked a call with no price: it counts on the day at the unknown-call hold (PRICING-REVIEW-1202 B4), so the day is readable and this run goes on.
     const fine = randomUUID();
-    expect(await w.state(A, fine)).toBe("spend_unknown");
+    expect(await w.state(A, fine)).toBe("within");
   });
 });
 

@@ -10,7 +10,7 @@ import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/
 import { companyDayKey, costPartition, createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
 import { operationKey, taskPointerKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
-import { UNKNOWN_CALL_HOLD_MICROS, UNKNOWN_MODEL_PRICE, createHostedAdmission, createHostedLedger, createHostedMetering, hostedSecurityModules } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { SPEND_UNKNOWN, UNKNOWN_CALL_HOLD_MICROS, UNKNOWN_MODEL_PRICE, createHostedAdmission, createHostedLedger, createHostedMetering, hostedSecurityModules } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { buildCoreRegistry, coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { coreMoneyWiring } from "../../packages/broker/src/aws/core-engine-root.js";
 import type { OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
@@ -63,18 +63,18 @@ describe("reading a usage report", () => {
 
 describe("booking a core operation's usage events", () => {
 
-  it("books an unreadable report as a usage with no dollar figure: the day counts it at the unknown-call hold, so the task's own spend is unknown but the day is not", async () => {
+  it("books an unreadable report as a usage with no dollar figure: the day's spend is then unknown and the admission refuses new spending", async () => {
     const w = world();
     await w.pointer();
     await w.store.put({ item: { ...workspaceKey(w.operation.companyId, w.operation.workspaceId), id: w.operation.workspaceId, companyId: w.operation.companyId } });
     expect(await w.booking.bookOperationEvents(w.operation, [event({ tokens: "lots" }), event({ ...telemetry("known", 1, 0), costUsd: "free" }, "2026-11-15T10:00:01.000Z")])).toEqual({ booked: 2, unreadable: 2 });
     expect(await w.ledger.taskCost(ORG, w.taskId)).toMatchObject({ micros: 0, entries: 2, unpricedEntries: 2 });
-    expect(await w.store.get(companyDayKey(ORG, DAY))).toMatchObject({ usdMicros: 0, uncountedEntries: 0, heldUnknownEntries: 2, loadMicros: 2 * UNKNOWN_CALL_HOLD_MICROS });
+    expect(await w.store.get(companyDayKey(ORG, DAY))).toMatchObject({ usdMicros: 0, uncountedEntries: 2 });
     const entries = (await w.store.query({ pk: costPartition(ORG, w.taskId), sk: { op: "beginsWith", prefix: "ENTRY#" } })).items;
     expect(entries.map((e) => [e["provider"], e["micros"]])).toEqual([[UNREADABLE_USAGE_PROVIDER, undefined], [UNREADABLE_USAGE_PROVIDER, undefined]]);
     const admission = createHostedAdmission({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 25_000_000 }, store: w.store, ledger: w.ledger, now: () => NOW });
-    // PRICING-REVIEW-1202 B4: another task still starts (the day is readable); the day's cap counts the two holds.
-    expect(await admission.admit({ companyId: ORG, idempotencyKey: "next", action: "task.start", subject: { type: "task", id: randomUUID() } })).toMatchObject({ allowed: true });
+    // A report with no readable usage names no call, so it is not counted at a hold: the day stays unknown (PRICING-REVIEW-1202 B4 covers calls that are known to have started).
+    expect(await admission.admit({ companyId: ORG, idempotencyKey: "next", action: "task.start", subject: { type: "task", id: randomUUID() } })).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
   });
 
   it("fails, in fixed words, a batch with usage whose operation names no task; a batch with no usage reads nothing", async () => {
