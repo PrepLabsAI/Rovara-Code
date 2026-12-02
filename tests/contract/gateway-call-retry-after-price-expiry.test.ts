@@ -1,9 +1,9 @@
 // INFRA-BETA-1202 (B): the model gateway cuts a call still running when its run price expires, so the worker sees a connection failure with no status and nothing back. The model runtime tries such a call ONCE more on a
-// fresh key and price. A call that got any response (a status, or a stream that began) or that the caller stopped is never sent twice, so no call is billed twice.
+// fresh key and price, on the company's own key only (where the gateway settles the cut call at zero). Rovara's own Bedrock settles it at its input estimate, so it is not sent again. A call that got any response (a status, or a stream that began) or that the caller stopped is never sent twice, so no call is billed twice.
 import { describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import type { InvocationModelRoute } from "@agentx/contracts";
-import { createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { CUT_BEFORE_ANSWER_WORDS, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
 
 const sse = (events: object[]) => events.map((event) => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 const START = { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } };
@@ -19,19 +19,39 @@ const context: Context = { messages: [{ role: "user", content: "hello", timestam
 const route: InvocationModelRoute = { alias: "gw-model", api: "anthropic-messages", catalog: "gw-model" };
 const keyOf = (init?: RequestInit): string => new Headers(init?.headers).get("x-api-key") ?? new Headers(init?.headers).get("authorization") ?? "";
 
+const BEDROCK_MODEL = "us.anthropic.claude-sonnet-4-6";
+
 /** A runtime whose proxy key is `key-1`, `key-2`, ... one per ask, and whose transport is `respond(key)`. */
-async function runtime(respond: (key: string, call: number) => Response | Promise<Response>) {
+async function runtime(respond: (key: string, call: number) => Response | Promise<Response>, own = false) {
   let asked = 0;
   const calls: string[] = [];
   const transport = vi.fn(async (_input: unknown, init?: RequestInit) => { const key = keyOf(init); calls.push(key); return respond(key, calls.length); }) as unknown as typeof fetch;
-  const configured = await createConfiguredModelRuntime({ provider: "anthropic", modelId: route.alias }, {
-    fetch: transport, onUsage: () => undefined,
-    proxy: { baseUrl: "https://gateway.example", apiKey: async () => `key-${String(++asked)}`, route },
-  });
-  return { configured, model: configured.getModel("rovara-route", route.alias)!, asked: () => asked, calls };
+  // `own`: Rovara's own Bedrock through the proxy (no route); otherwise a routed model (the company's own key).
+  const configured = own
+    ? await createConfiguredModelRuntime({ provider: "amazon-bedrock", modelId: BEDROCK_MODEL }, { fetch: transport, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: async () => `key-${String(++asked)}` } })
+    : await createConfiguredModelRuntime({ provider: "anthropic", modelId: route.alias }, { fetch: transport, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: async () => `key-${String(++asked)}`, route } });
+  return { configured, model: own ? configured.getModel("amazon-bedrock", BEDROCK_MODEL)! : configured.getModel("rovara-route", route.alias)!, asked: () => asked, calls };
 }
 
-describe("a call the gateway cut at the end of its run price", () => {
+describe("Rovara's own Bedrock is never sent again", () => {
+  it("a call cut before any answer ends with plain retryable words after ONE send (the gateway charges its input estimate once)", { timeout: 30_000 }, async () => {
+    const { configured, model, asked, calls } = await runtime(() => { throw new TypeError("fetch failed"); }, true);
+    const message = await configured.completeSimple(model, context, {});
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe(CUT_BEFORE_ANSWER_WORDS);
+    // The runtime's own key and the call's: no third ask, so no second send.
+    expect(asked()).toBe(2);
+    expect(new Set(calls).size).toBe(1);
+  });
+
+  it("a call that got a status keeps its ordinary words", { timeout: 30_000 }, async () => {
+    const { configured, model } = await runtime(() => new Response("{}", { status: 400, headers: { "x-should-retry": "false" } }), true);
+    const message = await configured.completeSimple(model, context, {});
+    expect(message.errorMessage).not.toBe(CUT_BEFORE_ANSWER_WORDS);
+  });
+});
+
+describe("a call the gateway cut at the end of its run price (the company's own key)", () => {
   it("is tried once more on a fresh key, and the second answer is the step's answer", { timeout: 30_000 }, async () => {
     const { configured, model, asked, calls } = await runtime((key) => {
       if (key.includes("key-2")) throw new TypeError("fetch failed");

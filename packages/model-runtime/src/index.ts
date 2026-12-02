@@ -406,6 +406,9 @@ function eventModel(data: { model?: unknown; message?: { model?: unknown }; resp
   return data.model ?? data.message?.model ?? data.response?.model;
 }
 
+/** Rovara's own Bedrock, a call that got no answer and no status (the gateway cut it, or the connection broke): not sent again, so it is never charged twice. */
+export const CUT_BEFORE_ANSWER_WORDS = "The connection to the model was cut before it answered. Nothing was lost; retry the step.";
+
 /** An iterator's first step, already taken, followed by the rest. */
 async function* replayed<T>(first: IteratorResult<T>, rest: AsyncIterator<T>): AsyncGenerator<T> {
   if (first.done === true) return;
@@ -561,10 +564,12 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       let upstream = await open();
       // INFRA-BETA-1202: the gateway cuts a call still running when its run price expires (no status, nothing came back). Such a call, and only one that failed BEFORE ANY RESPONSE (no status, no body handed on, not stopped by the caller),
       // is tried once more on a fresh key and price, so a call that reached the provider is never sent twice. The first event decides: an error first means nothing reached Pi yet.
+      // Only on a ROUTED model (the company's own key, Bedrock account or endpoint), where the gateway settles a call it cut before any answer at zero. Rovara's own Bedrock (no route) settles such a call at its input estimate,
+      // so it is never sent again: a second call would be charged beside it. There the step fails with plain retryable words (CUT_BEFORE_ANSWER_WORDS), and the price renewal margin (worker model-access.ts) removes the usual cause.
       let events = upstream[Symbol.asyncIterator]();
       let first = await events.next();
       if (first.done !== true && first.value.type === "error" && first.value.reason !== "aborted" && options?.signal?.aborted !== true
-        && proxyKey !== undefined && plan === undefined && failureStatus === undefined && !streamBegan) {
+        && proxyKey !== undefined && route !== undefined && plan === undefined && failureStatus === undefined && !streamBegan) {
         upstream = await open();
         events = upstream[Symbol.asyncIterator]();
         first = await events.next();
@@ -577,7 +582,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         }
         started = true;
         if (event.type === "error") {
-          event.error.errorMessage = errorText(safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver));
+          const cutBeforeAnswer = event.reason !== "aborted" && proxyKey !== undefined && route === undefined && plan === undefined && failureStatus === undefined && !streamBegan;
+          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
         if (event.type === "done" || event.type === "error") {
