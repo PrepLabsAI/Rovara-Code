@@ -2,7 +2,7 @@
 // code is, between markers that Rovara rewrites after every fix or sync, and it ends with the line that says a person approves and a person merges. The description is public to the repository's
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
-import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { inertLine } from "./inert-text.js";
 import { reviewModelLines } from "./review-model-lines.js";
@@ -103,6 +103,11 @@ export interface PullRequestBodyContext {
   setupLine?: string | undefined;
   /** W-PREP: what the task's own preparation could not do with the project's setup steps and test commands (`prepareLinesOf`), in fixed words. Printed first in the "Test setup" drawer. Absent or empty: the description is exactly what it was. */
   prepareLines?: readonly string[] | undefined;
+  /**
+   * The step that stopped the task's own setup (`setupFailureOf`): the "Test setup" drawer's summary line says "Setup step 9 failed: `uv sync` (exit 2)" (never collapsed), and the drawer holds the scrubbed end of the step's output in a
+   * drawer of its own. Absent: the description is exactly what it was.
+   */
+  setupFailure?: SetupFailureView | undefined;
   /** L4-EVW4 (DEC 254zzz43): "Eval not read: setup needed", when the project's eval card was set aside ("Not now") and an eval is still not readable. Absent or empty: the description is exactly what it was. */
   evalSetupLines?: readonly string[] | undefined;
 }

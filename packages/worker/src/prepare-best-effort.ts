@@ -1,10 +1,10 @@
 // W-PREP: the parts of a best-effort preparation that are not the preparation's own flow (prepare.ts): the setup's time budget, how a failed step is recorded, and what the preparation reports at the end.
 // Best effort is for a task's own start only (the invocation's `setupMode: "best_effort"`); the setup check stays strict (prepare.ts, no mode).
 import {
-  BEST_EFFORT_SETUP_SECONDS, SETUP_OUTCOME_FAILURES_MAX, redactText,
+  BEST_EFFORT_SETUP_SECONDS, SETUP_COMMAND_SHOWN_MAX, SETUP_OUTCOME_FAILURES_MAX, redactText, setupOutputTailOf,
   type ProjectCommand, type SetupFailureReason, type SetupOutcome, type SetupOutcomeFailure, type WorkerInvocation,
 } from "@agentx/contracts";
-import { describeCommandFailure } from "./command-failure.js";
+import { describeCommandFailure, shownCommand } from "./command-failure.js";
 import type { CommandResult } from "./readiness.js";
 import { projectCheckKey } from "./verification/check-history.js";
 
@@ -27,12 +27,20 @@ function failureReasonOf(result: CommandResult): SetupFailureReason {
   return result.exitCode >= 0 ? "exited" : "could_not_run";
 }
 
-/** One failed step for the manifest's `setupOutcome`: typed, with a redacted one-line description of the step (the first line of the failure's own sentence, cut), never raw output. */
+/**
+ * One failed step for the manifest's `setupOutcome`: typed, with a redacted one-line description of the step (the first line of the failure's own sentence, cut), the step's command (redacted, cut) and, for a setup step only
+ * (one per outcome, so the manifest stays small), the scrubbed last lines of its output (`setupOutputTailOf`: redacted before any cut, at most 20 lines and 2 KB). Never the whole output.
+ */
 export function outcomeFailureOf(stage: "setup" | "readiness", index: number, command: ProjectCommand, result: CommandResult): SetupOutcomeFailure {
   const sentence = describeCommandFailure(stage === "setup" ? "setup step" : "readiness check", index, command, result);
   const summary = redactText(sentence.split("\n")[0] ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 300);
   const exited = result.exitCode >= 0 && result.timedOut !== true;
-  return { stage, index, reason: failureReasonOf(result), ...(exited ? { exitCode: Math.min(result.exitCode, 255) } : {}), ...(summary === "" ? {} : { summary }) };
+  const shown = redactText(shownCommand(command)).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, SETUP_COMMAND_SHOWN_MAX);
+  const outputTail = stage === "setup" ? setupOutputTailOf(result.stdout, result.stderr) : undefined;
+  return {
+    stage, index, reason: failureReasonOf(result), ...(exited ? { exitCode: Math.min(result.exitCode, 255) } : {}), ...(summary === "" ? {} : { summary }),
+    ...(shown === "" ? {} : { command: shown }), ...(outputTail === undefined ? {} : { outputTail }),
+  };
 }
 
 /** The time the project's setup steps may take in all (owner decision: `BEST_EFFORT_SETUP_SECONDS`, 600 s): a stuck install waits that long, then the task goes on. */

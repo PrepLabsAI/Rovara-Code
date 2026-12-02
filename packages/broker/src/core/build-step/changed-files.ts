@@ -1,4 +1,5 @@
 import { prepareLinesOf, setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
+import { setupFailureOf } from "../prepare/outcome.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L12: the files the checked code changes, for the pull request's description and the risk it shows.
 //
@@ -8,7 +9,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //   - the risk and the description's list come from the CODE HOST, after the push: the files changed between the pull request's base and the pushed, checked head (`verifyPublishedChanges`);
 //   - without a verified list the risk is HIGH (`riskUntilVerified`), never lower, and says why.
 import { createHash } from "node:crypto";
-import { change, hostRateLimitRetryAt, promptLocationsOf, when, type CodeHost, type HostScope, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, hostRateLimitRetryAt, promptLocationsOf, when, type CodeHost, type HostScope, type SetupFailureView, type WorkflowSnapshot } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { flowIs } from "../task-flow/flow-guard.js";
 import { boundCommits, readHeadFacts, tierFilesOfRead } from "../merge/change-tier-read.js";
@@ -255,6 +256,8 @@ export interface DescriptionInputs {
   setupLine: string | undefined;
   /** W-PREP: what the task's own preparation could not do with the project's setup (none when it did it all, or no outcome was reported). */
   prepareLines: readonly string[];
+  /** The step that stopped the task's own setup, with its command and the scrubbed end of its output (none when the setup finished or no outcome was reported). */
+  setupFailure: SetupFailureView | undefined;
   /** L4-EVW4 (DEC 254zzz43): "Eval not read: setup needed", when the project's eval card was set aside with "Not now" and an eval is still not readable. */
   evalSetupLines: readonly string[];
 }
@@ -279,15 +282,16 @@ export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, 
   // L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift).
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId).catch(() => undefined);
   const evalSetupLine = await evalSetupNeededLine(deps, task.project);
-  return { plan, proof, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
+  return { plan, proof, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
 }
 
 /** The description's context for one repository: the inputs, plus what depends on the repository (its changed files, the order lines, the lessons its readers may read). */
 export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFiles?: ChangedFilesRead | undefined; mergeOrderLines: readonly string[]; lessonsUsed: LessonsUsedSection | undefined }): PullRequestBodyContext {
-  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, evalSetupLines } = inputs;
+  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines } = inputs;
   return {
     ...(setupLine === undefined ? {} : { setupLine }),
     ...(prepareLines.length === 0 ? {} : { prepareLines }),
+    ...(setupFailure === undefined ? {} : { setupFailure }),
     ...(setupLines.length === 0 ? {} : { setupLines }),
     ...(evalSetupLines.length === 0 ? {} : { evalSetupLines }),
     ...(own.changedFiles === undefined ? {} : { changedFiles: own.changedFiles }),

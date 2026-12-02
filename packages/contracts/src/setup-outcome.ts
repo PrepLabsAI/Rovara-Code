@@ -2,6 +2,7 @@
 // and did not manage in a typed `setupOutcome`: the worker writes it on the preparation manifest and sends it in the prepare result, the broker keeps it on the task, and the pull request, the task notice and the
 // auto-fix signal read it from there. The setup check (a person's "check the setup", the free re-check, the night's check) never sets the mode, so it stays strict: a failed step still fails it.
 import { z } from "zod";
+import { redactText } from "./redaction.js";
 
 /** A worker that lists this takes `setupMode: "best_effort"` on a prepare invocation. A worker that does not is sent no field and keeps today's strict preparation (an older worker, during a rollout only). */
 export const PREPARE_BEST_EFFORT_FEATURE = "prepare.bestEffort.v1" as const;
@@ -26,6 +27,13 @@ export const SETUP_FAILURE_REASONS = ["exited", "timed_out", "killed", "could_no
 export type SetupFailureReason = (typeof SETUP_FAILURE_REASONS)[number];
 
 const NO_HIDDEN = /^[^\p{Cc}\p{Cf}]*$/u;
+/** The same, but line breaks stay (the output tail is several lines). */
+const NO_HIDDEN_EXCEPT_NEWLINE = /^(?:[^\p{Cc}\p{Cf}]|\n)*$/u;
+
+/** How much of a failed setup step an outcome keeps: its command (cut), and the last lines of its output (at most this many lines and this many characters, redacted first). */
+export const SETUP_COMMAND_SHOWN_MAX = 120 as const;
+export const SETUP_OUTPUT_TAIL_MAX_LINES = 20 as const;
+export const SETUP_OUTPUT_TAIL_MAX_CHARS = 2_048 as const;
 
 export const SetupOutcomeFailureSchema = z.object({
   stage: z.enum(SETUP_OUTCOME_STAGES),
@@ -36,6 +44,13 @@ export const SetupOutcomeFailureSchema = z.object({
   exitCode: z.number().int().min(-1).max(255).optional(),
   /** The worker's own redacted one-line description of the step and how it ended (never raw output); cut. */
   summary: z.string().min(1).max(300).regex(NO_HIDDEN, "one plain line").optional(),
+  /**
+   * The failing step's command, redacted and cut to one plain line (what a person would type). Read tolerantly (a value this release cannot read is absent, never an unreadable outcome). Absent for a step that was not
+   * started, or from a worker that does not send it.
+   */
+  command: z.string().min(1).max(SETUP_COMMAND_SHOWN_MAX).regex(NO_HIDDEN, "one plain line").optional().catch(undefined),
+  /** The last lines of the failing setup step's output, scrubbed by `setupOutputTailOf` (redacted, no control characters, at most 20 lines and 2 KB). Setup steps only (one per outcome); read tolerantly like `command`. Absent when the step printed nothing. */
+  outputTail: z.string().min(1).max(SETUP_OUTPUT_TAIL_MAX_CHARS).regex(NO_HIDDEN_EXCEPT_NEWLINE, "plain lines").optional().catch(undefined),
 });
 export type SetupOutcomeFailure = z.infer<typeof SetupOutcomeFailureSchema>;
 
@@ -98,4 +113,66 @@ export function setupOutcomePullRequestLine(outcome: SetupOutcome | undefined): 
   return outcome.setup === "failed"
     ? `The project's setup did not finish${named}, so its test commands were not run before this work started and the checks that depend on the setup may not have been run.`
     : `The project's setup finished, but some of its test commands failed before this work started${named}; they were already failing on the unchanged code.`;
+}
+
+// eslint-disable-next-line no-control-regex -- the point is to remove terminal escape sequences
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/gu;
+
+/**
+ * A failed step's output made safe to keep and to show: terminal escapes gone, redacted before any cut (a secret that straddles a cut must not leave a fragment), control characters gone, blank lines dropped, then only the last
+ * `SETUP_OUTPUT_TAIL_MAX_LINES` lines and at most `SETUP_OUTPUT_TAIL_MAX_CHARS` characters from the end (whole lines first; one line longer than that is cut from its start). `undefined` when there is nothing to show.
+ * Pure and idempotent, so the broker can scrub again on the way out.
+ */
+export function setupOutputTailOf(...texts: ReadonlyArray<string | undefined>): string | undefined {
+  const lines = texts
+    .flatMap((text) => (text === undefined ? [] : redactText(text.replace(ANSI, "").replace(/\r\n?/gu, "\n")).split("\n")))
+    .map((line) => line.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trimEnd())
+    .filter((line) => line.trim() !== "")
+    .slice(-SETUP_OUTPUT_TAIL_MAX_LINES);
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines.reverse()) {
+    const room = SETUP_OUTPUT_TAIL_MAX_CHARS - used - (kept.length === 0 ? 0 : 1);
+    if (room <= 0) break;
+    if (Array.from(line).length > room) {
+      if (kept.length === 0) kept.push(Array.from(line).slice(-room).join(""));
+      break;
+    }
+    kept.push(line);
+    used += Array.from(line).length + (kept.length === 1 ? 0 : 1);
+  }
+  return kept.length === 0 ? undefined : kept.reverse().join("\n");
+}
+
+/** What a task view shows about the setup step that stopped the project's setup: where, what, how it ended, and the end of its output. Every field is already scrubbed. */
+export interface SetupFailureView {
+  stage: "setup" | "readiness";
+  /** The step's number as a person counts it (from 1). */
+  step: number;
+  reason: SetupFailureReason;
+  exitCode?: number;
+  command?: string;
+  outputTail?: string;
+}
+
+/** The failing step of an outcome whose setup did not finish (the first failure, which is the setup step: the later steps and the test commands were not run), or undefined. Reads the stored fields again through the scrubbers. */
+export function setupFailureViewOf(outcome: SetupOutcome | undefined): SetupFailureView | undefined {
+  const first = outcome?.setup === "failed" ? outcome.failed?.[0] : undefined;
+  if (first === undefined) return undefined;
+  const command = first.command === undefined ? undefined : redactText(first.command).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, SETUP_COMMAND_SHOWN_MAX);
+  const outputTail = setupOutputTailOf(first.outputTail);
+  return {
+    stage: first.stage, step: first.index + 1, reason: first.reason,
+    ...(first.exitCode === undefined ? {} : { exitCode: first.exitCode }),
+    ...(command === undefined || command === "" ? {} : { command }),
+    ...(outputTail === undefined ? {} : { outputTail }),
+  };
+}
+
+/** The headline of a failed step, in one line: "Setup step 9 failed: `uv sync` (exit 2)". `code` makes the command's text safe for the place it is printed (a markdown code span, or nothing for plain text). */
+export function setupFailureHeadline(failure: SetupFailureView, code: (command: string) => string = (command) => `\`${command.replaceAll("`", "'")}\``): string {
+  const what = failure.stage === "setup" ? `Setup step ${failure.step}` : `Test command ${failure.step}`;
+  const how = failure.reason === "timed_out" ? "timed out" : failure.reason === "killed" ? "stopped" : failure.reason === "could_not_run" ? "could not run" : failure.exitCode === undefined ? undefined : `exit ${failure.exitCode}`;
+  const verb = failure.reason === "timed_out" ? "timed out" : "failed";
+  return `${what} ${verb}${failure.command === undefined ? "" : `: ${code(failure.command)}`}${how === undefined || verb === how ? "" : ` (${how})`}`;
 }

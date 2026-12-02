@@ -1,7 +1,7 @@
 // W-PREP: what the task's own preparation said about the project's setup (`TaskRecord.setupOutcome`, kept from the prepare result by `handlePrepareEnded`), read where it is used: the pull request's "Test setup" section,
 // the one-line task notice, and the auto-fix signal `setupFailedInTask`. Pure: it reads the stored record only, so no read fails a description or a task view.
 import { environmentGapLines, type EnvironmentPinRow } from "../environment/derive.js";
-import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupOutcomePullRequestLine, type AutoFixFacts, type SetupOutcome } from "@agentx/contracts";
+import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupFailureViewOf, setupOutcomePullRequestLine, type AutoFixFacts, type SetupFailureView, type SetupOutcome } from "@agentx/contracts";
 
 /** Anything that carries the task's stored outcome (a task record, a view of one). */
 type WithOutcome = { setupOutcome?: SetupOutcome | undefined; environmentPin?: readonly EnvironmentPinRow[] | undefined };
@@ -18,6 +18,15 @@ export const prepareLinesOf = (task: WithOutcome): readonly string[] => {
   return [...(line === undefined ? [] : [line]), ...environmentGapLines(task.environmentPin)];
 };
 
+/** The step that stopped the task's own setup, with its command and the scrubbed end of its output (read through the same scrubbers as it was stored), for the task page and the pull request. Absent unless the setup did not finish. */
+export const setupFailureOf = (task: WithOutcome): SetupFailureView | undefined => setupFailureViewOf(storedOutcome(task));
+
+/** The task view's field for it: present only when the setup did not finish (a field to spread). */
+export const setupFailureField = (task: WithOutcome): { setupFailure?: SetupFailureView } => {
+  const setupFailure = setupFailureOf(task);
+  return setupFailure === undefined ? {} : { setupFailure };
+};
+
 /** The facts the auto-fix policy reads from the task's own preparation: a setup step that failed or ran out of time makes the failures of the checks that need it the environment's, not the agent's. */
 export const setupOutcomeFacts = (task: WithOutcome): Pick<AutoFixFacts, "setupFailedInTask"> => (setupFailedIn(storedOutcome(task)) ? { setupFailedInTask: true } : {});
 
@@ -30,10 +39,11 @@ export const setupOfResult = (result: unknown): { setup?: SetupOutcome } => {
   return setup === undefined ? {} : { setup };
 };
 
-/** The fields the pull request's "Test setup" section takes from the task and the re-check's own line: the re-check's line (when there is one) and what the task's own preparation could not do (when it could not). */
-export const setupContextOf = (task: WithOutcome, setupLine: string | undefined): { setupLine?: string; prepareLines?: readonly string[] } => {
+/** The fields the pull request's "Test setup" section takes from the task and the re-check's own line: the re-check's line (when there is one), what the task's own preparation could not do (when it could not), and the step that stopped the setup. */
+export const setupContextOf = (task: WithOutcome, setupLine: string | undefined): { setupLine?: string; prepareLines?: readonly string[]; setupFailure?: SetupFailureView } => {
   const prepareLines = prepareLinesOf(task);
-  return { ...(setupLine === undefined ? {} : { setupLine }), ...(prepareLines.length === 0 ? {} : { prepareLines }) };
+  const setupFailure = setupFailureOf(task);
+  return { ...(setupLine === undefined ? {} : { setupLine }), ...(prepareLines.length === 0 ? {} : { prepareLines }), ...(setupFailure === undefined ? {} : { setupFailure }) };
 };
 
 /**

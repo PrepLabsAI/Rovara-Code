@@ -1,12 +1,13 @@
 import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js";
 // Lane L6a, task flow core: reading a task. A task of someone else reads as "not found" (no leak).
-import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type SetupFailureView, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
 import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { OPERATION_SK_PREFIX, taskKey } from "./keys.js";
 import { setupOutcomeNotice, setupRecheckLineOf } from "../setup-agent/recheck-rows.js";
+import { setupFailureField } from "../prepare/outcome.js";
 import { reportFeatureKey, reportTaskFeatureKey } from "@agentx/contracts";
 import { featureOf, resolveFeature, taskFeatureOf } from "../report/feature-store.js";
 import { fromDocument, type OperationRecord, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
@@ -31,6 +32,8 @@ export interface TaskView {
   operations: Array<{ id: string; kind: string; status: string; workflowMode?: string; /** The limit that stopped the run (W-STOP), when one did; absent otherwise. */ stopLimit?: string }>;
   /** W-PREP: "Setup did not finish; work continues." when the task's own preparation could not finish the project's setup. Otherwise L4-DR (DEC 254z c): the one quiet line when Rovara re-checked the project's setup for this task ("Setup re-checked after dependency files changed: still works."). Absent when there was no drift. */
   setupRecheck?: string;
+  /** The step that stopped the task's own setup (its number, command, how it ended and the scrubbed end of its output), so a person needs no special access to see why. Absent unless the setup did not finish. */
+  setupFailure?: SetupFailureView;
   /** ENVREC: the Environment of each repository the task started with: the revision it used, or why none (`not_set_up`, `unreadable`, `address_changed`). Absent on a task that started before the Environment existed. */
   environment?: Array<{ repo: string; state: string; revision?: number }>;
   feature?: { id: string; name: string; source: string } | null;
@@ -137,6 +140,7 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
     ...(derived.failure === undefined ? {} : { failure: derived.failure }),
     operations: operations.map(operationViewOf),
     ...(setupRecheck === undefined ? {} : { setupRecheck }),
+    ...setupFailureField(task),
     ...(task.environmentPin === undefined ? {} : { environment: task.environmentPin.map((pin) => ({ repo: pin.repo, state: pin.state, ...(pin.revision === undefined ? {} : { revision: pin.revision }) })) }),
     ...(assignment === undefined ? {} : { feature: assignment.featureId === null || featureRecord === undefined ? null : { id: featureRecord.id, name: featureRecord.name, source: assignment.source } }),
   };
