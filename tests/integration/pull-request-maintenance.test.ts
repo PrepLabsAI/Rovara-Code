@@ -885,6 +885,8 @@ async function createFixture(action: "append" | "sync", remoteName = "remote.git
     schemaVersion: 2,
     projectName: "demo",
     projectRevision: 1,
+    // The machine that prepared the workspace: a manifest with no arch reads as another kind of machine (an x64 runner refuses it).
+    arch: process.arch,
     environmentDigest: `registry.example.test/worker@sha256:${"a".repeat(64)}`,
     repositories: [{
       name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: preparedCommit,
