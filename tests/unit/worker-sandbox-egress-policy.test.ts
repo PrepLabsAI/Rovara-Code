@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { EGRESS_OPEN_HEARTBEAT_MS, EGRESS_OPEN_MAX_MS, parsePolicyFile, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
 import {
-  EGRESS_POLICY_DIRECTORY, EGRESS_POLICY_FILE, EGRESS_POLICY_WRITE_FAILED, EGRESS_SWITCH_SETTLE_MS, EGRESS_GATEWAY_CONTAINER, EgressPolicyKeeper, combineEgressPolicies, egressPolicyOf, listSandboxNetworkMembers, withEgressPolicy, type SandboxMember,
+  EGRESS_POLICY_DIRECTORY, EGRESS_POLICY_FILE, EGRESS_POLICY_WRITE_FAILED, EGRESS_SWITCH_SETTLE_MS, EgressPolicyKeeper, combineEgressPolicies, egressPolicyOf, listSandboxNetworkMembers, withEgressPolicy, type SandboxMember,
 } from "../../packages/worker/src/sandbox-egress-policy.js";
+import { pinEgressGateway, resetPinnedEgressGatewayForTest } from "../../packages/worker/src/workspace-containers.js";
 
 const dirs: string[] = [];
 afterAll(async () => { while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true }); });
@@ -257,7 +258,7 @@ describe("the open lease (round 2, F2)", () => {
 describe("the open phase refuses to open while a container that is not the Get ready run's is on the sandbox network (owner guard, PER-SANDBOX-POOLING-DESIGN)", () => {
   const WORKSPACE = "11111111-1111-4111-8111-111111111111";
   /** A keeper whose sandbox network, clock and heartbeat the test moves. */
-  async function guarded(members: { current: SandboxMember[] | Error }) {
+  async function guarded(members: { current: SandboxMember[] | Error }, gatewayId: string | null = GATEWAY_ID) {
     const directory = await folder();
     const clock = { now: NOW };
     const fired: Array<() => void> = [];
@@ -266,6 +267,7 @@ describe("the open phase refuses to open while a container that is not the Get r
     const keeper = new EgressPolicyKeeper({
       environment: GATEWAY, directory, now: () => clock.now, settle: async (ms) => { settled.push(ms); },
       timer: { start(run) { fired.push(run); return () => { fired.splice(fired.indexOf(run), 1); }; } },
+      gatewayId: () => gatewayId ?? undefined,
       sandboxMembers: async () => { asked += 1; if (members.current instanceof Error) throw members.current; return members.current; },
     });
     const file = join(directory, "egress-policy.json");
@@ -274,6 +276,9 @@ describe("the open phase refuses to open while a container that is not the Get r
     return { keeper, policy, renew, clock, fired, settled, asked: () => asked };
   }
   const member = (name: string, task: string, createdMs: number | undefined): SandboxMember => ({ id: `id-${name}`, name, task, createdMs });
+  /** The real gateway as the pin saw it: the pinned full ID, the creation label and the exact name. */
+  const GATEWAY_ID = "f".repeat(64);
+  const gateway = (overrides: Partial<SandboxMember> = {}): SandboxMember => ({ id: GATEWAY_ID, name: "rovara-egw", task: "", createdMs: NOW - 9_999_999, gatewayLabel: "gateway", ...overrides });
   const ready = (n: number) => ({ ...invocation("prepare", n, { phase: "open", hosts: ["tools.example.org"] }), workspaceId: WORKSPACE });
 
   it("a dev container an earlier invocation left (no label of a running invocation, created before the run began) keeps the machine restricted, with the project's hosts", async () => {
@@ -285,11 +290,68 @@ describe("the open phase refuses to open while a container that is not the Get r
   });
 
   it("the gateway, a sandbox labelled with a running operation (and not older than the run), and a container the run created after it began do not count", async () => {
-    const members = { current: [member(EGRESS_GATEWAY_CONTAINER, "", NOW - 9_999_999), member("agentx-task-x", id(1), undefined), member("agentx-task-y", id(1), NOW + 500), member("devcontainer-new", "", NOW + 1000)] as SandboxMember[] | Error };
+    const members = { current: [gateway(), member("agentx-task-x", id(1), undefined), member("agentx-task-y", id(1), NOW + 500), member("devcontainer-new", "", NOW + 1000)] as SandboxMember[] | Error };
     const h = await guarded(members);
     const end = await h.keeper.begin(ready(1));
     expect((await h.policy()).phase).toBe("open");
     await end();
+  });
+
+  describe("the gateway is the container the worker pinned at boot, never one that only has its name (EGW-ISOWN-1202)", () => {
+    const opens = async (members: SandboxMember[], gatewayId?: string | null) => {
+      const h = await guarded({ current: members }, gatewayId);
+      const end = await h.keeper.begin(ready(1));
+      const phase = (await h.policy()).phase;
+      await end();
+      return phase;
+    };
+    const old = (overrides: Partial<SandboxMember>): SandboxMember => ({ id: "b".repeat(64), name: "rovara-egw", task: "", createdMs: NOW - 3_600_000, ...overrides });
+
+    it("a container made by a task with the gateway's name alone is foreign: the machine stays restricted", async () => {
+      expect(await opens([old({})])).toBe("restricted");
+      expect(await opens([gateway({ id: "b".repeat(64), gatewayLabel: "" })])).toBe("restricted");
+    });
+
+    it("the name and the label with another ID are foreign (the label can be copied; the pinned ID cannot)", async () => {
+      expect(await opens([old({ gatewayLabel: "gateway" })])).toBe("restricted");
+      expect(await opens([gateway(), old({ gatewayLabel: "gateway" })])).toBe("restricted");
+    });
+
+    it("the pinned ID with a wrong label or a wrong name is foreign", async () => {
+      expect(await opens([gateway({ gatewayLabel: "" })])).toBe("restricted");
+      expect(await opens([gateway({ gatewayLabel: "other" })])).toBe("restricted");
+      expect(await opens([gateway({ name: "rovara-egw-2" })])).toBe("restricted");
+      expect(await opens([gateway({ name: "rovara-egw,other" })])).toBe("restricted");
+    });
+
+    it("the real pinned gateway (ID, label and name) does not count against opening", async () => {
+      expect(await opens([gateway()])).toBe("open");
+    });
+
+    it("production wiring: a keeper built without the test seam reads the ID the worker pinned at boot (no pin: restricted; the pinned gateway: open; a same-name look-alike: restricted)", async () => {
+      const real = { id: GATEWAY_ID, names: ["/rovara-egw"], labels: { "rovara.sandbox-egress": "gateway" }, state: "running", networks: ["rovara-snet", "rovara-xnet"] };
+      const docker = { listContainers: async () => [real], removeContainer: async () => undefined };
+      const run = async (members: SandboxMember[]): Promise<string> => {
+        const directory = await folder();
+        const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory, now: () => NOW, settle: async () => undefined, timer: { start() { return () => undefined; } }, sandboxMembers: async () => members });
+        const end = await keeper.begin(ready(1));
+        const phase = parsePolicyFile(await readFile(join(directory, "egress-policy.json"), "utf8"), NOW).phase;
+        await end();
+        return phase;
+      };
+      resetPinnedEgressGatewayForTest();
+      try {
+        expect(await run([gateway()])).toBe("restricted");
+        await pinEgressGateway({ docker, innerNetwork: "rovara-snet", outerNetwork: "rovara-xnet" });
+        expect(await run([gateway()])).toBe("open");
+        expect(await run([gateway({ id: "b".repeat(64), createdMs: NOW - 3_600_000 })])).toBe("restricted");
+      } finally { resetPinnedEgressGatewayForTest(); }
+    });
+
+    it("no pin (the worker could not read the gateway at boot): even the real gateway is not trusted, so the machine stays restricted (fail closed)", async () => {
+      expect(await opens([gateway()], null)).toBe("restricted");
+      expect(await opens([old({ gatewayLabel: "gateway" })], null)).toBe("restricted");
+    });
   });
 
   it("N1: a sandbox of an earlier invocation of the SAME workspace (it carries the workspace id) is a leftover, and so is an old container that claims a running operation id", async () => {
@@ -360,12 +422,13 @@ describe("the open phase refuses to open while a container that is not the Get r
     const calls: string[][] = [];
     const docker = { async run(args: readonly string[]) {
       calls.push([...args]);
-      if (args[0] === "ps") return { exitCode: 0, stdout: "aaa\trovara-egw\t\nbbb\tdevcontainer-x\t\nccc\tagentx-task-y\tabc\n", stderr: "" };
+      if (args[0] === "ps") return { exitCode: 0, stdout: "aaa\trovara-egw\t\tgateway\nbbb\tdevcontainer-x\t\t\nccc\tagentx-task-y\tabc\t\n", stderr: "" };
       return { exitCode: 0, stdout: "aaa\t2026-11-30T10:00:00.000000000Z\nbbb\t2026-11-30T11:00:00.000000000Z\nccc\tnot a time\n", stderr: "" };
     } } as never;
     const listed = await listSandboxNetworkMembers(docker, "rovara-snet");
     expect(calls[0]).toEqual(expect.arrayContaining(["--filter", "network=rovara-snet"]));
-    expect(listed.map((entry) => [entry.name, entry.task, entry.createdMs])).toEqual([["rovara-egw", "", Date.parse("2026-11-30T10:00:00Z")], ["devcontainer-x", "", Date.parse("2026-11-30T11:00:00Z")], ["agentx-task-y", "abc", undefined]]);
+    expect(calls[0]!.join(" ")).toContain('{{.Label "rovara.sandbox-egress"}}');
+    expect(listed.map((entry) => [entry.id, entry.name, entry.task, entry.gatewayLabel, entry.createdMs])).toEqual([["aaa", "rovara-egw", "", "gateway", Date.parse("2026-11-30T10:00:00Z")], ["bbb", "devcontainer-x", "", "", Date.parse("2026-11-30T11:00:00Z")], ["ccc", "agentx-task-y", "abc", "", undefined]]);
     const failing = { async run() { return { exitCode: 1, stdout: "", stderr: "no" }; } };
     await expect(listSandboxNetworkMembers(failing as never, "rovara-snet")).rejects.toThrow();
   });
