@@ -169,4 +169,4 @@ export async function setupPullRequestLineOf(deps: EvidenceReader, project: stri
 }
 
 /** What the task's own preparation could not do with the project's setup (W-PREP), beside the re-check's line for the same "Test setup" section. */
-export { prepareLinesOf, setupOutcomeNotice } from "../prepare/outcome.js";
+export { prepareLinesOf, setupFailureOf, setupOutcomeNotice } from "../prepare/outcome.js";

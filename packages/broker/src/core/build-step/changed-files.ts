@@ -1,5 +1,4 @@
-import { prepareLinesOf, setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
-import { setupFailureOf } from "../prepare/outcome.js";
+import { prepareLinesOf, setupFailureOf, setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L12: the files the checked code changes, for the pull request's description and the risk it shows.
 //
