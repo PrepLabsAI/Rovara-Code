@@ -7,9 +7,11 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { DynamoPriceSnapshotStore } from "../../packages/model-gateway/src/dynamo-prices.js";
 import { GATEWAY_LEDGER_INDEXES } from "../../packages/model-gateway/src/deploy.js";
+import { ensureLocalImage } from "../support/ci-images.js";
+import { DYNAMODB_LOCAL_IMAGE, DYNAMODB_LOCAL_PINNED } from "../support/dynamodb-local-image.js";
 import { runMeterConformance, runMeterDeadlineConformance } from "../../packages/model-gateway/src/meter.js";
 
-const IMAGE = "amazon/dynamodb-local:2.6.1";
+const IMAGE = DYNAMODB_LOCAL_IMAGE;
 const docker = (() => { try { execFileSync("docker", ["info"], { stdio: "ignore" }); return true; } catch { return false; } })();
 if (!docker) console.warn("model-gateway-dynamodb-local.test.ts: Docker isn't running, so the gateway's DynamoDB adapters are not tested on DynamoDB Local here.");
 
@@ -35,11 +37,13 @@ describe.skipIf(!docker)("gateway DynamoDB adapters on DynamoDB Local", () => {
   }
 
   beforeAll(async () => {
-    container = execFileSync("docker", ["run", "-d", "--rm", "-p", "127.0.0.1::8000", IMAGE, "-jar", "DynamoDBLocal.jar", "-inMemory"], { encoding: "utf8" }).trim();
+    // Pulled before `docker run`, with a bounded retry and a digest check (CI has already pulled it from the GHCR mirror and tagged the alias; the run itself never pulls).
+    await ensureLocalImage(IMAGE, DYNAMODB_LOCAL_PINNED);
+    container = execFileSync("docker", ["run", "-d", "--rm", "-p", "127.0.0.1::8000", "--pull=never", IMAGE, "-jar", "DynamoDBLocal.jar", "-inMemory"], { encoding: "utf8" }).trim();
     const port = execFileSync("docker", ["port", container, "8000/tcp"], { encoding: "utf8" }).trim().split(":").at(-1)!;
     endpoint = `http://127.0.0.1:${port}/`;
     for (let i = 0; i < 50; i++) { try { await fetch(endpoint); break; } catch { await new Promise((resolve) => setTimeout(resolve, 200)); } }
-  }, 60_000);
+  }, 180_000);
   afterAll(() => { if (container !== "") execFileSync("docker", ["rm", "-f", container], { stdio: "ignore" }); });
 
   it("the meter passes its contract and its deadline contract on the real expression engine", async () => {

@@ -3,9 +3,16 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isSecretPath, secretSafeFileTools } from "../../packages/worker/src/wiki-secret-tools.js";
+import { installPiToolStandIns } from "../support/pi-tool-stand-ins.js";
+
+// Pi's `find` and `grep` run `fd` and `rg`, and download them from GitHub when they are missing (a slow or refused download failed this file; a CI runner has neither). Small stand-ins
+// go first on the PATH and PI_OFFLINE is set, so the test needs no network and no installed tool; the filter under test sees what the real tools print (tests/support/pi-tool-stand-ins.ts).
+let restore: () => Promise<void> = async () => undefined;
+beforeAll(async () => { restore = await installPiToolStandIns(); });
+afterAll(async () => { await restore(); });
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });

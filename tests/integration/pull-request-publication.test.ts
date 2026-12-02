@@ -1715,6 +1715,8 @@ async function createFixture(
     schemaVersion: 2,
     projectName: "demo",
     projectRevision: 1,
+    // The machine that prepared the workspace: a manifest with no arch reads as another kind of machine (an x64 runner refuses it).
+    arch: process.arch,
     // A manifest written before the environment pin was removed still carries it.
     environmentDigest: `registry.example.test/worker@sha256:${"a".repeat(64)}`,
     repositories: [{

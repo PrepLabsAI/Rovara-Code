@@ -24,7 +24,8 @@
 //   scan-bypass     an inline allow comment for gitleaks, or a gitleaks config / ignore file (they would switch the secret scan off)
 //   guard-files     an edit to the guard itself, its tests, or the CI workflow that runs it (the controller reviews those by hand;
 //                   the guard's own lane passes --allow-guard-edits)
-//   secret          anything gitleaks finds in the range
+//   secret          anything gitleaks finds in the range, and every AWS access key id shape (AKIA/ASIA + 16 of A-Z2-7) on an added line whatever its entropy (gitleaks skips a regular-looking key),
+//                   except the explicit placeholder list PLACEHOLDER_ACCESS_KEYS
 //   accepted-stale  an entry of the accepted-findings list whose file the range itself changes or removes (the list must not rot where the range works)
 //
 // Already-public history (--public-base refs/remotes/origin/mainline, the only value it takes; CI passes it on the strict pull request run. A short name could resolve to a tag and a local branch could hold unpushed commits): a commit of the range that is reachable from
@@ -906,6 +907,37 @@ export function splitNameFindings(lines: readonly string[], names: NameSource = 
   return [...found];
 }
 
+/** An AWS access key id by shape: AKIA (long-term) or ASIA (temporary) and sixteen of A-Z, 2-7, not part of a longer run of letters or digits. */
+const ACCESS_KEY_SHAPE = /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z2-7]{16}(?![A-Za-z0-9])/g;
+
+/**
+ * The key-shaped strings that are known placeholders (AWS's own documentation example, and the alphabet-run fixtures this repository's tests and docs carry). An EXPLICIT list, reviewed by
+ * hand and matched exactly: nothing is allowed by looking random or not. A new placeholder is added here in a reviewed change (the guard's own lane, --allow-guard-edits).
+ */
+export const PLACEHOLDER_ACCESS_KEYS: ReadonlySet<string> = new Set([
+  // Written in two pieces: the guard's own source is scanned too, and the alphabet-run one is a key shape the secret scan would report.
+  join("AK", "IA", "IOSFODNN7EXAMPLE"),
+  join("AS", "IA", "IOSFODNN7EXAMPLE"),
+  join("AK", "IA", "ABCDEFGHIJKLMNOP"),
+]);
+
+/**
+ * Every AWS access key id shape on one line, whatever its entropy (gitleaks's own rule skips a key whose characters look too regular, and a real key can be that regular: about one in
+ * three thousand). Labels only, never the text; a placeholder on the list is not reported.
+ */
+export function accessKeyFindings(raw: string): string[] {
+  const out: string[] = [];
+  for (const match of foldToAscii(raw).matchAll(ACCESS_KEY_SHAPE)) {
+    if (!PLACEHOLDER_ACCESS_KEYS.has(match[0])) out.push("an AWS access key id (the AKIA/ASIA shape, whatever its entropy)");
+  }
+  return out;
+}
+
+/** Reports the access-key shapes of a line's texts (the raw one and the cleaned one) as `secret` findings. */
+function addAccessKeyFindings(add: (finding: Finding) => void, file: string, line: number, texts: string[]): void {
+  for (const detail of new Set(texts.flatMap(accessKeyFindings))) add({ rule: "secret", file, line, detail });
+}
+
 /** What on one added line must not reach the public repository. Labels only, never the text. */
 export function lineFindings(raw: string, names: NameSource = DEFAULT_NAMES): string[] {
   const line = foldToAscii(raw);
@@ -1274,6 +1306,7 @@ function scanChange(collector: Collector, input: ScanInput): void {
     if (raw !== text) for (const detail of lineFindings(raw, collector.names)) add({ rule: "private-name", file, line, detail });
     for (const detail of lineFindings(text, collector.names)) add({ rule: "private-name", file, line, detail });
     if (INLINE_ALLOW.test(text)) add({ rule: "scan-bypass", file, line, detail: "an inline allow comment for gitleaks" });
+    addAccessKeyFindings(add, file, line, [raw, text]);
     // Every line of an import is checked in the added text too, so an import added and later removed is still caught.
     if (codeLike.has(file)) {
       for (const finding of importFindings(file, text, collector.names, true)) add({ ...finding, line });
@@ -1296,6 +1329,7 @@ function scanChange(collector: Collector, input: ScanInput): void {
     const header = git(cwd, ["log", "-1", "--format=%an%n%ae%n%cn%n%ce%n%B", input.commit]).split("\n");
     header.forEach((text, index) => {
       for (const detail of lineFindings(text, collector.names)) add({ rule: "private-name", file: "(commit message or author)", line: index + 1, detail });
+      addAccessKeyFindings(add, "(commit message or author)", index + 1, [text]);
     });
     for (const detail of splitNameFindings(header.slice(4), collector.names)) add({ rule: "private-name", file: "(commit message or author)", line: 1, detail: `${detail} (split over lines)` });
   }

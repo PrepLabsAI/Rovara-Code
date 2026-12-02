@@ -136,6 +136,20 @@ const control=async(host)=>{let last;for(let i=1;i<=attempts;i++){try{return awa
   console.error('${RAW_IP_CONTROL_LOG_PREFIX} attempt '+i+'/'+attempts+' '+e.message+(i<attempts?'; retrying':'; giving up'));
   if(i<attempts)await new Promise((r)=>setTimeout(r,${String(gapMs)}))}}throw last};
 Promise.all(hosts.map(control)).then(a=>console.log(JSON.stringify(a))).catch(e=>{console.error(e.message);process.exit(1)});`;
+/**
+ * The POSITIVE control on the control network (the path the sandbox's blocked probes are compared with): run it up to `attempts` times, each with its own 4-8 s connect, and stop at the
+ * first run whose output is the expected one. A single connect to a public address on a shared runner can time out on a slow moment (seen in #1408); every failed run is logged, and the last
+ * run is returned when none matched, so the caller's own assertion still fails with the real output. It only ever retries the control: the sandbox-side assertions are never retried.
+ */
+async function onBridgeUntil(script: string, expected: RegExp, attempts = 3): Promise<Awaited<ReturnType<typeof onBridge>>> {
+  let last = await onBridge(script);
+  for (let attempt = 1; attempt < attempts && !expected.test(last.stdout.trim()); attempt += 1) {
+    console.error(`[control retry] attempt ${String(attempt)}/${String(attempts)} gave ${JSON.stringify(last.stdout.trim())} ${last.stderr.trim()}; retrying`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    last = await onBridge(script);
+  }
+  return last;
+}
 const lookupOutcome = (name: string): string => `require('dns').lookup(${JSON.stringify(name)},{family:4},(e,a)=>{console.log(e?e.code:a);process.exit(0)});`;
 const httpsOutcome = (url: string): string => `
 const https=require('https');const r=https.get(${JSON.stringify(url)},{timeout:8000,rejectUnauthorized:false,headers:{accept:'application/dns-json'}},res=>{console.log('status '+res.statusCode);res.resume();res.on('end',()=>process.exit(0))});
@@ -324,7 +338,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   }, 120_000);
 
   it("a raw-IP HTTPS connection fails from a sandbox though it works from a container on the default bridge", async () => {
-    const control = await onBridge(connectOutcome("1.1.1.1", 443));
+    const control = await onBridgeUntil(connectOutcome("1.1.1.1", 443), /^open$/u);
     expect(control.stdout.trim(), `control: ${control.stderr}`).toBe("open");
     for (const address of ["1.1.1.1", "8.8.8.8", "140.82.112.4"]) {
       const result = await sandbox(connectOutcome(address, 443));
@@ -333,7 +347,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   }, 120_000);
 
   it("DNS-over-HTTPS by address fails from a sandbox (the resolver bypass), though it answers from the default bridge", async () => {
-    const control = await onBridge(httpsOutcome("https://1.1.1.1/dns-query?name=example.com&type=A"));
+    const control = await onBridgeUntil(httpsOutcome("https://1.1.1.1/dns-query?name=example.com&type=A"), /^status \d{3}$/u);
     expect(control.stdout.trim(), `control: ${control.stderr}`).toMatch(/^status \d{3}$/u);
     const blocked = await sandbox(httpsOutcome("https://1.1.1.1/dns-query?name=example.com&type=A"));
     expect(blocked.stdout.trim(), blocked.stderr).toMatch(/^error (ENETUNREACH|EHOSTUNREACH)$|^timeout$/u);
@@ -407,7 +421,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
 
   // ---- Lane L4-NETG2 (DEC 254zzz90) ----
   it("docker0 and a left-over agentx-task bridge cannot forward (the stage's walls), though an ordinary user bridge can", async () => {
-    const control = await onBridge(connectOutcome("1.1.1.1", 443));
+    const control = await onBridgeUntil(connectOutcome("1.1.1.1", 443), /^open$/u);
     expect(control.stdout.trim(), `control: ${control.stderr}`).toBe("open");
     const onDefaultBridge = await docker("run", "--rm", "--pull=never", "--network", "bridge", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000", APP_NODE_IMAGE, "node", "-e", connectOutcome("1.1.1.1", 443));
     expect(onDefaultBridge.stdout.trim(), onDefaultBridge.stderr).toMatch(/^(timeout|ENETUNREACH|EHOSTUNREACH)$/u);
@@ -470,7 +484,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
       await from(rvb, connectOutcome(rvbHelper, 80));
       expect(await rulePackets(), "same-bridge port 80 must not meet the rvb port-80 rule").toBe(before);
       // rvb* to a public address on port 80: dropped by the rule (the control, an ordinary user bridge, reaches it).
-      const control = await onBridge(connectOutcome("1.1.1.1", 80));
+      const control = await onBridgeUntil(connectOutcome("1.1.1.1", 80), /^open$/u);
       expect(control.stdout.trim(), `control: ${control.stderr}`).toBe("open");
       const leaving = await from(rvb, connectOutcome("1.1.1.1", 80));
       expect(leaving.stdout.trim(), leaving.stderr).toMatch(/^(timeout|ENETUNREACH|EHOSTUNREACH)$/u);

@@ -176,7 +176,7 @@ describe("web/API runtime qualification", () => {
     const base = { evidenceRoot, runProbe: runner.runProbe };
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now, { profileId: "linux-x64-docker-v1" }), environment: fakeLinuxEnvironment(now) })).rejects.toThrow(/not the web\/API runtime profile/);
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { platform: "darwin" }) })).rejects.toThrow(/does not match this actual host/);
-    await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { arch: "x64" }) })).rejects.toThrow(/does not match this actual host/);
+    await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { arch: "arm64" }) })).rejects.toThrow(/does not match this actual host/);
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { nodeVersion: "v22.23.1" }) })).rejects.toThrow(/Node v22.23.2/);
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { assertHostIdentity: () => { throw new Error("wrong worker identity"); } }) })).rejects.toThrow(/wrong worker identity/);
     expect(runner.calls).toEqual([]);
@@ -233,33 +233,33 @@ describe("web/API qualification oracle and proposal", () => {
     expect(WebApiRuntimeInstallProposalSchema.safeParse({ ...result, probes: result.probes.slice(0, 12) }).success).toBe(false);
     expect(WebApiRuntimeInstallProposalSchema.safeParse({ ...result, probes: result.probes.slice(0, 13) }).success).toBe(false);
     expect(WebApiRuntimeInstallProposalSchema.safeParse({ ...result, probes: [...result.probes].reverse() }).success).toBe(false);
-    expect(WebApiRuntimeInstallProposalSchema.safeParse({ ...result, runnerToolchain: { ...result.runnerToolchain, arch: "x64" } }).success).toBe(false);
+    expect(WebApiRuntimeInstallProposalSchema.safeParse({ ...result, runnerToolchain: { ...result.runnerToolchain, arch: "arm64" } }).success).toBe(false);
   });
 });
 
 describe("the web/API profile ids and the architecture each one names", () => {
   const issues = (proposal: unknown) => { const parsed = WebApiRuntimeInstallProposalSchema.safeParse(proposal); return parsed.success ? "parsed" : JSON.stringify(parsed.error.issues); };
 
-  it("names the x64 profile for an x64 runner, and refuses an x64 id with an ARM runner", async () => {
+  it("names the x64 profile for an x64 runner, and refuses it with an arm64 runner", async () => {
     const { result } = await qualify();
-    const x64Challenge = { ...result.challenge, profileId: "linux-x64-web-api-v1" as const };
-    expect(issues({ ...result, profileId: "linux-x64-web-api-v1", challenge: x64Challenge })).toContain("only on a Linux host of the profile's architecture");
-    // On an x64 runner the same x64 id passes both pairing rules (other evidence of this ARM fixture still refuses it, for its own reasons).
-    const x64Runner = { runnerToolchain: { ...result.runnerToolchain, arch: "x64" as const }, runnerEnvironment: { ...result.runnerEnvironment, arch: "x64" } };
-    const onX64 = issues({ ...result, ...x64Runner, profileId: "linux-x64-web-api-v1", challenge: x64Challenge });
-    expect(onX64).not.toContain("only on a Linux host of the profile's architecture");
+    // The fixture is the x64 runner every Rovara machine is: it passes both pairing rules.
+    const onX64 = issues(result);
+    expect(onX64).not.toContain("qualifies only on a Linux x64 host");
     expect(onX64).not.toContain("challenge profile must be the web/API runtime profile");
+    // The same proposal from an arm64 runner (toolchain and environment both) is refused for the architecture.
+    const arm64Runner = { runnerToolchain: { ...result.runnerToolchain, arch: "arm64" as const }, runnerEnvironment: { ...result.runnerEnvironment, arch: "arm64" } };
+    expect(issues({ ...result, ...arm64Runner })).toContain("qualifies only on a Linux x64 host");
   });
 
-  it("refuses a proposal whose challenge names a different profile than the proposal, in either direction", async () => {
+  it("refuses a proposal whose profile is not the web/API one, and one whose challenge names a different profile", async () => {
     const { result } = await qualify();
-    expect(issues({ ...result, profileId: "linux-x64-web-api-v1" })).toContain("challenge profile must be the web/API runtime profile");
-    expect(issues({ ...result, challenge: { ...result.challenge, profileId: "linux-x64-web-api-v1" } })).toContain("challenge profile must be the web/API runtime profile");
+    expect(issues({ ...result, profileId: "linux-x64-docker-v1" })).toContain("profileId");
+    expect(issues({ ...result, challenge: { ...result.challenge, profileId: "linux-x64-docker-v1" } })).toContain("challenge profile must be the web/API runtime profile");
   });
 
-  it("keeps the ARM profile on an ARM runner: an x64 runner is refused", async () => {
+  it("keeps the x64 profile on an x64 runner: an arm64 runner is refused", async () => {
     const { result } = await qualify();
-    expect(issues({ ...result, runnerToolchain: { ...result.runnerToolchain, arch: "x64" } })).toContain("only on a Linux host of the profile's architecture");
+    expect(issues({ ...result, runnerToolchain: { ...result.runnerToolchain, arch: "arm64" } })).toContain("qualifies only on a Linux x64 host");
   });
 });
 

@@ -87,7 +87,8 @@ describe("CI runs on code/next and checks the port there (docs/porting.md), and 
   it("gives no other job a secret or a wider permission than before", async () => {
     const source = await readFile(".github/workflows/ci.yml", "utf8");
     // X86 PR-2: the worker-image job logs in to the GHCR mirror with the workflow's own read-only token (packages: read), the same use the build jobs already make; no other secret.
-    expect([...source.matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1])).toEqual(["GITHUB_TOKEN", "GITHUB_TOKEN"]);
+    // The test shards do the same to pull DynamoDB Local from the mirror rather than anonymously from Docker Hub (packages: read, the pull step only).
+    expect([...source.matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1])).toEqual(["GITHUB_TOKEN", "GITHUB_TOKEN", "GITHUB_TOKEN"]);
   });
 
   it("plans the device emulator job like linux-runtime, keeps it out of the local gate until its first run has been read, and gives it no secret, no token and no permission beyond the workflow's contents: read (DEC 248)", async () => {

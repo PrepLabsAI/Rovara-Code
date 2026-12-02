@@ -74,12 +74,13 @@ bake() {
 
 verify() {
   local ref
-  REFS=$(image_refs)
   [[ $(uname -m) == x86_64 ]] || die "not an x86_64 machine"
   [[ -f $SEED/.complete ]] || die "the seed is not complete"
   grep -q '^exclude=kernel' /etc/dnf/dnf.conf || die "the kernel is not excluded from dnf"
   [[ ! -e /root/.docker/config.json && ! -e /root/.aws ]] || die "a registry login or AWS credential is left in the image"
   ! compgen -G '/home/*/.docker/config.json' >/dev/null || die "a registry login is left in the image"
+  # After the leftover check, never before it: the aws CLI itself creates /root/.aws/cli/cache/session.db on every run, so an aws call here would make a clean image look dirty.
+  REFS=$(image_refs)
   # The seed was baked from the settings as they are now: a release that landed during the bake makes this image the wrong one.
   local baked wanted
   baked=$(sed -n 's/.*"images":\[\(.*\)\].*/\1/p' "$SEED/manifest.json")
