@@ -41,6 +41,7 @@ describe("a call on Rovara AI (the default source) or one whose source is not kn
     expect(message.errorMessage).toBe(CUT_BEFORE_ANSWER_WORDS);
     expect(asked()).toBe(2);
     expect(new Set(calls).size).toBe(1);
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -53,6 +54,7 @@ describe("Rovara's own Bedrock is never sent again", () => {
     // The runtime's own key and the call's: no third ask, so no second send.
     expect(asked()).toBe(2);
     expect(new Set(calls).size).toBe(1);
+    expect(calls).toHaveLength(1);
   });
 
   it("a call that got a status keeps its ordinary words", { timeout: 30_000 }, async () => {
@@ -73,13 +75,16 @@ describe("a call the gateway cut at the end of its run price (the company's own 
     // The first ask is the runtime's own, the second the call's (cut), the third the retry's.
     expect(asked()).toBe(3);
     expect(calls.some((key) => key.includes("key-3"))).toBe(true);
+    // Exactly two sends on the wire: the cut one and the retry (no transport-level resend hides behind the key count).
+    expect(calls).toHaveLength(2);
   });
 
   it("is tried once and no more: a second cut ends the call as before", { timeout: 60_000 }, async () => {
-    const { configured, model, asked } = await runtime(() => { throw new TypeError("fetch failed"); });
+    const { configured, model, asked, calls } = await runtime(() => { throw new TypeError("fetch failed"); });
     const message = await configured.completeSimple(model, context, {});
     expect(message.stopReason).toBe("error");
     expect(asked()).toBe(3);
+    expect(calls).toHaveLength(2);
   });
 
   it("is not tried again when the gateway answered with a status", { timeout: 30_000 }, async () => {
