@@ -56,6 +56,18 @@ describe("the tool list (FR-027, FR-028, SC-010)", () => {
     }
   });
 
+  it("says a task's estimate in the shared money words: the same phrase the plan card and Start use, two places each (PRICING-REVIEW-1202 PR2)", async () => {
+    const mcp = await connect({ getTask: async () => view("SUCCEEDED", { runEstimate: { lowUsd: 0.5, highUsd: 2, runLimitUsd: 4, stopAtUsd: 4, basis: "default", samples: 0 } }) });
+    try {
+      await mcp.listTools();
+      const result = await mcp.callTool({ name: "agentx_get_task", arguments: { task_id: TASK } });
+      expect(result.isError, text(result)).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({ run_estimate: { cost: "about $0.50 to $2.00", low_usd: 0.5, high_usd: 2 } });
+    } finally {
+      await mcp.close();
+    }
+  });
+
 });
 
 describe("tool errors (FR-049, ruling F3)", () => {

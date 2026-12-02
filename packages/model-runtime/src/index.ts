@@ -6,7 +6,7 @@ import { gatewayModelCost } from "./gateway-cost.js";
 export { ROUTE_PROVIDER };
 import { TRANSPORTS, carriesUnsignedReasoning, requestCompat } from "./transport.js";
 import { TOOL_DECLARATIONS_MISSING_WORDS, toolBlocksWithoutTools } from "./tool-history.js";
-import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker, budgetOverOfProxyBody, budgetScopeOfProxyBody, modelNotAllowedMarker, type ModelBudgetScope } from "./budget.js";
+import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker, budgetFiguresOfProxyBody, budgetOverOfProxyBody, budgetScopeOfProxyBody, modelNotAllowedMarker, type ModelBudgetScope, type TaskFiguresRead } from "./budget.js";
 export { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedFromMarker, modelNotAllowedFromMarker, type ModelBudgetScope } from "./budget.js";
 import { markFailedBeforeResponse } from "./failed-before-response.js";
 export { MODEL_CALL_FAILED_BEFORE_RESPONSE, failedBeforeResponse, type FailedBeforeResponse } from "./failed-before-response.js";
@@ -470,6 +470,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let exhausted: ModelBudgetScope | undefined;
   // By how much the call passed that limit, when the gateway said so (a call on the customer's own key is checked after it runs).
   let exhaustedOver: number | undefined;
+  let exhaustedFigures: TaskFiguresRead | undefined;
   let refusal: ChatGptFallbackReason | undefined;
   // Set when the model proxy answered 403 because Amazon Bedrock refused the model for this account (not a key or permission problem): the error then says so in its own fixed words.
   let notEnabled = false;
@@ -495,7 +496,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
     if (!response.ok) failureStatus = response.status;
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
-    if (response.status === 422) ({ scope: exhausted, over: exhaustedOver } = await readBudgetRefusal(response, exhausted, exhaustedOver));
+    if (response.status === 422) ({ scope: exhausted, over: exhaustedOver, figures: exhaustedFigures } = await readBudgetRefusal(response, exhausted, exhaustedOver, exhaustedFigures));
     // A ChatGPT refusal is told apart by its body, which is read here and never kept, logged or shown.
     if (!response.ok && plan?.fallback !== undefined) refusal = chatGptRefusal(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536));
     // DR-KEY-1 (B): the model proxy's 403 body is read (matched, never kept) to tell a model the account cannot use from a refused key.
@@ -602,7 +603,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         started = true;
         if (event.type === "error") {
           const cutBeforeAnswer = cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() !== true;
-          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver));
+          event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver, exhaustedFigures));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
         if (event.type === "done" || event.type === "error") {
@@ -624,7 +625,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     } catch (error) {
       const aborted = options?.signal?.aborted === true;
       const message: AssistantMessage = { role: "assistant", api: model.api, provider, model: model.id,
-        content: [], timestamp: Date.now(), stopReason: aborted ? "aborted" : "error", errorMessage: errorText(error instanceof ToolDeclarationsMissing ? TOOL_DECLARATIONS_MISSING_WORDS : error instanceof ModelNotAllowedError && !aborted ? modelNotAllowedMarker(error.text) : safeError(provider, aborted, failureStatus, chatgpt, exhausted ?? (error instanceof ModelBudgetExhaustedError ? error.scope : undefined), route !== undefined, notEnabled, notOffered, quotaUsedUp, overOf(exhaustedOver, error))),
+        content: [], timestamp: Date.now(), stopReason: aborted ? "aborted" : "error", errorMessage: errorText(error instanceof ToolDeclarationsMissing ? TOOL_DECLARATIONS_MISSING_WORDS : error instanceof ModelNotAllowedError && !aborted ? modelNotAllowedMarker(error.text) : safeError(provider, aborted, failureStatus, chatgpt, exhausted ?? (error instanceof ModelBudgetExhaustedError ? error.scope : undefined), route !== undefined, notEnabled, notOffered, quotaUsedUp, overOf(exhaustedOver, error), figuresOf(exhaustedFigures, error))),
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
       };
       if (!aborted && !streamBegan) markFailedBeforeResponse(message, failureStatus);
@@ -696,19 +697,25 @@ function statusDetail(provider: KeyedModelProvider, status: number | undefined):
 }
 
 /** The proxy's 422 body, read once and dropped: the limit it names and (a call checked after it ran) by how much it was passed; what an earlier refusal said stays when this one says nothing. */
-async function readBudgetRefusal(response: Response, scope: ModelBudgetScope | undefined, over: number | undefined): Promise<{ scope: ModelBudgetScope | undefined; over: number | undefined }> {
+async function readBudgetRefusal(response: Response, scope: ModelBudgetScope | undefined, over: number | undefined, figures: TaskFiguresRead | undefined): Promise<{ scope: ModelBudgetScope | undefined; over: number | undefined; figures: TaskFiguresRead | undefined }> {
   const text = (await response.clone().text().catch(() => "")).slice(0, 65_536);
-  return { scope: budgetScopeOfProxyBody(422, text) ?? scope, over: budgetOverOfProxyBody(422, text) ?? over };
+  return { scope: budgetScopeOfProxyBody(422, text) ?? scope, over: budgetOverOfProxyBody(422, text) ?? over, figures: budgetFiguresOfProxyBody(422, text) ?? figures };
 }
+/** What the task had spent and its limit: what the gateway said, else what the budget error being reported already carries. */
+const figuresOf = (figures: TaskFiguresRead | undefined, error: unknown): TaskFiguresRead | undefined => {
+  if (figures !== undefined) return figures;
+  const stop = error instanceof ModelBudgetExhaustedError ? error.stop : undefined;
+  return stop?.spentMicros === undefined || stop.limitMicros === undefined ? undefined : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros };
+};
 /** By how much the stopped call passed its limit: what the gateway said, else what the budget error being reported already carries. */
 const overOf = (over: number | undefined, error: unknown): number | undefined => over ?? (error instanceof ModelBudgetExhaustedError ? error.stop.overMicros : undefined);
 /** A diagnostic chosen from the HTTP status alone, so provider error bodies (which can echo prompts) never surface. */
-function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number): string {
+function safeError(provider: KeyedModelProvider, aborted: boolean, status?: number, chatgpt = false, exhausted?: ModelBudgetScope, routed = false, notEnabled = false, notOffered = false, quotaUsedUp = false, exhaustedOverMicros?: number, exhaustedFigures?: TaskFiguresRead): string {
   // A routed model is a company's source, whichever API it speaks: it is not named after a provider it may not be.
   const label = routed ? "Model source" : KEYED_MODEL_PROVIDERS[provider].label;
   if (aborted) return `${label} request cancelled`;
   // The proxy's budget refusal: the worker ends the task on this text (see budgetExhaustedFromMarker).
-  if (exhausted !== undefined) return budgetExhaustedMarker(exhausted, exhaustedOverMicros);
+  if (exhausted !== undefined) return budgetExhaustedMarker(exhausted, exhaustedOverMicros, exhaustedFigures);
   // A ChatGPT plan has no API key or credit balance: its refusals are the plan's.
   if (chatgpt && (status === 401 || status === 403)) return "ChatGPT request failed; the ChatGPT connection was refused, so connect ChatGPT again";
   if (chatgpt && status === 429) return "ChatGPT request failed; your ChatGPT plan's usage limit may be reached, see https://chatgpt.com/settings/usage";

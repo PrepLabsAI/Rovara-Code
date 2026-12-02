@@ -13,13 +13,17 @@
 //
 // Absent `moneyStop` (the laptop, and any install that does not wire it), Stop, close and dispatch are exactly as before.
 import { createHash } from "node:crypto";
-import { AGENTX_PROTOCOL_VERSION, CANCEL_REASON_MAX_CHARS, INDEX_EXPIRY_ATTRIBUTE, budgetExhaustedWords, change, stopSentence, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
+import { AGENTX_PROTOCOL_VERSION, CANCEL_REASON_MAX_CHARS, INDEX_EXPIRY_ATTRIBUTE, change, readStop, stopSentence, stopWords, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../callbacks.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { readTask } from "./reads.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
 import { dispatchQueueName, iso, log } from "./support.js";
+
+/** The writes that keep a spend stop's figures on the operation (the task's own limits only); none otherwise. */
+export const figureOps = (code: SpendStopCode, figures: SpendFigures | undefined): Array<ReturnType<typeof change.set>> =>
+  figures !== undefined && (code === "task_cap" || code === "project_task_cap") ? [change.set("stopSpentMicros", figures.spentMicros), change.set("stopLimitMicros", figures.limitMicros)] : [];
 
 /** The admission action asked before each model run is handed to a worker (it holds nothing). */
 export const RUN_START_ACTION = "run.start";
@@ -40,9 +44,14 @@ export const SPEND_STOP_REASON = "Stopped: this task reached its spending limit"
 export const SPEND_UNKNOWN_STOP_REASON = "Stopped: this task's spending could not be worked out";
 /** The fixed words a run's end carries: the limit it reached (the task's own, or the company's day) and what to do (lead 4 TA12), or that its spend could not be read. */
 const SPEND_STOP_LIMITS = { task_cap: "task", project_task_cap: "project_task", company_day_cap: "company_day" } as const;
-/** The typed stop of a spend stop (W-STOP): the limit the cap was. Spend that could not be read is no limit. */
-export const spendStopOf = (code: SpendStopCode): Stop | undefined => (code === "spend_unknown" ? undefined : { limit: SPEND_STOP_LIMITS[code] });
-export const spendStopReason = (code: SpendStopCode): string => (code === "spend_unknown" ? SPEND_UNKNOWN_STOP_REASON : budgetExhaustedWords(SPEND_STOP_LIMITS[code]));
+/** What a task had spent and the limit it was held to when its run was stopped (micro-dollars): the task's own limits only (PRICING-REVIEW-1202 PR2). */
+export interface SpendFigures { spentMicros: number; limitMicros: number }
+/** The figures a stopped operation kept (`stopSpentMicros`, `stopLimitMicros`), or none: both are needed, and only for the task's own limits. */
+export const figuresOf = (operation: { stopReason?: string | undefined; stopSpentMicros?: number | undefined; stopLimitMicros?: number | undefined }): SpendFigures | undefined =>
+  operation.stopSpentMicros !== undefined && operation.stopLimitMicros !== undefined && (operation.stopReason === "task_cap" || operation.stopReason === "project_task_cap") ? { spentMicros: operation.stopSpentMicros, limitMicros: operation.stopLimitMicros } : undefined;
+/** The typed stop of a spend stop (W-STOP): the limit the cap was, with the task's own figures when it has them. Spend that could not be read is no limit. */
+export const spendStopOf = (code: SpendStopCode, figures?: SpendFigures): Stop | undefined => (code === "spend_unknown" ? undefined : readStop({ limit: SPEND_STOP_LIMITS[code], ...figures }));
+export const spendStopReason = (code: SpendStopCode, figures?: SpendFigures): string => { const stop = spendStopOf(code, figures); return stop === undefined ? SPEND_UNKNOWN_STOP_REASON : stopWords(stop); };
 
 export interface MoneyStop {
   /** Accepted-close accounting: stage the immutable amount AND hold closure in the close's receipt transaction. */
@@ -102,7 +111,7 @@ export function cancelInvocation(deps: Pick<TaskFlowDeps, "callbackSigningKey">,
 }
 
 /** The words a cancel tells the worker for a run being stopped for money (its limit's words); none for any other cancel (a person's Stop, a close). */
-export const cancelReasonOf = (operation: Pick<OperationRecord, "stopReason">): string | undefined => (isSpendStopCode(operation.stopReason) ? spendStopReason(operation.stopReason) : undefined);
+export const cancelReasonOf = (operation: Pick<OperationRecord, "stopReason" | "stopSpentMicros" | "stopLimitMicros">): string | undefined => (isSpendStopCode(operation.stopReason) ? spendStopReason(operation.stopReason, figuresOf(operation)) : undefined);
 
 const EVENT_KEEP_SECONDS = 14 * 86_400;
 /** How many of the run's latest lines are looked at to tell whether the worker already said the stop's words. */
@@ -235,12 +244,12 @@ export async function endUnflushed(deps: Pick<TaskFlowDeps, "store" | "companyId
  * Stops a run at its cap (called after its usage was booked): the operation becomes CANCEL_REQUESTED with the reason, and its worker is sent a cancel. Nothing waits here (the caller is
  * the worker's own events callback). True when this asked for the stop; false when the run had already ended or was already being stopped.
  */
-export async function requestSpendStop(deps: TaskFlowDeps, operation: OperationRecord, code: SpendStopCode): Promise<boolean> {
+export async function requestSpendStop(deps: TaskFlowDeps, operation: OperationRecord, code: SpendStopCode, figures?: SpendFigures): Promise<boolean> {
   if (deps.moneyStop === undefined || !isSpendStopCode(code)) return false;
   const now = iso(deps);
   const asked = await deps.store.update({
     key: (await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).operationKey(operation.id),
-    ops: [change.set("status", "CANCEL_REQUESTED"), change.set("stopReason", code), change.set("stopRequestedAt", now), change.set("updatedAt", now)],
+    ops: [change.set("status", "CANCEL_REQUESTED"), change.set("stopReason", code), ...figureOps(code, figures), change.set("stopRequestedAt", now), change.set("updatedAt", now)],
     condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), when.eq("status", "DISPATCHING"), when.eq("status", "RUNNING"))),
   });
   if (!asked.applied) return false;
