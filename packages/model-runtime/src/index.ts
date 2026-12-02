@@ -23,7 +23,7 @@ export { classifyProviderFailure, isNetworkCode, signalPattern, BEDROCK_SIGNAL_P
 import { MODEL_QUOTA_DETAIL as QUOTA_DETAIL, RUN_PRICE_REFUSED_MESSAGE, gatewayQuotaBody, gatewayStopBody, runPriceRefusedBody } from "./provider-failure.js";
 export type { ProviderFailureFacts } from "./provider-failure.js";
 import { CHATGPT_PLAN_LIMIT_ERROR, GATEWAY_STOPS, KEYED_MODEL_PROVIDERS, isGatewayStopStatus, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, ROVARA_AI_PAUSED_MESSAGE, isRovaraAiPaused, agentXError, isClaudeAgentModel, isKeyedModelProvider, isOpenAiAgentModel, type RunPrice, type RateQuoteV1 as RateQuote, type InvocationModelRoute, type GatewayStopCode, type KeyedModelProvider, type ModelIdentifier, type ThinkingLevel } from "@agentx/contracts";
-import { InMemoryCredentialStore, createAssistantMessageEventStream, type Api, type Model, type SimpleStreamOptions, type TranscriptContext, type AssistantMessage, type AssistantMessageEventStream, type OpenAICompletionsCompat } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, createAssistantMessageEventStream, type Api, type Model, type SimpleStreamOptions, type TranscriptContext, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type OpenAICompletionsCompat } from "@earendil-works/pi-ai";
 import { streamSimple as openAICompletionsStream } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as anthropicMessagesStream } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as openAIResponsesStream } from "@earendil-works/pi-ai/api/openai-responses";
@@ -409,6 +409,28 @@ function eventModel(data: { model?: unknown; message?: { model?: unknown }; resp
 /** Rovara's own Bedrock, a call that got no answer and no status (the gateway cut it, or the connection broke): not sent again, so it is never charged twice. */
 export const CUT_BEFORE_ANSWER_WORDS = "The connection to the model was cut before it answered. Nothing was lost; retry the step.";
 
+/** A call through the model proxy that failed before ANY response: no status, no stream begun, and not stopped by the caller (the gateway cut it, or the connection broke). */
+function cutBeforeAnswerOf(reason: string, viaProxy: boolean, status: number | undefined, began: boolean): boolean {
+  return viaProxy && reason !== "aborted" && status === undefined && !began;
+}
+
+/**
+ * INFRA-BETA-1202: the gateway cuts a call still running when its run price expires (no status, nothing came back). The stream is opened and its FIRST event read; when that is an error `retryable` accepts (nothing reached Pi, so the call
+ * did not complete), it is opened once more on a fresh key and price, and that answer is the step's. `retryable` holds the rule: only a ROUTED model (the company's own key, Bedrock account or endpoint), where the gateway settles such a cut
+ * call at zero; Rovara's own Bedrock settles it at its input estimate, so a second send would be charged beside it.
+ */
+async function openWithRetry(open: () => Promise<AssistantMessageEventStream>, retryable: (event: AssistantMessageEvent) => boolean): Promise<{ upstream: AssistantMessageEventStream; events: AsyncIterator<AssistantMessageEvent>; first: IteratorResult<AssistantMessageEvent> }> {
+  let upstream = await open();
+  let events = upstream[Symbol.asyncIterator]();
+  let first = await events.next();
+  if (first.done !== true && retryable(first.value)) {
+    upstream = await open();
+    events = upstream[Symbol.asyncIterator]();
+    first = await events.next();
+  }
+  return { upstream, events, first };
+}
+
 /** An iterator's first step, already taken, followed by the rest. */
 async function* replayed<T>(first: IteratorResult<T>, rest: AsyncIterator<T>): AsyncGenerator<T> {
   if (first.done === true) return;
@@ -561,19 +583,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         return route?.api === "openai-completions" ? openAICompletionsStream(model as Model<"openai-completions">, context, upstreamOptions)
           : upstreamStream(provider, model, context, upstreamOptions, routing);
       };
-      let upstream = await open();
-      // INFRA-BETA-1202: the gateway cuts a call still running when its run price expires (no status, nothing came back). Such a call, and only one that failed BEFORE ANY RESPONSE (no status, no body handed on, not stopped by the caller),
-      // is tried once more on a fresh key and price, so a call that reached the provider is never sent twice. The first event decides: an error first means nothing reached Pi yet.
-      // Only on a ROUTED model (the company's own key, Bedrock account or endpoint), where the gateway settles a call it cut before any answer at zero. Rovara's own Bedrock (no route) settles such a call at its input estimate,
-      // so it is never sent again: a second call would be charged beside it. There the step fails with plain retryable words (CUT_BEFORE_ANSWER_WORDS), and the price renewal margin (worker model-access.ts) removes the usual cause.
-      let events = upstream[Symbol.asyncIterator]();
-      let first = await events.next();
-      if (first.done !== true && first.value.type === "error" && first.value.reason !== "aborted" && options?.signal?.aborted !== true
-        && proxyKey !== undefined && route !== undefined && plan === undefined && failureStatus === undefined && !streamBegan) {
-        upstream = await open();
-        events = upstream[Symbol.asyncIterator]();
-        first = await events.next();
-      }
+      // INFRA-BETA-1202 (comment at openWithRetry): a routed call cut before any answer is tried once more; Rovara's own Bedrock call is never sent again (CUT_BEFORE_ANSWER_WORDS).
+      const { upstream, first, events } = await openWithRetry(open, (event) => event.type === "error" && options?.signal?.aborted !== true && route !== undefined && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan));
       let started = false;
       for await (const event of replayed(first, events)) {
         // Pi's first event comes only once OpenAI accepted the request, so an error first means nothing reached Pi yet.
@@ -582,7 +593,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         }
         started = true;
         if (event.type === "error") {
-          const cutBeforeAnswer = event.reason !== "aborted" && proxyKey !== undefined && route === undefined && plan === undefined && failureStatus === undefined && !streamBegan;
+          const cutBeforeAnswer = route === undefined && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
           event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
