@@ -88,11 +88,12 @@ export async function prepareSecondReview(deps: SecondReviewDeps, input: SecondR
     // Admission, the same as the first review's: the install's Admission port decides (Code: allow all; the hosted product: the payer's budget floor and the spend ledger). A refusal is "budget". An allowance the port holds back
     // (`reservationId`) is kept on the operation and given back when the operation ends (`operationEnded`), so the hold covers the second review's whole run. What the second reviewer may SPEND is capped in the model
     // proxy, per operation, on its own route (`caps` below): the operation's own budget does not cover a second model.
+    // A model with no price has no estimate to send: the admission then takes its unknown-call hold (never $0, which would hold nothing).
     const priceOf = deps.seams.price?.(plan.model);
-    const estimateUsd = priceOf === undefined ? 0 : estimateSecondReviewUsd(priceOf, { input: SECOND_REVIEW_TYPICAL_REVIEW_TOKENS.input, maxOutput: SECOND_REVIEW_TYPICAL_REVIEW_TOKENS.output });
+    const estimate = priceOf === undefined ? {} : { estimate: { cost: { micros: Math.round(estimateSecondReviewUsd(priceOf, { input: SECOND_REVIEW_TYPICAL_REVIEW_TOKENS.input, maxOutput: SECOND_REVIEW_TYPICAL_REVIEW_TOKENS.output }) * 1_000_000), currency: "USD" as const } } };
     const decision = await deps.admission.admit({
       companyId: deps.companyId, idempotencyKey: `second-review:${input.task.taskId}:${randomUUID()}`, action: "model.call", projectName: input.task.project, ...ownKeyOf(deps.seams, plan.model),
-      subject: { type: "task", id: input.task.taskId }, estimate: { cost: { micros: Math.round(estimateUsd * 1_000_000), currency: "USD" } },
+      subject: { type: "task", id: input.task.taskId }, ...estimate,
     });
     if (!decision.allowed) return notRun("budget");
     const reservationId = decision.reservationId;

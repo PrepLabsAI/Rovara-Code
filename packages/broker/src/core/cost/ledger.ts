@@ -11,7 +11,18 @@ import { INDEX_EXPIRY_ATTRIBUTE, companyScoped, when, type ApplyChargeResult, ty
 
 import { applyChargeReceipt } from "./charge-ledger.js";
 
+/** What a model call of unknown cost holds (an Ask, a diagnosis, a second review on an unpriced model) and counts for on the company's day when it is booked with no price: never nothing, so a full day refuses it. */
+export const UNKNOWN_CALL_HOLD_MICROS = 1_000_000;
+
 const ENTRY_KEPT_SECONDS = 400 * 86_400;
+
+/** Calls counted on the day's load at the unknown-call hold: only on a ledger that keeps holds, and only a call with no price at all (another currency stays "uncounted"). */
+const heldUnknownCalls = (keepsHolds: boolean, cost: Cost | null, calls: number): number => (keepsHolds && cost === null ? calls : 0);
+/** The day row's changes for calls that have no dollar figure: held ones are counted (and noted), the rest are uncounted. */
+function noFigureOps(cost: Cost | null, heldUnknown: number, calls: number): UpdateOp[] {
+  const uncounted = cost !== null && cost.currency === "USD" ? 0 : calls - heldUnknown;
+  return [{ op: "add", path: ["uncountedEntries"], amount: uncounted }, ...(heldUnknown > 0 ? [{ op: "add" as const, path: ["heldUnknownEntries"] as const, amount: heldUnknown }] : [])];
+}
 
 export interface TaskCost {
   /** Receipt-aware coverage; absent on historical rows (legacy_unknown). */
@@ -126,12 +137,15 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
       ...(result.cost === null ? {} : { micros: result.cost.micros, currency: result.cost.currency }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(at.getTime() / 1000) + ENTRY_KEPT_SECONDS,
     };
     const usdMicros = result.cost !== null && result.cost.currency === "USD" ? result.cost.micros : 0;
+    // With holds: a call with no price (or still waiting for its usage) is counted on the day's load at the unknown-call hold, never as "cannot work out the day" (PRICING-REVIEW-1202 B4). Another currency is still unknown.
+    const heldUnknown = heldUnknownCalls(deps.holds !== undefined, result.cost, calls);
+    const heldMicros = heldUnknown * UNKNOWN_CALL_HOLD_MICROS;
     const today = utcDayOf(at);
-    // With holds: the booked dollars join the day's load, less what they draw from the task's own hold (that part was on the load already). Without: the row is written as it always was.
-    const drawn = deps.holds === undefined ? undefined : await deps.holds.drawdown({ companyId: entry.companyId, taskId: entry.taskId, total, usdMicros });
+    // With holds: the booked dollars (and the unknown calls' hold) join the day's load, less what they draw from the task's own hold (that part was on the load already). Without: the row is written as it always was.
+    const drawn = deps.holds === undefined ? undefined : await deps.holds.drawdown({ companyId: entry.companyId, taskId: entry.taskId, total, usdMicros: usdMicros + heldMicros });
     const drawnToday = drawn?.day !== undefined && drawn.day.day === today ? drawn.day.micros : 0;
     const loadOps: UpdateOp[] = drawn === undefined ? [] : [
-      { op: "add", path: ["loadMicros"], amount: usdMicros - drawnToday },
+      { op: "add", path: ["loadMicros"], amount: usdMicros + heldMicros - drawnToday },
       ...(drawnToday > 0 ? [{ op: "add" as const, path: ["reservedMicros"] as const, amount: -drawnToday }] : []),
     ];
     const otherDay: TransactItem[] = drawn?.day !== undefined && drawn.day.day !== today && drawn.day.micros > 0
@@ -162,7 +176,7 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
         ops: [
           { op: "setIfAbsent", path: ["entityType"], value: "COST_DAY" }, { op: "setIfAbsent", path: ["companyId"], value: entry.companyId }, { op: "setIfAbsent", path: ["day"], value: today },
           { op: "add", path: ["usdMicros"], amount: usdMicros },
-          { op: "add", path: ["entries"], amount: calls }, { op: "add", path: ["uncountedEntries"], amount: result.cost !== null && result.cost.currency === "USD" ? 0 : calls },
+          { op: "add", path: ["entries"], amount: calls }, ...noFigureOps(result.cost, heldUnknown, calls),
           ...loadOps,
         ],
       },

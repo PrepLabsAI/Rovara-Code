@@ -30,7 +30,7 @@ import {
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
 import { companyDayKey, createCostLedger, costPartition, utcDayOf, type CostLedger } from "../core/cost/ledger.js";
-import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
+import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import { RUN_START_ACTION, type MoneyStop, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { DEFAULT_PLANNING_LIMIT_USD } from "../core/cost/limits.js";
@@ -147,8 +147,7 @@ export function hostedTaskCapUsd(deps: { store: DocumentStore; companyId: string
   };
 }
 
-/** What a model call of unknown cost holds (an Ask, a diagnosis): never nothing, so a full day refuses it. */
-export const UNKNOWN_CALL_HOLD_MICROS = 1_000_000;
+export { UNKNOWN_CALL_HOLD_MICROS };
 
 /** The cost ledger a deployed install books into: it keeps holds, so a booked dollar is on the day's load once. */
 export function createHostedLedger(deps: { store: DocumentStore; metering: Metering; now?: () => Date }): CostLedger {
