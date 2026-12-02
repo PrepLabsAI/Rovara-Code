@@ -1,11 +1,28 @@
 // Wiki W0: the wiki builder's file tools never show a secret-shaped file. A `.env` is not read, listed, found or searched; the other files are, as before; a refused path says what a missing one says. Real Pi tools over a real folder:
 // what the model would see is what is asserted.
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isSecretPath, secretSafeFileTools } from "../../packages/worker/src/wiki-secret-tools.js";
+
+// Pi's `find` runs `fd`, and when none is installed it downloads one from GitHub at test time (a slow or refused download failed this file in CI). The test is about what the
+// secret filter does with the listing, so a stand-in `fd` that lists every entry under its last argument (what `fd --glob "**/*" <dir>` prints) goes first on the PATH,
+// and PI_OFFLINE makes any other lookup fail at once instead of reaching for the network.
+const savedEnv = { PATH: process.env.PATH, PI_OFFLINE: process.env.PI_OFFLINE };
+let standInDir = "";
+beforeAll(async () => {
+  standInDir = await mkdtemp(join(tmpdir(), "wiki-fd-"));
+  await writeFile(join(standInDir, "fd"), '#!/bin/sh\ncase "$1" in --version) echo "fd stand-in"; exit 0 ;; esac\nfor last; do :; done\nexec find "$last" -mindepth 1\n');
+  await chmod(join(standInDir, "fd"), 0o755);
+  process.env.PATH = `${standInDir}:${process.env.PATH ?? ""}`;
+  process.env.PI_OFFLINE = "1";
+});
+afterAll(async () => {
+  for (const [key, value] of Object.entries(savedEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  await rm(standInDir, { recursive: true, force: true });
+});
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
