@@ -19,7 +19,9 @@ function machine(settings: Record<string, string>, options: { missing?: string[]
   mkdirSync(join(home, ".docker"), { recursive: true });
   const log = join(root, "calls.log");
   const fake = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+  // The real aws CLI v2 creates ~/.aws/cli/cache/session.db (no credentials in it) on every run.
   fake("aws", `echo "aws $*" >>${log}
+mkdir -p ${home}/.aws/cli/cache && : >${home}/.aws/cli/cache/session.db
 case "$*" in
   *"ssm get-parameter"*) set -- "$@"; while [ "$1" != --name ]; do shift; done; name=$2; v=$(grep "^$name=" ${join(root, "settings")} | cut -d= -f2-); [ -n "$v" ] || exit 254; echo "$v" ;;
   *"ecr get-login-password"*) if [ -n "${options.tokenBytes ?? ""}" ]; then head -c ${options.tokenBytes ?? 0} /dev/zero | tr '\\0' 't'; echo; else echo token; fi ;;
@@ -85,6 +87,27 @@ describe("machine-image.sh verify", () => {
   it("passes on a clean seed that matches the settings", () => {
     const ran = baked(settings).run("verify");
     expect(ran.status, ran.stderr).toBe(0);
+  });
+
+  it("passes although the aws CLI creates its own cache directory when verify reads the settings (it must judge the image as booted, not its own side effects)", () => {
+    const m = baked(settings);
+    expect(existsSync(join(m.home, ".aws"))).toBe(false); // the bake scrubbed it
+    const ran = m.run("verify");
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(existsSync(join(m.home, ".aws", "cli", "cache", "session.db"))).toBe(true); // verify's own aws call made it, after the check
+  });
+
+  it("still refuses an image with a real AWS credential file left in it, and with a registry login left in it", () => {
+    const m = baked(settings);
+    mkdirSync(join(m.home, ".aws"), { recursive: true });
+    writeFileSync(join(m.home, ".aws", "credentials"), "[default]\n");
+    const ran = m.run("verify");
+    expect(ran.status).not.toBe(0);
+    expect(ran.stderr).toContain("a registry login or AWS credential is left in the image");
+    const n = baked(settings);
+    mkdirSync(join(n.home, ".docker"), { recursive: true });
+    writeFileSync(join(n.home, ".docker", "config.json"), "{}");
+    expect(n.run("verify").status).not.toBe(0);
   });
 
   it("refuses an image whose seed is older than the settings (a release landed during the bake)", () => {
