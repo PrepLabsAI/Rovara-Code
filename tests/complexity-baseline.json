@@ -1090,7 +1090,7 @@
     "packages/worker/src/workflow-dependencies.ts": 18,
     "packages/worker/src/workflow-e2e-application-checks.ts": 51,
     "packages/worker/src/workflow-e2e-checks.ts": 19,
-    "packages/worker/src/workspace-containers.ts": 7,
+    "packages/worker/src/workspace-containers.ts": 4,
     "packages/worker/src/workspace-processes.ts": 3,
     "packages/worker/src/workspace-quarantine.ts": 5,
     "scripts/aws-emulator/gen-service-table.ts": 54,

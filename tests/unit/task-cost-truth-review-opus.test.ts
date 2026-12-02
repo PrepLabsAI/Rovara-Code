@@ -27,7 +27,7 @@ const runPriceAt = (expiresAt: number): RunPrice => RunPriceSchema.parse({
 afterEach(() => { vi.useRealTimers(); });
 
 describe("a long run's later sessions keep the gateway's rates", () => {
-  async function pricingAfterRenewal(secondQuote: (now: number) => RateQuoteV1 | undefined, readAt: number): Promise<ReturnType<typeof gatewayModelCost>> {
+  async function pricingAfterRenewal(secondQuote: (now: number) => RateQuoteV1 | undefined, readAt: number, expectedAsks: number): Promise<ReturnType<typeof gatewayModelCost>> {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(T0);
     const answers = [
@@ -43,19 +43,20 @@ describe("a long run's later sessions keep the gateway's rates", () => {
     expect(asked).toBe(2);
     vi.setSystemTime(readAt);
     const stated = await proxy.gatewayPricing();
-    expect(asked).toBe(2); // still the renewed answer
+    // INFRA-BETA-1202: the source renews 60 s before the run price ends (renewed at T0+301 s, so again from T0+541 s). The ask count is exact either way: a read before that is the renewed answer, one after it is a third.
+    expect(asked).toBe(expectedAsks);
     return gatewayModelCost({ ...stated, now: Date.now() });
   }
 
   it("a renewal whose quote read failed still prices from the accepted run price, not the catalog row", async () => {
-    const found = await pricingAfterRenewal(() => undefined, T0 + 400_000);
+    const found = await pricingAfterRenewal(() => undefined, T0 + 400_000, 2);
     expect(found).toBeDefined();
     expect(found!.cost.input).toBeCloseTo(1.1, 9);
   });
 
   it("a renewal that carries a cached quote expiring before its run price still prices from the gateway in the gap", async () => {
     // The broker keeps a quote up to 60 s, so the quote it sends can expire up to 60 s before the fresh run price beside it.
-    const found = await pricingAfterRenewal((now) => quoteAt(now - 60_000, now + 240_000), T0 + 301_000 + 270_000);
+    const found = await pricingAfterRenewal((now) => quoteAt(now - 60_000, now + 240_000), T0 + 301_000 + 270_000, 3);
     expect(found).toBeDefined();
     expect(found!.cost.input).toBeCloseTo(1.1, 9);
   });

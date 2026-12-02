@@ -242,6 +242,10 @@ describe("what does not change", () => {
     // Never above the hold; a whole answer that already came is billed in full (the hold stands).
     expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: false, reservationMicros: 500 })).toBe(500);
     expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: false, wholeAnswer: true })).toBeUndefined();
+    // INFRA-BETA-1202: cut before any answer head came: free on the company's own key, even for a call that can reason unseen; Rovara's own Bedrock keeps the input estimate.
+    expect(cutCallMicros({ ...base, phase: "before_events", cause: "aborted", ownBedrock: false })).toBe(0);
+    expect(cutCallMicros({ ...base, phase: "before_events", cause: "aborted", ownBedrock: false, reasoningUnseen: true })).toBe(0);
+    expect(cutCallMicros({ ...base, phase: "before_events", cause: "aborted", ownBedrock: true })).toBe(1_000);
   });
 });
 
