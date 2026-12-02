@@ -199,6 +199,9 @@ export interface OperationRecord extends Operation {
   stopLimit?: string;
   /** By how much a call on the customer's own key passed that limit (micro-dollars), when the gateway said so: the words say "went $X over". */
   stopOverMicros?: number;
+  /** What the task had spent and the limit it was held to when the broker stopped the run for money (micro-dollars, the task's own limits only): the words say "($4.98 spent of $5.00)". Both or neither. */
+  stopSpentMicros?: number;
+  stopLimitMicros?: number;
   stopRequestedAt?: string;
   /** The run ended without its usage reaching the broker (its worker did not answer a stop in time, or was lost): it owes a figure, settled from the model gateway's record of its calls on the next read of the task's spend. */
   usageUnflushed?: true;

@@ -12,7 +12,7 @@ import { fromDocument, toDocument, type OperationRecord, type TaskPointerRecord,
 import { onOperationEnded, readWorkspace } from "./stage-machine.js";
 import { learnModelNotEnabled } from "../model-selection/learn-not-enabled.js";
 import { iso } from "./support.js";
-import { isSpendStopCode, recordSpendStopLine, spendStopOf, spendStopReason } from "./money-stop.js";
+import { figuresOf, isSpendStopCode, recordSpendStopLine, spendStopOf, spendStopReason } from "./money-stop.js";
 import { recordedStopOf, stopOfEnd, stopOps } from "./typed-stop.js";
 import { blockStoppedStep, isCurrentRun } from "./stopped-step.js";
 import { acceptedCloseForRun } from "./close-recovery-state.js";
@@ -111,8 +111,8 @@ async function finishRecordedResult(deps: TaskFlowDeps, ended: OperationRecord, 
   // A run stopped at its spending limit (money-stop.ts) waits for its owner with the fixed reason, however its end came (its worker's result, or the backstop's).
   if (deps.moneyStop !== undefined && ended.status === "CANCELLED" && isSpendStopCode(ended.stopReason)) {
     const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: ended.companyId }, ended.workspaceId)).taskPointerKey()))?.["taskId"];
-    const words = spendStopReason(ended.stopReason);
-    if (typeof taskId === "string" && taskId !== "" && await isCurrentRun(deps, ended)) await blockStoppedStep(deps, taskId, ended, words, spendStopOf(ended.stopReason));
+    const figures = figuresOf(ended), words = spendStopReason(ended.stopReason, figures);
+    if (typeof taskId === "string" && taskId !== "" && await isCurrentRun(deps, ended)) await blockStoppedStep(deps, taskId, ended, words, spendStopOf(ended.stopReason, figures));
     await recordSpendStopLine(deps, ended, words);
   }
   await syncTaskIndex(deps, ended.workspaceId);

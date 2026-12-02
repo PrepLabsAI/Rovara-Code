@@ -55,7 +55,7 @@ import { readEffectiveAddresses } from "../addresses/store.js";
 import { EGRESS_POLICY_KINDS, egressPhaseOf, egressPolicyFor, withoutRecordS3Names } from "../egress/policy.js";
 import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
-import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
+import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendStopCode, queuedCancelOf, spendStopReason, type SpendFigures } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { readWorkspace } from "./stage-machine.js";
@@ -420,13 +420,15 @@ async function runStartGate(
       if (!isSpendStopCode(gate.code)) return endAndAck("FAILED", gate.message);
       // A run its task's or the day's cap refuses ends as a spend stop (CANCELLED with its reason, which blocks the step with the fixed words), not as a failure a retry policy would repeat.
       const now = iso(deps);
+      // The hosted admission says what the task spent and its cap beside its refusal (not part of the frozen policy port).
+      const gateFigures = (gate as { figures?: SpendFigures }).figures;
       await deps.store.update({
         key: (await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).operationKey(operation.id),
-        ops: [change.set("status", "CANCEL_REQUESTED"), change.set("stopReason", gate.code), change.set("stopRequestedAt", now), change.set("updatedAt", now)],
+        ops: [change.set("status", "CANCEL_REQUESTED"), change.set("stopReason", gate.code), ...figureOps(gate.code, gateFigures), change.set("stopRequestedAt", now), change.set("updatedAt", now)],
         condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), when.eq("status", "DISPATCHING"))),
       });
       try {
-        await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "CANCELLED", error: spendStopReason(gate.code) });
+        await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "CANCELLED", error: spendStopReason(gate.code, gateFigures) });
       } catch (error) {
         if (!(error instanceof AgentXError)) throw error;
         return retryLater();

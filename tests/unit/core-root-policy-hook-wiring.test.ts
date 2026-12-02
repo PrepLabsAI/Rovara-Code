@@ -66,7 +66,7 @@ describe("the broker root's engine limit goes through the company rules service 
     const h = world({ [A]: 0 });
     await h.projectLimit(A, "web", 20);
     const taskId = await h.task(A, "web");
-    expect(await h.runStart(A, taskId)).toEqual({ allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED });
+    expect(await h.runStart(A, taskId)).toEqual({ allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED, figures: { spentMicros: 0, limitMicros: 0 } });
     // Asked once, for the asking company (W-STOP: the stop's reading names the project's limit itself, so its words need no second read); the answering keys come through the same injected fetch.
     expect(h.asked.map((asked) => asked.q["cid"])).toEqual([A]);
     expect(h.keysAsked).toEqual([JWKS]);

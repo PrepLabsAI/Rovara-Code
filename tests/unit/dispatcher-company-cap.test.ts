@@ -5,7 +5,7 @@ import { createPublicKey, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GetPublicKeyCommand, SignCommand } from "@aws-sdk/client-kms";
-import { companyScoped, policyHookKeyThumbprint, type MeterEntry, type OrgId } from "@agentx/contracts";
+import { companyScoped, policyHookKeyThumbprint, spentOfLimitWords, withFigureWords, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
   COMPANY_DAY_CAP_REACHED, PROJECT_TASK_CAP_REACHED, SPEND_UNKNOWN, TASK_CAP_REACHED, createHostedAdmission, createHostedLedger, type HostedAdmissionSettings,
@@ -90,18 +90,20 @@ function world(locks: Record<string, number | Error>, options: { env?: NodeJS.Pr
 beforeEach(() => { vi.stubGlobal("fetch", async () => { throw new Error("no network in this test"); }); });
 afterEach(() => { vi.unstubAllGlobals(); });
 const refused = (code: string, message: string) => ({ allowed: false, code, message });
+const atCap = (code: "task_cap" | "project_task_cap", spentMicros: number, limitMicros: number) => ({ allowed: false, code, message: withFigureWords(code === "task_cap" ? TASK_CAP_REACHED : PROJECT_TASK_CAP_REACHED, spentOfLimitWords(spentMicros, limitMicros)), figures: { spentMicros, limitMicros } });
+
 
 describe("the dispatcher's run.start gate applies the company's limit (the rules service)", () => {
 
   it("the project's own limit still applies when it is the lower one, and alone where the install has no rules service (nothing asked, nothing signed)", async () => {
     const w = world({ [A]: 10 });
     w.projectLimit(A, "web", 2);
-    expect(await w.runStart(A, await w.task(A, "web", 2_000_000))).toEqual(refused("project_task_cap", PROJECT_TASK_CAP_REACHED));
+    expect(await w.runStart(A, await w.task(A, "web", 2_000_000))).toEqual(atCap("project_task_cap", 2_000_000, 2_000_000));
     expect(await w.runStart(A, await w.task(A, "web", 1_999_999))).toEqual({ allowed: true });
 
     const plain = world({ [A]: 0 }, { env: {} });
     plain.projectLimit(A, "web", 2);
-    expect(await plain.runStart(A, await plain.task(A, "web", 2_000_000))).toEqual(refused("project_task_cap", PROJECT_TASK_CAP_REACHED));
+    expect(await plain.runStart(A, await plain.task(A, "web", 2_000_000))).toEqual(atCap("project_task_cap", 2_000_000, 2_000_000));
     expect(await plain.runStart(A, await plain.task(A, "web", 1_000_000))).toEqual({ allowed: true });
     expect(plain.asked).toEqual([]);
     expect(plain.kms.sent).toEqual([]);
@@ -109,7 +111,7 @@ describe("the dispatcher's run.start gate applies the company's limit (the rules
 
   it("the install's task cap still applies above every limit", async () => {
     const w = world({});
-    expect(await w.runStart(A, await w.task(A, "web", 25_000_000))).toEqual(refused("task_cap", TASK_CAP_REACHED));
+    expect(await w.runStart(A, await w.task(A, "web", 25_000_000))).toEqual(atCap("task_cap", 25_000_000, 25_000_000));
   });
 
   it("a company-day-cap breach is refused at dispatch", async () => {

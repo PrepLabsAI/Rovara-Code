@@ -14,7 +14,7 @@ import { acceptedCloseForRun } from "./close-recovery-state.js";
 import { sweepHistoricalPreparations } from "./prepare-recovery.js";
 import { sweepPreparations } from "./prepare-watch.js";
 import { iso, log } from "./support.js";
-import { endUnflushed, spendStopOverdue, spendStopReason, type SpendStopCode } from "./money-stop.js";
+import { endUnflushed, figuresOf, spendStopOverdue, spendStopReason, type SpendStopCode } from "./money-stop.js";
 import { endSilentSetupRun } from "./setup-run-watch.js";
 
 /** How long a machine stays lost or unhealthy before the operation on it is ended: a machine restarting or a health check failing once is not a lost run. */
@@ -79,7 +79,7 @@ async function settleRow(deps: TaskFlowDeps, row: RunWatchRecord, graceMs: numbe
   if (spendStopOverdue(deps, operation)) {
     await deps.machines.stop(row.machineId).catch(() => undefined);
     await endUnflushed(deps, operation);
-    await recordOperationResult(deps, { workspaceId: row.workspaceId, operationId: row.operationId, fence: row.fence, status: "CANCELLED", error: spendStopReason(operation.stopReason as SpendStopCode) });
+    await recordOperationResult(deps, { workspaceId: row.workspaceId, operationId: row.operationId, fence: row.fence, status: "CANCELLED", error: spendStopReason(operation.stopReason as SpendStopCode, figuresOf(operation)) });
     await deps.store.delete({ key: runWatchKey(deps.companyId, row.workspaceId, row.operationId) });
     return "interrupted";
   }

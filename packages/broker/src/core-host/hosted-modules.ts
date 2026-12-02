@@ -25,13 +25,13 @@
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, when,
+  CORE_OUTBOX_STREAM_RELAY_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
 import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
-import { RUN_START_ACTION, type MoneyStop, type SpendStopCode } from "../core/task-flow/money-stop.js";
+import { RUN_START_ACTION, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { DEFAULT_PLANNING_LIMIT_USD } from "../core/cost/limits.js";
 import type { CoreService } from "./core-runtime.js";
@@ -85,7 +85,10 @@ export const TASK_CAP_REACHED = "This task has reached its spending limit on thi
 export const PROJECT_TASK_CAP_REACHED = PROJECT_TASK_CAP_WORDS;
 export const SPEND_UNKNOWN = "Today's spending could not be worked out, so nothing new was started. Try again later, or ask whoever runs the install.";
 
-const refuse = (code: string, message: string): AdmissionDecision => ({ allowed: false, code, message });
+const refuse = (code: string, message: string, figures?: SpendFigures): AdmissionDecision => ({ allowed: false, code, message, ...(figures === undefined ? {} : { figures }) });
+/** A refusal at a task's own limit, with what the task had spent and the limit it was held to in its words (the task's own figures only: a person may see their own task's, never the company's day). */
+const taskCapRefusal = (project: boolean, figures: SpendFigures | undefined): AdmissionDecision =>
+  refuse(project ? "project_task_cap" : "task_cap", withFigureWords(project ? PROJECT_TASK_CAP_REACHED : TASK_CAP_REACHED, figures === undefined ? undefined : spentOfLimitWords(figures.spentMicros, figures.limitMicros)), figures);
 
 export interface HostedAdmissionOptions {
   settings: HostedAdmissionSettings;
@@ -223,7 +226,7 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
       // The task's spend as a cap reads it: its priced floor plus its unpriced calls counted at the unknown-call hold (an estimate). Only an unpriced entry no hold covers makes it unknown.
       const spent = estimatedTaskSpend(task);
       if (spent.unknown) return { decision: refuse("spend_unknown", SPEND_UNKNOWN), items: [] };
-      if (!fits(spent.micros, taskCap.micros)) return { decision: taskCap.project ? refuse("project_task_cap", PROJECT_TASK_CAP_REACHED) : refuse("task_cap", TASK_CAP_REACHED), items: [] };
+      if (!fits(spent.micros, taskCap.micros)) return { decision: taskCapRefusal(taskCap.project, { spentMicros: spent.micros, limitMicros: taskCap.micros }), items: [] };
       const totalKey = { pk: costPartition(companyId, taskId), sk: "TOTAL" };
       const underCap = taskTotalUnderCap(task, taskCap.micros, asked);
       items.push(ownsHold
@@ -263,9 +266,9 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
         if (typeof request.companyId !== "string" || !isAllowed(request.companyId)) return refuse("company_not_allowed", COMPANY_NOT_ALLOWED);
         const taskId = request.subject?.type === "task" && typeof request.subject.id === "string" && request.subject.id !== "" ? request.subject.id : undefined;
         if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
-        const state = await runSpendState({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName);
-        if (state === "within") return { allowed: true };
-        return runStopRefusal(state);
+        const reading = await runSpendReading({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName);
+        if (reading.state === "within") return { allowed: true };
+        return runStopRefusal(reading.state, reading.figures);
       }
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const earlier = await heldBefore(request);
@@ -310,29 +313,37 @@ export type RunSpendState = "within" | SpendStopCode;
  *     spends there was promised to it when it started, so another task's hold never stops it);
  *   - spend that cannot be read as dollars (the task's or the day's), or a read that fails: `spend_unknown` (fails closed).
  */
-export async function runSpendState(deps: { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<RunSpendState> {
+export async function runSpendState(deps: RunSpendDeps, companyId: string, taskId: string, projectName?: string): Promise<RunSpendState> {
+  return (await runSpendReading(deps, companyId, taskId, projectName)).state;
+}
+
+type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined };
+/** `runSpendState` and, when it is the task's own cap that was reached, what the task had spent and that cap (micro-dollars), so the stop can say them. */
+export interface RunSpendReading { state: RunSpendState; figures?: SpendFigures }
+export async function runSpendReading(deps: RunSpendDeps, companyId: string, taskId: string, projectName?: string): Promise<RunSpendReading> {
+  const state = (value: RunSpendState): RunSpendReading => ({ state: value });
   try {
     const task = await deps.ledger.taskCost(companyId, taskId);
     const spent = estimatedTaskSpend(task);
-    if (spent.unknown) return "spend_unknown";
+    if (spent.unknown) return state("spend_unknown");
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
-    if (spent.micros >= taskCap.micros) return taskCap.project ? "project_task_cap" : "task_cap";
+    if (spent.micros >= taskCap.micros) return { state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } };
     const load = await readDayLoad(deps.store, companyId, utcDayOf(deps.now()));
-    if (load === "unknown") return "spend_unknown";
-    if (load < deps.settings.companyDayCapMicros) return "within";
+    if (load === "unknown") return state("spend_unknown");
+    if (load < deps.settings.companyDayCapMicros) return state("within");
     // The task's own hold counts only when it is this company's and on today (a hold of an earlier day promised nothing on this one).
     const total = await deps.store.get({ pk: costPartition(companyId, taskId), sk: "TOTAL" });
     const holdId = total?.["holdId"];
-    return companyOfReservation(holdId) === companyId && (await openHoldRoom(deps.store, holdId, utcDayOf(deps.now()))) > 0 ? "within" : "company_day_cap";
+    return state(companyOfReservation(holdId) === companyId && (await openHoldRoom(deps.store, holdId, utcDayOf(deps.now()))) > 0 ? "within" : "company_day_cap");
   } catch {
-    return "spend_unknown";
+    return state("spend_unknown");
   }
 }
 
 /** The refusal of a model run the per-run stop would stop at once. */
-const runStopRefusal = (state: SpendStopCode): AdmissionDecision =>
-  state === "task_cap" ? refuse("task_cap", TASK_CAP_REACHED) : state === "project_task_cap" ? refuse("project_task_cap", PROJECT_TASK_CAP_REACHED) : state === "company_day_cap" ? refuse("company_day_cap", COMPANY_DAY_CAP_REACHED) : refuse("spend_unknown", SPEND_UNKNOWN);
+const runStopRefusal = (state: SpendStopCode, figures?: SpendFigures): AdmissionDecision =>
+  state === "task_cap" || state === "project_task_cap" ? taskCapRefusal(state === "project_task_cap", figures) : state === "company_day_cap" ? refuse("company_day_cap", COMPANY_DAY_CAP_REACHED) : refuse("spend_unknown", SPEND_UNKNOWN);
 
 /** The provider an estimate of a stopped run's unreported usage is booked under (its own meter charges the estimate itself). */
 export const UNFLUSHED_ESTIMATE_PROVIDER = "rovara-unflushed-estimate";

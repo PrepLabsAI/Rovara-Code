@@ -1,5 +1,6 @@
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
 import { ROVARA_AI_PAUSED } from "./rovara-ai-stop.js";
+import { taskFiguresOf } from "./limits.js";
 import { chargeValue, type ChargeReceiptV1 } from "./charge-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -242,7 +243,10 @@ export const PRODUCT_ROUTE_PREFIX = "/v1/product/";
 /** DEC 254zzz41: a review call whose own worst-case cost is above the grant's ceiling. Before any hold; fixed words. */
 export const REVIEWER_CEILING_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 422, code: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" });
 /** W-STOP: an error answer with the limit that stopped the call added beside its words (`error.limit`, additive: every other field is as it was). */
-const withLimit = (body: Readonly<Record<string, unknown>>, limit: string | undefined, after?: AfterSpend): Readonly<Record<string, unknown>> => (limit === undefined ? body : { ...body, error: { ...(body["error"] as object | undefined), limit, ...(after === undefined ? {} : { afterSpend: true, overMicros: after.overMicros }) } });
+const withLimit = (body: Readonly<Record<string, unknown>>, limit: string | undefined, after?: AfterSpend, figures?: TaskFigures): Readonly<Record<string, unknown>> => (limit === undefined ? body : { ...body, error: { ...(body["error"] as object | undefined), limit, ...(after === undefined ? {} : { afterSpend: true, overMicros: after.overMicros }), ...figures } });
+/** PRICING-REVIEW-1202 PR2: a refusal at the TASK's own row also says what that task had spent and its limit (micro-dollars; additive keys beside `error.limit`, the task's own figures only, never a company's or a person's). */
+export interface TaskFigures { spentMicros: number; limitMicros: number }
+const taskFigures = (reserved: Extract<ReserveResult, { ok: false }>): TaskFigures | undefined => "item" in reserved ? taskFiguresOf(reserved.item, reserved.held, reserved.limit) : undefined;
 /**
  * A refusal of a call on the customer's own key (`fit: "spend-first"`) says the limit was passed by what was SPENT, and by how much (additive keys beside `error.limit`; an older reader ignores them):
  * `overMicros` is the row's settled spend minus its cap, never its headroom (which counts other calls' open holds). Only when a positive cap was reached: a $0 cap ("no AI") has nothing over it.
@@ -697,7 +701,7 @@ function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route
   log({ event: "customer_source_over_reservation", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held });
 }
 /** What a refused hold answers: the status, words and fields (the refusal log's cap and reason, and whether the company's overrun busy line is counted). */
-interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
+interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; figures?: TaskFigures | undefined; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
 async function answerReserveRefusal(reserved: Extract<ReserveResult, { ok: false }>, ctx: { route: GatewayRoute; fit: Fit; estimate: number; scope: MeterScope; caps: Caps; upkeep: boolean; signal: AbortSignal; wait: <T>(operation: Promise<T>) => Promise<T> }): Promise<ReserveAnswer> {
   if (reserved.reason === "busy") {
     return reserved.overrunInFlight === true ? { status: 429, code: "busy", message: OVERRUN_BUSY_MESSAGE, headers: { "retry-after": String(OVERRUN_BUSY_RETRY_SECONDS) }, overrunBusy: true } : { status: 503, code: "unavailable", message: "model access unavailable", reason: "meter_busy" };
@@ -706,8 +710,9 @@ async function answerReserveRefusal(reserved: Extract<ReserveResult, { ok: false
   // The routes word a permanent refusal from the amount the call had to FIT (its hold, or one micro for a spend-first call: never "this call costs too much" for a limit that was passed by spend).
   const after = afterSpend(ctx.fit, reserved.limit), fitAmount = fitMicros(ctx.fit, ctx.estimate);
   const own = ctx.route.capRefusal !== undefined ? await ctx.wait(ctx.route.capRefusal({ reason: reserved.reason, item: reserved.item }, ctx.scope, ctx.caps, fitAmount, ctx.signal)) : ctx.upkeep && reserved.item === "upkeep" ? upkeepRefusal(ctx.caps, fitAmount) : undefined;
-  if (own === undefined) return { status: 422, code: "budget_exceeded", message: ctx.route.prefix[reserved.item], limit: reserved.item, cap: reserved.item, ...(after === undefined ? {} : { after }) };
-  return { status: own.status, code: own.code, message: own.message, ...(own.headers === undefined ? {} : { headers: own.headers }), ...(own.limit === undefined ? {} : { limit: own.limit }), cap: reserved.item, ...(own.limit === undefined || after === undefined ? {} : { after }) };
+  const figures = taskFigures(reserved);
+  if (own === undefined) return { status: 422, code: "budget_exceeded", message: ctx.route.prefix[reserved.item], limit: reserved.item, cap: reserved.item, ...(after === undefined ? {} : { after }), figures };
+  return { status: own.status, code: own.code, message: own.message, ...(own.headers === undefined ? {} : { headers: own.headers }), ...(own.limit === undefined ? {} : { limit: own.limit }), cap: reserved.item, ...(own.limit === undefined || after === undefined ? {} : { after }), ...(own.limit === undefined ? {} : { figures }) };
 }
 /** Core also used directly by the in-process harness. One deadline covers request, dependencies, transport, streaming and backpressure. */
 export async function handleGateway(deps: GatewayDependencies, request: GatewayRequest, sink: GatewaySink): Promise<void> {
@@ -866,11 +871,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     return { event: "refused", code: logCode(type), status, ...(refusedUpstream === undefined ? {} : { upstreamStatus: refusedUpstream }), ...(refusedCap === undefined ? {} : { cap: refusedCap }), ...(route === undefined ? {} : { route: route.purpose ?? (route.product ? "product" as const : "agent" as const) }), ...(payer !== undefined && PAYER.test(payer) ? { payer } : {}), ...(refusedReason === undefined ? {} : { reason: refusedReason }) };
   };
   let notFoundAt: Pick<RefusedLog, "method" | "path" | "query"> | undefined;
-  const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string, after?: AfterSpend) => {
+  const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string, after?: AfterSpend, figures?: TaskFigures) => {
     refusedCode = type;
     if (head) { sink.destroy(); return; }
     head = true; sink.head(status, { ...JSON_HEADERS, ...extra });
-    await wait(sink.write(Buffer.from(JSON.stringify(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
+    await wait(sink.write(Buffer.from(JSON.stringify(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
     if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
@@ -1055,7 +1060,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       }
       if (answer.reason !== undefined) refusedReason = answer.reason;
       refusedCap = answer.cap;
-      await respond(answer.status, answer.code, answer.message, answer.headers, answer.limit, answer.after);
+      await respond(answer.status, answer.code, answer.message, answer.headers, answer.limit, answer.after, answer.figures);
       return;
     }
     if (grant === undefined || customerReview) reservation = reserved.reservation;

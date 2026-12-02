@@ -7,7 +7,7 @@ import {
   E2ESharedViewSchema, inertName, isBranchConflictAskReason, isBranchSyncBlockReason, isBranchSyncGiveUpReason, isCiFixBlockReason, knownTaskView, openReviewFindings, workflowIsReviewOnly, workflowKeepPullRequestsOffered, type DeveloperTaskClientView,
   TaskPeopleRoleSchema, RUN_CONTEXT_KINDS, RUN_INPUT_TEXT_MAX_BYTES, ApprovalIdSchema, RunInputSchema, type RunInput, type StartAgentSelection,
   INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, SessionIdSchema, CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, formatMinutes, type WorkflowCritique,
-  sessionTaskStatus, taskStatusNext, taskStatusText, TASK_STATUS_WORDS, formatRunLimitUsd, runLimitRaiseText,
+  sessionTaskStatus, taskStatusNext, taskStatusText, TASK_STATUS_WORDS, estimateWords, formatRunLimitUsd, runLimitRaiseText,
 } from "@agentx/contracts";
 import { z } from "zod";
 import type { AdminControlPlaneClient } from "./admin-client.js";
@@ -230,7 +230,7 @@ function taskOutput(shown: DeveloperTaskClientView, timedOut?: boolean): Record<
     ...(task.unpublished === undefined ? {} : { unpublished: task.unpublished }),
     ...(task.e2ePresentation === undefined ? {} : { e2e_presentation: task.e2ePresentation.mcp }),
     ...(task.runEstimate === undefined ? {} : { run_estimate: {
-      ...(typeof task.runEstimate.lowUsd === "number" && typeof task.runEstimate.highUsd === "number" ? { cost: `about $${String(task.runEstimate.lowUsd)}\u2013$${String(task.runEstimate.highUsd)}` } : {}),
+      ...(typeof task.runEstimate.lowUsd === "number" && typeof task.runEstimate.highUsd === "number" ? { cost: estimateWords(task.runEstimate.lowUsd, task.runEstimate.highUsd) } : {}),
       ...moneyFigure("low_usd", task.runEstimate.lowUsd), ...moneyFigure("high_usd", task.runEstimate.highUsd), ...moneyFigure("run_limit_usd", task.runEstimate.runLimitUsd), ...moneyFigure("stop_at_usd", task.runEstimate.stopAtUsd),
       ...(task.runEstimate.minutes === undefined ? {} : { time: `${formatMinutes(task.runEstimate.minutes.low, task.runEstimate.minutes.high)} to a pull request` }),
     } }),

@@ -3,7 +3,7 @@
 // per-run stop is wired. Two companies throughout: nothing one does reads or moves the other's money.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, type MeterEntry, type OrgId } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, spentOfLimitWords, withFigureWords, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
@@ -109,7 +109,7 @@ describe("the admission's gate before each model run (run.start)", () => {
     expect(await ask(task)).toEqual({ allowed: true });
     expect(await w.store.get(companyDayKey(A, DAY))).toEqual(before);
     await w.book(A, task, 5_000_000);
-    expect(await ask(task)).toEqual({ allowed: false, code: "task_cap", message: TASK_CAP_REACHED });
+    expect(await ask(task)).toEqual({ allowed: false, code: "task_cap", message: withFigureWords(TASK_CAP_REACHED, spentOfLimitWords(5_000_000, 5_000_000)), figures: { spentMicros: 5_000_000, limitMicros: 5_000_000 } });
     const unheld = randomUUID();
     await w.book(A, unheld, 1);
     const full = setup({ ...SETTINGS, companyDayCapMicros: 1 });
@@ -400,7 +400,7 @@ describe("the run is stopped as its usage is booked (the broker root's wiring an
     const at = (n: number) => `${DAY}T10:00:0${String(n)}.000Z`;
     expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(1), payload: telemetry(4_000_000) }])).toEqual({ booked: 1, unreadable: 0 });
     expect(await money.bookUsage(operation, [{ type: "progress", timestamp: at(2), payload: {} }])).toEqual({ booked: 0, unreadable: 0 });
-    expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(3), payload: telemetry(1_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendStop: "task_cap" });
+    expect(await money.bookUsage(operation, [{ type: "usage", timestamp: at(3), payload: telemetry(1_000_000) }])).toEqual({ booked: 1, unreadable: 0, spendStop: "task_cap", spendStopFigures: { spentMicros: 5_000_000, limitMicros: 5_000_000 } });
     // Without the caps (a root that does not wire the stop) nothing is read.
     const bare = coreMoneyWiring({ require: ((point: string) => (point === "storage" ? store : exactMeter)) as never }, A, () => NOW);
     expect(await bare.bookUsage(operation, [{ type: "usage", timestamp: at(4), payload: telemetry(1) }])).toEqual({ booked: 1, unreadable: 0 });
