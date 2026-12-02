@@ -739,7 +739,7 @@ describe("the retired workflow decision wire shape on deployed core", () => {
       runtime.flow.deps.artifacts = registry.require("object-storage");
       const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
       const before = await stored(taskId);
-      await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId))).rejects.toThrow("This plan leaves out parts of what was asked. Accept that they are left out, or ask for changes.");
+      await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId))).rejects.toThrow("This plan leaves out part of the request. Open the task in the Rovara web app, tick \"I accept that these parts are left out\", then approve.");
       expect(await stored(taskId)).toEqual(before);
     });
 

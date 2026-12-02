@@ -1,10 +1,11 @@
 // UX-PLANNING-BATCH-1202 item 1: a plan never drops part of the request silently. Whatever the plan does not do is listed in `notInPlan` ("<what was asked>: <why not>") and shown on
 // the plan card as "Not in this plan"; a plan that covers every ask has no such member and no such line.
 import { describe, expect, it } from "vitest";
-import { PLAN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PlanOneScreenSchema, parsePlanDocument, planDocumentMarkdown } from "@agentx/contracts";
+import { NOT_IN_PLAN_REFUSAL, PLAN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PlanOneScreenSchema, parsePlanDocument, planDocumentMarkdown } from "@agentx/contracts";
 import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planOneScreen, planOneScreenText } from "../../packages/broker/src/developer/plan-one-screen.js";
+import { localResultOf } from "../../packages/broker/src/core/decisions/local-actions.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 
 const LEFT_OUT = ["Paste the six network checks into the pull request: the pull request text is written by Rovara, not by this plan."];
@@ -55,5 +56,12 @@ describe("Not in this plan", () => {
     expect(asked).toContain("`notInPlan`");
     expect(planDocumentInstructions({ kind: "design", path: "FULL", planQuality: true })).not.toContain("notInPlan");
     expect(withoutPlanQualityText(asked)).not.toContain("notInPlan");
+  });
+
+  it("says where to approve, in one sentence with no em dash, and the local pages and comment commands say the same instead of 'not ready'", () => {
+    expect(NOT_IN_PLAN_REFUSAL).toBe("This plan leaves out part of the request. Open the task in the Rovara web app, tick \"I accept that these parts are left out\", then approve.");
+    expect(NOT_IN_PLAN_REFUSAL).not.toContain("\u2014");
+    expect(localResultOf({ status: "refused", reason: "invalid_outcome", detail: NOT_IN_PLAN_REFUSAL })).toEqual({ ok: false, reason: "refused", message: NOT_IN_PLAN_REFUSAL });
+    expect(localResultOf({ status: "refused", reason: "invalid_outcome", detail: "something else" })).toMatchObject({ message: "That is not ready to be decided." });
   });
 });

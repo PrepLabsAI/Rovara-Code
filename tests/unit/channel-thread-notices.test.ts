@@ -58,6 +58,8 @@ interface WorldOptions {
   forms?: boolean;
   /** The task's company on its record (default the install's). */
   taskOrg?: OrgId;
+  /** What the host says of whether the waiting plan leaves parts of the request out (absent: the host cannot say, so no plan does). */
+  leavesOut?: () => Promise<boolean>;
 }
 
 async function world(options: WorldOptions = {}) {
@@ -89,7 +91,7 @@ async function world(options: WorldOptions = {}) {
   const handler = channelThreadHandler({
     store, registry, now, ...(options.e2e === undefined ? {} : { e2e: options.e2e }), ...(options.companyOf === undefined ? {} : { companyOf: options.companyOf }), ...(options.isMember === undefined ? {} : { isMember: options.isMember }),
     ...(options.milestones === undefined ? {} : { milestones: options.milestones }), ...(options.taskUrl === false ? {} : { taskUrl: () => PAGE }), footer: "Open it with `rovara open`.",
-    ...(options.withGate === false ? {} : { plan: { gate } }),
+    ...(options.withGate === false ? {} : { plan: { gate } }), ...(options.leavesOut === undefined ? {} : { leavesOut: options.leavesOut }),
   });
   return { store, adapter, deliveries, risk, gate, sink, handler, deps };
 }
@@ -141,6 +143,19 @@ describe("the plan card, by risk", () => {
       expect((ofType(w.deliveries, "progress").at(-1) as { data: { text: string } }).data.text).toBe("Recorded.");
     });
   }
+
+  it("a plan that leaves parts of the request out has no Approve button in the chat: the card says where to approve and links the task", async () => {
+    for (const leavesOut of [async () => true, async () => { throw new Error("the plan could not be read"); }]) {
+      const w = await world({ risk: "low", leavesOut });
+      const event = await card(w);
+      expect(event?.data.actions ?? []).toEqual([]);
+      expect(event?.data.text).toContain("This plan leaves out part of the request. Open the task in the Rovara web app to accept that and approve.");
+      expect(event?.data.taskUrl).toBeDefined();
+    }
+    const covered = await card(await world({ risk: "low", leavesOut: async () => false }));
+    expect(covered?.data.actions?.map((action) => action.decision)).toEqual(["APPROVE", "REQUEST_CHANGES"]);
+    expect(covered?.data.text).not.toContain("leaves out");
+  });
 
   it("Request changes carries the person's own words: they are made safe and cut, an empty one is refused, and nothing is decided without them", async () => {
     const w = await world({ risk: "low" });

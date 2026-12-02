@@ -221,7 +221,7 @@ describe("money fix round 2: a reason is taken only on a design card (N11)", () 
 
 describe("a plan that leaves parts of the request out (Not in this plan)", () => {
   const leaving = (): DecisionItem => ({ ...base("plan1"), kind: "approve_plan", path: "quick", files: ["src/retry.ts"], claims: 2, untestedClaims: 0, notInPlan: ["Paste the six network checks into the pull request: the pull request text is Rovara's."] });
-  const REFUSAL = "This plan leaves out parts of what was asked. Accept that they are left out, or ask for changes.";
+  const REFUSAL = "This plan leaves out part of the request. Open the task in the Rovara web app, tick \"I accept that these parts are left out\", then approve.";
 
   it("lists what is left out on the card", async () => {
     const t = setup([leaving()]);

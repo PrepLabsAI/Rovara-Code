@@ -156,7 +156,7 @@ export const DECISION_RUN_LIMIT_KINDS: readonly string[] = ["approve_plan"];
 /** The card kinds that take `acknowledgedNotInPlan` on approve; every other kind refuses it. */
 export const DECISION_NOT_IN_PLAN_KINDS: readonly string[] = ["approve_plan"];
 /** What an approval of a plan that leaves parts out is refused with when the person did not accept it. One plain sentence, the same on every surface. */
-export const NOT_IN_PLAN_REFUSAL = "This plan leaves out parts of what was asked. Accept that they are left out, or ask for changes.";
+export const NOT_IN_PLAN_REFUSAL = "This plan leaves out part of the request. Open the task in the Rovara web app, tick \"I accept that these parts are left out\", then approve.";
 
 /** The longest reason a Request changes carries: the workflow decision's own limit. */
 export const DECISION_CHANGES_REASON_MAX = 500;

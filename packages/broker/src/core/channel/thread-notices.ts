@@ -51,6 +51,17 @@ const CLAIM_LEASE_MS = 60_000;
 const CLAIM_RENEW_MS = CLAIM_LEASE_MS / 3;
 const PULL_REQUESTS_MAX = 3;
 
+/** What a plan card says when the plan leaves parts of the request out: it has no Approve button, the task page takes the acceptance. */
+const LEAVES_OUT_WORDS = "This plan leaves out part of the request. Open the task in the Rovara web app to accept that and approve.";
+
+/** Whether the plan waiting leaves parts of the request out; a plan that cannot be read counts as yes (no button for what nobody could check). */
+const planLeavesOut = async (deps: Pick<ThreadNoticeDeps, "leavesOut">, taskId: string, workflow: WorkflowSnapshot): Promise<boolean> =>
+  deps.leavesOut === undefined ? false : deps.leavesOut(taskId, workflow).catch(() => true);
+const leavesOutWords = (leavesOut: boolean): string => (leavesOut ? ` ${LEAVES_OUT_WORDS}` : "");
+/** Whether the plan's card offers Approve in the chat: never for a high risk plan, never for one that leaves parts of the request out (the task page takes that acceptance), and only where the approvers take a chat decision. */
+const chatTakesPlan = (input: { risk: string; leavesOut: boolean; methods: readonly string[]; channel: string }): boolean =>
+  input.risk !== "high" && !input.leavesOut && input.methods.includes(`${CHAT_METHOD_PREFIX}${input.channel}`);
+
 export interface ThreadNoticeDeps {
   /** Safe snapshot blocks, loaded only after live thread recipient checks. */
   e2e?: (taskId: string, taskPageUrl?: string) => Promise<unknown[] | undefined>;
@@ -72,6 +83,8 @@ export interface ThreadNoticeDeps {
   setupUrl?: ((project: string) => string | undefined) | undefined;
   /** The decision gate, for the plan card: its risk, revision and digest come from the same load a decision is made on. Absent: no card, and a plain line says the plan is ready. */
   plan?: { gate: Pick<DecisionGate, "requirement"> } | undefined;
+  /** Whether the plan waiting leaves parts of the request out (its "Not in this plan" list is not empty). Such a plan is accepted on the task page, so its card has no Approve button. A read that fails counts as yes. Absent: no plan leaves anything out. */
+  leavesOut?: ((taskId: string, workflow: WorkflowSnapshot) => Promise<boolean>) | undefined;
   /** Hosted document details, prepared inside the card's durable send claim. */
   document?: ((taskId: string, workflow: WorkflowSnapshot, thread: TaskThread) => Promise<{ url?: string; summary?: string[] }>) | undefined;
   closeout?: ((taskId: string, thread: TaskThread) => Promise<string | undefined>) | undefined;
@@ -259,11 +272,12 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         const risk = found.risk === "low" || found.risk === "medium" ? found.risk : "high";
         const key = planCardKey(found.revision, found.artifactDigest);
         // Buttons only where the approvers take a decision made in this chat (and never for a high risk plan); otherwise the card is a pointer to the task page.
-        const chatTakes = risk !== "high" && found.requirement.methods.includes(`${CHAT_METHOD_PREFIX}${conversation.channel}`);
+        const leavesOut = await planLeavesOut(deps, taskId, workflow as WorkflowSnapshot);
+        const chatTakes = chatTakesPlan({ risk, leavesOut, methods: found.requirement.methods, channel: conversation.channel });
         const taskUrl = deps.taskUrl?.(taskId, taskWhere);
         // Lead 4 PCF: the task's feature as one line (no cost, no controls here: "Change" is on the task page). A read that fails leaves the line out and never holds the card back.
         const feature = await readPlanFeature({ store: deps.store, companyId: orgId, now: deps.now }, { taskId, project: typeof task["project"] === "string" ? task["project"] : "" }, { mayFile: false, manager: false, admin: false });
-        const words = `The plan for "${title}" is ready for review. Risk: ${risk}.${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
+        const words = `The plan for "${title}" is ready for review. Risk: ${risk}.${leavesOutWords(leavesOut)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
         const extra = chatTakes
