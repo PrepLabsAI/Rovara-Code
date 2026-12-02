@@ -196,6 +196,11 @@ export const DecisionCardSchema = z
      * tick and the approve carries `acknowledgedRunLimitUsd` (the server refuses a raise without it, whoever asks).
      */
     runLimit: z.object({ currentUsd: z.number().min(0).max(100_000).optional(), proposedUsd: z.number().min(0).max(100_000) }).strict().optional(),
+    /**
+     * A coding plan's card only: what the request asked for and the plan leaves out, one line each ("Not in this plan"). Present only when the plan lists something. Approving such a plan needs
+     * `acknowledgedNotInPlan` (the person ticked "I accept that these parts are left out"); the server refuses an approve without it, whoever asks.
+     */
+    notInPlan: z.array(line(200)).min(1).max(5).optional(),
     /** A coding plan's card only (lead 4, PCF): the task's feature, in one line, and whether this person may change it. Not part of the card's digest: changing the feature never makes a card stale. */
     planFeature: PlanFeatureSchema.optional(),
     rejectReasons: z.array(DecisionRejectReasonSchema).max(6),

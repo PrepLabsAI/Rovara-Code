@@ -825,6 +825,8 @@ export const WorkflowDecisionRequestSchema = z.object({
    * amount the person agreed to spend up to; the broker refuses the approval if it would set another one. Absent (Slack, tools): the approval is as it was.
    */
   acknowledgedRunLimitUsd: z.number().nonnegative().max(100_000).optional(),
+  /** Approving a coding plan that lists parts under "Not in this plan": the person accepted that they are left out. The broker refuses the approval without it. */
+  acknowledgedNotInPlan: z.literal(true).optional(),
 }).strict().refine((request) => request.artifactDigest !== undefined, { message: "a workflow decision must name the current artifact digest", path: ["artifactDigest"] })
   .superRefine((request, context) => {
     if (request.selectedOptionalCheckIds !== undefined && new Set(request.selectedOptionalCheckIds).size !== request.selectedOptionalCheckIds.length) {

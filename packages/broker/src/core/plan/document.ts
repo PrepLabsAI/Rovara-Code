@@ -25,9 +25,10 @@ export async function loadPlanDocument(artifacts: ArtifactReader | undefined, ar
 }
 
 /** What a decision is checked against, read from the plan itself: its decisions with their option ids and recommendation, and what it says of needing no change. */
-export function planFactsOf(plan: PlanDocument): { planDecisions: Array<{ id: string; optionIds: string[]; recommended: string }>; noChangeNeeded?: unknown } {
+export function planFactsOf(plan: PlanDocument): { planDecisions: Array<{ id: string; optionIds: string[]; recommended: string }>; noChangeNeeded?: unknown; notInPlan?: string[] } {
   return {
     planDecisions: plan.decisions.map((entry) => ({ id: entry.id, optionIds: entry.options.map((option) => option.id), recommended: entry.recommended })),
     ...(plan.noChangeNeeded === undefined ? {} : { noChangeNeeded: { ...plan.noChangeNeeded, restatement: plan.title } }),
+    ...(plan.notInPlan === undefined || plan.notInPlan.length === 0 ? {} : { notInPlan: plan.notInPlan }),
   };
 }

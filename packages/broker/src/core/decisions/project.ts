@@ -68,6 +68,8 @@ export type DecisionItem =
     claims: number; untestedClaims: number; cost?: Cost | undefined; tooBig?: boolean | undefined;
     /** Slice 2: the run limit approving sets (`proposedUsd`) and the one the task has now (`currentUsd`, absent: none). The card shows it and, when it raises the limit, asks for a tick. */
     runLimit?: { currentUsd?: number | undefined; proposedUsd: number } | undefined;
+    /** What the request asked for and the plan leaves out ("Not in this plan"); the card asks the person to accept it. Absent: the plan covers every ask. */
+    notInPlan?: readonly string[] | undefined;
     /** Lead 4 PCF: the task's feature as one line, and whether this person may change it (`core/report/plan-feature.ts`). It is not in the digest; one that does not read is left off, never a reason to drop the card. */
     planFeature?: PlanFeature | undefined;
     /** Slice 2 review fix: the files or the checks could not be read from the plan. The card shows neither chip and is at least medium (risk-tier). */
@@ -478,6 +480,7 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     actions: closed ? [] : actions,
     ...(item.revealMoney === true && item.kind === "approve_plan" && item.runLimit !== undefined && Number.isFinite(item.runLimit.proposedUsd)
       ? { runLimit: { proposedUsd: item.runLimit.proposedUsd, ...(item.runLimit.currentUsd === undefined || !Number.isFinite(item.runLimit.currentUsd) ? {} : { currentUsd: item.runLimit.currentUsd }) } } : {}),
+    ...(item.kind === "approve_plan" && item.notInPlan !== undefined && item.notInPlan.length > 0 ? { notInPlan: item.notInPlan.slice(0, 5).map((entry) => plainLine(entry, 200)) } : {}),
     ...(item.kind === "approve_plan" && !closed && item.planFeature !== undefined && PlanFeatureSchema.safeParse(item.planFeature).success ? { planFeature: item.planFeature } : {}),
     rejectReasons: closed || !actions.some((action) => action.kind === "reject") ? [] : [...REJECTABLE_REASONS],
     ...(answered === undefined ? {} : { answeredByRule: { ruleId: plainLine(answered.ruleId, 64), at: answered.at } }),

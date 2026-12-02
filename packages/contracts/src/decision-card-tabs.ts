@@ -139,6 +139,8 @@ export const DecisionApproveBodySchema = z.object({
   requestId: z.string().uuid(), shownDigest: DecisionDigestSchema, tab: DecisionTabIdSchema.optional(), reason: line(DECISION_APPROVE_REASON_MAX).optional(),
   /** A coding plan's card only: the run limit the card showed and the person ticked (slice 2). The broker refuses an approval that would set another, and one that raises the limit without it. */
   acknowledgedRunLimitUsd: z.number().min(0).max(100_000).optional(),
+  /** A coding plan's card only: the person accepted that the parts the card lists under "Not in this plan" are left out. The broker refuses an approval of such a plan without it. */
+  acknowledgedNotInPlan: z.literal(true).optional(),
   /** OWNER DECISION 7 (requirements and coding plan cards only): the person's answers to the document's questions (an unanswered one takes AgentX's answer). */
   answers: planAnswers.optional(),
   /** OWNER DECISION 7 (coding plan only): the optional checks to run. Absent: the plan's own selection. */
@@ -151,6 +153,10 @@ export const DecisionApproveBodySchema = z.object({
 export type DecisionApproveBody = z.infer<typeof DecisionApproveBodySchema>;
 /** The card kinds that take `acknowledgedRunLimitUsd` on approve; every other kind refuses it. */
 export const DECISION_RUN_LIMIT_KINDS: readonly string[] = ["approve_plan"];
+/** The card kinds that take `acknowledgedNotInPlan` on approve; every other kind refuses it. */
+export const DECISION_NOT_IN_PLAN_KINDS: readonly string[] = ["approve_plan"];
+/** What an approval of a plan that leaves parts out is refused with when the person did not accept it. One plain sentence, the same on every surface. */
+export const NOT_IN_PLAN_REFUSAL = "This plan leaves out parts of what was asked. Accept that they are left out, or ask for changes.";
 
 /** The longest reason a Request changes carries: the workflow decision's own limit. */
 export const DECISION_CHANGES_REASON_MAX = 500;

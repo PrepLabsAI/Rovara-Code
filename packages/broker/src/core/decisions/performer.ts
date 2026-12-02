@@ -86,6 +86,7 @@ export function workflowDocumentHandler<C extends ProvingCaller>(gate: DecisionG
       ...(plan?.answers === undefined ? {} : { answers: plan.answers }), ...(plan?.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: plan.selectedOptionalCheckIds }),
       ...(plan?.includedCommentIds === undefined ? {} : { includedCommentIds: plan.includedCommentIds }),
       ...(input.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: input.acknowledgedRunLimitUsd }),
+      ...(input.acknowledgedNotInPlan === undefined ? {} : { acknowledgedNotInPlan: input.acknowledgedNotInPlan }),
     };
     const result = await gate.decide({
       companyId: caller.orgId, kind: WORKFLOW_DOCUMENT_KIND, subjectId: taskId, requestId: input.requestId, outcome,

@@ -44,6 +44,8 @@ export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionC
 }
 
 /** A limit-raising approval: the run limit approving sets is above the one the task has. */
+/** Whether the plan leaves parts of the request out, which only a person who accepted that may approve. */
+export const leavesOut = (facts: PlanFacts | undefined): boolean => (facts?.notInPlan?.length ?? 0) > 0;
 export const raisesLimit = (facts: PlanFacts | undefined): boolean => facts?.runLimit !== undefined && facts.runLimit.proposedUsd > (facts.runLimit.currentUsd ?? 0);
 
 export const planApproveRisk = (_task: TaskRecord, _values: ActionValues, facts?: PlanFacts): TaskActionRisk => (raisesLimit(facts) ? "money" : "routine");
@@ -63,6 +65,7 @@ export async function describeApprove(env: ActionEnv, caller: ActionCaller, task
   const checks = optionalChecks(task);
   if (checks !== undefined) fields.push(checks);
   if (facts?.reasonRequired === true) fields.push({ kind: "text", id: "reason", label: "A line on why (this design has an open blocker)", required: true, max: 500 });
+  if (leavesOut(facts)) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, options: [{ value: "yes", label: inert(`I accept that these parts are left out: ${facts!.notInPlan!.join("; ")}`, 300) }] });
   if (facts === undefined || !raisesLimit(facts)) return { spec: { fields } };
   const proposed = facts.runLimit!.proposedUsd;
   fields.push({ kind: "choice", id: "limit_ack", label: "Run limit", required: true, options: [{ value: String(proposed), label: `Accept a run limit of ${dollars(proposed)}` }] });
@@ -76,18 +79,27 @@ export async function describeApprove(env: ActionEnv, caller: ActionCaller, task
   return { spec: { fields }, confirm, bound: { limit: proposed } };
 }
 
+/** A plan that leaves parts of the request out is approved only after the person accepted that; what goes to the decision when it did. */
+function requireLeftOutAcceptance(facts: PlanFacts, values: ActionValues): { acknowledgedNotInPlan?: true } {
+  if (!leavesOut(facts)) return {};
+  if (textOf(values, "left_out_ack") !== "yes") throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept that the parts left out of this plan are left out first", { reason: "needs_input", writes: "none" });
+  return { acknowledgedNotInPlan: true };
+}
+
 export async function performApprove(ctx: PressContext): Promise<Performed> {
   const host = ctx.env.plan!;
   const facts = await host.facts(ctx.caller, ctx.task);
   if (facts === undefined || facts.risk === "high") throw agentXError("TASK_ACTION_NOT_OFFERED", "this plan is decided on the web", { reason: "not_offered", writes: "none" });
   const acknowledged = raisesLimit(facts) ? Number(textOf(ctx.values, "limit_ack")) : undefined;
   if (acknowledged !== undefined && acknowledged !== facts.runLimit!.proposedUsd) throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept the new run limit first", { reason: "needs_input", writes: "none" });
+  const accepted = requireLeftOutAcceptance(facts, ctx.values);
   const reason = textOf(ctx.values, "reason");
   if (facts.reasonRequired && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
   const checks = ctx.values["checks"] === undefined ? undefined : listOf(ctx.values, "checks");
   const result = await host.decide({
     caller: ctx.caller, task: ctx.task, outcome: "approve", binding: ctx.binding, requestId: ctx.requestId,
     ...(reason === "" ? {} : { reason }), ...(checks === undefined ? {} : { selectedOptionalCheckIds: checks }), ...(acknowledged === undefined ? {} : { acknowledgedRunLimitUsd: acknowledged }),
+    ...accepted,
   });
   if (result.status === "refused") throw refusalOf(result.reason);
   return { status: result.status === "replayed" ? "replayed" : "started" };

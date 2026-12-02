@@ -84,6 +84,9 @@ function planCostOf(estimate: { lowUsd?: unknown; minutes?: { low?: unknown; hig
   };
 }
 
+/** What the plan leaves out of the request, for its card; nothing when it covers every ask. */
+const notInPlanOf = (loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { notInPlan?: string[] } => (loaded?.format === "structured" && (loaded.plan.notInPlan?.length ?? 0) > 0 ? { notInPlan: loaded.plan.notInPlan! } : {});
+
 /** The most bytes of a plan's self-check record read for its card. */
 const PLAN_SELF_CHECK_READ_BYTES = 70_000;
 /**
@@ -368,6 +371,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         ...(await planProblemsOf(blobs, artifact, workflow)),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
         ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate) } : {}),
+        ...notInPlanOf(loaded),
       };
     }
     if (type === "requirements") return { ...base, kind: "approve_requirements", claims };

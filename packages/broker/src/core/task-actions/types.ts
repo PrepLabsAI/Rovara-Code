@@ -24,6 +24,8 @@ export interface PlanFacts {
   riskReasons: readonly string[];
   /** The task's run limit now and the one approving sets; present only for a plan that sets a limit. */
   runLimit?: { currentUsd?: number | undefined; proposedUsd: number } | undefined;
+  /** What the request asked for and the plan leaves out; approving needs the person to accept that. Absent: the plan covers every ask. */
+  notInPlan?: readonly string[] | undefined;
   /** The one line a design with an open blocker needs before it is approved (the document's own rule). */
   reasonRequired: boolean;
   /** What approving starts, in the card's own fixed words. */
@@ -36,7 +38,7 @@ export interface PlanHost {
   facts(caller: ActionCaller, task: TaskRecord): Promise<PlanFacts | undefined>;
   decide(input: {
     caller: ActionCaller; task: TaskRecord; outcome: "approve" | "reject" | "request_changes"; binding: ActionBinding; requestId: string; reason?: string;
-    selectedOptionalCheckIds?: readonly string[]; acknowledgedRunLimitUsd?: number;
+    selectedOptionalCheckIds?: readonly string[]; acknowledgedRunLimitUsd?: number; acknowledgedNotInPlan?: true;
   }): Promise<{ status: "decided" | "replayed" } | { status: "refused"; reason: string }>;
 }
 

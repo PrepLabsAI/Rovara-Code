@@ -8,7 +8,7 @@
 // decided, needs the confirmation page, or refused. Only a decided answer is recorded and reported as approved; a surface never says "Approved" for anything else.
 // Mounting is one call (routeDecisionCards).
 import {
-  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS, DECISION_KINDS_LATER, DECISION_RUN_LIMIT_KINDS, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
+  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS, DECISION_KINDS_LATER, DECISION_NOT_IN_PLAN_KINDS, DECISION_RUN_LIMIT_KINDS, NOT_IN_PLAN_REFUSAL, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
   type DecisionAnswered, type DecisionCard, type DecisionCardsView, type DecisionEvidenceOpenedAnswer, type DecisionNeedsConfirmation, type DecisionRefusalReason, type DecisionRejectReason, type DecisionTab, type DecisionTabId,
 } from "@agentx/contracts";
 import { StatusReply } from "./status-reply.js";
@@ -33,11 +33,25 @@ export type PerformOutcome =
   | { kind: "needs_confirmation"; confirmUrl: string; /** A merge: what is about to be merged and into which branch. */ merging?: DecisionNeedsConfirmation["merging"] | undefined }
   | { kind: "refused"; reason: DecisionRefusalReason };
 
+/** Why an approve's acknowledgements are refused, or undefined: one sent for a card that takes none, or none sent for a plan that leaves parts of the request out (a client that does not know to send it gets this plain refusal, never a silent approval). */
+function acknowledgementProblem(item: DecisionItem, data: { acknowledgedRunLimitUsd?: number | undefined; acknowledgedNotInPlan?: true | undefined }): string | undefined {
+  if (data.acknowledgedRunLimitUsd !== undefined && !DECISION_RUN_LIMIT_KINDS.includes(item.kind)) return "acknowledgedRunLimitUsd: this card sets no run limit";
+  if (data.acknowledgedNotInPlan !== undefined && !DECISION_NOT_IN_PLAN_KINDS.includes(item.kind)) return "acknowledgedNotInPlan: this card leaves nothing out";
+  return item.kind === "approve_plan" && (item.notInPlan?.length ?? 0) > 0 && data.acknowledgedNotInPlan !== true ? NOT_IN_PLAN_REFUSAL : undefined;
+}
+
+/** The acknowledgements an approve carries to the performer. */
+const acknowledgementsOf = (data: { acknowledgedRunLimitUsd?: number | undefined; acknowledgedNotInPlan?: true | undefined }): Pick<PerformInput, "acknowledgedRunLimitUsd" | "acknowledgedNotInPlan"> => ({
+  ...(data.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: data.acknowledgedRunLimitUsd }), ...(data.acknowledgedNotInPlan === undefined ? {} : { acknowledgedNotInPlan: true as const }),
+});
+
 /** The thing to act on: the card's own subject, or for a tab the document's own card and item (`kind` is the document's kind, never the pair's). */
 export interface PerformInput {
   card: DecisionCard; item: DecisionItem; requestId: string; tab?: DecisionTabId | undefined; /** The approve body's one-line reason: present only on an `approve_design` card (the route refuses it elsewhere). */ reason?: string | undefined;
   /** A coding plan's card only: the run limit the person ticked (slice 2); the workflow decision checks it. */
   acknowledgedRunLimitUsd?: number | undefined;
+  /** A coding plan's card only: the person accepted that the parts it lists under "Not in this plan" are left out; the workflow decision refuses the approval of such a plan without it. */
+  acknowledgedNotInPlan?: true | undefined;
   /** The card and the digest the person was SHOWN (the evidence-opened record is keyed by them): set by the approve route, read by the design handler's medium friction. */
   shown?: { cardId: string; digest: string } | undefined;
   /**
@@ -251,14 +265,15 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
     // A design under design review is approved by its review's own handler, which takes none of the plan fields: they are refused there, never dropped.
     const reasonProblem = approveReasonProblem(acting.item.kind, body.data.reason) ?? planChoicesProblem(acting.item.kind === "approve_design" && acting.item.review !== undefined ? "approve_design_reviewed" : acting.item.kind, body.data);
     if (reasonProblem !== undefined) throw agentXError("CONFIG_INVALID", reasonProblem);
-    if (body.data.acknowledgedRunLimitUsd !== undefined && !DECISION_RUN_LIMIT_KINDS.includes(acting.item.kind)) throw agentXError("CONFIG_INVALID", "acknowledgedRunLimitUsd: this card sets no run limit");
+    const acknowledgement = acknowledgementProblem(acting.item, body.data);
+    if (acknowledgement !== undefined) throw agentXError("CONFIG_INVALID", acknowledgement);
     let openedAt: string | undefined;
     // A high card decided on its card has the handler's own session check (its handler asks for it), not the evidence record a medium card needs.
     if (card.friction.expandEvidenceFirst && (!highOnCard || deps.evidenceFirstOnHigh?.has(card.kind) === true)) {
       openedAt = await deps.store.evidenceOpenedAt({ ...who, cardId, tab: body.data.tab }, pending.digest);
       if (openedAt === undefined) throw agentXError("CHANGE_STALE", DECISION_OPEN_FIRST_MESSAGE);
     }
-    const outcome = await deps.performer.approve(caller, { card: acting.card, item: acting.item, requestId: body.data.requestId, tab: body.data.tab, shown: { cardId, digest: pending.digest }, ...(planFieldsOf(body.data) === undefined ? {} : { plan: planFieldsOf(body.data) }), ...(body.data.reason === undefined ? {} : { reason: body.data.reason }), ...(body.data.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: body.data.acknowledgedRunLimitUsd }) });
+    const outcome = await deps.performer.approve(caller, { card: acting.card, item: acting.item, requestId: body.data.requestId, tab: body.data.tab, shown: { cardId, digest: pending.digest }, ...(planFieldsOf(body.data) === undefined ? {} : { plan: planFieldsOf(body.data) }), ...(body.data.reason === undefined ? {} : { reason: body.data.reason }), ...acknowledgementsOf(body.data) });
     const notDecided = outcomeReply(cardId, outcome, asksForMerging(request));
     if (notDecided !== undefined) return notDecided;
     const decidedAt = nowIso();

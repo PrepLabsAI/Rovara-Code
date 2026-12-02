@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  agentXError, spendUnreadableWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
+  agentXError, canonicalPlanJson, spendUnreadableWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
   type AdapterRegistry, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -29,6 +29,7 @@ import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/c
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import type { TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
+import { planDocument } from "../support/plan-documents.js";
 
 const ORG = FAKE_COMPANY as OrgId;
 const OTHER = "org_corehost00000000000b" as OrgId;
@@ -133,13 +134,13 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
   const otherDeps = deployedDecisionCards({ runtime: otherRuntime, registry, people, proofs: point.proofs, log, ...(options.involved === undefined ? {} : { involvedTaskIds: options.involved }) });
 
   /** A task of this person, waiting on a coding plan (Markdown unless `structured`), as the flow stores it. */
-  const waitingTask = async (personId: string, companyId: OrgId = ORG, plan: { structured?: "bad"; closed?: boolean; notWaiting?: boolean; foreignKey?: boolean } = {}) => {
+  const waitingTask = async (personId: string, companyId: OrgId = ORG, plan: { structured?: "bad" | "ok"; notInPlan?: string[]; closed?: boolean; notWaiting?: boolean; foreignKey?: boolean } = {}) => {
     const flow = companyId === ORG ? runtime.flow : otherRuntime.flow;
     const { task } = await flow.start({ principal: principalOf(personId, companyId), client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     const stored = (await world.store.get(taskKey(task.taskId)))!;
     const ownerKey = stored["ownerKey"] as string;
     const objectKey = plan.foreignKey === true ? `private/${"f".repeat(64)}/elsewhere/plan-v1.md` : `private/${ownerKey}/${stored["workspaceId"] as string}/plan-v1.${plan.structured === undefined ? "md" : "json"}`;
-    const text = "# Plan\n\nChange src/health.ts to answer 200.\n";
+    const text = plan.structured === "ok" ? canonicalPlanJson(planDocument({ notInPlan: plan.notInPlan })) : "# Plan\n\nChange src/health.ts to answer 200.\n";
     const bytes = new TextEncoder().encode(text);
     await registry.require("object-storage").put(objectKey, bytes, { contentType: "text/markdown", metadata: {}, retention: "evidence-std" });
     const initial = createWorkflowSnapshot({ taskId: task.taskId, ownerId: ownerKey, now: "2026-11-15T09:59:00.000Z" });
@@ -724,6 +725,54 @@ describe("the retired workflow decision wire shape on deployed core", () => {
     await deps.decideWorkflow(cardCaller("dev-a"), taskId, request);
     expect(await stored(taskId)).toEqual(after);
     await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, { ...request, requestId: randomUUID(), artifactDigest: "f".repeat(64) })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  });
+
+  describe("a plan that leaves parts of the request out", () => {
+    const LEFT = ["Paste the six network checks into the pull request: the pull request text is Rovara's."];
+    const requestOf = async (stored: (id: string) => Promise<WorkflowSnapshot>, taskId: string, extra: Record<string, unknown> = {}) => {
+      const workflow = await stored(taskId);
+      return { requestId: randomUUID(), expectedRevision: workflow.revision, artifactDigest: workflow.artifacts.at(-1)!.sha256, decision: "APPROVE" as const, reason: "Ship it", ...extra };
+    };
+
+    it("refuses an approval that does not carry the acceptance, with one plain sentence, and records nothing", async () => {
+      const { deps, waitingTask, stored, runtime, registry } = await setup();
+      runtime.flow.deps.artifacts = registry.require("object-storage");
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
+      const before = await stored(taskId);
+      await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId))).rejects.toThrow("This plan leaves out parts of what was asked. Accept that they are left out, or ask for changes.");
+      expect(await stored(taskId)).toEqual(before);
+    });
+
+    it("approves it once the acceptance is sent", async () => {
+      const { deps, waitingTask, stored, runtime, registry } = await setup();
+      runtime.flow.deps.artifacts = registry.require("object-storage");
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
+      await deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId, { acknowledgedNotInPlan: true }));
+      expect(await stored(taskId)).toMatchObject({ stage: "IMPLEMENT" });
+    });
+
+    it("leaves a plan that covers every ask as it was: approved with no acceptance", async () => {
+      const { deps, waitingTask, stored, runtime, registry } = await setup();
+      runtime.flow.deps.artifacts = registry.require("object-storage");
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok" });
+      await deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId));
+      expect(await stored(taskId)).toMatchObject({ stage: "IMPLEMENT" });
+    });
+
+    it("lists the left-out parts on the plan's card", async () => {
+      const { deps, waitingTask } = await setup();
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
+      const items = await deps.sources.list(cardCaller("dev-a"));
+      const card = projectDecisionCards(items).cards.find((entry) => entry.taskId === taskId);
+      expect(card?.notInPlan).toEqual(LEFT);
+    });
+
+    it("never takes a surface's own word for what the plan leaves out: the stored plan decides", async () => {
+      const { deps, waitingTask, stored, runtime, registry } = await setup();
+      runtime.flow.deps.artifacts = registry.require("object-storage");
+      const taskId = await waitingTask("dev-a", ORG, { structured: "ok", notInPlan: LEFT });
+      await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, await requestOf(stored, taskId, { acknowledgedNotInPlan: undefined }))).rejects.toThrow("left out");
+    });
   });
 
   it("keeps live owner, membership, grant and company checks before issuing a proof", async () => {

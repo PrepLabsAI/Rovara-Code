@@ -218,3 +218,39 @@ describe("money fix round 2: a reason is taken only on a design card (N11)", () 
     expect(calls.map(([, input]) => [input.item.kind, input.reason])).toEqual([["approve_plan", undefined], ["approve_design", "Tracked in the follow-up."]]);
   });
 });
+
+describe("a plan that leaves parts of the request out (Not in this plan)", () => {
+  const leaving = (): DecisionItem => ({ ...base("plan1"), kind: "approve_plan", path: "quick", files: ["src/retry.ts"], claims: 2, untestedClaims: 0, notInPlan: ["Paste the six network checks into the pull request: the pull request text is Rovara's."] });
+  const REFUSAL = "This plan leaves out parts of what was asked. Accept that they are left out, or ask for changes.";
+
+  it("lists what is left out on the card", async () => {
+    const t = setup([leaving()]);
+    const view = DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions"))?.body);
+    expect(view.cards[0]!.notInPlan).toEqual(["Paste the six network checks into the pull request: the pull request text is Rovara's."]);
+    const plain = setup([low()]);
+    expect(DecisionCardsViewSchema.parse((await plain.call(ME, "GET", "/v1/app/decisions"))?.body).cards[0]!.notInPlan).toBeUndefined();
+  });
+
+  it("refuses an approve that does not carry the acceptance, with a plain sentence, and performs nothing", async () => {
+    const t = setup([leaving()]);
+    await expect(t.approve("approve_plan:plan1", 1)).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringContaining(REFUSAL) });
+    expect(t.performer.approve).not.toHaveBeenCalled();
+  });
+
+  it("approves once the person accepted that the parts are left out, and passes the acceptance on", async () => {
+    const t = setup([leaving()]);
+    await t.approve("approve_plan:plan1", 2, { acknowledgedNotInPlan: true });
+    expect(t.performer.approve).toHaveBeenCalledWith(ME, expect.objectContaining({ acknowledgedNotInPlan: true }));
+  });
+
+  it("leaves a plan that covers every ask as it was: no acceptance asked, none passed on", async () => {
+    const t = setup([low()]);
+    await t.approve("approve_plan:plan1", 3);
+    expect(t.performer.approve).toHaveBeenCalledWith(ME, expect.not.objectContaining({ acknowledgedNotInPlan: true }));
+  });
+
+  it("refuses an acceptance sent for a card that leaves nothing out", async () => {
+    const t = setup([requirements()]);
+    await expect(t.approve("approve_requirements:req1", 4, { acknowledgedNotInPlan: true })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+});

@@ -88,7 +88,7 @@ function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat:
       const files = "files" in item ? item.files.length : undefined;
       return {
         risk: card.risk, riskReasons: card.riskReasons, reasonRequired, next: card.next.text,
-        ...(card.runLimit === undefined ? {} : { runLimit: card.runLimit }), ...(files === undefined ? {} : { filesTouched: files }),
+        ...(card.runLimit === undefined ? {} : { runLimit: card.runLimit }), ...(card.notInPlan === undefined ? {} : { notInPlan: card.notInPlan }), ...(files === undefined ? {} : { filesTouched: files }),
       };
     },
     async decide(decision) {
@@ -101,6 +101,7 @@ function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat:
       const details = {
         ...(decision.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: decision.selectedOptionalCheckIds }),
         ...(decision.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: decision.acknowledgedRunLimitUsd }),
+        ...(decision.acknowledgedNotInPlan === undefined ? {} : { acknowledgedNotInPlan: decision.acknowledgedNotInPlan }),
       };
       const result = await gate.decide({
         companyId, kind: WORKFLOW_DOCUMENT_KIND, subjectId: decision.task.taskId, requestId: decision.requestId, outcome, seen: { revision: decision.binding.revision, artifactDigest: decision.binding.digest },

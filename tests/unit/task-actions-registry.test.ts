@@ -273,6 +273,23 @@ describe("the plan decision, through the host's gate", () => {
     expect(await performRegistryAction(env, ownerCaller(world), press("plan.approve", binding, { confirmDigest: described.confirmDigest!, values: { limit_ack: "12" } }))).toEqual({ status: "started" });
     expect(decide).toHaveBeenCalledWith(expect.objectContaining({ acknowledgedRunLimitUsd: 12 }));
   });
+
+  it("asks the person to accept it: no acceptance writes nothing, the acceptance goes to the decision, a plan that leaves nothing out asks nothing", async () => {
+    const world = await seed({ workflow: waiting() });
+    const binding = { revision: 4, digest: "a".repeat(64) };
+    const leaving = host({ notInPlan: ["Paste the six network checks into the pull request: the pull request text is Rovara's."] });
+    const env = envOf(world, { plan: leaving.plan });
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding }));
+    const field = described.spec.fields.find((entry) => entry.kind === "choice" && entry.id === "left_out_ack");
+    expect(field).toBeDefined();
+    expect(refused(await performRegistryAction(env, ownerCaller(world), press("plan.approve", binding)))).toMatchObject({ reason: "needs_input", writes: "none" });
+    expect(leaving.decide).not.toHaveBeenCalled();
+    expect(await performRegistryAction(env, ownerCaller(world), press("plan.approve", binding, { values: { left_out_ack: "yes" } }))).toEqual({ status: "started" });
+    expect(leaving.decide).toHaveBeenCalledWith(expect.objectContaining({ acknowledgedNotInPlan: true }));
+    const covered = host({});
+    const plainEnv = envOf(world, { plan: covered.plan });
+    expect(describeOk(await describeAction(plainEnv, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding })).spec.fields.some((entry) => entry.id === "left_out_ack")).toBe(false);
+  });
 });
 
 describe("merge, the People moves and the held entries", () => {
