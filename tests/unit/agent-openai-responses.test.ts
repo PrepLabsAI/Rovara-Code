@@ -1,0 +1,518 @@
+// OpenAI's Responses API as a dialect of the agent route's own-key `openai` source (agent-openai-responses.ts). gpt-5-codex is served on
+// /v1/responses only (404 on Chat Completions). Fixtures below have the shape of OpenAI's documented streaming events; none is a recording
+// of a real call, and no key here is real.
+import { denyNetwork } from "./model-gateway-no-network.js";
+beforeAll(denyNetwork);
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type https from "node:https";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  agentUpstreamRequest, createChatTransport, OPENAI_AGENT_UPSTREAM, OPENAI_RESPONSES_PATH, toChatCompletions,
+} from "../../packages/model-gateway/src/agent-openai.js";
+import {
+  fromResponse, MAX_UPSTREAM_STREAM_BYTES, OPENAI_RESPONSES_ONLY_MODELS, responsesUsageOf, ResponsesStreamToSse, toResponses, usesResponsesApi,
+} from "../../packages/model-gateway/src/agent-openai-responses.js";
+import type { AgentAiSource } from "../../packages/model-gateway/src/agent-ai.js";
+import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
+import { answerOfferedModels, OPENAI_KEY_AGENT_MODELS } from "../../packages/model-gateway/src/offered-models.js";
+import { NotSentError, type ProviderResponse } from "../../packages/model-gateway/src/provider.js";
+import { AGENT_CHAT_FEATURE, AGENT_KEY_REFUSED } from "../../packages/model-gateway/src/server.js";
+import { UsageCollector } from "../../packages/model-gateway/src/usage.js";
+import { call, claims, mint, scope, setup } from "./model-gateway-fixture.js";
+
+type Json = Record<string, unknown>;
+const cidA = claims.cid;
+const CODEX = "gpt-5-codex";
+const keyOf = (cid: string) => ["sk", "openai", "company", cid, "z".repeat(16)].join("-");
+
+// ---- fixtures: the documented shape of the streamed Responses events
+const sse = (type: string, data: Json = {}) => Buffer.from(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+const usageOf = (extra: Json = {}) => ({ input_tokens: 120, input_tokens_details: { cached_tokens: 20 }, output_tokens: 30, output_tokens_details: { reasoning_tokens: 12 }, total_tokens: 150, ...extra });
+const completed = (output: Json[] = [], usage: unknown = usageOf()) => sse("response.completed", { response: { id: "resp_1", status: "completed", output, usage } });
+function* textStream(): Generator<Buffer> {
+  yield sse("response.created", { response: { id: "resp_1", status: "in_progress" } });
+  yield sse("response.in_progress", { response: { id: "resp_1", status: "in_progress" } });
+  yield sse("response.output_item.added", { output_index: 0, item: { id: "rs_1", type: "reasoning", summary: [] } });
+  yield sse("response.reasoning_summary_text.delta", { item_id: "rs_1", output_index: 0, summary_index: 0, delta: "thinking" });
+  yield sse("response.output_item.done", { output_index: 0, item: { id: "rs_1", type: "reasoning" } });
+  yield sse("response.output_item.added", { output_index: 1, item: { id: "msg_1", type: "message", role: "assistant", content: [] } });
+  yield sse("response.content_part.added", { item_id: "msg_1", output_index: 1, content_index: 0, part: { type: "output_text", text: "" } });
+  yield sse("response.output_text.delta", { item_id: "msg_1", output_index: 1, content_index: 0, delta: "Hel" });
+  yield sse("response.output_text.delta", { item_id: "msg_1", output_index: 1, content_index: 0, delta: "lo." });
+  yield sse("response.output_text.done", { item_id: "msg_1", output_index: 1, content_index: 0, text: "Hello." });
+  yield sse("response.content_part.done", { item_id: "msg_1", output_index: 1, content_index: 0 });
+  yield sse("response.output_item.done", { output_index: 1, item: { id: "msg_1", type: "message" } });
+  yield completed();
+}
+/** Text, then one function call split across argument deltas, then a second whole call. */
+function* toolStream(): Generator<Buffer> {
+  yield sse("response.created", { response: { id: "resp_1", status: "in_progress" } });
+  yield sse("response.output_item.added", { output_index: 0, item: { id: "msg_1", type: "message", role: "assistant", content: [] } });
+  yield sse("response.output_text.delta", { item_id: "msg_1", output_index: 0, content_index: 0, delta: "Calling." });
+  yield sse("response.output_item.added", { output_index: 1, item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "ping", arguments: "" } });
+  yield sse("response.function_call_arguments.delta", { item_id: "fc_1", output_index: 1, delta: "{\"a\":" });
+  yield sse("response.function_call_arguments.delta", { item_id: "fc_1", output_index: 1, delta: "1}" });
+  yield sse("response.function_call_arguments.done", { item_id: "fc_1", output_index: 1, arguments: "{\"a\":1}" });
+  yield sse("response.output_item.done", { output_index: 1, item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "ping", arguments: "{\"a\":1}" } });
+  yield sse("response.output_item.added", { output_index: 2, item: { id: "fc_2", type: "function_call", call_id: "call_2", name: "pong", arguments: "" } });
+  yield sse("response.function_call_arguments.delta", { item_id: "fc_2", output_index: 2, delta: "{}" });
+  yield sse("response.function_call_arguments.done", { item_id: "fc_2", output_index: 2, arguments: "{}" });
+  yield completed();
+}
+interface Event { type: string; index?: number; content_block?: Json; delta?: Json; usage?: Json }
+const events = (out: Buffer): Event[] => out.toString("utf8").split("\n\n").filter(Boolean).map((block) => JSON.parse(block.split("\n").find((l) => l.startsWith("data: "))!.slice(6)) as Event);
+function convert(parts: Iterable<Buffer>) {
+  const c = new ResponsesStreamToSse(CODEX, "msg_test");
+  const out: Buffer[] = [];
+  for (const part of parts) out.push(c.push(part));
+  out.push(c.finish());
+  return Buffer.concat(out);
+}
+
+describe("Anthropic Messages to a Responses request", () => {
+  const body: Json = {
+    model: CODEX, max_tokens: 500, stream: true, temperature: 0.2, stop_sequences: [],
+    system: [{ type: "text", text: "You are a coder.", cache_control: { type: "ephemeral" } }],
+    metadata: { user_id: "u1" },
+    tools: [{ name: "read", description: "Read a file", input_schema: { type: "object", properties: { path: { type: "string" } } } }],
+    tool_choice: { type: "auto", disable_parallel_tool_use: true },
+    messages: [
+      { role: "user", content: "Read a.ts" },
+      { role: "assistant", content: [{ type: "text", text: "Reading." }, { type: "tool_use", id: "toolu_1", name: "read", input: { path: "a.ts" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "export {}" }] }, { type: "text", text: "Now explain." }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_2", name: "read", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_2", content: "no such file", is_error: true }] },
+    ],
+  };
+
+  it("system, messages, tools, tool results and max tokens become instructions, input items, tools and max_output_tokens (store off, tools not strict)", () => {
+    expect(toResponses(body, CODEX, 400)).toEqual({
+      model: CODEX, stream: true, store: false, max_output_tokens: 400, temperature: 0.2, instructions: "You are a coder.",
+      input: [
+        { role: "user", content: "Read a.ts" },
+        { role: "assistant", content: "Reading." },
+        { type: "function_call", call_id: "toolu_1", name: "read", arguments: "{\"path\":\"a.ts\"}" },
+        { type: "function_call_output", call_id: "toolu_1", output: "export {}" },
+        { role: "user", content: "Now explain." },
+        { type: "function_call", call_id: "toolu_2", name: "read", arguments: "{}" },
+        { type: "function_call_output", call_id: "toolu_2", output: "Error: no such file" },
+      ],
+      tools: [{ type: "function", name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } }, strict: false }],
+      tool_choice: "auto", parallel_tool_calls: false,
+    });
+  });
+
+  it("a plain text request: no instructions, tools or choice, and not streaming unless asked", () => {
+    expect(toResponses({ model: CODEX, messages: [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "text", text: "there" }] }] }, CODEX, 64))
+      .toEqual({ model: CODEX, stream: false, store: false, max_output_tokens: 64, input: [{ role: "user", content: "hi\n\nthere" }] });
+  });
+
+  it.each([
+    ["any", { type: "any" }, "required"], ["tool", { type: "tool", name: "read" }, { type: "function", name: "read" }], ["none", { type: "none" }, "none"], ["a string", "auto", "auto"],
+  ])("tool_choice %s", (_name, choice, expected) => {
+    expect(toResponses({ ...body, tool_choice: choice }, CODEX, 64)!.tool_choice).toEqual(expected);
+  });
+
+  const refused: Array<[string, Json]> = [
+    ["an image", { ...body, messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } }] }] }],
+    ["a document", { ...body, messages: [{ role: "user", content: [{ type: "document", source: { type: "text", data: "x" } }] }] }],
+    ["a thinking block", { ...body, messages: [{ role: "user", content: "x" }, { role: "assistant", content: [{ type: "thinking", thinking: "hm", signature: "s" }] }] }],
+    ["thinking switched on", { ...body, thinking: { type: "enabled", budget_tokens: 1024 } }],
+    ["a server tool", { ...body, tools: [{ type: "web_search_20250305", name: "web_search" }] }],
+    ["a strict tool", { ...body, tools: [{ name: "read", input_schema: { type: "object" }, strict: true }] }],
+    ["an unknown tool key", { ...body, tools: [{ name: "read", input_schema: { type: "object" }, defer_loading: true }] }],
+    ["structured output", { ...body, output_config: { format: { type: "json_schema" } } }],
+    ["top_k", { ...body, top_k: 5 }],
+    ["a stop sequence", { ...body, stop_sequences: ["END"] }],
+    ["tool history without tools", { ...body, tools: undefined, tool_choice: undefined }],
+    ["a forced tool without tools", { model: CODEX, messages: [{ role: "user", content: "x" }], tool_choice: { type: "any" } }],
+    ["an unknown tool choice", { ...body, tool_choice: { type: "auto_but_different" } }],
+    ["a tool result with an image", { ...body, messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: {} }] }] }] }],
+    ["a tool_use in a user turn", { ...body, messages: [{ role: "user", content: [{ type: "tool_use", id: "t", name: "read", input: {} }] }] }],
+    ["an empty user turn", { ...body, messages: [{ role: "user", content: [] }] }],
+    ["an extra message field", { ...body, messages: [{ role: "user", content: "x", name: "eve" }] }],
+    ["a non-numeric temperature", { ...body, temperature: "hot" }],
+  ];
+  it.each(refused)("refuses %s as a whole", (_name, input) => {
+    expect(toResponses(JSON.parse(JSON.stringify(input)) as Json, CODEX, 64)).toBeUndefined();
+  });
+  it("refuses a model name the source does not accept and a limit OpenAI would refuse (under 16 output tokens)", () => {
+    expect(toResponses(body, "../evil", 64)).toBeUndefined();
+    expect(toResponses(body, CODEX, 15)).toBeUndefined();
+    expect(toResponses(body, CODEX, 0)).toBeUndefined();
+    expect(toResponses(body, CODEX, 16)).toBeDefined();
+  });
+  it("forwards nothing the translated body is not built from (no client field rides along)", () => {
+    const out = toResponses({ ...body, metadata: { user_id: "u1" }, tools: [{ name: "read", input_schema: { type: "object" }, eager_input_streaming: true, cache_control: { type: "ephemeral" } }] }, CODEX, 64)!;
+    expect(Object.keys(out).sort()).toEqual(["input", "instructions", "max_output_tokens", "model", "parallel_tool_calls", "store", "stream", "temperature", "tool_choice", "tools"]);
+    expect(out.tools).toEqual([{ type: "function", name: "read", parameters: { type: "object" }, strict: false }]);
+  });
+});
+
+describe("Responses stream to Anthropic SSE", () => {
+  it("text deltas become one text block; reasoning and bookkeeping events are dropped; usage with cached tokens, read by the meter's reader", () => {
+    const out = convert(textStream());
+    const list = events(out);
+    expect(list.map((e) => e.type)).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
+    expect(list.filter((e) => e.type === "content_block_delta").map((e) => e.delta)).toEqual([{ type: "text_delta", text: "Hel" }, { type: "text_delta", text: "lo." }]);
+    expect(list[5]).toMatchObject({ delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 20, cache_creation_input_tokens: 0 } });
+    const reader = new UsageCollector(); reader.push(out);
+    expect(reader.finish()).toEqual({ input: 100, output: 30, cacheRead: 20, cacheWrite: 0 });
+  });
+
+  it("a function call split across argument deltas is one tool_use block; a second call is its own; the stop reason is tool_use", () => {
+    const list = events(convert(toolStream()));
+    expect(list.map((e) => e.type)).toEqual([
+      "message_start", "content_block_start", "content_block_delta", "content_block_stop",
+      "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+      "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop",
+    ]);
+    expect(list[4]!.content_block).toEqual({ type: "tool_use", id: "call_1", name: "ping", input: {} });
+    expect([list[5]!.delta, list[6]!.delta]).toEqual([{ type: "input_json_delta", partial_json: "{\"a\":" }, { type: "input_json_delta", partial_json: "1}" }]);
+    expect(list[8]!.content_block).toMatchObject({ type: "tool_use", id: "call_2", name: "pong" });
+    expect(list[11]).toMatchObject({ delta: { stop_reason: "tool_use" }, usage: { input_tokens: 100, output_tokens: 30 } });
+  });
+
+  it("arguments that arrive only on the done event are sent once; never twice", () => {
+    const parts = [
+      sse("response.output_item.added", { output_index: 0, item: { type: "function_call", call_id: "c", name: "n", arguments: "" } }),
+      sse("response.function_call_arguments.done", { output_index: 0, arguments: "{\"x\":1}" }),
+      completed(),
+    ];
+    const deltas = events(convert(parts)).filter((e) => e.type === "content_block_delta");
+    expect(deltas.map((e) => e.delta)).toEqual([{ type: "input_json_delta", partial_json: "{\"x\":1}" }]);
+  });
+
+  it("is the same when the bytes arrive in arbitrary pieces (a split inside a line, CRLF line ends)", () => {
+    const whole = Buffer.concat([...toolStream()]).toString("utf8").replaceAll("\n", "\r\n");
+    const bytes = Buffer.from(whole);
+    const pieces: Buffer[] = [];
+    for (let i = 0; i < bytes.length; i += 7) pieces.push(bytes.subarray(i, i + 7));
+    expect(events(convert(pieces))).toEqual(events(convert(toolStream())));
+  });
+
+  it("stop reasons: incomplete for max_output_tokens and content_filter, in Anthropic's words", () => {
+    for (const [reason, stop] of [["max_output_tokens", "max_tokens"], ["content_filter", "refusal"]] as const) {
+      const out = events(convert([sse("response.output_text.delta", { delta: "x" }), sse("response.incomplete", { response: { status: "incomplete", incomplete_details: { reason }, usage: usageOf() } })]));
+      expect(out.at(-2)).toMatchObject({ type: "message_delta", delta: { stop_reason: stop } });
+    }
+  });
+  it("a refusal is the model's text and is passed on, not dropped", () => {
+    const out = events(convert([sse("response.refusal.delta", { delta: "I can't." }), completed()]));
+    expect(out[2]).toMatchObject({ type: "content_block_delta", delta: { type: "text_delta", text: "I can't." } });
+  });
+  it("an unknown event that carries no content is skipped, a keepalive too", () => {
+    const out = events(convert([sse("keepalive"), sse("response.some_future_progress", { n: 1 }), sse("response.output_text.delta", { delta: "ok" }), completed()]));
+    expect(out.map((e) => e.type)).toContain("message_stop");
+  });
+
+  const broken: Array<[string, Buffer[]]> = [
+    ["a failed response", [sse("response.created", {}), sse("response.failed", { response: { status: "failed", error: { code: "server_error", message: "x" } } })]],
+    ["an error event", [sse("error", { code: "x", message: "y" })]],
+    ["a cancelled response", [sse("response.cancelled", { response: { status: "cancelled" } })]],
+    ["a completed response that carries an error", [sse("response.completed", { response: { status: "completed", error: { message: "x" }, usage: usageOf() } })]],
+    ["an incomplete response for an unknown reason", [sse("response.incomplete", { response: { status: "incomplete", incomplete_details: { reason: "mystery" }, usage: usageOf() } })]],
+    ["a completed response with no usage", [sse("response.output_text.delta", { delta: "x" }), sse("response.completed", { response: { status: "completed" } })]],
+    ["a stream that ends with no terminal event", [sse("response.output_text.delta", { delta: "x" })]],
+    ["an unknown content delta", [sse("response.mystery_text.delta", { delta: "x" }), completed()]],
+    ["an event that is not JSON", [Buffer.from("data: {nope\n\n")]],
+    ["data that is not an object", [Buffer.from("data: [1]\n\n")]],
+    ["a non-text delta", [sse("response.output_text.delta", { delta: 5 }), completed()]],
+    ["arguments for a call that was never added", [sse("response.function_call_arguments.delta", { output_index: 3, delta: "{}" }), completed()]],
+    ["a call with no name", [sse("response.output_item.added", { output_index: 0, item: { type: "function_call", call_id: "c", name: "", arguments: "" } }), completed()]],
+    ["a call with no call id", [sse("response.output_item.added", { output_index: 0, item: { type: "function_call", name: "n", arguments: "" } }), completed()]],
+    ["the same call added twice", [0, 0].map(() => sse("response.output_item.added", { output_index: 0, item: { type: "function_call", call_id: "c", name: "n", arguments: "" } }))],
+    ["an item kind that was not asked for", [sse("response.output_item.added", { output_index: 0, item: { type: "web_search_call" } }), completed()]],
+    ["arguments for a call that is no longer the open block", [
+      sse("response.output_item.added", { output_index: 0, item: { type: "function_call", call_id: "a", name: "n", arguments: "" } }),
+      sse("response.output_item.added", { output_index: 1, item: { type: "function_call", call_id: "b", name: "n", arguments: "" } }),
+      sse("response.function_call_arguments.delta", { output_index: 0, delta: "{}" }),
+    ]],
+    ["usage with more cached than input tokens", [completed([], usageOf({ input_tokens_details: { cached_tokens: 121 } }))]],
+    ["usage with a negative count", [completed([], usageOf({ output_tokens: -1 }))]],
+    ["usage with a fractional count", [completed([], usageOf({ input_tokens: 1.5 }))]],
+    ["usage with a huge count", [completed([], usageOf({ output_tokens: 2_000_000_000 }))]],
+    ["an event after the end", [completed(), sse("response.output_text.delta", { delta: "late" })]],
+    ["stray text", [Buffer.from("garbage\n\n")]],
+  ];
+  it.each(broken)("throws on %s (a broken stream, never a partial success)", (_name, parts) => {
+    expect(() => convert(parts)).toThrow("unreadable answer");
+  });
+  it("bad UTF-8 throws (as on the chat path)", () => {
+    expect(() => convert([Buffer.from([0x64, 0x61, 0x74, 0x61, 0x3a, 0xff, 0x0a, 0x0a])])).toThrow();
+  });
+  it("upstream bytes that make no output are bounded too (comments past the cap break the stream)", () => {
+    const c = new ResponsesStreamToSse(CODEX, "m");
+    const line = Buffer.from(`: ${"x".repeat(1_000_000)}\n`);
+    expect(() => { for (let i = 0; i <= MAX_UPSTREAM_STREAM_BYTES / line.length + 1; i++) c.push(line); }).toThrow("unreadable answer");
+  });
+
+  it("a whole answer becomes an Anthropic message", () => {
+    const answer = { id: "resp_1", status: "completed", output: [
+      { type: "reasoning", id: "rs_1", summary: [] },
+      { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text: "Sure." }] },
+      { type: "function_call", id: "fc_1", call_id: "call_9", name: "read", arguments: "{\"path\":\"b\"}" },
+    ], usage: usageOf({ input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5 }) };
+    expect(fromResponse(answer, CODEX, "msg_1")).toEqual({
+      id: "msg_1", type: "message", role: "assistant", model: CODEX, content: [{ type: "text", text: "Sure." }, { type: "tool_use", id: "call_9", name: "read", input: { path: "b" } }],
+      stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    });
+    expect(fromResponse({ ...answer, output: [], status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }, CODEX, "m")).toMatchObject({ stop_reason: "max_tokens", content: [] });
+    for (const bad of [null, { ...answer, error: { message: "x" } }, { ...answer, output: "x" }, { ...answer, usage: undefined }, { ...answer, status: "failed" }, { ...answer, output: [{ type: "web_search_call" }] },
+      { ...answer, output: [{ type: "function_call", call_id: "c", name: "n", arguments: "[1]" }] }, { ...answer, output: [{ type: "function_call", call_id: "c", name: "n", arguments: "{nope" }] }]) {
+      expect(() => fromResponse(bad, CODEX, "m")).toThrow("unreadable answer");
+    }
+  });
+});
+
+describe("usage, as the chat path reads it", () => {
+  it("input minus cached, output (reasoning inside it), cached as cache reads, nothing written", () => {
+    expect(responsesUsageOf(usageOf())).toEqual({ input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 20, cache_creation_input_tokens: 0 });
+    expect(responsesUsageOf({ input_tokens: 7, output_tokens: 3 })).toEqual({ input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+    expect(responsesUsageOf({ input_tokens: 7, output_tokens: 3, input_tokens_details: null })).toMatchObject({ input_tokens: 7 });
+  });
+  it("matches what the chat path reads from the same counts", async () => {
+    const { anthropicUsageOf } = await import("../../packages/model-gateway/src/agent-openai.js");
+    expect(responsesUsageOf(usageOf())).toEqual(anthropicUsageOf({ prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 20 } }, "openai"));
+  });
+  it("unreadable usage throws", () => {
+    for (const bad of [undefined, null, "x", {}, { input_tokens: 1 }, { input_tokens: "1", output_tokens: 1 }, { input_tokens: 1, output_tokens: 1, input_tokens_details: "x" }]) {
+      expect(() => responsesUsageOf(bad)).toThrow("unreadable answer");
+    }
+  });
+});
+
+describe("which models use which API", () => {
+  it("an explicit set of Responses-only models, and nothing else", () => {
+    expect([...OPENAI_RESPONSES_ONLY_MODELS].sort()).toEqual(["gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "o3-pro"]);
+    for (const model of OPENAI_RESPONSES_ONLY_MODELS) expect(usesResponsesApi(model), model).toBe(true);
+    for (const model of ["gpt-5", "gpt-5-mini", "gpt-5.4-mini", "gpt-4.1", "o3", "o4-mini", "gpt-5-codex-x", "GPT-5-CODEX"]) expect(usesResponsesApi(model), model).toBe(false);
+  });
+  const anthropic: Json = { model: CODEX, max_tokens: 100, messages: [{ role: "user", content: "x" }] };
+  it("a Responses-only model on the openai provider goes to /v1/responses; every other model stays on Chat Completions", () => {
+    const codex = agentUpstreamRequest(anthropic, CODEX, 100, "openai")!;
+    expect(codex.path).toBe("/v1/responses");
+    expect(codex.body).toMatchObject({ model: CODEX, input: [{ role: "user", content: "x" }], store: false });
+    expect(codex.body.messages).toBeUndefined();
+    const chat = agentUpstreamRequest(anthropic, "gpt-5", 100, "openai")!;
+    expect(chat.path).toBe("/v1/chat/completions");
+    expect(chat.body).toEqual(toChatCompletions(anthropic, "gpt-5", 100, "openai"));
+  });
+  it("OpenRouter stays on chat, even for a Responses-only model name", () => {
+    const routed = agentUpstreamRequest(anthropic, "openai/gpt-5-codex", 100, "openrouter")!;
+    expect(routed.path).toBe("/api/v1/chat/completions");
+    expect(routed.body.messages).toBeDefined();
+    const same = agentUpstreamRequest(anthropic, CODEX, 100, "openrouter")!;
+    expect(same.path).toBe("/api/v1/chat/completions");
+  });
+  it("a request with no faithful Responses form is refused, not sent on chat instead", () => {
+    expect(agentUpstreamRequest({ ...anthropic, top_k: 3 }, CODEX, 100, "openai")).toBeUndefined();
+    expect(agentUpstreamRequest(anthropic, CODEX, 8, "openai")).toBeUndefined();
+  });
+  it("gpt-5-codex is one of the models offered on a company's own OpenAI key", async () => {
+    expect(OPENAI_KEY_AGENT_MODELS).toContain(CODEX);
+    const out = await answerOfferedModels({
+      verify: async () => ({ iss: claims.iss, aud: "rovara-model-gateway-offered-models", jti: "00000000-0000-4000-8000-000000000000", iat: 0, nbf: 0, exp: 60, cid: cidA }),
+      sources: { sourceFor: async (): Promise<AgentAiSource> => "openai_key" }, disabled: new Set(), switchedOn: new Set(["openai"]), chat: { openai: true },
+    }, { method: "GET", url: `/v1/service/companies/${cidA}/offered-models`, headers: { authorization: "Bearer t" } });
+    expect(out).toMatchObject({ status: 200, body: { models: [{ model: "gpt-5" }, { model: "gpt-5-mini" }, { model: CODEX }] } });
+  });
+});
+
+// ---- the transport
+
+function fakeHttps(status: number, parts: Buffer[]) {
+  const seen: Array<{ options: Json; body: Buffer }> = [];
+  const request = ((options: Json, onResponse: (response: PassThrough & { statusCode: number }) => void) => {
+    const req = new EventEmitter() as EventEmitter & { end(body: Buffer): void; destroy(): void };
+    req.destroy = () => { req.emit("close"); };
+    req.end = (body: Buffer) => {
+      seen.push({ options, body: Buffer.from(body) });
+      const socket = new EventEmitter(); req.emit("socket", socket); socket.emit("secureConnect");
+      const response = Object.assign(new PassThrough(), { statusCode: status });
+      onResponse(response);
+      for (const part of parts) response.write(part);
+      response.end();
+    };
+    return req;
+  }) as unknown as typeof https.request;
+  return { request, seen };
+}
+const drain = async (response: ProviderResponse) => { const out: Buffer[] = []; for await (const part of response.body) out.push(Buffer.from(part)); return Buffer.concat(out); };
+const signal = () => new AbortController().signal;
+const responsesBody = (extra: Json = {}) => Buffer.from(JSON.stringify({ model: CODEX, stream: true, store: false, input: [{ role: "user", content: "x" }], ...extra }));
+
+describe("the transport: a fixed host and path", () => {
+  it("OpenAI Responses: api.openai.com, port 443, /v1/responses, TLS, no agent, the key only as a bearer token; the answer translated, no reported cost", async () => {
+    expect(OPENAI_RESPONSES_PATH).toBe("/v1/responses");
+    const https = fakeHttps(200, [...toolStream()]);
+    const key = keyOf(cidA);
+    const body = responsesBody();
+    const response = await createChatTransport("openai", { translate: true }, https.request)({ body, headers: { "content-type": "application/json", "x-extra": "dropped" }, key, signal: signal(), path: OPENAI_RESPONSES_PATH });
+    expect(https.seen).toHaveLength(1);
+    expect(https.seen[0]!.options).toMatchObject({ hostname: "api.openai.com", port: 443, path: "/v1/responses", method: "POST", agent: false, rejectUnauthorized: true });
+    expect(https.seen[0]!.options.headers).toEqual({ "content-type": "application/json", authorization: `Bearer ${key}`, "content-length": String(body.byteLength) });
+    expect(https.seen[0]!.body).toEqual(body);
+    const out = await drain(response);
+    expect(events(out).at(-1)!.type).toBe("message_stop");
+    expect(response.reportedCostMicros?.()).toBeUndefined();
+    expect(response.reportedCostComplete?.()).toBe(false);
+  });
+  it("a whole (not streamed) Responses answer is translated to an Anthropic message", async () => {
+    const answer = { id: "resp_1", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "Hi." }] }], usage: usageOf() };
+    const https = fakeHttps(200, [Buffer.from(JSON.stringify(answer))]);
+    const response = await createChatTransport("openai", { translate: true }, https.request)({ body: responsesBody({ stream: false }), headers: {}, key: "x".repeat(20), signal: signal(), path: OPENAI_RESPONSES_PATH });
+    expect(JSON.parse((await drain(response)).toString("utf8"))).toMatchObject({ type: "message", content: [{ type: "text", text: "Hi." }], stop_reason: "end_turn" });
+  });
+  it("nothing in a request changes the host or path: another path, no path, a chat body on the Responses path, a Responses body on chat, a body that stores, OpenRouter's Responses path, and the pass-through modes without `responses`", async () => {
+    const https = fakeHttps(200, []);
+    const input = { headers: {}, key: "x".repeat(20), signal: signal() };
+    const t = createChatTransport("openai", { translate: true }, https.request);
+    const chatBody = Buffer.from(JSON.stringify({ model: CODEX, messages: [] }));
+    for (const rejected of [
+      { body: responsesBody(), path: "/v1/responses/../chat" }, { body: responsesBody(), path: "/v1/other" }, { body: responsesBody(), path: "https://evil.example/v1/responses" },
+      { body: responsesBody() }, { body: chatBody, path: OPENAI_RESPONSES_PATH }, { body: responsesBody({ store: true }), path: OPENAI_RESPONSES_PATH },
+      { body: responsesBody({ messages: [] }), path: OPENAI_RESPONSES_PATH }, { body: Buffer.from("not json"), path: OPENAI_RESPONSES_PATH },
+    ]) await expect(t({ ...input, ...rejected })).rejects.toBeInstanceOf(NotSentError);
+    await expect(createChatTransport("openrouter", { translate: true }, https.request)({ ...input, body: responsesBody(), path: OPENAI_RESPONSES_PATH })).rejects.toBeInstanceOf(NotSentError);
+    await expect(createChatTransport("openai", { translate: false }, https.request)({ ...input, body: responsesBody(), path: OPENAI_RESPONSES_PATH })).rejects.toBeInstanceOf(NotSentError);
+    expect(https.seen).toEqual([]);
+    // Chat is still sent to its own fixed path, with its own host.
+    await t({ ...input, body: chatBody, path: OPENAI_AGENT_UPSTREAM.openai.path });
+    expect(https.seen[0]!.options).toMatchObject({ hostname: "api.openai.com", path: "/v1/chat/completions" });
+  });
+  it("an error answer passes through untranslated for the route to classify; after the handshake an error is a sent call", async () => {
+    const response = await createChatTransport("openai", { translate: true }, fakeHttps(404, [Buffer.from("{\"error\":{\"message\":\"gone\"}}")]).request)({ body: responsesBody(), headers: {}, key: "x".repeat(20), signal: signal(), path: OPENAI_RESPONSES_PATH });
+    expect(response.status).toBe(404);
+    expect((await drain(response)).toString("utf8")).toContain("gone");
+  });
+});
+
+// ---- the agent route
+
+class CompanyKeys implements LearningKeySource {
+  reads: string[] = []; refusedOf: string[] = [];
+  async connected(_iss: string, _cid: string, provider: CompanyKeyProvider): Promise<boolean> { return provider === "openai"; }
+  async keyFor(_iss: string, cid: string, provider: CompanyKeyProvider): Promise<string | undefined> { this.reads.push(`${cid}:${provider}`); return keyOf(cid); }
+  async refused(_iss: string, cid: string, provider: CompanyKeyProvider): Promise<void> { this.refusedOf.push(`${cid}:${provider}`); }
+}
+/** The real transport (so the real path, body check and translation run) over a fake HTTPS that answers per path. */
+function route(answer: { chat?: [number, Buffer[]]; responses?: [number, Buffer[]] }) {
+  const keys = new CompanyKeys();
+  const seen: Array<{ options: Json; body: Buffer; key: string }> = [];
+  const request = ((options: Json, onResponse: (response: PassThrough & { statusCode: number }) => void) => {
+    const req = new EventEmitter() as EventEmitter & { end(body: Buffer): void; destroy(): void };
+    req.destroy = () => { req.emit("close"); };
+    req.end = (body: Buffer) => {
+      seen.push({ options, body: Buffer.from(body), key: String((options.headers as Json).authorization) });
+      const [status, parts] = (options.path === OPENAI_RESPONSES_PATH ? answer.responses : answer.chat) ?? [404, [Buffer.from("{}")]];
+      const socket = new EventEmitter(); req.emit("socket", socket); socket.emit("secureConnect");
+      const response = Object.assign(new PassThrough(), { statusCode: status });
+      onResponse(response);
+      for (const part of parts) response.write(part);
+      response.end();
+    };
+    return req;
+  }) as unknown as typeof https.request;
+  const base = setup({
+    agentKeys: keys,
+    agentAi: {
+      sources: { sourceFor: async (): Promise<AgentAiSource> => "openai_key" },
+      switchedOn: new Set(["openai"]),
+      openai: { transport: createChatTransport("openai", { translate: true }, request) },
+    },
+    transport: async () => { throw new Error("the Anthropic transport is never used for this source"); },
+    prices: { priceFor: () => ({ inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 }) },
+  });
+  return { ...base, keys, seen };
+}
+const anthropicBody = (model: string) => ({ model, max_tokens: 200, stream: true, tools: [{ name: "ping", input_schema: { type: "object", properties: {} } }], messages: [{ role: "user", content: "hello" }] });
+const token = () => mint({ cid: cidA, mdl: [CODEX, "gpt-5"] });
+const errorOf = (sink: { text(): string }) => (JSON.parse(sink.text()) as { error: { type: string; message: string } }).error;
+const committedOf = async (meter: { read(s: typeof scope): Promise<ReadonlyArray<{ item: string; committed: number; reservedMicros: number }>> }) => (await meter.read(scope)).filter((row) => row.item === "company").reduce((sum, row) => sum + row.committed + row.reservedMicros, 0);
+const chatChunk = (value: Json | string) => Buffer.from(`data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`);
+const chatAnswer = (): Buffer[] => [
+  chatChunk({ id: "c", choices: [{ index: 0, delta: { content: "Hello." }, finish_reason: null }] }),
+  chatChunk({ id: "c", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+  chatChunk({ id: "c", choices: [], usage: { prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 20 } } }),
+  chatChunk("[DONE]"),
+];
+
+describe("the agent route on gpt-5-codex over the company's own OpenAI key", () => {
+  it("the call goes to /v1/responses on the company's key; the answer comes back as Anthropic SSE; the held call is settled from usage", async () => {
+    const r = route({ responses: [200, [...toolStream()]] });
+    const sink = await call(r.deps, anthropicBody(CODEX), token());
+    expect(sink.status).toBe(200);
+    expect(sink.headers["content-type"]).toContain("text/event-stream");
+    expect(events(Buffer.from(sink.text())).at(-1)!.type).toBe("message_stop");
+    expect(r.seen).toHaveLength(1);
+    expect(r.seen[0]!.options).toMatchObject({ hostname: "api.openai.com", path: "/v1/responses" });
+    expect(r.seen[0]!.key).toBe(`Bearer ${keyOf(cidA)}`);
+    expect(r.keys.reads).toEqual([`${cidA}:openai`]);
+    const upstream = JSON.parse(r.seen[0]!.body.toString("utf8")) as Json;
+    expect(upstream).toMatchObject({ model: CODEX, stream: true, store: false, max_output_tokens: 200, tools: [{ type: "function", name: "ping", strict: false }], input: [{ role: "user", content: "hello" }] });
+    expect(upstream.messages).toBeUndefined();
+    expect(await committedOf(r.meter)).toBeGreaterThan(0);
+  });
+
+  it("the money is the chat path's money: the same counts settle at the same amount", async () => {
+    const responses = route({ responses: [200, [...textStream()]] });
+    const chat = route({ chat: [200, chatAnswer()] });
+    expect((await call(responses.deps, anthropicBody(CODEX), token())).status).toBe(200);
+    expect((await call(chat.deps, anthropicBody("gpt-5"), token())).status).toBe(200);
+    const [a, b] = [await committedOf(responses.meter), await committedOf(chat.meter)];
+    expect(a).toBeGreaterThan(0);
+    expect(a).toBe(b);
+  });
+
+  it("a model that is not Responses-only still goes to Chat Completions", async () => {
+    const r = route({ chat: [200, chatAnswer()] });
+    expect((await call(r.deps, anthropicBody("gpt-5"), token())).status).toBe(200);
+    expect(r.seen.map((s) => s.options.path)).toEqual(["/v1/chat/completions"]);
+  });
+
+  it("the held output is bounded by the model's limit, as on chat (a larger request is clamped, in max_output_tokens)", async () => {
+    const r = route({ responses: [200, [...textStream()]] });
+    await call(r.deps, { ...anthropicBody(CODEX), max_tokens: 60_000 }, token());
+    expect((JSON.parse(r.seen[0]!.body.toString("utf8")) as Json).max_output_tokens).toBe(16_384);
+  });
+
+  it("OpenAI's 404 or 400 (model not available on the key): free, the fixed provider error, nothing of the answer echoed", async () => {
+    for (const status of [404, 400, 429, 500]) {
+      const r = route({ responses: [status, [Buffer.from("upstream words about the model")]] });
+      const sink = await call(r.deps, anthropicBody(CODEX), token());
+      expect(errorOf(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(sink.text()).not.toContain("upstream words");
+      expect(await committedOf(r.meter)).toBe(0);
+    }
+  });
+  it("a refused key is the company's to fix: free, fixed words, the company's settings page told", async () => {
+    const r = route({ responses: [401, [Buffer.from("{\"error\":{}}")]] });
+    const sink = await call(r.deps, anthropicBody(CODEX), token());
+    expect(errorOf(sink)).toEqual({ type: AGENT_KEY_REFUSED.code, message: AGENT_KEY_REFUSED.message });
+    expect(r.keys.refusedOf).toEqual([`${cidA}:openai`]);
+    expect(await committedOf(r.meter)).toBe(0);
+  });
+  it("a request with something it cannot translate: refused before any hold, key read or send", async () => {
+    const r = route({ responses: [200, [...textStream()]] });
+    const sink = await call(r.deps, { ...anthropicBody(CODEX), messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } }] }] }, token());
+    expect(sink.status).toBe(400);
+    expect(errorOf(sink)).toEqual({ type: AGENT_CHAT_FEATURE.code, message: AGENT_CHAT_FEATURE.message });
+    expect(r.seen).toEqual([]); expect(r.keys.reads).toEqual([]);
+    expect(await committedOf(r.meter)).toBe(0);
+  });
+  it("a stream that breaks, or fails, is charged at its hold and the agent's stream destroyed (never a partial success)", async () => {
+    for (const parts of [[sse("response.output_text.delta", { delta: "x" })], [sse("response.output_text.delta", { delta: "x" }), sse("response.failed", { response: { status: "failed", error: { message: "x" } } })]]) {
+      const r = route({ responses: [200, parts] });
+      const sink = await call(r.deps, anthropicBody(CODEX), token());
+      expect(sink.destroyed).toBe(true);
+      expect(await committedOf(r.meter)).toBeGreaterThan(0);
+    }
+  });
+  it("an answer carrying the company's key is stopped by the gateway's scanner", async () => {
+    const r = route({ responses: [200, [sse("response.output_text.delta", { delta: `here is ${keyOf(cidA)}` }), completed()]] });
+    const sink = await call(r.deps, anthropicBody(CODEX), token());
+    expect(sink.text()).not.toContain(keyOf(cidA));
+  });
+});

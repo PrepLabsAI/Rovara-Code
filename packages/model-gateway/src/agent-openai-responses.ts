@@ -1,0 +1,343 @@
+// OpenAI's Responses API as a dialect of the agent route's `openai` source (company's own OpenAI key). A few OpenAI models (gpt-5-codex)
+// are served on `/v1/responses` ONLY and answer 404 on Chat Completions, so agent-openai.ts sends them here. Like its Chat Completions
+// sibling this module:
+//   - translates the checked Anthropic request (guard.ts) into a Responses request: `instructions` (system), `input` items (messages,
+//     `function_call` and `function_call_output` for tool_use and tool_result), `tools`, `tool_choice`, `max_output_tokens`. Anything with no
+//     faithful form (images, documents, thinking, server tools, strict tools, structured output, top_k, stop sequences) is refused as a
+//     whole (free, before any hold), never guessed in part. `store: false`: OpenAI keeps nothing of the company's conversation;
+//   - translates the streamed (or whole) answer back into Anthropic SSE (or an Anthropic message) with the usage in Anthropic's fields, so
+//     the money core's UsageCollector reads it as it reads the chat path's: the same counts (input minus cached, output, cached as cache reads);
+//   - is total over untrusted data: a malformed, failed or incomplete answer throws (the call is then a broken stream: charged at its hold).
+// The host and path are fixed in agent-openai.ts (OPENAI_RESPONSES_PATH); this module only builds and reads bodies.
+import { record, whole } from "./model-gateway-token.js";
+import { MAX_RESPONSE_BYTES } from "./provider.js";
+import { OPENAI_AGENT_MODEL } from "@preplabsai/rovara-gateway-client/endpoint-connection";
+
+type Json = Record<string, unknown>;
+const text = (v: unknown): v is string => typeof v === "string";
+const unreadable = () => new Error("unreadable answer");
+
+/**
+ * The OpenAI models that exist ONLY on the Responses API (OpenAI's model pages: Chat Completions "Not supported", Responses "Supported").
+ * An explicit, reviewed list: every other model stays on Chat Completions. Adding a name here is a routing change, held by a test.
+ */
+export const OPENAI_RESPONSES_ONLY_MODELS: ReadonlySet<string> = new Set(["gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "o3-pro"]);
+/** Whether `model` is answered on the Responses API (own OpenAI key only; OpenRouter and endpoints never are). */
+export const usesResponsesApi = (model: string): boolean => OPENAI_RESPONSES_ONLY_MODELS.has(model);
+/** OpenAI refuses a Responses call asking for fewer output tokens than this. */
+export const RESPONSES_MIN_OUTPUT_TOKENS = 16;
+
+const MAX_EVENT = 4 * 1024 * 1024;
+const MAX_TOOL_CALLS = 128;
+/** The most upstream bytes one streamed answer may carry (as the chat path: twice the money core's limit on the translated output). */
+export const MAX_UPSTREAM_STREAM_BYTES = 2 * MAX_RESPONSE_BYTES;
+
+/** Anthropic text parts (a string, or text blocks; cache markers carry no meaning and are dropped). undefined: anything else. */
+export function textOf(value: unknown): string | undefined {
+  if (text(value)) return value;
+  if (!Array.isArray(value)) return undefined;
+  const parts: string[] = [];
+  for (const each of value) {
+    const b = record(each);
+    if (b === undefined || b.type !== "text" || !text(b.text) || Object.keys(b).some((k) => !["type", "text", "cache_control"].includes(k))) return undefined;
+    parts.push(b.text);
+  }
+  return parts.join("\n\n");
+}
+
+const KEYS_TEXT = ["type", "text", "cache_control"];
+const KEYS_USE = ["type", "id", "name", "input", "cache_control"];
+const KEYS_RESULT = ["type", "tool_use_id", "content", "is_error", "cache_control"];
+const hasOnly = (b: Json, keys: string[]) => Object.keys(b).every((k) => keys.includes(k));
+
+function toolUseItem(b: Json): Json | undefined {
+  if (!text(b.id) || !text(b.name) || record(b.input) === undefined || !hasOnly(b, KEYS_USE)) return undefined;
+  try { return { type: "function_call", call_id: b.id, name: b.name, arguments: JSON.stringify(b.input) }; } catch { return undefined; }
+}
+function toolResultItem(b: Json): Json | undefined {
+  if (!text(b.tool_use_id) || !hasOnly(b, KEYS_RESULT)) return undefined;
+  const content = b.content === undefined ? "" : textOf(b.content);
+  if (content === undefined || (b.is_error !== undefined && typeof b.is_error !== "boolean")) return undefined;
+  // No error flag on a function_call_output: the words say it, as on the chat path.
+  return { type: "function_call_output", call_id: b.tool_use_id, output: b.is_error === true ? `Error: ${content}` : content };
+}
+
+/** One Anthropic message to Responses input items (a user turn: its tool results first, then its text; an assistant turn: its text, then its calls). */
+function itemsOf(m: Json): Json[] | undefined {
+  const role = m.role;
+  if (role !== "user" && role !== "assistant") return undefined;
+  if (text(m.content)) return [{ role, content: m.content }];
+  if (!Array.isArray(m.content) || m.content.length === 0) return undefined;
+  const texts: string[] = []; const extra: Json[] = [];
+  for (const each of m.content) {
+    const b = record(each);
+    if (b === undefined) return undefined;
+    if (b.type === "text" && text(b.text) && hasOnly(b, KEYS_TEXT)) { if (b.text !== "") texts.push(b.text); continue; }
+    const item = role === "assistant" && b.type === "tool_use" ? toolUseItem(b) : role === "user" && b.type === "tool_result" ? toolResultItem(b) : undefined;
+    // Images, documents, thinking, server tool blocks and anything unknown: no faithful form.
+    if (item === undefined) return undefined;
+    extra.push(item);
+  }
+  if (texts.length === 0 && extra.length === 0) return undefined;
+  const message = texts.length === 0 ? [] : [{ role, content: texts.join("\n\n") }];
+  return role === "user" ? [...extra, ...message] : [...message, ...extra];
+}
+
+const TOOL_KEYS = ["name", "description", "input_schema", "type", "cache_control", "strict", "eager_input_streaming"];
+function toolOf(t: unknown): Json | undefined {
+  const tool = record(t);
+  if (tool === undefined || !text(tool.name) || record(tool.input_schema) === undefined || (tool.description !== undefined && !text(tool.description)) || tool.strict === true) return undefined;
+  if ((tool.type !== undefined && tool.type !== null && tool.type !== "custom") || (tool.eager_input_streaming !== undefined && typeof tool.eager_input_streaming !== "boolean") || !hasOnly(tool, TOOL_KEYS)) return undefined;
+  // `strict: false` is explicit: the Responses API treats a function tool as strict (every property required, no extras) unless told otherwise.
+  return { type: "function", name: tool.name, ...(tool.description === undefined ? {} : { description: tool.description }), parameters: tool.input_schema, strict: false };
+}
+function toolsOf(tools: unknown): Json[] | undefined {
+  if (tools === undefined || tools === null) return [];
+  if (!Array.isArray(tools)) return undefined;
+  const out: Json[] = [];
+  for (const t of tools) { const c = toolOf(t); if (c === undefined) return undefined; out.push(c); }
+  return out;
+}
+
+/** Sets tool_choice (and parallel_tool_calls) on `out`. false: a choice with no faithful form. */
+function applyChoice(body: Json, out: Json): boolean {
+  const raw = body.tool_choice;
+  if (raw === undefined || raw === null) return true;
+  const choice = text(raw) ? { type: raw } : record(raw);
+  if (choice === undefined || !hasOnly(choice, ["type", "name", "disable_parallel_tool_use"]) || (choice.disable_parallel_tool_use !== undefined && typeof choice.disable_parallel_tool_use !== "boolean")) return false;
+  if (out.tools === undefined && choice.type !== "none" && choice.type !== "auto") return false;
+  if (choice.type === "auto") out.tool_choice = "auto";
+  else if (choice.type === "any" || choice.type === "required") out.tool_choice = "required";
+  else if (choice.type === "none") out.tool_choice = "none";
+  else if (choice.type === "tool" && text(choice.name)) out.tool_choice = { type: "function", name: choice.name };
+  else return false;
+  if (choice.disable_parallel_tool_use === true && out.tools !== undefined) out.parallel_tool_calls = false;
+  return true;
+}
+
+function inputOf(body: Json): Json[] | undefined {
+  if (!Array.isArray(body.messages) || body.messages.length === 0) return undefined;
+  const input: Json[] = [];
+  for (const m of body.messages) {
+    const message = record(m);
+    if (message === undefined || !hasOnly(message, ["role", "content"])) return undefined;
+    const items = itemsOf(message);
+    if (items === undefined) return undefined;
+    input.push(...items);
+  }
+  return input;
+}
+
+const ALLOWED = new Set(["model", "messages", "max_tokens", "stream", "system", "temperature", "top_p", "stop_sequences", "metadata", "tools", "tool_choice", "thinking"]);
+const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/**
+ * The checked Anthropic body as a Responses request for `model`, held to `maxTokens` (`max_output_tokens`, reasoning included). undefined:
+ * something this source is not offered with (refused before any hold). `metadata` and cache markers are dropped (no meaning for the answer);
+ * `thinking` only as disabled; stop sequences refused unless empty (a matched one would come back as a plain end, as on the chat path).
+ */
+export function toResponses(body: Json, model: string, maxTokens: number): Json | undefined {
+  if (!OPENAI_AGENT_MODEL.test(model) || !whole(maxTokens) || maxTokens < RESPONSES_MIN_OUTPUT_TOKENS) return undefined;
+  if (Object.keys(body).some((k) => !ALLOWED.has(k)) || (body.thinking !== undefined && record(body.thinking)?.type !== "disabled")) return undefined;
+  if (body.stop_sequences !== undefined && (!Array.isArray(body.stop_sequences) || body.stop_sequences.length > 0)) return undefined;
+  if ((body.temperature !== undefined && !isNumber(body.temperature)) || (body.top_p !== undefined && !isNumber(body.top_p))) return undefined;
+  const system = body.system === undefined ? "" : textOf(body.system);
+  const input = inputOf(body);
+  const tools = toolsOf(body.tools);
+  if (system === undefined || input === undefined || tools === undefined) return undefined;
+  const out: Json = { model, input, stream: body.stream === true, store: false, max_output_tokens: maxTokens };
+  if (system !== "") out.instructions = system;
+  if (body.temperature !== undefined) out.temperature = body.temperature;
+  if (body.top_p !== undefined) out.top_p = body.top_p;
+  if (tools.length > 0) out.tools = tools;
+  if (!applyChoice(body, out)) return undefined;
+  // Tool history needs the tools it used (the provider refuses a function_call_output otherwise): refused here, free.
+  if (out.tools === undefined && input.some((i) => i.type === "function_call" || i.type === "function_call_output")) return undefined;
+  return out;
+}
+
+/** The marks every Responses body carries (defence in depth in the transport): input items, no chat `messages`, nothing stored. */
+export function responsesBodyChecked(body: Uint8Array): boolean {
+  try { const b = record(JSON.parse(Buffer.from(body).toString("utf8")) as unknown); return Array.isArray(b?.input) && b.messages === undefined && b.store === false; } catch { return false; }
+}
+
+/** Responses usage in Anthropic's fields, as anthropicUsageOf reads the chat path's: cached input tokens as cache reads, the rest as input; reasoning inside output. */
+export function responsesUsageOf(value: unknown): Json {
+  const u = record(value);
+  if (u === undefined || !whole(u.input_tokens) || !whole(u.output_tokens) || u.input_tokens > 1_000_000_000 || u.output_tokens > 1_000_000_000) throw unreadable();
+  let cached = 0;
+  const details = u.input_tokens_details;
+  if (details !== undefined && details !== null) {
+    const d = record(details);
+    const c = d?.cached_tokens ?? 0;
+    if (d === undefined || !whole(c) || c > u.input_tokens) throw unreadable();
+    cached = c;
+  }
+  return { input_tokens: u.input_tokens - cached, output_tokens: u.output_tokens, cache_read_input_tokens: cached, cache_creation_input_tokens: 0 };
+}
+
+const event = (type: string, data: Json): Buffer => Buffer.from(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`, "utf8");
+
+/** The terminal events' stop reason in Anthropic's words. Anything unknown throws (never a guessed stop). */
+function stopOf(type: string, response: Json | undefined, sawCall: boolean): string {
+  const status = response?.status;
+  if (type === "response.completed") {
+    if (status !== undefined && status !== "completed") throw unreadable();
+    return sawCall ? "tool_use" : "end_turn";
+  }
+  const reason = record(response?.incomplete_details)?.reason;
+  if (reason === "max_output_tokens") return "max_tokens";
+  if (reason === "content_filter") return "refusal";
+  throw unreadable();
+}
+
+/** The events that carry nothing the agent reads (progress, reasoning summaries, content-part bookkeeping, the text's own end). */
+const IGNORED = /^(keepalive|response\.(created|in_progress|queued|content_part\.(added|done)|output_text\.(done|annotation\.added)|refusal\.done|reasoning[._a-z]*|output_item\.done))$/u;
+/** Never ignored: a failure, or an unknown stream of content (a `.delta` this module does not read would be an answer dropped). Anything else unknown and non-content is skipped. */
+const BROKEN = /^(error|response\.(failed|cancelled))$|\.delta$|^(?!response\.)/u;
+
+/**
+ * Responses SSE to Anthropic SSE. message_start carries zero counts; the final message_delta carries the real ones (from `response.completed`
+ * or `response.incomplete`), then message_stop. Text and each function call are Anthropic blocks in order (a new kind or a new call closes the
+ * open block). Reasoning items are dropped. `response.failed`, `error`, a cancelled response and any malformed event throw. The stream must end
+ * after a terminal event with usage (there is no `[DONE]`).
+ */
+export class ResponsesStreamToSse {
+  readonly #model: string; readonly #id: string;
+  #pending = ""; #data: string[] = []; #eventBytes = 0; #upstreamBytes = 0;
+  #started = false; #done = false; #sawCall = false;
+  #open: { kind: "text" } | { kind: "tool"; index: number } | undefined; #next = 0;
+  readonly #tools = new Map<number, { block: number; args: boolean }>();
+  readonly #decoder = new TextDecoder("utf-8", { fatal: true });
+  constructor(model: string, id: string) { this.#model = model; this.#id = id; }
+  push(bytes: Uint8Array): Buffer {
+    const out: Buffer[] = [];
+    this.#upstreamBytes += bytes.byteLength;
+    if (this.#upstreamBytes > MAX_UPSTREAM_STREAM_BYTES) throw unreadable();
+    this.#pending += this.#decoder.decode(bytes, { stream: true });
+    let at: number;
+    while ((at = this.#pending.indexOf("\n")) >= 0) {
+      const line = this.#pending.slice(0, at).replace(/\r$/u, ""); this.#pending = this.#pending.slice(at + 1);
+      this.#eventBytes += line.length;
+      if (this.#eventBytes > MAX_EVENT) throw unreadable();
+      if (line === "") { this.#frame(out); this.#eventBytes = 0; }
+      else if (line.startsWith("data:")) this.#data.push(line.slice(5).replace(/^ /u, ""));
+      else if (!line.startsWith(":") && !/^(event|id|retry):/u.test(line)) throw unreadable();
+    }
+    if (this.#pending.length > MAX_EVENT) throw unreadable();
+    return Buffer.concat(out);
+  }
+  /** The end of the upstream body: a terminal event with usage must have come. */
+  finish(): Buffer {
+    this.#pending += this.#decoder.decode();
+    const out: Buffer[] = [];
+    if (this.#pending.trim() !== "") { if (this.#pending.startsWith("data:")) this.#data.push(this.#pending.slice(5).replace(/^ /u, "")); else throw unreadable(); }
+    this.#pending = "";
+    this.#frame(out);
+    if (!this.#done) throw unreadable();
+    return Buffer.concat(out);
+  }
+  #start(out: Buffer[]): void {
+    if (this.#started) return;
+    this.#started = true;
+    out.push(event("message_start", { message: { id: this.#id, type: "message", role: "assistant", model: this.#model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } }));
+  }
+  #close(out: Buffer[]): void {
+    if (this.#open === undefined) return;
+    out.push(event("content_block_stop", { index: this.#next - 1 }));
+    this.#open = undefined;
+  }
+  #frame(out: Buffer[]): void {
+    if (this.#data.length === 0) return;
+    const data = this.#data.join("\n"); this.#data = [];
+    if (this.#done) throw unreadable();
+    let ev: Json | undefined;
+    try { ev = record(JSON.parse(data) as unknown); } catch { throw unreadable(); }
+    if (ev === undefined || !text(ev.type)) throw unreadable();
+    this.#start(out);
+    this.#event(ev.type, ev, out);
+  }
+  #event(type: string, ev: Json, out: Buffer[]): void {
+    if (type === "response.output_text.delta" || type === "response.refusal.delta") this.#text(ev.delta, out);
+    else if (type === "response.output_item.added") this.#item(ev, out);
+    else if (type === "response.function_call_arguments.delta") this.#args(ev.output_index, ev.delta, out);
+    else if (type === "response.function_call_arguments.done") this.#argsDone(ev, out);
+    else if (type === "response.completed" || type === "response.incomplete") this.#end(type, record(ev.response), out);
+    else if (!IGNORED.test(type) && BROKEN.test(type)) throw unreadable();
+  }
+  #text(delta: unknown, out: Buffer[]): void {
+    if (!text(delta)) throw unreadable();
+    if (delta === "") return;
+    if (this.#open?.kind !== "text") { this.#close(out); this.#open = { kind: "text" }; out.push(event("content_block_start", { index: this.#next++, content_block: { type: "text", text: "" } })); }
+    out.push(event("content_block_delta", { index: this.#next - 1, delta: { type: "text_delta", text: delta } }));
+  }
+  #item(ev: Json, out: Buffer[]): void {
+    const item = record(ev.item); const index = ev.output_index;
+    if (item === undefined || !whole(index)) throw unreadable();
+    // Messages open their text block on the first delta, reasoning is dropped; any other item kind was not asked for.
+    if (item.type === "message" || item.type === "reasoning") return;
+    if (item.type !== "function_call" || index >= MAX_TOOL_CALLS || this.#tools.has(index)) throw unreadable();
+    // A new call: it must name itself before any arguments.
+    if (!text(item.call_id) || item.call_id === "" || !text(item.name) || item.name === "") throw unreadable();
+    this.#close(out);
+    this.#tools.set(index, { block: this.#next, args: false }); this.#open = { kind: "tool", index }; this.#sawCall = true;
+    out.push(event("content_block_start", { index: this.#next++, content_block: { type: "tool_use", id: item.call_id, name: item.name, input: {} } }));
+  }
+  #args(index: unknown, args: unknown, out: Buffer[]): void {
+    const call = whole(index) ? this.#tools.get(index) : undefined;
+    if (call === undefined || this.#open?.kind !== "tool" || this.#open.index !== index || !text(args)) throw unreadable();
+    if (args === "") return;
+    call.args = true;
+    out.push(event("content_block_delta", { index: call.block, delta: { type: "input_json_delta", partial_json: args } }));
+  }
+  /** The finished arguments: only when no delta carried them (never twice). */
+  #argsDone(ev: Json, out: Buffer[]): void {
+    const call = whole(ev.output_index) ? this.#tools.get(ev.output_index) : undefined;
+    if (call === undefined || !text(ev.arguments)) throw unreadable();
+    if (!call.args) this.#args(ev.output_index, ev.arguments, out);
+  }
+  #end(type: string, response: Json | undefined, out: Buffer[]): void {
+    if (response === undefined || (response.error !== undefined && response.error !== null)) throw unreadable();
+    const stop = stopOf(type, response, this.#sawCall);
+    const usage = responsesUsageOf(response.usage);
+    this.#close(out);
+    out.push(event("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage }));
+    out.push(event("message_stop", {}));
+    this.#done = true;
+  }
+}
+
+function contentOf(item: Json): Json[] {
+  if (!Array.isArray(item.content)) throw unreadable();
+  const out: Json[] = [];
+  for (const each of item.content) {
+    const part = record(each);
+    const piece = part?.type === "output_text" ? part.text : part?.type === "refusal" ? part.refusal : undefined;
+    if (!text(piece)) throw unreadable();
+    if (piece !== "") out.push({ type: "text", text: piece });
+  }
+  return out;
+}
+function callOf(item: Json): Json {
+  if (!text(item.call_id) || !text(item.name) || !text(item.arguments)) throw unreadable();
+  let input: unknown;
+  try { input = item.arguments === "" ? {} : JSON.parse(item.arguments) as unknown; } catch { throw unreadable(); }
+  if (record(input) === undefined) throw unreadable();
+  return { type: "tool_use", id: item.call_id, name: item.name, input };
+}
+
+/** A whole Responses answer as an Anthropic message. Anything unreadable throws. */
+export function fromResponse(answer: unknown, model: string, id: string): Json {
+  const a = record(answer);
+  if (a === undefined || (a.error !== undefined && a.error !== null) || !Array.isArray(a.output) || a.output.length > MAX_TOOL_CALLS) throw unreadable();
+  const content: Json[] = []; let sawCall = false;
+  for (const each of a.output) {
+    const item = record(each);
+    if (item?.type === "reasoning") continue;
+    if (item?.type === "message") content.push(...contentOf(item));
+    else if (item?.type === "function_call") { content.push(callOf(item)); sawCall = true; }
+    else throw unreadable();
+  }
+  const stop = stopOf(a.status === "incomplete" ? "response.incomplete" : "response.completed", a, sawCall);
+  return { id, type: "message", role: "assistant", model, content, stop_reason: stop, stop_sequence: null, usage: responsesUsageOf(a.usage) };
+}
