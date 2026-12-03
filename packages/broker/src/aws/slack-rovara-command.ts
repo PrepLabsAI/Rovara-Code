@@ -16,7 +16,7 @@ import { Membership, membershipKey, ownPartitionRow, recordInCompany } from "./c
 import { grantsPkFor, namedCompany } from "./company-layout.js";
 import { ownerKeyForSubject } from "./lambda.js";
 import {
-  CHANNEL_ARCHIVED, CHANNEL_NO_TOKEN, CHANNEL_NOT_CONNECTED, CHANNEL_SHARED, CHANNEL_UNAVAILABLE, linkChannel, linkedProjectOf, mayLinkProject, projectInCompany,
+  CHANNEL_ARCHIVED, CHANNEL_NO_TOKEN, CHANNEL_NOT_CONNECTED, CHANNEL_UNAVAILABLE, linkChannel, linkedProjectOf, mayLinkProject, projectInCompany,
   unlinkChannel, type ChannelLinker, type SlackChannelContext,
 } from "./slack-channel-link.js";
 import { ROVARA_LINK_ACTION, ROVARA_UNLINK_ACTION } from "./slack-rovara-front.js";
@@ -38,6 +38,8 @@ export const ROVARA_NO_PROJECTS = "There is no project you can link here. Ask a 
 export const ROVARA_EXPIRED = "This button has expired. Type `/rovara` again.";
 export const ROVARA_CHANGED = "This channel's link changed since. Type `/rovara status` to see it.";
 export const ROVARA_NOT_SET_UP = "Linking channels from Slack isn't set up on this Rovara yet.";
+/** A shared channel (people of another company can read it) is linked on the website, with a company owner or admin's confirm: never from Slack. */
+export const ROVARA_SHARED_IN_WEB = "Link shared channels in Rovara: Project settings, Slack channel";
 export const ROVARA_INVITE = "Rovara can't see this channel yet. Type `/invite @Rovara` here, then press Link again.";
 
 const Token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -116,7 +118,8 @@ function refusalText(error: unknown): string {
   if (code === "FORBIDDEN") return ROVARA_NOT_ALLOWED;
   if (code === "NOT_FOUND") return ROVARA_PROJECT_NOT_FOUND;
   if (code === "SLACK_NOT_CONNECTED") return message.endsWith(CHANNEL_NO_TOKEN) ? CHANNEL_NO_TOKEN : CHANNEL_NOT_CONNECTED;
-  if (code === "SLACK_CHANNEL_REFUSED") return message.endsWith(CHANNEL_ARCHIVED) ? CHANNEL_ARCHIVED : CHANNEL_SHARED;
+  if (code === "SLACK_CHANNEL_SHARED_CONFIRM") return ROVARA_SHARED_IN_WEB;
+  if (code === "SLACK_CHANNEL_REFUSED") return CHANNEL_ARCHIVED;
   if (code === "SLACK_CHANNEL_TAKEN") return "This channel is already linked to another project. Type `/rovara unlink` first.";
   return CHANNEL_UNAVAILABLE;
 }
@@ -185,10 +188,19 @@ async function linkableProjects(ctx: SlackRovaraContext, linker: ChannelLinker):
   return { names: names.slice(0, ROVARA_MENU_MAX), more: names.length > ROVARA_MENU_MAX || candidates.size > 25 };
 }
 
+/** Whether Slack says the channel is shared with people outside the company. A check that cannot be made answers false: the press (linkChannel) checks again and refuses a shared channel without the confirm. */
+async function channelIsShared(ctx: SlackRovaraContext, linker: ChannelLinker, teamId: string, channelId: string): Promise<boolean> {
+  try {
+    const channel = await ctx.wiring.slack.channel(linker.companyId, teamId, channelId);
+    return channel !== "not_found" && channel.isShared;
+  } catch { return false; }
+}
+
 async function linkCommand(ctx: SlackRovaraContext, linker: ChannelLinker, command: Extract<SlackRovaraEvent, { kind: "command" }>, name: string | undefined): Promise<SlackRovaraAnswer> {
   const channelId = command.channelId;
   const bound = (projectName: string): Bound => ({ action: "link", companyId: linker.companyId, teamId: command.teamId, channelId, userId: command.userId, personId: linker.personId, projectName });
   const current = await linkedProjectOf(ctx, linker.companyId, command.teamId, channelId);
+  if (current === undefined && await channelIsShared(ctx, linker, command.teamId, channelId)) return plain(ROVARA_SHARED_IN_WEB);
   if (name === undefined) {
     if (current !== undefined) return plain(`${channelRef(channelId)} is already linked to *${current}*. Type \`/rovara unlink\` first to link another project.`);
     const { names, more } = await linkableProjects(ctx, linker);

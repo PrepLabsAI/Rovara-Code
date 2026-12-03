@@ -45,6 +45,8 @@ const CODES_IN_ORDER: ReadonlyArray<readonly [string, number]> = [
   ["TASK_PART_NOT_SHOWN", 403],
   // ENVREC (Code API 1.7).
   ["ENVIRONMENT_UNREADABLE", 409],
+  // Shared Slack channel.
+  ["SLACK_CHANNEL_SHARED_CONFIRM", 409],
 ];
 
 describe("the Code API's refusal codes (moved from contracts, no change)", () => {

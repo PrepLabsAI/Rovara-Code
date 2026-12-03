@@ -1,6 +1,6 @@
-import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
+import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
-import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
+import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
 import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slack-workspace-removal.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
@@ -195,6 +195,8 @@ export interface SlackMention {
   text: string;
   messageTs: string;
   isThreadReply: boolean;
+  /** The speaker's own Slack workspace as the event names it (`user_team`, else `team`); it is the thread's workspace here, or the event is not read. Absent when the event names none. */
+  userTeamId?: string;
   botUserId?: string;
   /** The event carries bot_id, app_id or bot_profile: a person's own token through an app, or a bot. */
   appPosted: boolean;
@@ -313,7 +315,7 @@ export function createSlackIngressHandler(dependencies: SlackIngressDependencies
     if (removal !== undefined) return answerRemoval(dependencies.workspaceRemoved, removal, log);
 
     const mention = parseMention(payload);
-    if ("reason" in mention) return ignore(log, mention.reason);
+    if ("reason" in mention) return refusedMention(dependencies, mention, log);
     return route(mention);
   };
 }
@@ -333,6 +335,8 @@ export function createSlackAdapterFront(deps: {
   now?: () => number;
   log?: SlackIngressLog;
   postEphemeral?: SlackIngressDependencies["postEphemeral"];
+  /** The outsider's reply in a shared channel's thread (a plain post, seen by everyone in the channel). Absent: none is posted. */
+  postMessage?: SlackIngressDependencies["postMessage"];
   workspaceRemoved?: SlackWorkspaceRemovedHandOff;
 } & SlackCompanyDependencies) {
   const now = deps.now ?? Date.now;
@@ -356,7 +360,7 @@ export function createSlackAdapterFront(deps: {
     const removal = slackWorkspaceRemovalOf(payload);
     if (removal !== undefined) return answerRemoval(deps.workspaceRemoved, removal, log);
     const mention = parseMention(payload);
-    if ("reason" in mention) return ignore(log, mention.reason);
+    if ("reason" in mention) return refusedMention(deps, mention, log);
     if (mention.kind === "message") {
       let ours: boolean;
       try {
@@ -1056,7 +1060,19 @@ async function ephemeral(dependencies: SlackRouterDependencies, log: SlackIngres
 
 const THREAD_REPLY_SUBTYPES: ReadonlySet<string> = new Set(["thread_broadcast", "file_share"]);
 
-export function parseMention(payload: Record<string, unknown>): SlackMention | { reason: string } {
+/**
+ * Why a Slack event is not read. `outsider`: a person's typed @mention from another workspace than the app's (the other side of a shared channel): the thread it was said in, so it can be answered once with the fixed
+ * "Only <company> members can start work here" (answerOutsiderMention). Nothing else about the event is kept.
+ */
+export interface SlackMentionRefusal { reason: string; outsider?: { thread: SlackThread; eventId: string } }
+
+/** The refusal of an event from another workspace's speaker; a typed mention keeps its thread so it can be answered once (answerOutsiderMention), a reply keeps nothing. */
+function externalUserRefusal(kind: "mention" | "message", eventId: unknown, thread: SlackThread): SlackMentionRefusal {
+  return { reason: "external_organization_user", ...(kind === "mention" && typeof eventId === "string" ? { outsider: { thread, eventId } } : {}) };
+}
+const userTeamField = (userTeam: unknown): { userTeamId?: string } => (typeof userTeam === "string" ? { userTeamId: userTeam } : {});
+
+export function parseMention(payload: Record<string, unknown>): SlackMention | SlackMentionRefusal {
   const event = asRecord(payload.event);
   // Gap 2: a plain message is read only as a thread reply: posted, also sent to the channel, or posted with
   // files (only its text is read); never an edit, a deletion, or any other subtype.
@@ -1088,7 +1104,7 @@ export function parseMention(payload: Record<string, unknown>): SlackMention | {
   if (!teamId.success || !userId.success || !ts.success || !messageTs.success) return { reason: "malformed_event" };
   if (!channelId.success) return { reason: "not_a_channel" };
   const userTeam = event.user_team ?? event.team;
-  if (userTeam !== undefined && userTeam !== teamId.data) return { reason: "external_organization_user" };
+  if (userTeam !== undefined && userTeam !== teamId.data) return externalUserRefusal(kind, payload.event_id, { teamId: teamId.data, channelId: channelId.data, threadTs: ts.data });
   if (typeof payload.event_id !== "string" || typeof event.text !== "string") return { reason: "malformed_event" };
   return {
     kind,
@@ -1098,6 +1114,7 @@ export function parseMention(payload: Record<string, unknown>): SlackMention | {
     text: event.text,
     messageTs: messageTs.data,
     isThreadReply: event.thread_ts !== undefined,
+    ...userTeamField(userTeam),
     ...(typeof botUserId === "string" ? { botUserId } : {}),
     // Any app field present, even null, marks the event as app-posted so it gets the member check.
     appPosted: "bot_id" in event || "app_id" in event || "bot_profile" in event,
@@ -1141,6 +1158,34 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
 }
 
+/** An event that is not read: ignored with its reason, except a typed mention from the other side of a shared channel, which is answered once (answerOutsiderMention). */
+function refusedMention(deps: SlackCompanyDependencies & { getBinding?: SlackIngressDependencies["getBinding"]; postMessage?: SlackIngressDependencies["postMessage"] }, refusal: SlackMentionRefusal, log: SlackIngressLog): Promise<HttpResponse> | HttpResponse {
+  return refusal.outsider === undefined || deps.workspaces === undefined ? ignore(log, refusal.reason) : answerOutsiderMention({ ...deps, workspaces: deps.workspaces }, refusal.outsider, log);
+}
+
+/**
+ * A typed @mention from the other side of a shared channel: the company's own channel only (the team is bound, has its token, and the channel is this company's link), the fixed words once per thread, and nothing else:
+ * no task, no link code, no queue entry. The answer to Slack is always 200.
+ */
+async function answerOutsiderMention(deps: SlackCompanyDependencies & { workspaces: SlackWorkspaceAccess; getBinding?: SlackIngressDependencies["getBinding"]; postMessage?: SlackIngressDependencies["postMessage"] },
+  outsider: { thread: SlackThread; eventId: string }, log: SlackIngressLog): Promise<HttpResponse> {
+  const { thread } = outsider;
+  const checked = await companyChecks(deps.workspaces, thread.teamId, log);
+  if ("ignored" in checked) return checked.ignored;
+  try {
+    const binding = await deps.getBinding?.(thread.teamId, thread.channelId);
+    if (binding === undefined || !await slackBindingInCompany(deps, thread.teamId, binding)) return ignore(log, "external_organization_user");
+    const text = await slackOutsiderNotice(deps, thread.teamId, thread.channelId, thread.threadTs);
+    if (text === undefined) return ignore(log, "external_organization_user");
+    await slackRequestWorkspace.run(checked.workspace, () => deps.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text }));
+    log("event.outsider_answered", { eventId: outsider.eventId });
+    return respond(200, { ok: true });
+  } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
+}
+
+/** The workspace a handed-off item is in: its conversation's, else the actor's own. */
+const conversationTeamOf = (message: InboundMessage | ChannelAction): string => (message.conversation === undefined ? message.actor.tenant : message.conversation.tenant);
+
 /** The adapter front's company checks (the team's company and token, the channel's binding, the person's link): an answer when the mention goes no further, else undefined. */
 async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspaces: SlackWorkspaceAccess; getBinding?: SlackIngressDependencies["getBinding"]; postEphemeral?: SlackIngressDependencies["postEphemeral"] },
   mention: SlackMention, log: SlackIngressLog): Promise<HttpResponse | undefined> {
@@ -1149,7 +1194,8 @@ async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspac
   try {
     const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
     if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
-    const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId);
+    const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId, mention.userTeamId);
+    if (person.kind === "outsider") return ignore(log, "external_organization_user");
     if (person.kind === "linked") return undefined;
     const text = await slackLinkNotice(deps, mention.thread.teamId, mention.userId);
     if (text !== undefined) await slackRequestWorkspace.run(checked.workspace, () => deps.postEphemeral?.({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, user: mention.userId, text }));
@@ -1543,6 +1589,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
     ...company,
     ...brokerWorkspaceRemoved(company.onWorkspaceRemoved),
     postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company), input),
+    postMessage: async (input) => { await postSlackMessage(await slackCompanyToken(company), input); },
     secrets,
     ...(company.workspaces === undefined ? {} : { getBinding: awsSlackRouterDependencies(slackDirectTransport(secrets, company), company).getBinding }),
     isRovaraThread: (thread) => threads.has(thread.channelId, thread.threadTs),
@@ -1606,7 +1653,8 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
     const message = typeof handed.actionId === "string" ? ChannelActionSchema.parse(event.message) : InboundMessageSchema.parse(event.message);
     // #1650: only a person linked in the workspace's company is forwarded; with no Slack company wiring, no one is.
     try {
-      const person = await slackCompanyPerson(company, message.actor.tenant, message.actor.userId);
+      // The conversation's workspace is the company's; an actor from another workspace is an outsider before anything is read for them.
+      const person = await slackCompanyPerson(company, conversationTeamOf(message), message.actor.userId, message.actor.tenant);
       if (person.kind !== "linked") return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
       if (message.conversation !== undefined && message.conversation.tenant !== message.actor.tenant) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
     } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
@@ -1652,14 +1700,7 @@ export function createAwsSlackHandlerFromEnvironment(env: NodeJS.ProcessEnv = pr
   const lambda = new LambdaClient(clientConfiguration);
   const wiring = functionName === "" ? undefined : slackCompanyDependenciesFromEnvironment(env, {
     documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(clientConfiguration),
-    async linkNotice(teamId, userId) {
-      const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify({ source: "agentx.slack-link-notice", teamId, userId })) }));
-      if (response.FunctionError !== undefined || response.Payload === undefined) return undefined;
-      const reply = JSON.parse(Buffer.from(response.Payload).toString("utf8")) as BrokerReply;
-      if (reply.statusCode !== 200) return undefined;
-      const text = (JSON.parse(reply.body ?? "{}") as { text?: unknown }).text;
-      return typeof text === "string" && text.length <= 2_000 ? text : undefined;
-    },
+    ...brokerNoticeInvoker((payload) => lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload)) }))),
   });
   if (wiring === undefined) return make({});
   return make({ workspaces: wiring.workspaces, ...(wiring.companies === undefined ? {} : { companies: wiring.companies }), onWorkspaceRemoved: (team) => wiring.forget(team) });

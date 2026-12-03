@@ -431,10 +431,10 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
         return await slackRequestWorkspace.run({ teamId: team, companyId, token }, async () => {
           const ids = payload.type === "view_submission" ? [asRecord(payload.view).callback_id]
             : Array.isArray(payload.actions) && payload.actions.length <= 25 ? payload.actions.map((action) => asRecord(action).action_id) : [];
-          const person = await slackCompanyPerson(dependencies, team, user);
+          const person = await slackCompanyPerson(dependencies, team, user, String(asRecord(payload.user).team_id)); // the person's own workspace: an outsider (the other side of a shared channel) presses nothing, is told nothing and given no link code
           const denied = ids.length === 0 || ids.some((id) => slackActionClass(id) !== "member");
-          const text = person.kind === "unlinked" ? await slackLinkNotice(dependencies, team, user) : denied ? SLACK_WEB_SIGNIN_NOTICE : undefined;
-          if (denied || person.kind === "unlinked") {
+          const text = await pressNotice(dependencies, person.kind, denied, team, user);
+          if (denied || person.kind !== "linked") {
             if (payload.type === "view_submission") return respond(200, { response_action: "errors", errors: { [firstInputBlock(asRecord(payload.view)) || "form"]: text ?? "link your account: Open in Rovara" } });
             if (text !== undefined && typeof payload.response_url === "string") await dependencies.respondEphemeral?.(payload.response_url, text);
             return respond(200, { ok: true });
@@ -2115,4 +2115,10 @@ export function awsAdminChangePress(
 /** The Details reader when TURN_RECORDS_TABLE_NAME is unset: every click hears DETAILS_UNAVAILABLE. */
 async function detailsNotConfigured(): Promise<never> {
   throw Object.assign(new Error("TURN_RECORDS_TABLE_NAME is not set"), { name: "DetailsNotConfigured" });
+}
+
+/** What a press that goes no further is told, privately: how to link (an account not linked yet), nothing (an outsider), or that it is the website's (a button of the other classes). */
+async function pressNotice(dependencies: SlackCompanyDependencies, kind: "linked" | "unlinked" | "outsider", denied: boolean, team: string, user: string): Promise<string | undefined> {
+  if (kind === "unlinked") return slackLinkNotice(dependencies, team, user);
+  return kind === "linked" && denied ? SLACK_WEB_SIGNIN_NOTICE : undefined;
 }
