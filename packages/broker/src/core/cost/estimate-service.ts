@@ -1,14 +1,14 @@
 // The one estimate service (pricing review 2026-12-02, section 4.2, PR 10). Start, the plan card, the plan tab and the task page all ask THIS and nobody computes an estimate of their own.
 //
-//   token profile of the stage (default, or the project's own once it has history: `calibration.ts`)  x  the rate of the provider and model configured for that stage today
+//   token profile of the stage (the budget per unit of plan size, or the project's own once it has history: `calibration.ts`)  x  the rate of the provider and model configured for that stage today
 //     -> per stage and in all: `typicalMicros` (the median task) and `upToMicros` (the 90th-percentile task), "usually about $X, up to $Y" (owner decision 1).
 //
 // What it never does: return "unavailable" with no reason. A stage whose model has no rate is counted at the cautious rate and the estimate says so (`priced: false`, the stage's price is "missing_price", the basis is not
 // model-priced). Every figure is in whole cents rounded UP (never promises less), so the Start quote, the plan estimate and Cloud's words show the same amount. It reads nothing and writes nothing.
 import type { QuoteField, QuoteModel, QuotePrice, QuoteSource } from "@agentx/contracts";
 import {
-  CALL_STAGES, CAUTIOUS_RATES, MODEL_STAGE_OF, OPTIONAL_STAGES, QUOTE_STAGES, QUOTE_STAGE_OF, defaultProfiles, optionalProfile, profileCostMicros,
-  type CallStage, type OptionalStage, type ProfilePath, type ProfileSet, type QuoteStageName, type StageProfile, type StageRates,
+  CALL_STAGES, CAUTIOUS_RATES, MODEL_STAGE_OF, OPTIONAL_STAGES, QUOTE_STAGES, QUOTE_STAGE_OF, defaultProfiles, optionalProfile, profileCostMicros, scaleProfile,
+  type CallStage, type OptionalStage, type PlanSize, type ProfilePath, type ProfileSet, type QuoteStageName, type StageProfile, type StageRates,
 } from "./token-profile.js";
 
 const un = { state: "unavailable", reason: "not_measured" } as const;
@@ -23,6 +23,8 @@ export interface StageEstimate {
   stage: QuoteStageName | OptionalStage;
   optional: boolean;
   included: boolean;
+  /** The stage is not priced yet because it waits for the plan (a Full task's Start prices only its planning): its figures are not a price and the quote leaves them unmeasured. */
+  deferred?: true;
   typicalMicros: number;
   upToMicros: number;
   /** Every model call of the stage was priced at a real rate (false: some were counted at the cautious rate). */
@@ -46,8 +48,17 @@ export interface TaskEstimate {
   basis: ProfileBasis;
 }
 
+/** Which part of a task is priced: all of it, its planning stages alone (a Full task at Start), or the work after the plan (build, test and review, priced from the plan). */
+export type EstimateScope = "all" | "planning" | "rest";
+
 export interface EstimateTaskInput {
   path: ProfilePath;
+  /** The part of the task to price (default all). */
+  scope?: EstimateScope | undefined;
+  /** How big the work is: the files the request names at Start, the plan's own size after it. Default: the smallest plan. */
+  size?: PlanSize | undefined;
+  /** The default budgets of the stages after planning are multiplied by this (what this task's own planning used, against its budget): `plan-pricing.ts`. Ignored for the project's own profiles. */
+  scale?: number | undefined;
   stages: EstimateStages;
   options?: { designReview?: boolean | undefined; secondReview?: boolean | undefined; eval?: boolean | undefined } | undefined;
   /** The profiles to price: the project's own (`calibration.ts`), else the path's defaults. */
@@ -86,16 +97,35 @@ function priceStage(stage: QuoteStageName | OptionalStage, optional: boolean, in
   };
 }
 
+/** Whether a quote stage is priced in a scope. The optional design review is part of planning; a second review and an eval come after the plan. */
+const inScope = (scope: EstimateScope, name: QuoteStageName | OptionalStage): boolean => {
+  if (scope === "all") return true;
+  const planning = name === "plan" || name === "designReview";
+  return scope === "planning" ? planning : !planning;
+};
+
+const LATER_STAGES: ReadonlySet<string> = new Set(["build", "test", "review", "secondReview", "eval"]);
+
 /** The estimate of a task of this path on the install's stages as they are now. Never throws on a missing price; throws only when a figure is too large to hold. */
 export function estimateTask(input: EstimateTaskInput): TaskEstimate {
-  const set = input.profiles?.set ?? defaultProfiles(input.path);
+  const scope = input.scope ?? "all";
+  const base = input.profiles?.set ?? defaultProfiles(input.path, input.size);
+  const scaled = input.profiles === undefined && input.scale !== undefined && input.scale !== 1;
+  // The budgets of the stages after planning follow what this task's planning used; the planning stages' own budgets are never scaled by their own result.
+  const set = scaled ? (Object.fromEntries(CALL_STAGES.map((stage) => [stage, QUOTE_STAGE_OF[stage] === "plan" ? base[stage] : { typical: scaleProfile(base[stage].typical, input.scale!), upTo: scaleProfile(base[stage].upTo, input.scale!) }])) as unknown as ProfileSet) : base;
   const basis = input.profiles?.basis ?? { kind: "default" as const, samples: 0 };
   const stages: StageEstimate[] = [];
+  const deferred = (name: QuoteStageName | OptionalStage, ticked: boolean): boolean => scope === "planning" && ticked && LATER_STAGES.has(name);
   for (const name of QUOTE_STAGES) {
     const members = CALL_STAGES.filter((callStage) => QUOTE_STAGE_OF[callStage] === name);
-    stages.push(priceStage(name, false, true, members.map((callStage: CallStage) => ({ profile: set[callStage], identity: input.stages[MODEL_STAGE_OF[callStage]] }))));
+    const priced = priceStage(name, false, inScope(scope, name), members.map((callStage: CallStage) => ({ profile: set[callStage], identity: input.stages[MODEL_STAGE_OF[callStage]] })));
+    stages.push(deferred(name, true) ? { ...priced, deferred: true } : priced);
   }
-  for (const name of OPTIONAL_STAGES) stages.push(priceStage(name, true, input.options?.[name] === true, [{ profile: optionalProfile(name), identity: input.stages[name] }]));
+  for (const name of OPTIONAL_STAGES) {
+    const ticked = input.options?.[name] === true;
+    const priced = priceStage(name, true, ticked && inScope(scope, name), [{ profile: optionalProfile(name), identity: input.stages[name] }]);
+    stages.push(deferred(name, ticked) ? { ...priced, deferred: true } : priced);
+  }
   const included = stages.filter((stage) => stage.included);
   return {
     path: input.path, stages, basis,

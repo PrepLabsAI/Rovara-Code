@@ -44,6 +44,11 @@ export const RunEstimateSchema = z.object({
   minutes: RunMinutesSchema.optional(),
   /** The plan priced the task afresh because the figure it started with could not stand (the path changed after planning, or no start figure was kept): the card says "updated after planning". Absent: the start figure. */
   updatedAfterPlanning: z.literal(true).optional(),
+  /**
+   * The figures are the plan's own price for the work still to do (build, test and review), worked out from the plan's size and what planning really used, and the limit is what was already spent plus the up-to figure
+   * (owner decision 2026-12-03). The card then says "This plan: usually about $Y, up to $Z". Absent: the figures are a whole-task start figure (Quick). Stays on the server like `updatedAfterPlanning`: the task view drops it.
+   */
+  pricedFromPlan: z.literal(true).optional(),
 }).strict();
 export type RunEstimate = z.infer<typeof RunEstimateSchema>;
 

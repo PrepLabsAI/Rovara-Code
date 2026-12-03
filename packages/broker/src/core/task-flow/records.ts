@@ -54,6 +54,8 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
    * Every spend check holds the task to the lower of this and its maximum, and the gateway's task row enforces it through the task token. Absent before approval and on a plan with no estimate.
    */
   taskLimitMicros?: number;
+  /** How big the approved-for-review plan is (files it changes, work items, checks), written with the plan: the size the finished task's tokens are recorded against, so the project's history can be scaled to a new plan (`cost/calibration.ts`). */
+  planSize?: { files: number; workItems: number; checks: number };
   provider: string;
   charge: WorkspaceCharge;
   companyId: string;

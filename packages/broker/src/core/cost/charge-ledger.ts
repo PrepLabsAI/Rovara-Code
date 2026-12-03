@@ -46,7 +46,7 @@ export async function applyChargeReceipt(deps: { store: DocumentStore; now?: () 
     const cost = taskCostFromTotal(r.taskId, await deps.store.get({ pk, sk: "TOTAL" }));
     const workflow = task["workflow"] as { path?: string; stage?: string } | undefined;
     // A late receipt (the usage that was awaited) re-reads the task's tokens: the row calibrates the estimate only once every call is final.
-    const tokens = await calibrationFields({ store: deps.store }, { companyId: r.companyId, taskId: r.taskId, workspaceId: typeof task["workspaceId"] === "string" ? task["workspaceId"] : undefined, ...(workflow === undefined ? {} : { workflow }) });
+    const tokens = await calibrationFields({ store: deps.store }, { companyId: r.companyId, taskId: r.taskId, workspaceId: typeof task["workspaceId"] === "string" ? task["workspaceId"] : undefined, planSize: task["planSize"], ...(workflow === undefined ? {} : { workflow }) });
     await recordRunCost({ store: deps.store }, { orgId: r.companyId, project: task["project"], taskId: r.taskId, path: estimatePathOf({ ...(workflow === undefined ? {} : { workflow }) }), endedAt: task["runCostRecordedAt"], ...(typeof task["purpose"] === "string" ? { purpose: task["purpose"] } : {}), ...runCostInputOf(cost), ...tokens });
     // PRICING PR8: a receipt that lands after the close revises the task's estimate-versus-actual row (measurement only; never fails the charge).
     try { await recordEstimateActual({ store: deps.store }, { companyId: r.companyId, taskId: r.taskId, endedAt: task["runCostRecordedAt"] }); } catch { /* the charge is recorded; the report row catches up at the next receipt */ }

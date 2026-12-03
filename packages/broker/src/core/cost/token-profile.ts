@@ -1,9 +1,11 @@
-// What a task is expected to use, in TOKENS (pricing review 2026-12-02, section 4.2 step 1, PR 10). A profile is a count of model calls and the tokens they send and read, by class; the estimate service multiplies it by the
-// rate of the provider and model configured for that stage today, so a model switch changes the estimate at once. Tokens, not dollars: tokens carry over across a model change far better than dollars do.
+// What a task is expected to use, in TOKENS (pricing review 2026-12-02, section 4.2 step 1, PR 10; per-plan pricing 2026-12-03). A profile is a count of model calls and the tokens they send and read, by class; the estimate
+// service multiplies it by the rate of the provider and model configured for that stage today, so a model switch changes the estimate at once. Tokens, not dollars: tokens carry over across a model change far better than
+// dollars do.
 //
-// Where the DEFAULT profiles come from: there is no measured token history of Rovara's own runs yet (PR 8 starts recording estimate versus actual), so the call counts below are the old fixed dollar defaults
-// ($1 to $3 for a quick task, $4 to $10 for a full one, ...) turned back into calls at Claude Sonnet's list price. A default therefore reproduces the old numbers on a Sonnet-priced model and moves with the price of
-// any other (the unit test pins that). One per-call token mix serves every stage until real runs say otherwise. Once a project has completed tasks, `calibration.ts` replaces these with the project's own.
+// The DEFAULT budgets are the last fallback, and they are budgets PER UNIT OF PLAN SIZE, never one flat figure: a stage's calls are a base plus so many per file, per work item and per check the plan names (`UnitCalls`),
+// so a plan that touches one file is priced below a plan that touches ten. The planning stages (understand, plan, plan check) are sized by the files the REQUEST names, because that is all Start knows; the stages after the
+// plan (build, checks, reviews, pull request) are sized by the plan itself (`PlanSize`). One per-call token mix serves every stage until real runs say otherwise. Once a project has completed tasks, `calibration.ts`
+// replaces these with the project's own per-stage tokens, scaled by plan size again; `plan-pricing.ts` also scales them by what this task's own planning stages used.
 
 /** The tokens of one or more calls, by class: `input` is the uncached input, the cache classes are counted apart (as the gateway's receipts count them). */
 export interface TokenProfile { calls: number; input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -40,27 +42,83 @@ export type ProfilePath = "QUICK" | "FULL" | "TASK" | "AGENT";
 export interface StageProfile { typical: TokenProfile; upTo: TokenProfile }
 export type ProfileSet = Readonly<Record<CallStage, StageProfile>>;
 
-/** The default per-call token mix: a coding step reads a long cached context and writes a short answer. */
-const CALL_MIX = { input: 8_000, output: 1_500, cacheRead: 60_000, cacheWrite: 6_000 } as const;
-const callsOf = (calls: number): TokenProfile => ({ calls, input: calls * CALL_MIX.input, output: calls * CALL_MIX.output, cacheRead: calls * CALL_MIX.cacheRead, cacheWrite: calls * CALL_MIX.cacheWrite });
-
-type Calls = Readonly<Record<CallStage, number>>;
-const calls = (understand: number, plan: number, planCheck: number, build: number, checks: number, codeReview: number, securityReview: number, pullRequest: number): Calls =>
-  ({ understand, plan, plan_check: planCheck, build, checks, code_review: codeReview, security_review: securityReview, pull_request: pullRequest });
-
-/** Call counts per stage, typical and up to, by path. At Sonnet's list price one default call is about $0.087, so these total about the old dollar defaults. */
-const DEFAULT_CALLS: Readonly<Record<ProfilePath, { typical: Calls; upTo: Calls }>> = {
-  QUICK: { typical: calls(1, 2, 1, 5, 1, 1, 0, 0), upTo: calls(3, 5, 3, 14, 2, 4, 2, 1) },
-  FULL: { typical: calls(3, 5, 4, 22, 2, 5, 3, 2), upTo: calls(8, 12, 10, 55, 5, 12, 8, 5) },
-  TASK: { typical: calls(1, 3, 2, 11, 1, 3, 1, 1), upTo: calls(3, 7, 5, 27, 3, 6, 3, 3) },
-  AGENT: { typical: calls(0, 1, 0, 4, 0, 1, 0, 0), upTo: calls(1, 3, 2, 12, 1, 2, 1, 1) },
+/** The default per-call token mix: a coding step reads a long cached context and writes a short answer. At Sonnet's list price one default call is about $0.057. */
+const CALL_MIX = { input: 4_000, output: 1_200, cacheRead: 40_000, cacheWrite: 4_000 } as const;
+const callsOf = (calls: number): TokenProfile => {
+  const n = Math.ceil(calls - 1e-9);
+  return { calls: n, input: Math.ceil(calls * CALL_MIX.input - 1e-9), output: Math.ceil(calls * CALL_MIX.output - 1e-9), cacheRead: Math.ceil(calls * CALL_MIX.cacheRead - 1e-9), cacheWrite: Math.ceil(calls * CALL_MIX.cacheWrite - 1e-9) };
 };
 
-/** The default profile of every call stage for a path. */
-export function defaultProfiles(path: ProfilePath): ProfileSet {
-  const table = DEFAULT_CALLS[path];
-  return Object.fromEntries(CALL_STAGES.map((stage) => [stage, { typical: callsOf(table.typical[stage]), upTo: callsOf(table.upTo[stage]) }])) as unknown as ProfileSet;
+/** How big a plan is, as the units the budgets are per: the files it changes, its work items and its checks and tests (each at least 1: a plan is never smaller than one of each). */
+export interface PlanSize { files: number; workItems: number; checks: number }
+/** One file, one work item, one check: the smallest plan, and what a stage with no size known is priced at. */
+export const SMALLEST_PLAN: PlanSize = Object.freeze({ files: 1, workItems: 1, checks: 1 });
+/** A size from counts: each at least 1 and a whole number. */
+export const planSizeFrom = (counts: { files: number; workItems: number; checks: number }): PlanSize => ({ files: Math.max(1, Math.floor(counts.files)), workItems: Math.max(1, Math.floor(counts.workItems)), checks: Math.max(1, Math.floor(counts.checks)) });
+
+/** A stage's model calls: a base, plus so many per file, per work item and per check. */
+export interface UnitCalls { base: number; perFile: number; perItem: number; perCheck: number }
+const unit = (base: number, perFile = 0, perItem = 0, perCheck = 0): UnitCalls => ({ base, perFile, perItem, perCheck });
+const callsFor = (u: UnitCalls, size: PlanSize): number => u.base + u.perFile * size.files + u.perItem * size.workItems + u.perCheck * size.checks;
+
+type StageUnits = Readonly<Record<CallStage, { typical: UnitCalls; upTo: UnitCalls }>>;
+const stageUnits = (rows: Readonly<Record<CallStage, [UnitCalls, UnitCalls]>>): StageUnits =>
+  Object.fromEntries(CALL_STAGES.map((stage) => [stage, { typical: rows[stage][0], upTo: rows[stage][1] }])) as unknown as StageUnits;
+
+/** The stages that run before a plan exists, sized by the files the request names (the rest are sized by the plan). */
+export const PLANNING_CALL_STAGES: readonly CallStage[] = ["understand", "plan", "plan_check"];
+const isPlanning = (stage: CallStage): boolean => PLANNING_CALL_STAGES.includes(stage);
+
+/** Call budgets per stage, typical (the median task) and up to (the 90th-percentile task), by path. */
+const UNIT_CALLS: Readonly<Record<ProfilePath, StageUnits>> = {
+  FULL: stageUnits({
+    understand: [unit(1, 0.25), unit(2, 0.75)], plan: [unit(1, 0.5), unit(3, 1)], plan_check: [unit(1, 0.25), unit(2, 0.5)],
+    build: [unit(1, 0.5, 2), unit(3, 1.5, 5)], checks: [unit(0.5, 0, 0, 0.5), unit(1, 0, 0, 1.5)], code_review: [unit(1, 0.25, 0.25), unit(2, 0.75, 0.5)],
+    security_review: [unit(0.25, 0.1), unit(1, 0.25)], pull_request: [unit(1), unit(2)],
+  }),
+  QUICK: stageUnits({
+    understand: [unit(0.75, 0.25), unit(2, 0.5)], plan: [unit(1, 0.5), unit(3, 1)], plan_check: [unit(0.5), unit(2)],
+    build: [unit(1, 0.5, 1.5), unit(3, 1, 3)], checks: [unit(0.5, 0, 0, 0.5), unit(1, 0, 0, 1)], code_review: [unit(0.5, 0.25, 0.25), unit(1.5, 0.5, 0.5)],
+    security_review: [unit(0, 0.1), unit(0.5, 0.25)], pull_request: [unit(0.5), unit(1)],
+  }),
+  // A task with no workflow and an agent-step run have no plan to size: their budgets are a base only.
+  TASK: stageUnits({
+    understand: [unit(1), unit(3)], plan: [unit(3), unit(7)], plan_check: [unit(2), unit(5)], build: [unit(11), unit(27)], checks: [unit(1), unit(3)],
+    code_review: [unit(3), unit(6)], security_review: [unit(1), unit(3)], pull_request: [unit(1), unit(3)],
+  }),
+  AGENT: stageUnits({
+    understand: [unit(0), unit(1)], plan: [unit(1), unit(3)], plan_check: [unit(0), unit(2)], build: [unit(4), unit(12)], checks: [unit(0), unit(1)],
+    code_review: [unit(1), unit(2)], security_review: [unit(0), unit(1)], pull_request: [unit(0), unit(1)],
+  }),
+};
+
+/**
+ * The size a path is priced at when no plan exists yet: the request's named files stand for the plan's files and work items (one work item per file), and one check. `files` is what the request names.
+ */
+export const startSizeOf = (files: number): PlanSize => planSizeFrom({ files, workItems: files, checks: 1 });
+
+/** The static call count of one stage at a size (the driver `calibration.ts` scales a project's own history by): typical. */
+export const stageDriverCalls = (path: ProfilePath, stage: CallStage, size: PlanSize): number => callsFor(UNIT_CALLS[path][stage].typical, isPlanning(stage) ? { ...SMALLEST_PLAN, files: size.files, workItems: 0, checks: 0 } : size);
+
+/**
+ * The default profile of every call stage for a path at a plan size: each stage's calls are its base plus its per-file, per-work-item and per-check budgets. The planning stages are sized by `size.files` alone (the
+ * request's named files, or the plan's files once it exists); the later stages by the whole size. Default (no size): the smallest plan.
+ */
+export function defaultProfiles(path: ProfilePath, size: PlanSize = SMALLEST_PLAN): ProfileSet {
+  const table = UNIT_CALLS[path];
+  const sized = (stage: CallStage): PlanSize => (isPlanning(stage) ? { files: size.files, workItems: 0, checks: 0 } : size);
+  return Object.fromEntries(CALL_STAGES.map((stage) => [stage, { typical: callsOf(callsFor(table[stage].typical, sized(stage))), upTo: callsOf(callsFor(table[stage].upTo, sized(stage))) }])) as unknown as ProfileSet;
 }
+
+/** A profile with every token count multiplied by `factor` (rounded up; a profile with no calls stays empty): a stage's tokens scaled to a bigger or smaller plan, or to what this task's planning really used. */
+export function scaleProfile(profile: TokenProfile, factor: number): TokenProfile {
+  if (profile.calls === 0 || factor === 1) return profile;
+  const up = (n: number): number => Math.ceil(n * factor - 1e-9);
+  return { calls: Math.max(1, up(profile.calls)), input: up(profile.input), output: up(profile.output), cacheRead: up(profile.cacheRead), cacheWrite: up(profile.cacheWrite) };
+}
+
+/** Relative cost of a token class at a reference price (Sonnet's list price, doubled to stay whole): only the ORDER or the RATIO of token loads matters, never a dollar figure. */
+export const tokenWeight = (t: TokenProfile): number => t.input * 20 + t.output * 100 + t.cacheRead * 2 + t.cacheWrite * 25;
 
 /** The default profile of optional work (design review, second review, eval): typical and up to calls on a reviewer's model. */
 const OPTIONAL_CALLS: Readonly<Record<OptionalStage, { typical: number; upTo: number }>> = {

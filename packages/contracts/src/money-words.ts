@@ -20,6 +20,18 @@ export const estimateWords = (typicalUsd: number | undefined, upToUsd: number): 
   return typical === undefined || typical === upTo ? `about ${upTo}` : `usually about ${typical}, up to ${upTo}`;
 };
 
+/**
+ * What Start says of a Full task, which commits only to its planning stages (owner decision 2026-12-03, price each task from its own plan): "Planning: up to about $0.60". The up-to amount is rounded UP to the cent, so the
+ * words never promise less than the estimate. The rest of the task is priced from the plan once it exists (`planEstimateWords`).
+ */
+export const planningEstimateWords = (upToUsd: number): string => `Planning: up to ${estimateWords(undefined, upToUsd)}`;
+
+/**
+ * What the plan card says once the plan exists, for the work still to do (build, test and review) priced from the plan itself: "This plan: usually about $1.20, up to $2.80", or "This plan: about $3.00" when both are the same amount.
+ * The task's limit is what is already spent plus the up-to amount.
+ */
+export const planEstimateWords = (typicalUsd: number | undefined, upToUsd: number): string => `This plan: ${estimateWords(typicalUsd, upToUsd)}`;
+
 /** A believable whole micro-dollar count (the same bound a stop's over-figure has: $1,000,000). */
 export const isMoneyMicros = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;
 

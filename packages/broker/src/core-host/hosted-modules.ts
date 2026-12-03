@@ -197,12 +197,16 @@ export function createHostedLedger(deps: { store: DocumentStore; metering: Meter
  * What a request holds on the company's day, in micros: its dollar estimate; for a task start, its path's planning allowance (a Quick path the small one, any other the full one), never
  * more than the task cap or the day cap; for a model call of unknown cost, `UNKNOWN_CALL_HOLD_MICROS`. Anything else (a machine start) holds nothing and is a gate: it needs the day below its cap.
  */
-function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefined, settings: HostedAdmissionSettings, taskCapMicros: number): number {
+export function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefined, settings: HostedAdmissionSettings, taskCapMicros: number): number {
   // A call on the customer's own credential is checked after it runs: it holds one micro, so only a day or task already at its limit refuses it.
   if (request.action === "model.call" && request.ownKey === true) return 1;
   if (estimate !== undefined) return estimate.micros;
   const stop = emergencyStopOn(settings) ? settings.companyDayCapMicros : Number.MAX_SAFE_INTEGER;
-  if (request.action === "task.start") return Math.min(DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, stop);
+  if (request.action === "task.start") {
+    // The allowance the task starts with, priced from its own request (the start quote's `planningAllowanceMicros`); the path's fixed default only when the flow sent none.
+    const allowance = request.taskStart?.planningAllowanceMicros;
+    return Math.min(typeof allowance === "number" && Number.isSafeInteger(allowance) && allowance >= 0 ? allowance : DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, stop);
+  }
   if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, stop);
   return 0;
 }

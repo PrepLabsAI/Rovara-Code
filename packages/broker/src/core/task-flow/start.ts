@@ -1,6 +1,7 @@
 import { prepareTaskStartShare } from "./share.js";
 import { parsePreviewV2 } from "@agentx/contracts";
 import { captureStartQuote } from "../cost/run-usage.js";
+import { startAllowanceMicros } from "../cost/estimate.js";
 // Lane L6a, task flow core: starting a task (Cloud's `aws/developer-tasks/start.ts`, rewritten onto the W0 ports).
 //
 // One start is one document-store transaction: the workspace, its preparation (an operation and its staged dispatch message), the task, its
@@ -81,6 +82,14 @@ export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string 
  * What a preparation that only CLONES (a wiki build, a Get ready session: SESSION-1) adds to the prepare payload, pinned to the commits the broker read; anything else runs in best effort (W-PREP: a task never
  * fails because the project's setup or tests fail; only a task's start sets this, the setup check stays strict).
  */
+/** The limit a task starts with (`startAllowanceMicros`), as the fields it sets on the task and on the admission request; none when no usable quote was kept. */
+function startLimitOf(comparison: TaskRecord["startComparison"], start: { asWorkflow: boolean; understandFirst: boolean; requested: "QUICK" | "FULL" | undefined; workflowPath: "QUICK" | "FULL" }): { task: Pick<TaskRecord, "taskLimitMicros">; admission: Pick<AdmissionTaskStart, "planningAllowanceMicros"> } {
+  // A task that understands first and was not told its path has none yet: Understand chooses it.
+  const chosenLater = start.asWorkflow && start.requested === undefined && start.understandFirst;
+  const micros = startAllowanceMicros(comparison, chosenLater ? undefined : start.workflowPath);
+  return micros === undefined ? { task: {}, admission: {} } : { task: { taskLimitMicros: micros }, admission: { planningAllowanceMicros: micros } };
+}
+
 function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined, phase: Record<string, JsonValue>): { requires: boolean; installs: boolean; payload: Record<string, JsonValue> } {
   const pins = run?.wikiBuild?.wire.pins.map((pin) => ({ repository: pin.repo, commit: pin.commit })) ?? run?.setupAgent?.environment?.repos.map((pin) => ({ repository: pin.repo, commit: pin.commit }));
   // A Get ready session's install lines run in the setup sandbox right after, so its preparation also installs the company's private packages (and so needs a worker that can: `prepareInstallsCompanyPackages`).
@@ -276,10 +285,13 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
       if (quote !== undefined && quote.orgId === deps.companyId && quote.project === request.project && Date.parse(quote.asOf) <= Date.parse(capturedAt) && Date.parse(quote.expiresAt) > Date.parse(capturedAt)) startComparison = { ...quote, selectedPath: workflowPath };
     } catch { /* Unavailable advisory data never authorizes or prevents a start. */ }
   }
+  const startLimit = startLimitOf(startComparison, { asWorkflow, understandFirst, requested: request.workflowPath, workflowPath });
   const task: TaskRecord = {
     ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: deps.companyId, taskId, developerId, provider: principal.provider, developerName: principal.displayName,
     ...trustedSlackLink(caller),
     ...(startComparison === undefined ? {} : { startComparison }),
+    // The limit the task starts with (owner decision 2026-12-03): a Full task's planning stages, priced from its request, and a Quick task's whole run. Approving a Full plan freezes the limit again from the plan (`task-limit.ts`).
+    ...startLimit.task,
     origin: origin.data, client, project: request.project, title, workspaceId, ownerKey, conversationId, startingRevision: revision, environmentPin: environment.pins, charge, shared: share !== undefined, ...(share === undefined ? {} : { share }),
     // A workflow task quotes the request in each plan's "why".
     ...(asWorkflow ? { requestText } : {}),
@@ -337,6 +349,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   // What the host's admission may set its allowance by: the path (Quick or Full) and the flow options. A task that understands first and was not told the path has none yet: Understand chooses it.
   const admissionTaskStart: AdmissionTaskStart = {
     workflow: asWorkflow,
+    ...startLimit.admission,
     ...(asWorkflow ? { ...(request.workflowPath === undefined && understandFirst ? { pathFrom: "understand" as const } : { path: workflowPath, pathFrom: "request" as const }) } : {}),
     ...(designFirst?.designFirst === true ? { designFirst: true } : {}),
   };

@@ -1,4 +1,4 @@
-// The plan card says the figure the task started with (one source for the start box and the plan card), and the limit follows it; a plan that has to be priced afresh says "updated after planning".
+// A Quick plan card says the figure the task started with (one source for the start box and the plan card), and the limit follows it; a plan that has to be priced afresh says "updated after planning". A Full plan is priced from its own size instead (plan-pricing-from-plan.test.ts): its Start covers planning alone.
 import { describe, expect, it } from "vitest";
 import { RunEstimateSchema, type PreviewV2 } from "@agentx/contracts";
 import { developerTaskView } from "../../packages/broker/src/core-host/app/task-view.js";
@@ -16,26 +16,30 @@ const basis = (kind: "default" | "history", samples: number) => ({ kind, samples
 const option = (path: "QUICK" | "FULL", low: number, high: number, kind: "default" | "history" = "default", samples = 0) => ({ path, scope: "whole_task", range: av({ lowMicros: low, highMicros: high }), basis: basis(kind, samples) });
 const comparison = (selectedPath: "QUICK" | "FULL") => ({
   quoteVersion: 2, kind: "comparison", currency: "USD", selectedPath,
-  options: [option("QUICK", 1_000_000, 3_000_000), option("FULL", 4_000_000, 9_860_000, "history", 7)],
+  options: [option("QUICK", 4_000_000, 9_860_000, "history", 7), option("FULL", 1_000_000, 3_000_000)],
 }) as unknown as PreviewV2 & { selectedPath: "QUICK" | "FULL" };
 
 describe("the plan's estimate from the quote the task started with", () => {
   it("is the start figure for the path the task started on, and the limit follows it (twice the up-to figure)", () => {
-    const estimate = runEstimateFromStart(comparison("FULL"), "FULL")!;
+    const estimate = runEstimateFromStart(comparison("QUICK"), "QUICK")!;
     expect(estimate).toEqual({ lowUsd: 4, highUsd: 9.86, runLimitUsd: 19.72, stopAtUsd: 19.72, basis: "history", samples: 7 });
     expect(estimate.runLimitUsd).toBe(frozenTaskLimit({ highUsd: 9.86 }, undefined)!.usd);
     expect(estimate.updatedAfterPlanning).toBeUndefined();
   });
 
   it("never exceeds the task's maximum", () => {
-    expect(runEstimateFromStart(comparison("FULL"), "FULL", 12)!.runLimitUsd).toBe(12);
+    expect(runEstimateFromStart(comparison("QUICK"), "QUICK", 12)!.runLimitUsd).toBe(12);
   });
 
   it("is nothing when no quote was kept, the plan's path is not the one it started on, or the path has no range", () => {
-    expect(runEstimateFromStart(undefined, "FULL")).toBeUndefined();
-    expect(runEstimateFromStart(comparison("QUICK"), "FULL")).toBeUndefined();
-    const unreadable = { ...comparison("FULL"), options: [option("QUICK", 1, 2), { ...option("FULL", 1, 2), range: { state: "unavailable", reason: "not_measured" } }] } as unknown as PreviewV2 & { selectedPath: "QUICK" | "FULL" };
-    expect(runEstimateFromStart(unreadable, "FULL")).toBeUndefined();
+    expect(runEstimateFromStart(undefined, "QUICK")).toBeUndefined();
+    expect(runEstimateFromStart(comparison("FULL"), "QUICK")).toBeUndefined();
+    const unreadable = { ...comparison("QUICK"), options: [{ ...option("QUICK", 1, 2), range: { state: "unavailable", reason: "not_measured" } }, option("FULL", 1, 2)] } as unknown as PreviewV2 & { selectedPath: "QUICK" | "FULL" };
+    expect(runEstimateFromStart(unreadable, "QUICK")).toBeUndefined();
+  });
+
+  it("is never the start figure for a Full path: that quote prices planning alone, and the plan is priced from its own size", () => {
+    expect(runEstimateFromStart(comparison("FULL"), "FULL")).toBeUndefined();
   });
 });
 
@@ -64,23 +68,23 @@ describe("a start figure priced at a model or price table that no longer holds",
     price: hash === undefined ? { state: "unavailable" as const, reason: "missing_price" as const } : av({ authority: "gateway" as const, version: "v1", hash, fetchedAt: "2026-12-03T00:00:00.000Z" }),
   });
   const priced = (stages: ReturnType<typeof stage>[]) => {
-    const base = comparison("FULL");
-    return { ...base, options: [base.options[0], { ...base.options[1], stages }] } as unknown as PreviewV2 & { selectedPath: "QUICK" | "FULL" };
+    const base = comparison("QUICK");
+    return { ...base, options: [{ ...base.options[0], stages }, base.options[1]] } as unknown as PreviewV2 & { selectedPath: "QUICK" | "FULL" };
   };
   const started = priced([stage("plan", "sonnet", "a".repeat(64)), stage("build", "sonnet", "a".repeat(64))]);
 
   it("stands while every included stage runs on the same model at the same price table", () => {
-    expect(runEstimateFromStart(started, "FULL", undefined, [stage("plan", "sonnet", "a".repeat(64)), stage("build", "sonnet", "a".repeat(64))])?.highUsd).toBe(9.86);
+    expect(runEstimateFromStart(started, "QUICK", undefined, [stage("plan", "sonnet", "a".repeat(64)), stage("build", "sonnet", "a".repeat(64))])?.highUsd).toBe(9.86);
   });
 
   it("is nothing when a stage's price table or model changed since Start: the plan is priced afresh, so the limit is not frozen from old rates", () => {
-    expect(runEstimateFromStart(started, "FULL", undefined, [stage("plan", "sonnet", "a".repeat(64)), stage("build", "sonnet", "b".repeat(64))])).toBeUndefined();
-    expect(runEstimateFromStart(started, "FULL", undefined, [stage("plan", "sonnet", "a".repeat(64)), stage("build", "opus", "a".repeat(64))])).toBeUndefined();
+    expect(runEstimateFromStart(started, "QUICK", undefined, [stage("plan", "sonnet", "a".repeat(64)), stage("build", "sonnet", "b".repeat(64))])).toBeUndefined();
+    expect(runEstimateFromStart(started, "QUICK", undefined, [stage("plan", "sonnet", "a".repeat(64)), stage("build", "opus", "a".repeat(64))])).toBeUndefined();
   });
 
   it("stands when today's rate read failed (the start figure was priced at real rates), and a quote with no stages cannot be compared", () => {
-    expect(runEstimateFromStart(started, "FULL", undefined, [stage("plan", "sonnet", undefined), stage("build", "sonnet", undefined)])?.highUsd).toBe(9.86);
-    expect(runEstimateFromStart(comparison("FULL"), "FULL", undefined, [stage("plan", "sonnet", "a".repeat(64))])).toBeUndefined();
+    expect(runEstimateFromStart(started, "QUICK", undefined, [stage("plan", "sonnet", undefined), stage("build", "sonnet", undefined)])?.highUsd).toBe(9.86);
+    expect(runEstimateFromStart(comparison("QUICK"), "QUICK", undefined, [stage("plan", "sonnet", "a".repeat(64))])).toBeUndefined();
   });
 });
 

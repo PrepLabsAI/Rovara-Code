@@ -1189,8 +1189,8 @@ it("redacts every company figure in the member JSON while owners and admins keep
  expect(member).toMatchObject({ options: [{ firstBindingLimit: { value: { bindingScope: "engine_task" } } }, { firstBindingLimit: { value: { bindingScope: "engine_task" } } }] });
  expect(numbers(member).filter(n => companyNumbers.includes(n))).toEqual([]);
  expect(options.map(q => Object.keys(q).sort())).toEqual([0, 1].map(() => ["path", "scope", "range", "taskMaximumMicros", "limitCoverage", "firstBindingLimit", "notices"].sort()));
- expect(member).toMatchObject({ options: [{ range: av({ lowMicros: 970_000, highMicros: 2_980_000 }), taskMaximumMicros: av(6100019) }, { range: av({ lowMicros: 4_020_000, highMicros: 10_010_000 }), taskMaximumMicros: av(6100019) }] });
- expect(numbers(member)).toEqual([2, 970_000, 2_980_000, 6100019, 4_020_000, 10_010_000, 6100019]);
+ expect(member).toMatchObject({ options: [{ range: av({ lowMicros: 510_000, highMicros: 1_260_000 }), taskMaximumMicros: av(6100019) }, { range: av({ lowMicros: 230_000, highMicros: 530_000 }), taskMaximumMicros: av(6100019) }] });
+ expect(numbers(member)).toEqual([2, 510_000, 1_260_000, 6100019, 230_000, 530_000, 6100019]);
  for (const role of ["owner", "admin"] as const) {
   const quote = await read(role);
   expect(numbers(quote)).toEqual(expect.arrayContaining(companyNumbers));
@@ -1212,9 +1212,11 @@ describe("start-estimates refresh boundary", () => {
   const [quickQuote, fullQuote] = q.options;
   if (!("basis" in quickQuote) || !("planningAllowanceMicros" in fullQuote)) throw new Error("expected the full (unrestricted) quote");
   expect(quickQuote.basis).toMatchObject({ kind: "default", modelPriced: true, samples: 0 });
-  expect(q.options[0].range).toEqual(av({ lowMicros: 970_000, highMicros: 2_980_000 }));
-  expect(fullQuote.planningAllowanceMicros).toEqual(av(6_000_000));
-  expect(fullQuote.initialHoldMicros).toEqual(av(5_000_000));
+  expect(q.options[0].range).toEqual(av({ lowMicros: 510_000, highMicros: 1_260_000 }));
+  // A Full task's Start prices its planning alone; its starting limit is twice that up-to figure.
+  expect(q.options[1].range).toEqual(av({ lowMicros: 230_000, highMicros: 530_000 }));
+  expect(fullQuote.planningAllowanceMicros).toEqual(av(1_060_000));
+  expect(fullQuote.initialHoldMicros).toEqual(av(1_060_000));
   expect(q.options[0].firstBindingLimit).toMatchObject({ state: "available", value: { scope: "engine_day", appliesAt: "start", blocked: true, reason: "held" } });
   const refreshed = await read({ quoteVersion: 2, options: { eval: true } });
   expect(refreshed.inputsDigest).not.toBe(q.inputsDigest);

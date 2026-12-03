@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -57,7 +57,7 @@ export interface ItemBase {
   outcome?: "approved" | "rejected" | "expired" | "cancelled" | undefined;
 }
 
-export interface Cost { lowUsd?: number | undefined; highUsd: number; /** The plan priced the task afresh after planning; the words say so (`RunEstimate.updatedAfterPlanning`). */ updatedAfterPlanning?: boolean | undefined; minutes?: { low: number; high: number } | undefined }
+export interface Cost { lowUsd?: number | undefined; highUsd: number; /** The plan priced the task afresh after planning; the words say so (`RunEstimate.updatedAfterPlanning`). */ updatedAfterPlanning?: boolean | undefined; /** The figures are the plan's own price for the work still to do (`RunEstimate.pricedFromPlan`): the words say "This plan: ...". */ pricedFromPlan?: boolean | undefined; minutes?: { low: number; high: number } | undefined }
 export interface ProofCounts { proven: number; passed: number; failed: number; notTested: number }
 
 export type DecisionItem =
@@ -199,7 +199,8 @@ const plural = (count: number, one: string, many: string): string => `${String(c
 const chip = (kind: EvidenceChip["kind"], label: string, value: string, state: EvidenceChip["state"]): EvidenceChip => ({ kind, label: plainLine(label, 60), value: plainLine(value, 80), state });
 
 function costText(cost: Cost | undefined): string | undefined {
-  return cost === undefined ? undefined : `${cost.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(cost.lowUsd, cost.highUsd)}`;
+  if (cost === undefined) return undefined;
+  return cost.pricedFromPlan === true ? planEstimateWords(cost.lowUsd, cost.highUsd) : `${cost.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(cost.lowUsd, cost.highUsd)}`;
 }
 
 /** The words of a setup ask's card: the fixed question for what is needed (`SESSION_ASK_WORDS`), the repository, and the name the run gave (never a value). */

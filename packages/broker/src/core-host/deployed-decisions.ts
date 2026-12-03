@@ -73,13 +73,14 @@ export interface DeployedPeople {
  * The cost a plan's card shows: the whole range of the task's own estimate, and the time when it has one, so the card says what the start box said ("about $1.00 to $3.00"), not only its high end. The low end and the
  * minutes are kept only when they are sound numbers; the high end alone (what an older estimate gives) still reads as the one amount it is.
  */
-function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown; minutes?: { low?: unknown; high?: unknown } } | undefined, highUsd: number): { lowUsd?: number; highUsd: number; updatedAfterPlanning?: true; minutes?: { low: number; high: number } } {
+function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown; pricedFromPlan?: unknown; minutes?: { low?: unknown; high?: unknown } } | undefined, highUsd: number): { lowUsd?: number; highUsd: number; updatedAfterPlanning?: true; pricedFromPlan?: true; minutes?: { low: number; high: number } } {
   const low = estimate?.lowUsd;
   const minutesLow = estimate?.minutes?.low;
   const minutesHigh = estimate?.minutes?.high;
   return {
     highUsd,
     ...(estimate?.updatedAfterPlanning === true ? { updatedAfterPlanning: true as const } : {}),
+    ...(estimate?.pricedFromPlan === true ? { pricedFromPlan: true as const } : {}),
     ...(typeof low === "number" && Number.isFinite(low) && low >= 0 && low <= highUsd ? { lowUsd: low } : {}),
     ...(typeof minutesLow === "number" && typeof minutesHigh === "number" && Number.isInteger(minutesLow) && Number.isInteger(minutesHigh) && minutesLow >= 0 && minutesLow <= minutesHigh ? { minutes: { low: minutesLow, high: minutesHigh } } : {}),
   };
@@ -360,7 +361,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     };
     const claims = loaded?.format === "structured" ? loaded.plan.claims.length : 0;
     if (type === "plan") {
-      const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; updatedAfterPlanning?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
+      const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; updatedAfterPlanning?: unknown; pricedFromPlan?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
       const estimate = runEstimate?.highUsd;
       // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
       // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.

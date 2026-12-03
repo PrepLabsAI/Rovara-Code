@@ -55,7 +55,7 @@ import { textReaderOf } from "../build-step/plan-input.js";
 import { buildOperation, assertPromptFits, applicationAdmissionFields } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem, dueDispatchRows, rescheduleRowItem, resolveRowItem } from "./dispatch-rows.js"; import { questionEntriesOf } from "../task-log/entries.js"; import { taskLogItems } from "../task-log/store.js";
-import { dispatchRowKey, taskKey } from "./keys.js"; import { quickSizeOps } from "./quick-size-record.js";
+import { dispatchRowKey, taskKey } from "./keys.js"; import { quickSizeOps } from "./quick-size-record.js"; import { fullPlanEstimate, planDocumentOf, planSizeOps } from "./plan-price.js";
 import { commentsForPlanningStep } from "../plan/comments.js";
 import { structuredPlanContextOf, structuredPlanDispatch } from "../plan/context.js";
 import { planUnreadablePrompt } from "../plan/process.js";
@@ -828,8 +828,9 @@ async function evaluateLighterPlanRoute(
   const hadUnderstandSkip = (workflow.flow?.skippedSteps ?? []).some((step) => UNDERSTAND_SKIPS.includes(step));
   const lighter = workflowDocumentType(submitted) === "plan" && (deps.lighterFlow === true || hadUnderstandSkip);
   if (!lighter) return { lighter: false, routed: undefined, skippedHere: false };
-  const planText = (await loadWorkflowDocument(textReaderOf(deps.artifacts), outcome.artifact, {}).catch(() => undefined))?.markdown;
-  const costHighUsd = (await planRunEstimate(deps, task, submitted))?.highUsd;
+  const loadedPlan = await loadWorkflowDocument(textReaderOf(deps.artifacts), outcome.artifact, {}).catch(() => undefined);
+  const planText = loadedPlan?.markdown;
+  const costHighUsd = (await planRunEstimate(deps, task, submitted, outcome.cites?.plan ?? (loadedPlan?.format === "structured" ? loadedPlan.plan : undefined)))?.highUsd;
   const routed = smallPlanRoute({ submitted, plan: outcome.cites?.plan, requestText: task.requestText, noChangeNeeded: outcome.noChangeNeeded === true, at: iso(deps), planText, costHighUsd });
   // The plan skips its own steps only with the switch on; steps Understand skipped for a change the plan shows is not small come back (whatever the switch says now).
   const skippedHere = deps.lighterFlow === true && (routed?.skipped.length ?? 0) > 0;
@@ -865,6 +866,8 @@ export function planCommitTaskOps(task: TaskRecord, estimate: RunEstimate | unde
   if (estimate !== undefined) ops.push(change.set("runEstimate", estimate as unknown as JsonValue));
   const limit = approved && estimate !== undefined ? Math.round(estimate.runLimitUsd * 1_000_000) : 0;
   if (limit > 0 && Number.isSafeInteger(limit)) ops.push(change.set("taskLimitMicros", limit));
+  // A plan that goes on to coding with no figure to freeze must not keep the planning allowance the task started with: the task then has its maximum.
+  else if (approved && task.taskLimitMicros !== undefined) ops.push(change.remove("taskLimitMicros"));
   ops.push(...sizeOps);
   return ops;
 }
@@ -902,8 +905,9 @@ async function handlePlannedOutcome(deps: TaskFlowDeps, task: TaskRecord, workfl
   // A version 2 coding plan is read by a second step before a person sees it: the check is a row like every automatic step, written with the plan.
   const toCheck = next.stage === "PLAN_CRITIQUE" && next.state === "READY";
   // What the run is expected to cost, from the cost of the project's earlier runs (or the default for the path), kept on the task beside the plan: the plan page, the decision card's risk, the session and the tools read it. SF-1a: beside it, how big a Quick plan looks (`quickSize`, record only: nothing offers from it yet), written in the same commit.
-  const estimate = await planRunEstimate(deps, task, next);
-  const sizeOps = await quickSizeOps(deps, task, next, { artifact: outcome.artifact, plan: outcome.cites?.plan });
+  const priced = workflowDocumentType(next) === "plan" ? await planDocumentOf(deps, outcome.artifact, outcome.cites?.plan) : undefined;
+  const estimate = await planRunEstimate(deps, task, next, priced);
+  const sizeOps = [...await quickSizeOps(deps, task, next, { artifact: outcome.artifact, plan: outcome.cites?.plan }), ...planSizeOps(task, priced)];
   const extra: TransactItem[] = [];
   if (toCheck) extra.push(dispatchRowItem(deps, task.taskId, next.revision, "CRITIQUE", iso(deps)));
   else if (toCode) extra.push(dispatchRowItem(deps, task.taskId, next.revision, "IMPLEMENT", iso(deps)));
@@ -1009,11 +1013,13 @@ function withTierEstimate(workflow: WorkflowSnapshot, plan: PlanDocument | undef
  * The expected cost of the run a coding plan starts: the estimate service's figure for the plan's path (the project's own calibrated profiles when it has enough completed tasks, else the defaults), priced at the models the install's stages run on now (the same read Start takes). Undefined when the plan is not a coding
  * plan or the install has nothing to price against (no `estimateContext`, or its read failed): the task then shows no estimate, which is never read as a cheap one. Best effort; it never holds the plan up.
  */
-async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<RunEstimate | undefined> {
+async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, plan?: PlanDocument): Promise<RunEstimate | undefined> {
   if (workflowDocumentType(workflow) !== "plan" || deps.estimateContext === undefined) return undefined;
   try {
     const path = estimatePathOf({ workflow });
     const maximumUsd = await deps.taskMaximumUsd?.(task).catch(() => undefined);
+    // A Full plan is priced from its own size and what planning used (owner decision 2026-12-03); the start figure covers its planning only.
+    if (path === "FULL") return await fullPlanEstimate(deps, task, { plan, stages: (await deps.estimateContext(task.project)).stages, maximumUsd });
     // The figure the task started with stands (the start box and the plan card say the same, and the limit follows it) while its stages are still priced at the same models and price tables; a plan that cannot use
     // it (another path, or a model or rate changed since Start) is priced afresh, and says so when its figure is not the start box's. A failed read of today's pricing keeps the start figure.
     const comparison = task.startComparison;
