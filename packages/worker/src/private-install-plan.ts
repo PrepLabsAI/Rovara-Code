@@ -300,9 +300,16 @@ export function selectManager(lockfiles: readonly LockfileKind[]): { ok: true; m
 }
 
 /** The fixed command of a manager (the image's own, scripts off, repository code not loaded). The argument list is asserted exactly by the container's args check. */
-export function installCommand(manager: InstallManager): string[] {
+/**
+ * The token files of ONE repository's install, named by its repository key (private-install-container.ts `installRepositoryKey`): its npm userconfig and its yarn rc, each carrying only the tokens of the hosts THAT repository
+ * needs, so a repository that names only GitHub Packages never has npmjs.com's token in any config it reads (and the reverse).
+ */
+export const userconfigFileOf = (key: string): string => `${key}.userrc`;
+export const yarnrcFileOf = (key: string): string => `${key}.yarnrc`;
+
+export function installCommand(manager: InstallManager, key: string): string[] {
   if (manager === "npm") return ["/usr/local/bin/npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=warn", "--include=dev"];
-  return ["/usr/local/bin/yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--no-progress", "--use-yarnrc", `${INSTALL_MOUNT_PATH}/yarnrc`, "--production=false"];
+  return ["/usr/local/bin/yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--no-progress", "--use-yarnrc", `${INSTALL_MOUNT_PATH}/${yarnrcFileOf(key)}`, "--production=false"];
 }
 
 // ---- the result of one run

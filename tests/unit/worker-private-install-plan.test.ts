@@ -111,8 +111,9 @@ describe("the manager comes from the lockfile, never from the repository's own p
   });
 
   it("the commands are fixed: the image's own program, scripts off; yarn 1 reads its npm userconfig (a `--no-default-rc` yarn 1 sends no token), the repository's rc files being replaced in the container", () => {
-    expect(installCommand("npm")).toEqual(["/usr/local/bin/npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=warn", "--include=dev"]);
-    const yarn = installCommand("yarn1");
+    expect(installCommand("npm", "k1")).toEqual(["/usr/local/bin/npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=warn", "--include=dev"]);
+    const yarn = installCommand("yarn1", "k1");
+    expect(yarn[yarn.indexOf("--use-yarnrc") + 1]).toBe("/run/rovara-install/k1.yarnrc");
     expect(yarn.slice(0, 2)).toEqual(["/usr/local/bin/yarn", "install"]);
     for (const flag of ["--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--use-yarnrc"]) expect(yarn).toContain(flag);
     expect(yarn).not.toContain("--no-default-rc");

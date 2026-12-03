@@ -14,7 +14,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { REGISTRY_TOKEN_MIN_LENGTH, agentXError, isPrivateRegistryHost, scrubRegistrySecrets, type PrepareRegistry, type PrivateRegistryHost, type RegistryCredential } from "@agentx/contracts";
 import { isSlotCollision } from "./setup-network.js";
 import {
-  GITHUB_PACKAGES_HOST, NPMJS_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrcFor, renderUserNpmrcFor, renderYarnrcFor, selectManager, yarnTokenTrap,
+  GITHUB_PACKAGES_HOST, NPMJS_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrcFor, renderUserNpmrcFor, renderYarnrcFor, selectManager, userconfigFileOf, yarnTokenTrap, yarnrcFileOf,
   type HeldScopes, type HostAccess, type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection, type RoutedScopes,
 } from "./private-install-plan.js";
 import {
@@ -183,7 +183,7 @@ const hostsOfJob = (inspected: RepositoryInspection, routed: RoutedScopes | unde
 const YARN_TRAP_DETAIL = "(yarn.lock or package.json names an address yarn 1 would send the npm token to)";
 /**
  * yarn 1 sends the npmjs.com token to any host that is a substring of its alias's address (private-install-plan.ts, yarnTokenTrap): such a host in yarn.lock or a package.json refuses a yarn 1 repository
- * while the company holds an npmjs.com token at all (the npm userconfig of the step carries every token the step fetched, not only this repository's). A look that fails counts as such a host.
+ * while the company holds an npmjs.com token at all (company-wide on purpose: it is checked before the repository's own hosts are final, and refusing a repository that would not get the npm token costs little). A look that fails counts as such a host.
  */
 const yarnTrapped = async (ctx: Context, directory: string): Promise<boolean> => ctx.holdings.some((holding) => holding.host === NPMJS_HOST) && await yarnTokenTrap(directory).catch(() => true);
 
@@ -302,13 +302,17 @@ async function runJob(state: RunState, job: InstallJob, directory: InstallDirect
   return outcome;
 }
 
-/** The token files: the npm userconfig, the yarn rc, an empty global config, and for a repository with an `.npmrc` its derived copy (with the hosts that repository's install needs). */
+/**
+ * The token files: an empty global config, and for EACH repository its own npm userconfig and yarn rc, and for a repository with an `.npmrc` its derived copy, all three with only the hosts that repository's install
+ * needs (its container is pointed at its own files by name), so no repository's install reads a token for a host it does not name.
+ */
 async function writeTokenFiles(directory: InstallDirectory, jobs: readonly InstallJob[], access: readonly HostAccess[], operationId: string): Promise<void> {
-  await directory.write("npmrc", renderUserNpmrcFor(access));
-  await directory.write("yarnrc", renderYarnrcFor(access));
   await directory.write("empty", "");
   for (const job of jobs) {
-    if (job.keptNpmrc !== undefined) await directory.write(`${installRepositoryKey(operationId, job.repo)}.npmrc`, renderDerivedNpmrcFor(job.keptNpmrc, accessOf(access, job)));
+    const key = installRepositoryKey(operationId, job.repo), own = accessOf(access, job);
+    await directory.write(userconfigFileOf(key), renderUserNpmrcFor(own));
+    await directory.write(yarnrcFileOf(key), renderYarnrcFor(own));
+    if (job.keptNpmrc !== undefined) await directory.write(`${key}.npmrc`, renderDerivedNpmrcFor(job.keptNpmrc, own));
   }
 }
 

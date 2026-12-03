@@ -65,16 +65,16 @@ describe("installContainerArgs", () => {
 
   it("the environment is a fixed list of non-secret names; NODE_ENV is emptied so the dev dependencies are installed", () => {
     for (const manager of ["npm", "yarn1"] as const) {
-      const environment = installEnvironment(ROOT, manager);
+      const environment = installEnvironment(ROOT, manager, "k1");
       expect(environment).toContain("NODE_ENV=");
       expect(environment).toContain("NODE_OPTIONS=");
       expect(environment).toContain("YARN_IGNORE_PATH=1");
       expect(environment).toContain("npm_config_logs_max=0");
-      expect(environment).toContain("npm_config_userconfig=/run/rovara-install/npmrc");
+      expect(environment).toContain("npm_config_userconfig=/run/rovara-install/k1.userrc");
       expect(environment.some((entry) => /token|secret|password|auth/iu.test(entry.split("=")[0]!))).toBe(false);
     }
-    expect(installEnvironment(ROOT, "yarn1")).toContain(`YARN_CACHE_FOLDER=${ROOT}/.agentx-pkgcache/yarn1`);
-    expect(installEnvironment(ROOT, "npm")).toContain(`npm_config_cache=${ROOT}/.agentx-pkgcache/npm`);
+    expect(installEnvironment(ROOT, "yarn1", "k1")).toContain(`YARN_CACHE_FOLDER=${ROOT}/.agentx-pkgcache/yarn1`);
+    expect(installEnvironment(ROOT, "npm", "k1")).toContain(`npm_config_cache=${ROOT}/.agentx-pkgcache/npm`);
   });
 
   it("names are derived by hashing: no id or repository string reaches a docker option", () => {

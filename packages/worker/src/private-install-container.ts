@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { agentXError } from "@agentx/contracts";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS } from "./package-cache.js";
-import { INSTALL_MOUNT_PATH, installCommand, type InstallManager } from "./private-install-plan.js";
+import { INSTALL_MOUNT_PATH, installCommand, userconfigFileOf, type InstallManager } from "./private-install-plan.js";
 import { SANDBOX_INIT, TASK_SANDBOX_USER, sandboxCpuLimit, sandboxMemoryLimit } from "./task-sandbox.js";
 
 export const INSTALL_LABEL = "rovara.install";
@@ -75,11 +75,11 @@ export interface InstallContainerInput {
 const cacheDirectory = (rootPath: string, manager: InstallManager): string => join(resolve(rootPath), PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS[manager]);
 
 /** The fixed, non-secret environment of the container, per manager. `NODE_ENV` is emptied: the worker image sets it to `production`, which would make `npm ci` skip the dev dependencies. */
-export function installEnvironment(rootPath: string, manager: InstallManager): string[] {
+export function installEnvironment(rootPath: string, manager: InstallManager, key: string): string[] {
   const cache = cacheDirectory(rootPath, manager);
   return [
     `HOME=${INSTALL_HOME}`, "COREPACK_ENABLE_AUTO_PIN=0", "COREPACK_ENABLE_STRICT=0", "NODE_ENV=", "NODE_OPTIONS=", "YARN_IGNORE_PATH=1",
-    `npm_config_globalconfig=${INSTALL_MOUNT_PATH}/empty`, `npm_config_userconfig=${INSTALL_MOUNT_PATH}/npmrc`,
+    `npm_config_globalconfig=${INSTALL_MOUNT_PATH}/empty`, `npm_config_userconfig=${INSTALL_MOUNT_PATH}/${userconfigFileOf(key)}`,
     `npm_config_cache=${manager === "npm" ? cache : join(INSTALL_HOME, "npm-cache")}`, "npm_config_logs_max=0", `npm_config_logs_dir=${INSTALL_HOME}/_logs`, "npm_config_update_notifier=false",
     ...(manager === "yarn1" ? [`YARN_CACHE_FOLDER=${cache}`] : []),
   ];
@@ -108,9 +108,9 @@ export function installContainerArgs(input: InstallContainerInput): string[] {
     "--volume", `${input.secretsDirectory}:${INSTALL_MOUNT_PATH}:ro`,
     ...(input.derivedNpmrc === true ? ["--volume", `${join(input.secretsDirectory, `${key}.npmrc`)}:${join(input.repositoryDirectory, ".npmrc")}:ro`] : []),
     ...(input.blankYarnrc === true ? ["--volume", `${join(input.secretsDirectory, "empty")}:${join(input.repositoryDirectory, ".yarnrc")}:ro`] : []),
-    ...installEnvironment(root, input.manager).flatMap((entry) => ["--env", entry]),
+    ...installEnvironment(root, input.manager, key).flatMap((entry) => ["--env", entry]),
     "--workdir", input.repositoryDirectory, "--entrypoint", SANDBOX_INIT,
-    input.image, "--", ...installCommand(input.manager),
+    input.image, "--", ...installCommand(input.manager, key),
   ];
 }
 
@@ -172,7 +172,7 @@ function mountsAreRight(seen: Seen, expected: InstallContainerInput): boolean {
     ...(expected.blankYarnrc === true ? [`${join(expected.secretsDirectory, "empty")}:${join(expected.repositoryDirectory, ".yarnrc")}:ro`] : [])];
   const label = hash("install-label", expected.operationId).slice(0, 16);
   return sameSet(seen, "--tmpfs", [`${INSTALL_HOME}:${TMPFS_OPTIONS}`, `/tmp:${TMPFS_OPTIONS}`]) && sameSet(seen, "--volume", volumes)
-    && sameSet(seen, "--label", [`${INSTALL_LABEL}=${label}`, `${INSTALL_WORKSPACE_LABEL}=${expected.workspace}`]) && sameSet(seen, "--env", installEnvironment(root, expected.manager))
+    && sameSet(seen, "--label", [`${INSTALL_LABEL}=${label}`, `${INSTALL_WORKSPACE_LABEL}=${expected.workspace}`]) && sameSet(seen, "--env", installEnvironment(root, expected.manager, key))
     && sameSet(seen, "--dns", expected.dns ?? []);
 }
 
@@ -193,6 +193,6 @@ export function assertInstallContainerArgs(args: readonly string[], expected: In
   const read = isAbsolute(root) && root !== "/" && args[0] === "run" ? readFlags(args) : undefined;
   const tail = read?.rest ?? [];
   const sound = read !== undefined && tail[0] === expected.image && tail[1] === "--" && !args.some((argument) => argument.includes("docker.sock"))
-    && JSON.stringify(tail.slice(2)) === JSON.stringify(installCommand(expected.manager));
+    && JSON.stringify(tail.slice(2)) === JSON.stringify(installCommand(expected.manager, installRepositoryKey(expected.operationId, expected.repository)));
   if (!sound || !shapeIsRight(read.seen, expected) || !mountsAreRight(read.seen, expected) || !limitsAreRight(read.seen)) throw agentXError("RUNTIME_UNAVAILABLE", REFUSED);
 }

@@ -21,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WEB_API_BUILD_IMAGE } from "../../packages/verifier/src/host/web-api-probe-runner.js";
 import { assertSecureInstallTmpfs, InstallTmpfsRefused } from "../../packages/worker/src/install-secrets.js";
 import { installContainerArgs, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installRepositoryKey, type InstallContainerInput } from "../../packages/worker/src/private-install-container.js";
-import { renderDerivedNpmrc, renderUserNpmrc, renderYarnrc } from "../../packages/worker/src/private-install-plan.js";
+import { renderDerivedNpmrc, renderUserNpmrc, renderYarnrc, userconfigFileOf, yarnrcFileOf } from "../../packages/worker/src/private-install-plan.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER, packageCacheEnvironment } from "../../packages/worker/src/package-cache.js";
 import { e2eSecretSpellings } from "../../packages/contracts/src/index.js";
 import { taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
@@ -60,14 +60,16 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
     const token = options.token ?? canary();
     const secrets = await mkdtemp(join(tmpdir(), "rovara-pi-secrets-"));
     cleanups.push(() => rm(secrets, { recursive: true, force: true }));
-    await writeFile(join(secrets, "npmrc"), (options.npmrc ?? ((value: string) => renderUserNpmrc(["@acme"], value)))(token), { mode: 0o644 });
-    await writeFile(join(secrets, "yarnrc"), (options.yarnrc ?? ((value: string) => renderYarnrc(["@acme"], value)))(token), { mode: 0o644 });
+    const input: InstallContainerInput = { operationId: "linux-op", repository: "web", workspace: "0123456789abcdef", image: APP_NODE_IMAGE, rootPath: root, repositoryDirectory: repository, manager: "npm", secretsDirectory: secrets, ...extra };
+    // The repository's own userconfig and yarn rc, by its key (as the step writes them).
+    const key = installRepositoryKey(input.operationId, input.repository);
+    await writeFile(join(secrets, userconfigFileOf(key)), (options.npmrc ?? ((value: string) => renderUserNpmrc(["@acme"], value)))(token), { mode: 0o644 });
+    await writeFile(join(secrets, yarnrcFileOf(key)), (options.yarnrc ?? ((value: string) => renderYarnrc(["@acme"], value)))(token), { mode: 0o644 });
     await writeFile(join(secrets, "empty"), "", { mode: 0o644 });
     await chmod(secrets, 0o755);
-    const input: InstallContainerInput = { operationId: "linux-op", repository: "web", workspace: "0123456789abcdef", image: APP_NODE_IMAGE, rootPath: root, repositoryDirectory: repository, manager: "npm", secretsDirectory: secrets, ...extra };
     const args = installContainerArgs(input);
     const swap = (flag: string, value: string): string[] => args.map((entry, index) => (args[index - 1] === flag ? value : entry));
-    return { root, repository, secrets, token, input, args, swap };
+    return { root, repository, secrets, token, input, args, swap, userconfig: userconfigFileOf(key) };
   }
   /** The real arguments with the network replaced (the stand-in image has no `rvbp` network to join unless the test made it) and the init replaced by `env`. */
   const asRun = (args: readonly string[], network: string, command?: string[]): string[] => {
@@ -95,13 +97,13 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   });
 
   it("4.1-4.3: the container's config holds no canary, the token folder is read-only, the log driver is none, the root is read-only", async () => {
-    const { args, token, secrets } = await fixture({ "package.json": "{}" });
+    const { args, token, secrets, userconfig } = await fixture({ "package.json": "{}" });
     const created = await docker(...asRun(args, "bridge").map((entry, index) => (index === 0 ? "create" : entry)).filter((entry) => entry !== "--rm"));
     expect(created.code, created.stderr).toBe(0);
     const id = created.stdout.trim();
     cleanups.push(() => docker("rm", "--force", id));
     // Positive control: the file the container is given really carries the canary.
-    expect(await readFile(join(secrets, "npmrc"), "utf8")).toContain(token);
+    expect(await readFile(join(secrets, userconfig), "utf8")).toContain(token);
     const inspected = (await docker("inspect", id)).stdout;
     expect(inspected).not.toContain(token);
     const [config] = JSON.parse(inspected) as Array<{ Config: { Env: string[]; Labels: Record<string, string> }; HostConfig: { Binds: string[]; LogConfig: { Type: string }; ReadonlyRootfs: boolean; CapDrop: string[]; Privileged: boolean } }>;
@@ -182,14 +184,14 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   }, 180_000);
 
   it("T-CONC-1: a sandbox started during an install cannot see the token folder, the process or the environment", async () => {
-    const { args, token, root } = await fixture({ "package.json": "{}" });
+    const { args, token, root, userconfig } = await fixture({ "package.json": "{}" });
     const name = `rovara-pi-conc-${randomBytes(4).toString("hex")}`;
     const long = asRun(args, "none", ["/bin/sleep", "60"]).map((entry, index, all) => (all[index - 1] === "--name" ? name : entry));
     const started = await docker(...long.map((entry, index) => (index === 0 ? "run" : entry)).flatMap((entry) => (entry === "--rm" ? ["--rm", "--detach"] : [entry])));
     cleanups.push(() => docker("rm", "--force", name));
     expect(started.code, started.stderr).toBe(0);
     // Positive control: the install container sees its file.
-    expect((await docker("exec", name, "cat", "/run/rovara-install/npmrc")).stdout).toContain(token);
+    expect((await docker("exec", name, "cat", `/run/rovara-install/${userconfig}`)).stdout).toContain(token);
     const sandbox = taskSandboxRunArgs({ name: `${name}-sandbox`, taskId: "conc", image: APP_NODE_IMAGE, rootPath: root, maskedPaths: [] }).map((entry, index, all) => (all[index - 1] === "--network" ? "none" : all[index - 1] === "--entrypoint" ? "/usr/bin/env" : entry));
     const sandboxStart = await docker(...sandbox.slice(0, sandbox.indexOf("--") + 1).concat(["sleep", "30"]));
     cleanups.push(() => docker("rm", "--force", `${name}-sandbox`));
