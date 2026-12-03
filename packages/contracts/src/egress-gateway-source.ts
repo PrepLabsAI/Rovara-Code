@@ -37,7 +37,7 @@ const dns = require("dns");
 const os = require("os");
 
 const config = JSON.parse(process.env.ROVARA_GW_CONFIG || "{}");
-const LIMITS = Object.assign({ maxConnections: 1024, idleMs: 600000, connectMs: 15000, helloMs: 10000, maxBodyBytes: 16777216, refusedMax: 64, refusedIdleMs: 5000, lookupsMax: 256 }, config.limits || {});
+const LIMITS = Object.assign({ maxConnections: 1024, idleMs: 600000, connectMs: 15000, helloMs: 10000, maxBodyBytes: 16777216, refusedMax: 64, refusedIdleMs: 5000, refusedPeekMs: 250, lookupsMax: 256 }, config.limits || {});
 const ALLOWED = (config.allowed || []).map(function (entry) { return String(entry).toLowerCase(); });
 // Names the SANDBOX network may not reach even when they are on the list (the model hosts: a product's model call goes through the model bridge with the user's own key, never straight out). The worker's network ignores it.
 const SANDBOX_DENIED = (config.sandboxDenied || []).map(function (entry) { return String(entry).toLowerCase(); });
@@ -1038,6 +1038,7 @@ function startIngress(ip) {
 // INFRA-BETA-1130: bounded. At most LIMITS.refusedMax of these connections are open at once over all the ports (past it a new one is closed at once, no words, logged under its own small budget so a flood cannot hide
 // other refusals), and each is closed LIMITS.refusedIdleMs after it was accepted, whatever the client sends or does not send.
 let refusedOpen = 0;
+const HTTP_REQUEST_LINE = /^(GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|CONNECT|TRACE) /;
 function startRefusedPorts(ip, cidr) {
   return REFUSED_PORTS.map(function (port) {
     const server = net.createServer(function (socket) {
@@ -1048,10 +1049,23 @@ function startRefusedPorts(ip, cidr) {
       // An absolute deadline from accept (review: an idle limit is reset by every byte, so a trickling client could hold a slot): whatever the client sends is read and dropped, and the socket is gone at the deadline.
       const deadline = setTimeout(function () { socket.destroy(); }, LIMITS.refusedIdleMs);
       socket.once("close", function () { clearTimeout(deadline); refusedOpen -= 1; });
-      socket.on("data", function () {});
       stats.webRefused += 1;
       log("refused", { port: port, reason: "port" }, "refused");
-      socket.end(PORT_WORDS + "\r\n");
+      // A client that speaks HTTP (a request line within LIMITS.refusedPeekMs, 250 ms) gets a real 403 status line: bare words read as an HTTP/0.9 success to tools that allow it, so a call to http://host:8080 looked like it worked.
+      // Any other client (silent, a server-first protocol, a TLS hello) gets the words and a close, as before. Whatever the client sends is read and dropped.
+      let answered = false;
+      const answer = function (first) {
+        if (answered || socket.destroyed) return;
+        answered = true;
+        clearTimeout(peek);
+        if (first !== undefined && HTTP_REQUEST_LINE.test(first.toString("latin1", 0, 16))) {
+          const body = PORT_WORDS + "\n";
+          socket.end("HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: " + Buffer.byteLength(body) + "\r\nconnection: close\r\n\r\n" + body);
+        } else socket.end(PORT_WORDS + "\r\n");
+      };
+      const peek = setTimeout(answer, LIMITS.refusedPeekMs);
+      socket.once("close", function () { clearTimeout(peek); });
+      socket.on("data", function (chunk) { answer(chunk); });
     });
     server.on("error", function (error) { log("listen_error", { port: port, reason: error.code }); });
     server.listen(port, ip);
