@@ -8,18 +8,24 @@
 //     The hashes are kept in the worker's private state for the workspace's life (`.agentx/registry-issued-tokens.json`, mode 0600, hidden from the task sandbox). A hash record holds the
 //     first and last four characters, the length and the SHA-256 of the raw token and of its percent-encoded form: enough to recognise a copy, not to rebuild the token;
 //   - only files whose inode changed since the session opened are read again (ctime cannot be set by `cp -p` or `tar`), except at the start, when a retry reads everything for the old tokens;
-//   - PACKAGE AREAS are read narrowly, because their bytes come from the registry and a big repository's node_modules alone passed the old 6 GiB limit, which made every setup of it fail closed:
-//       * inside any `node_modules` folder ONLY the hot files are read, whatever their date (HOT_PACKAGE_FILES: package.json, lockfiles, `.npmrc`/`.yarnrc`/`.yarnrc.yml`, yarn metadata and integrity,
-//         `.package-lock.json`, `*.log`, `.env*`): the places a package manager writes an address or a token, and where a script or a log leaves one by accident. They have their own limits.
-//       * package-store content is opaque registry content and is not read or entered: npm's `_cacache/content-v2` (gzip blobs), the pnpm store's `files`, `.pnpm-store`, yarn 1's `.yarn-tarball.tgz`, yarn 2+'s
-//         `cache` of archives. npm's `_cacache/index-v5` and `_logs` are ordinary files and are read with the workspace.
-//       * a package file that is not read does not count against the file or byte limits. A file with several hard links is read and counted once PER AREA (workspace, packages), so which budget it is charged
-//         to never depends on the order the walk meets its paths.
-//     NO LONGER CAUGHT: a lifecycle script that deliberately writes the token into a non-hot file inside node_modules (or into package-store content). That is accepted: such a script already holds the
+//   - PACKAGE AREAS are read according to the caller's `packageAreas` mode, because their bytes come from the registry and a big repository's node_modules alone passed the old 6 GiB limit, which made
+//     every setup of it fail closed. Two narrow modes, one per kind of caller:
+//       * `"hot-only"` (the registry-token scans): inside any `node_modules` folder ONLY the hot files are read, whatever their date (HOT_PACKAGE_FILES: package.json, lockfiles, `.npmrc`/`.yarnrc`/`.yarnrc.yml`,
+//         yarn metadata and integrity, `.package-lock.json`, `*.log`, `.env*`): the places a package manager writes an address or a token, and where a script or a log leaves one by accident.
+//       * `"secrets"` (the project-secrets scan): the same hot files, PLUS everything under a `.cache` folder inside `node_modules`, at any depth, read fully (bundler and build caches inline env values: that is
+//         exactly the accidental persistence this scan exists for). `.cache` has its own limits (`cacheBytes`, `cacheFileBytes`).
+//       Both: package-store content is opaque registry content and is not read or entered (npm's `_cacache/content-v2` gzip blobs, the pnpm store's `files`, `.pnpm-store`, yarn 1's `.yarn-tarball.tgz`, yarn 2+'s
+//       `cache` of archives; npm's `_cacache/index-v5` and `_logs` are ordinary files, read with the workspace). A package file that is not read does not count against the file or byte limits; the hot files
+//       and the `.cache` files have their own limits. A file with several hard links is read and counted once PER AREA (workspace, packages, cache), so which budget it is charged to never depends on the
+//       order the walk meets its paths.
+//     `"full"` (the default for any other caller) reads everything, `node_modules` and the stores included, as this guard always did.
+//     NO LONGER CAUGHT in `hot-only`: a lifecycle script that deliberately writes the token into a non-hot file inside node_modules (or into package-store content). Accepted: such a script already holds the
 //     token and the network and could send it anywhere; the token is a read:packages token; and this scan exists to catch accidental persistence (a tool that logs or copies its config), not a hostile script.
+//     NO LONGER CAUGHT in `secrets`: a value written into a non-hot file inside node_modules OUTSIDE a `.cache` folder (a package's own folder, `node_modules/.bin`), or into package-store content. Accepted for
+//     the same reason: build tools persist into caches, and the cache folders are what is read; a hostile script holding the value can send it anywhere.
 //     Everything outside package areas (repository working trees, rc files at any level outside node_modules, `.env` files, caches, logs) is read exactly as before.
 // A hit, or a scan that cannot finish (too many files, too many bytes, too long, an unreadable folder) is a leak: the preparation stops and the workspace is TAINTED (prepare.ts), so
-// no later attempt resumes it. The next attempt starts from a fresh clone. The log names the area that hit the limit (`workspace` or `packages`), never a path.
+// no later attempt resumes it. The next attempt starts from a fresh clone. The log names the area that hit the limit (`workspace`, `packages` or `cache`), never a path.
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -38,12 +44,19 @@ export class RegistryTokenLeakError extends Error {
   }
 }
 
-/** `bytes` is the read budget outside package areas; `packageBytes` and `packageFileBytes` are the total and per-file limits of the hot files read inside `node_modules`. */
-export const SCAN_LIMITS = { files: 600_000, bytes: 6 * 1024 ** 3, milliseconds: 180_000, packageBytes: 1024 ** 3, packageFileBytes: 256 * 1024 ** 2 } as const;
+/** `bytes` is the read budget outside package areas; `packageBytes`/`packageFileBytes` are the total and per-file limits of the hot files read inside `node_modules`, `cacheBytes`/`cacheFileBytes` those of the `.cache` folders read in `secrets` mode. */
+export const SCAN_LIMITS = { files: 600_000, bytes: 6 * 1024 ** 3, milliseconds: 180_000, packageBytes: 1024 ** 3, packageFileBytes: 256 * 1024 ** 2, cacheBytes: 2 * 1024 ** 3, cacheFileBytes: 256 * 1024 ** 2 } as const;
 /** Where a package manager writes an address or a token, or a script or log leaves one: the only files read inside `node_modules`, whatever their date. */
 export const HOT_PACKAGE_FILES = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.package-lock\.json|\.modules\.yaml|\.yarn-metadata\.json|\.yarn-integrity|\.npmrc|\.yarnrc|\.yarnrc\.yml|\.pnpmrc|\.env.*|.*\.log)$/i;
-export type ScanArea = "workspace" | "packages";
-const areaOf = (inPackages: boolean): ScanArea => inPackages ? "packages" : "workspace";
+export type ScanArea = "workspace" | "packages" | "cache";
+export type PackageAreas = "hot-only" | "secrets" | "full";
+
+/** The area a folder's entries belong to: `node_modules` starts the packages area (narrow modes only), and in `secrets` mode a `.cache` folder inside it starts the cache area, which stays below. */
+export function nextArea(mode: PackageAreas, area: ScanArea, folder: string): ScanArea {
+  if (mode === "full" || area === "cache") return area;
+  if (area === "packages") return mode === "secrets" && folder === ".cache" ? "cache" : "packages";
+  return folder === "node_modules" ? "packages" : "workspace";
+}
 
 /** A folder or file that is opaque registry content (never read, never entered, never counted): npm's tarball store, the pnpm store, yarn 1's tarballs, yarn 2+'s archive cache. */
 export function isPackageStoreContent(parent: string, name: string): boolean {
@@ -120,6 +133,11 @@ export interface ScanInput {
   changedSinceMs: number;
   /** The shortest secret looked for (default: REGISTRY_TOKEN_MIN_LENGTH). A project secret is looked for from 8 characters, the shortest the redactor can hide. */
   minLength?: number;
+  /**
+   * How package areas are read (see the header). `"hot-only"`: the registry-token callers. `"secrets"`: the project-secrets scan (hot files plus `node_modules/.cache`). `"full"` (the default): every file,
+   * `node_modules` and the stores included.
+   */
+  packageAreas?: PackageAreas;
   /** Lower limits for a test; the real ones are SCAN_LIMITS. */
   limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>;
   /** Where an unfinished scan says why (a fixed code). Default: the worker's log. */
@@ -134,12 +152,13 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   const overlap = Math.max(1, ...forms.map((form) => form.length), ...input.issued.map((record) => record.length)) - 1;
   const skipped = new Set([...PRIVATE_ROOT_FOLDERS.map((name) => join(root, name)), ...input.skip.map((path) => resolve(path))]);
   const limits = { ...SCAN_LIMITS, ...input.limits };
+  const mode: PackageAreas = input.packageAreas ?? "full";
   const started = Date.now();
   let files = 0;
   let bytes = 0;
-  let packageBytes = 0;
+  const used = { packages: 0, cache: 0 };
   // Hard links are met once per area, so a file linked from the workspace and from node_modules is charged to each budget whatever order the walk meets them in.
-  const seenInodes: Record<ScanArea, Set<string>> = { workspace: new Set(), packages: new Set() };
+  const seenInodes: Record<ScanArea, Set<string>> = { workspace: new Set(), packages: new Set(), cache: new Set() };
   // The reason is a fixed code (never a path): it is logged so an admin can see why a very large tree keeps being cloned again.
   const unfinished = (reason: "files" | "bytes" | "file_size" | "time" | "unreadable", area: ScanArea = "workspace"): never => {
     (input.log ?? ((event) => { console.log(JSON.stringify({ component: "worker", ...event })); }))({ event: "registry.scan_unfinished", reason, area });
@@ -180,39 +199,39 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
     return fileHolds(path, info.size, "workspace");
   };
 
-  /** A hot file inside `node_modules`, read under its own limits. Every other package file never gets here: it is not read and not counted. */
-  const hotScan = async (path: string, info: { ctimeMs: number; size: number }): Promise<boolean> => {
+  /** A file of the packages area (a hot file) or the cache area (`.cache`), read under that area's own limits. Every other package file never gets here: it is not read and not counted. */
+  const budgetedScan = async (area: "packages" | "cache", path: string, info: { ctimeMs: number; size: number }): Promise<boolean> => {
     if (info.ctimeMs < input.changedSinceMs) return false;
-    if (info.size > limits.packageFileBytes) unfinished("file_size", "packages");
-    packageBytes += info.size;
-    if (packageBytes > limits.packageBytes) unfinished("bytes", "packages");
-    return fileHolds(path, info.size, "packages");
+    if (info.size > (area === "cache" ? limits.cacheFileBytes : limits.packageFileBytes)) unfinished("file_size", area);
+    used[area] += info.size;
+    if (used[area] > (area === "cache" ? limits.cacheBytes : limits.packageBytes)) unfinished("bytes", area);
+    return fileHolds(path, info.size, area);
   };
 
   /** One entry of a folder: a folder is walked, a file read when its inode changed. A link is not followed (what it points at is read where it lives, or is outside the workspace). */
-  const visit = async (directory: string, entry: { name: string }, inPackages: boolean): Promise<boolean> => {
+  const visit = async (directory: string, entry: { name: string }, area: ScanArea): Promise<boolean> => {
     const path = join(directory, entry.name);
     if (skipped.has(path)) return false;
     // `.git/objects` holds compressed objects; a copy of a token appears in the working tree first.
     if (entry.name === "objects" && directory.endsWith(`${"/"}.git`)) return false;
-    if (isPackageStoreContent(directory, entry.name)) return false;
-    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable", areaOf(inPackages)));
+    if (mode !== "full" && isPackageStoreContent(directory, entry.name)) return false;
+    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable", area));
     if (info === undefined) return false;
-    if (info.isDirectory()) return walk(path, inPackages || entry.name === "node_modules");
-    if (!info.isFile() || (inPackages && !HOT_PACKAGE_FILES.test(entry.name)) || !firstSight(info, seenInodes[areaOf(inPackages)])) return false;
-    return inPackages ? hotScan(path, info) : fileScan(path, info);
+    if (info.isDirectory()) return walk(path, nextArea(mode, area, entry.name));
+    if (!info.isFile() || (area === "packages" && !HOT_PACKAGE_FILES.test(entry.name)) || !firstSight(info, seenInodes[area])) return false;
+    return area === "workspace" ? fileScan(path, info) : budgetedScan(area, path, info);
   };
 
-  const walk = async (directory: string, inPackages = false): Promise<boolean> => {
-    if (Date.now() - started > limits.milliseconds) unfinished("time", areaOf(inPackages));
+  const walk = async (directory: string, area: ScanArea = "workspace"): Promise<boolean> => {
+    if (Date.now() - started > limits.milliseconds) unfinished("time", area);
     let entries;
     try {
       entries = await readdir(directory, { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      return unfinished("unreadable", areaOf(inPackages));
+      return unfinished("unreadable", area);
     }
-    for (const entry of entries) if (await visit(directory, entry, inPackages)) return true;
+    for (const entry of entries) if (await visit(directory, entry, area)) return true;
     return false;
   };
   return walk(root);

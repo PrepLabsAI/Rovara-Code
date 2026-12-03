@@ -116,7 +116,7 @@ describe("M2: a value left in the workspace stops the preparation", () => {
     const spellings = [Buffer.from(VALUE).toString("base64"), encodeURIComponent(VALUE), VALUE.toUpperCase(), Buffer.from(VALUE).toString("base64url")];
     for (const [index, spelling] of spellings.entries()) {
       const dir = await mkdtemp(join(root, "ws-"));
-      const wrapped = injectionFor().wrap(async (_cmd, _i, rootPath) => { await mkdir(join(rootPath, "repo/.cache/x"), { recursive: true }); await writeFile(join(rootPath, "repo/.cache/x/entry"), `cached ${spelling} end`); return done; });
+      const wrapped = injectionFor().wrap(async (_cmd, _i, rootPath) => { await mkdir(join(rootPath, "node_modules/.cache/x"), { recursive: true }); await writeFile(join(rootPath, "node_modules/.cache/x/entry"), `cached ${spelling} end`); return done; });
       await expect(wrapped(named(), 0, dir), `spelling ${String(index)}`).rejects.toBeInstanceOf(ProjectSecretLeakError);
     }
   });

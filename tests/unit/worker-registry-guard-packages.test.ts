@@ -5,7 +5,7 @@ import { link, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RegistryTokenLeakError, type SCAN_LIMITS, isPackageStoreContent, workspaceHoldsToken } from "../../packages/worker/src/registry-guard.js";
+import { RegistryTokenLeakError, type SCAN_LIMITS, isPackageStoreContent, nextArea, workspaceHoldsToken } from "../../packages/worker/src/registry-guard.js";
 
 const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
 const roots: string[] = [];
@@ -17,9 +17,9 @@ const put = async (path: string, text: string | Buffer, old = false): Promise<vo
   await writeFile(path, text);
   if (old) await utimes(path, OLD, OLD);
 };
-const scanner = (limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>) => {
+const scanner = (limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>, packageAreas: "hot-only" | "secrets" | "full" | "default" = "hot-only") => {
   const logged: Array<Record<string, unknown>> = [];
-  const run = (root: string) => workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: 0, ...(limits === undefined ? {} : { limits }), log: (event) => { logged.push(event); } });
+  const run = (root: string) => workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: 0, ...(packageAreas === "default" ? {} : { packageAreas }), ...(limits === undefined ? {} : { limits }), log: (event) => { logged.push(event); } });
   return { run, logged };
 };
 const fill = async (root: string, folder: string, count: number, size: number, name = (index: number) => `file-${String(index)}.js`): Promise<void> => {
@@ -160,8 +160,8 @@ describe("only files changed since the session opened are read again", () => {
     await put(join(root, "repo/node_modules/dep/package.json"), TOKEN);
     await put(join(root, "repo/.npmrc"), TOKEN);
     const later = Date.now() + 60_000;
-    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: later, log: () => undefined })).toBe(false);
-    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: 0, log: () => undefined })).toBe(true);
+    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: later, packageAreas: "hot-only", log: () => undefined })).toBe(false);
+    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: 0, packageAreas: "hot-only", log: () => undefined })).toBe(true);
   });
 });
 
@@ -228,5 +228,135 @@ describe("hard links are counted once per area, whatever order the walk meets th
     // A different file does count.
     await put(join(root, workspaceFolder, "other.txt"), Buffer.alloc(1_000, 98));
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
+  });
+});
+
+describe("the mode switch: full (the default), hot-only (registry tokens), secrets (project secrets)", () => {
+  // MUTANT O1: hot-only is the default, or the mode is ignored and every caller is narrowed.
+  it("a value in node_modules/.cache/x: found in full and secrets mode, not in hot-only; no option means full", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/.cache/x"), `cached ${TOKEN} end`);
+    expect(await scanner(undefined, "full").run(root)).toBe(true);
+    expect(await scanner(undefined, "default").run(root)).toBe(true);
+    expect(await scanner(undefined, "secrets").run(root)).toBe(true);
+    expect(await scanner(undefined, "hot-only").run(root)).toBe(false);
+  });
+
+  // MUTANT O2: full mode skips package-store content or counts the narrow budgets.
+  it("full mode reads package-store content and counts node_modules files against the workspace limits", async () => {
+    const root = await workspace();
+    await put(join(root, ".agentx-pkgcache/npm/_cacache/content-v2/sha512/ab/blob"), `x${TOKEN}`);
+    expect(await scanner(undefined, "full").run(root)).toBe(true);
+    expect(await scanner(undefined, "hot-only").run(root)).toBe(false);
+    expect(await scanner(undefined, "secrets").run(root)).toBe(false);
+    const big = await workspace();
+    await fill(big, "repo/node_modules/big", 5, 30_000);
+    const { run, logged } = scanner({ bytes: 100_000 }, "full");
+    await expect(run(big)).rejects.toBeInstanceOf(RegistryTokenLeakError);
+    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
+    expect(await scanner({ bytes: 100_000 }, "hot-only").run(big)).toBe(false);
+    expect(await scanner({ bytes: 100_000 }, "secrets").run(big)).toBe(false);
+  });
+
+  // MUTANT O3: a caller does not pass its mode (registry-token callers keep the full read; the project-secrets scan is narrowed to hot-only or left full).
+  it("each caller asks for its own mode", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const source = async (file: string) => readFile(join(import.meta.dirname, "../..", file), "utf8");
+    for (const file of ["packages/worker/src/registry-config.ts", "packages/worker/src/private-install.ts"]) expect(await source(file)).toMatch(/workspaceHoldsToken\(\{.*packageAreas: "hot-only"/);
+    expect(await source("packages/worker/src/project-secrets.ts")).toMatch(/workspaceHoldsToken\(\{.*packageAreas: "secrets"/);
+  });
+
+  it("nextArea: node_modules starts the packages area, a .cache inside it the cache area (secrets only), full never leaves the workspace", () => {
+    expect(nextArea("hot-only", "workspace", "node_modules")).toBe("packages");
+    expect(nextArea("secrets", "workspace", "node_modules")).toBe("packages");
+    expect(nextArea("full", "workspace", "node_modules")).toBe("workspace");
+    expect(nextArea("secrets", "workspace", ".cache")).toBe("workspace");
+    expect(nextArea("secrets", "packages", ".cache")).toBe("cache");
+    expect(nextArea("hot-only", "packages", ".cache")).toBe("packages");
+    expect(nextArea("secrets", "cache", "node_modules")).toBe("cache");
+    expect(nextArea("secrets", "cache", "deeper")).toBe("cache");
+  });
+});
+
+describe("secrets mode: hot files plus node_modules/.cache, read fully", () => {
+  // MUTANT S1: .cache is not read in secrets mode (or only at the top of node_modules).
+  it.each([
+    ["node_modules/.cache/x", "repo/node_modules/.cache/x"],
+    ["a deep file of a bundler cache", "repo/node_modules/.cache/webpack/default-development/0.pack"],
+    ["a .cache of a nested node_modules", "repo/node_modules/a/node_modules/.cache/babel-loader/entry.json"],
+    ["a .cache inside a package folder", "repo/node_modules/dep/.cache/entry"],
+    ["a compiled-looking name in the cache", "repo/node_modules/.cache/terser/blob.node"],
+  ])("finds a project secret in %s, whatever its date", async (_name, path) => {
+    const root = await workspace();
+    await put(join(root, path), `inlined ${TOKEN} here`, true);
+    expect(await scanner(undefined, "secrets").run(root)).toBe(true);
+  });
+
+  // MUTANT S2: secrets mode reads every package file (the old behaviour).
+  it("NOT read, by design: a project secret in a non-hot package file outside a .cache folder", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/dep/generated/settings"), `x${TOKEN}`);
+    await put(join(root, "repo/node_modules/.bin/tool"), `x${TOKEN}`);
+    await put(join(root, "repo/node_modules/dep/cache/entry"), `x${TOKEN}`);
+    expect(await scanner(undefined, "secrets").run(root)).toBe(false);
+  });
+
+  // MUTANT S3: secrets mode drops the hot files.
+  it("hot files inside node_modules are still read, whatever their date", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/dep/package.json"), `{"x":"${TOKEN}"}`, true);
+    expect(await scanner(undefined, "secrets").run(root)).toBe(true);
+    const other = await workspace();
+    await put(join(other, "repo/node_modules/dep/.env.local"), TOKEN, true);
+    expect(await scanner(undefined, "secrets").run(other)).toBe(true);
+  });
+
+  // MUTANT S4: a .cache folder outside node_modules is treated as a cache area (its own budget) instead of the workspace.
+  it("a .cache folder outside node_modules is ordinary workspace: workspace limits apply", async () => {
+    const root = await workspace();
+    await fill(root, "repo/.cache/x", 5, 30_000);
+    const { run, logged } = scanner({ bytes: 100_000, cacheBytes: 1_000_000 }, "secrets");
+    await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
+    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
+  });
+
+  // MUTANT S5: the cache's total limit is not applied, or it uses the workspace budget.
+  it("the cache has its own total limit, and does not use the workspace or packages budget", async () => {
+    const root = await workspace();
+    await fill(root, "repo/node_modules/.cache/x", 5, 30_000);
+    const { run, logged } = scanner({ cacheBytes: 100_000 }, "secrets");
+    await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
+    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "cache" }]);
+    expect(await scanner({ files: 1, bytes: 1, packageBytes: 1 }, "secrets").run(root)).toBe(false);
+  });
+
+  // MUTANT S6: the cache's per-file limit is not applied.
+  it("one cache file over the per-file limit is an unfinished scan", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/.cache/big"), Buffer.alloc(50_000, 97));
+    const { run, logged } = scanner({ cacheFileBytes: 10_000 }, "secrets");
+    await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
+    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "file_size", area: "cache" }]);
+  });
+
+  // MUTANT S7: package-store content is entered in secrets mode, or the cache area is read only above the ctime line.
+  it("a package store is skipped and a cache file unchanged since the session opened is not read", async () => {
+    const root = await workspace();
+    await put(join(root, ".agentx-cache/yarn-berry/cache/pkg.zip"), `x${TOKEN}`);
+    await put(join(root, "repo/node_modules/.cache/x"), `x${TOKEN}`);
+    expect(await scanner(undefined, "secrets").run(root)).toBe(true);
+    const later = Date.now() + 60_000;
+    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: later, packageAreas: "secrets", log: () => undefined })).toBe(false);
+    await rm(join(root, "repo"), { recursive: true });
+    expect(await scanner(undefined, "secrets").run(root)).toBe(false);
+  });
+
+  // MUTANT S8: a hard link between the cache and the workspace is charged to one budget by walk order.
+  it.each([["workspace path first", "a", "z"], ["cache path first", "z", "a"]])("hard links between the workspace and the cache: %s", async (_name, workspaceFolder, cacheFolder) => {
+    const root = await workspace();
+    await put(join(root, workspaceFolder, "data.txt"), Buffer.alloc(1_000, 97));
+    await mkdir(join(root, cacheFolder, "node_modules/.cache"), { recursive: true });
+    await link(join(root, workspaceFolder, "data.txt"), join(root, cacheFolder, "node_modules/.cache/data"));
+    expect(await scanner({ files: 1, bytes: 1_000, cacheBytes: 1_000 }, "secrets").run(root)).toBe(false);
   });
 });
