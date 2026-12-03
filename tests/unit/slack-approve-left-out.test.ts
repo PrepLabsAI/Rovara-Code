@@ -125,4 +125,40 @@ describe("the box Approve opens on a plan that leaves parts out", () => {
     expect(plain).toMatchObject({ title: { text: "Approve" } });
     expect(textOf(plain)).not.toContain("leaves out");
   });
+
+  it("review: a submission by anyone other than the person who opened the box (or from another workspace) is dropped before the core is asked", async () => {
+    const w = world(LEFT_OUT, "Approve this plan?", () => ({ status: "started" }));
+    await taskActionPressHandler(w.deps).handle(press());
+    const shown = w.views.at(-1)!.view;
+    const calls = (w.deps.ask as ReturnType<typeof vi.fn>).mock.calls.length;
+    for (const user of [{ id: "U0SOMEONE01", team_id: THREAD.teamId }, { id: "U0OWNER0001", team_id: "T0OTHER0001" }]) {
+      expect(await taskActionSubmission(w.deps)({ ...submissionOf(shown, [{ value: "yes" }]), user })).toEqual({ response_action: "clear" });
+    }
+    expect((w.deps.ask as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls);
+    expect(w.performed).toEqual([]);
+    expect(w.updated).toEqual([]);
+  });
+
+  it("review: a double submit of the same box is one request (same request key, so the gate answers the second as a repeat) and the card is updated once", async () => {
+    let made = 0;
+    const w = world(LEFT_OUT, "Approve this plan?", () => (++made === 1 ? { status: "started" } : { status: "replayed" }));
+    await taskActionPressHandler(w.deps).handle(press());
+    const sent = submissionOf(w.views.at(-1)!.view, [{ value: "yes" }]);
+    expect(await taskActionSubmission(w.deps)(sent)).toEqual({ response_action: "clear" });
+    expect(await taskActionSubmission(w.deps)(sent)).toEqual({ response_action: "clear" });
+    const keys = (w.deps.ask as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0] as { mode: string; requestKey?: string }).filter((call) => call.mode === "perform").map((call) => call.requestKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(w.updated).toHaveLength(1);
+  });
+
+  it("review: list lines are escaped for Slack's markup, so plan text cannot ping the channel or add a link", () => {
+    const spec: InputSpec = { fields: [{ ...(LEFT_OUT.fields[0] as Extract<InputSpec["fields"][number], { kind: "choice" }>), lines: ["<!channel> <https://evil.test|click> & <@U0SOMEONE01>"] }] };
+    const view = taskActionModal({ label: "Approve", title: "Approve this plan?", spec, context: { a: "plan.approve", t: TASK, r: 4, d: DIGEST, s: THREAD.teamId, h: THREAD.channelId, ts: THREAD.threadTs, u: "U0OWNER0001", w: THREAD.teamId, m: "1.2" } });
+    const said = JSON.stringify(blocksOf(view)[0]);
+    expect(said).not.toContain("<!channel>");
+    expect(said).not.toContain("<https://");
+    expect(said).not.toContain("<@U0");
+    expect(said).toContain("&lt;!channel&gt;");
+  });
 });
