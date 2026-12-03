@@ -618,6 +618,37 @@ export function refusalDetailOf(error: AgentXError): string {
 }
 
 /**
+ * MARK-READY: whether Rovara would take this pull request out of draft (`wants`: it waits for the merge, on a head that is Rovara's, and the autonomy allows it where there is no CI) and, when a draft waiting for that is
+ * held, the hold. A hold is logged when it first appears on the item (not on every pass), with the fixed words of which condition held it.
+ */
+async function assessReady(
+  deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">,
+  input: {
+    task: TrackedTask & { workflow: WorkflowSnapshot }; pullRequest: { number: number; headSha?: string | undefined }; status: ChangeRequestStatus; early: Pick<MergeTrackingItem, "readyAt" | "headByRovara">;
+    ci: MergeTrackingItem["ci"]; ciMode: ProjectCiMode; recordedHead: string | undefined; priorHold: ReadyHold | undefined;
+  },
+): Promise<{ wants: boolean; hold?: ReadyHold }> {
+  const { task, pullRequest, status, early, ci, ciMode } = input;
+  const waits = status.state === "open" && early.readyAt === undefined
+    // A draft is taken out of draft only where the mode allows it; a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
+    && (status.draft ? ciAllowsReady(ci, ciMode) : ciAllowsMerge(ci))
+    && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
+  const noted = (hold: ReadyHold, event: string, logged: Record<string, string | number>): { wants: false; hold: ReadyHold } => {
+    if (input.priorHold?.reason !== hold.reason) deps.log?.(event, { taskId: task.taskId, number: pullRequest.number, ...logged });
+    return { wants: false, hold };
+  };
+  if (!waits) return { wants: false };
+  if (!early.headByRovara) {
+    if (!status.draft) return { wants: false };
+    // The head is not one Rovara recorded pushing: a person's push, or no record of Rovara's (`recordedHeadOf` answers nothing for a record that is missing or was seen changed outside Rovara).
+    return noted({ reason: "head_not_rovara" }, "merge_tracking.ready_held_head", { reason: "head_not_rovara", detail: input.recordedHead === undefined && pullRequest.headSha === undefined ? "no head recorded" : "head differs from the recorded one" });
+  }
+  if (!(status.draft && ci === "none" && ciMode !== "sandbox_only")) return { wants: true };
+  const autonomy = await autonomyAllowsReady(deps, task);
+  return autonomy.allowed ? { wants: true } : noted(autonomy.hold, "merge_tracking.ready_held_autonomy", autonomy.logged);
+}
+
+/**
  * Follows every pull request of the task once: reads GitHub, keeps the tracking items, marks a draft ready for review and asks for the project's reviewers, and runs
  * `nextMergeAction`. Returns `gone` for a task that is closed, finished, not tracked or has no org, `changed` when an item or the workflow was written, else `unchanged`.
  */
@@ -817,23 +848,9 @@ async function trackOne(
   // decision b), is not called ready, whatever its CI says.
   // MARK-READY: no CI at all, so Rovara's own checks are all there is. Where a project's autonomy is "suggest" (or cannot be read) Rovara does not take such a draft out of draft: a person does.
   // Why a draft is held (the autonomy, a head that is not Rovara's, GitHub refusing) is recorded on the item and logged, so the task page and the job's logs can say it.
-  const waitsForReady = status.state === "open" && early.readyAt === undefined
-    // A draft is taken out of draft only where the mode allows it; a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
-    && (status.draft ? ciAllowsReady(ci.ci, ciMode) : ciAllowsMerge(ci.ci))
-    && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
-  const autonomyCheck = waitsForReady && early.headByRovara && status.draft && ci.ci === "none" && ciMode !== "sandbox_only" ? await autonomyAllowsReady(deps, task) : undefined;
-  const wantsReadyOtherwise = waitsForReady && early.headByRovara && (autonomyCheck === undefined || autonomyCheck.allowed);
-  const hold: { current?: ReadyHold } = {};
-  // Each hold is logged when it first appears on the item (not on every pass), with the fixed words of which condition held it.
-  const noteHold = (held_: ReadyHold, event: string, logged: Record<string, string | number>): void => {
-    hold.current = held_;
-    if (prior?.readyHold?.reason !== held_.reason) deps.log?.(event, { taskId: task.taskId, number: pullRequest.number, ...logged });
-  };
-  if (autonomyCheck !== undefined && !autonomyCheck.allowed) noteHold(autonomyCheck.hold, "merge_tracking.ready_held_autonomy", autonomyCheck.logged);
-  else if (waitsForReady && status.draft && !early.headByRovara) {
-    // The head is not one Rovara recorded pushing: a person's push, or no record of Rovara's (`recordedHeadOf` answers nothing for a record that is missing or was seen changed outside Rovara).
-    noteHold({ reason: "head_not_rovara" }, "merge_tracking.ready_held_head", { reason: "head_not_rovara", detail: recordedHead === undefined && pullRequest.headSha === undefined ? "no head recorded" : "head differs from the recorded one" });
-  }
+  const assessed = await assessReady(deps, { task, pullRequest, status, early, ci: ci.ci, ciMode, recordedHead, priorHold: prior?.readyHold });
+  const wantsReadyOtherwise = assessed.wants;
+  const hold: { current?: ReadyHold | undefined } = { current: assessed.hold };
   // A change that grew to risky stays a draft until a person keeps it and the risky reviews pass: it is not marked ready, and one a person marked ready on the code host is noted (it cannot be undone from here).
   // A task that skipped planning is also held until its tier, its reviewer's questions and any grown review are on the record for the head the host shows (never ready on a stale or untiered head).
   const scopeHeld = deps.readyHold === undefined ? false : await deps.readyHold(task, { repositoryId: pullRequest.repositoryId, headSha: status.headRevision }).catch(() => true);
