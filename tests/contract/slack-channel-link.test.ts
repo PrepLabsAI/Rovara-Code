@@ -4,6 +4,7 @@
 import { eventsOf } from "../support/staged-events.js";
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { SlackProjectChannelViewSchema } from "../../packages/code-api/src/slack-channel.js";
 import { companyRouteHarness, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
@@ -764,6 +765,9 @@ describe("a linked channel that becomes shared is paused until an owner or admin
     expect(w.logs).toContainEqual({ companyId: A, event: "slack.channel_paused", teamId: ACME, channelId: "C0BOTIN", reason: "became_shared", actor: "slack" });
     // The read the web shows: shared, paused, why and when; no one confirmed it.
     expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN", name: "builds", shared: true, paused: true, pausedReason: "became_shared", pausedAt: TIME }]);
+    // Code API 1.20 (slack.channel.read): a client reading through the published schema keeps the pause (#1836); a stripped `paused` would show a paused link as working.
+    const parsed = SlackProjectChannelViewSchema.parse((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body);
+    expect(parsed.channels[0]).toMatchObject({ channelId: "C0BOTIN", name: "builds", shared: true, paused: true, pausedReason: "became_shared", pausedAt: TIME });
     // A second event changes nothing.
     expect(await pause(w, "C0BOTIN")).toBe("already_paused");
     expect(pausedAudits(w)).toHaveLength(1);
