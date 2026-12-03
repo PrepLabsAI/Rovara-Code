@@ -124,6 +124,54 @@ describe("B4: a call booked with no price counts at its hold; it no longer block
   });
 });
 
+describe("B4 on the task itself: its unpriced calls count at the hold, as an estimate, instead of stopping it", () => {
+  const model = (taskId: string, state: { admission: ReturnType<typeof setup>["admission"] }, key: string, estimate?: number) => state.admission.admit({ companyId: ORG, idempotencyKey: key, action: "model.call", subject: { type: "task", id: taskId }, ...(estimate === undefined ? {} : { estimate: { cost: { micros: estimate, currency: "USD" } } }) });
+
+  it("a task with an unpriced call is still admitted and its total shows the hold as an estimate, never as final", async () => {
+    const s = setup();
+    await s.book("u1", "unpriced");
+    const cost = await s.ledger.taskCost(ORG, TASK);
+    expect(cost).toMatchObject({ micros: 0, unpricedEntries: 1, heldUnknownEntries: 1, heldUnknownMicros: UNKNOWN_CALL_HOLD_MICROS });
+    expect((await model(TASK, s, "m1", 1)).allowed).toBe(true);
+  });
+
+  it("the held part counts against the task's cap: priced floor plus holds at the cap refuses with the task-limit words", async () => {
+    const s = setup();
+    await s.book("p", "m", 4_500_000);
+    await s.book("u1", "unpriced");
+    expect(await model(TASK, s, "m2", 1)).toMatchObject({ allowed: false, code: "task_cap" });
+  });
+
+  it("parallel unpriced bookings on one task add exactly one hold each to the task", async () => {
+    const s = setup();
+    for (let i = 0; i < 4; i++) await s.book(`seq${String(i)}`, "unpriced");
+    expect(await s.ledger.taskCost(ORG, TASK)).toMatchObject({ unpricedEntries: 4, heldUnknownEntries: 4, heldUnknownMicros: 4 * UNKNOWN_CALL_HOLD_MICROS });
+    expect(await model(TASK, s, "m3", 1)).toMatchObject({ allowed: true });
+    await s.book("p", "m", 1_500_000);
+    expect(await model(TASK, s, "m4", 1)).toMatchObject({ allowed: false, code: "task_cap" });
+  });
+
+  it("an admission staged before another unpriced call is booked does not commit on a stale read (the total changed under it)", async () => {
+    const s = setup();
+    await s.book("u1", "unpriced");
+    const staged = await s.admission.stage({ companyId: ORG, idempotencyKey: "stale", action: "model.call", subject: { type: "task", id: TASK }, estimate: { cost: { micros: 1, currency: "USD" } } });
+    expect(staged.decision.allowed).toBe(true);
+    await s.book("u2", "unpriced");
+    expect((await s.store.transact([...staged.items])).applied).toBe(false);
+    // The same staged on a task with no held call and then a first unpriced call booked: also not committed.
+    const other = "11111111-2222-4333-8444-555555555555";
+    const staged2 = await s.admission.stage({ companyId: ORG, idempotencyKey: "stale2", action: "model.call", subject: { type: "task", id: other }, estimate: { cost: { micros: 1, currency: "USD" } } });
+    await s.book("u3", "unpriced", 0, other);
+    expect((await s.store.transact([...staged2.items])).applied).toBe(false);
+  });
+
+  it("a marker no hold covers still leaves the task's spend unknown", async () => {
+    const s = setup();
+    await s.ledger.recordUsage({ companyId: ORG, entryId: "mk", at: NOW.toISOString(), taskId: TASK, usage: { provider: "marker", modelId: "unpriced", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } }, { status: "awaiting_usage" });
+    expect(await model(TASK, s, "m5", 1)).toMatchObject({ allowed: false, code: "spend_unknown" });
+  });
+});
+
 describe("B4 on charge receipts: an unpriced receipt counts at its reservation, and a priced revision replaces it exactly", () => {
   const RCO = "org_aaaaaaaaaaaaaaaaaaaa", RDAY = "2026-01-31";
   // An estimate with no amount (legacy data): the call is unpriced, its reservation may or may not be known.
@@ -136,6 +184,17 @@ describe("B4 on charge receipts: an unpriced receipt counts at its reservation, 
     await s.ledger.applyChargeReceipt(unpriced({ callId: "c2", originalReservationMicros: { state: "unavailable", reason: "legacy_data" } }));
     expect(await dayOf(s)).toMatchObject({ loadMicros: 700_000 + UNKNOWN_CALL_HOLD_MICROS, uncountedEntries: 0, heldUnknownEntries: 2 });
     expect(await readDayLoad(s.store, RCO, RDAY)).toBe(700_000 + UNKNOWN_CALL_HOLD_MICROS);
+  });
+
+  it("the task's total carries the held amount and takes it off when a priced revision arrives", async () => {
+    const s = setup();
+    const base = { callId: "t1", originalReservationMicros: { state: "available", value: 800_000 } };
+    await s.ledger.applyChargeReceipt(unpriced(base));
+    expect(await s.ledger.taskCost(RCO, "task_1")).toMatchObject({ micros: 0, unpricedEntries: 1, heldUnknownEntries: 1, heldUnknownMicros: 800_000 });
+    await s.ledger.applyChargeReceipt(unpriced({ ...base, revision: 2, replacesRevision: 1, status: "final", reason: "reported_cost", amountMicros: { state: "available", value: 90_000 }, providerCostMicros: { state: "available", value: 90_000 } }));
+    const after = await s.ledger.taskCost(RCO, "task_1");
+    expect(after).toMatchObject({ micros: 90_000, unpricedEntries: 0 });
+    expect(after.heldUnknownEntries).toBeUndefined();
   });
 
   it("parallel unpriced receipts each count once", async () => {

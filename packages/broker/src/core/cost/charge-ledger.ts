@@ -15,11 +15,11 @@ const heldOf = (r: ChargeReceiptV1 | undefined): number => {
   return reserved !== undefined && reserved > 0 ? reserved : UNKNOWN_CALL_HOLD_MICROS;
 };
 /** What the earlier revision was counted at on the day, read from its own row (a row written before this counting reads as nothing held: still "uncounted"), and what this revision changes: the held amount and the held calls. */
-function heldChange(keepsHolds: boolean, r: ChargeReceiptV1, earlier: StoredDocument | undefined): { now: number; delta: number; calls: number; once: { heldMicros?: number } } {
+function heldChange(keepsHolds: boolean, r: ChargeReceiptV1, earlier: StoredDocument | undefined): { now: number; delta: number; calls: number; once: { heldMicros?: number }; totalDeltas: Record<string, number> } {
   const stored = earlier?.["heldMicros"];
   const before = typeof stored === "number" && Number.isSafeInteger(stored) && stored > 0 ? stored : 0;
   const now = keepsHolds ? heldOf(r) : 0;
-  return { now, delta: now - before, calls: Number(now > 0) - Number(before > 0), once: now > 0 ? { heldMicros: now } : {} };
+  return { now, delta: now - before, calls: Number(now > 0) - Number(before > 0), once: now > 0 ? { heldMicros: now } : {}, totalDeltas: now === before ? {} : { heldUnknownEntries: Number(now > 0) - Number(before > 0), heldUnknownMicros: now - before } };
 }
 const portion = (r: ChargeReceiptV1 | undefined, status: "final" | "estimated" | "awaiting_usage"): number => r !== undefined && (status === "estimated" ? r.status !== "final" : r.status === status) ? value(r) : 0;
 const tokens = (r: ChargeReceiptV1 | undefined): number[] => {
@@ -75,6 +75,7 @@ export async function applyChargeReceipt(deps: { store: DocumentStore; now?: () 
       finalMicros: portion(r, "final") - portion(old, "final"), estimatedMicros: portion(r, "estimated") - portion(old, "estimated"), awaitingUsageMicros: portion(r, "awaiting_usage") - portion(old, "awaiting_usage"),
       awaitingUsageCalls: Number(r.status === "awaiting_usage") - Number(old?.status === "awaiting_usage"),
       provisionalCalls: Number(r.status !== "final") - Number(old !== undefined && old.status !== "final"),
+      ...held.totalDeltas,
       ...Object.fromEntries(["tokensInput", "tokensOutput", "tokensCacheRead", "tokensCacheWrite"].map((k, i) => [k, newTokens[i]! - oldTokens[i]!])),
     };
     const checked = (row: StoredDocument | undefined, key: string, diff: number): number => {

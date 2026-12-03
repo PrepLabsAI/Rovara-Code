@@ -81,13 +81,21 @@ describe("where a run stands against the caps (runSpendState)", () => {
   it("reads spend that is not dollars as unknown (fails closed), and so a read that throws", async () => {
     const w = setup();
     const task = randomUUID();
+    // PRICING-REVIEW-1202 B4: the task's own unpriced call counts at the unknown-call hold (an estimate), so the task goes on; at or past its cap with the hold counted, it stops as a task cap.
     await w.book(A, task, 10, "unpriced");
-    expect(await w.state(A, task)).toBe("spend_unknown");
+    expect(await w.state(A, task)).toBe("within");
+    await w.book(A, task, 4_000_000);
+    expect(await w.state(A, task)).toBe("task_cap");
     const throwing = { taskCost: async () => { throw new Error("down"); } };
     expect(await runSpendState({ store: w.store, ledger: throwing, settings: SETTINGS, now: () => NOW }, A, randomUUID())).toBe("spend_unknown");
     // Another task of the company booked a call with no price: it counts on the day at the unknown-call hold (PRICING-REVIEW-1202 B4), so the day is readable and this run goes on.
     const fine = randomUUID();
     expect(await w.state(A, fine)).toBe("within");
+    // Last, an unpriced entry no hold covers (a marker: no tokens, no missing calls) still makes the spend unknown (here the day's too).
+    const marker = randomUUID();
+    await w.ledger.recordUsage({ companyId: A, entryId: randomUUID(), at: NOW.toISOString(), taskId: marker, usage: { provider: "marker", modelId: "unpriced", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } }, { status: "awaiting_usage" });
+    expect(await w.state(A, marker)).toBe("spend_unknown");
+
   });
 });
 
