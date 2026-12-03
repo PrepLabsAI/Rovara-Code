@@ -123,10 +123,10 @@ describe("the plan prompt", () => {
 describe("the coding, send-back and review prompts", () => {
 
   it("the coder's reply format is the worker's own system prompt: its last line is read by parseAgentClaim", () => {
-    expect(AGENTX_PREAMBLE).toContain("\"AgentX result: done\"");
-    expect(AGENTX_PREAMBLE).toContain("\"AgentX result: not done\"");
-    expect(parseAgentClaim("I added the flag and ran the tests.\nAgentX result: done")).toBe("success");
-    expect(parseAgentClaim("I could not finish.\nAgentX result: not done\n")).toBe("failure");
+    expect(AGENTX_PREAMBLE).toContain("\"Rovara result: done\"");
+    expect(AGENTX_PREAMBLE).toContain("\"Rovara result: not done\"");
+    expect(parseAgentClaim("I added the flag and ran the tests.\nRovara result: done")).toBe("success");
+    expect(parseAgentClaim("I could not finish.\nRovara result: not done\n")).toBe("failure");
   });
 
   it("the saved understanding artifact the broker reads back is the same shape the prompt asks for", () => {

@@ -50,7 +50,7 @@ import { evalPinnedCandidateActive } from "../../packages/worker/src/verificatio
 const toolUse = (...calls: ReturnType<typeof fauxToolCall>[]) => fauxAssistantMessage(calls, { stopReason: "toolUse" });
 const bash = (command: string, id: string) => toolUse(fauxToolCall("bash", { command }, { id }));
 const write = (path: string, content: string, id: string) => toolUse(fauxToolCall("write", { path, content }, { id }));
-const DONE = "AgentX result: done";
+const DONE = "Rovara result: done";
 
 /** A workspace root with a preparation manifest, as the worker prepares one; `prepared` readiness passed there. */
 async function workspaceRoot(prepared: ProjectCommand[] = []): Promise<string> {
@@ -205,7 +205,7 @@ function checksMessages(request: Request): string[] {
   return request.flatMap((message) => {
     if (message.role !== "user" || !Array.isArray(message.content)) return [];
     const text = (message.content as Array<{ type: string; text?: string }>).map((part) => part.text ?? "").join("");
-    return text.includes("AgentX reran the checks") ? [text] : [];
+    return text.includes("Rovara reran the checks") ? [text] : [];
   });
 }
 
@@ -277,7 +277,7 @@ describe("a coding run that leaves the code as it was keeps what it found", () =
     expect(found.commands[0]!.output).toContain("app/a.ts:4: retry(");
     expect(found.conclusion).toContain("We use retry in app/a.ts only.");
     // The completion marker is the worker's, not the agent's words.
-    expect(found.conclusion).not.toContain("AgentX result");
+    expect(found.conclusion).not.toContain("Rovara result");
     // Positive control: the shell did print the token, so its absence below is the redaction's work.
     expect(shell.commands).toEqual(["grep -rn retry app"]);
     expect(JSON.stringify(found)).not.toContain(token);

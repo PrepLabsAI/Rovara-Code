@@ -12,7 +12,7 @@ const KEPT_CALLS = 60;
 const HELD_TEXT = 20_000;
 /** The most parts whose words a combined conclusion tells; the rest are counted. */
 const PARTS_TOLD = 20;
-const MARKER = /^AgentX result: (?:not )?done$/u;
+const MARKER = /^(?:Rovara|AgentX) result: (?:not )?done$/u;
 
 interface Call { command: string; output: string; failed: boolean }
 

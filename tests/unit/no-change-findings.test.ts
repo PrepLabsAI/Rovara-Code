@@ -226,7 +226,7 @@ describe("a run split into parts: one recorder for each part's session", () => {
     const part = run.forPart(A);
     for (const recorder of [single, part]) {
       for (const event of callEvents("t1", "npm test", "3 passed")) recorder.observe(event);
-      recorder.concludeWith("We do use retry.\nAgentX result: done");
+      recorder.concludeWith("We do use retry.\nRovara result: done");
     }
     expect(run.build()).toEqual(single.build());
     expect(run.build().conclusion).toBe("We do use retry.");

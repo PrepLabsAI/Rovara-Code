@@ -911,7 +911,7 @@ export async function runWorkflowReviews(input: {
     let installPause: AgentXError | undefined;
     try {
       if (statusOverride !== undefined) throw new Error("review interrupted");
-      input.onProgress?.(`AgentX is running the ${role === "CRITIC" ? "code" : "security"} review on this candidate.`);
+      input.onProgress?.(`Rovara is running the ${role === "CRITIC" ? "code" : "security"} review on this candidate.`);
       const before = createCandidateManifest(await readCandidateRepositories(repositories));
       if (before.digest !== manifest.digest) throw new Error("candidate changed before review");
       // Structured answers: the review (and, for the code review, the spec walk) is delivered through a tool whose schema Pi checks; the text answer, its parse and its one retry stay as the fallback.

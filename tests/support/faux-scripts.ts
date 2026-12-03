@@ -2,7 +2,7 @@
 // code paths (plan, edit, review) on Pi's faux provider instead of injecting results by hand.
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "@earendil-works/pi-ai";
 
-export const DONE = "AgentX result: done";
+export const DONE = "Rovara result: done";
 
 /** Named, documented model answers for the workflow E2E suites. */
 export * from "./model-fixtures.js";
