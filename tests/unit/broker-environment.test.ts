@@ -37,7 +37,7 @@ const NAMES = {
 const SETTINGS = {
   memberWorkspaceLimit: "3", organizationWorkspaceLimit: "20", taskPeopleChanges: "false",
   workflowDependencies: "false", slackTeamId: "T0123ABCD", signInSlack: "enabled", signInSlackSince: "1794693600", oidcSince: "0", signInGithub: "disabled", githubSince: "0", mcpConfirmElicitation: "enabled", channelAdapters: "enabled",
-  coreTaskCap: "5", coreCompanyDayCap: "25", coreLessons: "off", coreSystemRuns: "off",
+  coreTaskSafetyCap: "50", coreCompanyDayCap: "25", coreLessons: "off", coreSystemRuns: "off",
   coreModelGateway: "gateway.example.dev", coreAgentModel: "claude-sonnet-4-6", testServices: "1", savedEnvironments: "0", testServiceImages: "mirrored", coreAttentionEmail: "off",
   coreAnswersModel: "claude-haiku-5-5",
   coreLearningModel: "claude-haiku-5-5",

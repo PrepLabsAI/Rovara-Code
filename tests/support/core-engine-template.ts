@@ -3,6 +3,7 @@
 import { expect } from "vitest";
 import { CORE_JOB_SCHEDULES } from "@agentx/contracts";
 import { removePackedPieces } from "./broker-environment-template.js";
+import { withoutTaskSafetyCap } from "./task-safety-cap-template.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 
@@ -12,6 +13,8 @@ type Resource = { Type: string; Properties: Record<string, unknown> };
  * checks each in full; here their kinds and count are checked, then they are taken out, so the rest of the template must still match the snapshot (nothing else moved, the broker role included).
  */
 export function withoutCoreEngine(template: unknown): unknown {
+  // Pricing PR 12 (Rule D): the safety ceiling is taken out and the retired per-task cap put back first, so the recorded snapshots (which name CoreTaskCapUsd) hold.
+  withoutTaskSafetyCap(template);
   const synthesized = template as { Parameters: Record<string, unknown>; Conditions: Record<string, unknown>; Resources: Record<string, Resource> };
   expect(synthesized.Parameters).not.toHaveProperty("CoreEngine");
   // Web task channel C8 (option b): the attention email's three parameters (default off), its condition and its template rule (checked in core-engine-infrastructure).

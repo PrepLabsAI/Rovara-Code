@@ -1,6 +1,7 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import { companyTaskCapReaderFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
 import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
@@ -243,7 +244,8 @@ const taskAuthorityDocumentClient = DynamoDBDocumentClient.from(new DynamoDBClie
 const kms = new KMSClient(awsClientConfiguration);
 /** The project's own per-task limit as the dispatcher reads it (the company rules service, through this function's own signer): the one reader its Admission and automatic fixing's cap (L4-TA6) share. Built per call; unusable settings refuse. */
 function dispatcherProjectTaskCapOf(): ReturnType<typeof dispatcherProjectTaskCap> {
-  return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms);
+  // PRICING PR 12 (F2): the company's per-task budget (the gateway's) lowers the maximum here as in the broker, so a run is never dispatched against a limit the broker's stop would not hold.
+  return withCompanyTaskCap(dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms), companyTaskCapReaderFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, kms)));
 }
 const sfn = new SFNClient(awsClientConfiguration);
 export const createTaskDispatchGuard = (core?: TaskDispatchAccessDependencies["core"]) => (record: TaskDispatchCandidate, context?: { remainingTimeMs: () => number }) => {

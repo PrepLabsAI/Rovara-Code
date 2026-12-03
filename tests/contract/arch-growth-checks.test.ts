@@ -159,7 +159,7 @@ describe("check 2: the stack parameters and the settings may not grow", () => {
   it("counts what the rule names: the stack parameters, BROKER_SETTINGS, CONFIG_KEYS and the kept-on-upgrade parameters", () => {
     expect(sum(now.stackParameters)).toBeGreaterThan(100);
     expect(now.stackParameters["infra/lib/access.ts::OperatorPrincipalArn"]).toBe(1);
-    expect(now.brokerSettings).toContain("coreTaskCap");
+    expect(now.brokerSettings).toContain("coreTaskSafetyCap");
     expect(now.configKeys).toContain("models.orchestrator");
     expect(now.operatorParameters).toContain("runtime:E2eAgentModelId");
   });

@@ -102,11 +102,13 @@ export class CoreEngine extends Construct {
     if (new Set(CORE_JOB_SCHEDULES.map((entry) => entry.job)).size !== CORE_JOB_SCHEDULES.length) throw new Error("core engine: a job is scheduled once");
     if (CORE_DISPATCH_MAX_RECEIVES <= CORE_DISPATCH_ATTEMPTS_MAX) throw new Error("core engine: the dispatch queue's redrive limit must be above the core's retry budget");
 
-    this.taskCap = new CfnParameter(stack, "CoreTaskCapUsd", { type: "String", default: "50", maxLength: 4, allowedPattern: "^([1-9][0-9]{0,2}|1000)$", description: "Core engine per-task cap in whole USD, from 1 to 1000" });
+    this.taskCap = // Pricing PR 12 (owner decision A, 2026-12-02): the install-wide per-task cap (CoreTaskCapUsd, default 5) is retired and nothing reads it. CloudFormation keeps a deployed stack's parameter values, so raising the
+    // old parameter's default would never reach an existing stack; this new parameter, default 50, does (every engine sends only parameters the template declares). It is a safety net only: a task's working limit comes from its estimate.
+    this.taskCap = new CfnParameter(stack, "CoreTaskSafetyCapUsd", { type: "String", default: "50", maxLength: 4, allowedPattern: "^([1-9][0-9]{0,2}|1000)$", description: "Core engine per-task safety ceiling in whole USD, from 1 to 1000 (a net only: a task's own limit comes from its estimate)" });
     this.companyDayCap = new CfnParameter(stack, "CoreCompanyDayCapUsd", { type: "String", default: "25", maxLength: 4, allowedPattern: "^([1-9][0-9]{0,2}|1000)$", description: "Core engine per-company UTC-day cap in whole USD, from 1 to 1000" });
     this.policyHook = new CfnParameter(stack, "CorePolicyHook", { type: "String", default: "", maxLength: POLICY_HOOK_PARAMETER_MAX_LENGTH, allowedPattern: "^[ -~]*$", description: "Optional policy-hook settings JSON; empty disables the hook" });
     this.lessons = new CfnParameter(stack, "CoreLessons", { type: "String", default: "off", maxLength: 64, allowedPattern: "^(off|on|on:org_[0-9a-z]{20}(:org_[0-9a-z]{20})?)$", description: "Core lessons switch, default off" });
-    for (const [key, value] of [["coreTaskCap", this.taskCap.valueAsString], ["coreCompanyDayCap", this.companyDayCap.valueAsString], ["coreLessons", this.lessons.valueAsString]] as const) {
+    for (const [key, value] of [["coreTaskSafetyCap", this.taskCap.valueAsString], ["coreCompanyDayCap", this.companyDayCap.valueAsString], ["coreLessons", this.lessons.valueAsString]] as const) {
       addBrokerSetting(broker, props.naming, key, value);
       addPackedSetting(dispatcher, key, value);
     }

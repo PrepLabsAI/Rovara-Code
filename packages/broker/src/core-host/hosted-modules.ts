@@ -47,7 +47,7 @@ const OWNER = "E2 step 5 (the first staging run)";
 // ---- settings (the function's environment)
 
 /** The install-wide per-task ceiling in whole dollars. Default 50: a safety net only; the working limit of a task is derived from its estimate (2 x up to), frozen at plan approval, and still capped by the company's and the project's own per-task maximum. */
-export const CORE_TASK_CAP_VARIABLE = "ROVARA_CORE_TASK_CAP_USD";
+export const CORE_TASK_CAP_VARIABLE = "ROVARA_CORE_TASK_SAFETY_CAP_USD";
 /** The per-company, per-UTC-day cap in whole dollars. Default 25. */
 export const CORE_COMPANY_DAY_CAP_VARIABLE = "ROVARA_CORE_COMPANY_DAY_CAP_USD";
 export const DEFAULT_TASK_CAP_USD = 50;

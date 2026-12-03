@@ -75,7 +75,7 @@ it("binds the saved image adapter on the hosted root for cleanup, without assumi
 describe("the broker's core root", () => {
   it("loads with malformed core settings and refuses core routes and jobs in fixed words", async () => {
     const cases = [
-      [{ ROVARA_CORE_TASK_CAP_USD: "1001" }, "1001"],
+      [{ ROVARA_CORE_TASK_SAFETY_CAP_USD: "1001" }, "1001"],
       [{ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1001" }, "1001"],
       [{ ROVARA_CORE_LESSONS: "on:secret-value" }, "secret-value"],
       [{ ROVARA_POLICY_HOOK: "secret-value" }, "secret-value"],
@@ -101,7 +101,7 @@ describe("the broker's core root", () => {
     const request = (method: string, path: string) => ({ method, path, headers: {}, ...(method === "POST" ? { body: "{}" } : {}) });
     const caller = (developerId: string) => ({ developerId, sessionId: "s", name: "Ada" });
     const tables = fakeTables([member("covered", ORG), member("uncovered", OTHER)]);
-    const root = createBrokerCoreRoot(rootInputs({ ROVARA_CORE_TASK_CAP_USD: "1001" }, tables.client));
+    const root = createBrokerCoreRoot(rootInputs({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "1001" }, tables.client));
     for (const methodPath of [["POST", "/v1/dev/tasks"], ["GET", "/v1/dev/tasks/task-a"]] as const) {
       const [method, path] = methodPath;
       const blocked = await root.coreTasks?.route(request(method, path), caller("covered"));
@@ -111,7 +111,7 @@ describe("the broker's core root", () => {
       expect(await root.coreTasks?.route(request(method, path), caller("no-membership"))).toBeUndefined();
     }
 
-    const unreadableMembership = createBrokerCoreRoot(rootInputs({ ROVARA_CORE_TASK_CAP_USD: "1001" }, { send: async () => { throw new Error("dynamo down"); } }));
+    const unreadableMembership = createBrokerCoreRoot(rootInputs({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "1001" }, { send: async () => { throw new Error("dynamo down"); } }));
     const failedRead = await unreadableMembership.coreTasks?.route(request("POST", "/v1/dev/tasks"), caller("covered"));
     expect(failedRead?.statusCode).toBe(503);
     expect(failedRead?.body).toBe(JSON.stringify({ error: { code: "CORE_SWITCH_BLOCKED", message: "The core engine settings are not readable." } }));

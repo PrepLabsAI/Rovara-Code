@@ -9,7 +9,7 @@
 //      signing key; no EC2 terminate; the State table's outbox pending index.
 // Dropped from the monolith's test, with reason: the packed-settings and Slack-ingress cases (Code's broker does not pack settings; the ingress wiring comes with the Slack step), the catalog
 // repositories (another lane's), and the IAM simulation (Code has no simulator support; the services check stands in).
-import { withTaskCapDefaultBefore } from "../support/template-snapshot.js";
+import { withoutTaskSafetyCap } from "../support/task-safety-cap-template.js";
 import { App, Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
@@ -604,7 +604,7 @@ describe("L1a broker environment derivation", () => {
   it("constrains the kept core settings and passes them to both functions without IAM changes", () => {
     const parameters = inApp.Parameters as Record<string, { Default?: string; AllowedPattern?: string; MaxLength?: number }>;
     expect(parameters).toMatchObject({
-      CoreTaskCapUsd: { Default: "50", AllowedPattern: "^([1-9][0-9]{0,2}|1000)$", MaxLength: 4 },
+      CoreTaskSafetyCapUsd: { Default: "50", AllowedPattern: "^([1-9][0-9]{0,2}|1000)$", MaxLength: 4 },
       CoreCompanyDayCapUsd: { Default: "25", AllowedPattern: "^([1-9][0-9]{0,2}|1000)$", MaxLength: 4 },
       CoreLessons: { Default: "off", AllowedPattern: "^(off|on|on:org_[0-9a-z]{20}(:org_[0-9a-z]{20})?)$", MaxLength: 64 },
       CoreSystemRuns: { Default: "off", AllowedPattern: "^(off|on|on:org_[0-9a-z]{20}(:org_[0-9a-z]{20})?)$", MaxLength: 64 },
@@ -619,7 +619,7 @@ describe("L1a broker environment derivation", () => {
       expect(variables.ROVARA_POLICY_HOOK).toEqual({ Ref: "CorePolicyHook" });
       expect(variables).not.toHaveProperty("ROVARA_CORE_ALLOWED_COMPANIES");
       expect(JSON.stringify(variables)).not.toContain("CoreAllowedCompanies");
-      expect(JSON.stringify(variables)).toContain("CoreTaskCapUsd");
+      expect(JSON.stringify(variables)).toContain("CoreTaskSafetyCapUsd");
       expect(JSON.stringify(variables)).toContain("CoreCompanyDayCapUsd");
       expect(JSON.stringify(variables)).toContain("CoreLessons");
     }
@@ -659,8 +659,8 @@ describe("L1a broker environment derivation", () => {
     // WORKER-DELIVERY-IDENTITY (2026-11-25): the instance state-change handler, its rule and the dispatcher's one Describe statement are asserted and taken out first (withoutMachineGone, innermost), so every pin holds as recorded.
     // #1612 (Rule D): the DeveloperSignInTableName output is asserted and taken out first too (tests/support/install-company-output-template.ts), so every pin below holds as recorded.
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-    // The per-task ceiling default is put back to the recorded "5" innermost (Rule D: tests/support/template-snapshot.ts withTaskCapDefaultBefore); the live template's "50" is asserted above.
-    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withTaskCapDefaultBefore(structuredClone(legacy.toJSON()))))));
+    // The safety ceiling is taken out and the retired per-task cap put back innermost (Rule D: tests/support/task-safety-cap-template.ts); the live template's new parameter is asserted above.
+    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutTaskSafetyCap(structuredClone(legacy.toJSON()))))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     const relayless = () => withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless())));
     const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));

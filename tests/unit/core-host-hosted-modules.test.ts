@@ -79,7 +79,7 @@ describe("the admission for every company (DEC 229a)", () => {
     // The caps still hold for every company.
     await ledger.recordUsage(entry("d", 1_000_000, { companyId: OTHER, taskId: "11111111-2222-4333-8444-555555555555" }));
     expect(await admission.admit(start({ companyId: OTHER, idempotencyKey: "second" }))).toEqual({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED });
-    expect(readHostedAdmissionSettings({ ROVARA_CORE_TASK_CAP_USD: "0" })).toHaveProperty("problem");
+    expect(readHostedAdmissionSettings({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "0" })).toHaveProperty("problem");
   });
 });
 
