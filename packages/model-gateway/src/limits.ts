@@ -14,6 +14,9 @@ export const latchCap = (fit: Fit | undefined, cap: number | undefined): number 
  * the latch shared). A row past its cap only because a spend-first call went over (`latched` false) is stopped by the one-micro fit and freed by raising the limit, so a reserve-first settle landing on it does not latch it.
  */
 export const latches = (fit: Fit | undefined, cap: number | undefined, before: number, after: number, latched: boolean): boolean => { const limit = latchCap(fit, cap); return limit !== undefined && after > limit && (latched || before <= limit); };
+/** What the TASK's own row had spent and its cap (micro-dollars) when it refused a call on its own spend (not held by other calls, and a cap above $0), or none: the figures a person sees with the stop. */
+export const taskFiguresOf = (item: MeterItem, held: boolean, limit: { item: MeterItem; spentMicros: number; capMicros: number } | undefined): { spentMicros: number; limitMicros: number } | undefined =>
+  item === "task" && !held && limit?.item === "task" && limit.capMicros > 0 ? { spentMicros: limit.spentMicros, limitMicros: limit.capMicros } : undefined;
 export interface CapFailure { item: MeterItem; held: boolean; headroomMicros: number; /** What the row has spent and its cap (P10): a refusal after spending says by how much it went over, from these two, never from `headroomMicros` (which counts other calls' open holds). */ spentMicros: number; capMicros: number }
 
 /**

@@ -97,6 +97,8 @@ describe.each(SOURCES.flatMap((source) => [false, true].map((durable) => ({ sour
     const refused = await call(w.deps, BODY(w.model), w.token());
     expect(refused.status).toBe(422);
     expect(errorOf(refused)).toMatchObject({ type: "budget_exceeded", limit: "task", afterSpend: true, overMicros: spent - TASK_CAP });
+    // PRICING-REVIEW-1202 PR2: the task's own refusal also says what the task spent and its limit (additive keys), so the stop can say them.
+    expect(errorOf(refused)).toMatchObject({ spentMicros: spent, limitMicros: TASK_CAP });
     expect(w.sent).toHaveLength(1);
     w.limits.current.task = 1_000_000_000;
     const allowed = await call(w.deps, BODY(w.model), w.token());

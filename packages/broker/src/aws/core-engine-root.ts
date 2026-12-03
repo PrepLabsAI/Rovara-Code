@@ -96,7 +96,7 @@ import type { EvalPlanSources } from "../core/proof/eval-plan-delivery.js";
 import { approvalProofKeyOf } from "../core-host/hosted-approvers.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import {
-  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, readHostedAdmissionSettings, runSpendState, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
+  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
@@ -692,8 +692,8 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
       const booked = await booking.bookOperationEvents({ id: operation.id, workspaceId: operation.workspaceId, companyId }, events);
       if (settings === undefined || !events.some((event) => event.type === USAGE_EVENT_TYPE)) return booked;
       const taskId = (await store.get((await workspaceKeys({ store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
-      const state = typeof taskId === "string" && taskId !== "" ? await runSpendState({ store, ledger, settings, now, projectTaskCap }, companyId, taskId) : "spend_unknown";
-      return state === "within" ? booked : { ...booked, spendStop: state };
+      const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap }, companyId, taskId) : { state: "spend_unknown" as const };
+      return reading.state === "within" ? booked : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
   };

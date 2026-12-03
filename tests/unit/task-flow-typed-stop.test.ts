@@ -64,6 +64,15 @@ describe("the stop on a recorded result", () => {
     expect(await stored(w)).toMatchObject({ status: "FAILED", stopLimit: "task", stopOverMicros: 4_200_000 });
   });
 
+  it("keeps what the task spent and its limit beside the limit, only for the task's own limits (PRICING-REVIEW-1202 PR2)", async () => {
+    expect(stopOfBody({ stop: { limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 } })).toEqual({ stop: { limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 } });
+    expect(stopOfBody({ stop: { limit: "org", spentMicros: 4_980_000, limitMicros: 5_000_000 } })).toEqual({ stop: { limit: "org" } });
+    expect(recordedStopOf({ stopLimit: "project_task", stopSpentMicros: 2_000_000, stopLimitMicros: 2_000_000 })).toEqual({ stop: { limit: "project_task", spentMicros: 2_000_000, limitMicros: 2_000_000 } });
+    const w = await world();
+    await w.h.flow.recordResult({ workspaceId: w.workspaceId, operationId: w.operation.id, fence: w.workspace.fence, status: "FAILED", error: "this task reached its limit", stop: { limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 } });
+    expect(await stored(w)).toMatchObject({ status: "FAILED", stopLimit: "task", stopSpentMicros: 4_980_000, stopLimitMicros: 5_000_000 });
+  });
+
   it("a failure with no stop records none, whatever its words say", async () => {
     const w = await world();
     await w.h.flow.recordResult({ workspaceId: w.workspaceId, operationId: w.operation.id, fence: w.workspace.fence, status: "FAILED", error: "Stopped: the AI budget for this task ran out. Raise the budget and choose Continue to resume." });

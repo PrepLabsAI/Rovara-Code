@@ -2,7 +2,7 @@
 // usage never comes is marked `usageUnflushed` and books nothing (its actual figure is settled from the gateway's record on the next spend read), a run past a cap is stopped with a fixed reason, and each model run is admitted before it is handed to a worker that
 // reports usage while it runs. Without `moneyStop` (the laptop) every one of these paths is as before.
 import { describe, expect, it } from "vitest";
-import { CANCEL_REASON_FEATURE, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
+import { CANCEL_REASON_FEATURE, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, stopWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
 import * as services from "../../packages/broker/src/services/index.js";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -256,6 +256,32 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     const view = await h.flow.get(h.owner, run.taskId);
     expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "project_task" } });
     expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ status: "CANCELLED", stopLimit: "project_task" });
+  });
+
+  it("a stop at the task's own limit says what the task spent and the limit, on its activity, its block and its stop, and the figures survive the end (PRICING-REVIEW-1202 PR2)", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "task_cap", { spentMicros: 4_980_000, limitMicros: 5_000_000 });
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    const words = stopWords({ limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 });
+    expect(words).toContain("($4.98 spent of $5.00)");
+    expect(words).toContain("A project admin, or a company owner or admin, can raise it on Spending limits");
+    expect(await eventLines(h, run)).toEqual([words]);
+    const view = await h.flow.get(h.owner, run.taskId);
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 } });
+    expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ status: "CANCELLED", stopLimit: "task" });
+  });
+
+  it("a stop for money with no figures, or at a limit that is not the task's own, keeps its plain words and never carries a company figure", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "company_day_cap", { spentMicros: 90_000_000, limitMicros: 100_000_000 });
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    const words = budgetExhaustedWords("company_day");
+    expect(await eventLines(h, run)).toEqual([words]);
+    const view = await h.flow.get(h.owner, run.taskId);
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "company_day" } });
+    expect(view.workflow?.stop).not.toHaveProperty("spentMicros");
   });
 
   it("a worker's own last line that already says the words is not repeated, and a repeat of the end adds nothing", async () => {

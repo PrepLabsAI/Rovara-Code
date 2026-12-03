@@ -51,7 +51,8 @@ async function refusedWith(changes: Partial<RunPrice> | undefined, reason: strin
   expect(out.lines).toEqual([line]);
   // The client's answer is exactly what it was before the reason existed: same status, same code, same words, no reason.
   expect(out.sink.status).toBe(409);
-  expect(out.sink.text()).toBe(body("run_price_authorization_required", _message));
+  // Only a price rise adds a key (`error.reason: "price_rose"`); every other refusal is byte for byte what it was.
+  expect(out.sink.text()).toBe(reason === "rate_above_ceiling" ? JSON.stringify({ error: { type: "run_price_authorization_required", message: _message, reason: "price_rose" } }) : body("run_price_authorization_required", _message));
   expect(out.sent).toBe(0);
   expect(JSON.stringify(w.logs)).not.toMatch(/PROMPT-CANARY|fixture-|eyJ|AAAA/u);
 }
@@ -131,4 +132,13 @@ it("an OpenRouter source called without a signed run price says signed_price_mis
   expect(sink.text()).toBe(body("run_price_authorization_required", "Authorize the current AI source and price before this run."));
   expect(refusals(f.logs)).toEqual([{ event: "refused", code: "run_price_authorization_required", status: 409, route: "agent", reason: "signed_price_missing" }]);
   expect(f.calls).toEqual([]);
+});
+
+it("the gateway's price-rise word is the contracts' word, and the body helper adds it to an error object only", async () => {
+  const { PRICE_ROSE_REASON, withPriceRose } = await import("../../packages/model-gateway/src/price-rose-body.js");
+  const { RUN_PRICE_ROSE_REASON } = await import("@agentx/contracts");
+  expect(PRICE_ROSE_REASON).toBe(RUN_PRICE_ROSE_REASON);
+  expect(withPriceRose({ error: { type: "t", message: "m" } }, true)).toEqual({ error: { type: "t", message: "m", reason: "price_rose" } });
+  expect(withPriceRose({ error: { type: "t", message: "m" } }, false)).toEqual({ error: { type: "t", message: "m" } });
+  expect(withPriceRose({ message: "m" }, true)).toEqual({ message: "m" });
 });

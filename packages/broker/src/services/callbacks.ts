@@ -34,7 +34,7 @@ import { fromDocument, type OperationRecord, type TaskPointerRecord, type Worksp
 import { isTerminalStatus, recordOperationResult } from "../core/task-flow/results.js";
 import { recordMachineOfRun } from "../core/task-flow/machine-run.js";
 import { acceptedCloseForRun } from "../core/task-flow/close-recovery-state.js";
-import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.js";
+import { isSpendStopCode, requestSpendStop, type SpendFigures } from "../core/task-flow/money-stop.js";
 import { iso } from "../core/task-flow/support.js";
 import { parseKnowledgeCommit } from "../core/meta-repo/prepare-meta.js";
 import { installPendingOfResult, setupOfResult } from "../core/prepare/outcome.js";
@@ -256,7 +256,8 @@ async function recordEvents(deps: CallbackDeps, operation: OperationRecord, body
   // and ends. Never fails the batch (its usage is booked); a stop that could not be asked now is asked again at the run's next booking.
   const spendStop = (booked as { spendStop?: unknown } | undefined)?.spendStop;
   if (isSpendStopCode(spendStop)) {
-    try { await requestSpendStop(deps.flow, operation, spendStop); } catch (error) { deps.flow.log?.({ component: "callbacks", event: "spend_stop_not_asked", error: error instanceof Error ? error.name : "unknown" }); }
+    const figures = (booked as { spendStopFigures?: SpendFigures } | undefined)?.spendStopFigures;
+    try { await requestSpendStop(deps.flow, operation, spendStop, figures); } catch (error) { deps.flow.log?.({ component: "callbacks", event: "spend_stop_not_asked", error: error instanceof Error ? error.name : "unknown" }); }
   }
   // The work item checkpoints of an ordered run (spec 059) are judged against the approved run and written into the task's workflow BEFORE the batch is acknowledged: the worker goes on to the next item only
   // when this returns, so what a retry resumes from is what was durably recorded. A checkpoint that does not continue the approved run is refused (the worker then fails the operation).

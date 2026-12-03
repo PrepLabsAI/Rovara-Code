@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BUDGET_EXHAUSTED_FAILURE_MESSAGE } from "@agentx/contracts";
-import { ModelBudgetExhaustedError, budgetExhaustedFromMarker, budgetExhaustedMarker, budgetOverOfProxyBody, budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
+import { ModelBudgetExhaustedError, budgetExhaustedFromMarker, budgetExhaustedMarker, budgetFiguresOfProxyBody, budgetOverOfProxyBody, budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
 describe("model gateway budget refusal", () => {
   it.each([
     [422, '{"error":{"type":"budget_exceeded","message":"Budget has been exceeded! Team=x"}}', "org"],
@@ -77,5 +77,31 @@ describe("a refusal after spend", () => {
     expect(budgetExhaustedMarker("task")).toBe("AI budget exhausted v1 (task)");
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) over -5")).toBeUndefined();
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) over 12345678901234")).toBeUndefined();
+  });
+});
+
+// PRICING-REVIEW-1202 PR2: a refusal at the task's own row also names what the task had spent and its limit; they travel in the marker to the worker and on to the broker, and the stop's words say them.
+describe("a refusal at the task's own row says what the task spent and its limit", () => {
+  const at = (limit: string, extra: Record<string, unknown>) => JSON.stringify({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=task", limit, ...extra } });
+  it("reads the figures only for the task's own row and believable whole micro-dollar counts", () => {
+    expect(budgetFiguresOfProxyBody(422, at("task", { spentMicros: 4_980_000, limitMicros: 5_000_000 }))).toEqual({ spentMicros: 4_980_000, limitMicros: 5_000_000 });
+    for (const limit of ["company", "person", "project", "upkeep"]) expect(budgetFiguresOfProxyBody(422, at(limit, { spentMicros: 1, limitMicros: 2 }))).toBeUndefined();
+    for (const extra of [{ spentMicros: 1 }, { limitMicros: 1 }, { spentMicros: -1, limitMicros: 1 }, { spentMicros: 1.5, limitMicros: 2 }, { spentMicros: "1", limitMicros: 2 }, { spentMicros: 1, limitMicros: 2e12 }]) expect(budgetFiguresOfProxyBody(422, at("task", extra))).toBeUndefined();
+    expect(budgetFiguresOfProxyBody(400, at("task", { spentMicros: 1, limitMicros: 2 }))).toBeUndefined();
+    expect(budgetFiguresOfProxyBody(422, "{")).toBeUndefined();
+  });
+  it("the marker carries them and reads back an error whose stop and words say them; a marker without them is unchanged", () => {
+    const marker = budgetExhaustedMarker("task", undefined, { spentMicros: 4_980_000, limitMicros: 5_000_000 });
+    expect(marker).toBe("AI budget exhausted v1 (task) spent 4980000 of 5000000");
+    const error = budgetExhaustedFromMarker(marker);
+    expect(error?.stop).toEqual({ limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 });
+    expect(error?.message).toContain("this task reached its own spending limit ($4.98 spent of $5.00).");
+    expect(budgetExhaustedMarker("task", 40_000, { spentMicros: 5_040_000, limitMicros: 5_000_000 })).toBe("AI budget exhausted v1 (task) over 40000 spent 5040000 of 5000000");
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) over 40000 spent 5040000 of 5000000")?.stop).toEqual({ limit: "task", overMicros: 40_000, spentMicros: 5_040_000, limitMicros: 5_000_000 });
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task)")?.message).not.toContain("spent");
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) spent 1 of")).toBeUndefined();
+  });
+  it("a limit that is not the task's own never carries figures, even if a marker says so", () => {
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (org) spent 1000000 of 2000000")?.stop).toEqual({ limit: "org" });
   });
 });
