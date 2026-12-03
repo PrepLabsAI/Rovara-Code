@@ -8,7 +8,7 @@ import type { PriceEntry, PriceSnapshot } from "../../packages/model-gateway/src
 
 const NOW = Date.UTC(2026, 11, 2);
 const FEED = { provider: "bedrock", model: "zai.glm-5", kind: "chat", inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 3_200_000, cacheReadMicrosPerMTok: 200_000, cacheWrite5mMicrosPerMTok: 1_250_000, cacheWrite1hMicrosPerMTok: 1_250_000 };
-const snapshot = (version: number, entries: Array<Record<string, unknown>>): PriceSnapshot => ({ version, sources: { litellm: { fetchedAt: NOW - 100, count: entries.length, entries: entries as unknown as PriceEntry[] } } }) as unknown as PriceSnapshot;
+const snapshot = (version: number, entries: Array<Record<string, unknown>>): PriceSnapshot => ({ version, sources: { litellm: { fetchedAt: NOW - 100, count: entries.length, entries: entries as unknown as PriceEntry[] } } });
 
 describe("GLM-5 billed floor: refresh, aliases and the run price", () => {
   it("a refresh that lowers the feed's input below the floor is still charged at $1.20; a raise above it is charged as fed", async () => {
