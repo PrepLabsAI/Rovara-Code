@@ -7,12 +7,17 @@
 //   - for the tokens of THIS session in every spelling a tool could write them (the same forms the scrubber knows), and for every token EVER issued for this workspace by its hashes.
 //     The hashes are kept in the worker's private state for the workspace's life (`.agentx/registry-issued-tokens.json`, mode 0600, hidden from the task sandbox). A hash record holds the
 //     first and last four characters, the length and the SHA-256 of the raw token and of its percent-encoded form: enough to recognise a copy, not to rebuild the token;
-//   - only files whose inode changed since the session opened are read again (ctime cannot be set by `cp -p` or `tar`), except at the start, when a retry reads everything for the old tokens.
+//   - only files whose inode changed since the session opened are read again (ctime cannot be set by `cp -p` or `tar`), except at the start, when a retry reads everything for the old tokens;
+//   - PACKAGE CONTENTS (everything under a `node_modules` folder, and npm's `_cacache/content-v2`) are read more narrowly. Their bytes come from the registry and cannot hold our token unless a
+//     lifecycle script wrote it, and a big repository's node_modules alone passed the old 6 GiB limit, which made every setup of it fail closed. Inside package contents a file is read when it is
+//     one of the places a package manager or script writes a token (HOT_PACKAGE_FILES: package.json, lockfiles, `.npmrc`/`.yarnrc`, `.yarn-metadata.json`, logs, `.env*`: always), or when it was
+//     modified since the step began (its mtime: yarn 1 and old npm keep the tarball's own date on what they unpack, so only what a script wrote or changed is newer) and is not a compiled or media
+//     asset (BINARY_PACKAGE_FILES). That read has its own limits (per file, in total). Everything outside package contents is read as before.
 // A hit, or a scan that cannot finish (too many files, too many bytes, too long, an unreadable folder) is a leak: the preparation stops and the workspace is TAINTED (prepare.ts), so
-// no later attempt resumes it. The next attempt starts from a fresh clone.
+// no later attempt resumes it. The next attempt starts from a fresh clone. The log names the area that hit the limit (`workspace` or `packages`), never a path.
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { REGISTRY_TOKEN_MIN_LENGTH, e2eSecretSpellings } from "@agentx/contracts";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
@@ -28,7 +33,25 @@ export class RegistryTokenLeakError extends Error {
   }
 }
 
-export const SCAN_LIMITS = { files: 600_000, bytes: 6 * 1024 ** 3, milliseconds: 180_000 } as const;
+/** `bytes` is the read budget outside package contents; `packageBytes` and `packageFileBytes` are the narrower read's total and per-file limits inside them. */
+export const SCAN_LIMITS = { files: 600_000, bytes: 6 * 1024 ** 3, milliseconds: 180_000, packageBytes: 3 * 1024 ** 3, packageFileBytes: 256 * 1024 ** 2 } as const;
+/** Places a package manager, a lifecycle script or a log writes an address or a token: read inside package contents whatever their date. */
+const HOT_PACKAGE_FILES = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.package-lock\.json|\.modules\.yaml|\.yarn-metadata\.json|\.yarn-integrity|\.npmrc|\.yarnrc|\.yarnrc\.yml|\.pnpmrc|\.env.*|.*\.log)$/i;
+/** Compiled and media assets: not read inside package contents (a script does not leave a token in an image or a library). */
+const BINARY_PACKAGE_FILES = /\.(node|so|dylib|dll|exe|a|o|wasm|png|jpe?g|gif|webp|avif|ico|icns|bmp|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|mov|zip|gz|tgz|bz2|xz|zst|7z|jar|pdf|bin|pyc|class|map)$/i;
+export type ScanArea = "workspace" | "packages";
+const areaOf = (inPackages: boolean): ScanArea => inPackages ? "packages" : "workspace";
+
+/** Whether a package-contents file (changed since the session opened) is read: a hot file always; any other only when modified since `sinceMs` and not a compiled or media asset. */
+export function packageFileIsRead(name: string, mtimeMs: number, sinceMs: number): boolean {
+  if (HOT_PACKAGE_FILES.test(name)) return true;
+  return mtimeMs >= sinceMs && !BINARY_PACKAGE_FILES.test(name);
+}
+
+/** When the workspace last issued a registry token (the issued-tokens file is rewritten at every session start): files older than that were already searched, so a retry's start search reads only what changed since. 0 when unknown. */
+export async function lastTokenIssueMs(rootPath: string): Promise<number> {
+  return stat(join(resolve(rootPath), ISSUED_TOKENS_PATH)).then((info) => info.mtimeMs, () => 0);
+}
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
 export interface IssuedTokenRecord { length: number; head: string; tail: string; sha256: string }
@@ -86,6 +109,9 @@ function firstSight(info: { nlink: number; dev: number; ino: number }, seen: Set
   return true;
 }
 
+/** A folder whose bytes come from a registry: `node_modules` anywhere, and npm's content-addressed tarball store. */
+const isPackageContents = (parent: string, name: string): boolean => name === "node_modules" || (name === "content-v2" && basename(parent) === "_cacache");
+
 export interface ScanInput {
   rootPath: string;
   /** Absolute folders not read (this session's config folder). The worker-private root folders are always skipped. */
@@ -98,6 +124,8 @@ export interface ScanInput {
   changedSinceMs: number;
   /** The shortest secret looked for (default: REGISTRY_TOKEN_MIN_LENGTH). A project secret is looked for from 8 characters, the shortest the redactor can hide. */
   minLength?: number;
+  /** Package contents (under `node_modules`) are read only when modified at or after this time (ms); default: `changedSinceMs`. A retry's start search passes the last token issue, so it is not a read of every package file. */
+  packagesSinceMs?: number;
   /** Lower limits for a test; the real ones are SCAN_LIMITS. */
   limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>;
   /** Where an unfinished scan says why (a fixed code). Default: the worker's log. */
@@ -115,27 +143,26 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   const started = Date.now();
   let files = 0;
   let bytes = 0;
+  let packageBytes = 0;
   const seenInodes = new Set<string>();
   // The reason is a fixed code (never a path): it is logged so an admin can see why a very large tree keeps being cloned again.
-  const unfinished = (reason: "files" | "bytes" | "time" | "unreadable"): never => {
-    (input.log ?? ((event) => { console.log(JSON.stringify({ component: "worker", ...event })); }))({ event: "registry.scan_unfinished", reason });
+  const unfinished = (reason: "files" | "bytes" | "file_size" | "time" | "unreadable", area: ScanArea = "workspace"): never => {
+    (input.log ?? ((event) => { console.log(JSON.stringify({ component: "worker", ...event })); }))({ event: "registry.scan_unfinished", reason, area });
     throw new RegistryTokenLeakError("Rovara could not finish checking that no package registry token was left in the workspace, so the preparation was stopped and the workspace will be set up again from a fresh clone");
   };
 
   const chunkHolds = (chunk: Buffer): boolean => forms.some((form) => chunk.includes(form)) || (input.issued.length > 0 && hasRecordedToken(chunk.toString("latin1"), input.issued));
 
-  const fileHolds = async (path: string, size: number): Promise<boolean> => {
+  const fileHolds = async (path: string, size: number, area: ScanArea): Promise<boolean> => {
     if (size === 0) return false;
-    bytes += size;
-    if (bytes > limits.bytes) unfinished("bytes");
     // A file that cannot be opened (a mode of 000, a read error) could hold the token: an unread file is an unfinished scan. Only a file that vanished meanwhile is skipped.
-    const handle = await open(path, "r").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable"));
+    const handle = await open(path, "r").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable", area));
     if (handle === undefined) return false;
     try {
       let carry: Buffer = Buffer.alloc(0);
       for (let position = 0; position < size;) {
         const buffer = Buffer.alloc(Math.min(CHUNK_BYTES, size - position));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, position).catch(() => unfinished("unreadable"));
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, position).catch(() => unfinished("unreadable", area));
         if (bytesRead === 0) break;
         position += bytesRead;
         const chunk = Buffer.concat([carry, buffer.subarray(0, bytesRead)]);
@@ -148,36 +175,45 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
     }
   };
 
-  /** Counts one file and reads it when its inode changed since the session opened. */
-  const fileScan = async (path: string, info: { ctimeMs: number; size: number }): Promise<boolean> => {
+  /** Counts one file and reads it when its inode changed since the session opened (inside package contents: when `packageFileIsRead` says so, within the narrower limits). */
+  const fileScan = async (path: string, info: { ctimeMs: number; mtimeMs: number; size: number }, inPackages: boolean): Promise<boolean> => {
     files += 1;
-    if (files > limits.files) unfinished("files");
-    return info.ctimeMs >= input.changedSinceMs && await fileHolds(path, info.size);
+    if (files > limits.files) unfinished("files", areaOf(inPackages));
+    if (info.ctimeMs < input.changedSinceMs) return false;
+    if (!inPackages) {
+      bytes += info.size;
+      if (bytes > limits.bytes) unfinished("bytes");
+      return fileHolds(path, info.size, "workspace");
+    }
+    if (!packageFileIsRead(basename(path), info.mtimeMs, input.packagesSinceMs ?? input.changedSinceMs)) return false;
+    if (info.size > limits.packageFileBytes) unfinished("file_size", "packages");
+    packageBytes += info.size;
+    if (packageBytes > limits.packageBytes) unfinished("bytes", "packages");
+    return fileHolds(path, info.size, "packages");
   };
 
-  const walk = async (directory: string): Promise<boolean> => {
-    if (Date.now() - started > limits.milliseconds) unfinished("time");
+  /** One entry of a folder: a folder is walked, a file counted and (when its inode changed) read. A link is not followed (what it points at is read where it lives, or is outside the workspace). */
+  const visit = async (directory: string, entry: { name: string }, inPackages: boolean): Promise<boolean> => {
+    const path = join(directory, entry.name);
+    if (skipped.has(path)) return false;
+    // `.git/objects` holds compressed objects; a copy of a token appears in the working tree first.
+    if (entry.name === "objects" && directory.endsWith(`${"/"}.git`)) return false;
+    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable", areaOf(inPackages)));
+    if (info === undefined) return false;
+    if (info.isDirectory()) return walk(path, inPackages || isPackageContents(directory, entry.name));
+    return info.isFile() && firstSight(info, seenInodes) && await fileScan(path, info, inPackages);
+  };
+
+  const walk = async (directory: string, inPackages = false): Promise<boolean> => {
+    if (Date.now() - started > limits.milliseconds) unfinished("time", areaOf(inPackages));
     let entries;
     try {
       entries = await readdir(directory, { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      return unfinished("unreadable");
+      return unfinished("unreadable", areaOf(inPackages));
     }
-    for (const entry of entries) {
-      const path = join(directory, entry.name);
-      if (skipped.has(path)) continue;
-      // `.git/objects` holds compressed objects; a copy of a token appears in the working tree first.
-      if (entry.name === "objects" && directory.endsWith(`${"/"}.git`)) continue;
-      const info = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable"));
-      if (info === undefined) continue;
-      if (info.isDirectory()) {
-        if (await walk(path)) return true;
-      } else if (info.isFile() && firstSight(info, seenInodes) && await fileScan(path, info)) {
-        return true;
-      }
-      // A link is not followed (what it points at is read where it lives, or is outside the workspace).
-    }
+    for (const entry of entries) if (await visit(directory, entry, inPackages)) return true;
     return false;
   };
   return walk(root);
