@@ -126,6 +126,7 @@ export const RESERVED_PACKED_CODES: Readonly<Record<string, string>> = {
   tv: "retired in F1 L1a-1 with the TaskPeoplePrivateInvitationsEnabled parameter (nothing read it)",
   si: "retired in #1614 with the CompanySignIn parameter (company mode is the only mode)",
   cw: "retired in #1614 with the SlackCompanyWorkspaces parameter (company mode is the only mode)",
+  ct: "retired with the CoreTaskCapUsd parameter (default 5; a deployed stack keeps its value, so the $50 safety ceiling is the new CoreTaskSafetyCapUsd, `tg`)",
   cd: "retired with the CoreCompanyDayCapUsd parameter (the hidden per-company day cap is gone; the staff emergency stop is `es`)",
   mx: "retired with the CoreAgentModelChoice parameter (per-company agent model choice is always on when the model gateway is configured)",
 };

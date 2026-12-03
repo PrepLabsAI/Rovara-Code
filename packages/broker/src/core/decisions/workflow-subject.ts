@@ -21,6 +21,11 @@ import { taskLogItems } from "../task-log/store.js";
 
 import type { ApplicationE2ESeams, ApplicationTask } from "../e2e/application-seams.js";
 
+type ChangeOp = ReturnType<typeof change.set>;
+/** The task fields a host asks to write with the decision (none by default). */
+async function decidedTaskOpsOf(options: Pick<WorkflowSubjectOptions, "decidedTaskOps">, context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot }): Promise<readonly ChangeOp[]> {
+  return options.decidedTaskOps === undefined ? [] : options.decidedTaskOps(context);
+}
 export const WORKFLOW_DOCUMENT_KIND = "workflow-document";
 /** What a refused decision says when the structured plan it names cannot be read back. */
 export const PLAN_UNREADABLE_REFUSAL = "the plan could not be read back, so it was not approved; refresh and try again";
@@ -77,6 +82,8 @@ export interface WorkflowSubjectOptions {
    * A rule of the document's own that must hold before the decision is applied (the design review's: a design with an open blocker is approved only with a one-line reason). Throws `SubjectRefusal`. Runs for every verified approver's decision, on the state the gate loaded.
    */
   checkDecision?: (context: { task: Record<string, unknown>; workflow: WorkflowSnapshot; attempt: DecisionAttempt }) => void | Promise<void>;
+  /** Task fields written in the SAME update as the decision (they ride the task's own write, so they cannot be added as extra items). Used to freeze the task's limit at plan approval. */
+  decidedTaskOps?: (context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot }) => readonly ChangeOp[] | Promise<readonly ChangeOp[]>;
   onDecided?: (context: { taskId: string; task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt; approver: Principal; at: string; /** The risk the request was graded at. */ risk?: DecisionRisk | undefined }) => readonly TransactItem[] | Promise<readonly TransactItem[]>;
   /** Whether a verified repository collaborator may decide as a project approver (decision 45.3). Default true. Ignored when `actorFor` is given. */
   collaboratorsMayDecide?: boolean;
@@ -273,7 +280,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       // method the proof came through, never a field of the request.
       const logged = decisionLogItems(task, taskId, workflow, attempt, approver, at);
       return {
-        ops: [...workflowWriteOps(workflow, after).ops, change.set("updatedAt", at)],
+        ops: [...workflowWriteOps(workflow, after).ops, change.set("updatedAt", at), ...(await decidedTaskOpsOf(options, { task, before: workflow, after }))],
         extra: [...extra, ...logged],
         result: { workflow: after },
       };

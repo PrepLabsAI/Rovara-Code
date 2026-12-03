@@ -89,6 +89,8 @@ export function unpackedBrokerVariables(variables: Record<string, unknown>, temp
     const spec = settingSpecs.get(code);
     // Pricing PR 13 (Rule D): the retired day cap's packed code `cd`, put back by tests/support/emergency-stop-template.ts so the recorded digests hold; it still unpacks to the variable it had.
     if (spec === undefined && code === "cd") { out["ROVARA_CORE_COMPANY_DAY_CAP_USD"] = value; continue; }
+    // Pricing PR 12 (Rule D): the retired per-task cap's packed code `ct`, put back by tests/support/task-safety-cap-template.ts so the recorded digests hold; it still unpacks to the variable it had.
+    if (spec === undefined && code === "ct") { out["ROVARA_CORE_TASK_CAP_USD"] = value; continue; }
     if (spec === undefined) throw new Error(`unknown setting code ${code}`);
     // A switch flag (BrokerSettingSpec.switchFlag) packed as "1"/"0" reads as the broker reads it.
     out[spec.variable] = spec.switchFlag === true && (value === "1" || value === "0") ? (value === "1" ? "enabled" : "disabled") : value;

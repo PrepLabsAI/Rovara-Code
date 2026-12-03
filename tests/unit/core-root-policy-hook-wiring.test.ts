@@ -39,7 +39,7 @@ function world(locks: Record<string, number>, options: { env?: NodeJS.ProcessEnv
     return { Item: await w.store.get(command.input.Key as { pk: string; sk: string }) };
   } };
   const root = createBrokerCoreRoot({
-    env: { ROVARA_CORE_TASK_CAP_USD: "25", ROVARA_POLICY_HOOK: HOOK, ...options.env },
+    env: { ROVARA_CORE_TASK_SAFETY_CAP_USD: "25", ROVARA_POLICY_HOOK: HOOK, ...options.env },
     documentClient: client, stateTableName: "state", signInTableName: "signin", callbackSigningKey: "k".repeat(32), repositoryGrantKey: Buffer.alloc(32, 1),
     repositoryCredential: async () => ({ token: "fake" }), codeModules: () => ({}) as never,
     policyHookInstall: () => ({ issuer: ISSUER, signer: signerOf(makeKey("install")) }),

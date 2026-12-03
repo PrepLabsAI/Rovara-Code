@@ -72,6 +72,8 @@ import { isWholeLimit, MAX_PER_PERSON, MAX_PER_ORGANIZATION, readWorkspaceLimits
 import { costUsdOf } from "../core/cost/ledger.js";
 import { estimatePathOf, recordRunCost } from "../core/cost/estimate.js";
 import { calibrationFields } from "../core/cost/stage-tokens.js";
+import { companyTaskCapReaderFromEnvironment, withCompanyTaskCap } from "../core-host/company-task-cap-read.js";
+import { gatewayTaskLimitProbeFromEnvironment } from "../core-host/gateway-capabilities.js";
 import { withSharedMergeRecovery, policyCiReporting } from "./core-job-services.js";
 import type { CoreServiceWiring, CoreRuntimeOptions, CoreService, CoreServiceName } from "../core-host/core-runtime.js";
 import type { CiReporting } from "../core-host/core-wiring-guard.js";
@@ -97,7 +99,7 @@ import type { EvalPlanSources } from "../core/proof/eval-plan-delivery.js";
 import { approvalProofKeyOf } from "../core-host/hosted-approvers.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import {
-  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
+  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
@@ -814,7 +816,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // L2-5 (b): each task's cap is lowered to its project's own per-task limit (model_budget_usd) when one is set.
   // The company's rules service, when the install has one, as the settings page reads it (read each time: unreadable settings or no install signer refuse).
   const engineHook = () => enginePolicyHook(hookSettings, hookProblem, inputs.policyHookInstall, inputs.policyHookFetch);
-  const projectTaskCap: ProjectTaskCap = projectTaskCapReader({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime() }, engineHook);
+  // PRICING PR 12 (F2): the company's per-task budget, asked of the gateway that enforces it, is part of the one per-task maximum (lower of the project's and the company's).
+  const projectTaskCap: ProjectTaskCap = withCompanyTaskCap(projectTaskCapReader({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime() }, engineHook), companyTaskCapReaderFromEnvironment(env, inputs.taskTokens));
   // L4-HW3d: one cached, company-scoped source for every company's CI mode (its cache is per company and project).
   const policySource = inputs.policySource ?? inputs.hostedPolicySource?.(engineHook);
   const projectGrant = async (personId: string, project: string, checkedCompany?: string): Promise<boolean> => mayUseProject(await projectGrantRole(personId, project, checkedCompany));
@@ -840,6 +843,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // DEC 243c: with the gateway's offered-models reader, the company's per-step model rule chooses each step's model from that list (one rule per company, kept for its page's routes).
   // One reader for every company: the deployment's own (the gateway's route, signed with the task key) unless the root was given one.
   const previewRates = previewRateReaderFromEnvironment(env, inputs.taskTokens);
+  // PRICING PR 12: the task token carries the task's limit only where the live gateway says it enforces it (an older gateway would refuse the claim): the deploy-order guard.
+  const gatewayTaskLimit = gatewayTaskLimitProbeFromEnvironment(env);
   // Task cost truth: ONE quote reader (its cache is shared) for the model-access answer (the worker prices from it) and the usage booking (its floor is priced from it).
   const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, inputs.taskTokens);
   // LOST-RUN-ACTUAL-SPEND: the gateway's own record of a run's calls, the actual figure of a run whose usage never arrived (none where the gateway or the task key is not set up: the settler then counts without it).
@@ -983,6 +988,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-TA6: and the cap it is held to: the task's LIVE cap, the value Admission and the run stop enforce (the install's cap lowered to the project's own limit), never autofix's larger default; unknown throws and asks.
       autofixDayBudgetHasRoom: hostedAutofixDayBudgetHasRoom({ store: registry.require("storage"), companyId, settings: admissionSettings, now }),
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
+      // PRICING PR 12: the plan derives its one task limit under this maximum (the install's and the project's per-task maximum).
+      taskMaximumUsd: hostedTaskMaximumUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
       // L2-4 + core-task-web-routes (#1045): every person's start (web, Slack, API, intake) gets its session in its own start transaction, as on a laptop, so Retry, Close and the log reach it;
       // a task started from a ticket also gets the ticket binding there. A system owner's start gets nothing added.
       startExtras: ticketSessionStartExtras(companyId, { chatThreads: inputs.chatThreads !== undefined }),
@@ -1529,7 +1536,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const wikiOnEvents = createWikiOnEvents({ store: registry.require("storage"), companyId, now: () => now().getTime() });
         // L2b: a worker's model-access request gets a task token for the gateway (its own operation, company, task and model only).
         const wiring = modelGateway();
-        const gateway = wiring?.callbackGateway(createTaskTokenDescriber(runtime.flow.deps, createHostedReviewers({ flow: runtime.flow.deps, registry, companyId, offered: engineOffered, taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task) }).grants));
+        const gateway = wiring?.callbackGateway(createTaskTokenDescriber(runtime.flow.deps, createHostedReviewers({ flow: runtime.flow.deps, registry, companyId, offered: engineOffered, taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task) }).grants, { taskLimitSupported: gatewayTaskLimit }));
         const saved = hostedSavedEnvDeps({ registry, flow: runtime.flow.deps, companyId, env, now: () => now().getTime(), image: workerImageSource({ env, read: inputs.gatewayParameters }) });
         const grants = new RepositoryGrantService(inputs.repositoryGrantKey, inputs.repositoryCredential);
         return createCallbackService({

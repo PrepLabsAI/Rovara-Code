@@ -32,6 +32,7 @@ export const TASK_TOKEN_CLAIMS = [
   { name: "src", type: "WorkOrigin", required: false },
   { name: "mdl", type: "string[]", required: true },
   { name: "runPrice", type: "RunPrice", required: false },
+  { name: "tlim", type: "integer", required: false },
   { name: "reviewer", type: "ReviewerGrant", required: false },
 ] as const;
 
@@ -55,6 +56,8 @@ export const TaskTokenClaimsSchema = z.object({
   src: WorkOriginSchema.optional(),
   mdl: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/u)).min(1).max(16),
   runPrice: RunPriceSchema.optional(),
+  /** The task's own limit in whole micro-dollars (pricing review PR 12): the gateway holds the task row to the lower of this and the company's per-task cap. Absent: the company's cap alone. */
+  tlim: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   /** One reviewer model; cid/pid/tid/ws/op bind the task. Gateway must atomically open or debit the bound jti session before spending. */
   reviewer: z.object({ kind: z.enum(["second_review", "design_review", "tier_review"]), slot: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u), ceilingUsd: z.number().finite().positive().max(1_000_000) }).strict().optional(),
 }).strict().superRefine((claims, context) => {

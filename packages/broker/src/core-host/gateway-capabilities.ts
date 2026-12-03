@@ -1,0 +1,65 @@
+// What the live model gateway can do, asked of its own `/healthz` (pricing review PR 12, the deploy-order guard, both ways). The task limit rides on the task token as the claim `tlim`; task-token claims are
+// strict, so a gateway that does not know the claim refuses every token that carries it. The broker therefore signs `tlim` only while EVERY gateway task says it knows it.
+//
+//   - Broker newer than the gateway, or a deploy in progress: a gateway task that does not say `taskLimit: true` (an old one, a draining one, one that does not answer) makes the answer "no", and a token without the
+//     claim is signed. The broker's own checks (admission, the per-run stop, the owner's round) then hold the task to its limit, model access is never refused, and no task is unlimited.
+//   - Gateway newer than the broker: the gateway reads a token with or without `tlim` (the claim is optional), so a token without it is accepted and the company's own cap still applies.
+// The load balancer picks a gateway task per CONNECTION, so each question opens a new connection (never a kept-alive one) and the answer is yes only when several in a row all say yes: with an old task serving
+// beside new ones, the chance that all of them reach new ones is small, and a yes is remembered for one minute only (a no for ten seconds). Deploying the gateway stack first closes the window completely.
+import https from "node:https";
+import { readGatewayUrl } from "./gateway-model-access.js";
+
+const ASKS = 6;
+const KNOWN_FOR_MS = 60_000;
+const UNKNOWN_FOR_MS = 10_000;
+const TIMEOUT_MS = 2_000;
+const BODY_MAX = 4_096;
+
+/** One health request on its own new connection: the status and the body (cut at 4 KB), or undefined when nothing answered. */
+export type HealthGet = (url: string, timeoutMs: number) => Promise<{ status: number; body: string } | undefined>;
+
+export interface GatewayProbeInputs { gatewayUrl: string; get?: HealthGet | undefined; now?: () => number; timeoutMs?: number; asks?: number }
+
+/** The real request: a fresh agent per call (no kept-alive connection, so the load balancer chooses a gateway task each time), no redirect followed. */
+const freshConnectionGet: HealthGet = (url, timeoutMs) => new Promise((resolve) => {
+  try {
+    const request = https.get(url, { agent: false, timeout: timeoutMs, headers: { accept: "application/json", connection: "close" } }, (response) => {
+      const chunks: Buffer[] = []; let size = 0;
+      response.on("data", (chunk: Buffer) => { size += chunk.length; if (size <= BODY_MAX) chunks.push(chunk); else response.destroy(); });
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+      response.on("error", () => resolve(undefined));
+      response.on("close", () => resolve(undefined));
+    });
+    request.on("timeout", () => { request.destroy(); resolve(undefined); });
+    request.on("error", () => resolve(undefined));
+  } catch { resolve(undefined); }
+});
+
+const says = (answer: { status: number; body: string } | undefined): boolean => {
+  if (answer === undefined || answer.status !== 200) return false;
+  try { const body = JSON.parse(answer.body) as { taskLimit?: unknown } | null; return body !== null && typeof body === "object" && body.taskLimit === true; } catch { return false; }
+};
+
+/** Whether every gateway task enforces a task's own limit from its token. Cached (a minute when yes, ten seconds when not); concurrent askers share one round; never throws. */
+export function createGatewayTaskLimitProbe(inputs: GatewayProbeInputs): () => Promise<boolean> {
+  const now = inputs.now ?? Date.now;
+  const get = inputs.get ?? freshConnectionGet;
+  const url = `${inputs.gatewayUrl.replace(/\/+$/u, "")}/healthz`;
+  let answer: { value: boolean; until: number } | undefined;
+  let pending: Promise<boolean> | undefined;
+  const ask = async (): Promise<boolean> => {
+    for (let i = 0; i < (inputs.asks ?? ASKS); i++) if (!says(await get(url, inputs.timeoutMs ?? TIMEOUT_MS).catch(() => undefined))) return false;
+    return true;
+  };
+  return async () => {
+    if (answer !== undefined && answer.until > now()) return answer.value;
+    pending ??= ask().then((value) => { answer = { value, until: now() + (value ? KNOWN_FOR_MS : UNKNOWN_FOR_MS) }; return value; }).finally(() => { pending = undefined; });
+    return pending;
+  };
+}
+
+/** The probe for the install's own gateway (its configured address), or none where no gateway is configured: no limit is then signed into any token. */
+export function gatewayTaskLimitProbeFromEnvironment(env: NodeJS.ProcessEnv): (() => Promise<boolean>) | undefined {
+  const gatewayUrl = readGatewayUrl(env);
+  return typeof gatewayUrl === "string" ? createGatewayTaskLimitProbe({ gatewayUrl }) : undefined;
+}

@@ -22,7 +22,7 @@
    "WorkflowDependenciesEnabled",
    "ChannelAdapters",
    "SlackViaChannel",
-   "CoreTaskCapUsd",
+   "CoreTaskSafetyCapUsd",
    "CoreCompanyEmergencyStop",
    "CorePolicyHook",
    "CoreLessons",
@@ -53,7 +53,7 @@
  "namedEnvironmentOnlyParameters": [
   "McpConfirmElicitation",
   "ChannelAdapters",
-  "CoreTaskCapUsd",
+  "CoreTaskSafetyCapUsd",
   "CoreCompanyEmergencyStop",
   "CorePolicyHook",
   "CoreLessons",
@@ -137,9 +137,9 @@
    "variable": "MCP_CONFIRM_ELICITATION"
   },
   {
-   "key": "coreTaskCap",
-   "code": "ct",
-   "variable": "ROVARA_CORE_TASK_CAP_USD"
+   "key": "coreTaskSafetyCap",
+   "code": "tg",
+   "variable": "ROVARA_CORE_TASK_SAFETY_CAP_USD"
   },
   {
    "key": "coreEmergencyStop",

@@ -8,7 +8,7 @@ import { signTaskToken } from "./cx-a/sign-token.js";
 
 export type TaskTokenSigner = TokenSigner;
 export interface TaskTokenOperation { workspaceId: string; operationId: string; fence: number; reviewerSlot?: string }
-export interface TaskTokenDescription { companyId: string; project: string; person?: string; payer: Payer; taskId: string; step: string; origin?: WorkOrigin; models: string[]; identity?: GatewayModelIdentity; reviewer?: TaskTokenClaims["reviewer"]; /** Server-side first issuance, never request input. */ reviewerGrant?: TaskTokenClaims }
+export interface TaskTokenDescription { companyId: string; project: string; person?: string; payer: Payer; taskId: string; step: string; origin?: WorkOrigin; models: string[]; identity?: GatewayModelIdentity; reviewer?: TaskTokenClaims["reviewer"]; /** The task's own limit in whole micro-dollars (its plan's stored limit), signed into the token so the gateway's task row enforces it. Absent before the plan has one. */ taskLimitMicros?: number; /** Server-side first issuance, never request input. */ reviewerGrant?: TaskTokenClaims }
 export interface TaskTokenDescriber {
   /** The route passes its checked records so the default describer reads each record only once per request. */
   describe(operation: TaskTokenOperation, records?: TaskTokenRecords): Promise<TaskTokenDescription | undefined>;

@@ -22,3 +22,11 @@ export function validCaps(value: unknown): value is Caps {
   const c = record(value);
   return c !== undefined && whole(c.task) && whole(c.projectMonth) && (c.personMonth === undefined || whole(c.personMonth)) && (c.companyMonth === undefined || whole(c.companyMonth)) && (c.combinedCompanyMonth === undefined || whole(c.combinedCompanyMonth)) && (c.learningMonth === undefined || whole(c.learningMonth)) && (c.upkeepMonth === undefined || whole(c.upkeepMonth)) && Object.keys(c).every((k) => ["task", "personMonth", "projectMonth", "companyMonth", "combinedCompanyMonth", "learningMonth", "upkeepMonth"].includes(k));
 }
+
+/**
+ * The caps of a call under its task token's own limit (`tlim`, pricing review PR 12): the task row is held to the LOWER of the company's per-task cap and the limit the task carries, so the number the person is shown
+ * is the number the atomic per-call reserve enforces. A token with no limit leaves the caps as they are; a limit can only lower, never raise.
+ */
+export function withTaskLimit(caps: Caps, claims: Pick<TaskClaims, "tlim">): Caps {
+  return claims.tlim === undefined || claims.tlim >= caps.task ? caps : { ...caps, task: claims.tlim };
+}

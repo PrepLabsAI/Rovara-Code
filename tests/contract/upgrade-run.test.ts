@@ -158,7 +158,7 @@ describe("agentx upgrade (FR-042 to FR-044)", () => {
 
   it.each(["old-broker", "unsigned-gateway", "unavailable-gateway", "ready"] as const)("upgrades with unchanged core model settings (%s)", async (state) => {
     const coreSettings = {
-      CoreTaskCapUsd: "500",
+      CoreTaskSafetyCapUsd: "500",
       CoreCompanyEmergencyStop: "off",
       CorePolicyHook: `{"address":"https://hook.example/answer","jwks":"https://hook.example/jwks.json","thumbprints":["${"a".repeat(43)}"]}`,
       CoreLessons: "on:org_aaaaaaaaaaaaaaaaaaaa",

@@ -35,12 +35,13 @@ async function startTask(w: ReturnType<typeof setup>, n: number) {
 
 describe("no daily limit for a customer (emergency stop off, the default)", () => {
   it("the old stored day-cap value is read by nothing: an install holding 25 (or any value) has no daily limit; the stop is its own explicit setting", () => {
-    const off = { settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 0 } };
+    // The task ceiling now defaults to $50 (a safety net, pricing PR 12); only the day limit is asserted off here.
+    const off = { settings: { taskCapMicros: 50_000_000, companyDayCapMicros: 0 } };
     expect(readHostedAdmissionSettings({})).toEqual(off);
     expect(readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "25" })).toEqual(off);
     expect(readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "garbage" })).toEqual(off);
     expect(readHostedAdmissionSettings({ ROVARA_CORE_EMERGENCY_STOP: "off" })).toEqual(off);
-    expect(readHostedAdmissionSettings({ ROVARA_CORE_EMERGENCY_STOP: "on" })).toEqual({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 0, emergencyStop: true } });
+    expect(readHostedAdmissionSettings({ ROVARA_CORE_EMERGENCY_STOP: "on" })).toEqual({ settings: { taskCapMicros: 50_000_000, companyDayCapMicros: 0, emergencyStop: true } });
     expect(readHostedAdmissionSettings({ ROVARA_CORE_EMERGENCY_STOP: "yes" })).toHaveProperty("problem");
     expect([installStopped(OFF), installStopped(STOPPED)]).toEqual([false, true]);
   });

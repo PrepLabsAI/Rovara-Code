@@ -83,7 +83,7 @@ describe("the broker's core root gives each company's flow a taskCapUsd that is 
   };
 
   it("sets it on every company's flow, a different function for each, and it reads the install's task cap ($1 here, never the $15 autofix default)", async () => {
-    const w = await world({ ROVARA_CORE_TASK_CAP_USD: "1" });
+    const w = await world({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "1" });
     const [a, b] = [(await w.root.app.runtimeFor(A)).flow.deps, (await w.root.app.runtimeFor(B)).flow.deps];
     expect(typeof a.taskCapUsd).toBe("function");
     expect(typeof b.taskCapUsd).toBe("function");
@@ -93,7 +93,7 @@ describe("the broker's core root gives each company's flow a taskCapUsd that is 
   });
 
   it("a task of another company is no task of this company's reader: it throws (the flow asks), whichever way round", async () => {
-    const w = await world({ ROVARA_CORE_TASK_CAP_USD: "1" });
+    const w = await world({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "1" });
     const [a, b] = [(await w.root.app.runtimeFor(A)).flow.deps, (await w.root.app.runtimeFor(B)).flow.deps];
     const taskA = await taskOf(w, A, TASK), taskB = await taskOf(w, B, TASK_B);
     await expect(a.taskCapUsd!(taskB as never)).rejects.toThrow();

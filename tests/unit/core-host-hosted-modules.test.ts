@@ -69,7 +69,7 @@ describe("the staging admission", () => {
 describe("the admission for every company (DEC 229a)", () => {
   it("reads the caps, and lets any company with its own id in, never the laptop's implicit company or a malformed id, still under the caps", async () => {
     // The retired day cap (ROVARA_CORE_COMPANY_DAY_CAP_USD) is read by nothing; the task cap still is. The internal day limit below is the held-day machinery's own test knob.
-    expect(readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1" })).toEqual({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 0 } });
+    expect(readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1" })).toEqual({ settings: { taskCapMicros: 50_000_000, companyDayCapMicros: 0 } });
     const read = { settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 1_000_000 } };
     const store = new MemoryDocumentStore();
     const ledger = createHostedLedger({ store, metering: exactMeter, now: () => NOW });
@@ -79,7 +79,7 @@ describe("the admission for every company (DEC 229a)", () => {
     // The caps still hold for every company.
     await ledger.recordUsage(entry("d", 1_000_000, { companyId: OTHER, taskId: "11111111-2222-4333-8444-555555555555" }));
     expect(await admission.admit(start({ companyId: OTHER, idempotencyKey: "second" }))).toEqual({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED });
-    expect(readHostedAdmissionSettings({ ROVARA_CORE_TASK_CAP_USD: "0" })).toHaveProperty("problem");
+    expect(readHostedAdmissionSettings({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "0" })).toHaveProperty("problem");
   });
 });
 

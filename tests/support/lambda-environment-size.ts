@@ -56,7 +56,7 @@ export const DEPLOY_PARAMETER_VALUES: Record<string, string> = {
   AdminClaim: "https://identity.example-company.com/claims/groups",
   AdminValues: '["agentx-admin","platform-engineering-admins","security-operations"]',
   GitHubAppCredentialRef: "github-app-example-company-engineering",
-  CoreTaskCapUsd: "1000",
+  CoreTaskSafetyCapUsd: "1000",
   CoreCompanyEmergencyStop: "off",
   CorePolicyHook: policyHookWorstCase(),
   CoreLessons: `on:org_${"a".repeat(20)}:org_${"b".repeat(20)}`,
