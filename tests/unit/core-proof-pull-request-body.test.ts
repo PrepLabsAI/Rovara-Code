@@ -668,20 +668,20 @@ describe("the risk is recomputed whenever the code on the pull request changes",
 });
 
 describe("a version 1 task's description is exactly as before", () => {
-  it("keeps its title-free body, its AgentX task line and its closing line, and ignores a version 2 context", () => {
+  it("keeps its title-free body, its Rovara task line and its closing line, and ignores a version 2 context", () => {
     const v1 = workflowWith({}, "1.0.0");
     const body = workflowPullRequestBody(task, v1, planOf, SESSION, undefined);
     const [summary, ...rest] = body.split("\n\n");
     expect(summary).toContain("Add the retry flag");
     expect(rest.join("\n\n")).toBe([
       "<!-- agentx:checks-and-reviews -->", "Checks: Unit tests passed", "Reviews: code review passed; security review passed", "<!-- /agentx:checks-and-reviews -->",
-      `AgentX task: ${SESSION}`, "",
-      "Opened as a draft by AgentX after the owner-approved plan, checks and reviews passed. Merge it on GitHub.",
+      `Rovara task: ${SESSION}`, "",
+      "Opened as a draft by Rovara after the owner-approved plan, checks and reviews passed. Merge it on GitHub.",
     ].join("\n"));
     expect(body).toContain("<!-- agentx:checks-and-reviews -->");
-    expect(body).toContain(`AgentX task: ${SESSION}`);
+    expect(body).toContain(`Rovara task: ${SESSION}`);
     expect(body).not.toContain("## ");
-    expect(body).not.toContain("Rovara");
+    expect(body).not.toContain("AgentX");
     // A context (version 2's) changes nothing on a version 1 task.
     expect(workflowPullRequestBody(task, v1, planOf, SESSION, context({ ciBasis: "all_checks", baseBranch: "main" }))).toBe(body);
     expect(workflowPullRequestStatusLines(v1, context())).toEqual(workflowPullRequestStatusLines(v1));

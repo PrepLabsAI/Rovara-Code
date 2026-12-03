@@ -144,10 +144,10 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
     ...workflowPullRequestStatusLines(workflow, { ...(context?.lessonsUsed === undefined ? {} : { lessonsUsed: context.lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...(context?.acceptedBy === undefined ? {} : { acceptedBy: context.acceptedBy }), ...(context?.browserEvidenceLines === undefined ? {} : { browserEvidenceLines: context.browserEvidenceLines }) }, proofLines),
     PULL_REQUEST_STATUS_END,
     ...attributionBodyLines(context?.attribution),
-    ...(pageUrl === undefined ? [] : [`AgentX task: ${pageUrl}`]),
+    ...(pageUrl === undefined ? [] : [`Rovara task: ${pageUrl}`]),
     "",
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."]
-      : [`Opened as a draft by AgentX after the owner-approved plan${reviewOnly ? " and reviews" : ", checks and reviews"} passed${!reviewOnly && workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? " (" + GENERAL_FAKE_MADE_NOTE + ")" : ""}. Merge it on GitHub.`]),
+      : [`Opened as a draft by Rovara after the owner-approved plan${reviewOnly ? " and reviews" : ", checks and reviews"} passed${!reviewOnly && workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? " (" + GENERAL_FAKE_MADE_NOTE + ")" : ""}. Merge it on GitHub.`]),
   ];
   return fitPullRequestBody(lines.join("\n"));
 }
