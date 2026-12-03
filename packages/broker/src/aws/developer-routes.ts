@@ -879,6 +879,13 @@ async function bindingsOf(deps: DeveloperRouteDependencies, workspace?: SlackWor
   return bindings;
 }
 
+/** A link paused because its channel became shared after it was linked (`pausedAt`, slack-channel-link.ts): no sharing target and no standing, until an owner or admin confirms it again. */
+const bindingPaused = (row: SlackChannelBinding): boolean => typeof (row as { pausedAt?: unknown }).pausedAt === "string";
+/** The bindings that serve: a paused link is left out. */
+async function servingBindingsOf(deps: DeveloperRouteDependencies, workspace?: SlackWorkspaceScope, companyId?: string): Promise<SlackChannelBinding[]> {
+  return (await bindingsOf(deps, workspace, companyId)).filter((row) => !bindingPaused(row));
+}
+
 async function callerWorkspace(deps: DeveloperRouteDependencies, caller: ProjectAccessSubject, record: unknown, teamId: unknown): Promise<SlackWorkspaceScope | undefined> {
   if (!companySlackMode(deps)) return undefined;
   try {
@@ -1509,7 +1516,7 @@ const CLIENT_SETUP_STATUS = /^\/v1\/dev\/client\/projects\/([^/]+)\/setup-status
 
 /** The project's Slack channel links from the existing binding rows (ids; names only where the company's workspace can be asked, as the access check does). */
 async function projectChannelLinks(deps: DeveloperRouteDependencies, project: string, companyId: string | undefined): Promise<Array<{ channelId: string; name?: string; isPrivate?: boolean }>> {
-  const bindings = (await bindingsOf(deps, undefined, companyId)).filter((binding) => binding.projectName === project);
+  const bindings = (await servingBindingsOf(deps, undefined, companyId)).filter((binding) => binding.projectName === project);
   const ids = [...new Set(bindings.map((binding) => binding.channelId))].sort();
   if (ids.length === 0) return [];
   const teams = [...new Set(bindings.map((binding) => binding.teamId))];
@@ -1964,7 +1971,7 @@ async function resolveProjectAccessWorkspaceAndBindings(
   companyId: string | undefined,
 ): Promise<{ bindings: SlackChannelBinding[]; workspace: SlackWorkspaceScope | undefined }> {
   const requestedWorkspace = deps.workspace === undefined ? undefined : await callerWorkspace(deps, caller, { companyId: deps.workspace.companyId }, deps.workspace.teamId);
-  const bindings = (await bindingsOf(deps, requestedWorkspace, companyId)).filter((binding) => binding.projectName === project);
+  const bindings = (await servingBindingsOf(deps, requestedWorkspace, companyId)).filter((binding) => binding.projectName === project);
   const teams = [...new Set(bindings.map((binding) => binding.teamId))];
   if (deps.workspaces !== undefined && teams.length > 1) throw new SlackWorkspaceRefused();
   const workspace = deps.workspaces === undefined || teams.length === 0 ? undefined : await callerWorkspace(deps, caller, { companyId }, teams[0]);
@@ -2211,16 +2218,22 @@ export function developerTaskRouteDependencies(
     if (companyId === undefined || await latestDefinition(deps, project, companyId) === undefined) throw new SlackWorkspaceRefused();
     if (initialSlackThread !== undefined) {
       const candidate = await callerWorkspace(deps, caller, { companyId }, initialSlackThread.teamId);
-      const binding = (await bindingsOf(deps, candidate)).find((row) => row.projectName === project && row.channelId === initialSlackThread.channelId);
+      const binding = (await servingBindingsOf(deps, candidate)).find((row) => row.projectName === project && row.channelId === initialSlackThread.channelId);
       if (binding === undefined) throw new SlackWorkspaceRefused();
       return callerWorkspace(deps, caller, { companyId }, binding.teamId);
     }
+    // The project's workspace is wherever its links are, a paused one included (a paused link is no target, but a share that finds only it must say so, not be refused as no workspace).
     const teams = [...new Set((await bindingsOf(deps, undefined, companyId)).filter((row) => row.projectName === project).map((row) => row.teamId))];
     if (teams.length !== 1) throw new SlackWorkspaceRefused();
     return callerWorkspace(deps, caller, { companyId }, teams[0]);
   };
-  const projectChannelIds = async (project: string, workspace?: SlackWorkspaceScope) => (await bindingsOf(deps, workspace ?? await workspaceForProject(project)))
+  const projectChannelIds = async (project: string, workspace?: SlackWorkspaceScope) => (await servingBindingsOf(deps, workspace ?? await workspaceForProject(project)))
     .filter((binding) => binding.projectName === project)
+    .map((binding) => binding.channelId)
+    .sort();
+  /** The project's paused links (never a sharing target): so a share that finds only these can say why. */
+  const pausedChannelIds = async (project: string, workspace?: SlackWorkspaceScope) => (await bindingsOf(deps, workspace ?? await workspaceForProject(project)))
+    .filter((binding) => binding.projectName === project && bindingPaused(binding))
     .map((binding) => binding.channelId)
     .sort();
   // C2 (plan 4.1, decisions D1, D3): the web proof's reads, none of them Slack's. The developer record and the membership are the sign-in table's
@@ -2306,7 +2319,7 @@ export function developerTaskRouteDependencies(
         if (revision === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this AgentX`);
         const [memberships, allBindings] = await Promise.all([
           grantRowsOf<{ projectName: string; role?: string }>(markedReads(deps), subject.developerId, workspace?.companyId),
-          bindingsOf(deps, workspace),
+          servingBindingsOf(deps, workspace),
         ]);
         const result = evaluateProjectAuthority({
           project,
@@ -2398,6 +2411,7 @@ export function developerTaskRouteDependencies(
       return answer.memberOf.includes(channelId);
     },
     projectChannelIds,
+    pausedChannelIds,
     now: deps.now,
   };
 }
@@ -2625,7 +2639,7 @@ async function slackProjectBindingRoute(deps: DeveloperRouteDependencies, reques
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   return routeSlackProjectBinding({ documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now,
-    log: logDeveloperEvent }, caller, companyId, request, url);
+    log: logDeveloperEvent, slack: deps.developer.slackChannels?.slack }, caller, companyId, request, url);
 }
 
 /** Guided onboarding PR 7: the Linear connect routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */

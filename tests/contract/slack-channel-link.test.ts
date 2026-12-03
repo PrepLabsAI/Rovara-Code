@@ -746,14 +746,19 @@ describe("a linked channel that becomes shared is paused until an owner or admin
     expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN" }]);
   });
 
-  it("unlinking a paused link works as any, and the CLI's bind of the same project leaves the pause as it is", async () => {
+  it("unlinking a paused link works as any; the CLI's bind of it is checked with Slack and keeps the pause while the channel is shared and unconfirmed", async () => {
     const w = world();
     await w.link(w.adminA, "web", "C0BOTIN");
     await pause(w, "C0BOTIN");
-    const bound = await w.call(w.adminA, "PUT", `/v1/dev/company/slack/projects/web/bindings/${ACME}/C0BOTIN`);
-    expect(bound.body).toMatchObject({ alreadyLinked: true });
+    w.slack.share("C0BOTIN");
+    const bindPath = `/v1/dev/company/slack/projects/web/bindings/${ACME}/C0BOTIN`;
+    const refused = await w.call(w.adminA, "PUT", bindPath);
+    expect(refused.body.error.code).toBe("SLACK_CHANNEL_SHARED_CONFIRM");
     expect(w.linkRow(ACME, "C0BOTIN")).toHaveProperty("pausedAt");
     expect((await w.call(w.adminA, "DELETE", "/v1/dev/company/slack/projects/web/channel")).body).toMatchObject({ status: "unlinked", channels: ["C0BOTIN"] });
+    expect(w.linkRow(ACME, "C0BOTIN")).toBeUndefined();
+    // Not a way round it after the unlink either.
+    expect((await w.call(w.adminA, "PUT", bindPath)).body.error.code).toBe("SLACK_CHANNEL_SHARED_CONFIRM");
     expect(w.linkRow(ACME, "C0BOTIN")).toBeUndefined();
   });
 

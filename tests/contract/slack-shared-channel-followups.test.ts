@@ -13,9 +13,10 @@ import { companyRecordName } from "../../packages/broker/src/aws/company-details
 import { namedCompanySlackBinding, slackChannelBindingKeyFor } from "../../packages/broker/src/aws/slack-company-layout.js";
 import { companySlackSpaceBinding } from "../../packages/broker/src/aws/channel-api-lambda.js";
 import { readChannelBinding } from "../../packages/broker/src/core/channel/bindings.js";
+import { getSlackBinding } from "../../packages/broker/src/aws/broker-primitives.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
-import { createBroker, loadSlackBroker, TEST_COMPANY as BROKER_COMPANY } from "../support/slack-broker.js";
+import { createBroker, loadSlackBroker, seedCompanyProject, SLACK_CHANNEL, SLACK_TEAM, TEST_COMPANY as BROKER_COMPANY } from "../support/slack-broker.js";
 import { slackCompanyFake, TEST_COMPANY } from "../support/slack-company-fake.js";
 import { eventsOf } from "../support/staged-events.js";
 
@@ -228,6 +229,23 @@ describe("the broker pauses a link that becomes shared", () => {
     await store.put({ item: { pk: `ORG#${TEST_COMPANY}#SLACK_BINDING#${TEAM}`, sk: `CHANNEL#${CHANNEL}`, teamId: TEAM, channelId: CHANNEL, projectName: "payments", updatedAt: AT } });
     expect(await readChannelBinding({ store, orgId: TEST_COMPANY }, { channel: "slack", tenant: TEAM, space: CHANNEL })).toMatchObject({ projectName: "payments" });
     expect(row().pausedAt).toBeDefined();
+  });
+});
+
+describe("the broker's thread reads treat a paused link as not bound (task sharing and thread work never reach a paused channel)", () => {
+  beforeAll(async () => { await loadSlackBroker(); });
+  const read = (h: ReturnType<typeof createBroker>, options?: { includePaused?: true }) => getSlackBinding({ documentClient: h.db, tableName: "state", workspaces: slackCompanyFake({ teams: { [SLACK_TEAM]: BROKER_COMPANY } }).workspaces } as never, SLACK_TEAM, SLACK_CHANNEL, options);
+
+  it("getSlackBinding answers nothing for a paused link, unless the caller (an unbind) asks for paused links too", async () => {
+    const h = createBroker();
+    seedCompanyProject(h.db, { companyId: BROKER_COMPANY });
+    h.db.set({ pk: `SLACK_TEAM#${SLACK_TEAM}`, sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: SLACK_TEAM, companyId: BROKER_COMPANY, boundAt: AT, boundBy: "operator" });
+    expect(await read(h)).toMatchObject({ projectName: "payments" });
+    await h.handler({ source: "agentx.slack-channel-shared", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL });
+    const key = slackChannelBindingKeyFor(BROKER_COMPANY, SLACK_TEAM, SLACK_CHANNEL);
+    expect(h.db.get(key.pk, key.sk)).toHaveProperty("pausedAt");
+    expect(await read(h)).toBeUndefined();
+    expect(await read(h, { includePaused: true })).toMatchObject({ projectName: "payments", paused: true });
   });
 });
 

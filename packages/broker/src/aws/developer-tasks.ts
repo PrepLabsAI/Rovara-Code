@@ -110,6 +110,8 @@ export interface DeveloperTaskRouteDependencies extends Pick<TaskPeopleEffectsDe
   channelMember?(slackUserId: string, channelId: string, workspace?: SlackWorkspaceScope): Promise<boolean>;
   /** C5: the project's bound channel IDs, sorted, for sharing a task that already exists (R11: no access check). */
   projectChannelIds(project: string): Promise<string[]>;
+  /** The project's links that are paused (their channel became shared after they were linked): never a sharing target, named only so a share that finds nothing else can say why. */
+  pausedChannelIds?(project: string): Promise<string[]>;
   /** The developer sign-in issuer; the task page the draft pull request links to is on its origin. */
   issuer?: string;
   /** Lane E2: the core's own handlers, for a task stamped `core` (engine-boundary.ts). Absent: a core task reads exactly like a missing one here. */

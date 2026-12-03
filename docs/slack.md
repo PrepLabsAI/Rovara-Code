@@ -193,6 +193,10 @@ your company, or as the project's admin:
 agentx --project project-a channel add --channel project-a
 ```
 
+`channel add` asks Slack about the channel, as the web link does, and binds nothing if Slack cannot be asked. A channel
+shared with another company, or a link paused because its channel became shared, is not bound by `channel add` alone:
+an owner or admin confirms it in the web app (the route also takes `{"confirmShared": true}`; the CLI has no flag for it yet).
+
 A channel is bound to one project, not to a revision. A thread's workspace is built from the
 project's latest registered revision at the moment its compute is first prepared, which is the
 first request that needs the worker, so registering a revision publishes it to every bound channel
@@ -430,7 +434,7 @@ summary, but not the instructions themselves.
 The project's `developerTasks` settings decide what is allowed: `share: required` shares every
 task, `shareMode.default` picks the mode when none is asked for (`view` unless set), and
 `shareMode.allowContinue: false` keeps every shared task view only. Sharing into a private channel
-needs the developer to be a member of it. A shared task's channel cannot change, and a shared task
+needs the developer to be a member of it. A channel whose link is paused (it became shared with another company) is never a sharing target; a share that finds only a paused link is refused and says why. A shared task's channel cannot change, and a shared task
 cannot be made private again. A company owner or admin, or the project's administrator, can switch
 a shared task's mode, within those settings, with `agentx --env <name> admin task share-mode --task <task-id> --mode view|continue`.
 Sharing is available only in environments installed with `agentx init`. The developer's side is in

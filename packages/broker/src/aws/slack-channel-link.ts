@@ -180,13 +180,18 @@ async function teamLinks(ctx: SlackChannelContext, companyId: string, teamId: st
 
 /** One channel's link row, or undefined. An unreadable row throws (as reading a binding does today). */
 async function channelLink(ctx: SlackChannelStore, companyId: string, teamId: string, channelId: string): Promise<string | undefined> {
+  return (await channelLinkRow(ctx, companyId, teamId, channelId))?.project;
+}
+
+/** One channel's link row: its project, and whether it is paused (its channel became shared after it was linked). */
+async function channelLinkRow(ctx: SlackChannelStore, companyId: string, teamId: string, channelId: string): Promise<{ project: string; paused: boolean } | undefined> {
   const key = slackChannelBindingKeyFor(companyId, teamId, channelId);
   const response = await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> };
   if (response.Item === undefined) return undefined;
   if (response.Item.pk !== key.pk || response.Item.sk !== key.sk || !ownPartitionRow(response.Item, companyId)) throw new Error("link");
   const project = AgentXNameSchema.safeParse(response.Item.projectName);
   if (!project.success || response.Item.teamId !== teamId || response.Item.channelId !== channelId) throw new Error("link");
-  return project.data;
+  return { project: project.data, paused: typeof response.Item.pausedAt === "string" };
 }
 
 /** The project a channel of the company's workspace is linked to, when that project is this company's; undefined when unlinked (or linked outside the company). */
@@ -254,6 +259,27 @@ async function checkWithSlack(ctx: SlackChannelContext, linker: ChannelLinker, t
 }
 
 /**
+ * The sharing state of a channel a bind writes a link for when it has no Slack check of its own (the CLI's bind and the administrator's bind): Slack's own answer now, through the company's token.
+ * Fails closed: no wiring, no token, a channel Slack does not show or an answer that does not read is a refusal and nothing is written. A shared channel is bound only with `confirmShared` from a company
+ * owner or admin (`mayConfirm`), exactly as the web link; the row then says so. True when the channel is shared.
+ */
+export async function sharedStateForBind(slack: SlackChannelSlack | undefined, companyId: string, teamId: string, channelId: string, mayConfirm: boolean, confirmShared: boolean): Promise<boolean> {
+  if (slack === undefined) throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE);
+  let channel: SlackChannelView | "not_found";
+  try { channel = await slack.channel(companyId, teamId, channelId); }
+  catch (error) {
+    if (error instanceof SlackNoToken) throw agentXError("SLACK_NOT_CONNECTED", CHANNEL_NO_TOKEN);
+    throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE);
+  }
+  if (channel === "not_found" || channel.id !== channelId) throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE);
+  if (channel.isShared) {
+    if (!mayConfirm) throw agentXError("FORBIDDEN", CHANNEL_SHARED_ADMIN_ONLY);
+    if (!confirmShared) throw agentXError("SLACK_CHANNEL_SHARED_CONFIRM", CHANNEL_SHARED_CONFIRM);
+  }
+  return channel.isShared;
+}
+
+/**
  * Links `channelId` to `project` for a live member who may (DEC 254l item 8). First wins: a channel linked to another project is refused, never overwritten. The project's
  * other channels in this workspace are unlinked in the same transaction (the project has one channel; DEC 254k: changeable later).
  */
@@ -302,15 +328,15 @@ export async function linkChannel(ctx: SlackChannelContext, linker: ChannelLinke
 }
 
 /** #1649: the checks before a bind, in linkChannel's order: the project is the company's, the person may link it, and the team's binding names the company. The channel's current project, if any. */
-async function bindTarget(ctx: SlackChannelStore, linker: ChannelLinker, project: string, teamId: string, channelId: string): Promise<string | undefined> {
-  let inCompany: boolean; let allowed = false; let teamCompany: string | undefined; let existing: string | undefined;
+async function bindTarget(ctx: SlackChannelStore, linker: ChannelLinker, project: string, teamId: string, channelId: string): Promise<{ project: string; paused: boolean } | undefined> {
+  let inCompany: boolean; let allowed = false; let teamCompany: string | undefined; let existing: { project: string; paused: boolean } | undefined;
   try {
     inCompany = await projectInCompany(ctx, linker.companyId, project);
     if (inCompany) allowed = await mayLinkProject(ctx, linker, project);
     if (allowed) {
       const binding = await sendOf(ctx)(new GetCommand({ TableName: ctx.tableName, Key: teamKey(teamId), ConsistentRead: true })) as { Item?: unknown };
       teamCompany = binding.Item === undefined ? undefined : parseBinding(binding.Item).companyId;
-      if (teamCompany === linker.companyId) existing = await channelLink(ctx, linker.companyId, teamId, channelId);
+      if (teamCompany === linker.companyId) existing = await channelLinkRow(ctx, linker.companyId, teamId, channelId);
     }
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE); }
   if (!inCompany) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
@@ -324,20 +350,24 @@ async function bindTarget(ctx: SlackChannelStore, linker: ChannelLinker, project
  * the workspace needs no Add to Slack record: it is the team the CLI names, and its binding must name the person's company (checked again in the write). First wins, as
  * linkChannel: a channel bound to another project is refused, never overwritten. The project's other channels are left as they are.
  */
-export async function bindJoinedChannel(ctx: SlackChannelStore & { log: (entry: Record<string, unknown>) => void }, linker: ChannelLinker, project: string, teamId: string, channelId: string)
-  : Promise<{ status: "linked"; workspace: { teamId: string }; channel: { id: string }; projectName: string; alreadyLinked: boolean }> {
+export async function bindJoinedChannel(ctx: SlackChannelStore & { log: (entry: Record<string, unknown>) => void; slack?: SlackChannelSlack | undefined }, linker: ChannelLinker, project: string, teamId: string, channelId: string, confirmShared = false)
+  : Promise<{ status: "linked"; workspace: { teamId: string }; channel: { id: string }; projectName: string; alreadyLinked: boolean; shared?: true }> {
   const existing = await bindTarget(ctx, linker, project, teamId, channelId);
-  if (existing !== undefined && existing !== project) throw agentXError("SLACK_CHANNEL_TAKEN", CHANNEL_TAKEN);
-  const answer = (alreadyLinked: boolean) => ({ status: "linked" as const, workspace: { teamId }, channel: { id: channelId }, projectName: project, alreadyLinked });
-  if (existing === project) return answer(true);
+  if (existing !== undefined && existing.project !== project) throw agentXError("SLACK_CHANNEL_TAKEN", CHANNEL_TAKEN);
+  const answer = (alreadyLinked: boolean, shared = false) => ({ status: "linked" as const, workspace: { teamId }, channel: { id: channelId }, projectName: project, alreadyLinked, ...sharedFlag(shared) });
+  // A link already this project's stays as it is, unless it is paused: that is written again below, after the same check as any other bind.
+  if (existing !== undefined && !existing.paused) return answer(true);
+  // The same check as the web link: Slack's own answer through the company's token, a shared channel only with an owner or admin's confirm, no answer no bind.
+  const shared = await sharedStateForBind(ctx.slack, linker.companyId, teamId, channelId, roleMay(linker.role, "project.slack_channel"), confirmShared);
   const at = new Date(ctx.now()).toISOString();
   const row = { ...slackChannelBindingKeyFor(linker.companyId, teamId, channelId),
-    ...channelBindingAttributes({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId, projectName: project, updatedAt: at }), updatedBy: linker.personId };
+    ...channelBindingAttributes({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId, projectName: project, updatedAt: at }), updatedBy: linker.personId,
+    ...(shared ? { shared: true, confirmedBy: linker.personId, confirmedAt: at } : {}) };
   try {
     await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [
       teamStillOurs(ctx, teamId, linker.companyId),
       { Put: { TableName: ctx.tableName, Item: row, ConditionExpression: "attribute_not_exists(pk) OR projectName = :project", ExpressionAttributeValues: { ":project": project } } },
-      auditPut(ctx, { companyId: linker.companyId, teamId, channelId, projectName: project, action: "link", actor: linker.personId, via: "cli", at }),
+      auditPut(ctx, { companyId: linker.companyId, teamId, channelId, projectName: project, action: "link", actor: linker.personId, via: "cli", at, shared }),
     ] }));
   } catch {
     // Lost a race (another project took the channel, or the workspace moved meanwhile): the stored rows decide; nothing was written.
@@ -345,8 +375,8 @@ export async function bindJoinedChannel(ctx: SlackChannelStore & { log: (entry: 
     if (now !== undefined && now !== project) throw agentXError("SLACK_CHANNEL_TAKEN", CHANNEL_TAKEN);
     throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE);
   }
-  companyLog(linker.companyId, ctx.log)({ event: "slack.channel_linked", teamId, channelId, replaced: 0, via: "cli", actor: linker.personId });
-  return answer(false);
+  companyLog(linker.companyId, ctx.log)({ event: "slack.channel_linked", teamId, channelId, replaced: 0, via: "cli", actor: linker.personId, ...sharedFlag(shared) });
+  return answer(existing !== undefined, shared);
 }
 
 /** Deletes link rows of `project` (conditional on the project), with an audit row each. Only the link rows: threads and their workspaces are untouched. */
@@ -464,6 +494,7 @@ function jsonBody(request: AdaptedHttpRequest): unknown {
   try { return JSON.parse(request.body) as unknown; } catch { return undefined; }
 }
 const LinkBody = z.object({ channelId: z.string().max(32), confirmShared: z.boolean().optional() }).strict();
+const BindBody = z.object({ confirmShared: z.boolean().optional() }).strict();
 const Cursor = z.string().min(1).max(512).regex(/^[A-Za-z0-9=+/_-]+$/);
 
 /** The picker: one Slack page, each channel marked with the project (of this company) it is linked to, if any. */
@@ -565,7 +596,7 @@ export async function routeSlackChannelLink(ctx: SlackChannelContext, caller: De
  * #1649: `rovara channel add`'s bind, PUT /v1/dev/company/slack/projects/{project}/bindings/{team}/{channel}. The caller is authenticated and `companyId` is its live
  * membership's company; the membership is read again here (liveLinker). Every value in the path is checked before anything is read.
  */
-export async function routeSlackProjectBinding(ctx: SlackChannelStore & { log: (entry: Record<string, unknown>) => void }, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+export async function routeSlackProjectBinding(ctx: SlackChannelStore & { log: (entry: Record<string, unknown>) => void; slack?: SlackChannelSlack | undefined }, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const match = PROJECT_BINDING.exec(url.pathname);
   if (match === null || request.method !== "PUT") throw routeNotServed("not found");
   let project: string; let team: string; let channel: string;
@@ -573,6 +604,8 @@ export async function routeSlackProjectBinding(ctx: SlackChannelStore & { log: (
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
   const teamId = SlackTeamIdSchema.safeParse(team); const channelId = SlackChannelIdSchema.safeParse(channel);
   if (!teamId.success || !channelId.success) throw agentXError("CONFIG_INVALID", "binding a Slack channel takes a Slack team id (T...) and channel id (C... or G...)");
+  const body = BindBody.safeParse(jsonBody(request));
+  if (!body.success) throw agentXError("CONFIG_INVALID", "binding a Slack channel takes no body, or {\"confirmShared\"?: true}");
   const linker = await liveLinker(ctx, caller, companyId);
-  return bindJoinedChannel(ctx, linker, project, teamId.data, channelId.data);
+  return bindJoinedChannel(ctx, linker, project, teamId.data, channelId.data, body.data.confirmShared === true);
 }

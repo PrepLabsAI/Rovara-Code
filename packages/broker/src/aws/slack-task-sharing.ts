@@ -5,10 +5,20 @@ import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { decideShare, type BoundChannel } from "../developer/share.js";
 import { taskShare, type TaskShare } from "../developer/task-records.js";
 
+/** The refusal of a share whose channel link is paused. */
+export const SHARE_PAUSED = "This project's Slack channel became shared with people outside your company, so its link is paused and the task cannot be shared there. A company owner or admin must confirm the channel again in Rovara.";
+
+/** A paused link is never a target. When it is the project's only channel, or the one asked for, the share is refused with the reason: never posted, never silently dropped. */
+async function refuseWhenPaused(deps: DeveloperTaskRouteDependencies, project: string, ids: readonly string[], channel: string | undefined): Promise<void> {
+  const paused = await deps.pausedChannelIds?.(project) ?? [];
+  if (paused.length > 0 && (ids.length === 0 || (channel !== undefined && paused.includes(channel)))) throw agentXError("CHANNEL_REQUIRED", SHARE_PAUSED);
+}
+
 export async function prepareCoreShare(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, project: string, policy: DeveloperTaskPolicy, wanted: { shareToChannel: boolean; shareMode?: "view" | "continue" | undefined; channel?: string | undefined }): Promise<TaskShare | undefined> {
   if (!wanted.shareToChannel && policy.share !== "required") return undefined;
   const workspace = await deps.workspaceForProject?.(project);
   const ids = await deps.projectChannelIds(project);
+    await refuseWhenPaused(deps, project, ids, wanted.channel);
   const looked: BoundChannel[] = deps.boundChannels === undefined ? ids.map(channelId => ({ channelId })) : await deps.boundChannels(ids, workspace);
   const linked = caller.slackUserId !== undefined;
   const bound: BoundChannel[] = linked ? looked : looked.map(({ channelId, isPrivate }) => ({ channelId, ...(isPrivate === undefined ? {} : { isPrivate }) }));
