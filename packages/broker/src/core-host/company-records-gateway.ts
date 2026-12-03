@@ -19,7 +19,9 @@ export const COMPANY_RECORDS_AUDIENCE = "rovara-model-gateway-company-records";
 const BODY_MAX_BYTES = 262_144;
 const TIMEOUT_MS = 5_000;
 
-const ReadAnswer = z.object({ company: OrgIdSchema, limits: z.array(CompanyLimitRowSchema), unreadable: z.array(z.object({ key: z.string() }).passthrough()), ai: CompanyAiSourceViewSchema, learning: CompanyLearningSwitchViewSchema }).passthrough();
+/** The gateway's AI choice as the read gives it: with no saved choice (`state` none) or a record that does not read (`unreadable`) there is NO `source` (company-records-route.ts aiView). A save's answer always names one. */
+const AiReadView = CompanyAiSourceViewSchema.extend({ source: z.string().optional() });
+const ReadAnswer = z.object({ company: OrgIdSchema, limits: z.array(CompanyLimitRowSchema), unreadable: z.array(z.object({ key: z.string() }).passthrough()), ai: AiReadView, learning: CompanyLearningSwitchViewSchema }).passthrough();
 const LimitsAnswer = z.object({ company: OrgIdSchema, outcome: z.enum(["applied", "replayed"]), limits: z.array(CompanyLimitRowSchema) }).passthrough();
 const AiAnswer = z.object({ company: OrgIdSchema, outcome: z.enum(["applied", "replayed"]), ai: CompanyAiSourceViewSchema }).passthrough();
 const LearningAnswer = z.object({ company: OrgIdSchema, outcome: z.enum(["applied", "replayed"]), learning: CompanyLearningSwitchViewSchema }).passthrough();

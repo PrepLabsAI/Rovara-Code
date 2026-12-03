@@ -1,20 +1,22 @@
 // Lessons on a deployed install (LESSONS-LEARNING-CODE-SIDE): the `learning` port of the core's lessons, answered by the model gateway's learning route (Cloud #57).
 //
-//   PipelineModel.complete  POST <gateway>/v1/learning/messages, an Anthropic Messages request, `x-api-key` the call's learning token. The token names the step
-//                           `rovara-lessons-learning-call` and the models it may use (its `mdl`); it is minted by the deployment for one call (`token`), never taken from a request.
+//   PipelineModel.complete  POST <gateway>/v1/learning/messages (an Anthropic Messages request) or, for a company whose AI is its own OpenAI key, <gateway>/v1/learning/openai/chat/completions (a Chat
+//                           Completions request: gateway-learning-wire.ts), `x-api-key` the call's learning token. The provider is the caller's (`provider`, chosen from the company's selected source).
+//                           The token names the step `rovara-lessons-learning-call` and the models it may use (its `mdl`); it is minted by the deployment for one call (`token`), never taken from a request.
 //   LearningSpend           the gateway holds the company's learning limit and refuses past it, so `admit` and `look` answer ok here: one place decides the money.
 //
 // Answers: 200 with text is the result. A refusal whose `error.type` is `lessons_paused` is a LearningRefusal with the code the gateway names in `x-rovara-lessons-pause` (one of
 // LESSONS_PAUSE_CODES; any other value reads as `model_failed`). 429 (`budget_held`, `busy`), 502, 503 and anything else are ordinary failures, in fixed words. Nothing the gateway or the
 // model sent is echoed into an error, and no token is ever logged.
 import { LessonsPauseCodeSchema, ROVARA_AI_PAUSED_MESSAGE, isRovaraAiPaused } from "@agentx/contracts";
+import { LEARNING_WIRES, LEARNING_MESSAGES_PATH, type LearningProvider } from "./gateway-learning-wire.js";
 import { LearningRefusal } from "./pause.js";
 import { currentLearningAttempt, learningCallMayStart, noteLearningFault, type LearningAttempt } from "./learning-deadline.js";
 import type { LearningSpend, PipelineModel } from "./ports.js";
 
 /** The step a learning token names (the gateway's describer reads it). */
 export const LEARNING_CALL_STEP = "rovara-lessons-learning-call";
-export const LEARNING_MESSAGES_PATH = "/v1/learning/messages";
+export { LEARNING_MESSAGES_PATH };
 export const LEARNING_PAUSE_HEADER = "x-rovara-lessons-pause";
 /** The gateway's own figure for what the call cost, in US dollars, when it gives one. */
 export const LEARNING_COST_HEADER = "x-rovara-cost-usd";
@@ -30,6 +32,8 @@ type LearningCall = Parameters<PipelineModel["complete"]>[0];
 export interface GatewayLearningOptions {
   /** The gateway's address (https, or http on a loopback address in tests). */
   gatewayUrl: string;
+  /** Which of the gateway's learning paths the call goes to (default Anthropic Messages). The model the token names must be one this provider serves. */
+  provider?: LearningProvider;
   /** The learning token for one call, and the model alias it names (one of the token's `mdl`). Undefined: no token can be made for this call (learning refuses as `no_provider`). */
   token(call: LearningCall): Promise<{ token: string; model: string } | undefined>;
   fetch?: typeof fetch;
@@ -38,9 +42,9 @@ export interface GatewayLearningOptions {
   now?: () => number;
 }
 
-function addressOf(gatewayUrl: string): URL {
+function addressOf(gatewayUrl: string, path: string): URL {
   let url: URL;
-  try { url = new URL(LEARNING_MESSAGES_PATH, gatewayUrl); } catch { throw new Error("the learning gateway address is not a URL"); }
+  try { url = new URL(path, gatewayUrl); } catch { throw new Error("the learning gateway address is not a URL"); }
   const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error("the learning gateway address must be https");
   return url;
@@ -85,6 +89,7 @@ function waitFor(timeoutMs: number, attempt: LearningAttempt | undefined, now: (
 function failedAfterSend(): Error { noteLearningFault("final"); return new Error(LEARNING_CALL_FAILED); }
 
 const parse = (text: string): unknown => { try { return JSON.parse(text) as unknown; } catch { return undefined; } };
+const record = (value: unknown): (Record<string, unknown> & { error?: { type?: unknown } }) | undefined => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
 
 /** The gateway refused the call itself (the install is paused, or lessons are): nothing was sent to a provider and nothing spent, so the lease's mark is taken back; the install's pause is then the refusal. */
 async function refuseInstallPause(status: number, body: unknown, notSent: () => Promise<void>): Promise<void> {
@@ -95,7 +100,8 @@ async function refuseInstallPause(status: number, body: unknown, notSent: () => 
 
 /** The learning model over the gateway's learning route. */
 export function createGatewayLearningModel(options: GatewayLearningOptions): PipelineModel {
-  const url = addressOf(options.gatewayUrl);
+  const wire = LEARNING_WIRES[options.provider ?? "anthropic"];
+  const url = addressOf(options.gatewayUrl, wire.path);
   const send = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
@@ -110,8 +116,8 @@ export function createGatewayLearningModel(options: GatewayLearningOptions): Pip
       try {
         response = await send(url, {
           method: "POST",
-          headers: { "content-type": "application/json", "x-api-key": issued.token, "anthropic-version": "2023-06-01" },
-          body: JSON.stringify({ model: issued.model, max_tokens: call.maxOutputTokens, system: call.system, messages: [{ role: "user", content: call.user }] }),
+          headers: { "content-type": "application/json", "x-api-key": issued.token, ...wire.headers },
+          body: JSON.stringify(wire.request(issued.model, call)),
           signal: wait.signal,
           // The token goes to the gateway only: a redirect is never followed (it would resend the key elsewhere), and is a failed call.
           redirect: "manual",
@@ -123,7 +129,7 @@ export function createGatewayLearningModel(options: GatewayLearningOptions): Pip
       } finally {
         wait.done();
       }
-      const body = parse(text) as { error?: { type?: unknown }; content?: unknown; model?: unknown } | undefined;
+      const body = record(parse(text));
       await refuseInstallPause(response.status, body, notSent);
       if (response.status >= 300 && response.status < 400) throw failedAfterSend();
       if (!response.ok) {
@@ -133,16 +139,15 @@ export function createGatewayLearningModel(options: GatewayLearningOptions): Pip
         }
         throw failedAfterSend();
       }
-      const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
-      if (blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw failedAfterSend();
-      const answer = blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("");
+      const answer = wire.read(body);
+      if (answer === undefined) throw failedAfterSend();
       // The gateway's figure, when it gives a readable one, never above the call's own budget; without one, the budget the call was given (the most it could have cost), else 0
       // (the gateway holds and counts the money either way).
       const raw = response.headers.get(LEARNING_COST_HEADER);
       const reported = raw === null ? Number.NaN : Number(raw);
       const budget = typeof call.budgetUsd === "number" && Number.isFinite(call.budgetUsd) && call.budgetUsd >= 0 ? call.budgetUsd : undefined;
       const costUsd = Number.isFinite(reported) && reported >= 0 ? (budget === undefined ? reported : Math.min(reported, budget)) : (budget ?? 0);
-      return { text: answer, costUsd, model: typeof body?.model === "string" && body.model.length <= 128 ? body.model : issued.model };
+      return { text: answer.text, costUsd, model: typeof answer.model === "string" && answer.model.length <= 128 ? answer.model : issued.model };
     },
   };
 }
