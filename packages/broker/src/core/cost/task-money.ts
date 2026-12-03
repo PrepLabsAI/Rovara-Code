@@ -8,6 +8,8 @@ import { hostedPayerOf } from "./task-payer.js";
 const available = <T>(value: T): MoneyField<T> => ({ state: "available", value });
 const unknown = (reason: "not_measured" | "unreadable" | "restricted" = "not_measured"): MoneyField<never> => ({ state: "unavailable", reason });
 const natural = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+/** What the total counts its unpriced calls at (the unknown-call hold): an estimate, 0 when none or not readable. */
+const heldMicrosOf = (total: { [key: string]: unknown } | undefined): number => (natural(total?.["heldUnknownMicros"]) ? total["heldUnknownMicros"] : 0);
 /** One company-scoped read. Access is checked by the caller before this service is entered.
  * Existing engine holds are admission/planning room, not financial reservations. The pilot
  * has no authenticated gateway coverage/headroom feed yet: hosted money remains partial.
@@ -89,7 +91,10 @@ export async function readTaskMoney(input: {
     }
     // All unknown-value calls means unavailable money, never a fabricated exact zero.
     const knownCalls = base.coverage.finalCalls + base.coverage.estimatedCalls - unpriced;
-    const hasAmount = provenEmpty || knownCalls > 0;
+    // Unpriced calls counted at the unknown-call hold are an estimate in the total (their calls stay "unpriced"): the figure is then available, provisional, never final.
+    const held = heldMicrosOf(total);
+    estimated += held;
+    const hasAmount = provenEmpty || knownCalls > 0 || held > 0;
     base.spentMicros = hasAmount ? available(final + estimated) : unknown();
     base.finalMicros = hasAmount ? available(final) : unknown();
     base.estimatedMicros = hasAmount ? available(estimated) : unknown();

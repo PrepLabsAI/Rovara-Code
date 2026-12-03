@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { companyDayKey, costPartition } from "../../packages/broker/src/core/cost/ledger.js";
+import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
 import {
   COMPANY_DAY_CAP_REACHED, CORE_OUTBOX_STREAM_RELAY_VARIABLE, RUN_STOP_NOT_WIRED, SPEND_UNKNOWN, TASK_CAP_REACHED, createHostedAdmission, createHostedLedger, createHostedMoneyStop, hostedSecurityModules,
@@ -81,13 +81,21 @@ describe("where a run stands against the caps (runSpendState)", () => {
   it("reads spend that is not dollars as unknown (fails closed), and so a read that throws", async () => {
     const w = setup();
     const task = randomUUID();
+    // PRICING-REVIEW-1202 B4: the task's own unpriced call counts at the unknown-call hold (an estimate), so the task goes on; at or past its cap with the hold counted, it stops as a task cap.
     await w.book(A, task, 10, "unpriced");
-    expect(await w.state(A, task)).toBe("spend_unknown");
+    expect(await w.state(A, task)).toBe("within");
+    await w.book(A, task, 4_000_000);
+    expect(await w.state(A, task)).toBe("task_cap");
     const throwing = { taskCost: async () => { throw new Error("down"); } };
     expect(await runSpendState({ store: w.store, ledger: throwing, settings: SETTINGS, now: () => NOW }, A, randomUUID())).toBe("spend_unknown");
-    // Another task of the company booked an unreadable usage: the day is unknown, so this run stops too.
+    // Another task of the company booked a call with no price: it counts on the day at the unknown-call hold (PRICING-REVIEW-1202 B4), so the day is readable and this run goes on.
     const fine = randomUUID();
-    expect(await w.state(A, fine)).toBe("spend_unknown");
+    expect(await w.state(A, fine)).toBe("within");
+    // Last, an unpriced entry no hold covers (a marker: no tokens, no missing calls) still makes the spend unknown (here the day's too).
+    const marker = randomUUID();
+    await w.ledger.recordUsage({ companyId: A, entryId: randomUUID(), at: NOW.toISOString(), taskId: marker, usage: { provider: "marker", modelId: "unpriced", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } }, { status: "awaiting_usage" });
+    expect(await w.state(A, marker)).toBe("spend_unknown");
+
   });
 });
 
@@ -230,6 +238,21 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     expect((await w2.ledger.taskCost(A, t2)).micros).toBe(5_000_000);
     await stop2.keepHoldAsEstimate!(undefined, { operationId: third, taskId: t2 });
     expect((await w2.ledger.taskCost(A, t2)).micros).toBe(5_000_000);
+  });
+
+  it("the second kept-hold estimate brings the task to its cap counting its unpriced calls at the hold, so the estimated total does not end above the cap", async () => {
+    const w = setup();
+    const task = randomUUID();
+    await w.book(A, task, 1_000_000);
+    await w.book(A, task, 10, "unpriced");
+    await w.book(A, task, 10, "unpriced");
+    const [first, second] = [randomUUID(), randomUUID()];
+    await seedRuns(w, task, [first, second]);
+    const stop = stopOf(w);
+    await stop.keepHoldAsEstimate!(undefined, { operationId: first, taskId: task });
+    await stop.keepHoldAsEstimate!(undefined, { operationId: second, taskId: task });
+    // Priced 1.0 + two calls at the hold 2.0 + the estimate that brings it to the $5 cap (2.0) = the cap, not $7.
+    expect(estimatedTaskSpend(await w.ledger.taskCost(A, task)).micros).toBe(5_000_000);
   });
 
   it("an estimate whose run is found by the earlier-estimate read stays found however many usage entries the task holds (it reads the runs' two marker ids, never a scan that can run out)", async () => {

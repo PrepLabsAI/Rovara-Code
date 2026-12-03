@@ -18,6 +18,7 @@ import type { LedgerHolds } from "./ledger.js";
 export const TASK_HOLD_SECONDS = 24 * 3_600;
 /** How long any other hold lasts (one model call, one run). */
 export const CALL_HOLD_SECONDS = 2 * 3_600;
+export { UNKNOWN_CALL_HOLD_MICROS } from "./ledger.js";
 /** A closed hold's rows are kept this long after the hold's own expiry, then the store may delete them. */
 const HOLD_KEPT_SECONDS = 30 * 86_400;
 const RESERVATION = /^hold:(org_[0-9a-z]{20}):([0-9a-f]{40})$/u;

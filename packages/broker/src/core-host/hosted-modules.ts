@@ -29,8 +29,8 @@ import {
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
-import { companyDayKey, createCostLedger, costPartition, utcDayOf, type CostLedger } from "../core/cost/ledger.js";
-import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
+import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
+import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import { RUN_START_ACTION, type MoneyStop, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { DEFAULT_PLANNING_LIMIT_USD } from "../core/cost/limits.js";
@@ -147,8 +147,7 @@ export function hostedTaskCapUsd(deps: { store: DocumentStore; companyId: string
   };
 }
 
-/** What a model call of unknown cost holds (an Ask, a diagnosis): never nothing, so a full day refuses it. */
-export const UNKNOWN_CALL_HOLD_MICROS = 1_000_000;
+export { UNKNOWN_CALL_HOLD_MICROS };
 
 /** The cost ledger a deployed install books into: it keeps holds, so a booked dollar is on the day's load once. */
 export function createHostedLedger(deps: { store: DocumentStore; metering: Metering; now?: () => Date }): CostLedger {
@@ -166,6 +165,16 @@ function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefined, set
   if (request.action === "task.start") return Math.min(DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, settings.companyDayCapMicros);
   if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, settings.companyDayCapMicros);
   return 0;
+}
+
+/**
+ * The condition a task's total must still meet at commit: room for what is asked above its priced floor AND the part of its spend counted at the unknown-call hold, with nothing unpriced added since it was read
+ * (no held calls: no unpriced entry at all, exactly as before). No total yet is under any cap.
+ */
+function taskTotalUnderCap(task: Pick<TaskCost, "unpricedEntries" | "heldUnknownMicros">, capMicros: number, asked: number) {
+  const held = task.heldUnknownMicros ?? 0, room = capMicros - held;
+  const floor = asked === 0 ? when.lt("micros", room) : when.lte("micros", room - asked);
+  return when.or(when.absent(), when.and(floor, held === 0 ? when.eq("unpricedEntries", 0) : when.and(when.eq("heldUnknownMicros", held), when.eq("unpricedEntries", task.unpricedEntries))));
 }
 
 /** The staging admission (see the file comment). */
@@ -198,7 +207,6 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
     // already admitted, whose own hold may be what fills the day) needs it at most AT the day cap.
     const fits = (spent: number, cap: number): boolean => (asked === 0 ? spent < cap : spent + asked <= cap);
     const dayFits = (spent: number): boolean => spent + asked <= settings.companyDayCapMicros;
-    const holdOn = (path: string, cap: number) => (asked === 0 ? when.lt(path, cap) : when.lte(path, cap - asked));
     const at = options.now();
     const day = utcDayOf(at);
     const load = await readDayLoad(store, companyId, day);
@@ -212,10 +220,12 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
       : holdItems({ companyId, reservationId, action: request.action, taskId: ownsHold ? taskId : undefined, day, micros: asked, capMicros: settings.companyDayCapMicros, nowSeconds: Math.floor(at.getTime() / 1000), holdSeconds: ownsHold ? TASK_HOLD_SECONDS : CALL_HOLD_SECONDS });
     if (taskId !== undefined) {
       const task = await ledger.taskCost(companyId, taskId);
-      if (task.unpricedEntries > 0 || (task.currency !== undefined && task.currency !== "USD")) return { decision: refuse("spend_unknown", SPEND_UNKNOWN), items: [] };
-      if (!fits(task.micros, taskCap.micros)) return { decision: taskCap.project ? refuse("project_task_cap", PROJECT_TASK_CAP_REACHED) : refuse("task_cap", TASK_CAP_REACHED), items: [] };
+      // The task's spend as a cap reads it: its priced floor plus its unpriced calls counted at the unknown-call hold (an estimate). Only an unpriced entry no hold covers makes it unknown.
+      const spent = estimatedTaskSpend(task);
+      if (spent.unknown) return { decision: refuse("spend_unknown", SPEND_UNKNOWN), items: [] };
+      if (!fits(spent.micros, taskCap.micros)) return { decision: taskCap.project ? refuse("project_task_cap", PROJECT_TASK_CAP_REACHED) : refuse("task_cap", TASK_CAP_REACHED), items: [] };
       const totalKey = { pk: costPartition(companyId, taskId), sk: "TOTAL" };
-      const underCap = when.or(when.absent(), when.and(holdOn("micros", taskCap.micros), when.eq("unpricedEntries", 0)));
+      const underCap = taskTotalUnderCap(task, taskCap.micros, asked);
       items.push(ownsHold
         ? {
           kind: "update", key: totalKey, condition: underCap,
@@ -303,10 +313,11 @@ export type RunSpendState = "within" | SpendStopCode;
 export async function runSpendState(deps: { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<RunSpendState> {
   try {
     const task = await deps.ledger.taskCost(companyId, taskId);
-    if (task.unpricedEntries > 0 || (task.currency !== undefined && task.currency !== "USD")) return "spend_unknown";
+    const spent = estimatedTaskSpend(task);
+    if (spent.unknown) return "spend_unknown";
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
-    if (task.micros >= taskCap.micros) return taskCap.project ? "project_task_cap" : "task_cap";
+    if (spent.micros >= taskCap.micros) return taskCap.project ? "project_task_cap" : "task_cap";
     const load = await readDayLoad(deps.store, companyId, utcDayOf(deps.now()));
     if (load === "unknown") return "spend_unknown";
     if (load < deps.settings.companyDayCapMicros) return "within";
@@ -357,7 +368,9 @@ export async function workerBookedMicros(store: DocumentStore, companyId: string
   let sum = 0;
   for (const prefix of [`ENTRY#usage:${operationId}:`, `ENTRY#usage-checkpoint:${operationId}:`]) {
     for (const entry of await entriesUnder(store, companyId, taskId, prefix)) {
-      if (entry["entryId"] === unreportedSettleEntryId(operationId) || typeof entry["micros"] !== "number" || entry["currency"] !== "USD") continue;
+      if (entry["entryId"] === unreportedSettleEntryId(operationId)) continue;
+      // A call counted at the unknown-call hold is part of what the total holds for the run (the gateway's actual figure includes that call too).
+      if (typeof entry["micros"] !== "number" || entry["currency"] !== "USD") { sum += typeof entry["heldMicros"] === "number" && Number.isSafeInteger(entry["heldMicros"]) && entry["heldMicros"] > 0 ? entry["heldMicros"] : 0; continue; }
       sum += entry["micros"];
     }
   }
@@ -420,7 +433,7 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
       let micros = room;
       if (deps.settings !== undefined && await hasEarlierEstimate(deps.store, deps.companyId, mark)) {
         const cap = (await taskCapOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, mark.taskId)).micros;
-        micros = Math.max(room, cap - (await estimates.taskCost(deps.companyId, mark.taskId)).micros);
+        micros = Math.max(room, cap - estimatedTaskSpend(await estimates.taskCost(deps.companyId, mark.taskId)).micros);
       }
       await estimates.recordUsage({
         companyId: deps.companyId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), taskId: mark.taskId,

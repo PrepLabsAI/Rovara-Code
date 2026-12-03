@@ -10,7 +10,7 @@ import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/
 import { companyDayKey, costPartition, createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
 import { operationKey, taskPointerKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
-import { SPEND_UNKNOWN, UNKNOWN_MODEL_PRICE, createHostedAdmission, createHostedLedger, createHostedMetering, hostedSecurityModules } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { SPEND_UNKNOWN, UNKNOWN_CALL_HOLD_MICROS, UNKNOWN_MODEL_PRICE, createHostedAdmission, createHostedLedger, createHostedMetering, hostedSecurityModules } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { buildCoreRegistry, coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { coreMoneyWiring } from "../../packages/broker/src/aws/core-engine-root.js";
 import type { OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
@@ -73,6 +73,7 @@ describe("booking a core operation's usage events", () => {
     const entries = (await w.store.query({ pk: costPartition(ORG, w.taskId), sk: { op: "beginsWith", prefix: "ENTRY#" } })).items;
     expect(entries.map((e) => [e["provider"], e["micros"]])).toEqual([[UNREADABLE_USAGE_PROVIDER, undefined], [UNREADABLE_USAGE_PROVIDER, undefined]]);
     const admission = createHostedAdmission({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 25_000_000 }, store: w.store, ledger: w.ledger, now: () => NOW });
+    // A report with no readable usage names no call, so it is not counted at a hold: the day stays unknown (PRICING-REVIEW-1202 B4 covers calls that are known to have started).
     expect(await admission.admit({ companyId: ORG, idempotencyKey: "next", action: "task.start", subject: { type: "task", id: randomUUID() } })).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
   });
 
@@ -200,9 +201,14 @@ it("books missing calls alongside reported tokens as awaiting_usage with no doll
   const pending = rows.find(r => r["chargeStatus"] === "awaiting_usage");
   expect(pending).toMatchObject({ usageMissingCalls: 2, reason: "missing_usage" });
   expect(pending).not.toHaveProperty("micros");
-  expect(await w.ledger.companyDayCost(ORG, DAY)).toMatchObject({ usdMicros: 3_000_000, uncountedEntries: 2 });
+  // PRICING-REVIEW-1202 B4: the two calls still waiting for their usage are counted on the day at the unknown-call hold each, so the day stays readable (it is no longer "cannot work out today").
+  expect(await w.ledger.companyDayCost(ORG, DAY)).toMatchObject({ usdMicros: 3_000_000, uncountedEntries: 0 });
+  expect(await w.store.get(companyDayKey(ORG, DAY))).toMatchObject({ heldUnknownEntries: 2, loadMicros: 3_000_000 + 2 * UNKNOWN_CALL_HOLD_MICROS });
   const admission = createHostedAdmission({ store: w.store, ledger: w.ledger, settings: { companyDayCapMicros: 100_000_000, taskCapMicros: 100_000_000 }, now: () => NOW });
-  expect(await admission.admit({ companyId: ORG, idempotencyKey: "missing", action: "task.start", subject: { type: "task", id: randomUUID() } })).toMatchObject({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+  expect(await admission.admit({ companyId: ORG, idempotencyKey: "missing", action: "task.start", subject: { type: "task", id: randomUUID() } })).toMatchObject({ allowed: true });
+  // The day's cap still counts them: a day with room for less than the holds refuses with the day-limit words, not with "could not be worked out".
+  const tight = createHostedAdmission({ store: w.store, ledger: w.ledger, settings: { companyDayCapMicros: 3_000_000 + UNKNOWN_CALL_HOLD_MICROS, taskCapMicros: 100_000_000 }, now: () => NOW });
+  expect(await tight.admit({ companyId: ORG, idempotencyKey: "tight", action: "task.start", subject: { type: "task", id: randomUUID() } })).toMatchObject({ allowed: false, code: "company_day_cap" });
 });
 it("missing-only calls have no guessed empty-report amount; legacy empty reports are explicitly estimated", async () => {
   const w = world(); await w.pointer();
@@ -264,9 +270,11 @@ it.each([
   const report = checkpointer.endReport(stats, { provider: "anthropic", modelId: "known" }, "SUCCEEDED", {});
   expect(report?.usageMissingCalls ?? 0).toBe(missing ? 1 : 0);
   await w.booking.bookOperationEvents(w.operation, [event(report)]);
-  expect(await w.ledger.companyDayCost(ORG, DAY)).toMatchObject({ uncountedEntries: missing ? 1 : 0 });
+  // A started call still waiting for its usage is counted on the day at the unknown-call hold (PRICING-REVIEW-1202 B4): it never leaves the day unreadable, so a new start is admitted either way.
+  expect(await w.ledger.companyDayCost(ORG, DAY)).toMatchObject({ uncountedEntries: 0 });
+  expect((await w.store.get(companyDayKey(ORG, DAY)))?.["heldUnknownEntries"] ?? 0).toBe(missing ? 1 : 0);
   const admission = createHostedAdmission({ store: w.store, ledger: w.ledger, settings: { companyDayCapMicros: 100_000_000, taskCapMicros: 100_000_000 }, now: () => NOW });
-  expect(await admission.admit({ companyId: ORG, idempotencyKey: "refusal-check", action: "task.start", subject: { type: "task", id: randomUUID() } })).toMatchObject(missing ? { allowed: false, code: "spend_unknown" } : { allowed: true });
+  expect(await admission.admit({ companyId: ORG, idempotencyKey: "refusal-check", action: "task.start", subject: { type: "task", id: randomUUID() } })).toMatchObject({ allowed: true });
 });
 
 describe("one task-money projection", () => {

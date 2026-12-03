@@ -11,7 +11,23 @@ import { INDEX_EXPIRY_ATTRIBUTE, companyScoped, when, type ApplyChargeResult, ty
 
 import { applyChargeReceipt } from "./charge-ledger.js";
 
+/** What a model call of unknown cost holds (an Ask, a diagnosis, a second review on an unpriced model) and counts for on the company's day when it is booked with no price: never nothing, so a full day refuses it. */
+export const UNKNOWN_CALL_HOLD_MICROS = 1_000_000;
+
 const ENTRY_KEPT_SECONDS = 400 * 86_400;
+
+/**
+ * Calls counted on the day's load at the unknown-call hold: only on a ledger that keeps holds, only a call with no price at all (another currency stays "uncounted"), and only a REAL call: one that sent tokens, or one
+ * known to have started with its usage missing. A marker (a lost run's unknown tail, the gateway-record marker: no tokens, no missing calls) stands for spend that is counted elsewhere, so it is left as it was.
+ */
+const heldUnknownCalls = (keepsHolds: boolean, cost: Cost | null, calls: number, call: boolean): number => (keepsHolds && cost === null && call ? calls : 0);
+/** What an entry row notes of the unknown-call hold its calls were counted at (so a later settlement of the run can take it into account). */
+const heldEntryFields = (heldMicros: number): { heldMicros?: number } => (heldMicros > 0 ? { heldMicros } : {});
+/** The day row's changes for calls that have no dollar figure: held ones are counted (and noted), the rest are uncounted. */
+function noFigureOps(cost: Cost | null, heldUnknown: number, calls: number): UpdateOp[] {
+  const uncounted = cost !== null && cost.currency === "USD" ? 0 : calls - heldUnknown;
+  return [{ op: "add", path: ["uncountedEntries"], amount: uncounted }, ...(heldUnknown > 0 ? [{ op: "add" as const, path: ["heldUnknownEntries"] as const, amount: heldUnknown }] : [])];
+}
 
 export interface TaskCost {
   /** Receipt-aware coverage; absent on historical rows (legacy_unknown). */
@@ -26,7 +42,19 @@ export interface TaskCost {
   /** How many usages were recorded, and how many of them no price covers (an unknown model): the total is then a floor, and the figure says so. */
   entries: number;
   unpricedEntries: number;
+  /** Of `unpricedEntries`, the calls counted at the unknown-call hold (PRICING-REVIEW-1202 B4), and what they were counted at. Present only when there are some; `micros` stays the priced floor. */
+  heldUnknownEntries?: number;
+  heldUnknownMicros?: number;
   updatedAt?: string;
+}
+
+/**
+ * What a task has spent as a CAP reads it: the priced floor plus what its unpriced calls were counted at (the unknown-call hold), an estimate and never a final figure. `unknown` when some unpriced entry is not
+ * covered by a hold (a marker, an unreadable report) or the currency is not dollars: the spend cannot be worked out. Unchanged for a task with no held calls.
+ */
+export function estimatedTaskSpend(cost: Pick<TaskCost, "micros" | "currency" | "unpricedEntries" | "heldUnknownEntries" | "heldUnknownMicros">): { micros: number; unknown: boolean; estimated: boolean } {
+  const held = cost.heldUnknownEntries ?? 0;
+  return { micros: cost.micros + (cost.heldUnknownMicros ?? 0), unknown: cost.unpricedEntries > held || (cost.currency !== undefined && cost.currency !== "USD"), estimated: held > 0 };
 }
 
 /** Explicit provisional accounting for engine fallbacks and calls with no recoverable usage. */
@@ -116,6 +144,9 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
     const currency = typeof total?.["currency"] === "string" ? total["currency"] : undefined;
     // One currency per task: a usage in another one is kept as an entry but cannot be added to the total, and counts as unpriced there.
     const adds = result.cost !== null && (currency === undefined || currency === result.cost.currency);
+    // With holds: a call with no price (or still waiting for its usage) is counted on the day's load at the unknown-call hold, never as "cannot work out the day" (PRICING-REVIEW-1202 B4). Another currency is still unknown.
+    const heldUnknown = heldUnknownCalls(deps.holds !== undefined, result.cost, calls, accounting?.missingCalls !== undefined || tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite > 0);
+    const heldMicros = heldUnknown * UNKNOWN_CALL_HOLD_MICROS;
     const entryDoc: StoredDocument = {
       ...entryKey, entityType: "COST_ENTRY", companyId: entry.companyId, taskId: entry.taskId, entryId: entry.entryId, at: entry.at, provider: entry.usage.provider, modelId: entry.usage.modelId,
       tokensInput: tokens.input, tokensOutput: tokens.output, tokensCacheRead: tokens.cacheRead, tokensCacheWrite: tokens.cacheWrite, source: result.source, chargeStatus: accounting?.status ?? "estimated", reason: accounting?.status === "awaiting_usage" ? "missing_usage" : "legacy_unknown",
@@ -123,15 +154,16 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
       ...(runUsageCalls === undefined ? {} : { runUsageCalls: JSON.parse(JSON.stringify(runUsageCalls)) as JsonValue }),
       ...(runUsage === undefined ? {} : { runUsage: JSON.parse(JSON.stringify(runUsage)) as JsonValue }),
       ...(entry.usageGranularity === undefined ? {} : { usageGranularity: entry.usageGranularity }),
+      ...heldEntryFields(heldMicros),
       ...(result.cost === null ? {} : { micros: result.cost.micros, currency: result.cost.currency }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(at.getTime() / 1000) + ENTRY_KEPT_SECONDS,
     };
     const usdMicros = result.cost !== null && result.cost.currency === "USD" ? result.cost.micros : 0;
     const today = utcDayOf(at);
-    // With holds: the booked dollars join the day's load, less what they draw from the task's own hold (that part was on the load already). Without: the row is written as it always was.
-    const drawn = deps.holds === undefined ? undefined : await deps.holds.drawdown({ companyId: entry.companyId, taskId: entry.taskId, total, usdMicros });
+    // With holds: the booked dollars (and the unknown calls' hold) join the day's load, less what they draw from the task's own hold (that part was on the load already). Without: the row is written as it always was.
+    const drawn = deps.holds === undefined ? undefined : await deps.holds.drawdown({ companyId: entry.companyId, taskId: entry.taskId, total, usdMicros: usdMicros + heldMicros });
     const drawnToday = drawn?.day !== undefined && drawn.day.day === today ? drawn.day.micros : 0;
     const loadOps: UpdateOp[] = drawn === undefined ? [] : [
-      { op: "add", path: ["loadMicros"], amount: usdMicros - drawnToday },
+      { op: "add", path: ["loadMicros"], amount: usdMicros + heldMicros - drawnToday },
       ...(drawnToday > 0 ? [{ op: "add" as const, path: ["reservedMicros"] as const, amount: -drawnToday }] : []),
     ];
     const otherDay: TransactItem[] = drawn?.day !== undefined && drawn.day.day !== today && drawn.day.micros > 0
@@ -151,6 +183,7 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
           { op: "add", path: ["tokensInput"], amount: tokens.input }, { op: "add", path: ["tokensOutput"], amount: tokens.output },
           { op: "add", path: ["tokensCacheRead"], amount: tokens.cacheRead }, { op: "add", path: ["tokensCacheWrite"], amount: tokens.cacheWrite },
           { op: "add", path: ["revision"], amount: 1 }, { op: "add", path: ["entries"], amount: calls }, { op: "add", path: ["unpricedEntries"], amount: adds ? 0 : calls },
+          ...(heldUnknown > 0 ? [{ op: "add" as const, path: ["heldUnknownEntries"] as const, amount: heldUnknown }, { op: "add" as const, path: ["heldUnknownMicros"] as const, amount: heldMicros }] : []),
           ...(accounting === undefined ? [] : [{ op: "add" as const, path: ["provisionalCalls"] as const, amount: calls }]), { op: "set", path: ["updatedAt"], value: at.toISOString() },
         ],
         // The total's currency was read above: the update holds only while it is still what that read saw.
@@ -162,7 +195,7 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
         ops: [
           { op: "setIfAbsent", path: ["entityType"], value: "COST_DAY" }, { op: "setIfAbsent", path: ["companyId"], value: entry.companyId }, { op: "setIfAbsent", path: ["day"], value: today },
           { op: "add", path: ["usdMicros"], amount: usdMicros },
-          { op: "add", path: ["entries"], amount: calls }, { op: "add", path: ["uncountedEntries"], amount: result.cost !== null && result.cost.currency === "USD" ? 0 : calls },
+          { op: "add", path: ["entries"], amount: calls }, ...noFigureOps(result.cost, heldUnknown, calls),
           ...loadOps,
         ],
       },
@@ -193,9 +226,10 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
 }
 
 /** The total as dollars when it is in dollars; undefined for another currency (a surface then shows the currency, not a wrong "$"). */
-export function costUsdOf(cost: Pick<TaskCost, "micros" | "currency">): number | undefined {
+export function costUsdOf(cost: Pick<TaskCost, "micros" | "currency" | "heldUnknownMicros">): number | undefined {
   if (cost.currency !== undefined && cost.currency !== "USD") return undefined;
-  return cost.micros / 1_000_000;
+  // The unpriced calls counted at the unknown-call hold are in it (an estimate: the caller's "N calls not priced" says so), the same figure the admission holds the task's cap to.
+  return (cost.micros + (cost.heldUnknownMicros ?? 0)) / 1_000_000;
 }
 
 /** A cost as a person reads it: "$1.23", or "$1.23 so far, N calls not priced" when some call has no price. */
@@ -215,7 +249,7 @@ export function taskCostFromTotal(taskId: string, total: StoredDocument | undefi
     ...(typeof total["provisionalCalls"] === "number" ? { provisionalCalls: number("provisionalCalls") } : {}),
     taskId, currency: typeof total["currency"] === "string" ? total["currency"] : undefined, micros: number("micros"),
     tokens: { input: number("tokensInput"), output: number("tokensOutput"), cacheRead: number("tokensCacheRead"), cacheWrite: number("tokensCacheWrite") },
-    entries: number("entries"), unpricedEntries: number("unpricedEntries"), ...(typeof total["updatedAt"] === "string" ? { updatedAt: total["updatedAt"] } : {}),
+    entries: number("entries"), unpricedEntries: number("unpricedEntries"), ...(number("heldUnknownEntries") > 0 ? { heldUnknownEntries: number("heldUnknownEntries"), heldUnknownMicros: number("heldUnknownMicros") } : {}), ...(typeof total["updatedAt"] === "string" ? { updatedAt: total["updatedAt"] } : {}),
   };
 }
 
