@@ -256,7 +256,7 @@ export const DeveloperTaskViewSchema = z.object({
    * Plan 6, Task 14 (version 2 only, full reads only, and only for a client that sends `x-agentx-task-view: 2`): what GitHub says about each pull request of the task,
    * as merge tracking last read it. The merge claim is the broker's own and is never part of the view.
    */
-  mergeTracking: z.array(MergeTrackingItemSchema.omit({ mergeClaim: true })).max(32).optional(),
+  mergeTracking: z.array(MergeTrackingItemSchema.omit({ mergeClaim: true, readyHold: true })).max(32).optional(),
   /**
    * Plan 6, Task 19 (version 2 only, full reads only, and only for a client that sends `x-agentx-task-view: 2`): whether the viewer pressing Merge now would be allowed to, from what merge
    * tracking last read. Advisory: the press re-reads GitHub.

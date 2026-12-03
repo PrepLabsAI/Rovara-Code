@@ -46,6 +46,7 @@ import {
   type MergeView,
   type OrgId,
   type Principal,
+  type ReadyHold,
   type TransactItem,
   type AcceptedFindingRef,
   type WorkflowReviewReport,
@@ -89,6 +90,8 @@ export interface MergePullRequestFacts {
   branch: "up_to_date" | "behind" | "conflicted" | "unknown";
   /** GitHub itself calls the branch behind (it does so only for a base that requires up-to-date branches). */
   behindRequired: boolean;
+  /** MARK-READY: why Rovara is not taking this draft out of draft (tracking's record), said in the refusal's words instead of the general ones. */
+  readyHold?: ReadyHold | undefined;
 }
 
 export interface ReadinessWorkflow {
@@ -191,7 +194,7 @@ const noCiWordsOf = (owedWords: string | undefined): NoCiWords => ({ draft: owed
 function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own: OwnChecks, noCi: NoCiWords): string | undefined {
   if (pr.ci === "unreadable") return M.ciNotReadable;
   if (pr.ci === "required_missing") return M.requiredMissing;
-  if (pr.draft) return pr.ci === "none" ? noCi.draft : M.draft;
+  if (pr.draft) return pr.readyHold !== undefined ? M.readyHeld(pr.readyHold) : pr.ci === "none" ? noCi.draft : M.draft;
   // The hosted Merge needs a CI pass; where the repository has no CI at all, Rovara's own checks and reviews having passed on this code is the pass there is (MARK-READY round 2, owner 2026-11-30).
   if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? M.noCiNewHead : noCi.pending) : M.checks;
   return undefined;
@@ -332,7 +335,7 @@ const requesterNameOf = (task: MergeTask): string => requesterNameForWords(task.
 // ---- readiness from what tracking stored (the press and the view)
 
 export function factsFromItem(item: MergeTrackingItem, behindRequired = false): MergePullRequestFacts {
-  return { repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, state: item.state, draft: item.draft, baseBranch: item.baseBranch, ci: item.ci, branch: item.branch, behindRequired };
+  return { repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, state: item.state, draft: item.draft, baseBranch: item.baseBranch, ci: item.ci, branch: item.branch, behindRequired, ...(item.readyHold === undefined ? {} : { readyHold: item.readyHold }) };
 }
 
 /** The approval merge tracking stored for a pull request, judged by the same rules: it holds only the latest approval of a person with write access. */
@@ -683,6 +686,8 @@ async function mergeableNow(
     facts.push({
       repositoryId: entry.repositoryId, number: entry.number, headSha: status.headRevision, state: status.state, draft: status.draft, baseBranch: status.targetBranch,
       ci: ci.ci, branch: readBranch(status), behindRequired: status.mergeableState === "behind",
+      // The press refuses a held draft in the same words as the view (the hold is the stored one, and only for the head tracking read it on).
+      ...(item?.readyHold === undefined || item.headSha !== status.headRevision ? {} : { readyHold: item.readyHold }),
     });
     const approval = await approvalFromStatus(deps, { home, scope, orgId: task.orgId, status, syncedFrom: entry.syncedFrom, ciPassing: ciCountsAsPassing(ci.ci, ciMode), requesters, allowSelfApproval: settings.allowSelfApproval, permissions });
     approvals.set(key, approval);

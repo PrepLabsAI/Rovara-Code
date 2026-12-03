@@ -523,6 +523,16 @@ export const MarkedCheckEntrySchema = z.object({
 }).strict();
 export type MarkedCheckEntry = z.infer<typeof MarkedCheckEntrySchema>;
 
+/**
+ * MARK-READY: why Rovara is not taking a draft pull request out of draft itself, recorded on the tracking item so the task page can say it in plain words. `detail` is Rovara's own short wording of what GitHub said
+ * (never GitHub's text). Absent while nothing holds the pull request, and on every row written before.
+ */
+export const ReadyHoldSchema = z.object({
+  reason: z.enum(["autonomy_suggest", "autonomy_unreadable", "head_not_rovara", "mark_ready_refused"]),
+  detail: z.string().min(1).max(120).optional(),
+}).strict();
+export type ReadyHold = z.infer<typeof ReadyHoldSchema>;
+
 /** The separate item that holds what GitHub says about one pull request of a task (`DEVTASK#<taskId>` / `MERGE_TRACKING#<repositoryId>#<number>`). `decisionDigest` hashes every field but `observedAt`, `version` and itself. */
 export const MergeTrackingItemSchema = z
   .object({
@@ -559,6 +569,8 @@ export const MergeTrackingItemSchema = z
     headByRovara: z.boolean(),
     lastRovaraPushAt: InstantSchema.optional(),
     readyAt: InstantSchema.optional(),
+    /** MARK-READY: why a draft that waits for Rovara to take it out of draft is still a draft (see `ReadyHoldSchema`). Absent on every row written before. */
+    readyHold: ReadyHoldSchema.optional(),
     reviewersRequestedAt: InstantSchema.optional(),
     nudges: z.object({ count: CountSchema.max(REVIEW_NUDGES_MAX), lastAt: InstantSchema.optional() }).strict(),
     syncs: z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), count: CountSchema.max(BRANCH_SYNCS_PER_DAY_MAX) }).strict(),
@@ -691,6 +703,15 @@ export const MERGE_NOT_READY_MESSAGES = {
   draft: "The pull request is still a draft.",
   /** MARK-READY: a draft that has no CI to wait for. Rovara takes it out of draft itself once its own checks and reviews pass (not at autonomy "suggest", not while a hold applies); until then, or for good, a person may mark it ready on GitHub. */
   draftNoCi: `${NO_CI_OWN_CHECKS_WORDS} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
+  /** MARK-READY: a draft Rovara would take out of draft but a known reason holds (recorded on the tracking item). Said instead of the general words above, which stay for a draft nothing holds yet. */
+  readyHeld: (hold: ReadyHold): string => {
+    switch (hold.reason) {
+      case "autonomy_suggest": return "Rovara can't mark the pull request ready: your company's AI permission is set to suggest only. You can mark it ready on GitHub.";
+      case "autonomy_unreadable": return "Rovara can't mark the pull request ready: it couldn't read your company's AI permission just now. It will try again, or you can mark it ready on GitHub.";
+      case "head_not_rovara": return "Rovara can't mark the pull request ready: the latest commit on its branch isn't one Rovara recorded pushing. You can mark it ready on GitHub.";
+      case "mark_ready_refused": return `Rovara tried to mark the pull request ready but GitHub refused: ${hold.detail ?? "it did not say why"}. You can mark it ready on GitHub.`;
+    }
+  },
   /** MARK-READY: a ready pull request with no CI, where Merge needs a CI pass (the hosted Merge button): say what is true instead of "Checks haven't passed". */
   noCi: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews haven't all passed on the latest code, so Rovara can't merge it.`,
   /** A person pushed after Rovara's checks and reviews ran: they did not run on this code. */
