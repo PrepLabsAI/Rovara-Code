@@ -2,6 +2,7 @@
 // that follows from it and the words a blocked plan uses. This is the part of Cloud's spend.ts that the task flow reads. Budgets, approval thresholds, top-ups,
 // payers, spend requests and the pause and counter keys stay in Cloud's spend.ts (decision 41), which imports from here.
 import { z } from "zod";
+import { estimateWords } from "./money-words.js";
 
 /** A run's limit is its estimate's high end times this. */
 export const RUN_LIMIT_MULTIPLIER = 2;
@@ -12,20 +13,8 @@ export interface RunEstimateRange {
   highUsd: number;
 }
 
-/**
- * A cost estimate in the one wording every screen uses (the start box, the plan card, the "what happens next" line): "usually about $1.20, up to $2.80" (the typical task and the 9-in-10 task, owner decision 1),
- * or "about $3.00" when both are the same amount. The typical amount is rounded to the nearest cent and the up-to amount UP, so the words never promise less than the estimate. A card that knows only the up-to
- * amount says that one; it is given the typical amount whenever the task's estimate has it.
- */
-export const estimateMoneyWords = (typicalUsd: number | undefined, upToUsd: number): string => {
-  const cents = (value: number, direction: "nearest" | "up"): string => {
-    const hundredths = Math.round(value * 1e6) / 1e4;
-    return `$${((direction === "up" ? Math.ceil(hundredths) : Math.round(hundredths)) / 100).toFixed(2)}`;
-  };
-  const upTo = cents(upToUsd, "up");
-  const typical = typicalUsd === undefined ? undefined : cents(Math.min(typicalUsd, upToUsd), "nearest");
-  return typical === undefined || typical === upTo ? `about ${upTo}` : `usually about ${typical}, up to ${upTo}`;
-};
+/** The estimate words every surface says: the one function in money-words.ts ("usually about $1.20, up to $2.80"), kept under this name for the plan card and the plan one-screen. */
+export const estimateMoneyWords = estimateWords;
 
 /** The longest time an estimate of a task's duration may show, in minutes: a task that sat waiting for a person is counted as no more than this. */
 export const RUN_MINUTES_MAX = 480;

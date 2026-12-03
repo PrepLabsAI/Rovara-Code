@@ -1,6 +1,6 @@
 // Decisions D1: the pure card projector and the deterministic risk tiers. Every touchpoint row of the design becomes a card; tiers only go up; friction follows the tier; links are same-origin.
 import { describe, expect, it } from "vitest";
-import { DecisionCardSchema, DECISION_KINDS, type DecisionKind, type DecisionRisk } from "@agentx/contracts";
+import { DecisionCardSchema, DECISION_KINDS, estimateMoneyWords, estimateWords, type DecisionKind, type DecisionRisk } from "@agentx/contracts";
 import { projectDecisionCards, cardOfItem, type DecisionItem, type ItemBase } from "../../packages/broker/src/core/decisions/project.js";
 import { isInfraPath, riskTierOf } from "../../packages/broker/src/core/decisions/risk-tier.js";
 
@@ -87,7 +87,10 @@ describe("a setup ask (what Get ready needs from a person)", () => {
 describe("risk tiers are deterministic and only go up", () => {
   it("says a plan's cost in the start box's words: the whole range and the time, and one amount only when both ends are the same", () => {
     const plan = ITEMS.approve_plan as Extract<DecisionItem, { kind: "approve_plan" }>;
-    expect(cardOf({ ...plan, cost: { lowUsd: 1, highUsd: 3 } }).next.text).toBe("Builds in a few minutes, about $1.00 to $3.00, and opens a pull request.");
+    expect(cardOf({ ...plan, cost: { lowUsd: 1, highUsd: 3 } }).next.text).toBe("Builds in a few minutes, usually about $1.00, up to $3.00, and opens a pull request.");
+    // The card says the cost in the SAME words as the start box, the tools and the plan one-screen: one function (estimateWords), never a second formatting.
+    expect(cardOf({ ...plan, cost: { lowUsd: 1.234, highUsd: 2.801 } }).next.text).toBe(`Builds in a few minutes, ${estimateWords(1.234, 2.801)}, and opens a pull request.`);
+    expect(estimateMoneyWords(1.234, 2.801)).toBe(estimateWords(1.234, 2.801));
     expect(cardOf({ ...plan, cost: { lowUsd: 3, highUsd: 3, minutes: { low: 20, high: 45 } } }).next.text).toBe("Builds in about 20\u201345 minutes, about $3.00, and opens a pull request.");
     // An estimate that kept only its high end still says the one amount it has.
     expect(cardOf({ ...plan, cost: { highUsd: 3 } }).next.text).toBe("Builds in a few minutes, about $3.00, and opens a pull request.");
