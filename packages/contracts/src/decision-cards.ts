@@ -165,11 +165,30 @@ export const PlanFeatureSchema = z.object({
 }).strict();
 export type PlanFeature = z.infer<typeof PlanFeatureSchema>;
 
+/** The most plan-check points one plan card lists. */
+export const PLAN_CARD_POINTS_MAX = 6;
+/**
+ * One point the plan check left open on a coding plan's card, in plain words: what is wrong (`text`), whether it blocks (`severity`) and the claim it is about (`claimId`, and `claim` the claim's own words) when the check named one.
+ * Code reads them from the latest plan check on every read, never from a stored card; a client that does not know the member simply does not show it (the same points are also lines under "Why this needs a look").
+ */
+export const PlanCheckPointSchema = z.object({
+  text: line(300),
+  severity: z.enum(["blocking", "note"]),
+  claimId: z.string().regex(/^[1-9][0-9]{0,2}(\.[1-9][0-9]{0,2}){0,2}$/u).optional(),
+  claim: line(150).optional(),
+}).strict();
+export type PlanCheckPoint = z.infer<typeof PlanCheckPointSchema>;
+
 export const DECISION_CARD_STATUSES = ["pending", "approved", "rejected", "answered_by_rule", "expired", "cancelled"] as const;
 // The kind is any lower-case word, not the list above: a client built before a kind existed still places the card (`kind` reads as "unknown") instead of failing the whole list. The card's own check below keeps
 // `id` and `kind` together, and a server only acts on a kind it knows.
 export const DECISION_CARD_ID_PATTERN = /^[a-z][a-z0-9_]{0,39}:[A-Za-z0-9_-]{1,150}$/u;
 export const DecisionCardIdSchema = z.string().regex(DECISION_CARD_ID_PATTERN);
+
+/** The members only a coding plan's card carries, with what each says, for the card's own check. */
+const PLAN_ONLY_MEMBERS = [["runLimit", "a run limit"], ["planFeature", "a feature line"], ["needsAdmin", "who may approve it"], ["planPoints", "plan-check points"]] as const;
+const planOnlyMembers = (card: { kind: string } & Partial<Record<(typeof PLAN_ONLY_MEMBERS)[number][0], unknown>>): Array<{ member: string; what: string }> =>
+  card.kind === "approve_plan" ? [] : PLAN_ONLY_MEMBERS.filter(([member]) => card[member] !== undefined).map(([member, what]) => ({ member, what }));
 
 export const DecisionCardSchema = z
   .object({
@@ -203,6 +222,10 @@ export const DecisionCardSchema = z
     notInPlan: z.array(line(200)).min(1).max(5).optional(),
     /** A coding plan's card only (lead 4, PCF): the task's feature, in one line, and whether this person may change it. Not part of the card's digest: changing the feature never makes a card stale. */
     planFeature: PlanFeatureSchema.optional(),
+    /** A coding plan's card only: the plan's up-to figure is above the amount a company owner or admin alone may approve, and `viewerMay` is whether the person the card is drawn for is one. A card with `viewerMay: false` carries no Approve. Absent: any approver may approve. */
+    needsAdmin: z.object({ viewerMay: z.boolean() }).strict().optional(),
+    /** A coding plan's card only: the points the plan check left open, blocking ones first (`PlanCheckPointSchema`). Absent when it left none. */
+    planPoints: z.array(PlanCheckPointSchema).min(1).max(PLAN_CARD_POINTS_MAX).optional(),
     rejectReasons: z.array(DecisionRejectReasonSchema).max(6),
     /** Set exactly when a standing rule answered the card (recorded in history; never for a high card). */
     answeredByRule: z.object({ ruleId: line(64), at: z.string().datetime() }).strict().optional(),
@@ -225,8 +248,7 @@ export const DecisionCardSchema = z
     if (card.risk === "high" && card.answeredByRule !== undefined) problem(["answeredByRule"], "a high-risk card is never answered by a rule");
     if ((card.status === "answered_by_rule") !== (card.answeredByRule !== undefined)) problem(["answeredByRule"], "answeredByRule is there exactly when a rule answered the card");
     if (card.status !== "pending" && card.actions.length > 0) problem(["actions"], "an answered card has no actions");
-    if (card.runLimit !== undefined && card.kind !== "approve_plan") problem(["runLimit"], "only a coding plan's card carries a run limit");
-    if (card.planFeature !== undefined && card.kind !== "approve_plan") problem(["planFeature"], "only a coding plan's card carries a feature line");
+    planOnlyMembers(card).forEach(({ member, what }) => problem([member], `only a coding plan's card carries ${what}`));
     if (card.actions.some((action) => action.kind === "reject") && card.rejectReasons.length === 0) problem(["rejectReasons"], "a card that can be rejected lists its reject reasons");
     if (new Set(card.rejectReasons).size !== card.rejectReasons.length) problem(["rejectReasons"], "reject reasons are unique");
   });

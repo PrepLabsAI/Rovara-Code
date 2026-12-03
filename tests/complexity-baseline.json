@@ -608,7 +608,7 @@
     "packages/contracts/src/code-identifiers.ts": 29,
     "packages/contracts/src/comment-commands.ts": 14,
     "packages/contracts/src/connectors-node.ts": 2,
-    "packages/contracts/src/decision-cards.ts": 7,
+    "packages/contracts/src/decision-cards.ts": 3,
     "packages/contracts/src/design-review-block.ts": 18,
     "packages/contracts/src/design-review-state.ts": 2,
     "packages/contracts/src/developer-tasks-node.ts": 12,

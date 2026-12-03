@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  PLAN_NEEDS_ADMIN_WORDS, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
+  PLAN_NEEDS_ADMIN_WORDS, DecisionCardSchema, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
   type AdapterRegistry, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -1099,6 +1099,13 @@ describe("a plan above $25 says so on its card (owner decision 2026-12-03)", () 
     const card = projectDecisionCards([item as never]).cards[0]!;
     expect(JSON.stringify(card)).toContain("A company owner or admin");
     expect(card.actions.map((action) => action.kind)).not.toContain("approve");
+    // The card JSON the web app receives carries it too, so a viewer who may not approve looks different from one who may before the server refuses.
+    expect(card.needsAdmin).toEqual({ viewerMay: false });
+    expect(DecisionCardSchema.safeParse(card).success).toBe(true);
+    const mayView = await planWorld(25.5);
+    mayView.memberships.set("dev-a", { companyId: ORG, role: "admin" });
+    expect(projectDecisionCards([(await mayView.plan())! as never]).cards[0]!.needsAdmin).toEqual({ viewerMay: true });
+    expect(projectDecisionCards([(await low.plan())! as never]).cards[0]).not.toHaveProperty("needsAdmin");
   });
 
   it("through the deployed gate: a plain member is refused in words and nothing is decided; a company admin approves", async () => {

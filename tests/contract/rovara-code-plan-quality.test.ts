@@ -26,7 +26,7 @@ const BUILD_GUIDANCE = [
   "Run the plan's checks and the repository's own test command before you finish.",
 ].join("\n");
 
-const CRITIC_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires.";
+const CRITIC_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires (when the change only edits documentation or other files that are not code, a CI check the plan leaves out is a note, never blocking: the repository's CI runs on the pull request anyway, and the plan's own checks must still prove each claim of the plan).";
 
 describe("the guidance Rovara Code version 2 is given", () => {
   it("pins the planner's, the builder's and the plan critic's text", () => {
