@@ -3,7 +3,8 @@ import type { Context } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
 import { modelNotAllowedFromMarker } from "../../packages/model-runtime/src/budget.js";
-import { RUN_PRICE_REFUSED_CODE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, runPriceRefusedBody } from "../../packages/model-runtime/src/provider-failure.js";
+import { RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, RUN_PRICE_ROSE_SIGNAL } from "@agentx/contracts";
+import { RUN_PRICE_REFUSED_CODE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, runPriceRefusedBody, runPriceRoseBody } from "../../packages/model-runtime/src/provider-failure.js";
 import { failedTurn } from "../../packages/worker/src/session-events.js";
 import { sanitizeModelCallEvent } from "../../packages/worker/src/model-call-monitor.js";
 import { modelCallView } from "../../packages/broker/src/developer/model-call-view.js";
@@ -170,5 +171,49 @@ describe("the task flow blocks the step with the plain reason and waits for Retr
     expect(task.workflow.state).toBe("BLOCKED");
     expect(task.workflow.blockReason).toContain("Extra.");
     expect(task.workflow.blockReason).not.toBe(SENTENCE);
+  });
+});
+
+// PRICING-REVIEW-1202 PR2: a mid-run price rise (the model's rate is above the run's signed ceiling) is the same stop with its own sentence. The gateway adds `error.reason: "price_rose"` to the same 409 (additive).
+describe("a mid-run price rise has its own words", () => {
+  const rose = (status = 409) => refused(status, { type: "run_price_authorization_required", message: "AI source or price changed; pause this run for fresh authorization.", reason: RUN_PRICE_ROSE_REASON });
+  const roseFailed = { type: "message_end", message: { role: "assistant", stopReason: "error", provider: "anthropic", errorMessage: RUN_PRICE_ROSE_MESSAGE } };
+
+  it("the sentence says the price went up, and the reason word is the gateway's", () => {
+    expect(RUN_PRICE_ROSE_MESSAGE).toBe("The AI price for this model went up while the task was running. Start the step again to approve the new price.");
+    expect(RUN_PRICE_ROSE_REASON).toBe("price_rose");
+  });
+
+  it("the call ends at once, once, with the price-rise sentence; the general refusal keeps its own", async () => {
+    const stop = await runCall(() => rose(), { providerRetries: 2 });
+    expect(stop.calls()).toBe(1);
+    expect(stop.message.errorMessage).toBe(RUN_PRICE_ROSE_MESSAGE);
+    expect(isRetryableAssistantError(stop.message)).toBe(false);
+    expect((await runCall(() => refused(), { providerRetries: 2 })).message.errorMessage).toBe(SENTENCE);
+    expect(modelNotAllowedFromMarker(RUN_PRICE_ROSE_MESSAGE)?.text).toBe(RUN_PRICE_ROSE_MESSAGE);
+  });
+
+  it("is told by the reason on the refusal only: another reason, another status or no route is not the price rise", async () => {
+    expect(runPriceRoseBody(409, JSON.stringify({ error: { type: RUN_PRICE_REFUSED_CODE, reason: "price_rose" } }))).toBe(true);
+    for (const [status, body] of [[409, { error: { type: RUN_PRICE_REFUSED_CODE, reason: "other" } }], [409, { error: { type: RUN_PRICE_REFUSED_CODE } }], [400, { error: { type: RUN_PRICE_REFUSED_CODE, reason: "price_rose" } }], [409, { error: { type: "x", reason: "price_rose" } }]] as const) {
+      expect(runPriceRoseBody(status, JSON.stringify(body)), JSON.stringify(body)).toBe(false);
+    }
+    expect(runPriceRoseBody(409, "not json")).toBe(false);
+    expect((await runCall(() => rose(), { route: false })).message.errorMessage).not.toBe(RUN_PRICE_ROSE_MESSAGE);
+  });
+
+  it("the worker notes it under its own signal, the task page shows its sentence, and the monitored error is the plain sentence", () => {
+    expect(sanitizeModelCallEvent(roseFailed, 1)).toEqual({ modelCall: { outcome: "failed", class: "request-rejected", signal: RUN_PRICE_ROSE_SIGNAL, attempt: 1, provider: "anthropic", status: 409 } });
+    expect(modelCallView(sanitizeModelCallEvent(roseFailed, 1))).toEqual({ kind: "error", text: RUN_PRICE_ROSE_MESSAGE });
+    expect(failedTurn({ stopReason: "error", errorMessage: RUN_PRICE_ROSE_MESSAGE, provider: "anthropic" }, { note: sanitizeModelCallEvent(roseFailed, 3)?.modelCall })?.message).toBe(`MODEL_NOT_ALLOWED: ${RUN_PRICE_ROSE_MESSAGE}`);
+    expect(modelCallView({ modelCall: { outcome: "failed", class: "request-rejected", signal: RUN_PRICE_ROSE_SIGNAL, attempt: 1, provider: "anthropic", status: 400 } })?.text).not.toBe(RUN_PRICE_ROSE_MESSAGE);
+  });
+
+  it("a FAILED run with the price-rise refusal blocks the step with its sentence and waits for Retry", async () => {
+    const w = await taskWorld();
+    await toDesignPhase(w);
+    const job = await nextJob(w);
+    await finish(w, job.operation, undefined, "FAILED", `MODEL_NOT_ALLOWED: ${RUN_PRICE_ROSE_MESSAGE}`);
+    expect((await taskOf(w)).workflow).toMatchObject({ state: "BLOCKED", blockReason: RUN_PRICE_ROSE_MESSAGE });
   });
 });
