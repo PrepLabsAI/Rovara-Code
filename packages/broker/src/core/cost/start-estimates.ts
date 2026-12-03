@@ -10,14 +10,15 @@ export const DEFAULT_PROFILE_VERSION = "token-profile-v1";
 export interface PreviewContext { expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
 const digest = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
-/** How sure the figure is: a default is low; a project's own history is medium, and high once it has the full window. */
-const confidenceOf = (estimate: TaskEstimate): EstimateBasis["confidence"] => estimate.basis.kind === "default" || estimate.basis.samples < 5 ? "low" : estimate.basis.samples < 20 ? "medium" : "high";
+/** How sure the figure is: a default is low; a project's own history is medium, and high once it has the full window; the install's pooled history is never better than medium (it is not this project's own). */
+const confidenceOf = (estimate: TaskEstimate): EstimateBasis["confidence"] => estimate.basis.kind === "default" || estimate.basis.samples < 5 ? "low" : estimate.basis.kind === "install" || estimate.basis.samples < 20 ? "medium" : "high";
 /** Typical is the median and up to the 90th percentile of the profile it prices (owner decision 1), whichever profile that is. */
 const INTERVAL = av({ lowQuantile: 0.5, highQuantile: 0.9, targetCoverage: 0.9, observedCoverage: un, validationSamples: 0 });
 export function basisOf(estimate: TaskEstimate): EstimateBasis {
- const history = estimate.basis.kind === "history";
+ const history = estimate.basis.kind !== "default";
+ // The quote's "blended" is the install's pooled token history (neither this project's own nor the defaults).
  return {
-  kind: estimate.basis.kind, defaultVersion: history ? { state: "unavailable", reason: "not_applicable" } : av(DEFAULT_PROFILE_VERSION), samples: estimate.basis.samples, effectiveSamples: history ? estimate.basis.samples : 0,
+  kind: estimate.basis.kind === "install" ? "blended" : estimate.basis.kind, defaultVersion: history ? { state: "unavailable", reason: "not_applicable" } : av(DEFAULT_PROFILE_VERSION), samples: estimate.basis.samples, effectiveSamples: history ? estimate.basis.samples : 0,
   newestSampleAt: estimate.basis.newestSampleAt === undefined ? un : av(estimate.basis.newestSampleAt), modelPriced: estimate.modelPriced, confidence: confidenceOf(estimate), interval: INTERVAL,
  };
 }
@@ -31,7 +32,7 @@ export function tickedOptions(comparison: { selectedPath: string; options: Reado
  return Object.fromEntries(stages.filter((stage) => stage.optional && stage.included).map((stage) => [stage.stage, true]));
 }
 /** Read-only capabilities by construction: no admission, writable store or model transport. */
-export async function startEstimates(deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project: string; request: PreviewRequestV2; asOf: string; context: PreviewContext }): Promise<Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] }> {
+export async function startEstimates(deps: { store: Pick<DocumentStore, "query"> & Partial<Pick<DocumentStore, "queryIndex">> }, input: { orgId: OrgId; project: string; request: PreviewRequestV2; asOf: string; context: PreviewContext }): Promise<Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] }> {
  const { orgId, project, request, asOf, context } = input;
  const options: PathQuote[] = [];
  for (const path of ["QUICK", "FULL"] as const) {

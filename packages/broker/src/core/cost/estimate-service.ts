@@ -32,8 +32,8 @@ export interface StageEstimate {
   price: QuoteField<QuotePrice>;
 }
 
-/** Where the profiles came from. `history` carries the project's completed-task count and the newest one. */
-export interface ProfileBasis { kind: "default" | "history"; samples: number; newestSampleAt?: string | undefined }
+/** Where the profiles came from. `history` carries the project's completed-task count and the newest one; `install` the count of the install's own tasks (every project and company, tokens only, no time). */
+export interface ProfileBasis { kind: "default" | "history" | "install"; samples: number; newestSampleAt?: string | undefined }
 
 export interface TaskEstimate {
   path: ProfilePath;

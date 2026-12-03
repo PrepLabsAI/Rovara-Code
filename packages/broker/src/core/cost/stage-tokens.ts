@@ -1,7 +1,7 @@
 // What a finished task really used, in tokens, by kind of model call (pricing review 2026-12-02, section 4.2 step 3, PR 11). Read from the gateway's own per-call receipts (the `usage-charge:` rows of the task's cost
 // partition), never from a worker's claim and never re-priced: tokens are what carries over from one model to another, dollars are not. `recordRunCost` keeps the result on the task's RUN_COST row, and
 // `calibration.ts` turns the project's newest completed rows into the profiles the estimate service prices.
-import { chargeValue, parseChargeReceiptV1, type DocumentStore, type JsonValue, type OrgId } from "@agentx/contracts";
+import { ROVARA_CODE_AGENT_ID, WORKFLOW_DISPATCH_DUE_INDEX, canonicalInstant, chargeValue, parseChargeReceiptV1, type AgentId, type DocumentStore, type JsonValue, type OrgId } from "@agentx/contracts";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { costPartition } from "./ledger.js";
 import { CALL_STAGES, type CallStage, type TokenProfile } from "./token-profile.js";
@@ -76,6 +76,19 @@ export async function calibrationFields(deps: Parameters<typeof taskStageTokens>
   } catch { return {}; }
 }
 
-/** The attributes a RUN_COST row carries for calibration: both or neither (a row that says completed without its tokens, or tokens without completed, is never written). */
-export const calibrationRow = (input: { completed?: true | undefined; stageTokens?: StageTokens | undefined }): Record<string, JsonValue> =>
-  input.completed === true && input.stageTokens !== undefined ? { completed: true, stageTokens: JSON.parse(JSON.stringify(input.stageTokens)) as JsonValue } : {};
+/** The sparse-index partition holding the install's receipt-backed Rovara Code tasks of one path, every company's (`calibration.ts` reads it as the fallback tier). Only the row's token counts are ever read back from it. */
+export const installSamplePartition = (path: string): string => `RUN_COST_INSTALL#${path}`;
+
+/**
+ * The attributes a RUN_COST row carries for calibration: both or neither (a row that says completed without its tokens, or tokens without completed, is never written). A calibrating row of the Rovara Code agent
+ * is also placed in the install-wide sample index (`dispatchDuePk`/`dispatchDueSk`), so a new project can borrow the install's token history until it has its own.
+ */
+export const calibrationRow = (input: { completed?: true | undefined; stageTokens?: StageTokens | undefined; path?: string | undefined; endedAt?: string | undefined; taskId?: string | undefined; agentId?: AgentId | undefined }): Record<string, JsonValue> => {
+  if (input.completed !== true || input.stageTokens === undefined) return {};
+  const row: Record<string, JsonValue> = { completed: true, stageTokens: JSON.parse(JSON.stringify(input.stageTokens)) as JsonValue };
+  if (input.path !== undefined && input.endedAt !== undefined && input.taskId !== undefined && (input.agentId ?? ROVARA_CODE_AGENT_ID) === ROVARA_CODE_AGENT_ID) {
+    row[WORKFLOW_DISPATCH_DUE_INDEX.partitionKey] = installSamplePartition(input.path);
+    row[WORKFLOW_DISPATCH_DUE_INDEX.sortKey] = `${canonicalInstant(input.endedAt)}#${input.taskId}`;
+  }
+  return row;
+};

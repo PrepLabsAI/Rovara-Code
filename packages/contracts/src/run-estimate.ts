@@ -98,4 +98,10 @@ export const DEFAULT_PLANNING_LIMIT_USD = { QUICK: 2, FULL: 6 } as const;
 /** Estimates come from the last `ESTIMATE_HISTORY_SIZE` runs once there are `ESTIMATE_MIN_SAMPLES` of them. */
 export const ESTIMATE_HISTORY_SIZE = 20;
 export const ESTIMATE_MIN_SAMPLES = 5;
+/**
+ * The fallback between a project's own history and the default profiles: the install's receipt-backed tasks of the same path, across every project and company, in TOKENS only. It needs more tasks than a
+ * project's own (a wider pool says less about this project) and reads a wider window (`ESTIMATE_INSTALL_HISTORY_SIZE` newest).
+ */
+export const ESTIMATE_INSTALL_MIN_SAMPLES = 10;
+export const ESTIMATE_INSTALL_HISTORY_SIZE = 50;
 
