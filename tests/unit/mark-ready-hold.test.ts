@@ -1,7 +1,7 @@
 // MARK-READY: a draft Rovara does not take out of draft says why. The tracking pass logs which condition held it (the autonomy, a head that is not Rovara's, GitHub refusing the step) and records it on the item, and the
 // merge refusal says it in plain words. Nothing here changes what the autonomy allows: the same drafts stay drafts as before.
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_AGENT_GUARDRAILS, MERGE_NOT_READY_MESSAGES as M, agentGuardrailsKey, agentXError, type JsonValue } from "@agentx/contracts";
+import { DEFAULT_AGENT_GUARDRAILS, MERGE_NOT_READY_MESSAGES as M, ReadyHoldSchema, agentGuardrailsKey, agentXError, type JsonValue } from "@agentx/contracts";
 import { NO_CI_GRACE_MS, mergeStateOf, readMergeTracking, refusalDetailOf, registerMergeActionDecider, trackPullRequest } from "../../packages/broker/src/core/merge/index.js";
 import { mergeReadiness, type MergePullRequestFacts, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
 import { hostedAutonomy } from "../../packages/broker/src/core-host/reviewer-authority.js";
@@ -178,6 +178,11 @@ describe("GitHub refusing to mark ready is surfaced and tried again", () => {
     expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (FORBIDDEN)"))).toBe("it answered FORBIDDEN");
     expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (NOT_FOUND, FORBIDDEN)"))).toBe("it answered NOT_FOUND, FORBIDDEN");
     expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub did not take the pull request out of draft"))).toBe("it left the pull request a draft");
+    // Three long types would pass the schema's 120 characters and make the stored item unreadable: only the first is kept, and the hold still parses.
+    const long = `${"A".repeat(40)}, ${"B".repeat(40)}, ${"C".repeat(40)}`;
+    const detail = refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", `GitHub feedback read refused: thread lookup incomplete (${long})`));
+    expect(detail).toBe(`it answered ${"A".repeat(40)}`);
+    expect(ReadyHoldSchema.safeParse({ reason: "mark_ready_refused", detail }).success).toBe(true);
     expect(refusalDetailOf(agentXError("GITHUB_NOT_CONNECTED", "secret words"))).toBe("the Rovara GitHub app does not have the access it needs");
     expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "something else with a path /home/x"))).toBe("it returned an error");
   });

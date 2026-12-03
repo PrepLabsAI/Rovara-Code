@@ -610,7 +610,8 @@ export function refusalDetailOf(error: AgentXError): string {
   const status = /\bHTTP (\d{3})\b/u.exec(error.message)?.[1];
   if (status !== undefined) return `it answered HTTP ${status}`;
   const types = /\(([A-Z_]{3,40}(?:, [A-Z_]{3,40}){0,2})\)$/u.exec(error.message)?.[1];
-  if (types !== undefined) return `it answered ${types}`;
+  // The item's schema holds at most 120 characters of detail (a longer one would make the stored item unreadable): three long types keep only the first.
+  if (types !== undefined) return `it answered ${types}`.length <= 120 ? `it answered ${types}` : `it answered ${types.split(", ")[0]!}`;
   if (error.code === "GITHUB_NOT_CONNECTED") return "the Rovara GitHub app does not have the access it needs";
   if (/out of draft/u.test(error.message)) return "it left the pull request a draft";
   return "it returned an error";
