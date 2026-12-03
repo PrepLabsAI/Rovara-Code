@@ -29,6 +29,16 @@ export const ANSWER_REFUSALS_MAX = 3;
 /** What a session is told after `ANSWER_REFUSALS_MAX` refused answers: stop using the tool and answer the way the prompt describes. */
 export const ANSWER_TEXT_FALLBACK_NOTE = "The answer tool refused your last answers. Do not call it again. Write your answer as plain text, in exactly the form your instructions describe.";
 
+/**
+ * What a step with no answer tool is told when it reopens a conversation an earlier step had (Understand and Plan share one): the earlier step's answer tool (for example submit_understanding) is in the conversation's
+ * history, so the model may call it again here, where it does not exist ("Tool submit_understanding not found") and the step loses a turn. Said once, in the prompt, only to a reopened planning step.
+ */
+export const ANSWER_TOOL_ABSENT_NOTE = "Tools that earlier steps of this conversation used to deliver their answers, such as submit_understanding, are not available in this step. Do not call them. Write your answer as plain text, in exactly the form described above.";
+
+/** The note a prompt carries (with a blank line before it), or nothing: only a planning step with no answer tool of its own that reopens a conversation. */
+export const absentAnswerToolNote = (step: { hasAnswerTool: boolean; planning: boolean; reopened: boolean }): string =>
+  !step.hasAnswerTool && step.planning && step.reopened ? `\n\n${ANSWER_TOOL_ABSENT_NOTE}` : "";
+
 /** The line a prompt carries when its step has an answer tool: how to deliver the answer, and what to do when the tool cannot be used. */
 export function answerToolInstruction(toolName: string): string {
   return `Deliver your final answer by calling the ${toolName} tool once, with the answer as its arguments. Do not also write the answer as text. If the tool is not available to you, or it keeps refusing your answer, write the answer as plain text in the form described above.`;

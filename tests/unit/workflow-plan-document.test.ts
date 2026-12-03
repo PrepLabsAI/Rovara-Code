@@ -168,9 +168,30 @@ describe("parsePlanDocument", () => {
     // A line from a tab-indented file must be quotable.
     const tabbed = parsePlanDocument(cite("\treturn name;\t"), { kind: "design" });
     expect(tabbed.ok && tabbed.plan.claims[0]!.evidence).toEqual([{ kind: "code", path: "repo/app/src/a.ts", startLine: 1, endLine: 3, anchor: "\treturn name;\t" }]);
-    for (const bad of ["one\ntwo", "a\rb", "a\u0007b", "a\u007fb", "a\u0000b"]) {
+    for (const bad of ["a\u0007b", "a\u007fb", "a\u0000b", "one\u0007\ntwo"]) {
       expect(errorsOf(cite(bad))).toEqual([expect.stringMatching(/claim 1: evidence 1 anchor may not contain line breaks or control characters/)]);
     }
+  });
+
+  it("reads an anchor the planner wrote over several lines as its first line with text, and still refuses one that is only line breaks", () => {
+    const cite = (anchor: unknown) => answerOf((plan) => { plan["claims"][0]["evidence"] = [{ kind: "code", path: "repo/app/README.md", startLine: 40, endLine: 42, anchor }]; });
+    const anchorOf = (anchor: unknown): unknown => {
+      const read = parsePlanDocument(cite(anchor), { kind: "plan" });
+      return read.ok ? (read.plan.claims[0]!.evidence![0] as { anchor?: string }).anchor : errorsOf(cite(anchor));
+    };
+    // The README's last lines, quoted with their blank end: the first line is what was meant.
+    expect(anchorOf("Thanks for reading.\n\n")).toBe("Thanks for reading.");
+    expect(anchorOf("## License\nMIT\n")).toBe("## License");
+    expect(anchorOf("\n\n  \r\n## License\r\nMIT")).toBe("## License");
+    expect(anchorOf("a\rb")).toBe("a");
+    expect(anchorOf("\tindented line\nnext")).toBe("\tindented line");
+    expect(anchorOf("single line")).toBe("single line");
+    // Nothing but line breaks says nothing about the file: the schema's own refusal stands.
+    expect(anchorOf("\n\n")).toEqual([expect.stringMatching(/claim 1: evidence 1 anchor is empty/)]);
+    expect(anchorOf(" \n \n")).toEqual([expect.stringMatching(/claim 1: evidence 1 anchor is empty/)]);
+    // The 300-character limit is on the line that is kept.
+    expect(anchorOf(`${"x".repeat(300)}\nmore`)).toBe("x".repeat(300));
+    expect(anchorOf(`${"x".repeat(301)}\nmore`)).toEqual([expect.stringMatching(/anchor is too long/)]);
     const stored = planDocument({ claims: [{ id: "1", text: "A.", evidence: [{ kind: "code", path: "repo/app/src/a.ts", startLine: 1, endLine: 3, anchor: "## License" }] }] });
     expect(readCanonicalPlan(canonicalPlanJson(stored))).toEqual(stored);
   });

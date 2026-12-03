@@ -86,13 +86,23 @@ const LineSchema = z.number().int().min(1).max(10_000_000);
 
 const unique = (values: string[]) => new Set(values).size === values.length;
 
+/**
+ * A planner that quotes the lines it cites (a range ends in blank lines, or the file's last lines are the place to append to) sends an anchor with line breaks. The anchor is the FIRST cited line, so the first line
+ * that has text is what was meant: it is kept, and the citation check still has to find that exact line in the file, so nothing a wrong anchor would catch goes unchecked. An anchor with no line break is kept as written,
+ * and one that is only line breaks and spaces becomes empty, which the schema refuses. Control characters other than line breaks are still refused.
+ */
+export function singleLineAnchor(value: string): string {
+  if (!/[\r\n]/u.test(value)) return value;
+  return value.split(/\r\n|\r|\n/u).find((line) => line.trim() !== "") ?? "";
+}
+
 const CodeEvidenceSchema = z.object({
   kind: z.literal("code"),
   path: RelativeWorkspacePathSchema,
   startLine: LineSchema,
   endLine: LineSchema,
   /** One exact line of the file; the worker uses it to correct the line numbers before the plan is posted. */
-  anchor: z.string().min(1).max(300).refine((value) => !hasControlCharacter(value.replaceAll("\t", "")), { error: "may not contain line breaks or control characters (a tab is allowed)" }).optional(),
+  anchor: z.string().transform(singleLineAnchor).pipe(z.string().min(1).max(300).refine((value) => !hasControlCharacter(value.replaceAll("\t", "")), { error: "may not contain line breaks or control characters (a tab is allowed)" })).optional(),
   note: text(200).optional(),
 }).strict().superRefine((value, context) => {
   if (value.endLine < value.startLine) context.addIssue({ code: "custom", path: ["endLine"], message: "comes before startLine" });

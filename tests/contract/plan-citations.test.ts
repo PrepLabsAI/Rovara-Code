@@ -2,7 +2,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PLAN_DOCUMENT_INFO_STRING, type PlanDocument } from "@agentx/contracts";
+import { PLAN_DOCUMENT_INFO_STRING, parsePlanDocument, type PlanDocument } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 import { checkCodeCitations, citedFileReader, withCorrectedRanges, type CitedFile } from "../../packages/worker/src/plan-citations.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
@@ -41,6 +41,20 @@ describe("checkCodeCitations", () => {
     expect((await check(cite({ startLine: 1, endLine: 3, anchor: "beta" }), files)).issues).toEqual([]);
     expect((await check(cite({ startLine: 1, endLine: 3, anchor: "gamma \t" }), files)).issues).toEqual([]);
     expect((await check(cite({ startLine: 1, endLine: 3, anchor: " beta" }), files)).issues).toEqual([expect.stringContaining("the anchor line is not in the file")]);
+  });
+
+  it("checks the first line of an anchor the planner wrote over several lines, as the answer's reader reads it", async () => {
+    // The README's last lines quoted with their blank end: the reader keeps the first line with text, and the file is still searched for that exact line.
+    const files = { "repo/app/README.md": ["# App", "", "## License", "MIT", ""] };
+    const answer = (anchor: string) => planAnswer(planDocument({ claims: [{ id: "1", text: "Append a line to README.md.", evidence: [{ kind: "code", path: "repo/app/README.md", startLine: 3, endLine: 5, anchor }] }], decisions: [] }));
+    const read = parsePlanDocument(answer("## License\nMIT\n\n"), { kind: "plan" });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect((await check(read.plan, files)).issues).toEqual([]);
+    // A multi-line anchor whose first line is not in the file is still caught.
+    const wrong = parsePlanDocument(answer("## Licence\nMIT\n"), { kind: "plan" });
+    expect(wrong.ok).toBe(true);
+    if (wrong.ok) expect((await check(wrong.plan, files)).issues).toEqual([expect.stringContaining("the anchor line is not in the file")]);
   });
 
   it("cuts an end past the last line to it, and asks again for a start past it", async () => {

@@ -20,7 +20,7 @@ import { PLAN_CRITIQUE_ARTIFACT, settlePlanCritique } from "./plan-critic.js";
 import { createReviewSessionOpener, designReviewBindingOf, reviewFileToolsOf, runDesignReviewOperation, type DesignReviewDependencies } from "./design-review-sessions.js";
 import { checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
 import { UNDERSTAND_DEADLINE_MS, settleUnderstanding } from "./understand.js";
-import { answerToolInstruction, createAnswerChannel, structuredAnswersEnabled } from "./structured-answer.js";
+import { absentAnswerToolNote, answerToolInstruction, createAnswerChannel, structuredAnswersEnabled } from "./structured-answer.js";
 import { planCritiqueAnswerSpec, understandAnswerSpec } from "./structured-answer-specs.js";
 import {
   createDevcontainerCli,
@@ -1008,7 +1008,8 @@ async function runTask(
     if (knowledgeStep !== undefined) await emit("progress", { [KNOWLEDGE_USE_REPORT_FIELD]: knowledgeStep.useReport() }).catch(() => undefined);
     const memorySection = [knowledgeBlock === "" ? learned.section : knowledgeBlock, wiki?.block ?? ""].filter((part) => part !== "").join("\n\n");
     const taskPrompt = withLearnedBlock(ownerRedirectPrompt(invocation.payload.prompt, invocation.payload.ownerRedirect, payloadMode === "IMPLEMENT" ? "IMPLEMENT" : undefined, dependencies.cancellationController, invocation.operationId), memorySection)
-      + (answerSpec === undefined ? "" : `\n\n${answerToolInstruction(answerSpec.name)}`);
+      + (answerSpec === undefined ? "" : `\n\n${answerToolInstruction(answerSpec.name)}`)
+      + absentAnswerToolNote({ hasAnswerTool: answerSpec !== undefined, planning, reopened: registered !== undefined });
     let outcome: TaskUsageOutcome = "FAILED";
     let taskResult: TaskInvocationResult | undefined;
     let workflowDependenciesResult: WorkflowDependencyResult | undefined;
