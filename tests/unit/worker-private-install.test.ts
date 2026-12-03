@@ -633,6 +633,26 @@ describe("npmjs.com beside GitHub Packages", () => {
     expect(h.calls).toEqual([]);
   });
 
+  // MUTANT H2: a repository's derived .npmrc gets every host of the step, not only the hosts that repository needs.
+  it("in a two-repository step, the derived .npmrc of the repository that names only GitHub Packages carries GitHub's token line alone", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rovara-private-install-")));
+    for (const [name, files] of [["gh", { "package-lock.json": LOCK_WITH_HOST, ".npmrc": "engine-strict=true\n" }], ["np", { "package-lock.json": NPM_LOCK }]] as const) {
+      const repo = join(root, "repo", name);
+      await mkdir(repo, { recursive: true });
+      await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", repo], { env: gitEnv });
+      for (const [file, text] of Object.entries(files)) await writeFile(join(repo, file), text);
+      await execFileAsync("git", ["-C", repo, "add", "-A"], { env: gitEnv });
+      await execFileAsync("git", ["-C", repo, "commit", "--quiet", "-m", "init"], { env: gitEnv });
+    }
+    const files: Record<string, string> = {};
+    const h = await harness(root, { async onRun(context) { for (const name of await readdir(context.secretsDirectory)) files[name] = await readFile(join(context.secretsDirectory, name), "utf8"); return ok; } });
+    const result = await h.run({ registries: both(), repositories: [{ name: "gh", path: "repo/gh" }, { name: "np", path: "repo/np" }], options: { provider: provider([]) } });
+    expect((result.privateInstall ?? []).map((entry) => entry.outcome)).toEqual(["installed", "installed"]);
+    const derived = Object.entries(files).filter(([name]) => name.endsWith(".npmrc")).map(([, text]) => redact(text));
+    expect(derived).toHaveLength(1);
+    expect(derived[0]!.split("\n").filter((line) => line.includes("_authToken"))).toEqual(["//npm.pkg.github.com/:_authToken=<GITHUB>"]);
+  });
+
   // MUTANT Y2: the yarn 1 guard is not called (or only when the repository itself names npmjs.com): the npmjs.com token would go to pkg.com.
   it("yarn 1: a yarn.lock address at a host inside yarn's alias address (pkg.com) is refused before any token is fetched, while the company holds an npmjs.com token", async () => {
     const trap = '# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  version "1.0.0"\n  resolved "https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"\n"@acme/y@^1":\n  resolved "https://npm.pkg.github.com/download/@acme/y/1.0.0/abc"\n';
