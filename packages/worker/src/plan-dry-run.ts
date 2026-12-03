@@ -6,7 +6,7 @@ import {
   type PlanDryRunClass, type PlanDryRunReport, type PlanDryRunUnavailableReason,
 } from "@agentx/contracts";
 import { ROVARA_CREATED_LABEL, ROVARA_RUN_LABEL, createProcessDockerCli, type DockerCli } from "@agentx/verifier";
-import { awkFileOperands } from "./plan-dry-run-awk.js";
+import { awkFileOperands, awkWroteDiagnostic } from "./plan-dry-run-awk.js";
 import { materializeBaseSource } from "./baseline-source-export.js";
 import type { CandidateRepositoryInput } from "./verification/candidate.js";
 import { workflowE2EApplicationRuntimeConfig } from "./workflow-e2e-application-runtime.js";
@@ -103,17 +103,22 @@ export function grepFileOperands(args: readonly string[]): string[] {
   return files.filter((file) => file !== "-");
 }
 
-/** What an exit code says about a check, from the program and the code alone (the output is never looked at). */
-export function classifyDryRunExit(executable: string, exitCode: number, options: { builtinFileCheck?: boolean } = {}): PlanDryRunClass {
+/**
+ * What an exit code says about a check, from the program and the code alone (the output is never looked at), with one exception: awk. A program awk cannot parse exits 2 in mawk but 1 in gawk,
+ * which is also its "no match" status, so the exit code cannot tell a broken program from a failed check. awk's own diagnostic can (`options.awkDiagnostic`, from `awkWroteDiagnostic`: only
+ * that one yes or no leaves the caller; the text itself is never kept).
+ */
+export function classifyDryRunExit(executable: string, exitCode: number, options: { builtinFileCheck?: boolean; awkDiagnostic?: boolean } = {}): PlanDryRunClass {
   if (exitCode === 0) return "passed";
   // Docker's own failure to start or find the program (125 to 127) and a signal (128 and up: killed, out of memory): nothing was learned.
   if (exitCode === 125) return "not-run";
   if (exitCode === 126 || exitCode === 127 || exitCode >= 128) return "broken";
   // A built-in file check says what its exit code means (a file that is not there fails it), so a missing file on the unchanged code is a check that failed, not one that is broken.
   if (options.builtinFileCheck === true) return "failed";
-  // A usage error of grep, a shell or test (2) says nothing about the code either; nor does awk's 2, which is its exit for a program it cannot parse (a missing file also exits 2 in some awks, but a base file a check reads is there).
   const name = executable.slice(executable.lastIndexOf("/") + 1);
-  if (exitCode >= 2 && (GREP_LIKE.has(name) || SHELLS.has(name) || TEST_LIKE.has(name) || AWK_LIKE.has(name))) return "broken";
+  if (AWK_LIKE.has(name)) return options.awkDiagnostic === true ? "broken" : "failed";
+  // A usage error of grep, a shell or test (2) says nothing about the code either.
+  if (exitCode >= 2 && (GREP_LIKE.has(name) || SHELLS.has(name) || TEST_LIKE.has(name))) return "broken";
   return "failed";
 }
 
@@ -261,7 +266,7 @@ async function runOne(input: { docker: DockerCli; config: { executorImage: strin
   }
   const name = `rovara-plan-dry-${input.runId}-${input.index}`;
   const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.config.executorImage, source: input.source, repositoryPath: input.repositoryPath, cwd, executable, args });
-  let result: { code: number };
+  let result: { code: number; stderr: string };
   try {
     result = await input.docker.run(dockerArgs, { signal: input.signal, timeoutMs: input.timeoutMs });
   } catch {
@@ -271,6 +276,6 @@ async function runOne(input: { docker: DockerCli; config: { executorImage: strin
   if (result.code === 124 || result.code === 130) await input.docker.run(["rm", "-f", name], { signal: new AbortController().signal, timeoutMs: REMOVE_TIMEOUT_MS }).catch(() => undefined);
   if (result.code === 130) return "not-run";
   if (result.code === 124) return "timeout";
-  const cls = classifyDryRunExit(executable, result.code, { builtinFileCheck: builtinFileCheckOf({ executable, args }) !== undefined });
+  const cls = classifyDryRunExit(executable, result.code, { builtinFileCheck: builtinFileCheckOf({ executable, args }) !== undefined, awkDiagnostic: awkWroteDiagnostic(result.stderr) });
   return cls === "not-run" ? "sandbox-failed" : cls;
 }

@@ -12,7 +12,7 @@ import {
   type PlanDryRunReport,
 } from "@agentx/contracts";
 import type { DockerCli } from "@agentx/verifier";
-import { awkFileOperands } from "../../packages/worker/src/plan-dry-run-awk.js";
+import { awkFileOperands, awkWroteDiagnostic } from "../../packages/worker/src/plan-dry-run-awk.js";
 import { classifyDryRunExit, dryRunTries, grepFileOperands, proposedChecksOfPlan, runPlanDryRun, type ProposedCheckToTry } from "../../packages/worker/src/plan-dry-run.js";
 import { materializeBaseSource } from "../../packages/worker/src/baseline-source-export.js";
 import { WorkerCancellationController, WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
@@ -68,11 +68,12 @@ function localDocker(repo: { source: () => string | undefined }, observed: Obser
       const workdir = args[args.indexOf("-w") + 1]!.replace(`/work/${REPO_PATH}`, source);
       return new Promise((resolve) => {
         let out = "";
+        let err = "";
         let settled = false;
-        const finish = (code: number) => { if (settled) return; settled = true; clearTimeout(timer); resolve({ code, stdout: out, stderr: "" }); observed.outputs.push(out); };
+        const finish = (code: number) => { if (settled) return; settled = true; clearTimeout(timer); resolve({ code, stdout: out, stderr: err }); observed.outputs.push(out + err); };
         const child = spawn(executable, commandArgs, { cwd: workdir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
         child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
-        child.stderr.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
+        child.stderr.on("data", (chunk: Buffer) => { err += chunk.toString("utf8"); });
         const timer = setTimeout(() => { child.kill("SIGKILL"); finish(124); }, opts.timeoutMs);
         const onAbort = () => { child.kill("SIGKILL"); finish(130); };
         if (opts.signal.aborted) onAbort(); else opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -119,9 +120,20 @@ const classes = (report: PlanDryRunReport) => (report.status === "COMPLETE" ? re
 
 describe("the exit code and the program say what a check result is; the output never does", () => {
   it.each([
-    ["grep", 0, "passed"], ["grep", 1, "failed"], ["grep", 2, "broken"], ["awk", 2, "broken"], ["awk", 1, "failed"], ["awk", 0, "passed"], ["sh", 2, "broken"], ["sh", 1, "failed"], ["test", 2, "broken"], ["node", 2, "failed"],
+    ["grep", 0, "passed"], ["grep", 1, "failed"], ["grep", 2, "broken"], ["awk", 2, "failed"], ["awk", 1, "failed"], ["awk", 0, "passed"], ["sh", 2, "broken"], ["sh", 1, "failed"], ["test", 2, "broken"], ["node", 2, "failed"],
     ["npm", 1, "failed"], ["anything", 126, "broken"], ["anything", 127, "broken"], ["anything", 137, "broken"], ["anything", 139, "broken"], ["anything", 125, "not-run"],
   ] as const)("%s exiting %i is %s", (executable, code, expected) => { expect(classifyDryRunExit(executable, code)).toBe(expected); });
+  it("awk is broken by its own diagnostic, not by its exit code (mawk exits 2 on a syntax error, gawk 1, which is also its no-match status)", () => {
+    expect(classifyDryRunExit("awk", 1, { awkDiagnostic: true })).toBe("broken");
+    expect(classifyDryRunExit("awk", 2, { awkDiagnostic: true })).toBe("broken");
+    expect(classifyDryRunExit("awk", 1, { awkDiagnostic: false })).toBe("failed");
+    expect(classifyDryRunExit("awk", 0, { awkDiagnostic: true })).toBe("passed");
+    expect(awkWroteDiagnostic("awk: 1: unexpected character '\\'\nawk: line 1: runaway string constant \"Beta check ...\n")).toBe(true);
+    expect(awkWroteDiagnostic("awk: cmd. line:1: END{exit $0==\\\"x\\\"?0:1}\nawk: cmd. line:1:              ^ syntax error\n")).toBe(true);
+    expect(awkWroteDiagnostic("gawk: fatal: cannot open file\n")).toBe(true);
+    expect(awkWroteDiagnostic("")).toBe(false);
+    expect(awkWroteDiagnostic("the file says awk: not a diagnostic\n")).toBe(false);
+  });
   it("looks at the program's name, not its path", () => { expect(classifyDryRunExit("./tools/grep", 2)).toBe("broken"); });
   it("a built-in file check that exits 2 (its file is not there) failed; it did not break", () => {
     expect(classifyDryRunExit("sh", 2, { builtinFileCheck: true })).toBe("failed");

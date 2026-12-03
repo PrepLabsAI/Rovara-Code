@@ -27,3 +27,9 @@ function optionOf(arg: string): "end" | "program-file" | "value" | "flag" | unde
 }
 
 const isFileOperand = (arg: string): boolean => arg !== "-" && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg);
+
+/**
+ * Whether awk's own error message is in its error output (`awk: ...`, `mawk: ...`, `gawk: ...` at the start of a line): a program it cannot parse, a runtime fatal. The program's own
+ * output does not start that way unless the planner writes it to look so, which can only make its own check read as broken.
+ */
+export const awkWroteDiagnostic = (stderr: string): boolean => /^(?:g|m)?awk: /mu.test(stderr);

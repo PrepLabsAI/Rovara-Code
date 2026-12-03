@@ -610,11 +610,11 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
     expect(finding?.ownerSentence).toContain("backslash before a quote");
   });
 
-  it("end to end: awk stops with 2 on the stored form and exits 0 on the plain form; the doubled JSON parses to the bad argument and is flagged", () => {
+  it("end to end: awk stops with a non-zero status on the stored form (2 in mawk and BSD awk, 1 in gawk) and exits 0 on the plain form; the doubled JSON parses to the bad argument and is flagged", () => {
     const folder = mkdtempSync(join(tmpdir(), "awk-quote-"));
     writeFileSync(join(folder, "README.md"), "old\nBeta check 1202.\n");
     const run = (args: string[]): number => { try { execFileSync("awk", args, { cwd: folder, stdio: "ignore" }); return 0; } catch (error) { return (error as { status: number }).status; } };
-    expect(run([doubleEscaped, "README.md"])).toBe(2);
+    expect(run([doubleEscaped, "README.md"])).not.toBe(0);
     expect(run([plain, "README.md"])).toBe(0);
     // The planner's JSON with the escape written twice: JSON.parse leaves a backslash and a quote in the argument.
     const stored = (JSON.parse('["END{exit $0==\\\\\\"x\\\\\\"?0:1}"]') as string[])[0]!;
