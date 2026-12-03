@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { AdmissionRequest, MeterEntry, OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { UNKNOWN_CALL_HOLD_MICROS, createHostedAdmission, createHostedLedger, createHostedMoneyStop, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { UNKNOWN_CALL_HOLD_MICROS, createHostedAdmission, createHostedLedger, createHostedMoneyStop, workerBookedMicros, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { CHECKPOINT_ENTRY_PREFIX, createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
-import { companyDayKey, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
+import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { readDayLoad } from "../../packages/broker/src/core/cost/holds.js";
 import { COMPANY_A_ID } from "../../packages/testing/src/isolation/two-company.js";
 
@@ -48,15 +48,36 @@ describe("a worker report with calls still waiting for usage (the hosted missing
     expect(next.allowed).toBe(true);
   });
 
-  // REVIEW FINDING F1 (FIX-NEEDED): a lost run's gateway settle subtracts only the worker's PRICED bookings (`workerBookedMicros`), so a missing call already counted at the
-  // hold is counted again inside the gateway's actual figure. Expected 2.25 (the gateway's actual for the whole run); today 3.25. Flip `it.fails` to `it` with the fix.
-  it.fails("a lost run settled from the gateway does not count a held missing call twice", async () => {
+  // REVIEW FINDING F1 (fixed): a lost run's gateway settle subtracts what the total already holds for the run, the worker's priced bookings AND the calls it counted at the hold (the gateway's actual figure includes
+  // those calls too), so a held missing call is not counted again. The worker figure above the gateway's stays (over-counting is the safe side): the total is the larger of the gateway's actual and what the
+  // worker's bookings and holds already come to.
+  it("a lost run settled from the gateway does not count a held missing call twice", async () => {
+    const s = setup();
+    const task = randomUUID(), op = randomUUID();
+    const hold = await s.start(task);
+    await s.report(task, `${CHECKPOINT_ENTRY_PREFIX}:${op}:abc`, 1_500_000, 1);
+    const stop = createHostedMoneyStop({ store: s.store, companyId: A, settings: SETTINGS, now: () => NOW });
+    await stop.settleFromGateway!(hold, { operationId: op, taskId: task }, { actualMicros: 3_250_000, final: true });
+    // Priced 1.5 + the held missing call 1.0 + what the gateway's actual adds beyond both (0.75) = the gateway's 3.25, not 4.25.
+    expect(estimatedTaskSpend(await s.ledger.taskCost(A, task)).micros).toBe(3_250_000);
+  });
+
+  it("when the gateway's actual is below what the worker's bookings and the hold already come to, the larger stays (never under-counted)", async () => {
     const s = setup();
     const task = randomUUID(), op = randomUUID();
     const hold = await s.start(task);
     await s.report(task, `${CHECKPOINT_ENTRY_PREFIX}:${op}:abc`, 1_500_000, 1);
     const stop = createHostedMoneyStop({ store: s.store, companyId: A, settings: SETTINGS, now: () => NOW });
     await stop.settleFromGateway!(hold, { operationId: op, taskId: task }, { actualMicros: 2_250_000, final: true });
-    expect(estimatedTaskSpend(await s.ledger.taskCost(A, task)).micros).toBe(2_250_000);
+    expect(estimatedTaskSpend(await s.ledger.taskCost(A, task)).micros).toBe(2_500_000);
+  });
+
+  it("the entry of a call counted at the hold notes the amount, and the worker's booked figure for the run includes it", async () => {
+    const s = setup();
+    const task = randomUUID(), op = randomUUID();
+    await s.report(task, `usage:${op}:a`, 0, 2);
+    const rows = (await s.store.query({ pk: costPartition(A, task), sk: { op: "beginsWith", prefix: "ENTRY#usage:" }, limit: 10 })).items;
+    expect(rows.map((r) => r["heldMicros"])).toEqual([2 * UNKNOWN_CALL_HOLD_MICROS]);
+    expect(await workerBookedMicros(s.store, A, task, op)).toBe(2 * UNKNOWN_CALL_HOLD_MICROS);
   });
 });

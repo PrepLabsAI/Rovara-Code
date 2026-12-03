@@ -11,6 +11,7 @@ import { COMPANY_DAY_CAP_REACHED, UNKNOWN_CALL_HOLD_MICROS, createHostedAdmissio
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 import { COMPANY, GPT, OWNER, createWorld } from "../support/second-review-world.js";
 import { costLine, costUsdOf, createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
+import { closedSessionCostUsd } from "../../packages/broker/src/core/task-flow/close-recovery-projection.js";
 import { readTaskMoney } from "../../packages/broker/src/core/cost/task-money.js";
 
 const ORG = "org_staging0000000000001" as OrgId;
@@ -179,6 +180,15 @@ describe("B4 on the task itself: its unpriced calls count at the hold, as an est
     expect(money.estimatedMicros).toEqual({ state: "available", value: 3_000_000 });
     expect(money.unpricedCalls).toEqual({ state: "available", value: 1 });
     expect(money).toMatchObject({ state: "partial", finality: "provisional" });
+  });
+
+  it("the session tile has one figure: the close-recovery writer reads the same estimate as the session summary job", async () => {
+    const s = setup();
+    await s.book("p", "m", 2_000_000);
+    await s.book("u1", "unpriced");
+    expect(await closedSessionCostUsd(s.store, ORG, TASK)).toBe(costUsdOf(await s.ledger.taskCost(ORG, TASK)));
+    expect(await closedSessionCostUsd(s.store, ORG, TASK)).toBe(3);
+    expect(await closedSessionCostUsd(s.store, ORG, "99999999-2222-4333-8444-555555555555")).toBe(0);
   });
 
   it("a task with only unpriced calls shows the held estimate, never a fabricated exact zero", async () => {

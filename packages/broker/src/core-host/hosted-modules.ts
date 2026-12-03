@@ -368,7 +368,9 @@ export async function workerBookedMicros(store: DocumentStore, companyId: string
   let sum = 0;
   for (const prefix of [`ENTRY#usage:${operationId}:`, `ENTRY#usage-checkpoint:${operationId}:`]) {
     for (const entry of await entriesUnder(store, companyId, taskId, prefix)) {
-      if (entry["entryId"] === unreportedSettleEntryId(operationId) || typeof entry["micros"] !== "number" || entry["currency"] !== "USD") continue;
+      if (entry["entryId"] === unreportedSettleEntryId(operationId)) continue;
+      // A call counted at the unknown-call hold is part of what the total holds for the run (the gateway's actual figure includes that call too).
+      if (typeof entry["micros"] !== "number" || entry["currency"] !== "USD") { sum += typeof entry["heldMicros"] === "number" && Number.isSafeInteger(entry["heldMicros"]) && entry["heldMicros"] > 0 ? entry["heldMicros"] : 0; continue; }
       sum += entry["micros"];
     }
   }
@@ -431,7 +433,7 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
       let micros = room;
       if (deps.settings !== undefined && await hasEarlierEstimate(deps.store, deps.companyId, mark)) {
         const cap = (await taskCapOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, mark.taskId)).micros;
-        micros = Math.max(room, cap - (await estimates.taskCost(deps.companyId, mark.taskId)).micros);
+        micros = Math.max(room, cap - estimatedTaskSpend(await estimates.taskCost(deps.companyId, mark.taskId)).micros);
       }
       await estimates.recordUsage({
         companyId: deps.companyId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), taskId: mark.taskId,
