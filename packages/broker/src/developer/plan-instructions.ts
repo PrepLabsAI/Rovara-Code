@@ -97,6 +97,14 @@ const PLAN_QUALITY_CLOSE = "End of plan quality guidance.";
 export const LINE_COUNT_GUIDANCE = "Count lines robustly. Never use `wc -l` to count a file's lines: it counts newline characters, so a last line without a newline is not counted (a file holding `hello` with no newline counts 0). Use `awk`, which counts a last line without a newline and needs no shell: executable `awk`, args `END{exit NR==1?0:1}` and the file (its exit status is the answer). Do not make a check depend on a trailing newline unless the task asks for one.";
 
 /**
+ * How a check's arguments are written. They are JSON strings handed to the program as they are, with no shell, so JSON's own escaping is the only escaping there is: a doubled escape reaches
+ * the program as a backslash and a quote, which awk, python and node cannot parse (the plan lint `script-escaped-quote` sends such a plan back, and the plan dry run runs awk checks).
+ * Exported so the guidance text stays pinned by a test.
+ */
+const AWK_TEXT_COMPARE = 'END{exit $0=="<text>"?0:1}';
+export const CHECK_ARGUMENT_GUIDANCE = `Each check is a program and its arguments run directly, with no shell, so write an argument exactly as the program should receive it: a whole awk, python or node program is ONE argument, with plain quotes inside it and no shell quoting. The JSON string is the only escaping: a double quote inside an argument is written as the single JSON escape (a backslash and a quote), which the program receives as a plain quote. Never escape twice: a backslash that reaches the program makes it stop with a syntax error, and the check fails correct work. For example, to compare a file's last line with a text, the awk program is the one argument ${AWK_TEXT_COMPARE} (in the JSON: ${JSON.stringify(AWK_TEXT_COMPARE)}), followed by the file.`;
+
+/**
  * Checks about which files changed. AgentX commits the coding agent's change before it runs the checks (`commitCandidateWorktree`), so `git status`, `git diff` and `git ls-files --others`
  * with no base commit always show a clean tree, and a check built on them fails correct work (the plan lint `git-worktree-state` sends such a plan back). No variable holds the base commit:
  * the planner reads the repository checked out at it, so its `git rev-parse HEAD` is the base. Exported so the guidance text stays pinned by a test.
@@ -342,7 +350,8 @@ export function planChecksInstructions(
     "- args: up to 32 arguments, each up to 1,024 characters;",
     "- timeoutSeconds: optional, a whole number up to 1800 (600 when left out);",
     `- cwd: one of these repository paths, or a folder under one: ${repositoryPaths.join(", ")}.`,
-    "Prefer simple, robust check commands (`grep -q`, `test`, `awk`) over inline scripts. If an inline script is needed, keep it to one line without backslash escapes. A check's label and arguments may not contain line breaks or other control characters.",
+    "Prefer simple, robust check commands (`grep -q`, `test`, `awk`) over inline scripts. If an inline script is needed, keep it to one line. A check's label and arguments may not contain line breaks or other control characters.",
+    CHECK_ARGUMENT_GUIDANCE,
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,
     "Checks run on the AgentX worker, which has git, python3, node and npm, and uv and uvx, plus whatever the project's setup installs.",

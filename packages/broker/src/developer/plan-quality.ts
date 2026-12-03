@@ -3,6 +3,7 @@ import {
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { planFullCharacters } from "./plan-one-screen.js";
+import { scriptEscapedQuoteLints } from "./plan-script-quotes.js";
 
 /**
  * Plan self-check rules: pure functions of a parsed coding plan and what the planner was told about the project (the
@@ -273,7 +274,7 @@ function lintOf(check: WorkflowCheck, wording: string): PlanQualityLint | undefi
   if (builtinFileCheckOf(check.command) !== undefined) return undefined;
   const commands = simpleCommands(check.command);
   // `wc -l` counts newline characters: on a file a last line without a newline is not counted.
-  const found = new Set<PlanQualityLint>([...lineCountLints(commands), ...worktreeStateLints(commands)]);
+  const found = new Set<PlanQualityLint>([...lineCountLints(commands), ...worktreeStateLints(commands), ...scriptEscapedQuoteLints(commands)]);
   const absence = ABSENCE_WORDS.test(wording);
   for (const item of commands.filter((entry) => GREPS.has(entry.executable) || entry.executable === "git grep")) {
     const { letters, patterns } = grepShape(item.args);
