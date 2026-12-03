@@ -633,6 +633,23 @@ describe("npmjs.com beside GitHub Packages", () => {
     expect(h.calls).toEqual([]);
   });
 
+  // MUTANT Y2: the yarn 1 guard is not called (or only when the repository itself names npmjs.com): the npmjs.com token would go to pkg.com.
+  it("yarn 1: a yarn.lock address at a host inside yarn's alias address (pkg.com) is refused before any token is fetched, while the company holds an npmjs.com token", async () => {
+    const trap = '# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  version "1.0.0"\n  resolved "https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"\n"@acme/y@^1":\n  resolved "https://npm.pkg.github.com/download/@acme/y/1.0.0/abc"\n';
+    const { root } = await workspace({ "yarn.lock": trap });
+    const h = await harness(root);
+    const asked: string[] = [];
+    const result = await h.run({ registries: both(), options: { provider: provider(asked) } });
+    expect(result.privateInstall?.[0]).toMatchObject({ repo: "web", manager: "yarn1", outcome: "refused_npmrc_key" });
+    expect(asked).toEqual([]);
+    expect(h.runs).toEqual([]);
+    const clean = await workspace({ "yarn.lock": trap.replace("pkg.com", "registry.yarnpkg.com") });
+    const fine = await harness(clean.root);
+    expect((await fine.run({ registries: both(), options: { provider: provider([]) } })).privateInstall?.[0]?.outcome).toBe("installed");
+    const ghOnly = await harness(root);
+    expect((await ghOnly.run({ registries: prepareRegistriesOfCompany([{ host: GITHUB, scopes: ["@acme"] }]), options: { provider: provider([]) } })).privateInstall?.[0]?.outcome).toBe("installed");
+  });
+
   it("one host's token that cannot be had records that reason for the repositories that need it; the others still install", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "rovara-private-install-")));
     for (const [name, files] of [["gh", { "package-lock.json": LOCK_WITH_HOST }], ["np", { "package-lock.json": NPM_LOCK }]] as const) {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  classifyInstallOutput, inspectRepository, installCommand, nameableKey, parseNpmrc, renderDerivedNpmrc, renderDerivedNpmrcFor, renderUserNpmrc, renderUserNpmrcFor, renderYarnrc, renderYarnrcFor, selectManager, type HeldScopes, type HostAccess,
+  classifyInstallOutput, inspectRepository, installCommand, nameableKey, parseNpmrc, renderDerivedNpmrc, renderDerivedNpmrcFor, renderUserNpmrc, renderUserNpmrcFor, renderYarnrc, renderYarnrcFor, selectManager, yarnTokenTrap, yarnTokenTrapHosts, type HeldScopes, type HostAccess,
 } from "../../packages/worker/src/private-install-plan.js";
 
 const canary = (): string => `ghp_${randomBytes(24).toString("base64url")}`;
@@ -313,5 +313,39 @@ describe("classifying a run that used npmjs.com", () => {
   it("a default run reads as before (GitHub Packages only), so a 404 from npmjs.com is a public registry's", () => {
     expect(classifyInstallOutput(run(1, "npm error 404 Not Found - GET https://registry.npmjs.org/nope"))).toBe("failed_public_registry");
     expect(classifyInstallOutput(run(0, ""), hosts)).toBe("installed");
+  });
+});
+
+// MUTANT Y1: the yarn 1 guard accepts a host that is a substring of yarn's alias address (yarn 1.22 `isRequestToRegistry` uses indexOf, so it would send the npmjs.com token there).
+describe("yarn 1 would send the npmjs.com token to any host inside \"https://registry.yarnpkg.com\": such a host refuses the repository", () => {
+  it("finds pkg.com, npkg.com, arnpkg.com, g.com and a single-label host, in a resolved line, a package.json address, a protocol-relative address, with a port, userinfo, www, upper case, an escape or a full-width spelling", () => {
+    const lock = (address: string): string => `# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  version "1.0.0"\n  resolved "${address}"\n`;
+    expect(yarnTokenTrapHosts(lock("https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"))).toEqual(["pkg.com"]);
+    for (const [address, host] of [["https://npkg.com/@a/x.tgz", "npkg.com"], ["https://arnpkg.com/@a/x.tgz", "arnpkg.com"], ["http://g.com/@a/x.tgz", "g.com"], ["https://registry/@a/x.tgz", "registry"],
+      ["//pkg.com/@a/x.tgz", "pkg.com"], ["https://pkg.com:443/@a/x.tgz", "pkg.com"], ["https://user:pw@pkg.com/@a/x.tgz", "pkg.com"], ["https://www.pkg.com/@a/x.tgz", "pkg.com"], ["https://PKG.COM/@a/x.tgz", "pkg.com"],
+      ["https://\\u0070kg.com/@a/x.tgz", "pkg.com"], ["https://\uff50\uff4b\uff47.com/@a/x.tgz", "pkg.com"], ["https://yarnpkg.com/@a/x.tgz", "yarnpkg.com"]] as const) {
+      expect(yarnTokenTrapHosts(lock(address)), address).toContain(host);
+    }
+    expect(yarnTokenTrapHosts(JSON.stringify({ dependencies: { "@acme-npm/x": "https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz" } }))).toEqual(["pkg.com"]);
+  });
+  it("npm's registry, yarn's alias itself and ordinary hosts are not such hosts", () => {
+    const text = ["https://registry.yarnpkg.com/@a/x/-/x-1.0.0.tgz", "https://registry.npmjs.org/@a/x/-/x-1.0.0.tgz", "https://npm.pkg.github.com/download/@a/x/1.0.0/abc", "https://codeload.github.com/a/b/tar.gz/abc",
+      "https://www.registry.yarnpkg.com/@a/x.tgz", "https://pkg.com.evil.example/@a/x.tgz", "https://pkg.com./@a/x.tgz", "https://registry.yarnpkg.com.evil.example/x"].map((address) => `  resolved "${address}"`).join("\n");
+    expect(yarnTokenTrapHosts(text)).toEqual([]);
+  });
+  it("looks at yarn.lock and every package.json (workspaces included, node_modules skipped)", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-yarn-trap-"));
+    const clean = '# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  resolved "https://registry.yarnpkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"\n';
+    await writeFile(join(directory, "yarn.lock"), clean);
+    await writeFile(join(directory, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
+    await mkdir(join(directory, "node_modules", "z"), { recursive: true });
+    await writeFile(join(directory, "node_modules", "z", "package.json"), JSON.stringify({ homepage: "https://pkg.com/" }));
+    expect(await yarnTokenTrap(directory)).toBe(false);
+    await mkdir(join(directory, "packages", "app"), { recursive: true });
+    await writeFile(join(directory, "packages", "app", "package.json"), JSON.stringify({ dependencies: { "@acme-npm/y": "https://kg.com/@acme-npm/y/-/y-1.0.0.tgz" } }));
+    expect(await yarnTokenTrap(directory)).toBe(true);
+    const lockOnly = await mkdtemp(join(tmpdir(), "pi-yarn-trap-"));
+    await writeFile(join(lockOnly, "yarn.lock"), clean.replace("registry.yarnpkg.com", "pkg.com"));
+    expect(await yarnTokenTrap(lockOnly)).toBe(true);
   });
 });

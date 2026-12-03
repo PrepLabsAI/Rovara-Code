@@ -14,7 +14,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { REGISTRY_TOKEN_MIN_LENGTH, agentXError, isPrivateRegistryHost, scrubRegistrySecrets, type PrepareRegistry, type PrivateRegistryHost, type RegistryCredential } from "@agentx/contracts";
 import { isSlotCollision } from "./setup-network.js";
 import {
-  GITHUB_PACKAGES_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrcFor, renderUserNpmrcFor, renderYarnrcFor, selectManager,
+  GITHUB_PACKAGES_HOST, NPMJS_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrcFor, renderUserNpmrcFor, renderYarnrcFor, selectManager, yarnTokenTrap,
   type HeldScopes, type HostAccess, type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection, type RoutedScopes,
 } from "./private-install-plan.js";
 import {
@@ -180,6 +180,20 @@ function refusalFor(ctx: Context, inspected: RepositoryInspection): { outcome: P
 
 const hostsOfJob = (inspected: RepositoryInspection, routed: RoutedScopes | undefined): PrivateRegistryHost[] => [...new Set([...inspected.hosts, ...(Object.keys(routed ?? {}) as PrivateRegistryHost[])])].sort();
 
+const YARN_TRAP_DETAIL = "(yarn.lock or package.json names an address yarn 1 would send the npm token to)";
+/**
+ * yarn 1 sends the npmjs.com token to any host that is a substring of its alias's address (private-install-plan.ts, yarnTokenTrap): such a host in yarn.lock or a package.json refuses a yarn 1 repository
+ * while the company holds an npmjs.com token at all (the npm userconfig of the step carries every token the step fetched, not only this repository's). A look that fails counts as such a host.
+ */
+const yarnTrapped = async (ctx: Context, directory: string): Promise<boolean> => ctx.holdings.some((holding) => holding.host === NPMJS_HOST) && await yarnTokenTrap(directory).catch(() => true);
+
+/** A yarn 1 repository's refusal (the detail of `refused_npmrc_key`): a `.yarnrc` that is not a regular file, or an address yarn 1 would send the npm token to. */
+async function yarnRefusal(ctx: Context, manager: InstallManager, inspected: RepositoryInspection, directory: string): Promise<string | undefined> {
+  if (manager !== "yarn1") return undefined;
+  if (inspected.yarnrc.kind === "other") return "(.yarnrc is not a regular file)";
+  return await yarnTrapped(ctx, directory) ? YARN_TRAP_DETAIL : undefined;
+}
+
 async function planRepository(ctx: Context, repository: { name: string; path: string }): Promise<Planned> {
   const directory = contained(ctx.root, repository.path);
   if (directory === undefined) return { kind: "skip" };
@@ -190,7 +204,8 @@ async function planRepository(ctx: Context, repository: { name: string; path: st
   if (refused !== undefined) return { kind: "entry", entry: entryOf(repository.name, inspected, refused.outcome, refused.detail) };
   const selection = selectManager(inspected.lockfiles);
   if (!selection.ok) return { kind: "entry", entry: entryOf(repository.name, inspected, selection.outcome) };
-  if (selection.manager === "yarn1" && inspected.yarnrc.kind === "other") return { kind: "entry", entry: entryOf(repository.name, inspected, "refused_npmrc_key", "(.yarnrc is not a regular file)") };
+  const yarnRefused = await yarnRefusal(ctx, selection.manager, inspected, directory);
+  if (yarnRefused !== undefined) return { kind: "entry", entry: entryOf(repository.name, inspected, "refused_npmrc_key", yarnRefused) };
   const reading = inspected.npmrc.kind === "file" ? parseNpmrc(inspected.npmrc.text, heldOf(ctx.holdings)) : undefined;
   if (reading?.ok === false) return { kind: "entry", entry: entryOf(repository.name, inspected, "refused_npmrc_key", reading.key) };
   const hosts = hostsOfJob(inspected, reading?.routed);

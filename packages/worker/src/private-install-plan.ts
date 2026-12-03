@@ -4,7 +4,7 @@
 //   - `renderDerivedNpmrc`, `renderUserNpmrc`, `renderYarnrc`: the token files (the token is an argument, never stored here);
 //   - `classifyInstallOutput`: the scrubbed output of one run, reduced to a fixed outcome code. Nothing of the output leaves this module.
 import { createHash } from "node:crypto";
-import { lstat, open, readFile } from "node:fs/promises";
+import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { PRIVATE_REGISTRY_HOSTS, redactText, type PrivateRegistryHost } from "@agentx/contracts";
 
@@ -231,6 +231,64 @@ export async function inspectRepository(directory: string, held: HeldScopes = {}
   for (const rc of [yarnrc, berryrc, npmrc]) if (rc.kind === "file") for (const host of hostsNamed(rc.text, held, true)) named.add(host);
   const hosts = PRIVATE_HOSTS.filter((host) => named.has(host));
   return { namesHost: hosts.length > 0, hosts, lockfiles: [...kinds], ...(kinds.size === 0 ? {} : { lockfileSha256: hash.digest("hex") }), npmrc, yarnrc };
+}
+
+// ---- yarn 1 and the npmjs.com token
+//
+// yarn 1.22's npm registry (`isRequestToRegistry`) sends the token of a request whose registry is registry.npmjs.org to any host that is a SUBSTRING of "https://registry.yarnpkg.com"
+// (`YARN_REGISTRY.indexOf(request.host) !== -1`), not only to the alias itself: `pkg.com`, `npkg.com`, `arnpkg.com` and the like. A yarn.lock `resolved` address, or a package.json dependency given as an
+// address (resolved before `--frozen-lockfile` is checked), at such a host would carry the npmjs.com token there for any scoped package. npm itself keys the token by the exact host (nerf-dart), so npm is not affected.
+// So a yarn 1 repository is refused while the company holds an npmjs.com token if its yarn.lock or any package.json names such a host. `registry.yarnpkg.com` itself is yarn's designed alias for npm's registry.
+const YARN_REGISTRY_URL = "https://registry.yarnpkg.com";
+const AUTHORITY = /(?:[a-z][a-z0-9+.-]*:)?\/\/([^\s"'<>\\/?#]+)/giu;
+const PACKAGE_JSON_DEPTH = 6;
+const PACKAGE_JSON_DIRECTORIES_MAX = 5_000;
+const unescaped = (text: string): string => text.replace(/\\u([0-9a-fA-F]{4})/gu, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))).replace(/\\(.)/gu, "$1");
+
+/** The hosts in `text` (a yarn.lock or a package.json) that yarn 1 would send the npmjs.com token to besides registry.npmjs.org and its alias registry.yarnpkg.com. */
+export function yarnTokenTrapHosts(text: string): string[] {
+  const found = new Set<string>();
+  for (const match of unescaped(text).matchAll(AUTHORITY)) {
+    let host: string;
+    try { host = new URL(`https://${match[1]!}/`).hostname; } catch { continue; }
+    for (const candidate of [host, host.replace(/^www\./u, "")]) {
+      if (candidate !== "" && candidate !== YARN_ALIAS_HOST && YARN_REGISTRY_URL.includes(candidate)) found.add(candidate);
+    }
+  }
+  return [...found].sort();
+}
+
+/** One folder's package.json (into `files`) and the folders to look in next (node_modules and dot folders skipped; a link is neither a file nor a folder here, so it is never followed). */
+async function readFolder(folder: string, files: string[], next: string[]): Promise<void> {
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name === "package.json") files.push(join(folder, entry.name));
+    else if (entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith(".")) next.push(join(folder, entry.name));
+  }
+}
+
+/** The package.json files under `directory`, to a fixed depth; undefined when there are too many folders to look at. */
+async function packageJsonFiles(directory: string): Promise<string[] | undefined> {
+  const files: string[] = [];
+  let level = [directory], seen = 0;
+  for (let depth = 0; depth <= PACKAGE_JSON_DEPTH && level.length > 0; depth += 1) {
+    seen += level.length;
+    if (seen > PACKAGE_JSON_DIRECTORIES_MAX) return undefined;
+    const next: string[] = [];
+    for (const folder of level) await readFolder(folder, files, next);
+    level = next;
+  }
+  return files;
+}
+
+/** Whether a yarn 1 repository at `directory` names a host yarn 1 would send the npmjs.com token to (see above). A file that cannot be read whole, or too large a tree, counts as naming one. */
+export async function yarnTokenTrap(directory: string): Promise<boolean> {
+  const packageJsons = await packageJsonFiles(directory);
+  if (packageJsons === undefined) return true;
+  for (const path of [join(directory, "yarn.lock"), ...packageJsons]) {
+    const bytes = await readBounded(path);
+    if (bytes === undefined || yarnTokenTrapHosts(bytes.toString("utf8")).length > 0) return true;
+  }
+  return false;
 }
 
 /** The manager of a repository, or the plain refusal: no lockfile, several managers, or one the image does not ship. */
