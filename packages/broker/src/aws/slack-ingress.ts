@@ -1607,9 +1607,8 @@ async function invokeBroker(lambda: Pick<LambdaClient, "send">, functionName: st
   if (reply.statusCode !== 200) throw new Error(failure);
 }
 
-/** Guided onboarding PR 4: a verified removal goes to the broker by a direct invoke (it already lets this Lambda invoke it); none without a broker. */
-/** Exported for tests (L2-2 PR 18c): the cache is dropped only after the broker accepted the removal. */
-export function brokerWorkspaceRemoved(onRemoved?: (teamId: string) => void, lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { workspaceRemoved?: SlackWorkspaceRemovedHandOff } {
+/** The ingress's hand-offs to the broker, by a direct invoke (it already lets this Lambda invoke it); none without a broker. The one place the broker's name and region are read. */
+function brokerHandOffs(onRemoved?: (teamId: string) => void, lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { workspaceRemoved?: SlackWorkspaceRemovedHandOff; channelShared?: SlackChannelSharedHandOff } {
   const functionName = process.env.BROKER_FUNCTION_NAME;
   if (functionName === undefined || functionName === "") return {};
   return {
@@ -1618,14 +1617,21 @@ export function brokerWorkspaceRemoved(onRemoved?: (teamId: string) => void, lam
       // L2-2 PR 18c: this process's cached token for the removed workspace goes at once (other processes' copies expire within five minutes).
       onRemoved?.(removal.teamId);
     },
+    channelShared: (event) => invokeBroker(lambda, functionName, event, "broker channel_shared failed"),
   };
 }
 
+/** Guided onboarding PR 4: a verified removal goes to the broker by a direct invoke; none without a broker. */
+/** Exported for tests (L2-2 PR 18c): the cache is dropped only after the broker accepted the removal. */
+export function brokerWorkspaceRemoved(onRemoved?: (teamId: string) => void, lambda?: Pick<LambdaClient, "send">): { workspaceRemoved?: SlackWorkspaceRemovedHandOff } {
+  const { workspaceRemoved } = brokerHandOffs(onRemoved, lambda);
+  return workspaceRemoved === undefined ? {} : { workspaceRemoved };
+}
+
 /** Shared Slack channels: a verified `channel_shared` goes to the broker the same way; none without a broker. Exported for tests. */
-export function brokerChannelShared(lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { channelShared?: SlackChannelSharedHandOff } {
-  const functionName = process.env.BROKER_FUNCTION_NAME;
-  if (functionName === undefined || functionName === "") return {};
-  return { channelShared: (event) => invokeBroker(lambda, functionName, event, "broker channel_shared failed") };
+export function brokerChannelShared(lambda?: Pick<LambdaClient, "send">): { channelShared?: SlackChannelSharedHandOff } {
+  const { channelShared } = brokerHandOffs(undefined, lambda);
+  return channelShared === undefined ? {} : { channelShared };
 }
 
 export function createAwsSlackIngressHandler(company: SlackCompanyDependencies = {}) {
