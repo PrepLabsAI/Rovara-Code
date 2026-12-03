@@ -20,6 +20,7 @@ import { loadPlanDocument, planFactsOf } from "../core/plan/document.js";
 import { pressedRowItem } from "../core/task-flow/dispatch-rows.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { planFeedbackKey } from "../core/task-flow/stage-machine.js";
+import { taskLimitFreezeOps } from "../core/task-flow/task-limit.js";
 import { breakdownForApproval } from "../core/work-breakdown/plan-graph.js";
 import { confirmPlanFeature } from "../core/report/confirm-plan-feature.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
@@ -92,6 +93,8 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     // A plan with a work breakdown (spec 059) is approved WITH its graph: every surface that approves binds the graph in the stored document the approval's digest names.
     breakdown: ({ task, workflow, artifactDigest }) => breakdownForApproval(flow, { taskId: String(task["taskId"]), project: String(task["project"]), startingRevision: Number(task["startingRevision"]) }, workflow, artifactDigest),
     // A design with an open blocker is approved only with a one-line reason.
+    // The task's limit is frozen with the approval (pricing review PR 12): from the approved plan's estimate, in the approval's own write.
+    decidedTaskOps: taskLimitFreezeOps(flow),
     checkDecision: async ({ task, workflow, attempt }) => {
       checkDesignApproval(workflow, attempt);
       if (attempt.outcome === "approve" && currentDocumentType(workflow) === "plan") await checkPlanRunLimit(flow, task as unknown as TaskRecord);

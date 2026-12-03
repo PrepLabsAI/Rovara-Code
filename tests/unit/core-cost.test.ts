@@ -6,7 +6,6 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { createPriceTableMetering } from "../../packages/broker/src/ports/policy-defaults.js";
 import { costLine, costUsdOf, createCostLedger, type LearningMeterEntry } from "../../packages/broker/src/core/cost/ledger.js";
 import { estimatePathOf, recordRunCost, runCostInputOf, runEstimateOf } from "../../packages/broker/src/core/cost/estimate.js";
-import { remainingUsd, taskLimitUsd } from "../../packages/broker/src/core/cost/limits.js";
 
 const ORG = "org_00000000000000000000" as OrgId;
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -20,9 +19,9 @@ describe("the estimate path and what a plan carries", () => {
     expect(estimatePathOf({})).toBe("TASK");
   });
 
-  it("a plan carries the typical and up-to figures in dollars, the limit that follows (twice up to, never past the ceiling) and where the profiles came from", () => {
+  it("a plan carries the typical and up-to figures in dollars, the limit that follows (twice up to, in cents, never past the ceiling; the task limit tests are in task-limit.test.ts) and where the profiles came from", () => {
     const estimate = { path: "FULL" as const, stages: [], typicalMicros: 1_230_000, upToMicros: 2_800_000, modelPriced: true, basis: { kind: "default" as const, samples: 0 } };
-    expect(runEstimateOf(estimate)).toEqual({ lowUsd: 1.23, highUsd: 2.8, runLimitUsd: 6, stopAtUsd: 6, basis: "default", samples: 0 });
+    expect(runEstimateOf(estimate)).toEqual({ lowUsd: 1.23, highUsd: 2.8, runLimitUsd: 5.6, stopAtUsd: 5.6, basis: "default", samples: 0 });
     expect(runEstimateOf({ ...estimate, upToMicros: 900_000_000_000, basis: { kind: "history", samples: 7 } })).toMatchObject({ highUsd: 900_000, runLimitUsd: 1000, basis: "history", samples: 7 });
   });
 });
@@ -117,29 +116,6 @@ describe("the cost ledger", () => {
     const ledger = createCostLedger({ store, metering });
     await expect(ledger.recordUsage(entry("e1"))).rejects.toThrow();
     expect((await ledger.taskCost(ORG, TASK)).entries).toBe(0);
-  });
-});
-
-describe("the limit a task's model calls are held to", () => {
-  it("planning has an allowance of its own by path until a plan carries an estimate, then the planning allowance and the run limit in all", () => {
-    expect(taskLimitUsd({ workflow: { path: "QUICK" } })).toBe(2);
-    expect(taskLimitUsd({ workflow: { path: "FULL" } })).toBe(6);
-    expect(taskLimitUsd({})).toBe(6);
-    const estimate = { runLimitUsd: 6, stopAtUsd: 6 };
-    expect(taskLimitUsd({ workflow: { path: "QUICK" }, runEstimate: estimate })).toBe(8);
-    expect(taskLimitUsd({ workflow: { path: "FULL" }, runEstimate: { runLimitUsd: 20, stopAtUsd: 20 } })).toBe(26);
-    // A smaller stop (the agent's own cap) is what counts, and a start that asked for a lower limit may only lower it.
-    expect(taskLimitUsd({ workflow: { path: "FULL" }, runEstimate: { runLimitUsd: 20, stopAtUsd: 12 } })).toBe(18);
-    expect(taskLimitUsd({ workflow: { path: "FULL" }, runEstimate: { runLimitUsd: 20, stopAtUsd: 20 }, requestedRunLimitUsd: 4 })).toBe(10);
-    expect(taskLimitUsd({ workflow: { path: "FULL" }, runEstimate: { runLimitUsd: 20, stopAtUsd: 12 }, requestedRunLimitUsd: 50 })).toBe(18);
-  });
-
-  it("what is left is the limit less the spend, never below nothing, and nothing at all when the spend is not in dollars", () => {
-    expect(remainingUsd(8, 1.5)).toBe(6.5);
-    expect(remainingUsd(8, 8)).toBe(0);
-    expect(remainingUsd(8, 9.25)).toBe(0);
-    expect(remainingUsd(2.1, 0.3)).toBe(1.8);
-    expect(remainingUsd(8, undefined)).toBe(0);
   });
 });
 

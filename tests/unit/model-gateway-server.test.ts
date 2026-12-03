@@ -119,7 +119,7 @@ it("rejects response byte overflow and malformed usage, and never follows a redi
 it("runs the node:http adapter without a socket and preserves health and route bodies", async () => {
   const { Readable, Writable } = await import("node:stream");
   const { createGatewayHandler } = await import("../../packages/model-gateway/src/server.js");
-  for (const [method, url, status, text] of [["GET", "/healthz", 200, '{"ok":true}'], ["GET", "/missing", 404, '{"error":{"type":"not_found","message":"not found"}}']] as const) {
+  for (const [method, url, status, text] of [["GET", "/healthz", 200, '{"ok":true,"taskLimit":true}'], ["GET", "/missing", 404, '{"error":{"type":"not_found","message":"not found"}}']] as const) {
     const request = Object.assign(Readable.from([]), { method, url, headers: {} });
     const output: Buffer[] = []; let actual = 0;
     const response = Object.assign(new Writable({ write(chunk: Buffer, _encoding, callback) { output.push(Buffer.from(chunk)); callback(); } }), { writeHead(code: number) { actual = code; } });

@@ -6,6 +6,8 @@ import { estimateWords } from "./money-words.js";
 
 /** A run's limit is its estimate's high end times this. */
 export const RUN_LIMIT_MULTIPLIER = 2;
+/** The least a task's limit is, in dollars, whatever its estimate says: a tiny estimate never leaves a task a limit it cannot finish a retry under. */
+export const TASK_LIMIT_FLOOR_USD = 1;
 /** The most a single run may be limited to, whoever approves it. */
 export const MAX_RUN_LIMIT_USD = 1000;
 export interface RunEstimateRange {

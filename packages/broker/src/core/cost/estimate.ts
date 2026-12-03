@@ -2,7 +2,7 @@
 // configured for each stage. This file keeps the estimate PATH words, the dollars a task's plan carries (`runEstimateOf`), and the record of what a finished run cost (`recordRunCost`, the close mark).
 // Budgets, approval thresholds, top-ups and payers stay in Cloud (decision 41); in Code the allowance is the Admission seam's.
 import {
-  INDEX_EXPIRY_ATTRIBUTE, MAX_RUN_LIMIT_USD, ROVARA_CODE_AGENT_ID, RUN_LIMIT_MULTIPLIER, runCostKey, when,
+  INDEX_EXPIRY_ATTRIBUTE, MAX_RUN_LIMIT_USD, ROVARA_CODE_AGENT_ID, RUN_LIMIT_MULTIPLIER, TASK_LIMIT_FLOOR_USD, runCostKey, when,
   type AgentId, type DocumentStore, type OrgId, type RunEstimate, type TransactItem,
 } from "@agentx/contracts";
 import type { TaskEstimate } from "./estimate-service.js";
@@ -17,13 +17,26 @@ export const cleanUsd = (value: number): number => Math.round(value * 1e6) / 1e6
 const isCost = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 /**
- * What a task's plan carries from the estimate service: the typical figure (`lowUsd`) and the up-to figure (`highUsd`), whole cents, and the limit that follows (the high end times the multiplier, never more than the
- * hard ceiling). `basis` and `samples` say whether the profiles were the project's own.
+ * What a task's plan carries from the estimate service: the typical figure (`lowUsd`) and the up-to figure (`highUsd`), whole cents, and the limit the task WILL have (`runLimitUsd`, and `stopAtUsd`, the same figure):
+ * twice the up-to figure, never below the floor, never above the task's maximum (`maximumUsd`) nor the hard ceiling. The plan card and the plan tab show it; approving the plan FREEZES it on the task (`frozenTaskLimit`,
+ * `taskLimitMicros`), and from then on every spend check and the gateway's task row enforce that same figure (owner decision 2), so the limit shown is the limit enforced. `basis` and `samples` say whether
+ * the profiles were the project's own.
  */
-export function runEstimateOf(estimate: TaskEstimate): RunEstimate {
+export function runEstimateOf(estimate: TaskEstimate, maximumUsd?: number): RunEstimate {
   const lowUsd = cleanUsd(estimate.typicalMicros / 1_000_000), highUsd = cleanUsd(estimate.upToMicros / 1_000_000);
-  const runLimitUsd = Math.min(MAX_RUN_LIMIT_USD, Math.ceil(cleanUsd(highUsd * RUN_LIMIT_MULTIPLIER)));
+  const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
   return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples };
+}
+
+/**
+ * The limit a task is frozen at when its plan is APPROVED, in whole micro-dollars: from the approved plan's own up-to figure (`runEstimate.highUsd`), twice that, at least the floor, never above the task's maximum
+ * at that moment. Undefined when the plan carries no estimate: the task then has its maximum and nothing is frozen. The caller writes the figure once, with the approval.
+ */
+export function frozenTaskLimit(estimate: { highUsd: number } | undefined, maximumUsd: number | undefined): { micros: number; usd: number } | undefined {
+  if (estimate === undefined || !isCost(estimate.highUsd)) return undefined;
+  const usd = cleanUsd(Math.min(MAX_RUN_LIMIT_USD, Math.max(TASK_LIMIT_FLOOR_USD, Math.ceil(cleanUsd(estimate.highUsd * RUN_LIMIT_MULTIPLIER) * 100) / 100), maximumUsd ?? Infinity));
+  const micros = Math.round(usd * 1_000_000);
+  return Number.isSafeInteger(micros) && micros > 0 ? { micros, usd } : undefined;
 }
 
 /** The estimate path of a task: its workflow's, else a task with no workflow's. */
