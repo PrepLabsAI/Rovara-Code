@@ -3,8 +3,7 @@
 //
 //   node scripts/estimate-accuracy-report.ts --table <state table> [--region <r>] [--profile <p>] [--company <org id>] [--days <n, default 7>] [--now <iso>]
 //
-// Beta only through the beta read-only wrapper; production only by the owner or the production session. Output: one JSON line per provider+model, then a total line. "typical" is the Start range's low end
-// (the project's median) and "up to" its high end (the 80th percentile) until the estimate service reports a p90.
+// Beta only through the beta read-only wrapper; production only by the owner or the production session. Output: one JSON line per provider+model, then a total line. "typical" is the median and "up to" the high figure the person was shown; each group says which percentile that was (`upToPercentile`: 80 today, 90 once the estimate service ships, per the owner decision).
 import { pathToFileURL } from "node:url";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
@@ -14,16 +13,23 @@ import { ESTIMATE_ACTUAL_ENTITY, EstimateActualV1Schema, summarizeEstimateAccura
 interface Options { table: string; region?: string; profile?: string; company?: string; days: number; now?: string }
 const USAGE = "Usage: node scripts/estimate-accuracy-report.ts --table <state table> [--region <r>] [--profile <p>] [--company <org id>] [--days <n>] [--now <iso>]";
 
+const VALUE_FLAGS = ["--table", "--region", "--profile", "--company", "--days", "--now"] as const;
+/** One `--flag value` into the options, or the problem with it. */
+function applyFlag(options: Partial<Options>, flag: string, value: string | undefined): string | undefined {
+  if (!(VALUE_FLAGS as readonly string[]).includes(flag)) return `Unknown option ${flag}. ${USAGE}`;
+  if (value === undefined || value.startsWith("--")) return `${flag} needs a value`;
+  if (flag !== "--days") { options[flag.slice(2) as "table" | "region" | "profile" | "company" | "now"] = value; return undefined; }
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 365) return "--days is a whole number from 1 to 365";
+  options.days = days;
+  return undefined;
+}
+
 export function parseArguments(argv: readonly string[]): Options | string {
   const options: Partial<Options> = { days: 7 };
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index]!, value = argv[index + 1];
-    if (flag === "--table" || flag === "--region" || flag === "--profile" || flag === "--company" || flag === "--days" || flag === "--now") {
-      if (value === undefined || value.startsWith("--")) return `${flag} needs a value`;
-      if (flag === "--days") { const days = Number(value); if (!Number.isInteger(days) || days < 1 || days > 365) return "--days is a whole number from 1 to 365"; options.days = days; }
-      else options[flag.slice(2) as "table" | "region" | "profile" | "company" | "now"] = value;
-      index += 1;
-    } else return `Unknown option ${flag}. ${USAGE}`;
+  for (let index = 0; index < argv.length; index += 2) {
+    const problem = applyFlag(options, argv[index]!, argv[index + 1]);
+    if (problem !== undefined) return problem;
   }
   if (options.table === undefined) return "--table is required";
   if (options.company !== undefined && !OrgIdSchema.safeParse(options.company).success) return "--company is not a company id";

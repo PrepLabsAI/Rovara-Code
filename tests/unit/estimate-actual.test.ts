@@ -31,8 +31,8 @@ describe("estimate versus actual per task", () => {
     const row = EstimateActualV1Schema.parse(stored?.["row"]);
     expect(row).toMatchObject({
       path: "QUICK", outcome: "completed", provider: "anthropic", modelId: "claude-x", revision: 1,
-      start: { state: "available", value: { lowMicros: 1_000_000, highMicros: 3_000_000, basis: "default" } },
-      plan: { state: "available", value: { lowMicros: 1_000_000, highMicros: 3_000_000, runLimitMicros: 6_000_000, basis: "default" } },
+      start: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 80, basis: "default" } },
+      plan: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 80, runLimitMicros: 6_000_000, basis: "default" } },
       actual: { totalMicros: { state: "available", value: 2_500_000 }, receiptsMicros: 2_500_000, charges: 2, estimatedCharges: 1, estimatedMicros: 500_000, legacyEntries: 0 },
     });
     expect(row.models.map((m) => [m.provider, m.modelId, m.receiptsMicros])).toEqual([["anthropic", "claude-x", 2_000_000], ["openai", "gpt-x", 500_000]]);
@@ -73,7 +73,7 @@ describe("estimate versus actual per task", () => {
 
 const rowOf = (patch: Partial<EstimateActualV1> & { total?: number; receipts?: number; legacy?: number; charges?: number; estimated?: number } = {}): EstimateActualV1 => {
   const { total = 2_000_000, receipts = total, legacy = 0, charges = 2, estimated = 0, ...rest } = patch;
-  return { version: 1, companyId: company, project: "web", taskId: "t", path: "QUICK", outcome: "completed", start: { state: "available", value: { lowMicros: 1_000_000, highMicros: 3_000_000, basis: "default" } }, plan: { state: "unavailable" },
+  return { version: 1, companyId: company, project: "web", taskId: "t", path: "QUICK", outcome: "completed", start: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 80, basis: "default" } }, plan: { state: "unavailable" },
     actual: { totalMicros: { state: "available", value: total }, receiptsMicros: receipts, charges, estimatedCharges: estimated, estimatedMicros: 0, legacyEntries: legacy }, models: [], provider: "anthropic", modelId: "claude-x", endedAt: at, revision: 1, ...rest };
 };
 
@@ -96,9 +96,16 @@ describe("estimate accuracy summary", () => {
     expect(total).toMatchObject({ tasks: 6, provider: "all" });
   });
 
+  it("says which percentile the shown up-to was, and 'mixed' when a week spans the change to p90", () => {
+    const p90 = (id: string) => rowOf({ taskId: id, start: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 90, basis: "history" } } });
+    expect(summarizeEstimateAccuracy([rowOf({ taskId: "a" })]).total.upToPercentile).toBe(80);
+    expect(summarizeEstimateAccuracy([p90("a"), p90("b")]).total.upToPercentile).toBe(90);
+    expect(summarizeEstimateAccuracy([p90("a"), rowOf({ taskId: "b" })]).total.upToPercentile).toBe("mixed");
+  });
+
   it("answers null, never a made-up figure, when there is nothing to measure", () => {
     const { groups } = summarizeEstimateAccuracy([rowOf({ start: { state: "unavailable" }, charges: 0, receipts: 0, total: 0 })]);
-    expect(groups[0]).toMatchObject({ medianAbsErrorRatio: null, shareAboveUpTo: null, shareStoppedBelowUpTo: null, shareChargesEstimated: null, shareTotalEqualsReceipts: null });
+    expect(groups[0]).toMatchObject({ upToPercentile: null, medianAbsErrorRatio: null, shareAboveUpTo: null, shareStoppedBelowUpTo: null, shareChargesEstimated: null, shareTotalEqualsReceipts: null });
     expect(summarizeEstimateAccuracy([]).groups).toEqual([]);
   });
 });
