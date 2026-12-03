@@ -6,6 +6,9 @@
 // zai.glm-5 on Bedrock, input: the feed said $1.00 per million input (LiteLLM's `bedrock/us-east-1/zai.glm-5` and `bedrock/us-west-2/zai.glm-5` rows; AWS's own price list has no row for the model). AWS billed $1.20 per
 // million input: Cost Explorer usage cost divided by usage quantity for the Bedrock GLM-5 usage type, 2026-11-18 to 2026-12-01, the same $1.20 every day in the production account (us-east-1) and the beta account,
 // with CloudWatch AWS/Bedrock token counts equal to the gateway's to the token (BEDROCK-GAP-1202). Output was $3.20 on both sides. LiteLLM's rows for the other regions of the same model say $1.20.
+// Checked 2026-12-02: AWS's public Bedrock pricing page (aws.amazon.com/bedrock/pricing, N. Virginia / Ohio / Oregon group) still lists GLM 5 at $1.00 in and $3.20 out, so the BILL is 1.2 times the page on input and equal on output.
+// The floor follows the bill, not the page. The page's GLM 4.7 ($0.60 / $2.20) and GLM 4.7 Flash ($0.07 / $0.40) equal what the gateway charges; no floor is added for them because no bill of those models was seen
+// (a 1.2 times uplift would be $0.72 / $2.64, which is what the page lists for several Asia Pacific and South America regions). Check Cost Explorer for the model before adding one.
 import type { PriceKind } from "./price.js";
 
 export interface BilledRateFloor {
