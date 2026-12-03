@@ -363,7 +363,7 @@
     "packages/broker/src/core/upkeep/settings.ts": 9,
     "packages/broker/src/core/wiki-build/check.ts": 36,
     "packages/broker/src/core/wiki-build/plan.ts": 20,
-    "packages/broker/src/core/wiki-build/run.ts": 18,
+    "packages/broker/src/core/wiki-build/run.ts": 11,
     "packages/broker/src/core/wiki/file-map.ts": 56,
     "packages/broker/src/core/wiki/store.ts": 21,
     "packages/broker/src/core/work-breakdown/invocation.ts": 9,

@@ -14,7 +14,7 @@
 //   `submitWikiPage` takes the worker's answer for the granted page only, re-checks every citation (check.ts) and writes what survived through the page sink. A page is "done" only once the
 //                    sink wrote it (or nothing on it survived), so a stop at any point keeps every finished page and a continue never writes them again.
 import {
-  StopLimitSchema, UpkeepPauseReasonSchema, WIKI_CLAIM_DROP_REASONS, WIKI_LIMITS, WikiPathSchema, WikiRepoSchema, WIKI_BUILD_PAYER_KIND, WIKI_BUILD_WORDS, WIKI_BUILD_WORKFLOW_MODE, WIKI_CONTROLS_WORDS, WikiBuildPinsSchema, WikiPageDraftSchema, agentXError, change, effectiveWikiBuildLimits, oneLineText, when, wikiPageFits,
+  StopLimitSchema, UpkeepPauseReasonSchema, WIKI_CLAIM_DROP_REASONS, WIKI_LIMITS, WikiPathSchema, WikiRepoSchema, WIKI_BUILD_PAYER_KIND, WIKI_BUILD_WORDS, WIKI_BUILD_WORKFLOW_MODE, WIKI_CONTROLS_WORDS, WikiBuildPinsSchema, WikiPageDraftSchema, agentXError, change, effectiveWikiBuildLimits, oneLineText, when, wikiPageFits, wikiPageTooLargeWords,
   type DocumentStore, type JsonValue, type OrgId, type TransactItem, type WikiBuildEndWord, type WikiBuildLimits, type WikiBuildPins, type WikiBuildRecord, type WikiBuildSummary, type WikiFileMap,
   type WikiPagePlan, type WikiPageSink, type UpkeepPauseReason, type StopLimit, stopWords,
 } from "@agentx/contracts";
@@ -49,8 +49,8 @@ export const WikiPageAnswerSchema = z.object({
   pageId: z.string().min(1).max(420),
   spentCents: z.number().int().min(0).max(1_000_000),
   draft: z.unknown().optional(),
-  /** The worker could not write the page: the run ends with this word (a model key refused, a repository unreadable at its commit, its own spend reached the ceiling it was given, anything else). The page is not done: a continue writes it again. */
-  failure: z.enum(["needs_ai_key", "repo_unreadable", "budget_used", "infrastructure", "upkeep_paused"]).optional(),
+  /** The worker could not write the page: the run ends with this word (a model key refused, a repository unreadable at its commit, its own spend reached the gateway's limit (`budget_used`) or the page's own ceiling (`page_too_large`), anything else). The page is not done: a continue writes it again. */
+  failure: z.enum(["needs_ai_key", "repo_unreadable", "budget_used", "page_too_large", "infrastructure", "upkeep_paused"]).optional(),
   /** W-STOP: the limit the gateway named when its refusal ended the run (only with the failure `budget_used`; absent when the run's own ceiling did). The end's words come from it. */
   limit: StopLimitSchema.optional(),
   /** Why the gateway paused nightly upkeep (only with the failure `upkeep_paused`, and only an unattended run takes it: a person's build reads it as `infrastructure`). */
@@ -109,6 +109,8 @@ export interface WikiBuildPointer {
   leftOut?: Array<{ repo: string; path: string }>;
   /** Pages this build (and the runs it continued) finished without writing a page: the model's answer could not be read, or nothing on it kept its source. `reason` is a fixed check word. Absent on a pointer written before. */
   notWritten?: Array<{ pageId: string; reason: string }>;
+  /** Pages that hit their own per-page ceiling (`page_too_large`) once, in this build or a run it continued. A second hit on the same page skips it (recorded in `notWritten`), so a page cannot loop forever. */
+  tooLarge?: string[];
 }
 
 /** The pointer's write for the build's start transaction: holds only while the pointer is the one the start read, so two starts cannot both win. */
@@ -166,11 +168,32 @@ export interface WikiBuildReadDeps {
   limitSetting?: ((project: string) => Promise<unknown>) | undefined;
   limitLock?: (() => Promise<unknown>) | undefined;
   displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
+  /**
+   * What the task has cost so far in dollars, from the cost ledger (metered usage, never a reserve or an estimate); throws or answers undefined when that is not known. Used on Continue to charge a page that was out
+   * when its run ended with what it really cost. Absent: such a page is charged at its reserve.
+   */
+  taskSpendUsd?: ((taskId: string) => Promise<number | undefined>) | undefined;
 }
 
 /** What the whole build spent: earlier runs plus this one. NaN when an earlier spend did not read. */
 function buildSpendOf(pointer: Pick<WikiBuildPointer, "spentCents" | "spentEarlierCents">): number {
   return pointer.spentEarlierCents + pointer.spentCents;
+}
+
+/**
+ * What a page that was still out when its run ended (no answer reached the broker: a crash, a refused model call, a lost machine) is charged on Continue. Its metered cost is what the cost ledger holds for the
+ * task beyond what the worker reported: a call the gateway refused, with no usage, is $0. When the ledger cannot say (no reader, a throw, a figure that is not a number) it is charged at its reserve: an unknown
+ * spend is never read as nothing, so Stop and Continue cannot slip a page past the cap (review M2). Whole cents, rounded up.
+ */
+async function outPageCents(deps: Pick<WikiBuildReadDeps, "taskSpendUsd">, pointer: WikiBuildPointer): Promise<number> {
+  if (pointer.granted === undefined) return 0;
+  const reserve = pointer.limits.pageReserveCents;
+  if (deps.taskSpendUsd === undefined) return reserve;
+  try {
+    const usd = await deps.taskSpendUsd(pointer.taskId);
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return reserve;
+    return Math.max(0, Math.ceil(Math.round(usd * 1_000_000) / 10_000) - pointer.spentCents);
+  } catch { return reserve; }
 }
 
 function remainingPages(pointer: WikiBuildPointer): WikiPagePlan[] {
@@ -189,7 +212,8 @@ function endWordOf(pointer: WikiBuildPointer, now: number): WikiBuildEndWord | u
 }
 
 /** The words a build's end is told in: the end word's own, except that a run a gateway refusal stopped for a limit names that limit (the company's month is not "the build's spending limit"). */
-const wikiEndWords = (word: WikiBuildEndWord, limit: StopLimit | undefined): string => (word === "budget_used" && limit !== undefined ? stopWords({ limit }) : WIKI_BUILD_WORDS[word]);
+const wikiEndWords = (word: WikiBuildEndWord, limit: StopLimit | undefined, pageReserveCents: number): string =>
+  word === "budget_used" && limit !== undefined ? stopWords({ limit }) : word === "page_too_large" ? wikiPageTooLargeWords(pageReserveCents) : WIKI_BUILD_WORDS[word];
 
 /**
  * What a stopped build says about Continue: offered only when it would be accepted (the same room test `relaunch` makes, against the limits as they are now). Pages left and no room is said so, with the one true next step:
@@ -198,7 +222,7 @@ const wikiEndWords = (word: WikiBuildEndWord, limit: StopLimit | undefined): str
 async function continueOf(deps: WikiBuildReadDeps, pointer: WikiBuildPointer, project: string): Promise<Pick<WikiBuildView, "canContinue" | "needsLimit" | "nextStep">> {
   const left = remainingPages(pointer).length > 0;
   const limits = effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.());
-  const room = wikiPageFits(buildSpendOf(pointer) + (pointer.granted === undefined ? 0 : pointer.limits.pageReserveCents), limits);
+  const room = wikiPageFits(buildSpendOf(pointer) + await outPageCents(deps, pointer), limits);
   return { canContinue: left && room, ...(left && !room ? { needsLimit: true as const, nextStep: WIKI_BUILD_WORDS.raiseCap } : {}) };
 }
 
@@ -217,7 +241,7 @@ export async function wikiBuildState(deps: WikiBuildReadDeps, project: string): 
   // The message stays the one every Cloud already reads; pages finished without a page are carried in `notWritten` (a field an older Cloud ignores), never in a new sentence.
   const gaps = pointer.notWritten?.length ?? 0;
   if (word === "built") return { status: "built", ...base, stop: word, message: WIKI_BUILD_WORDS.built, ...(gaps > 0 ? { notWritten: gaps } : {}) };
-  return { status: "stopped", ...base, stop: word, message: wikiEndWords(word, pointer.end?.limit), ...(await continueOf(deps, pointer, project)), ...(gaps > 0 ? { notWritten: gaps } : {}), ...stoppedBy };
+  return { status: "stopped", ...base, stop: word, message: wikiEndWords(word, pointer.end?.limit, pointer.limits.pageReserveCents), ...(await continueOf(deps, pointer, project)), ...(gaps > 0 ? { notWritten: gaps } : {}), ...stoppedBy };
 }
 
 // ---- start, continue, stop
@@ -290,7 +314,7 @@ async function launch(
   deps: WikiBuildDeps, personId: string, project: string, requestId: string,
   shape: {
     pins: WikiBuildPins; plan: WikiPagePlan[]; keptFromEarlier: string[]; continuedFrom?: string; notes: string | undefined; notesBy?: string; buildKind: "first" | "refresh"; spentEarlierCents: number; unattended?: true; resnapshotOf?: string; chipsOn?: string[];
-    leftOut?: Array<{ repo: string; path: string }>; notWritten?: Array<{ pageId: string; reason: string }>;
+    leftOut?: Array<{ repo: string; path: string }>; notWritten?: Array<{ pageId: string; reason: string }>; tooLarge?: string[];
   }, seenTaskId: string | undefined,
 ): Promise<string> {
   const starter = deps.starter!;
@@ -306,6 +330,7 @@ async function launch(
     ...(shape.chipsOn === undefined ? {} : { chipsOn: shape.chipsOn }),
     ...(shape.leftOut === undefined || shape.leftOut.length === 0 ? {} : { leftOut: shape.leftOut }),
     ...(shape.notWritten === undefined || shape.notWritten.length === 0 ? {} : { notWritten: shape.notWritten }),
+    ...(shape.tooLarge === undefined || shape.tooLarge.length === 0 ? {} : { tooLarge: shape.tooLarge }),
   });
   try {
     const started = await starter.start({
@@ -450,14 +475,14 @@ async function repinned(deps: WikiBuildDeps, project: string, before: WikiBuildP
 
 /**
  * Starts the run that carries on from `before` (an ended run). The build cap holds across runs: what earlier runs spent is carried, and the limits are read as they are now ("Raise cap and continue"). A page that was out when
- * the run ended reported no spend: it is charged at its reserve, so Stop and Continue cannot slip a page past the cap. `repin`: read the branches again (a NEW file map, bypassing the kept one) and pin what they hold now, over the
+ * the run ended reported no spend: it is charged what the cost ledger holds for it (its reserve when that cannot be read), so Stop and Continue cannot slip a page past the cap. `repin`: read the branches again (a NEW file map, bypassing the kept one) and pin what they hold now, over the
  * same plan; a first build with nothing finished is planned again from the new map. Without it, the same commits as before. Returns the new run's task id.
  */
 async function relaunch(
   deps: WikiBuildDeps, personId: string, project: string, before: WikiBuildPointer, requestId: string, options: { repin: boolean; resnapshotOf?: string },
 ): Promise<string> {
   const limits = effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.());
-  const spentEarlierCents = buildSpendOf(before) + (before.granted === undefined ? 0 : before.limits.pageReserveCents);
+  const spentEarlierCents = buildSpendOf(before) + await outPageCents(deps, before);
   if (!wikiPageFits(spentEarlierCents, limits)) throw agentXError("BUDGET_EXCEEDED", WIKI_BUILD_WORDS.raiseCap);
   const notesRow = await deps.store.get(wikiBuildNotesKey({ orgId: deps.companyId, project, taskId: before.taskId }));
   const ownNotes = notesRow?.["orgId"] === deps.companyId && notesRow["project"] === project;
@@ -470,6 +495,7 @@ async function relaunch(
     ...(options.resnapshotOf === undefined ? {} : { resnapshotOf: options.resnapshotOf }),
     ...(before.chipsOn === undefined ? {} : { chipsOn: before.chipsOn }),
     ...(leftOut === undefined ? {} : { leftOut }), ...(before.notWritten === undefined ? {} : { notWritten: before.notWritten }),
+    ...(before.tooLarge === undefined ? {} : { tooLarge: before.tooLarge }),
   }, before.taskId);
 }
 
@@ -574,7 +600,7 @@ export interface WikiPageLoopDeps {
 /** The store's stop reason for an end word. */
 const STOP_REASON: Readonly<Record<WikiBuildEndWord, WikiBuildRecord["stopReason"] | undefined>> = {
   built: undefined, budget_used: "cap", pages_used: "cap", time_used: "failed", stopped_by_person: "person", needs_ai_key: "no_ai_key", repo_unreadable: "repo_unreadable",
-  access_lost: "failed", infrastructure: "failed", code_moved: "failed", upkeep_paused: "cap",
+  access_lost: "failed", infrastructure: "failed", code_moved: "failed", upkeep_paused: "cap", page_too_large: "cap",
 };
 
 /** The record's word for a check's drop reason: the model's unreadable answer reads as `unreadable`; a reason the record has no word for is not listed (it is still counted in `notWritten`). */
@@ -608,7 +634,7 @@ export function wikiBuildRecordOf(pointer: WikiBuildPointer): WikiBuildRecord {
   const kind: WikiBuildRecord["kind"] = pointer.unattended === true ? "nightly" : pointer.buildKind === "refresh" ? "refresh" : "first";
   const word = pointer.end?.word;
   return {
-    buildId: pointer.taskId, kind, state: word === undefined ? "running" : word === "built" ? "done" : word === "stopped_by_person" || word === "budget_used" || word === "pages_used" || word === "upkeep_paused" ? "stopped" : "failed",
+    buildId: pointer.taskId, kind, state: word === undefined ? "running" : word === "built" ? "done" : word === "stopped_by_person" || word === "budget_used" || word === "pages_used" || word === "upkeep_paused" || word === "page_too_large" ? "stopped" : "failed",
     ...(pointer.unattended === true ? {} : { startedBy: pointer.requestedBy }), taskId: pointer.taskId, startedAt: pointer.startedAt, ...(pointer.end === undefined ? {} : { endedAt: pointer.end.at }),
     repos: pointer.pins.map((pin) => ({ repo: pin.repo, commit: pin.commit })),
     counts: { pagesWritten: pointer.pagesWritten, claimsKept: pointer.claimsKept, claimsDropped: pointer.claimsDropped, skipped: skipped.length },
@@ -704,6 +730,44 @@ export async function nextWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope, 
   return jobFor(deps, pointer, next, spent);
 }
 
+/**
+ * What a `page_too_large` answer is. `first`: the page hit its own ceiling for the first time in this build. `repeat`: it had already hit it in an earlier run. Undefined: not that answer, or the BUILD cap (not the page's
+ * reserve) was what bound the ceiling, which is `budget_used` (the cap is what is used up).
+ */
+function pageCeilingHit(pointer: WikiBuildPointer, answer: z.infer<typeof WikiPageAnswerSchema>, pageId: string): "first" | "repeat" | undefined {
+  const capLeft = pointer.limits.budgetCents - pointer.spentEarlierCents;
+  if (answer.failure !== "page_too_large" || !(pointer.spentCents + pointer.limits.pageReserveCents <= capLeft)) return undefined;
+  return pointer.tooLarge?.includes(pageId) === true ? "repeat" : "first";
+}
+
+/** The worker could not write the page: records the spend, releases the grant, ends the run with the failure's word (a `page_too_large` that is not the page's own ceiling is `budget_used`). */
+async function endOnFailure(
+  deps: WikiPageLoopDeps, scope: WikiRunScope, pointer: WikiBuildPointer, answer: z.infer<typeof WikiPageAnswerSchema>, pageId: string, spent: number, firstCeilingHit: boolean,
+): Promise<WikiPageReceipt> {
+  const failure = answer.failure === "page_too_large" && !firstCeilingHit ? "budget_used" : answer.failure!;
+  const remembered = firstCeilingHit ? [change.set("tooLarge", [...new Set([...(pointer.tooLarge ?? []), pageId])])] : [];
+  await deps.store.update({ key: wikiBuildRunKey(scope), ops: [change.set("spentCents", spent), change.remove("granted"), ...remembered], condition: when.and(when.eq("taskId", scope.taskId), when.lte("spentCents", spent)) });
+  // Only an unattended run is ever paused by the upkeep limit; the same word from any other run is a fault.
+  const paused = failure === "upkeep_paused" && pointer.unattended === true;
+  const word: WikiBuildEndWord = failure === "upkeep_paused" && !paused ? "infrastructure" : failure;
+  await endWikiBuild(deps.store, scope, word, deps.now, answer.limit);
+  await recordBuild(deps, scope);
+  if (paused) await deps.onUpkeepPaused?.(scope, answer.pause ?? "monthly_limit").catch(() => undefined);
+  return { pageId, kept: false, claimsKept: 0, claimsDropped: 0, complete: false };
+}
+
+/** The citation check of a page's answer (or, for a page skipped at its second ceiling stop, nothing kept and the fixed reason). */
+async function checkedPage(deps: WikiPageLoopDeps, scope: WikiRunScope, pointer: WikiBuildPointer, page: WikiPagePlan, rawDraft: unknown, skipped: boolean) {
+  const none = (dropped: Record<string, number>) => ({ page: undefined, claimsKept: 0, claimsDropped: 0, dropped, complete: true });
+  if (skipped) return none({ page_too_large: 1 });
+  const draft = WikiPageDraftSchema.safeParse(rawDraft);
+  if (!draft.success || draft.data.pageId !== page.id) return none({ unreadable_draft: 1 });
+  return await checkWikiPage({
+    read: deps.read, plan: page, draft: draft.data, pins: new Map(pointer.pins.map((pin) => [pin.repo, pin.commit])), taskId: scope.taskId,
+    cache: storeCheckCache(deps.store, scope, deps.now), fileVersion: deps.fileVersion, now: deps.now,
+  });
+}
+
 export interface WikiPageReceipt { pageId: string; kept: boolean; claimsKept: number; claimsDropped: number; complete: boolean }
 
 /**
@@ -720,24 +784,10 @@ export async function submitWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope
   const page = pointer.plan.find((entry) => entry.id === answer.pageId);
   if (page === undefined) throw agentXError("CALLBACK_FORBIDDEN", "this page was not handed out, or the build has ended");
   const spent = Math.max(pointer.spentCents, answer.spentCents);
-  if (answer.failure !== undefined) {
-    await deps.store.update({ key: wikiBuildRunKey(scope), ops: [change.set("spentCents", spent), change.remove("granted")], condition: when.and(when.eq("taskId", scope.taskId), when.lte("spentCents", spent)) });
-    // Only an unattended run is ever paused by the upkeep limit; the same word from any other run is a fault.
-    const paused = answer.failure === "upkeep_paused" && pointer.unattended === true;
-    const word: WikiBuildEndWord = answer.failure === "upkeep_paused" && !paused ? "infrastructure" : answer.failure;
-    await endWikiBuild(deps.store, scope, word, deps.now, answer.limit);
-    await recordBuild(deps, scope);
-    if (paused) await deps.onUpkeepPaused?.(scope, answer.pause ?? "monthly_limit").catch(() => undefined);
-    return { pageId: page.id, kept: false, claimsKept: 0, claimsDropped: 0, complete: false };
-  }
-  const draft = WikiPageDraftSchema.safeParse(answer.draft);
-  const usable = draft.success && draft.data.pageId === page.id ? draft.data : undefined;
-  const checked = usable === undefined
-    ? { page: undefined, claimsKept: 0, claimsDropped: 0, dropped: { unreadable_draft: 1 } as Record<string, number>, complete: true }
-    : await checkWikiPage({
-      read: deps.read, plan: page, draft: usable, pins: new Map(pointer.pins.map((pin) => [pin.repo, pin.commit])), taskId: scope.taskId,
-      cache: storeCheckCache(deps.store, scope, deps.now), fileVersion: deps.fileVersion, now: deps.now,
-    });
+  // A page's own ceiling: `first` ends the run (and is remembered), `repeat` (the same page again after a Continue) skips the page and the build goes on.
+  const ceiling = pageCeilingHit(pointer, answer, page.id);
+  if (answer.failure !== undefined && ceiling !== "repeat") return await endOnFailure(deps, scope, pointer, answer, page.id, spent, ceiling === "first");
+  const checked = await checkedPage(deps, scope, pointer, page, answer.draft, ceiling === "repeat");
   if (checked.page !== undefined) {
     // The check can take a while: the page is written only if this run still holds this page (no new run replaced it meanwhile).
     const still = await readWikiBuildPointer(deps.store, deps.companyId, scope.project);

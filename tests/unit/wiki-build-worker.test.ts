@@ -2,7 +2,7 @@
 // Wiki W3b: the worker's wiki build run (`runWikiBuild`). A fake model session and a scripted broker stand in for the outside. What is proved here, each with a mutant listed in the PR body:
 //   - the session is read-only: exactly read, grep, find, ls (no shell, no write, no network tool), in the WIKI mode that loads no repository context file;
 //   - the pins: the workspace must hold exactly the commits the broker pinned, or nothing is asked of the broker;
-//   - money: spend is metered, reported as a number that only goes up, and the session is stopped BEFORE a turn that could cross the job's ceiling (failure word budget_used, no page kept);
+//   - money: spend is metered, reported as a number that only goes up, and the session is stopped BEFORE a turn that could cross the job's ceiling (failure word page_too_large, no page kept);
 //   - fixed failure words: needs_ai_key, repo_unreadable, budget_used, infrastructure; the callback never carries a company, project or task.
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -137,7 +137,9 @@ describe("money: metered spend, a ceiling that holds", () => {
     expect(WIKI_TOOL_RESULT_MAX_TOKENS).toBeGreaterThanOrEqual(25_600);
     const many = world([pageJob("overview", 40)], reads(6));
     await runWikiBuild(many.input);
-    expect(answers(many)[0]).toMatchObject({ failure: "budget_used" });
+    expect(answers(many)[0]).toMatchObject({ failure: "page_too_large" });
+    // The page's own ceiling names no gateway limit; an unreadable spend is the other word (below).
+    expect(answers(many)[0]).not.toHaveProperty("limit");
     expect(answers(many)[0]).not.toHaveProperty("draft");
     expect(many.sessions[0]!.aborted).toBeGreaterThanOrEqual(1);
   });
