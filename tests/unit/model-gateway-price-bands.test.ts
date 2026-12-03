@@ -12,8 +12,8 @@ import { claims, mint, verifier, now } from "./model-gateway-fixture.js";
 beforeAll(denyNetwork);
 const model = "claude-haiku-4-5";
 const bedrock = "zai.glm-5";
-/** glm-5 on Bedrock: $1.00 in / $3.20 out / cache read $0.20 / write $1.25, and a 2x band above 200K input tokens per call. */
-const GLM = { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 3_200_000, cacheReadMicrosPerMTok: 200_000, cacheWrite5mMicrosPerMTok: 1_250_000, cacheWrite1hMicrosPerMTok: 1_250_000 };
+/** glm-5 on Bedrock (the billed rate, pricing PR 9 price change): $1.20 in / $3.20 out / cache read $0.20 / write $1.25, and a 2x band above 200K input tokens per call. */
+const GLM = { inputMicrosPerMTok: 1_200_000, outputMicrosPerMTok: 3_200_000, cacheReadMicrosPerMTok: 200_000, cacheWrite5mMicrosPerMTok: 1_250_000, cacheWrite1hMicrosPerMTok: 1_250_000 };
 const LONG = { aboveTokens: 200_000, inputMicrosPerMTok: 2_000_000, outputMicrosPerMTok: 6_400_000, cacheReadMicrosPerMTok: 400_000, cacheWrite5mMicrosPerMTok: 2_500_000, cacheWrite1hMicrosPerMTok: 2_500_000 };
 async function world(entry: Record<string, unknown> = { ...GLM, longContext: [LONG] }) {
   const prices = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: { litellm: { fetchedAt: now - 100, count: 1, entries: [{ provider: "bedrock", model: bedrock, kind: "chat", ...entry } as PriceEntry] } } }), save: async () => false }, { now: () => now, overrides: [] });
@@ -30,7 +30,7 @@ describe("the quote carries the base band beside the pooled price", () => {
   it("glm-5: the pooled fields stay at 2x and the base band holds the real base rates and its threshold", async () => {
     const body = (await quote(await world())).body as Body;
     expect(body.runPrice).toMatchObject({ inputUsdPerMillion: 2, outputUsdPerMillion: 6.4, cacheWriteUsdPerMillion: 2.5, cacheReadUsdPerMillion: 0.4 });
-    expect(body.runPriceBaseBand).toEqual({ upToInputTokens: 200_000, inputUsdPerMillion: 1, outputUsdPerMillion: 3.2, cacheWriteUsdPerMillion: 1.25, cacheReadUsdPerMillion: 0.2 });
+    expect(body.runPriceBaseBand).toEqual({ upToInputTokens: 200_000, inputUsdPerMillion: 1.2, outputUsdPerMillion: 3.2, cacheWriteUsdPerMillion: 1.25, cacheReadUsdPerMillion: 0.2 });
     // The pooled object keeps EXACTLY its old shape (an old Code worker parses it strictly).
     expect(Object.keys(body.runPrice)).toHaveLength(13);
     expect(body.runPrice).not.toHaveProperty("baseBand");
@@ -38,13 +38,13 @@ describe("the quote carries the base band beside the pooled price", () => {
   it("the base band applies up to the LOWEST threshold when a model has several bands", async () => {
     const w = await world({ ...GLM, longContext: [{ aboveTokens: 32_000, inputMicrosPerMTok: 1_500_000, outputMicrosPerMTok: 4_000_000 }, LONG] });
     const body = (await quote(w)).body as Body;
-    expect(body.runPriceBaseBand).toMatchObject({ upToInputTokens: 32_000, inputUsdPerMillion: 1, outputUsdPerMillion: 3.2 });
+    expect(body.runPriceBaseBand).toMatchObject({ upToInputTokens: 32_000, inputUsdPerMillion: 1.2, outputUsdPerMillion: 3.2 });
     expect(body.runPrice.inputUsdPerMillion).toBe(2);
   });
   it("a model whose source states no long band is still pooled at the cautious unknown-long band (2x above 200K): the base band separates that too, so the same 2x over-count is gone", async () => {
     const body = (await quote(await world({ ...GLM }))).body as Body;
-    expect(body.runPrice.inputUsdPerMillion).toBe(2);
-    expect(body.runPriceBaseBand).toEqual({ upToInputTokens: 200_000, inputUsdPerMillion: 1, outputUsdPerMillion: 3.2, cacheWriteUsdPerMillion: 1.25, cacheReadUsdPerMillion: 0.2 });
+    expect(body.runPrice.inputUsdPerMillion).toBe(2.4);
+    expect(body.runPriceBaseBand).toEqual({ upToInputTokens: 200_000, inputUsdPerMillion: 1.2, outputUsdPerMillion: 3.2, cacheWriteUsdPerMillion: 1.25, cacheReadUsdPerMillion: 0.2 });
   });
   it("the band's cache write is the dearer of the base 5 minute and 1 hour writes, as the pooled field is", async () => {
     const w = await world({ ...GLM, cacheWrite1hMicrosPerMTok: 2_000_000, longContext: [{ ...LONG, cacheWrite1hMicrosPerMTok: 4_000_000 }] });
@@ -60,7 +60,7 @@ describe("the quote carries the base band beside the pooled price", () => {
 
 const POOLED: RunPrice = { companyId: claims.cid, model, provider: "bedrock", sourceId: "operator-source", connectionRevision: "r1", catalogModel: bedrock, snapshotHash: "a".repeat(64), snapshotVersion: 9, expiresAt: now + 60_000,
   inputUsdPerMillion: 2, outputUsdPerMillion: 6.4, cacheWriteUsdPerMillion: 2.5, cacheReadUsdPerMillion: 0.4 };
-const BAND = { upToInputTokens: 200_000, inputUsdPerMillion: 1, outputUsdPerMillion: 3.2, cacheWriteUsdPerMillion: 1.25, cacheReadUsdPerMillion: 0.2 };
+const BAND = { upToInputTokens: 200_000, inputUsdPerMillion: 1.2, outputUsdPerMillion: 3.2, cacheWriteUsdPerMillion: 1.25, cacheReadUsdPerMillion: 0.2 };
 
 describe("the signed task token carries the base band", () => {
   it("an old 13-field run price and a new 14-field one both parse (compatible both ways)", () => {
@@ -105,7 +105,7 @@ describe("the gateway refuses a call whose real rates no longer fit the signed b
     expect(await denial({ ...GLM, longContext: [LONG] }, BAND)).toBeUndefined();
   });
   it("a real base rate above the signed one is refused (the worker would under-count)", async () => {
-    expect(await denial({ ...GLM, inputMicrosPerMTok: 1_100_000, longContext: [LONG] }, BAND)).toBe("rate_above_ceiling");
+    expect(await denial({ ...GLM, inputMicrosPerMTok: 1_300_000, longContext: [LONG] }, BAND)).toBe("rate_above_ceiling");
     expect(await denial({ ...GLM, outputMicrosPerMTok: 3_300_000, longContext: [LONG] }, BAND)).toBe("rate_above_ceiling");
   });
   it("a real cache read or cache write rate above the signed one is refused too", async () => {
