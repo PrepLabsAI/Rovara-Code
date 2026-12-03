@@ -67,6 +67,8 @@ describe("Start prices a Full task's planning alone", () => {
     expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: allowance }, 50_000_000)).toBe(allowance);
     expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: allowance }, 500_000)).toBe(500_000);
     expect(holdMicrosOfStart({ path: "FULL" }, 50_000_000)).toBe(6_000_000);
+    // An allowance of nothing is not a figure: the path's default is held, never a start that holds nothing.
+    expect(holdMicrosOfStart({ path: "FULL", planningAllowanceMicros: 0 }, 50_000_000)).toBe(6_000_000);
   });
 
   it("the start figure is never reused as a Full plan's price: the plan is priced from its own size", async () => {

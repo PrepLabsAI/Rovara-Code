@@ -205,7 +205,7 @@ export function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefin
   if (request.action === "task.start") {
     // The allowance the task starts with, priced from its own request (the start quote's `planningAllowanceMicros`); the path's fixed default only when the flow sent none.
     const allowance = request.taskStart?.planningAllowanceMicros;
-    return Math.min(typeof allowance === "number" && Number.isSafeInteger(allowance) && allowance >= 0 ? allowance : DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, stop);
+    return Math.min(typeof allowance === "number" && Number.isSafeInteger(allowance) && allowance > 0 ? allowance : DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, stop);
   }
   if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, stop);
   return 0;

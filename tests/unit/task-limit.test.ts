@@ -153,6 +153,12 @@ describe("the one task limit: enforced where every spend check reads it", () => 
     expect(paths(planCommitTaskOps(task, estimateOf, [], false))).toEqual(["runEstimate"]);
     // No estimate: nothing to freeze either way.
     expect(paths(planCommitTaskOps(task, undefined, [], true))).toEqual([]);
+    // A task that started with a planning allowance and skips its approval with no figure to freeze drops that allowance (coding is held to its maximum, never to the planning figure); waiting for a person keeps it.
+    const started = { taskLimitMicros: 1_060_000 } as never;
+    const dropped = planCommitTaskOps(started, undefined, [], true);
+    expect(dropped.map((op) => [op.op, op.path[0]])).toEqual([["remove", "taskLimitMicros"]]);
+    expect(paths(planCommitTaskOps(started, undefined, [], false))).toEqual([]);
+    expect(paths(planCommitTaskOps(started, { ...estimateOf, runLimitUsd: 0 }, [], true))).toEqual(["runEstimate", "taskLimitMicros"]);
   });
 
   it("only an approved coding plan with an estimate freezes anything, under the maximum at that moment", async () => {
