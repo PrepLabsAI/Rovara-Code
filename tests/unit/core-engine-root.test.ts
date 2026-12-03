@@ -76,7 +76,7 @@ describe("the broker's core root", () => {
   it("loads with malformed core settings and refuses core routes and jobs in fixed words", async () => {
     const cases = [
       [{ ROVARA_CORE_TASK_CAP_USD: "1001" }, "1001"],
-      [{ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1001" }, "1001"],
+      [{ ROVARA_CORE_EMERGENCY_STOP: "secret-value" }, "secret-value"],
       [{ ROVARA_CORE_LESSONS: "on:secret-value" }, "secret-value"],
       [{ ROVARA_POLICY_HOOK: "secret-value" }, "secret-value"],
     ] as const;

@@ -57,7 +57,7 @@ export const DEPLOY_PARAMETER_VALUES: Record<string, string> = {
   AdminValues: '["agentx-admin","platform-engineering-admins","security-operations"]',
   GitHubAppCredentialRef: "github-app-example-company-engineering",
   CoreTaskCapUsd: "1000",
-  CoreCompanyDayCapUsd: "1000",
+  CoreCompanyEmergencyStop: "off",
   CorePolicyHook: policyHookWorstCase(),
   CoreLessons: `on:org_${"a".repeat(20)}:org_${"b".repeat(20)}`,
   // The gateway host and agent model at their parameters' longest (CORE_MODEL_GATEWAY_HOST_MAX_LENGTH, CORE_AGENT_MODEL_MAX_LENGTH).

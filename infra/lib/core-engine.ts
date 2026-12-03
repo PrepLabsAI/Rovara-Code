@@ -70,7 +70,7 @@ export interface CoreEngineProps {
 
 export class CoreEngine extends Construct {
   private readonly taskCap: CfnParameter;
-  private readonly companyDayCap: CfnParameter;
+  private readonly emergencyStop: CfnParameter;
   private readonly policyHook: CfnParameter;
   private readonly lessons: CfnParameter;
   private readonly systemRuns: CfnParameter;
@@ -103,10 +103,11 @@ export class CoreEngine extends Construct {
     if (CORE_DISPATCH_MAX_RECEIVES <= CORE_DISPATCH_ATTEMPTS_MAX) throw new Error("core engine: the dispatch queue's redrive limit must be above the core's retry budget");
 
     this.taskCap = new CfnParameter(stack, "CoreTaskCapUsd", { type: "String", default: "5", maxLength: 4, allowedPattern: "^([1-9][0-9]{0,2}|1000)$", description: "Core engine per-task cap in whole USD, from 1 to 1000" });
-    this.companyDayCap = new CfnParameter(stack, "CoreCompanyDayCapUsd", { type: "String", default: "25", maxLength: 4, allowedPattern: "^([1-9][0-9]{0,2}|1000)$", description: "Core engine per-company UTC-day cap in whole USD, from 1 to 1000" });
+    // Pricing PR 13 (owner decision 3, 2026-12-02): the hidden per-company day cap (CoreCompanyDayCapUsd, default 25) is retired and nothing reads it. This staff-only emergency stop replaces it: off by default; on, no company on the install starts new work or a model run.
+    this.emergencyStop = new CfnParameter(stack, "CoreCompanyEmergencyStop", { type: "String", default: "off", allowedValues: ["off", "on"], description: "Staff-only emergency stop: on stops every company on this install from starting new work or model runs; off (the default) is normal. Not a company setting" });
     this.policyHook = new CfnParameter(stack, "CorePolicyHook", { type: "String", default: "", maxLength: POLICY_HOOK_PARAMETER_MAX_LENGTH, allowedPattern: "^[ -~]*$", description: "Optional policy-hook settings JSON; empty disables the hook" });
     this.lessons = new CfnParameter(stack, "CoreLessons", { type: "String", default: "off", maxLength: 64, allowedPattern: "^(off|on|on:org_[0-9a-z]{20}(:org_[0-9a-z]{20})?)$", description: "Core lessons switch, default off" });
-    for (const [key, value] of [["coreTaskCap", this.taskCap.valueAsString], ["coreCompanyDayCap", this.companyDayCap.valueAsString], ["coreLessons", this.lessons.valueAsString]] as const) {
+    for (const [key, value] of [["coreTaskCap", this.taskCap.valueAsString], ["coreEmergencyStop", this.emergencyStop.valueAsString], ["coreLessons", this.lessons.valueAsString]] as const) {
       addBrokerSetting(broker, props.naming, key, value);
       addPackedSetting(dispatcher, key, value);
     }

@@ -45,20 +45,26 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
  if (settings !== undefined) {
   let projectCap: number | undefined, projectReadable = true;
   try { projectCap = await input.projectTaskCap?.(companyId, project); if (projectCap !== undefined && (!Number.isSafeInteger(projectCap) || projectCap < 0)) projectReadable = false; } catch { projectReadable = false; }
-  if (projectReadable) ceiling = Math.min(settings.taskCapMicros, settings.companyDayCapMicros, projectCap ?? settings.taskCapMicros);
-  const day = input.now().toISOString().slice(0, 10);
-  let room: number | undefined, held: number | undefined;
-  try {
-   const load = await readDayLoad(store, companyId, day);
-   const row = await store.get(companyDayKey(companyId, day));
-   if (load !== "unknown") room = Math.max(0, settings.companyDayCapMicros - load);
-   const raw = row?.["reservedMicros"];
-   if (row === undefined) held = 0;
-   else if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && load !== "unknown" && raw <= load) held = raw;
-  } catch { /* Keep unavailable. */ }
-  limits.push({ scope: "engine_day", maximumMicros: av(settings.companyDayCapMicros), availableMicros: room === undefined ? unreadable : av(room), heldMicros: held === undefined ? unreadable : av(held), resetAt: av(new Date(Date.parse(day + "T00:00:00.000Z") + 86_400_000).toISOString()) });
+  if (projectReadable) ceiling = Math.min(settings.taskCapMicros, settings.companyDayCapMicros > 0 ? settings.companyDayCapMicros : Number.MAX_SAFE_INTEGER, projectCap ?? settings.taskCapMicros);
+  // The staff emergency stop is the only daily limit: a quote lists it (and reads the day) only while an operator has it on; with it off there is no daily limit to show.
+  if (settings.companyDayCapMicros > 0) limits.push(await engineDayLimit(store, companyId, settings.companyDayCapMicros, input.now()));
   limits.push({ scope: "engine_task", maximumMicros: av(settings.taskCapMicros), availableMicros: av(settings.taskCapMicros), heldMicros: av(0), resetAt: { state: "unavailable", reason: "not_applicable" } });
   if (!projectReadable || projectCap !== undefined) limits.push({ scope: "project_task", maximumMicros: !projectReadable ? unreadable : av(projectCap!), availableMicros: !projectReadable ? unreadable : av(projectCap!), heldMicros: av(0), resetAt: { state: "unavailable", reason: "not_applicable" } });
  }
  return { ...(input.workflowVersion === undefined ? {} : { workflowVersion: input.workflowVersion }), ...(expiresAt === undefined ? {} : { expiresAt }), policyRevision: createHash("sha256").update(JSON.stringify({ policy, settings: settings ?? null, stages })).digest("hex"), stages, limits, ...(ceiling === undefined ? {} : { initialHoldCeilingMicros: ceiling }) };
+}
+
+/** The emergency stop's day, as a quote lists it: what is left of its amount, what open holds keep, and when the UTC day ends. A day that cannot be read is listed as unreadable, never as room. */
+async function engineDayLimit(store: DocumentStore, companyId: OrgId, capMicros: number, at: Date): Promise<PreviewContext["limits"][number]> {
+  const day = at.toISOString().slice(0, 10);
+  let room: number | undefined, held: number | undefined;
+  try {
+    const load = await readDayLoad(store, companyId, day);
+    const row = await store.get(companyDayKey(companyId, day));
+    if (load !== "unknown") room = Math.max(0, capMicros - load);
+    const raw = row?.["reservedMicros"];
+    if (row === undefined) held = 0;
+    else if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && load !== "unknown" && raw <= load) held = raw;
+  } catch { /* Keep unavailable. */ }
+  return { scope: "engine_day", maximumMicros: av(capMicros), availableMicros: room === undefined ? unreadable : av(room), heldMicros: held === undefined ? unreadable : av(held), resetAt: av(new Date(Date.parse(day + "T00:00:00.000Z") + 86_400_000).toISOString()) };
 }

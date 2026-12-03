@@ -1,11 +1,12 @@
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { buildAgentXApp } from "../../infra/lib/app.js";
+import { withoutEmergencyStop } from "./emergency-stop-template.js";
 
 /** Asset hashes change whenever bundled code changes; the names and shapes must not. */
 export function normalizedTemplate(stack: Stack): unknown {
   const text = JSON.stringify(Template.fromStack(stack).toJSON());
-  return JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>"));
+  return withoutEmergencyStop(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>")));
 }
 
 /**

@@ -604,7 +604,8 @@ describe("L1a broker environment derivation", () => {
     const parameters = inApp.Parameters as Record<string, { Default?: string; AllowedPattern?: string; MaxLength?: number }>;
     expect(parameters).toMatchObject({
       CoreTaskCapUsd: { Default: "5", AllowedPattern: "^([1-9][0-9]{0,2}|1000)$", MaxLength: 4 },
-      CoreCompanyDayCapUsd: { Default: "25", AllowedPattern: "^([1-9][0-9]{0,2}|1000)$", MaxLength: 4 },
+      // Pricing PR 13: the retired day cap is replaced by the staff-only emergency stop (off by default).
+      CoreCompanyEmergencyStop: { Default: "off", AllowedValues: ["off", "on"] },
       CoreLessons: { Default: "off", AllowedPattern: "^(off|on|on:org_[0-9a-z]{20}(:org_[0-9a-z]{20})?)$", MaxLength: 64 },
       CoreSystemRuns: { Default: "off", AllowedPattern: "^(off|on|on:org_[0-9a-z]{20}(:org_[0-9a-z]{20})?)$", MaxLength: 64 },
       CorePolicyHook: { Default: "", AllowedPattern: "^[ -~]*$", MaxLength: POLICY_HOOK_PARAMETER_MAX_LENGTH },
@@ -619,7 +620,7 @@ describe("L1a broker environment derivation", () => {
       expect(variables).not.toHaveProperty("ROVARA_CORE_ALLOWED_COMPANIES");
       expect(JSON.stringify(variables)).not.toContain("CoreAllowedCompanies");
       expect(JSON.stringify(variables)).toContain("CoreTaskCapUsd");
-      expect(JSON.stringify(variables)).toContain("CoreCompanyDayCapUsd");
+      expect(JSON.stringify(variables)).toContain("CoreCompanyEmergencyStop");
       expect(JSON.stringify(variables)).toContain("CoreLessons");
     }
     expect(parameters).not.toHaveProperty("CoreAllowedCompaniesLong");
@@ -658,7 +659,7 @@ describe("L1a broker environment derivation", () => {
     // WORKER-DELIVERY-IDENTITY (2026-11-25): the instance state-change handler, its rule and the dispatcher's one Describe statement are asserted and taken out first (withoutMachineGone, innermost), so every pin holds as recorded.
     // #1612 (Rule D): the DeveloperSignInTableName output is asserted and taken out first too (tests/support/install-company-output-template.ts), so every pin below holds as recorded.
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(structuredClone(legacy.toJSON())))));
+    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutEmergencyStop(structuredClone(legacy.toJSON()))))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     const relayless = () => withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless())));
     const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));
@@ -764,6 +765,7 @@ import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitat
 import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-template.js";
 import { withoutEventLog } from "../support/event-log-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
+import { withoutEmergencyStop } from "../support/emergency-stop-template.js";
 
 
 it("exposes only the exact core model-access GET without an authorizer on named installs", () => {

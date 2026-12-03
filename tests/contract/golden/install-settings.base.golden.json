@@ -23,7 +23,7 @@
    "ChannelAdapters",
    "SlackViaChannel",
    "CoreTaskCapUsd",
-   "CoreCompanyDayCapUsd",
+   "CoreCompanyEmergencyStop",
    "CorePolicyHook",
    "CoreLessons",
    "CoreSystemRuns",
@@ -54,7 +54,7 @@
   "McpConfirmElicitation",
   "ChannelAdapters",
   "CoreTaskCapUsd",
-  "CoreCompanyDayCapUsd",
+  "CoreCompanyEmergencyStop",
   "CorePolicyHook",
   "CoreLessons",
   "CoreSystemRuns",
@@ -142,9 +142,9 @@
    "variable": "ROVARA_CORE_TASK_CAP_USD"
   },
   {
-   "key": "coreCompanyDayCap",
-   "code": "cd",
-   "variable": "ROVARA_CORE_COMPANY_DAY_CAP_USD"
+   "key": "coreEmergencyStop",
+   "code": "es",
+   "variable": "ROVARA_CORE_EMERGENCY_STOP"
   },
   {
    "key": "coreLessons",
