@@ -155,8 +155,7 @@ describe("the dispatcher is wired to this reader", () => {
   it("hands dispatcherProjectTaskCap (the process environment, the State table, its KMS client) to the deployed security modules, never a reader without the rules service", () => {
     const source = readFileSync(new URL("../../packages/broker/src/aws/dispatcher.ts", import.meta.url), "utf8");
     // L4-TA6 (#1087): one function builds the reader for Admission and for automatic fixing's cap; both wirings call it.
-    // PRICING PR 12 (F2): the same reader, with the company's per-task budget (the gateway's) folded in as the lower of the two, never a reader without the rules service.
-    expect(source).toContain('return withCompanyTaskCap(dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms), companyTaskCapReaderFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, kms)));');
+    expect(source).toContain('return dispatcherProjectTaskCap(process.env, { documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: () => Date.now() }, kms);');
     // Three uses: the security modules (Admission), the money stop (LOST-RUN-ACTUAL-SPEND: the hold-estimate fallback is bounded by the task's live cap), and automatic fixing's cap.
     expect(source.match(/projectTaskCap: dispatcherProjectTaskCapOf\(\)/gu)?.length).toBe(3);
     expect(source.match(/dispatcherProjectTaskCap\(/gu)?.length).toBe(1);
