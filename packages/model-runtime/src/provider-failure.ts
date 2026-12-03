@@ -1,4 +1,4 @@
-import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
+import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider } from "@agentx/contracts";
 
 /**
  * Provider-neutral failure classes (M1.4 Task 4.10B, plan D-5). One pure function from what a failed provider call showed (an HTTP status, the error's own name or code, a network
@@ -106,6 +106,24 @@ export const RUN_PRICE_REFUSED_CODE = "run_price_authorization_required";
 export const RUN_PRICE_REFUSED_MESSAGE = "The AI price authorization changed. Start the step again to re-authorize.";
 /** The stable token the model-call note carries for it (letters only, so it passes the failure-signal allow-list). */
 export const RUN_PRICE_REFUSED_SIGNAL = "RunPriceRefused";
+
+/**
+ * Whether a gateway answer is the run price refusal AND says the price rose (`error.reason: "price_rose"`, PRICING-REVIEW-1202 PR2): the model's rate is now above the rate the run was authorized at. Same matching as
+ * `runPriceRefusedBody` plus the one additive key; a body without it is the general refusal.
+ */
+export function runPriceRoseBody(status: number, body: string): boolean {
+  if (!runPriceRefusedBody(status, body)) return false;
+  try { return ((JSON.parse(body) as { error?: { reason?: unknown } }).error?.reason) === RUN_PRICE_ROSE_REASON; } catch { return false; }
+}
+
+/** A hosted gateway answer read as the run price refusal (the body is read from a clone, matched and dropped): its sentence, or undefined (any other answer, or not the hosted gateway route). */
+export async function runPriceRefusalOf(response: Response, hosted: boolean): Promise<string | undefined> {
+  return response.status === 409 && hosted ? runPriceRefusalWords(409, (await response.clone().text().catch(() => "")).slice(0, 65_536)) : undefined;
+}
+
+/** The sentence a run price refusal ends the step with: the price-rise one when the gateway says the price rose, else the general one; undefined when the answer is not the refusal. */
+export const runPriceRefusalWords = (status: number, body: string): string | undefined =>
+  !runPriceRefusedBody(status, body) ? undefined : runPriceRoseBody(status, body) ? RUN_PRICE_ROSE_MESSAGE : RUN_PRICE_REFUSED_MESSAGE;
 
 /**
  * Whether a gateway answer is the run price refusal: HTTP 409 and `{ error: { type | code: "run_price_authorization_required" } }` (the gateway's default body and its Bedrock-shaped body both carry the

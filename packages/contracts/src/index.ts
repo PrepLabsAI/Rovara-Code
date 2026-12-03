@@ -229,6 +229,7 @@ export * from "./setup-run.js";
 export * from "./setup-outcome.js";
 export * from "./budget-stop.js";
 export * from "./money-words.js";
+export * from "./run-price-rose.js";
 export * from "./working-branch.js";
 export * from "./setup-result.js";
 export * from "./setup-agent-web.js";
