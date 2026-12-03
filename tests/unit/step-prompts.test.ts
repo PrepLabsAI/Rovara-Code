@@ -195,6 +195,8 @@ describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change 
     expect(CHANGED_FILES_GUIDANCE).toContain("`--quiet`");
     expect(CHANGED_FILES_GUIDANCE).toContain(":(exclude)<file>");
     expect(CHANGED_FILES_GUIDANCE).toContain("exits 0 whatever changed");
+    // `.` and `:(exclude)` are relative to cwd: from a folder under the repository a change elsewhere would pass.
+    expect(CHANGED_FILES_GUIDANCE).toContain("with `cwd` the repository path itself");
   });
 
   it("asks for simple proofs, the repository's CI checks, and workspace-relative citations", () => {
