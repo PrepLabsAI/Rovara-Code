@@ -3,7 +3,7 @@ import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, c
 export { maxPrice } from "./price-tiers.js";
 import { FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
 import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
-import { BILLED_RATE_FLOORS, type BilledRateFloor } from "./price-billed-floors.js";
+import { applyBilledFloors } from "./price-billed-floors.js";
 import { cautiousPrice, validPrice, validRate, type PriceSource, type Price, type PriceKind, type PriceOrigin, type ResolvedPrice } from "./price.js";
 import { identityKey, normalizedModel } from "./price-identity.js";
 import type { EffectiveIdentity, ModelFallback, ModelFloor, PriceEntry, PriceSnapshot } from "./price-snapshot.js";
@@ -158,17 +158,6 @@ export function typedResolvedPrice(rates: { inputMicrosPerMTok: number; outputMi
 export function resolved(p: ResolvedPrice): ResolvedPrice {
   return { ...copyRates(p) as Price, ...(p.derived === undefined ? {} : { derived: structuredClone(p.derived) }), ...(p.uncertain === undefined ? {} : { uncertain: structuredClone(p.uncertain) }), ...(p.longContext === undefined ? {} : { longContext: p.longContext.map((t) => ({ aboveTokens: t.aboveTokens, ...copyRates(t) })) }), ...(p.operatorReview ? { operatorReview: true } : {}), estimated: p.estimated, ...(p.knownTokenPrice ? { knownTokenPrice: true } : {}) };
 }
-/** The identity with its input and output rates at least the billed floor's (a copy; the stored identity is never changed), and any long-context rate kept at or above the raised base. The same object when nothing is lower. */
-function raiseToBilled(held: EffectiveIdentity, floor: BilledRateFloor): EffectiveIdentity {
-  const raise = (price: Price): Price => {
-    const input = Math.max(price.inputMicrosPerMTok, floor.inputMicrosPerMTok ?? 0); const output = Math.max(price.outputMicrosPerMTok, floor.outputMicrosPerMTok ?? 0);
-    if (input === price.inputMicrosPerMTok && output === price.outputMicrosPerMTok) return price;
-    const longContext = price.longContext?.map((tier) => ({ ...tier, ...(tier.inputMicrosPerMTok === undefined ? {} : { inputMicrosPerMTok: Math.max(tier.inputMicrosPerMTok, input) }), ...(tier.outputMicrosPerMTok === undefined ? {} : { outputMicrosPerMTok: Math.max(tier.outputMicrosPerMTok, output) }) }));
-    return { ...price, inputMicrosPerMTok: input, outputMicrosPerMTok: output, ...(longContext === undefined ? {} : { longContext }) };
-  };
-  const rates = raise(held); if (rates === held) return held;
-  return { ...held, ...rates, ...(held.tokenPrice === undefined ? {} : { tokenPrice: raise(held.tokenPrice) }) };
-}
 /** Build once; requests use maps only. The same candidate policy reads legacy snapshots without rewriting them. */
 export function priceBook(snapshot: PriceSnapshot | undefined, overrides: Array<PriceEntry & { origin: PriceOrigin; expiresAt: number }> = []): { identities: EffectiveIdentity[]; index: Map<string, EffectiveIdentity>; maxima: Map<string, Price>; unknown: Set<string>; redundantOverrides: number; expiresAt: number } {
   const identities = snapshot?.effective ?? effectivePrices(snapshot?.sources ?? {});
@@ -177,13 +166,7 @@ export function priceBook(snapshot: PriceSnapshot | undefined, overrides: Array<
     index.set(identityKey(e.provider, e.model), e); for (const alias of e.aliases) knownAliases.add(alias);
     if (e.tokenPrice !== undefined) addMaximum(maxima, e.provider, e.kind, e.tokenPrice);
   }
-  for (const floor of BILLED_RATE_FLOORS) {
-    const key = identityKey(floor.provider, floor.model); const held = index.get(key);
-    if (held === undefined || held.estimated || (floor.kind !== held.kind && held.kind !== undefined)) continue;
-    const raised = raiseToBilled(held, floor);
-    if (raised === held) continue;
-    index.set(key, raised); if (raised.tokenPrice !== undefined) addMaximum(maxima, raised.provider, raised.kind, raised.tokenPrice);
-  }
+  applyBilledFloors(index, (raised) => { if (raised.tokenPrice !== undefined) addMaximum(maxima, raised.provider, raised.kind, raised.tokenPrice); });
   const unknown = new Set((snapshot?.sources.litellm?.unidentified ?? []).filter((e) => !knownAliases.has(e.model)).map((e) => e.model.trim().toLowerCase()));
   let redundantOverrides = 0; let expiresAt = Infinity;
   for (const e of overrides) {
