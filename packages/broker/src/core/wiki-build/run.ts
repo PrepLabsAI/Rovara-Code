@@ -14,7 +14,7 @@
 //   `submitWikiPage` takes the worker's answer for the granted page only, re-checks every citation (check.ts) and writes what survived through the page sink. A page is "done" only once the
 //                    sink wrote it (or nothing on it survived), so a stop at any point keeps every finished page and a continue never writes them again.
 import {
-  StopLimitSchema, UpkeepPauseReasonSchema, WIKI_CLAIM_DROP_REASONS, WIKI_LIMITS, WikiPathSchema, WikiRepoSchema, WIKI_BUILD_PAYER_KIND, WIKI_BUILD_WORDS, WIKI_BUILD_WORKFLOW_MODE, WIKI_CONTROLS_WORDS, WikiBuildPinsSchema, WikiPageDraftSchema, agentXError, change, effectiveWikiBuildLimits, oneLineText, when, wikiPageFits, wikiPageTooLargeWords,
+  StopLimitSchema, UpkeepPauseReasonSchema, WIKI_CLAIM_DROP_REASONS, WIKI_LIMITS, WikiPathSchema, WikiRepoSchema, WIKI_BUILD_PAYER_KIND, WIKI_BUILD_WORDS, WIKI_BUILD_WORKFLOW_MODE, WIKI_CONTROLS_WORDS, WikiBuildPinsSchema, WikiPageDraftSchema, agentXError, change, effectiveWikiBuildLimits, oneLineText, when, wikiPageFits,
   type DocumentStore, type JsonValue, type OrgId, type TransactItem, type WikiBuildEndWord, type WikiBuildLimits, type WikiBuildPins, type WikiBuildRecord, type WikiBuildSummary, type WikiFileMap,
   type WikiPagePlan, type WikiPageSink, type UpkeepPauseReason, type StopLimit, stopWords,
 } from "@agentx/contracts";
@@ -212,8 +212,7 @@ function endWordOf(pointer: WikiBuildPointer, now: number): WikiBuildEndWord | u
 }
 
 /** The words a build's end is told in: the end word's own, except that a run a gateway refusal stopped for a limit names that limit (the company's month is not "the build's spending limit"). */
-const wikiEndWords = (word: WikiBuildEndWord, limit: StopLimit | undefined, pageReserveCents: number): string =>
-  word === "budget_used" && limit !== undefined ? stopWords({ limit }) : word === "page_too_large" ? wikiPageTooLargeWords(pageReserveCents) : WIKI_BUILD_WORDS[word];
+const wikiEndWords = (word: WikiBuildEndWord, limit: StopLimit | undefined): string => (word === "budget_used" && limit !== undefined ? stopWords({ limit }) : WIKI_BUILD_WORDS[word]);
 
 /**
  * What a stopped build says about Continue: offered only when it would be accepted (the same room test `relaunch` makes, against the limits as they are now). Pages left and no room is said so, with the one true next step:
@@ -241,7 +240,7 @@ export async function wikiBuildState(deps: WikiBuildReadDeps, project: string): 
   // The message stays the one every Cloud already reads; pages finished without a page are carried in `notWritten` (a field an older Cloud ignores), never in a new sentence.
   const gaps = pointer.notWritten?.length ?? 0;
   if (word === "built") return { status: "built", ...base, stop: word, message: WIKI_BUILD_WORDS.built, ...(gaps > 0 ? { notWritten: gaps } : {}) };
-  return { status: "stopped", ...base, stop: word, message: wikiEndWords(word, pointer.end?.limit, pointer.limits.pageReserveCents), ...(await continueOf(deps, pointer, project)), ...(gaps > 0 ? { notWritten: gaps } : {}), ...stoppedBy };
+  return { status: "stopped", ...base, stop: word, message: wikiEndWords(word, pointer.end?.limit), ...(await continueOf(deps, pointer, project)), ...(gaps > 0 ? { notWritten: gaps } : {}), ...stoppedBy };
 }
 
 // ---- start, continue, stop

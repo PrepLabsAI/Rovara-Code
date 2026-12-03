@@ -211,13 +211,6 @@ export const WIKI_BUILD_WORDS = {
   upkeep_paused: "Nightly upkeep reached its spending limit, so the wiki refresh paused. It kept the pages it finished.",
 } as const satisfies Record<string, string>;
 
-/** The money in a sentence: whole dollars when it is, else dollars and cents ("$3", "$2.50"). */
-const dollarsOf = (cents: number): string => (cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`);
-
-/** The fixed words of a `page_too_large` end: the page's share of the build budget, and what Continue does next. */
-export const wikiPageTooLargeWords = (pageReserveCents: number): string =>
-  `One page needed more than its share (${dollarsOf(pageReserveCents)}) of the build budget. Nothing was charged past it. The pages it finished are kept. Continue tries that page once more; if it is still too large, it is skipped and the build goes on.`;
-
 /** "Tell Rovara what matters": at most this many characters. Notes only steer order; they never become wiki text (every claim still needs a citation). */
 export const WIKI_NOTES_MAX_CHARS = 2_000;
 

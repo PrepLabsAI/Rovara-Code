@@ -5,7 +5,7 @@
 //   - a page that was out when its run ended (a crash, a refused model call) is charged on Continue what the cost ledger holds for it: a refused call with no usage is $0; an unreadable ledger charges the reserve.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WIKI_BUILD_END_WORDS, WIKI_BUILD_LIMITS_DEFAULT, WIKI_BUILD_LIMITS_MAX, change, wikiPageTooLargeWords } from "@agentx/contracts";
+import { WIKI_BUILD_END_WORDS, WIKI_BUILD_LIMITS_DEFAULT, WIKI_BUILD_LIMITS_MAX, WIKI_BUILD_WORDS, change } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
   continueWikiBuild, endWikiBuild, nextWikiPage, readWikiBuildPointer, startWikiBuild, submitWikiPage, wikiBuildRecordOf, wikiBuildState,
@@ -68,12 +68,11 @@ describe("a page that outgrows its own share", () => {
     expect(pointer.granted).toBeUndefined();
     const view = await wikiBuildState(w.deps, "beacon");
     expect(view).toMatchObject({ status: "stopped", stop: "page_too_large", canContinue: true, summary: { spentCents: 280, pagesWritten: 0 } });
-    expect(view.message).toBe(wikiPageTooLargeWords(300));
-    expect(view.message).toContain("($3)");
+    // A fixed sentence (Cloud matches it exactly): the same for every reserve, never built from a figure.
+    expect(view.message).toBe(WIKI_BUILD_WORDS.page_too_large);
     expect(view.message).not.toContain("spending limit");
     expect(wikiBuildRecordOf(pointer)).toMatchObject({ state: "stopped", stopReason: "cap" });
     expect(WIKI_BUILD_END_WORDS).toContain("page_too_large");
-    expect(wikiPageTooLargeWords(250)).toContain("($2.50)");
   });
 
   it("when the BUILD cap, not the page's reserve, bound the ceiling the stop is budget_used", async () => {
