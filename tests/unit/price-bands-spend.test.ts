@@ -225,7 +225,7 @@ describe("the wiki build counts and stops at the same band", () => {
       progress: async () => undefined, register: () => () => undefined, repositoryReadable: async () => true,
     };
     await runWikiBuild({ rootPath: "/work", operationId: "op-1", limits: { pages: 10, budgetCents: 5_000, wallClockMin: 60, pageReserveCents: 100 }, pins: [{ repo: "api", commit: "a".repeat(40) }], repositories: [{ name: "api", path: "repo/api", resolvedCommit: "a".repeat(40) }], price: BANDED, ports });
-    expect(sent.find((body) => body.kind === "page")?.answer?.failure).toBe("budget_used");
+    expect(sent.find((body) => body.kind === "page")?.answer?.failure).toBe("page_too_large");
   });
   it("a page of 1,000 plain + 100,000 written + 1,000 output tokens: 21 cents at the band, 41 at the pooled rates", async () => {
     expect((await build(BANDED, 5_000)).spentCents).toBeGreaterThanOrEqual(21);
@@ -234,6 +234,6 @@ describe("the wiki build counts and stops at the same band", () => {
   });
   it("its next-turn reserve is at the band too: a ceiling of 60 cents holds at the band (21 + a 24 cent reserve) and stops at the pooled rates (41 + 47)", async () => {
     expect(await failureOf(BANDED, 60)).toBeUndefined();
-    expect(await failureOf(PRICE, 60)).toBe("budget_used");
+    expect(await failureOf(PRICE, 60)).toBe("page_too_large");
   });
 });

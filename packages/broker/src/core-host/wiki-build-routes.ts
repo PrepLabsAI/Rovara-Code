@@ -163,7 +163,7 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
     const readMap = mapReader(input, repositories, () => freshMap);
     const controls: WikiControlsDeps = {
       build: {
-        store: flow.store, companyId, now: input.now, limitSetting: wiring.limitSetting, limitLock: wiring.limitLock, displayName: wiring.displayName,
+        store: flow.store, companyId, now: input.now, limitSetting: wiring.limitSetting, limitLock: wiring.limitLock, displayName: wiring.displayName, taskSpendUsd: flow.taskSpendUsd,
         starter: starter(), standing: (person, name) => live(person, name), modelAccessConfigured: wiring.modelAccessConfigured(),
         aiKey: async () => (wiring.aiKey === undefined ? "unknown" : await wiring.aiKey(companyId)),
         fileMap: readMap,

@@ -51,7 +51,7 @@ export function hostedWikiResnapshot(inputs: HostedWikiResnapshotInputs): NonNul
       return await made;
     };
     const deps: WikiBuildDeps = {
-      store: flow.store, companyId, now: inputs.now,
+      store: flow.store, companyId, now: inputs.now, taskSpendUsd: flow.taskSpendUsd,
       starter: { start: async (request) => { await ensureCoreInUse(flow.store, companyId); return await base.start(request); }, cancel: (request) => base.cancel(request) },
       standing: async () => ((await live()) ? { access: "manage" } : { access: "none" }),
       modelAccessConfigured: inputs.modelAccessConfigured(), aiKey: async () => "unknown",
