@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_PLANNING_LIMIT_USD, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { parsePreviewV2, type EstimateBasis, type PathQuote, type PreviewRequestV2, type PreviewV2, type QuoteField, type QuoteLimit, type StageQuote } from "@agentx/contracts";
+import { calibratedProfiles } from "./calibration.js";
 import { estimateTask, type EstimateStages, type TaskEstimate } from "./estimate-service.js";
 const av = <T>(value: T): QuoteField<T> => ({ state: "available", value });
 const un = { state: "unavailable", reason: "not_measured" } as const;
@@ -30,11 +31,12 @@ export function tickedOptions(comparison: { selectedPath: string; options: Reado
  return Object.fromEntries(stages.filter((stage) => stage.optional && stage.included).map((stage) => [stage.stage, true]));
 }
 /** Read-only capabilities by construction: no admission, writable store or model transport. */
-export async function startEstimates(_deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project: string; request: PreviewRequestV2; asOf: string; context: PreviewContext }): Promise<Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] }> {
+export async function startEstimates(deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project: string; request: PreviewRequestV2; asOf: string; context: PreviewContext }): Promise<Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] }> {
  const { orgId, project, request, asOf, context } = input;
  const options: PathQuote[] = [];
  for (const path of ["QUICK", "FULL"] as const) {
-  const estimate = estimateTask({ path, stages: context.stages, options: request.options });
+  // The project's own completed tasks replace the default profiles once there are enough (calibration.ts); the default profiles stand until then.
+  const estimate = estimateTask({ path, stages: context.stages, options: request.options, profiles: await calibratedProfiles(deps, { orgId, project, path }) });
   const basis = basisOf(estimate);
   const range: PathQuote["range"] = av({ lowMicros: estimate.typicalMicros, highMicros: estimate.upToMicros });
   const stages = stagesOf(estimate, basis);

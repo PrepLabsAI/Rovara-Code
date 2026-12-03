@@ -6,6 +6,7 @@ import {
   type AgentId, type DocumentStore, type OrgId, type RunEstimate, type TransactItem,
 } from "@agentx/contracts";
 import type { TaskEstimate } from "./estimate-service.js";
+import { calibrationRow, type StageTokens } from "./stage-tokens.js";
 
 /** The kinds of run an estimate is kept for: a workflow task by its path, a task with no workflow, and an agent-step run. */
 export type EstimatePath = "QUICK" | "FULL" | "TASK" | "AGENT";
@@ -52,6 +53,12 @@ export interface RecordRunCostInput {
   purpose?: string | undefined;
   /** The cost is a floor (a call had no price, or the money is not in dollars): the run is marked but never teaches the estimator, which would otherwise think runs cheap. */
   partial?: true | undefined;
+  /**
+   * The run was COMPLETED (merged: never cancelled or abandoned) and `stageTokens` are what its gateway receipts say it used, by call stage (`stage-tokens.ts`). Only then does the row feed calibration (`calibration.ts`);
+   * a row without both is a record of cost and nothing more.
+   */
+  completed?: true | undefined;
+  stageTokens?: StageTokens | undefined;
 }
 
 /**
@@ -77,6 +84,7 @@ export async function recordRunCost(deps: { store: Pick<DocumentStore, "transact
     item: {
       ...runCostKey(input.orgId, input.project, agentId, input.path, endedAt, input.taskId), entityType: "RUN_COST",
       orgId: input.orgId, project: input.project, agentId, path: input.path, taskId: input.taskId, endedAt, costUsd: input.partial === true || input.costUsd === 0 ? null : input.costUsd,
+      ...calibrationRow(input),
       [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(Date.parse(endedAt) / 1000) + RUN_COST_KEPT_SECONDS,
     },
     ...(revised ? {} : { condition: when.absent() }),

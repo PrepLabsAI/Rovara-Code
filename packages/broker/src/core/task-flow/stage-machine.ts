@@ -43,6 +43,7 @@ import {
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { workflowDocumentType } from "../../developer/workflow-messages.js";
 import { estimatePathOf, runEstimateOf } from "../cost/estimate.js";
+import { calibratedProfiles } from "../cost/calibration.js";
 import { estimateTask } from "../cost/estimate-service.js";
 import { tickedOptions } from "../cost/start-estimates.js";
 import { estimateTier, recordTier } from "../decisions/change-tier.js";
@@ -999,14 +1000,15 @@ function withTierEstimate(workflow: WorkflowSnapshot, plan: PlanDocument | undef
 }
 
 /**
- * The expected cost of the run a coding plan starts: the estimate service's figure for the plan's path, priced at the models the install's stages run on now (the same read Start takes). Undefined when the plan is not a coding
+ * The expected cost of the run a coding plan starts: the estimate service's figure for the plan's path (the project's own calibrated profiles when it has enough completed tasks, else the defaults), priced at the models the install's stages run on now (the same read Start takes). Undefined when the plan is not a coding
  * plan or the install has nothing to price against (no `estimateContext`, or its read failed): the task then shows no estimate, which is never read as a cheap one. Best effort; it never holds the plan up.
  */
 async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<RunEstimate | undefined> {
   if (workflowDocumentType(workflow) !== "plan" || deps.estimateContext === undefined) return undefined;
   try {
     const { stages } = await deps.estimateContext(task.project);
-    return runEstimateOf(estimateTask({ path: estimatePathOf({ workflow }), stages, options: tickedOptions(task.startComparison) }));
+    const path = estimatePathOf({ workflow });
+    return runEstimateOf(estimateTask({ path, stages, options: tickedOptions(task.startComparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) }));
   } catch {
     return undefined;
   }
