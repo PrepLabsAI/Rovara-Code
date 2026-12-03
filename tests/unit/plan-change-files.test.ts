@@ -62,6 +62,58 @@ describe("the files a plan changes", () => {
   });
 });
 
+describe("a plan that changes one file and keeps the rest as it is", () => {
+  const readme = (over: Partial<PlanDocument>): PlanDocument => planDocument({
+    claims: [{ id: "1", text: "README.md ends with the line 'Prod check 1203.' and nothing else in it changes." }, { id: "2", text: "No other file changes." }],
+    notChanging: ["Every other file stays as it is."],
+    ...over,
+  });
+
+  it("counts the file the plan changes even when its sentence also keeps another file as it is", () => {
+    const plan = readme({ workBreakdown: { schemaVersion: 1, taskId: TASK, version: 1, items: [work("1", "Add the line", "Append the line to README.md and leave package.json unchanged.")] } });
+    expect(planChangedFiles(plan)).toEqual(["README.md"]);
+  });
+
+  it("counts a file the plan changes although notChanging names it too (the rest of the file stays as it is)", () => {
+    const plan = readme({
+      notChanging: ["The rest of README.md stays as is.", "package.json is unchanged."],
+      workBreakdown: { schemaVersion: 1, taskId: TASK, version: 1, items: [work("1", "Add the line", "Append the line to README.md.")] },
+    });
+    expect(planChangedFiles(plan)).toEqual(["README.md"]);
+    expect(planFactsOf({ format: "structured", artifact: {} as never, plan, markdown: "" }).files).toEqual(["README.md"]);
+  });
+
+  it("still drops a file that only the stays-as-is sentence or notChanging names, and a file that is only cited", () => {
+    const plan = readme({
+      claims: [{ id: "1", text: "src/app.ts and package.json are unchanged.", evidence: [evidence("package.json")] }, { id: "2", text: "Append the line to README.md, while server.ts stays as it is." }],
+      notChanging: ["package.json is unchanged."],
+    });
+    expect(planChangedFiles(plan)).toEqual(["README.md"]);
+  });
+
+  it("never counts a file the plan keeps: a whole-file notChanging entry wins, a turned-down change word changes nothing, and '..., which stays unchanged' keeps the file before it", () => {
+    const keeps = readme({
+      claims: [{ id: "1", text: "Add the route to src/app.ts." }, { id: "2", text: "Don't edit package.json." }],
+      notChanging: ["package.json is unchanged.", "config/prod.json stays as it is."],
+      workBreakdown: { schemaVersion: 1, taskId: TASK, version: 1, items: [work("1", "Test it", "Add a test in src/app.test.ts for src/server.ts, which stays unchanged."), work("2", "Config", "Never modify config/prod.json; update docs/usage.md.")] },
+    });
+    expect([...planChangedFiles(keeps)].sort()).toEqual(["docs/usage.md", "src/app.test.ts", "src/app.ts"]);
+    expect(planChangedFiles(keeps)).not.toContain("package.json");
+    expect(planChangedFiles(keeps)).not.toContain("src/server.ts");
+    expect(planChangedFiles(keeps)).not.toContain("config/prod.json");
+    expect(planChangedFiles(planDocument({ claims: [{ id: "1", text: "Don't edit package.json; add the route to src/app.ts." }], notChanging: [] }))).toEqual(["src/app.ts"]);
+    expect(planChangedFiles(planDocument({ claims: [{ id: "1", text: "Add the route to src/app.ts." }, { id: "2", text: "server.ts stays as it is, and no edits to package.json." }], notChanging: ["The rest of package.json stays as is."] }))).toEqual(["src/app.ts"]);
+  });
+
+  it("a plan that names no file at all is zero, and the design card says so in words", () => {
+    expect(planChangedFiles(planDocument({ claims: [{ id: "1", text: "Nothing to do." }], notChanging: [] }))).toEqual([]);
+    const design = (files: string[]): DecisionItem => ({ kind: "approve_design", subjectId: "t1", project: "p", title: "Design", createdAt: "2026-11-06T10:00:00.000Z", contentVersion: "v1", openPath: "/app/projects/p", files } as unknown as DecisionItem);
+    const chip = (value: DecisionItem) => cardOfItem(value)!.card.evidence.find((entry) => entry.label === "Files named")!.value;
+    expect(chip(design([]))).toBe("No files named yet");
+    expect(chip(design(["README.md"]))).toBe("1 file");
+  });
+});
+
 describe("the plan card's list and count", () => {
   const item = (over: Partial<Extract<DecisionItem, { kind: "approve_plan" }>>): DecisionItem => ({
     kind: "approve_plan", subjectId: "t1", project: "p", title: "Health route", createdAt: "2026-11-06T10:00:00.000Z", contentVersion: "v1", openPath: "/app/projects/p", path: "quick",

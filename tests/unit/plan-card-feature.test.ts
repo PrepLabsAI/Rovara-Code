@@ -113,6 +113,14 @@ describe("reading the plan card's feature", () => {
     expect(merged!.feature).toEqual({ id: target.id, name: "Payments", source: "tracker" });
   });
 
+  it("a task with no feature has no line for a person who cannot file it, and keeps it (the control's label) for one who can", async () => {
+    const w = world0();
+    const deps = { store: w.store, companyId: FAKE_COMPANY, now: () => w.clock.now };
+    expect(await readPlanFeature(deps, task(id()), who({ mayFile: false }))).toBeUndefined();
+    const filer = await readPlanFeature(deps, task(id()), who());
+    expect(filer).toMatchObject({ line: "Feature: No feature", feature: null, canChange: true });
+  });
+
   it("a store fault gives no line and never throws; a read never writes", async () => {
     const w = world0();
     const deps = { store: w.store, companyId: FAKE_COMPANY, now: () => w.clock.now };

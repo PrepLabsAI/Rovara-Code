@@ -57,7 +57,7 @@ export interface ItemBase {
   outcome?: "approved" | "rejected" | "expired" | "cancelled" | undefined;
 }
 
-export interface Cost { lowUsd?: number | undefined; highUsd: number; minutes?: { low: number; high: number } | undefined }
+export interface Cost { lowUsd?: number | undefined; highUsd: number; /** The plan priced the task afresh after planning; the words say so (`RunEstimate.updatedAfterPlanning`). */ updatedAfterPlanning?: boolean | undefined; minutes?: { low: number; high: number } | undefined }
 export interface ProofCounts { proven: number; passed: number; failed: number; notTested: number }
 
 export type DecisionItem =
@@ -193,11 +193,13 @@ const SETUP_ASK_NEED_WORDS: Record<SessionAskNeed, string> = { token: "A package
 const OPEN_ONLY_LABEL: Partial<Record<DecisionKind, string>> = { second_review_notice: "Open the settings", setup_host: "Open the setup", setup_ask: "Open the environment" };
 
 const usd = (value: number): string => `$${value.toFixed(2)}`;
+/** "3 files", or "No files named yet" for none: a design that names no file is not read as one that changes none. */
+const filesNamedWords = (count: number): string => (count === 0 ? "No files named yet" : plural(count, "file", "files"));
 const plural = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
 const chip = (kind: EvidenceChip["kind"], label: string, value: string, state: EvidenceChip["state"]): EvidenceChip => ({ kind, label: plainLine(label, 60), value: plainLine(value, 80), state });
 
 function costText(cost: Cost | undefined): string | undefined {
-  return cost === undefined ? undefined : estimateMoneyWords(cost.lowUsd, cost.highUsd);
+  return cost === undefined ? undefined : `${cost.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(cost.lowUsd, cost.highUsd)}`;
 }
 
 /** The words of a setup ask's card: the fixed question for what is needed (`SESSION_ASK_WORDS`), the repository, and the name the run gave (never a value). */
@@ -257,7 +259,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
       return { question: "Approve these requirements?", next: "Rovara moves on to the design.", evidence: [chip("other", "Requirements", plural(item.claims, "claim", "claims"), "unknown")], why: "Requirements are the cheapest place to catch a wrong turn." };
     case "approve_design": {
       const review = item.review;
-      if (review === undefined) return { question: "Approve this design?", next: "Rovara writes the coding plan from it.", evidence: [chip("other", "Files named", plural(item.files.length, "file", "files"), "unknown")], why: "The design fixes the approach before any code is written." };
+      if (review === undefined) return { question: "Approve this design?", next: "Rovara writes the coding plan from it.", evidence: [chip("other", "Files named", filesNamedWords(item.files.length), "unknown")], why: "The design fixes the approach before any code is written." };
       const coverage = reviewCoverage(review.reviewers);
       return {
         question: "Approve this design?",
@@ -267,7 +269,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
           chip("review", "Open blockers", String(review.blockers.length), review.blockers.length === 0 ? "good" : "bad"),
           chip("review", "Disagreements", String(review.disagreements.length), review.disagreements.length === 0 ? "good" : "warning"),
           ...(item.revealMoney !== true || review.costUsd === undefined ? [] : [chip("cost", "Cost", usd(review.costUsd), "unknown")]),
-          chip("other", "Files named", plural(item.files.length, "file", "files"), "unknown"),
+          chip("other", "Files named", filesNamedWords(item.files.length), "unknown"),
         ],
         why: review.blockers.length > 0 ? "A blocker is still open: approving needs a one-line reason." : coverage === "all" ? "Fresh-context reviewers read it and no blocker is open." : "Design review did not fully run: look before you approve.",
       };
