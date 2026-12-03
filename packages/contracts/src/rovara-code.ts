@@ -689,6 +689,9 @@ export type MergeOrderView = z.infer<typeof MergeOrderViewSchema>;
 export const MergeViewSchema = z.object({ ready: z.boolean(), message: z.string().min(1).max(MERGE_VIEW_MESSAGE_MAX).optional(), risk: MergeRiskSchema.optional(), order: MergeOrderViewSchema.optional() }).strict();
 export type MergeView = z.infer<typeof MergeViewSchema>;
 
+/** Where an admin sees and changes the company's maximum autonomy (the agent guardrails' `maxAutonomy`): the card on the company Settings page. */
+export const MAY_DO_WHERE = "Admin, then Settings, What Rovara may do";
+
 /** The exact texts of `MERGE_NOT_READY` (409). Words for a person: nothing here carries a title, a comment or a log. */
 export const MERGE_NOT_READY_MESSAGES = {
   needsOtherApproval: (requester: string): string => `This pull request needs an approval from someone other than ${requester}.`,
@@ -706,8 +709,8 @@ export const MERGE_NOT_READY_MESSAGES = {
   /** MARK-READY: a draft Rovara would take out of draft but a known reason holds (recorded on the tracking item). Said instead of the general words above, which stay for a draft nothing holds yet. */
   readyHeld: (hold: ReadyHold): string => {
     switch (hold.reason) {
-      case "autonomy_suggest": return "Rovara can't mark the pull request ready: your company's agent guardrails set the maximum autonomy to Suggest, so Rovara only proposes. You can mark it ready on GitHub.";
-      case "autonomy_unreadable": return "Rovara can't mark the pull request ready: it couldn't read your company's agent guardrails (the maximum autonomy) just now. It will try again, or you can mark it ready on GitHub.";
+      case "autonomy_suggest": return `Rovara can't mark the pull request ready: what Rovara may do is set to Suggest only, so it only proposes. A company admin can change that under ${MAY_DO_WHERE}. You can also mark it ready on GitHub.`;
+      case "autonomy_unreadable": return `Rovara can't mark the pull request ready: it couldn't read what Rovara may do (${MAY_DO_WHERE}) just now. It will try again, or you can mark it ready on GitHub.`;
       case "autonomy_no_company": return "Rovara can't mark the pull request ready: this task isn't tied to a company on this install, so Rovara can't tell how much it may do on its own. Trying again won't change that, but you can mark it ready on GitHub.";
       case "head_not_rovara": return "Rovara can't mark the pull request ready: the latest commit on its branch isn't one Rovara recorded pushing. You can mark it ready on GitHub.";
       case "mark_ready_refused": return `Rovara tried to mark the pull request ready but GitHub refused: ${hold.detail ?? "it did not say why"}. You can mark it ready on GitHub.`;

@@ -46,7 +46,7 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     expect(draft()).toBe(true);
     expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { taskId: TASK_ID, number: 1, reason: "autonomy_suggest", autonomy: "suggest" } }]);
     expect((await item()).readyHold).toEqual({ reason: "autonomy_suggest" });
-    expect(await words()).toBe("Rovara can't mark the pull request ready: your company's agent guardrails set the maximum autonomy to Suggest, so Rovara only proposes. You can mark it ready on GitHub.");
+    expect(await words()).toBe("Rovara can't mark the pull request ready: what Rovara may do is set to Suggest only, so it only proposes. A company admin can change that under Admin, then Settings, What Rovara may do. You can also mark it ready on GitHub.");
     expect(await words()).not.toMatch(/AI permission|\u2014/u);
   });
   it("a setting that cannot be read (the flow says unreadable): stays a draft, logged with the error class and code, recorded, said", async () => {
@@ -55,7 +55,7 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     expect(draft()).toBe(true);
     expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { reason: "autonomy_unreadable", error: "AgentXError", code: "RUNTIME_UNAVAILABLE" } }]);
     expect((await item()).readyHold).toEqual({ reason: "autonomy_unreadable" });
-    expect(await words()).toContain("couldn't read your company's agent guardrails (the maximum autonomy)");
+    expect(await words()).toContain("couldn't read what Rovara may do (Admin, then Settings, What Rovara may do)");
     expect(await words()).toContain("It will try again");
   });
   it("a task tied to no company (the flow says noCompany): its own reason and honest words, not 'unreadable' and not 'it will try again'", async () => {
