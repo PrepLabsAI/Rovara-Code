@@ -10,7 +10,7 @@ import { companyMembershipFromDynamo, ownPartitionRow, type CompanyMembershipRea
 import { namedCompany } from "./company-layout.js";
 import { createSlackWorkspaceBindings, slackWorkspaceTeam } from "./slack-workspace-binding.js";
 import { createSlackWorkspaceTokens, type SlackWorkspaceTokens } from "./slack-workspace-tokens.js";
-import { slackLinkNotice, type SlackWorkspaceAccess } from "./slack-person.js";
+import { slackLinkNotice, slackOutsiderNotice, type SlackWorkspaceAccess } from "./slack-person.js";
 
 type Sender = { send(command: never): Promise<unknown> };
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -33,6 +33,8 @@ export interface SlackCompanyClients {
   linkOrigin?: string;
   /** Replaces the store's writes for a consumer with no State write (the Slack Lambda: #126): the broker issues the notice. */
   linkNotice?: (teamId: string, userId: string) => Promise<string | undefined>;
+  /** The same for the outsider's reply in a shared channel. */
+  outsiderNotice?: (teamId: string, channelId: string, threadTs: string) => Promise<string | undefined>;
 }
 
 
@@ -102,6 +104,7 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
         return `${origin}/review/link/${encodeURIComponent(code)}`;
       },
       ...(clients.linkNotice === undefined ? {} : { linkNotice: clients.linkNotice }),
+      ...(clients.outsiderNotice === undefined ? {} : { outsiderNotice: clients.outsiderNotice }),
     },
   };
 }
@@ -124,4 +127,39 @@ export async function answerSlackLinkNotice(deps: { workspaces?: SlackWorkspaceA
     const text = await slackLinkNotice({ workspaces: own, ...(deps.companies === undefined ? {} : { companies: deps.companies }) }, event.teamId, event.userId);
     return text === undefined ? {} : { text };
   } catch { return {}; }
+}
+
+/** The Slack Lambda's request for the outsider's reply in one thread (a direct invoke, protected by IAM). Identifiers only. */
+export interface SlackOutsiderNoticeEvent { source: "agentx.slack-outsider-notice"; teamId: string; channelId: string; threadTs: string }
+export function isSlackOutsiderNoticeEvent(event: unknown): event is SlackOutsiderNoticeEvent {
+  return event !== null && typeof event === "object" && !Array.isArray(event) && (event as { source?: unknown }).source === "agentx.slack-outsider-notice"
+    && (event as { requestContext?: unknown }).requestContext === undefined;
+}
+
+/** The broker's half: the words from its own store and binding (the claim is written here), or `{}` when none is due (or anything is wrong: one answer, no cause). */
+export async function answerSlackOutsiderNotice(deps: { workspaces?: SlackWorkspaceAccess }, event: SlackOutsiderNoticeEvent): Promise<{ text?: string }> {
+  const keys = Object.keys(event).sort().join(",");
+  if (keys !== "channelId,source,teamId,threadTs" || deps.workspaces === undefined) return {};
+  try {
+    const own: SlackWorkspaceAccess = { ...deps.workspaces };
+    delete own.outsiderNotice;
+    const text = await slackOutsiderNotice({ workspaces: own }, event.teamId, event.channelId, event.threadTs);
+    return text === undefined ? {} : { text };
+  } catch { return {}; }
+}
+
+/** The Lambda's side of both notices: an invoke of the broker that answers `{ text }`, or nothing. */
+export function brokerNoticeInvoker(invoke: (payload: Record<string, string>) => Promise<{ FunctionError?: string | undefined; Payload?: Uint8Array | undefined }>): Pick<SlackCompanyClients, "linkNotice" | "outsiderNotice"> {
+  const ask = async (payload: Record<string, string>): Promise<string | undefined> => {
+    const response = await invoke(payload);
+    if (response.FunctionError !== undefined || response.Payload === undefined) return undefined;
+    const reply = JSON.parse(Buffer.from(response.Payload).toString("utf8")) as { statusCode?: number; body?: string };
+    if (reply.statusCode !== 200) return undefined;
+    const text = (JSON.parse(reply.body ?? "{}") as { text?: unknown }).text;
+    return typeof text === "string" && text.length <= 2_000 ? text : undefined;
+  };
+  return {
+    linkNotice: (teamId, userId) => ask({ source: "agentx.slack-link-notice", teamId, userId }),
+    outsiderNotice: (teamId, channelId, threadTs) => ask({ source: "agentx.slack-outsider-notice", teamId, channelId, threadTs }),
+  };
 }

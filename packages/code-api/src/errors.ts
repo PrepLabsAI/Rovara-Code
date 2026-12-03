@@ -152,6 +152,8 @@ export const AgentXErrorCodeSchema = z.enum([
   "TASK_PART_NOT_SHOWN",
   // ENVREC (409, the default status): a repository's saved Environment is damaged and cannot be used. A task never refuses on it (it runs with nothing installed for that repository and says so); the setup check does.
   "ENVIRONMENT_UNREADABLE",
+  // Shared Slack channel (409, the default status): the channel is shared with people outside the company, so linking it needs the explicit `confirmShared: true` of a company owner or admin. Appended: no code changes meaning.
+  "SLACK_CHANNEL_SHARED_CONFIRM",
 ]);
 
 /** A confirmed write whose current task view could not be read; never a pre-commit refusal. */

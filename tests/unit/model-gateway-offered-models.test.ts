@@ -14,7 +14,7 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
 import {
   AGENT_MODELS_DISABLED_DEFAULT, ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
-  OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
+  OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, offeredModelsFor, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
 } from "../../packages/model-gateway/src/offered-models.js";
 import { OFFERED_BODY_MAX_BYTES } from "../../packages/model-gateway/src/offered-models.js";
 import { OPENROUTER_TESTED_MODELS } from "../../packages/model-gateway/src/openrouter-policy.js";
@@ -366,6 +366,14 @@ describe("gateway process: two companies, one server", () => {
       const off = OFFERED_SWITCHED_OFF as { code: string; message: string };
       if (status === 403) expect(JSON.parse(answer.text())).toEqual({ error: { type: off.code, message: off.message } });
       else expect(names(JSON.parse(answer.text()))).toEqual([...OPENAI_KEY_AGENT_MODELS]);
+    }
+  });
+  it("an OpenAI-key company is never offered a Responses-API-only model (gpt-5-codex answers 404 on Chat Completions), and the first name is the source's default", () => {
+    expect([...OPENAI_KEY_AGENT_MODELS]).toEqual(["gpt-5", "gpt-5-mini"]);
+    for (const responsesOnly of ["gpt-5-codex"]) {
+      expect(OPENAI_KEY_AGENT_MODELS).not.toContain(responsesOnly);
+      const offered = offeredModelsFor("openai_key", undefined, new Set());
+      expect(offered.ok && offered.models).toEqual(["gpt-5", "gpt-5-mini"]);
     }
   });
   it("R-1: deployed no-choice companies keep connected own keys; unconnected companies get Rovara models", async () => {

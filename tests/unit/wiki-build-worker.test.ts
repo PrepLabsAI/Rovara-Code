@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { WIKI_BUILD_TOOLS, agentXError, type WikiBuildPins } from "@agentx/contracts";
+import { WIKI_BUILD_TOOLS, WIKI_BUILD_WORDS, agentXError, type WikiBuildPins } from "@agentx/contracts";
 import { agentStepTools } from "../../packages/worker/src/agent-step.js";
 import { createWorkspacePiSession, piTaskToolCapabilities, type PiSessionAdapter, type PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 import { wikiSessionInputOf } from "../../packages/worker/src/wiki-build-invocation.js";
@@ -149,6 +149,40 @@ describe("money: metered spend, a ceiling that holds", () => {
     const w = world([pageJob("overview", 1_000)], (session) => { session.turn("one", { input: 1_000, output: 200 }); session.turn(answerText(), { input: 0, output: 0 }); });
     await runWikiBuild(w.input);
     expect(answers(w)[0]).toMatchObject({ failure: "budget_used" });
+  });
+
+  // MUTANT: a failed AI call with no usage counts as an unreadable spend again, so every build whose calls fail reads as the spending limit ("reached its spending limit" with 0 pages).
+  it("an AI call that fails with no output (the provider answered 404 or 502) ends the page `infrastructure`, never `budget_used`, and the page is not asked again", async () => {
+    for (const errorMessage of ["404 This model isn't available on your key. Choose another model for your agents.", "502 provider unavailable"]) {
+      const w = world([pageJob("overview", 1_000)], (session) => session.turn("", { input: 0, output: 0 }, { stopReason: "error", errorMessage }));
+      await runWikiBuild(w.input);
+      expect(answers(w)[0]).toMatchObject({ pageId: "overview", failure: "infrastructure" });
+      expect(answers(w)[0]).not.toHaveProperty("limit");
+      expect(answers(w)[0]).not.toHaveProperty("draft");
+      expect(w.sessions[0]!.prompts).toHaveLength(1);
+    }
+  });
+
+  // MUTANT: failedWithNoOutput reads only the usage, so a call that streamed output and then failed with no usage report is counted as free and the page goes on unmetered.
+  it("a call that failed AFTER producing output (text or a tool call) with no usage report is still an unreadable spend: the run stops `budget_used` (fail closed)", async () => {
+    const outputs = [[{ type: "text", text: "partial page" }], [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "a" } }]];
+    for (const content of outputs) {
+      const w = world([pageJob("overview", 1_000)], (session) => { session.emit({ type: "turn_start" }); session.emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "502 provider unavailable", content, usage: { input: 0, output: 0 } } }); });
+      await runWikiBuild(w.input);
+      expect(answers(w)[0]).toMatchObject({ pageId: "overview", failure: "budget_used" });
+    }
+  });
+
+  it("the words a failed AI call ends the build with name the failed AI calls, not the spending limit", () => {
+    expect(WIKI_BUILD_WORDS.infrastructure).toMatch(/AI calls failed/u);
+    expect(WIKI_BUILD_WORDS.infrastructure).not.toMatch(/spending limit/u);
+  });
+
+  it("a call that failed and was then retried by the session into a readable page keeps the page (the failed call is not a stop)", async () => {
+    const w = world([pageJob("overview", 1_000)], (session) => { session.turn("", { input: 0, output: 0 }, { stopReason: "error", errorMessage: "502 provider unavailable" }); session.turn(answerText(), { input: 1_000, output: 200 }); });
+    await runWikiBuild(w.input);
+    expect(answers(w)[0]).toMatchObject({ draft: DRAFT });
+    expect(answers(w)[0]).not.toHaveProperty("failure");
   });
 
   it("the gateway's budget-exhausted marker on a turn (the project's monthly limit ran out) is the budget stop, and it names the limit the gateway named (W-STOP)", async () => {

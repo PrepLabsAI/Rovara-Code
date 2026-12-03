@@ -206,7 +206,7 @@ export const WIKI_BUILD_WORDS = {
   needs_ai_key: "Connect an AI key to build the wiki. The pages already written are kept.",
   repo_unreadable: "Rovara could not read a repository at the commit it started from. It kept the pages it finished.",
   access_lost: "The person who started the wiki build can no longer build it. It kept the pages it finished.",
-  infrastructure: "The wiki build could not go on. Try again; finished pages are kept.",
+  infrastructure: "The wiki build could not go on: its AI calls failed, or Rovara had a fault. If the AI calls failed, check the model your company chose under AI and spending. Try again; finished pages are kept.",
   code_moved: "The code changed while the wiki build was starting, so Rovara could not read the commit it planned from. Nothing was lost. Start the build again and it will plan from the latest code.",
   upkeep_paused: "Nightly upkeep reached its spending limit, so the wiki refresh paused. It kept the pages it finished.",
 } as const satisfies Record<string, string>;

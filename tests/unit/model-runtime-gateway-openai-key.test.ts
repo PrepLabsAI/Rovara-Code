@@ -105,7 +105,7 @@ describe("Claude on the same route is unchanged", () => {
 
 describe("OpenAI model names", () => {
   it("are OpenAI's own names, never a Bedrock id, a Claude name or an OpenRouter id", () => {
-    for (const name of ["gpt-5", "gpt-5-mini", "gpt-5-codex", "gpt-5.4-mini", "gpt-4.1", "o3", "o4-mini"]) expect(isOpenAiAgentModel(name), name).toBe(true);
+    for (const name of ["gpt-5", "gpt-5-mini", "gpt-5.4-mini", "gpt-4.1", "o3", "o4-mini"]) expect(isOpenAiAgentModel(name), name).toBe(true);
     for (const name of ["openai.gpt-oss-120b-1:0", "us.amazon.nova-2-lite-v1:0", "zai.glm-5", "claude-sonnet-5-5", "openai/gpt-5", "gpt-", "gpt-x", "omni", "o0", "GPT-5"]) expect(isOpenAiAgentModel(name), name).toBe(false);
   });
 

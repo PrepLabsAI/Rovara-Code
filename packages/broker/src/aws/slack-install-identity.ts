@@ -6,7 +6,7 @@
 //   revoke { botToken }               -> auth.revoke
 //   store { companyId, teamId, botToken } / revoke-stored { companyId, teamId } / drop { companyId, teamId } -> the token store's writer
 // Guided onboarding PR 5 (slack-channel-link.ts): the company's own stored bot token, for its own workspace only (the broker names the company and team from the binding):
-//   channels { companyId, teamId, cursor? }    -> conversations.list: one page of public channels and the private ones the bot is in, shared channels left out
+//   channels { companyId, teamId, cursor? }    -> conversations.list: one page of public channels and the private ones the bot is in; shared channels are listed too, marked
 //   channel { companyId, teamId, channelId }   -> conversations.info: found or not (a private channel the bot is not in is "not found" to a bot token)
 //   join { companyId, teamId, channelId }      -> conversations.join (public channels)
 // Nothing here logs an invoke's payload or Slack's answer.
@@ -120,7 +120,7 @@ export function slackInstallSecretsFromSecretsManager(client: { send(command: un
 
 // ---- Guided onboarding PR 5: the company's channels, with the company's own token -----------------------------------------------------------------------------------
 
-/** One channel as the picker and the link check see it. Shared channels (Slack Connect, org-shared) are never offered or linked: another organization's people are in them. */
+/** One channel as the picker and the link check see it. A shared channel (Slack Connect, org-shared) has another organization's people in it: it is offered marked `isShared`, and linked only with a company owner or admin's confirm (slack-channel-link.ts). */
 export interface SlackChannelView { id: string; name: string; isPrivate: boolean; isMember: boolean; isArchived: boolean; isShared: boolean }
 const ChannelName = z.string().min(1).max(80).regex(/^[\p{L}\p{N}_.-]+$/u);
 const Cursor = z.string().min(1).max(512).regex(/^[A-Za-z0-9=+/_-]+$/);
@@ -156,7 +156,7 @@ export async function listSlackChannels(fetchFn: typeof fetch, token: string, te
   const answer = await slackRead(fetchFn, token, "conversations.list", { types: "public_channel,private_channel", exclude_archived: "true", limit: String(SLACK_CHANNEL_PAGE_MAX), ...(cursor === undefined ? {} : { cursor }) });
   if (answer.ok !== true || !Array.isArray(answer.channels) || answer.channels.length > SLACK_CHANNEL_PAGE_MAX) throw new Error("list");
   const channels = answer.channels.map((value) => channelOf(value, teamId)).filter((channel): channel is SlackChannelView => channel !== undefined)
-    .filter((channel) => !channel.isShared && !channel.isArchived && (!channel.isPrivate || channel.isMember));
+    .filter((channel) => !channel.isArchived && (!channel.isPrivate || channel.isMember));
   const next = Cursor.safeParse((answer.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor);
   return { channels, ...(next.success ? { nextCursor: next.data } : {}) };
 }

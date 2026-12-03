@@ -96,9 +96,11 @@ export const OFFERED_SWITCHED_OFF = refusal(403, "no_ai_key", "Choose AI for you
 export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your agents: the AI source your company chose is not available on this install.");
 /**
  * DEC 254t (A2): the OpenAI models a company on its own OpenAI key may use (OpenAI's API names). Owner to confirm the list before the kind
- * is switched on; each must have passed the real-key check's tool call.
+ * is switched on; each must have passed the real-key check's tool call. Only models OpenAI serves on Chat Completions (`/v1/chat/completions`,
+ * the only endpoint agent-openai.ts calls): `gpt-5-codex` is served on the Responses API only and answered 404 to every call, so it is not here
+ * (a test holds that). The first name is the source's default (what a saved step model that is no longer offered falls back to).
  */
-export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-5", "gpt-5-mini", "gpt-5-codex"]);
+export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-5", "gpt-5-mini"]);
 
 /**
  * What the agent route accepts for a company with this source, now. rovara: every name the gateway's allow-list calls (one name per

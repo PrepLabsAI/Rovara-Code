@@ -8,7 +8,7 @@ import { createTaskTokenDescriber } from "../../packages/broker/src/core/model-g
 import { chooseStepModel } from "../../packages/broker/src/core/task-flow/step-model.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { TaskTokenOperation } from "../../packages/broker/src/core/model-gateway/token.js";
-import { HOSTED_MODEL_WORDS, createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
+import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, companyEngineModelRoute } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -85,15 +85,20 @@ it("each step's gateway token names exactly the model the company chose for that
   expect(await tokenModels(w, "UNDERSTAND", "understand")).toEqual([PLAN]);
 });
 
-it("a step set to a model the gateway no longer offers this company is refused before dispatch, never run on another model", async () => {
+it("a step set to a model the gateway no longer offers this company runs on the default instead of failing, and the page says so for that step only", async () => {
   const w = await world();
   await set(w, "build", BUILD);
   w.reader.set(w.company, [INSTALL, PLAN]);
   w.h.clock.advance(10);
-  await expect(tokenModels(w, "IMPLEMENT", "build")).rejects.toThrow(HOSTED_MODEL_WORDS.refusals.MODEL_NOT_VERIFIED);
-  // The page says so too, for that step only.
+  // The saved model is not offered now: the step runs on the install's default (the first model the company's sources offer), never refused.
+  expect(await tokenModels(w, "IMPLEMENT", "build")).toEqual([INSTALL]);
+  // The page shows the saved setting as saved, the model the step runs on, and the fallback note ("no longer available, using ..."), for that step only.
   const steps = (await w.choice.service().state()).steps;
-  expect(steps.find((step) => step.stage === "build")?.refusal?.code).toBe("MODEL_NOT_VERIFIED");
+  const build = steps.find((step) => step.stage === "build");
+  expect(build?.refusal).toBeUndefined();
+  expect(build?.setting?.model).toEqual(agentModelIdentity(BUILD));
+  expect(build?.effective?.fallback).toMatchObject({ stage: "build", reasonCode: "DEFAULT_MODEL_UNAVAILABLE" });
+  expect(steps.find((step) => step.stage === "plan")?.effective?.fallback).toBeUndefined();
   expect(steps.find((step) => step.stage === "plan")?.refusal).toBeUndefined();
 });
 

@@ -12,9 +12,8 @@ import { isHandedOffChatGptFinish, type HandedOffChatGptFinish } from "./slack-c
 import { createAwsSlackChannelPresses, createAwsSlackChatGptFinish } from "./slack-channel-presses.js";
 import { createAwsSlackChannelRouter } from "./slack-channel-router.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
-import { slackCompanyDependenciesFromEnvironment, type SlackCompanyWiring } from "./slack-company-wiring.js";
+import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment, type SlackCompanyWiring } from "./slack-company-wiring.js";
 import { slackBindingCompany, type SlackCompanyDependencies } from "./slack-person.js";
-import type { BrokerReply } from "./slack-workflow-choice.js";
 
 type Finish = (event: HandedOffChatGptFinish) => Promise<"connected" | "refused">;
 /** The Slack pieces as each is made: called with no argument, today's piece exactly. */
@@ -47,14 +46,7 @@ export function channelApiSlackCompany(env: NodeJS.ProcessEnv): SlackCompanyWiri
   const lambda = new LambdaClient(clientConfiguration);
   return slackCompanyDependenciesFromEnvironment(env, {
     documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(clientConfiguration),
-    async linkNotice(teamId, userId) {
-      const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify({ source: "agentx.slack-link-notice", teamId, userId })) }));
-      if (response.FunctionError !== undefined || response.Payload === undefined) return undefined;
-      const reply = JSON.parse(Buffer.from(response.Payload).toString("utf8")) as BrokerReply;
-      if (reply.statusCode !== 200) return undefined;
-      const text = (JSON.parse(reply.body ?? "{}") as { text?: unknown }).text;
-      return typeof text === "string" && text.length <= 2_000 ? text : undefined;
-    },
+    ...brokerNoticeInvoker((payload) => lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload)) }))),
   });
 }
 

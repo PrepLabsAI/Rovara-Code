@@ -851,7 +851,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
   const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, inputs.taskTokens);
   const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens);
-  const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime() });
+  const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime(), log });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
   // through the same reader as the model choice where the root was given one, else the gateway's own route signed with the task key (only the gateway's origin is needed).
   const resolveEngineOffered = (): EngineModelOfferedReader | undefined => (inputs.offeredModels !== undefined ? (companyId) => inputs.offeredModels!.offered(companyId) : adminOfferedModelsFromEnvironment(env, inputs.taskTokens ?? (() => undefined)));
