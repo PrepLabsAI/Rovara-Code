@@ -14,11 +14,8 @@ import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, change, companyScoped, when, type 
 import { companyDayKey } from "./ledger.js";
 import type { LedgerHolds } from "./ledger.js";
 
-/**
- * How long a task start's hold lasts before the sweep gives it back (a task that runs longer simply books what it uses). Two hours, not a day (pricing review B2): a task waiting for a person's plan approval
- * must not keep a share of the day for hours. With the staff emergency stop off nothing reads the day, so this only matters while an operator has the stop on.
- */
-export const TASK_HOLD_SECONDS = 2 * 3_600;
+/** How long a task start's hold lasts before the sweep gives it back (a task that runs longer simply books what it uses). A lost run with no gateway figure books its task's hold room as a marked estimate, so the hold must outlive a plan waiting for a person. */
+export const TASK_HOLD_SECONDS = 24 * 3_600;
 /** How long any other hold lasts (one model call, one run). */
 export const CALL_HOLD_SECONDS = 2 * 3_600;
 export { UNKNOWN_CALL_HOLD_MICROS } from "./ledger.js";
