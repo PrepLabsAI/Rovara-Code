@@ -9,7 +9,7 @@ import { TASK_ID, githubShapedHost, mergeWorld, pressAsOwner } from "../support/
 const HEAD = "a".repeat(40);
 const NOW = Date.parse("2026-11-09T10:00:00.000Z");
 const check = (name: string, conclusion: string) => ({ name, state: "completed", conclusion, required: false, url: "" }) as ChangeRequestStatus["checks"][number];
-const running = { name: "unit", state: "in_progress", required: false, url: "" } as ChangeRequestStatus["checks"][number];
+const running = { name: "unit", state: "pending", required: false, url: "" } as ChangeRequestStatus["checks"][number];
 const status = (overrides: Partial<ChangeRequestStatus> = {}): ChangeRequestStatus => ({
   id: "7", state: "open", draft: true, headRevision: HEAD, targetBranch: "main", mergeableState: "blocked", mergeable: true, behindBy: 0, checks: [],
   requiredChecks: [], targetHasRequiredChecks: false, headDefinesChecks: false, requestedReviewers: 0, reviews: [], ...overrides,
