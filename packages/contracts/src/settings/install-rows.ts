@@ -416,13 +416,12 @@ export const INSTALL_ROWS = [
     unit: "usd", loosens: "higher", failClosed: true,
   }),
   installRow({
-    part: "control-plane", parameter: "CoreCompanyDayCapUsd",
-    type: { kind: "text", max: 4, pattern: "^([1-9][0-9]{0,2}|1000)$" }, default: "25",
-    words: "Core engine per-company UTC-day cap in whole USD, from 1 to 1000",
+    part: "control-plane", parameter: "CoreCompanyEmergencyStop",
+    type: { kind: "choice", values: ["off", "on"] }, default: "off",
+    words: "Staff-only emergency stop: on stops every company on this install from starting new work or model runs; off (the default) is normal. Not a company setting",
     class: "operator", declaredIn: "both", kept: 16,
-    packed: { key: "coreCompanyDayCap", code: "cd", variable: "ROVARA_CORE_COMPANY_DAY_CAP_USD", order: 15 },
+    packed: { key: "coreEmergencyStop", code: "es", variable: "ROVARA_CORE_EMERGENCY_STOP", order: 15 },
     carriedBy: ["operator-kept"],
-    unit: "usd", loosens: "higher", failClosed: true,
   }),
   installRow({
     part: "control-plane", parameter: "CorePolicyHook",
