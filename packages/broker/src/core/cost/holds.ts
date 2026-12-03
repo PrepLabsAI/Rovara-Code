@@ -14,7 +14,7 @@ import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, change, companyScoped, when, type 
 import { companyDayKey } from "./ledger.js";
 import type { LedgerHolds } from "./ledger.js";
 
-/** How long a task start's hold lasts before the sweep gives it back (a task that runs longer simply books what it uses). */
+/** How long a task start's hold lasts before the sweep gives it back (a task that runs longer simply books what it uses). A lost run with no gateway figure books its task's hold room as a marked estimate, so the hold must outlive a plan waiting for a person. */
 export const TASK_HOLD_SECONDS = 24 * 3_600;
 /** How long any other hold lasts (one model call, one run). */
 export const CALL_HOLD_SECONDS = 2 * 3_600;
@@ -96,7 +96,8 @@ export interface HoldRequest {
   day: string;
   /** Whole micros, above zero. */
   micros: number;
-  capMicros: number;
+  /** The day's cap this hold must fit under: the staff emergency stop. Absent (the stop is off): the hold only adds to the day's load and the day is not checked. */
+  capMicros?: number | undefined;
   /** Seconds since the epoch. */
   nowSeconds: number;
   holdSeconds: number;
@@ -124,7 +125,7 @@ export function holdItems(request: HoldRequest): TransactItem[] {
         change.setIfAbsent("usdMicros", 0), change.setIfAbsent("entries", 0), change.setIfAbsent("uncountedEntries", 0),
         change.add("reservedMicros", request.micros), change.add("loadMicros", request.micros),
       ],
-      condition: dayRoomCondition(request.capMicros, request.micros),
+      ...(request.capMicros === undefined ? {} : { condition: dayRoomCondition(request.capMicros, request.micros) }),
     },
   ];
 }

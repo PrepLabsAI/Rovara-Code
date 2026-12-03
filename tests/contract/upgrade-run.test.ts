@@ -159,7 +159,7 @@ describe("agentx upgrade (FR-042 to FR-044)", () => {
   it.each(["old-broker", "unsigned-gateway", "unavailable-gateway", "ready"] as const)("upgrades with unchanged core model settings (%s)", async (state) => {
     const coreSettings = {
       CoreTaskCapUsd: "500",
-      CoreCompanyDayCapUsd: "800",
+      CoreCompanyEmergencyStop: "off",
       CorePolicyHook: `{"address":"https://hook.example/answer","jwks":"https://hook.example/jwks.json","thumbprints":["${"a".repeat(43)}"]}`,
       CoreLessons: "on:org_aaaaaaaaaaaaaaaaaaaa",
       // Core switch-on blocker (2026-11-17): the model gateway settings an overlay used to carry, now kept like the rest.

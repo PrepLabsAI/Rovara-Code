@@ -31,7 +31,7 @@ import {
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
 import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
-import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
+import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, type HoldRequest, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import { RUN_START_ACTION, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { DEFAULT_PLANNING_LIMIT_USD } from "../core/cost/limits.js";
@@ -50,17 +50,30 @@ const OWNER = "E2 step 5 (the first staging run)";
 
 /** The per-task cap in whole dollars. Default 5. */
 export const CORE_TASK_CAP_VARIABLE = "ROVARA_CORE_TASK_CAP_USD";
-/** The per-company, per-UTC-day cap in whole dollars. Default 25. */
-export const CORE_COMPANY_DAY_CAP_VARIABLE = "ROVARA_CORE_COMPANY_DAY_CAP_USD";
+/**
+ * The STAFF-ONLY emergency stop (install parameter `CoreCompanyEmergencyStop`, `off` by default). On, no company on the install starts new work or a model run, and a run in flight is stopped at its next booking. It is
+ * not a company setting and no screen shows it. Customers have no daily limit (pricing review owner decision 3, 2026-12-02): the retired per-company day cap `CoreCompanyDayCapUsd` is no longer read by anything.
+ */
+export const CORE_EMERGENCY_STOP_VARIABLE = "ROVARA_CORE_EMERGENCY_STOP";
 export const DEFAULT_TASK_CAP_USD = 5;
-export const DEFAULT_COMPANY_DAY_CAP_USD = 25;
 /** The highest cap either setting may hold, in dollars: a typo of extra digits refuses instead of lifting the cap. */
 const CAP_MAX_USD = 1_000;
 
 export interface HostedAdmissionSettings {
   taskCapMicros: number;
+  /**
+   * An internal per-company UTC-day limit in micros, 0 (off) on every install: `readHostedAdmissionSettings` never sets it and no install parameter feeds it (the hidden customer day cap is gone). The held-day machinery
+   * it drives is kept for its own tests until it is deleted in a follow-up; only tests give it a value.
+   */
   companyDayCapMicros: number;
+  /** The staff-only emergency stop is on (`CoreCompanyEmergencyStop`): nothing new starts and a run in flight stops. Absent or false: normal. */
+  emergencyStop?: boolean | undefined;
 }
+
+/** The internal day limit is on (never true on an install: see `companyDayCapMicros`). */
+export const emergencyStopOn = (settings: Pick<HostedAdmissionSettings, "companyDayCapMicros">): boolean => settings.companyDayCapMicros > 0;
+/** The staff emergency stop is on for this install. */
+export const installStopped = (settings: Pick<HostedAdmissionSettings, "emergencyStop">): boolean => settings.emergencyStop === true;
 
 const wholeDollars = (raw: string | undefined, fallback: number): number | undefined => {
   if (raw === undefined || raw.trim() === "") return fallback;
@@ -72,14 +85,17 @@ const wholeDollars = (raw: string | undefined, fallback: number): number | undef
 /** The admission's settings, or a fixed problem (never the value read). Every company with its own id may start work (DEC 229a; #1275 removed the allow-list), under the caps. */
 export function readHostedAdmissionSettings(env: NodeJS.ProcessEnv): { settings: HostedAdmissionSettings } | { problem: string } {
   const task = wholeDollars(env[CORE_TASK_CAP_VARIABLE], DEFAULT_TASK_CAP_USD);
-  const day = wholeDollars(env[CORE_COMPANY_DAY_CAP_VARIABLE], DEFAULT_COMPANY_DAY_CAP_USD);
-  if (task === undefined || day === undefined) return { problem: "a spend cap is not a whole number of dollars from 1 to 1000" };
-  return { settings: { taskCapMicros: task * 1_000_000, companyDayCapMicros: day * 1_000_000 } };
+  const stop = env[CORE_EMERGENCY_STOP_VARIABLE]?.trim() ?? "off";
+  if (task === undefined) return { problem: "a spend cap is not a whole number of dollars from 1 to 1000" };
+  if (stop !== "off" && stop !== "on" && stop !== "") return { problem: "the emergency stop is not on or off" };
+  return { settings: { taskCapMicros: task * 1_000_000, companyDayCapMicros: 0, ...(stop === "on" ? { emergencyStop: true } : {}) } };
 }
 
 // ---- admission
 
 export const COMPANY_NOT_ALLOWED = "This company cannot start work on this install.";
+/** The words of a refusal while the staff emergency stop is on (code `company_day_cap`, the existing money refusal of the company's day). */
+export const EMERGENCY_STOP_WORDS = "Rovara has paused new AI work for maintenance. Try again later.";
 export const COMPANY_DAY_CAP_REACHED = "This company has reached today's spending limit on this install. Try again tomorrow (UTC).";
 export const TASK_CAP_REACHED = "This task has reached its spending limit on this install.";
 /** L2-5 (b): the task cap that bound was its project's own per-task limit: who can raise it. */
@@ -166,8 +182,9 @@ function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefined, set
   // A call on the customer's own credential is checked after it runs: it holds one micro, so only a day or task already at its limit refuses it.
   if (request.action === "model.call" && request.ownKey === true) return 1;
   if (estimate !== undefined) return estimate.micros;
-  if (request.action === "task.start") return Math.min(DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, settings.companyDayCapMicros);
-  if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, settings.companyDayCapMicros);
+  const stop = emergencyStopOn(settings) ? settings.companyDayCapMicros : Number.MAX_SAFE_INTEGER;
+  if (request.action === "task.start") return Math.min(DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, stop);
+  if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, stop);
   return 0;
 }
 
@@ -179,6 +196,25 @@ function taskTotalUnderCap(task: Pick<TaskCost, "unpricedEntries" | "heldUnknown
   const held = task.heldUnknownMicros ?? 0, room = capMicros - held;
   const floor = asked === 0 ? when.lt("micros", room) : when.lte("micros", room - asked);
   return when.or(when.absent(), when.and(floor, held === 0 ? when.eq("unpricedEntries", 0) : when.and(when.eq("heldUnknownMicros", held), when.eq("unpricedEntries", task.unpricedEntries))));
+}
+
+/**
+ * The staff emergency stop's refusal for a request that asks `asked` micros of the company's day, or undefined. Only an install with the stop on reads the day at all: with it off (the default) the day is
+ * neither read (an unreadable day row cannot block a start) nor limited. A day that cannot be read as dollars refuses (spend unknown), never guesses.
+ */
+async function emergencyStopRefusal(store: DocumentStore, settings: HostedAdmissionSettings, companyId: string, day: string, asked: number): Promise<AdmissionDecision | undefined> {
+  if (installStopped(settings)) return refuse("company_day_cap", EMERGENCY_STOP_WORDS);
+  if (!emergencyStopOn(settings)) return undefined;
+  const load = await readDayLoad(store, companyId, day);
+  if (load === "unknown") return refuse("spend_unknown", SPEND_UNKNOWN);
+  return load + asked <= settings.companyDayCapMicros ? undefined : refuse("company_day_cap", COMPANY_DAY_CAP_REACHED);
+}
+
+/** The steps that keep the company's day: the request's hold (a reservation id is given when it holds something) under the stop's cap, or a day check; with the stop off a hold is added to the day's load with no condition and a gate writes nothing. */
+function dayItemsOf(settings: HostedAdmissionSettings, hold: Omit<HoldRequest, "reservationId" | "capMicros"> & { reservationId: string | undefined }): TransactItem[] {
+  const stop = emergencyStopOn(settings) ? settings.companyDayCapMicros : undefined;
+  if (hold.reservationId === undefined) return stop === undefined ? [] : [{ kind: "check", key: companyDayKey(hold.companyId, hold.day), condition: dayRoomCondition(stop, 0) }];
+  return holdItems({ ...hold, reservationId: hold.reservationId, capMicros: stop });
 }
 
 /** The staging admission (see the file comment). */
@@ -210,18 +246,14 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
     // Within a cap: spend plus what is held AT MOST the cap. A task's booked spend holding nothing more needs it BELOW the task cap; the day holding nothing more (a machine start of work
     // already admitted, whose own hold may be what fills the day) needs it at most AT the day cap.
     const fits = (spent: number, cap: number): boolean => (asked === 0 ? spent < cap : spent + asked <= cap);
-    const dayFits = (spent: number): boolean => spent + asked <= settings.companyDayCapMicros;
     const at = options.now();
     const day = utcDayOf(at);
-    const load = await readDayLoad(store, companyId, day);
-    if (load === "unknown") return { decision: refuse("spend_unknown", SPEND_UNKNOWN), items: [] };
-    if (!dayFits(load)) return { decision: refuse("company_day_cap", COMPANY_DAY_CAP_REACHED), items: [] };
+    const dayRefusal = await emergencyStopRefusal(store, settings, companyId, day, asked);
+    if (dayRefusal !== undefined) return { decision: dayRefusal, items: [] };
     // A task start's hold is the task's own: the task's booked usage draws it down (the total names it).
     const ownsHold = asked > 0 && request.action === "task.start" && taskId !== undefined;
     const reservationId = asked > 0 ? reservationIdOf(companyId, request.idempotencyKey) : undefined;
-    const items: TransactItem[] = reservationId === undefined
-      ? [{ kind: "check", key: companyDayKey(companyId, day), condition: dayRoomCondition(settings.companyDayCapMicros, 0) }]
-      : holdItems({ companyId, reservationId, action: request.action, taskId: ownsHold ? taskId : undefined, day, micros: asked, capMicros: settings.companyDayCapMicros, nowSeconds: Math.floor(at.getTime() / 1000), holdSeconds: ownsHold ? TASK_HOLD_SECONDS : CALL_HOLD_SECONDS });
+    const items = dayItemsOf(settings, { companyId, reservationId, action: request.action, taskId: ownsHold ? taskId : undefined, day, micros: asked, nowSeconds: Math.floor(at.getTime() / 1000), holdSeconds: ownsHold ? TASK_HOLD_SECONDS : CALL_HOLD_SECONDS });
     if (taskId !== undefined) {
       const task = await ledger.taskCost(companyId, taskId);
       // The task's spend as a cap reads it: its priced floor plus its unpriced calls counted at the unknown-call hold (an estimate). Only an unpriced entry no hold covers makes it unknown.
@@ -269,7 +301,8 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
         if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
         const reading = await runSpendReading({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName);
         if (reading.state === "within") return { allowed: true };
-        return runStopRefusal(reading.state, reading.figures);
+        // The staff emergency stop has its own plain words, not the daily limit's.
+        return installStopped(settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
       }
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const earlier = await heldBefore(request);
@@ -330,6 +363,9 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
     if (spent.micros >= taskCap.micros) return { state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } };
+    // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
+    if (installStopped(deps.settings)) return state("company_day_cap");
+    if (!emergencyStopOn(deps.settings)) return state("within");
     const load = await readDayLoad(deps.store, companyId, utcDayOf(deps.now()));
     if (load === "unknown") return state("spend_unknown");
     if (load < deps.settings.companyDayCapMicros) return state("within");
