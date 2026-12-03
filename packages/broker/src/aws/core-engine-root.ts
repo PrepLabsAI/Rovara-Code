@@ -940,6 +940,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   };
   const taskOwner = hostedTaskOwner({ membershipOf, projectGrant, people: taskPeople });
 
+  // The read the start box and the plan's estimate both take (PRICING PR 10): what each stage of this company's install runs on right now, with its rates.
+  const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
@@ -964,9 +966,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         return prepareCoreShare(inputs.taskRules!(person, companyId), { ...person, sessionId: "core", amr: "oidc", ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }) }, project, developerTaskPolicy(latest.definition), wanted);
       } } }), captureStartComparison: async ({ project, inputText }) => {
         const store = registry.require("storage");
-        const context = await hostedPreviewContext({ store, companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store, companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
+        const context = await previewContextFor(registry, companyId)(project);
         return startEstimates({ store }, { orgId: companyId, project, request: { quoteVersion: 2, ...(inputText.length <= 4000 ? { inputText } : {}) }, asOf: now().toISOString(), context });
-      }, understandFirst: inputs.understandFirst ?? true, limits: async () => {
+      },
+      // PRICING PR 10: the plan's estimate is the estimate service priced at the SAME read the start box takes, so the plan card and Start agree.
+      estimateContext: previewContextFor(registry, companyId), understandFirst: inputs.understandFirst ?? true, limits: async () => {
         const fallback = { member: Number(env.SLACK_MEMBER_WORKSPACE_LIMIT ?? "3"), organization: Number(env.SLACK_ORGANIZATION_WORKSPACE_LIMIT ?? "20") };
         if (!isWholeLimit(fallback.member, MAX_PER_PERSON) || !isWholeLimit(fallback.organization, MAX_PER_ORGANIZATION) || fallback.member > fallback.organization) throw new Error("the workspace limits are not readable");
         return await readWorkspaceLimits(inputs.documentClient, inputs.stateTableName, fallback, log);

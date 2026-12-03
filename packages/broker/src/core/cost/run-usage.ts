@@ -2,7 +2,7 @@
 import { companyScoped, when, INDEX_EXPIRY_ATTRIBUTE, ROVARA_CODE_AGENT_ID, type DocumentStore, type JsonValue } from "@agentx/contracts";
 import { RateQuoteV1Schema, RunUsageSampleV1Schema, RunUsageCallSchema, RunStartQuoteSchema, type LearningField, type RateQuoteV1, type RunUsageCallV1, type RunUsageSampleV1, type RunStartQuote, type PreviewV2 } from "@agentx/contracts";
 import { previewOptionsVersion } from "./start-estimate-history.js";
-import { estimatePathOf, estimateRun } from "./estimate.js";
+import { estimatePathOf } from "./estimate.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { costPartition } from "./ledger.js";
 const available = <T>(value: T): LearningField<T> => ({ state: "available", value });
@@ -47,26 +47,27 @@ export async function recordRunUsage(deps: { store: Pick<DocumentStore, "get" | 
 }
 
 type UsageTask = { companyId: string; project: string; taskId: string; workspaceId?: string; agentId?: string; purpose?: string; workflow?: { path?: string; stage?: string; state?: string; definitionVersion?: string; blockReason?: string | undefined }; usageStartQuote?: RunStartQuote; startComparison?: PreviewV2 & { selectedPath: "QUICK" | "FULL" } };
-export async function captureStartQuote(deps: { store: Pick<DocumentStore, "query"> }, task: UsageTask, asOf: string): Promise<RunStartQuote> {
+export async function captureStartQuote(_deps: { store: Pick<DocumentStore, "query"> }, task: UsageTask, asOf: string): Promise<RunStartQuote> {
   const path = estimatePathOf(task);
   const comparison = task.startComparison;
   if (comparison !== undefined && comparison.orgId === task.companyId && comparison.project === task.project && comparison.selectedPath === path && Date.parse(comparison.asOf) <= Date.parse(asOf) && Date.parse(comparison.expiresAt) > Date.parse(asOf)) {
     const selected = comparison.options.find((option) => option.path === path);
     if (selected !== undefined && "stages" in selected) {
-      const aggregate = selected.stages.find((stage) => stage.stage === "legacy_aggregate");
+      // The model, key source and price the whole task was quoted on: the one value every required stage that names one shares, else not known (a task whose stages run on different models names no single one).
+      const required = selected.stages.filter((stage) => !stage.optional);
+      const sharedBy = <K extends "model" | "source" | "price">(key: K): RunStartQuote["inputs"][K] => {
+        const named = required.map((stage) => stage[key]).filter((field) => field.state === "available");
+        return (named.length > 0 && named.every((field) => JSON.stringify(field) === JSON.stringify(named[0])) ? named[0]! : unknown) as RunStartQuote["inputs"][K];
+      };
       const options = Object.fromEntries(selected.stages.filter((stage) => stage.optional).map((stage) => [stage.stage, stage.included]));
       const parsed = RunStartQuoteSchema.safeParse({ asOf: comparison.asOf, path, range: selected.range, basis: selected.basis.kind, modelPriced: false, inputs: {
-        model: aggregate?.model ?? unknown, source: aggregate?.source ?? unknown, price: aggregate?.price ?? unknown, optionsVersion: available(previewOptionsVersion(options)),
+        model: sharedBy("model"), source: sharedBy("source"), price: sharedBy("price"), optionsVersion: available(previewOptionsVersion(options)),
       } });
       if (parsed.success) return parsed.data;
     }
   }
+  // No comparison was taken at Start (a task that did not start from the start box): there is no start figure to record, and none is invented here.
   const inputs = { model: unknown, source: unknown, price: unknown, optionsVersion: unknown };
-  try {
-    const estimate = await estimateRun(deps, { orgId: task.companyId, project: task.project, agentId: task.agentId ?? ROVARA_CODE_AGENT_ID, path });
-    const parsed = RunStartQuoteSchema.safeParse({ asOf, path, range: available({ lowMicros: Math.ceil(estimate.lowUsd * 1_000_000), highMicros: Math.ceil(estimate.highUsd * 1_000_000) }), basis: estimate.basis, modelPriced: false, inputs });
-    if (parsed.success) return parsed.data;
-  } catch { /* A history outage remains explicit and never prevents execution. */ }
   return RunStartQuoteSchema.parse({ asOf, path, range: unreadable, basis: "unavailable", modelPriced: false, inputs });
 }
 

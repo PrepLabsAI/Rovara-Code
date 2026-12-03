@@ -1,3 +1,5 @@
+import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
+import { sonnetStages } from "./estimate-stages.js";
 import type { OrgId, Stop } from "@agentx/contracts";
 // A world to test the design review stage in (the task flow on its fakes, a simulated worker).
 // The design review stage on the task flow's fakes. A Full task whose project asks for design review goes through Understand, the requirements, the design, a round of fresh
@@ -46,12 +48,15 @@ export async function saveInstallLine(h: Harness, company: OrgId, project: strin
 
 export interface World { runtime: DesignReviewRuntime; h: Harness; company: OrgId; blobs: Map<string, string>; spend: Map<string, number>; results: Map<string, string>; taskId: string; workspaceId: string; seen: Set<string> }
 
-export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[]; /** The features the worker lists (default: all the contracts know). */ features?: readonly string[]; /** The project has a saved install line (START: a task whose Environment has nothing to run has no install phase). */ install?: boolean } = {}): Promise<World> {
+export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[]; /** The features the worker lists (default: all the contracts know). */ features?: readonly string[]; /** The project has a saved install line (START: a task whose Environment has nothing to run has no install phase). */ install?: boolean; /** The start takes the start box's comparison (the estimate service on the same stages), as a hosted install does. */ quote?: boolean } = {}): Promise<World> {
   const company = options.companyId ?? COMPANY;
   const h = createHarness({ companyId: company, understandFirst: true, machines: { features: [...(options.features ?? WORKER_INVOCATION_FEATURES)] }, ...(options.admission === undefined ? {} : { admission: options.admission }) });
   const blobs = new Map<string, string>();
   const results = new Map<string, string>();
   const spend = new Map<string, number>();
+  // The plan's estimate is the estimate service priced at the install's stages (PRICING PR 10); this world runs every stage on one Sonnet-priced model.
+  h.deps.estimateContext = async () => ({ stages: sonnetStages() });
+  if (options.quote === true) h.deps.captureStartComparison = async ({ project, inputText }) => startEstimates({ store: h.store }, { orgId: company, project, request: { quoteVersion: 2, inputText }, asOf: new Date(h.clock.now).toISOString(), context: { policyRevision: "test", stages: sonnetStages(), limits: [] } });
   h.deps.artifacts = { get: async (key) => (blobs.has(key) ? new TextEncoder().encode(blobs.get(key)) : undefined) };
   const runtime: DesignReviewRuntime = {
     reader: { get: (key) => h.store.get(key), allowedWhenAbsent: true },

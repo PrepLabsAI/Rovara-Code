@@ -131,13 +131,10 @@
             "asOf": "2026-11-09T10:00:00.000Z",
             "path": "TASK",
             "range": {
-              "state": "available",
-              "value": {
-                "lowMicros": 2000000,
-                "highMicros": 5000000
-              }
+              "state": "unavailable",
+              "reason": "unreadable"
             },
-            "basis": "default",
+            "basis": "unavailable",
             "modelPriced": false,
             "inputs": {
               "model": {
@@ -435,13 +432,10 @@
             "asOf": "2026-11-09T10:00:00.000Z",
             "path": "TASK",
             "range": {
-              "state": "available",
-              "value": {
-                "lowMicros": 2000000,
-                "highMicros": 5000000
-              }
+              "state": "unavailable",
+              "reason": "unreadable"
             },
-            "basis": "default",
+            "basis": "unavailable",
             "modelPriced": false,
             "inputs": {
               "model": {
@@ -765,13 +759,10 @@
             "asOf": "2026-11-09T10:00:00.000Z",
             "path": "TASK",
             "range": {
-              "state": "available",
-              "value": {
-                "lowMicros": 2000000,
-                "highMicros": 5000000
-              }
+              "state": "unavailable",
+              "reason": "unreadable"
             },
-            "basis": "default",
+            "basis": "unavailable",
             "modelPriced": false,
             "inputs": {
               "model": {
@@ -1145,13 +1136,10 @@
             "asOf": "2026-11-09T10:00:00.000Z",
             "path": "TASK",
             "range": {
-              "state": "available",
-              "value": {
-                "lowMicros": 2000000,
-                "highMicros": 5000000
-              }
+              "state": "unavailable",
+              "reason": "unreadable"
             },
-            "basis": "default",
+            "basis": "unavailable",
             "modelPriced": false,
             "inputs": {
               "model": {
@@ -1534,13 +1522,10 @@
             "asOf": "2026-11-09T10:00:00.000Z",
             "path": "TASK",
             "range": {
-              "state": "available",
-              "value": {
-                "lowMicros": 2000000,
-                "highMicros": 5000000
-              }
+              "state": "unavailable",
+              "reason": "unreadable"
             },
-            "basis": "default",
+            "basis": "unavailable",
             "modelPriced": false,
             "inputs": {
               "model": {
@@ -1905,13 +1890,10 @@
             "asOf": "2026-11-09T10:00:00.000Z",
             "path": "TASK",
             "range": {
-              "state": "available",
-              "value": {
-                "lowMicros": 2000000,
-                "highMicros": 5000000
-              }
+              "state": "unavailable",
+              "reason": "unreadable"
             },
-            "basis": "default",
+            "basis": "unavailable",
             "modelPriced": false,
             "inputs": {
               "model": {

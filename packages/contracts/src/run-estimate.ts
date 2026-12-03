@@ -12,21 +12,19 @@ export interface RunEstimateRange {
   highUsd: number;
 }
 
-/** What a run is expected to cost before the org has history to estimate from. */
-export const DEFAULT_RUN_ESTIMATE_USD = {
-  QUICK: { lowUsd: 1, highUsd: 3 },
-  FULL: { lowUsd: 4, highUsd: 10 },
-  TASK: { lowUsd: 2, highUsd: 5 },
-  AGENT: { lowUsd: 0.5, highUsd: 2 },
-} as const satisfies Record<"QUICK" | "FULL" | "TASK" | "AGENT", RunEstimateRange>;
-
 /**
- * A cost estimate in the one wording every screen uses (the start box, the plan card, the "what happens next" line): "about $3.00" when both ends are the same amount, else "about $1.00 to $3.00".
- * A card that knows only the high end says that one amount; it is given the low end whenever the task's estimate has it.
+ * A cost estimate in the one wording every screen uses (the start box, the plan card, the "what happens next" line): "usually about $1.20, up to $2.80" (the typical task and the 9-in-10 task, owner decision 1),
+ * or "about $3.00" when both are the same amount. The typical amount is rounded to the nearest cent and the up-to amount UP, so the words never promise less than the estimate. A card that knows only the up-to
+ * amount says that one; it is given the typical amount whenever the task's estimate has it.
  */
-export const estimateMoneyWords = (lowUsd: number | undefined, highUsd: number): string => {
-  const usd = (value: number): string => `$${value.toFixed(2)}`;
-  return lowUsd === undefined || lowUsd === highUsd ? `about ${usd(highUsd)}` : `about ${usd(lowUsd)} to ${usd(highUsd)}`;
+export const estimateMoneyWords = (typicalUsd: number | undefined, upToUsd: number): string => {
+  const cents = (value: number, direction: "nearest" | "up"): string => {
+    const hundredths = Math.round(value * 1e6) / 1e4;
+    return `$${((direction === "up" ? Math.ceil(hundredths) : Math.round(hundredths)) / 100).toFixed(2)}`;
+  };
+  const upTo = cents(upToUsd, "up");
+  const typical = typicalUsd === undefined ? undefined : cents(Math.min(typicalUsd, upToUsd), "nearest");
+  return typical === undefined || typical === upTo ? `about ${upTo}` : `usually about ${typical}, up to ${upTo}`;
 };
 
 /** The longest time an estimate of a task's duration may show, in minutes: a task that sat waiting for a person is counted as no more than this. */

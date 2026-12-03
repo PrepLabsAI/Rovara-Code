@@ -15,8 +15,8 @@ export const EstimateActualV1Schema = z.object({
   version: z.literal(1), companyId: z.string().regex(/^org_[0-9a-z]{20}$/u), project: z.string().min(1).max(63), taskId: text, path: z.enum(["QUICK", "FULL", "TASK", "AGENT"]),
   outcome: z.enum(["completed", "failed", "cancelled", "cap_stopped"]),
   /**
-   * What Start said: "typical" is the median and "up to" the high figure the person was shown. `upToPercentile` says which percentile that figure was: owner decision 2026-12-02 is p90, but the range shown today is
-   * the project's 80th percentile (or the default), so it is recorded as 80 and becomes 90 when the estimate service ships. Never relabelled: the row says what was actually shown.
+   * What Start said: "typical" is the median and "up to" the high figure the person was shown. `upToPercentile` says which percentile that figure was: owner decision 2026-12-02 is p90, but the estimate service (pricing PR 10)
+   * shows the 90th percentile; rows recorded before it shipped say 80. Never relabelled: the row says what was actually shown.
    */
   start: field(z.object({ typicalMicros: natural, upToMicros: natural, upToPercentile: z.union([z.literal(80), z.literal(90)]), basis: z.enum(["default", "history", "unavailable"]) }).strict()),
   /** What the plan said (the task's own run estimate, a whole-task figure). */
@@ -30,8 +30,8 @@ export const EstimateActualV1Schema = z.object({
 export type EstimateActualV1 = z.infer<typeof EstimateActualV1Schema>;
 
 export const ESTIMATE_ACTUAL_ENTITY = "ESTIMATE_ACTUAL";
-/** The percentile of the "up to" figure Start and the plan show today (core/cost/estimate.ts: p80). The estimate service moves it to 90 (owner decision 2026-12-02). */
-const SHOWN_UP_TO_PERCENTILE = 80;
+/** The percentile of the "up to" figure Start and the plan show (the estimate service: p90, owner decision 2026-12-02; before it shipped the shown figure was p80). */
+const SHOWN_UP_TO_PERCENTILE = 90;
 const KEPT_SECONDS = 365 * 86_400;
 const PAGE = 200;
 const PAGES = 10;

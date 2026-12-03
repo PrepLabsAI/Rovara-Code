@@ -47,6 +47,7 @@ import type { PinnedStanding } from "../instructions/pinned.js";
 import type { CiDefinitionReader } from "@agentx/environment";
 import type { StructuredPlanContext, StructuredPlanInput } from "../plan/prompts.js";
 import type { SecondReview } from "../second-review/service.js";
+import type { PreviewContext } from "../cost/start-estimates.js";
 import type { ModelSelectionService } from "../model-selection/service.js";
 import type { UsableModels } from "../model-selection/usable-models.js";
 import type { ProofContext } from "../proof/proof-section.js";
@@ -255,6 +256,11 @@ export interface TaskFlowDeps {
   taskSharing?: TaskSharing;
   /** Advisory snapshot captured by the host; never supplied as browser authority. */
   captureStartComparison?: (input: { project: string; inputText: string }) => Promise<PreviewV2>;
+  /**
+   * What each stage of this install runs on right now (its model, key source, price reference and rates): the input of the estimate service, the SAME read the Start quote takes, so the plan's estimate and Start's
+   * agree. Absent (a laptop with no priced models): a plan carries no estimate, which is never read as a cheap one.
+   */
+  estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages">>;
   /** The company this flow serves (a real company, never the placeholder: #1650); every port call carries it. */
   companyId: OrgId;
   store: DocumentStore;

@@ -13,7 +13,7 @@ import { RUN_PRICE_REFUSED_MESSAGE } from "@agentx/model-runtime/provider-failur
 import {
   AgentXError,
   agentXError,
-  ROVARA_CODE_AGENT_ID, GATEWAY_STOPS, RUN_PRICE_ROSE_MESSAGE, gatewayStopOfText, type Stop,
+  GATEWAY_STOPS, RUN_PRICE_ROSE_MESSAGE, gatewayStopOfText, type Stop,
   ROVARA_AI_PAUSED_MESSAGE,
   WORKFLOW_BLOCK_REASONS,
   WorkflowSnapshotSchema,
@@ -42,7 +42,9 @@ import {
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { workflowDocumentType } from "../../developer/workflow-messages.js";
-import { estimatePathOf, estimateRun } from "../cost/estimate.js";
+import { estimatePathOf, runEstimateOf } from "../cost/estimate.js";
+import { estimateTask } from "../cost/estimate-service.js";
+import { tickedOptions } from "../cost/start-estimates.js";
 import { estimateTier, recordTier } from "../decisions/change-tier.js";
 import { planFiles } from "../decisions/plan-facts.js";
 import { isReapprovalStop, settleLiveSteerReapproval } from "../sessions/live-steer-reapproval.js";
@@ -997,15 +999,14 @@ function withTierEstimate(workflow: WorkflowSnapshot, plan: PlanDocument | undef
 }
 
 /**
- * The expected cost of the run a coding plan starts: from the project's earlier runs once there are enough, else the default for the path (`core/cost/estimate.ts`). Undefined when the plan is not a coding plan or the history
- * cannot be read: the task then shows no estimate, which is never read as a cheap one. Best effort; it never holds the plan up.
+ * The expected cost of the run a coding plan starts: the estimate service's figure for the plan's path, priced at the models the install's stages run on now (the same read Start takes). Undefined when the plan is not a coding
+ * plan or the install has nothing to price against (no `estimateContext`, or its read failed): the task then shows no estimate, which is never read as a cheap one. Best effort; it never holds the plan up.
  */
 async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<RunEstimate | undefined> {
-  if (workflowDocumentType(workflow) !== "plan") return undefined;
+  if (workflowDocumentType(workflow) !== "plan" || deps.estimateContext === undefined) return undefined;
   try {
-    return await estimateRun({ store: deps.store }, {
-      orgId: deps.companyId, project: task.project, agentId: ROVARA_CODE_AGENT_ID, path: estimatePathOf({ workflow }),
-    });
+    const { stages } = await deps.estimateContext(task.project);
+    return runEstimateOf(estimateTask({ path: estimatePathOf({ workflow }), stages, options: tickedOptions(task.startComparison) }));
   } catch {
     return undefined;
   }

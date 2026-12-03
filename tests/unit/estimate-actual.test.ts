@@ -31,8 +31,8 @@ describe("estimate versus actual per task", () => {
     const row = EstimateActualV1Schema.parse(stored?.["row"]);
     expect(row).toMatchObject({
       path: "QUICK", outcome: "completed", provider: "anthropic", modelId: "claude-x", revision: 1,
-      start: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 80, basis: "default" } },
-      plan: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 80, runLimitMicros: 6_000_000, basis: "default" } },
+      start: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 90, basis: "default" } },
+      plan: { state: "available", value: { typicalMicros: 1_000_000, upToMicros: 3_000_000, upToPercentile: 90, runLimitMicros: 6_000_000, basis: "default" } },
       actual: { totalMicros: { state: "available", value: 2_500_000 }, receiptsMicros: 2_500_000, charges: 2, estimatedCharges: 1, estimatedMicros: 500_000, legacyEntries: 0 },
     });
     expect(row.models.map((m) => [m.provider, m.modelId, m.receiptsMicros])).toEqual([["anthropic", "claude-x", 2_000_000], ["openai", "gpt-x", 500_000]]);

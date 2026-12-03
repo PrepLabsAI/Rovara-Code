@@ -2,38 +2,59 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
+import { sonnetStages } from "../support/estimate-stages.js";
 import { parsePreviewV2, parsePreviewRequestV2 } from "../../packages/contracts/src/start-estimates.js";
 const orgId = "org_corehost00000000000a";
 const asOf = "2026-11-18T12:00:00.000Z";
 const av = <T>(value: T) => ({ state: "available" as const, value });
 const un = { state: "unavailable" as const, reason: "not_measured" as const };
-const context = { policyRevision: "1", stages: {}, limits: [{ scope: "engine_day" as const, maximumMicros: av(5_000_000), availableMicros: av(1_000_000), heldMicros: av(4_000_000), resetAt: un }], initialHoldCeilingMicros: 5_000_000 };
+const context = { policyRevision: "1", stages: sonnetStages(), limits: [{ scope: "engine_day" as const, maximumMicros: av(5_000_000), availableMicros: av(1_000_000), heldMicros: av(4_000_000), resetAt: un }], initialHoldCeilingMicros: 5_000_000 };
 const input = { orgId, project: "web", request: { quoteVersion: 2 as const }, asOf, context };
 const store: Parameters<typeof startEstimates>[0]["store"] = { query: async () => ({ items: [] }) };
 describe("advisory start comparison", () => {
  it("returns distinct default estimates, planning exposure and the start blocker without any writable capability", async () => {
   const quote = await startEstimates({ store }, input);
   expect(parsePreviewV2(quote)).toEqual(quote);
+  // On a Sonnet-priced model the default profiles land on the old dollar defaults ($1 to $3, $4 to $10): typical is the median task, up to the 9-in-10 task.
   expect(quote.options.map(q => [q.path, q.range, q.planningAllowanceMicros, q.initialHoldMicros])).toEqual([
-   ["QUICK", av({ lowMicros: 1_000_000, highMicros: 3_000_000 }), av(2_000_000), av(2_000_000)],
-   ["FULL", av({ lowMicros: 4_000_000, highMicros: 10_000_000 }), av(6_000_000), av(5_000_000)],
+   ["QUICK", av({ lowMicros: 970_000, highMicros: 2_980_000 }), av(2_000_000), av(2_000_000)],
+   ["FULL", av({ lowMicros: 4_020_000, highMicros: 10_010_000 }), av(6_000_000), av(5_000_000)],
   ]);
-  expect(quote.options[0].basis).toMatchObject({ kind: "default", samples: 0, modelPriced: false, confidence: "low", interval: un });
+  expect(quote.options[0].basis).toMatchObject({ kind: "default", defaultVersion: av("token-profile-v1"), samples: 0, modelPriced: true, confidence: "low", interval: av({ lowQuantile: 0.5, highQuantile: 0.9, targetCoverage: 0.9, observedCoverage: un, validationSamples: 0 }) });
   expect(quote.options[0].firstBindingLimit).toEqual(av({ scope: "engine_day", appliesAt: "start", requiredMicros: av(2_000_000), availableMicros: 1_000_000, blocked: true, reason: "held" }));
   expect(quote.options[0].limitCoverage).toBe("partial");
   expect(Object.keys(store)).toEqual(["query"]);
  });
- it("labels the existing five-sample switch as history, never as model-priced or calibrated", async () => {
-  const history: Parameters<typeof startEstimates>[0]["store"] = { query: async () => ({ items: [1, 2, 3, 4, 5].map(costUsd => ({ pk: "x", sk: "x", costUsd })) }) };
-  const q = await startEstimates({ store: history }, input);
-  expect(q.options[0].range).toEqual(av({ lowMicros: 3_000_000, highMicros: 4_000_000 }));
-  expect(q.options[0].basis).toMatchObject({ kind: "history", samples: 5, effectiveSamples: 5, modelPriced: false, interval: un });
+ it("names the four stages Cloud already labels, and the stages add up to the whole task", async () => {
+  const quote = await startEstimates({ store }, input);
+  for (const q of quote.options) {
+   expect(q.stages.filter(s => !s.optional).map(s => s.stage)).toEqual(["plan", "build", "test", "review"]);
+   const sum = (key: "lowMicros" | "highMicros") => q.stages.filter(s => s.included).reduce((n, s) => n + (s.range.state === "available" ? s.range.value[key] : 0), 0);
+   expect(q.range).toEqual(av({ lowMicros: sum("lowMicros"), highMicros: sum("highMicros") }));
+   expect(q.notices).not.toContain("legacy_dollar_default");
+  }
  });
- it("never presents an unknown optional increment as a whole-task range", async () => {
-  const quote = await startEstimates({ store }, { ...input, request: { quoteVersion: 2, options: { eval: true } } });
-  expect(quote.options[0].range.state).toBe("unavailable");
-  expect(quote.options[0].stages.find(s => s.stage === "eval")).toMatchObject({ optional: true, included: true, range: { state: "unavailable" } });
-  expect(quote.options[0]?.stages[0]?.range).toEqual(av({ lowMicros: 1_000_000, highMicros: 3_000_000 }));
+ it("a stage with no price is counted at the cautious rate and says so, never 'unavailable' with no reason", async () => {
+  const quote = await startEstimates({ store }, { ...input, context: { ...context, stages: {} } });
+  const quick = quote.options[0];
+  expect(quick.range.state).toBe("available");
+  expect(quick.basis.modelPriced).toBe(false);
+  expect(quick.stages.find(s => s.stage === "build")).toMatchObject({ price: { state: "unavailable", reason: "missing_price" } });
+  expect((quick.range as { value: { highMicros: number } }).value.highMicros).toBeGreaterThan(10_000_000);
+ });
+ it("ticking optional work adds its own number instead of blanking the estimate", async () => {
+  const plain = await startEstimates({ store }, input);
+  const ticked = await startEstimates({ store }, { ...input, request: { quoteVersion: 2, options: { eval: true, secondReview: true } } });
+  expect(parsePreviewV2(ticked)).toEqual(ticked);
+  for (const i of [0, 1] as const) {
+   expect(ticked.options[i].range.state).toBe("available");
+   const valueOf = (range: unknown, key: "lowMicros" | "highMicros") => (range as { value: Record<string, number> }).value[key]!;
+   const added = (key: "lowMicros" | "highMicros") => valueOf(ticked.options[i].range, key) - valueOf(plain.options[i].range, key);
+   expect(added("lowMicros")).toBeGreaterThan(0);
+   expect(added("highMicros")).toBeGreaterThan(added("lowMicros"));
+   expect(ticked.options[i].stages.find(s => s.stage === "eval")).toMatchObject({ optional: true, included: true, range: { state: "available" } });
+   expect(ticked.options[i].stages.find(s => s.stage === "designReview")).toMatchObject({ optional: true, included: false });
+  }
  });
  it("refreshes identity for text, options, source, model, policy and price changes even at the same timestamp", async () => {
   const original = await startEstimates({ store }, input);
