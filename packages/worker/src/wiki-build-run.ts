@@ -162,6 +162,13 @@ export async function runWikiBuild(input: WikiRunInput): Promise<WikiRunResult> 
 
 interface PageOutcome { spentCents: number; draft?: unknown; failure?: "needs_ai_key" | "repo_unreadable" | "budget_used" | "infrastructure" | "upkeep_paused"; pause?: UpkeepPauseReason; limit?: StopLimit }
 
+/**
+ * A model call that failed with nothing back (the provider or the gateway refused or broke it: a 404 for a model the key's endpoint does not serve, a 502): not the spending limit and not a missing key. It costs
+ * nothing to read, so it is a failed AI call, never an unreadable spend (which would end the build as `budget_used`, "reached its spending limit").
+ */
+const failedWithNoOutput = (outcome: ReturnType<typeof assistantOutcome>, failure: Error | undefined, tokens: number): boolean =>
+  outcome?.stopReason === "error" && tokens === 0 && failure instanceof AgentXError && failure.code === "RUNTIME_UNAVAILABLE";
+
 /** One page: a fresh read-only session, metered turn by turn, stopped before a turn that could cross the ceiling. */
 async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, ports: WikiRunPorts, hold: (session: PiSessionHandle | undefined) => void): Promise<PageOutcome> {
   const price = input.price!;
@@ -178,6 +185,8 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
   /** Set when a model turn reported no usage and no new cost: what that turn cost cannot be told, so the spend is unreadable (used up) from then on. */
   let unreadable = false;
   let lastReportedCents = 0;
+  /** The last model call failed with no output (see failedWithNoOutput). */
+  let lastCallFailed = false;
   let stopped: "budget_used" | "needs_ai_key" | "upkeep_paused" | undefined;
   /** The limit the gateway named when it refused a call for a spent budget (W-STOP): the build ends naming it. */
   let limit: StopLimit | undefined;
@@ -199,6 +208,17 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
   };
   /** The run's spend now: what earlier pages cost plus this session's. Undefined when it cannot be read. */
   const spendNow = (): number | undefined => { const own = sessionSpend(); return own === undefined ? undefined : baseCents + own; };
+  /** A turn that gave output (or none, which is then an unreadable spend unless the session's cost moved): counted at the catalog price. */
+  const countTurn = (usage: Parameters<typeof tokensOfUsage>[0], used: number, produced: number): void => {
+    turns += 1;
+    const reportedNow = centsFromDollars(session?.getSessionStats().cost) ?? 0;
+    if (used === 0 && produced === 0 && reportedNow <= lastReportedCents) unreadable = true;
+    lastReportedCents = Math.max(lastReportedCents, reportedNow);
+    if (used > 0) lastInputTokens = used;
+    lastOutputTokens = produced;
+    // Every token class at its own rate (the same pricing as the setup run).
+    ownUsd += turnCostUsd(price, tokensOfUsage(usage));
+  };
   const check = (): void => {
     if (stopped !== undefined) return;
     const spent = spendNow();
@@ -219,17 +239,11 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
         const written = message.usage?.cacheWrite ?? 0;
         const used = (message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + written;
         const produced = message.usage?.output ?? 0;
-        turns += 1;
-        toolRuns = 0;
-        const reportedNow = centsFromDollars(session?.getSessionStats().cost) ?? 0;
-        if (used === 0 && produced === 0 && reportedNow <= lastReportedCents) unreadable = true;
-        lastReportedCents = Math.max(lastReportedCents, reportedNow);
-        if (used > 0) lastInputTokens = used;
-        lastOutputTokens = produced;
-        // Every token class at its own rate (the same pricing as the setup run).
-        ownUsd += turnCostUsd(price, tokensOfUsage(message.usage));
         const outcome = assistantOutcome(event);
         const failure = failedTurn(outcome);
+        lastCallFailed = failedWithNoOutput(outcome, failure, used + produced);
+        if (!lastCallFailed) countTurn(message.usage, used, produced);
+        toolRuns = 0;
         const paused = upkeepPauseReasonOfText(outcome?.errorMessage) ?? upkeepPauseReasonOfText(failure?.message);
         if (paused !== undefined) { stopped = "upkeep_paused"; pause = paused; void session?.abort().catch(() => undefined); }
         else if (failure instanceof ModelBudgetExhaustedError) { stopped = "budget_used"; limit = failure.stop.limit; }
@@ -251,7 +265,7 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
     };
     try { await session.prompt(task); } catch (error) { refused(error); }
     // One more try when the answer is not readable as the page (not when the run was stopped).
-    if (!failed && stopped === undefined && !timedOut && wikiDraftFromAnswer(finalText) === undefined) {
+    if (!failed && stopped === undefined && !timedOut && !lastCallFailed && wikiDraftFromAnswer(finalText) === undefined) {
       try { await session.prompt(RETRY_PROMPT); } catch (error) { refused(error); }
     }
     unsubscribe();
@@ -260,6 +274,8 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
     if (stopped !== undefined) return { spentCents, failure: stopped, ...(stopped === "upkeep_paused" && pause !== undefined ? { pause } : {}), ...limitField(limit, stopped) };
     if (failed || timedOut) return { spentCents, failure: "infrastructure" };
     const draft = wikiDraftFromAnswer(finalText);
+    // The AI call itself failed and no page came of it: the build ends saying so (the broker's `infrastructure` words name the failed AI calls), never as the spending limit.
+    if (draft === undefined && lastCallFailed) return { spentCents, failure: "infrastructure" };
     return draft === undefined ? { spentCents } : { spentCents, draft };
   } catch (error) {
     // A session that could not even open: the gateway's refusal of the model is the missing key; anything else is a fault.

@@ -20,7 +20,7 @@ import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model
 import { applyAgentOwnKeyBackfill, planAgentOwnKeyBackfill } from "../../packages/model-gateway/src/agent-own-key-backfill.js";
 import { answerOfferedModels, ANTHROPIC_KEY_AGENT_MODELS, OFFERED_CHAT_OFF, OFFERED_EMPTY, OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS } from "../../packages/model-gateway/src/offered-models.js";
 import { NotSentError, type ProviderRequest, type ProviderResponse, type ProviderTransport } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_CHAT_FEATURE, AGENT_CHAT_NOT_OFFERED, AGENT_KEY_MISSING, AGENT_KEY_REFUSED, AGENT_SOURCE_SWITCHED_OFF, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { AGENT_CHAT_FEATURE, AGENT_CHAT_NOT_OFFERED, AGENT_KEY_MISSING, AGENT_KEY_REFUSED, AGENT_MODEL_NOT_ON_KEY, AGENT_SOURCE_SWITCHED_OFF, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { UsageCollector } from "../../packages/model-gateway/src/usage.js";
 import { guardOpenAi } from "../../packages/model-gateway/src/learning-openai.js";
 import { guardOpenAiResponses } from "../../packages/model-gateway/src/product-openai.js";
@@ -570,12 +570,28 @@ describe("the agent route on the company's own OpenAI or OpenRouter key", () => 
     }
   });
 
+  it("a 404 from the provider (a model it does not serve on Chat Completions, such as gpt-5-codex): free, a clear not-available-on-your-key refusal, never provider_error; nothing of the answer echoed", async () => {
+    const r = route({ transport: () => async () => ({ status: 404, body: (async function* () { yield Buffer.from("PROVIDER-CANARY This model is only supported in v1/responses"); })() }) });
+    const sink = await call(r.deps, anthropicBody, token());
+    expect(sink.status).toBe(404);
+    expect(errorOf(sink)).toEqual({ type: AGENT_MODEL_NOT_ON_KEY.code, message: "This model isn't available on your key. Choose another model for your agents." });
+    expect(errorOf(sink)?.type).not.toBe("provider_error");
+    expect(sink.text()).not.toContain("PROVIDER-CANARY");
+    expect(await committedOf(r.meter)).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A missing model is not a refused key: the company's key is not marked as refused.
+    expect(r.keys.refusedOf).toEqual([]);
+  });
+
   it("Rovara-cloud#319: the log line of a provider's error answer carries its HTTP status, never its body", async () => {
     for (const status of [400, 404, 429, 500]) {
       const r = route({ transport: () => async () => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY your organization must be verified"); })() }) });
       await call(r.deps, anthropicBody, token());
       const refused = r.logs.filter((line) => (line as { event?: unknown }).event === "refused");
-      expect(refused, String(status)).toEqual([expect.objectContaining({ event: "refused", code: "provider_error", status: 502, upstreamStatus: status, route: "agent", payer: "openai_key" })]);
+      // A 404 is a model the key's endpoint does not serve: its own code and status (not provider_error), the provider's status still logged.
+      expect(refused, String(status)).toEqual([expect.objectContaining(status === 404
+        ? { event: "refused", code: "not_found_error", status: 404, upstreamStatus: 404, route: "agent", payer: "openai_key" }
+        : { event: "refused", code: "provider_error", status: 502, upstreamStatus: status, route: "agent", payer: "openai_key" })]);
       expect(JSON.stringify(r.logs)).not.toContain("PROVIDER-CANARY");
     }
     // A refusal the gateway makes itself (nothing sent) has no provider status.

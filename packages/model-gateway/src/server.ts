@@ -270,6 +270,12 @@ export const AGENT_SOURCE_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false 
 export const AGENT_SOURCE_SWITCHED_OFF: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: the AI source your company chose is not switched on for this install." });
 /** DEC 254t (A2): the company chose its own OpenAI or OpenRouter key, and this gateway does not offer it. Nothing held or sent; no fallback. */
 export const AGENT_CHAT_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: the AI source your company chose is not available on this install." });
+/**
+ * Company-key mode (OpenAI or OpenRouter): the provider answered 404 to the call, which for a model call means it does not serve this model on this key's endpoint (for example `gpt-5-codex`,
+ * served only on OpenAI's Responses API, answers 404 on Chat Completions). Free (an error answer has no output). Anthropic's own `not_found_error` type, so the agent reads it as a missing
+ * model ("check the model setting") and never as a provider outage; fixed words, nothing of the provider's answer.
+ */
+export const AGENT_MODEL_NOT_ON_KEY: RouteRefusal = Object.freeze({ ok: false as const, status: 404, code: "not_found_error", message: "This model isn't available on your key. Choose another model for your agents." });
 /** DEC 254t (A2): a request with something an OpenAI or OpenRouter key cannot be given faithfully (images, documents, thinking, server or strict tools). Before any hold. */
 export const AGENT_CHAT_FEATURE: GuardFailure = Object.freeze({ ok: false as const, status: 400, code: "invalid_request", message: "This request uses something your company's own OpenAI or OpenRouter key does not offer for agents (only text and tools)." });
 /** DEC 254t (A3): the company's endpoint address failed the SSRF guard (at admission, or its DNS at call time). Free; fixed words, never the address. */
@@ -586,7 +592,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
-        return { charged: false, refusal: PROVIDER_ERROR };
+        return chatProviderFailure(status);
       }
       if (byo !== undefined) {
         // A Bedrock error answer carries no output: nothing used, never charged (AWS bills the customer only for what it generated).
@@ -602,6 +608,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     },
   };
 }
+/** An OpenAI or OpenRouter error answer other than a refused key: free; a 404 is a model the key's endpoint does not serve (AGENT_MODEL_NOT_ON_KEY), anything else the fixed provider error. */
+const chatProviderFailure = (status: number): { charged: false; refusal: RouteRefusal } => ({ charged: false, refusal: status === 404 ? AGENT_MODEL_NOT_ON_KEY : PROVIDER_ERROR });
 /** A not_found refusal's method and pathname for the log: at most 120 printable ASCII characters, the query only as a yes/no. */
 function notFoundWhere(request: GatewayRequest): Pick<RefusedLog, "method" | "path" | "query"> {
   const at = request.url.indexOf("?");
