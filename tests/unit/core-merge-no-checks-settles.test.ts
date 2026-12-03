@@ -2,9 +2,9 @@
 // Now each has a clock (Rovara's push, else the first time the head was seen) and settles: `none` after a sweep interval, `required_missing` where the base requires checks. A pull request that had checks before
 // keeps waiting (its CI may be slow; `none` would let a merge through). Required checks stay required, failing stays failing, and Rovara's own push reads exactly as it did.
 import { describe, expect, it } from "vitest";
-import type { ChangeRequestStatus } from "../../packages/contracts/src/index.js";
+import { MERGE_NOT_READY_MESSAGES as M, type ChangeRequestStatus } from "../../packages/contracts/src/index.js";
 import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, readCi, trackPullRequest } from "../../packages/broker/src/core/merge/index.js";
-import { TASK_ID, githubShapedHost, mergeWorld } from "../support/merge-world.js";
+import { TASK_ID, githubShapedHost, mergeWorld, pressAsOwner } from "../support/merge-world.js";
 
 const HEAD = "a".repeat(40);
 const NOW = Date.parse("2026-11-09T10:00:00.000Z");
@@ -154,5 +154,20 @@ describe("tracking Rovara's own head whose checks stopped reporting", () => {
     world.now.value += 2 * CI_REQUIRED_MISSING_AFTER_MS;
     await trackPullRequest(world.tracking, TASK_ID);
     expect(await world.trackingOf(pr)).toMatchObject({ ci: "required_missing", ciMissingChecks: ["deploy-gate"] });
+  });
+});
+
+describe("the merge press reads the same clock", () => {
+  it("a person's head with no checks is not merged as none off an older Rovara push: the press's live read waits the head's own first-seen clock", async () => {
+    const world = await mergeWorld();
+    const pr = world.prs[0]!;
+    pr.model.setChecks(pr.head, []);
+    const old = new Date(world.now.value - 10 * NO_CI_GRACE_MS).toISOString();
+    // The stored item says none (what the page last showed); the press reads the host again with the same clock as tracking.
+    await world.seedTracking({ ci: "none", checksEverSeen: false, headByRovara: false, lastRovaraPushAt: old, ciMissingSince: new Date(world.now.value).toISOString() });
+    const prepared = await world.prepare();
+    const refused = await pressAsOwner(world.deps, prepared).then(() => "merged", (error: Error) => error.message);
+    expect(refused).toContain(M.checks);
+    expect(pr.model.getChangeRequest(String(pr.number)).state).toBe("open");
   });
 });
