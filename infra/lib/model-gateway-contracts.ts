@@ -47,9 +47,9 @@ export function parseSourceKindsSwitch(value: string | undefined): CustomSourceK
 /**
  * Rovara-cloud#308: the company AI source kinds production may switch on, each only after its real-key check passed. `bedrock` (the
  * company's own Bedrock for its agents, source `bedrock_byo`) joined by the owner's DEC 254zzz524 (beta proof first); its real-key check
- * is the beta proof (RF-5-OWNER-STEPS). Every other kind stays for named test environments. A production deploy naming any other kind is refused before anything is made.
+ * is the beta proof (RF-5-OWNER-STEPS). `openrouter` (the company's own OpenRouter key) joined by the owner's go of 2026-12-03. Every other kind stays for named test environments. A production deploy naming any other kind is refused before anything is made.
  */
-export const PRODUCTION_SOURCE_KINDS: readonly CustomSourceKind[] = ["openai", "bedrock"];
+export const PRODUCTION_SOURCE_KINDS: readonly CustomSourceKind[] = ["openai", "bedrock", "openrouter"];
 /** Whether production may carry this setting: every kind it names is one of PRODUCTION_SOURCE_KINDS. */
 export function productionSourceKindsAllowed(value: string | undefined): boolean {
   return parseSourceKindsSwitch(value).every((kind) => PRODUCTION_SOURCE_KINDS.includes(kind));

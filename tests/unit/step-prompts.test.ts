@@ -14,7 +14,7 @@ import { planContextOf } from "../../packages/broker/src/core/task-flow/stage-ma
 import { UNDERSTAND_REQUEST_HEADER, PLAN_UNDERSTANDING_HEADER, ANSWERS_BLOCK_HEADER } from "../../packages/broker/src/rovara-code/understand.js";
 import { approvedCodingPlan } from "../../packages/broker/src/core/build-step/plan-input.js";
 import { CHECK_COMMAND_NOTE, TEXT_FILE_NEWLINE_NOTE, implementPrompt, sendBackPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
-import { CHANGED_FILES_GUIDANCE, CHECK_ARGUMENT_GUIDANCE, LINE_COUNT_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
+import { CHANGED_FILES_GUIDANCE, CHECK_ARGUMENT_GUIDANCE, LINE_COUNT_GUIDANCE, planChecksInstructions, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { documentSummary } from "../../packages/broker/src/core/decisions/plan-summary.js";
 import { planFactsOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { loadWorkflowDocument } from "../../packages/broker/src/developer/plan-document-reader.js";
@@ -191,5 +191,23 @@ describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change 
     expect(CHANGED_FILES_GUIDANCE).toContain("paste the 40-character sha it prints into the check as a literal");
     expect(CHANGED_FILES_GUIDANCE).toContain("never put the command itself in a check");
     expect(CHANGED_FILES_GUIDANCE).toContain("Not changing");
+    // "Nothing else changed" is one git check whose exit status says so; a name list proves nothing alone.
+    expect(CHANGED_FILES_GUIDANCE).toContain("`--quiet`");
+    expect(CHANGED_FILES_GUIDANCE).toContain(":(exclude)<file>");
+    expect(CHANGED_FILES_GUIDANCE).toContain("exits 0 whatever changed");
+    // `.` and `:(exclude)` are relative to cwd: from a folder under the repository a change elsewhere would pass.
+    expect(CHANGED_FILES_GUIDANCE).toContain("with `cwd` the repository path itself");
+  });
+
+  it("asks for simple proofs, the repository's CI checks, and workspace-relative citations", () => {
+    const asked = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, anchors: true });
+    expect(asked).toContain("Keep every proof simple and correct");
+    expect(asked).toContain("`file-contains` check, never an awk or grep script");
+    expect(asked).toContain("`git diff --name-only`) proves nothing");
+    expect(asked).toContain("Checks the repository's CI runs");
+    for (const kind of ["requirements", "design", "plan"] as const) {
+      expect(planDocumentInstructions({ kind, path: "FULL" })).toContain("path relative to the workspace (never starting with a slash)");
+    }
+    expect(asked).toContain("never starting with a slash) and line range");
   });
 });
