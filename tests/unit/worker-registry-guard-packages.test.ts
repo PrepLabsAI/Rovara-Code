@@ -1,190 +1,232 @@
-// The registry token scan on a big repository: package contents (`node_modules`) are read narrowly, so a large install finishes, while every place a token can really land is still read and a scan that
-// cannot finish still fails closed. (Prod: a yarn 1 install with a large node_modules passed the old 6 GiB limit and every setup of the repository failed closed.)
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+// The registry token scan on a big repository: inside `node_modules` only the hot files are read, package-store content is opaque and skipped, and what is skipped costs nothing against the limits, so a large install
+// finishes; every place a token can really land is still read, and a scan that cannot finish still fails closed. (Prod: a yarn 1 install with a large node_modules passed the old 6 GiB limit and every setup of the
+// repository failed closed.)
+import { link, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RegistryTokenLeakError, type SCAN_LIMITS, lastTokenIssueMs, packageFileIsRead, recordIssuedTokens, workspaceHoldsToken } from "../../packages/worker/src/registry-guard.js";
+import { RegistryTokenLeakError, type SCAN_LIMITS, isPackageStoreContent, workspaceHoldsToken } from "../../packages/worker/src/registry-guard.js";
 
 const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 const workspace = async (): Promise<string> => { const root = await mkdtemp(join(tmpdir(), "guard-packages-")); roots.push(root); return root; };
 const OLD = new Date("1985-10-26T00:00:00Z");
-/** Writes a file; `old` gives it the date a tarball's entry carries (yarn 1 and old npm keep it on what they unpack). */
 const put = async (path: string, text: string | Buffer, old = false): Promise<void> => {
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, text);
   if (old) await utimes(path, OLD, OLD);
 };
-type Logged = Record<string, unknown>;
 const scanner = (limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>) => {
-  const logged: Logged[] = [];
-  // The step began a moment ago: everything written by a test is newer, except what `put(..., true)` dated back.
-  const since = Date.now() - 5_000;
-  const run = (root: string, extra: { changedSinceMs?: number; packagesSinceMs?: number } = {}) => workspaceHoldsToken({
-    rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: since, ...extra, ...(limits === undefined ? {} : { limits }), log: (event) => { logged.push(event); },
-  });
+  const logged: Array<Record<string, unknown>> = [];
+  const run = (root: string) => workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: 0, ...(limits === undefined ? {} : { limits }), log: (event) => { logged.push(event); } });
   return { run, logged };
 };
-const fill = async (root: string, folder: string, count: number, size: number, old: boolean, name = (index: number) => `file-${String(index)}.js`): Promise<void> => {
-  for (let index = 0; index < count; index += 1) await put(join(root, folder, name(index)), Buffer.alloc(size, 97), old);
+const fill = async (root: string, folder: string, count: number, size: number, name = (index: number) => `file-${String(index)}.js`): Promise<void> => {
+  for (let index = 0; index < count; index += 1) await put(join(root, folder, name(index)), Buffer.alloc(size, 97));
 };
 
-describe("a large node_modules finishes", () => {
-  // MUTANT P1: old-dated package files are read like any other.
-  it("files a tarball dated are not read: a tree far over the byte limits is a clean scan", async () => {
+describe("a large install finishes", () => {
+  // MUTANT P1: non-hot files inside node_modules are read (and counted) like workspace files.
+  it("non-hot node_modules files, however many and however large in total, cost nothing against any limit", async () => {
     const root = await workspace();
-    await fill(root, "repo/node_modules/big", 30, 10_000, true);
-    const { run, logged } = scanner({ bytes: 100_000, packageBytes: 100_000 });
+    await fill(root, "repo/node_modules/big", 30, 10_000);
+    await fill(root, "packages/web/node_modules/other/lib", 30, 10_000);
+    const { run, logged } = scanner({ files: 1, bytes: 1, packageBytes: 1 });
     expect(await run(root)).toBe(false);
     expect(logged).toEqual([]);
   });
 
-  // MUTANT P2: compiled and media assets are read inside package contents.
-  it("a freshly written compiled asset is not read, however large", async () => {
+  // MUTANT P2: package-store content is read or counted.
+  it.each([
+    ["npm's tarball store", ".agentx-pkgcache/npm/_cacache/content-v2/sha512/ab/cd"],
+    ["a pnpm store", ".agentx-cache/xdg-data/pnpm/store/v3/files/ab"],
+    ["a .pnpm-store folder", "repo/.pnpm-store/v3/stuff"],
+    ["yarn 2+ archives", ".agentx-cache/yarn-berry/cache"],
+    ["a project's yarn 2+ cache", "repo/.yarn/cache"],
+  ])("%s is opaque: not read, not counted", async (_name, folder) => {
     const root = await workspace();
-    await fill(root, "repo/node_modules/native", 5, 100_000, false, (index) => `addon-${String(index)}.node`);
-    await fill(root, "repo/node_modules/img", 5, 100_000, false, (index) => `logo-${String(index)}.PNG`);
-    const { run } = scanner({ packageBytes: 100_000 });
+    await fill(root, folder, 30, 10_000, (index) => `blob${String(index)}`);
+    await put(join(root, folder, "token-blob"), `x${TOKEN}`);
+    await put(join(root, ".agentx-pkgcache/yarn1/v6/npm-dep-1.0.0-abc/.yarn-tarball.tgz"), `x${TOKEN}`);
+    const { run, logged } = scanner({ files: 1, bytes: 1 });
+    expect(await run(root)).toBe(false);
+    expect(logged).toEqual([]);
+  });
+
+  it("a big mixed tree (node_modules, a yarn 1 cache, an npm cache) with no leak is a clean scan within small limits", async () => {
+    const root = await workspace();
+    await fill(root, "repo/node_modules/big", 40, 20_000);
+    for (let index = 0; index < 40; index += 1) {
+      await put(join(root, "repo/node_modules/big", `pkg${String(index)}`, "package.json"), `{"name":"pkg${String(index)}"}`);
+      await put(join(root, `.agentx-pkgcache/yarn1/v6/npm-pkg${String(index)}-1.0.0-h/node_modules/pkg${String(index)}/.yarn-metadata.json`), "{}");
+      await put(join(root, `.agentx-pkgcache/yarn1/v6/npm-pkg${String(index)}-1.0.0-h/node_modules/pkg${String(index)}/index.js`), Buffer.alloc(20_000, 97));
+      await put(join(root, `.agentx-pkgcache/yarn1/v6/npm-pkg${String(index)}-1.0.0-h/.yarn-tarball.tgz`), Buffer.alloc(20_000, 97));
+    }
+    await fill(root, ".agentx-pkgcache/npm/_cacache/content-v2/sha512/aa/bb", 40, 20_000, (index) => `blob${String(index)}`);
+    await put(join(root, "repo/src/index.ts"), "export {}\n");
+    const { run } = scanner({ files: 10, bytes: 10_000, packageBytes: 10_000 });
     expect(await run(root)).toBe(false);
   });
 
-  // MUTANT P3: files outside package contents stop counting against `bytes`.
-  it("the budget outside the packages is still enforced: files outside node_modules count against `bytes`", async () => {
+  // MUTANT P3: a folder named content-v2 (or files, cache) is opaque anywhere, not only in its store.
+  it("look-alike folder names outside a package store are read as before", async () => {
     const root = await workspace();
-    await fill(root, "repo/dist", 5, 30_000, true);
+    await put(join(root, "repo/content-v2/a"), `x${TOKEN}`);
+    expect(await scanner().run(root)).toBe(true);
+    const other = await workspace();
+    await put(join(other, "repo/files/a"), `x${TOKEN}`);
+    expect(await scanner().run(other)).toBe(true);
+    const third = await workspace();
+    await put(join(third, "repo/cache/a"), `x${TOKEN}`);
+    expect(await scanner().run(third)).toBe(true);
+  });
+
+  it("isPackageStoreContent names exactly the stores", () => {
+    expect(isPackageStoreContent("/w/.agentx-pkgcache/npm/_cacache", "content-v2")).toBe(true);
+    expect(isPackageStoreContent("/w/.agentx-pkgcache/npm/_cacache", "index-v5")).toBe(false);
+    expect(isPackageStoreContent("/w/.agentx-pkgcache/npm", "_logs")).toBe(false);
+    expect(isPackageStoreContent("/w/x/store/v3", "files")).toBe(true);
+    expect(isPackageStoreContent("/w/x/store", "files")).toBe(false);
+    expect(isPackageStoreContent("/w/repo", "cache")).toBe(false);
+  });
+});
+
+describe("a leak is still found", () => {
+  // MUTANT L1: the workspace scan outside package areas changed.
+  it.each([
+    ["a file in the repository working tree", "repo/src/config.ts", `export const t = "${TOKEN}";`],
+    ["a .env at the repository root", "repo/.env", `NPM_TOKEN=${TOKEN}`],
+    ["a .env.local at the workspace root", ".env.local", `NPM_TOKEN=${TOKEN}`],
+    ["an .npmrc outside node_modules", "repo/.npmrc", `//npm.pkg.github.com/:_authToken=${TOKEN}\n`],
+    ["a .yarnrc outside node_modules", "repo/sub/.yarnrc", `"//registry.yarnpkg.com/:_authToken" "${TOKEN}"\n`],
+    ["a lockfile resolved URL (yarn 1)", "repo/yarn.lock", `dep@^1.0.0:\n  resolved "https://npm.pkg.github.com/download/@x/dep/1.0.0/abc#hash?token=${TOKEN}"\n`],
+    ["yarn-error.log", "repo/yarn-error.log", `Trace: 401 with ${TOKEN}`],
+    ["npm's cache index", ".agentx-pkgcache/npm/_cacache/index-v5/ab/cd/entry", `{"key":"https://u:${TOKEN}@npm.pkg.github.com/x"}`],
+    ["an npm log in the package cache", ".agentx-pkgcache/npm/_logs/2026-12-03T16_29_00_000Z-debug-0.log", `auth ${TOKEN}`],
+    ["a package cache config file", ".agentx-pkgcache/yarn1/.yarnrc", TOKEN],
+  ])("outside package areas: %s", async (_name, path, text) => {
+    const root = await workspace();
+    await fill(root, "repo/node_modules/big", 20, 1_000);
+    await put(join(root, path), text, true);
+    expect(await scanner().run(root)).toBe(true);
+  });
+
+  // MUTANT L2: a hot file is not read inside node_modules (each name through the same walk), or only when recent.
+  it.each([
+    ["a yarn 1 lockfile resolved URL", "repo/node_modules/dep/yarn.lock", `resolved "https://npm.pkg.github.com/x/-/x-1.0.0.tgz?token=${TOKEN}"`],
+    ["package.json", "repo/node_modules/dep/package.json", `{"_resolved":"https://x:${TOKEN}@npm.pkg.github.com/@x/dep/-/dep-1.0.0.tgz"}`],
+    ["package-lock.json", "repo/node_modules/dep/package-lock.json", `{"resolved":"https://u:${TOKEN}@host/x.tgz"}`],
+    ["npm-shrinkwrap.json", "repo/node_modules/dep/npm-shrinkwrap.json", TOKEN],
+    ["pnpm-lock.yaml", "repo/node_modules/dep/pnpm-lock.yaml", TOKEN],
+    ["the npm hidden lockfile", "repo/node_modules/.package-lock.json", TOKEN],
+    ["pnpm's .modules.yaml", "repo/node_modules/.modules.yaml", TOKEN],
+    ["a yarn 1 cache metadata file", ".agentx-pkgcache/yarn1/v6/npm-dep-1.0.0-abc/node_modules/dep/.yarn-metadata.json", TOKEN],
+    ["yarn's integrity file", "repo/node_modules/.yarn-integrity", TOKEN],
+    ["an .npmrc", "repo/node_modules/dep/.npmrc", `//npm.pkg.github.com/:_authToken=${TOKEN}`],
+    ["a .yarnrc", "repo/node_modules/dep/.yarnrc", TOKEN],
+    ["a .yarnrc.yml", "repo/node_modules/dep/.yarnrc.yml", `npmAuthToken: ${TOKEN}\n`],
+    ["a .pnpmrc", "repo/node_modules/dep/.pnpmrc", TOKEN],
+    ["a .env.local", "repo/node_modules/dep/.env.local", `NPM_TOKEN=${TOKEN}`],
+    ["a log", "repo/node_modules/dep/npm-debug.log", `Trace ${TOKEN}`],
+    ["a log in a nested node_modules", "repo/node_modules/a/node_modules/b/build/install.LOG", `Trace ${TOKEN}`],
+  ])("inside node_modules, whatever its date: %s", async (_name, path, text) => {
+    const root = await workspace();
+    await put(join(root, path), text, true);
+    expect(await scanner().run(root)).toBe(true);
+  });
+
+  // The accepted gap, pinned so a change to it is deliberate.
+  it("NOT caught, by design: a non-hot file inside node_modules (a script that writes the token on purpose)", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/dep/generated/settings"), `x${TOKEN}`);
+    expect(await scanner().run(root)).toBe(false);
+  });
+
+  // MUTANT L3: only the first match of a hot name per folder, or the hard-link rule hides a copy.
+  it("a hot file that is a hard link to a file also in the workspace is found", async () => {
+    const root = await workspace();
+    await put(join(root, "a/settings.txt"), `x${TOKEN}`);
+    await mkdir(join(root, "repo/node_modules/dep"), { recursive: true });
+    await link(join(root, "a/settings.txt"), join(root, "repo/node_modules/dep/.env"));
+    expect(await scanner().run(root)).toBe(true);
+  });
+});
+
+describe("only files changed since the session opened are read again", () => {
+  // MUTANT C1: a hot file is read whatever its inode time.
+  it("a hot file whose inode did not change since `changedSinceMs` is not read, in or out of node_modules", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/dep/package.json"), TOKEN);
+    await put(join(root, "repo/.npmrc"), TOKEN);
+    const later = Date.now() + 60_000;
+    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: later, log: () => undefined })).toBe(false);
+    expect(await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [TOKEN], issued: [], changedSinceMs: 0, log: () => undefined })).toBe(true);
+  });
+});
+
+describe("a scan that cannot finish still fails closed, and says which area", () => {
+  // MUTANT F1: the workspace byte limit is not applied.
+  it("outside package areas the byte limit still applies", async () => {
+    const root = await workspace();
+    await fill(root, "repo/dist", 5, 30_000);
     const { run, logged } = scanner({ bytes: 100_000 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
     expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
   });
 
-  // MUTANT P5: only a top-level node_modules is package contents.
-  it("a node_modules deeper in the tree, and npm's tarball store, are package contents too", async () => {
+  // MUTANT F2: the file count limit is not applied.
+  it("outside package areas the file limit still applies", async () => {
     const root = await workspace();
-    await fill(root, "packages/web/node_modules/x", 30, 10_000, true);
-    await fill(root, ".agentx-pkgcache/npm/_cacache/content-v2/sha512/ab/cd", 30, 10_000, true, (index) => `blob${String(index)}`);
-    const { run } = scanner({ bytes: 100_000, packageBytes: 100_000 });
-    expect(await run(root)).toBe(false);
-  });
-
-  // MUTANT P4: a folder named content-v2 is package contents anywhere, not only under `_cacache`.
-  it("a folder named content-v2 elsewhere is read as before", async () => {
-    const root = await workspace();
-    await fill(root, "repo/content-v2", 5, 30_000, true);
-    const { run } = scanner({ bytes: 100_000 });
+    await fill(root, "repo/src", 5, 10);
+    const { run, logged } = scanner({ files: 3 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-  });
-});
-
-describe("a leak is still found", () => {
-  // MUTANT L1: package contents are skipped whole.
-  it("a token a lifecycle script wrote under node_modules (a modified file) is a leak", async () => {
-    const root = await workspace();
-    await fill(root, "repo/node_modules/big", 20, 1_000, true);
-    await put(join(root, "repo/node_modules/dep/generated/settings"), `x${TOKEN}`);
-    expect(await scanner().run(root)).toBe(true);
+    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "files", area: "workspace" }]);
   });
 
-  it("a token under a hidden cache inside node_modules is a leak", async () => {
+  // MUTANT F3: the hot files' total limit is not applied.
+  it("hot files over their own total limit are an unfinished scan", async () => {
     const root = await workspace();
-    await put(join(root, "repo/node_modules/.cache/x"), TOKEN);
-    expect(await scanner().run(root)).toBe(true);
-  });
-
-  // MUTANT L2: hot files are subject to the date rule like the rest (a tarball-dated package.json or yarn metadata is skipped).
-  it.each([
-    ["package.json", "repo/node_modules/dep/package.json"],
-    ["a yarn 1 cache metadata file", ".agentx-pkgcache/yarn1/v6/npm-dep-1.0.0-abc/node_modules/dep/.yarn-metadata.json"],
-    ["the npm hidden lockfile", "repo/node_modules/.package-lock.json"],
-    ["an .npmrc a package ships", "repo/node_modules/dep/.npmrc"],
-    ["a yarnrc", "repo/node_modules/dep/.yarnrc"],
-    ["an .env a script wrote", "repo/node_modules/dep/.env.local"],
-    ["a log a package wrote", "repo/node_modules/dep/npm-debug.log"],
-  ])("%s is read whatever its date", async (_name, path) => {
-    const root = await workspace();
-    await put(join(root, path), `{"_resolved":"https://x:${TOKEN}@npm.pkg.github.com/@x/dep/-/dep-1.0.0.tgz"}`, true);
-    expect(await scanner().run(root)).toBe(true);
-  });
-
-  // The yarn 1 substring leak of the private-package work: the token in a lockfile's resolved URL and in a yarnrc, outside package contents.
-  it.each([
-    ["a lockfile resolved URL", "repo/yarn.lock", `dep@^1.0.0:\n  resolved "https://npm.pkg.github.com/download/@x/dep/1.0.0/abc#hash?token=${TOKEN}"\n`],
-    ["a .yarnrc", "repo/.yarnrc", `"//registry.yarnpkg.com/:_authToken" "${TOKEN}"\n`],
-    ["a .yarnrc.yml", "repo/.yarnrc.yml", `npmAuthToken: ${TOKEN}\n`],
-    ["an .npmrc", "repo/.npmrc", `//npm.pkg.github.com/:_authToken=${TOKEN}\n`],
-    ["a package-lock.json", "repo/package-lock.json", `{"resolved":"https://u:${TOKEN}@npm.pkg.github.com/x.tgz"}`],
-    ["yarn-error.log", "repo/yarn-error.log", `Trace: 401 with ${TOKEN}`],
-    ["a registry config file in the package cache", ".agentx-pkgcache/yarn1/.yarnrc", TOKEN],
-  ])("outside package contents: %s is read, old date or not", async (_name, path, text) => {
-    const root = await workspace();
-    await fill(root, "repo/node_modules/big", 20, 1_000, true);
-    await put(join(root, path), text, true);
-    expect(await scanner().run(root)).toBe(true);
-  });
-});
-
-describe("a scan that cannot finish still fails closed, and says which area", () => {
-  // MUTANT F1: the package total limit is not applied.
-  it("modified package files over the package limit are an unfinished scan", async () => {
-    const root = await workspace();
-    await fill(root, "repo/node_modules/gen", 5, 30_000, false);
+    for (let index = 0; index < 5; index += 1) await put(join(root, "repo/node_modules", `p${String(index)}`, "package.json"), Buffer.alloc(30_000, 97));
     const { run, logged } = scanner({ packageBytes: 100_000 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
     expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "packages" }]);
   });
 
-  // MUTANT F2: the per-file limit is not applied.
-  it("one modified package file over the per-file limit is an unfinished scan, an old-dated one is not", async () => {
+  // MUTANT F4: the hot files' per-file limit is not applied.
+  it("one hot file over the per-file limit is an unfinished scan", async () => {
     const root = await workspace();
-    await put(join(root, "repo/node_modules/old/blob"), Buffer.alloc(50_000, 97), true);
+    await put(join(root, "repo/node_modules/dep/package.json"), Buffer.alloc(50_000, 97));
     const { run, logged } = scanner({ packageFileBytes: 10_000 });
-    expect(await run(root)).toBe(false);
-    await put(join(root, "repo/node_modules/new/blob"), Buffer.alloc(50_000, 97));
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
     expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "file_size", area: "packages" }]);
   });
 
-  it("the file-count limit still applies to package files", async () => {
+  // MUTANT F5: hot files count against the workspace limits.
+  it("hot files do not use the workspace file or byte budget", async () => {
     const root = await workspace();
-    await fill(root, "repo/node_modules/many", 5, 10, true);
-    const { run, logged } = scanner({ files: 3 });
+    for (let index = 0; index < 10; index += 1) await put(join(root, "repo/node_modules", `p${String(index)}`, "package.json"), Buffer.alloc(1_000, 97));
+    const { run } = scanner({ files: 1, bytes: 1 });
+    expect(await run(root)).toBe(false);
+  });
+});
+
+describe("hard links are counted once per area, whatever order the walk meets them", () => {
+  // MUTANT H1: one shared set of inodes (the first path met decides the budget), or no set at all.
+  it.each([["workspace path first", "a", "z"], ["node_modules path first", "z", "a"]])("%s", async (_name, workspaceFolder, packagesFolder) => {
+    const root = await workspace();
+    await put(join(root, workspaceFolder, "data.txt"), Buffer.alloc(1_000, 97));
+    await mkdir(join(root, packagesFolder, "node_modules/dep"), { recursive: true });
+    await link(join(root, workspaceFolder, "data.txt"), join(root, packagesFolder, "node_modules/dep/.env"));
+    // Exactly one file and 1000 bytes in each area: the same either way round.
+    const { run } = scanner({ files: 1, bytes: 1_000, packageBytes: 1_000 });
+    expect(await run(root)).toBe(false);
+    // A second hard link in the same area is not counted again.
+    await link(join(root, workspaceFolder, "data.txt"), join(root, workspaceFolder, "again.txt"));
+    await link(join(root, packagesFolder, "node_modules/dep/.env"), join(root, packagesFolder, "node_modules/dep/.npmrc"));
+    expect(await run(root)).toBe(false);
+    // A different file does count.
+    await put(join(root, workspaceFolder, "other.txt"), Buffer.alloc(1_000, 98));
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "files", area: "packages" }]);
-  });
-});
-
-describe("the retry's start search", () => {
-  // MUTANT S1: the packages' start time is ignored (the search reads every package file since time zero).
-  it("reads package contents only from the time the workspace last issued a token", async () => {
-    const root = await workspace();
-    await fill(root, "repo/node_modules/earlier", 5, 30_000, false);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const after = Date.now();
-    await put(join(root, "repo/node_modules/later/a.js"), "later");
-    const { run } = scanner({ packageBytes: 100_000 });
-    // changedSinceMs 0 reads the rest of the workspace entirely; packages only from `after`.
-    expect(await run(root, { changedSinceMs: 0, packagesSinceMs: after })).toBe(false);
-    await put(join(root, "repo/node_modules/later/b.js"), `x${TOKEN}`);
-    expect(await run(root, { changedSinceMs: 0, packagesSinceMs: after })).toBe(true);
-    await expect(run(root, { changedSinceMs: 0 })).rejects.toBeInstanceOf(RegistryTokenLeakError);
-  });
-
-  it("lastTokenIssueMs is the issued-tokens file's time, and 0 when there is none", async () => {
-    const root = await workspace();
-    expect(await lastTokenIssueMs(root)).toBe(0);
-    await recordIssuedTokens(root, [TOKEN]);
-    expect(Math.abs(await lastTokenIssueMs(root) - Date.now())).toBeLessThan(5_000);
-  });
-});
-
-describe("packageFileIsRead", () => {
-  it("reads a hot file always, a newer text file, and never an older or a compiled file", () => {
-    expect(packageFileIsRead("package.json", 0, 10)).toBe(true);
-    expect(packageFileIsRead(".yarn-metadata.json", 0, 10)).toBe(true);
-    expect(packageFileIsRead("settings", 11, 10)).toBe(true);
-    expect(packageFileIsRead("settings", 9, 10)).toBe(false);
-    expect(packageFileIsRead("addon.node", 11, 10)).toBe(false);
-    expect(packageFileIsRead("bundle.js.map", 11, 10)).toBe(false);
   });
 });

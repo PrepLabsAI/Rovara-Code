@@ -2,14 +2,14 @@
 // A fake token is built at run time and PLANTED: every case that says "never appears" also proves the token really was in play (a positive control).
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { StoredProjectDefinitionSchema, e2eSecretSpellings, prepareRegistriesOf, prepareRegistriesOfCompany, type PrepareRegistry, type ProjectRegistry, type RegistryCredential } from "../../packages/contracts/src/index.js";
-import { ISSUED_TOKENS_PATH, RegistryTokenLeakError, recordIssuedTokens } from "../../packages/worker/src/registry-guard.js";
+import { ISSUED_TOKENS_PATH, recordIssuedTokens } from "../../packages/worker/src/registry-guard.js";
 import { REGISTRY_CONFIG_PREFIX, openRegistrySession, removeLeftoverRegistryConfigs, renderMavenSettings, renderNpmrc, renderPipConf } from "../../packages/worker/src/registry-config.js";
 import { createRegistryCredentialProvider } from "../../packages/worker/src/registry-credentials.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
@@ -329,7 +329,8 @@ describe("a preparation with registries", () => {
       ["a gitignored file in the repository", 'echo .env.local >> .git/info/exclude; cp "$NPM_CONFIG_USERCONFIG" .env.local'],
       ["a file at the workspace root, outside every repository", 'cp "$NPM_CONFIG_USERCONFIG" ../../stash.txt'],
       ["a folder at the workspace root (the Python user base)", 'mkdir -p ../../.agentx-python/lib && cp "$NPM_CONFIG_USERCONFIG" ../../.agentx-python/lib/cfg'],
-      ["a hidden cache under node_modules", 'mkdir -p node_modules/.cache && cp "$NPM_CONFIG_USERCONFIG" node_modules/.cache/x'],
+      ["a config copy under node_modules (a hot file name; other files in node_modules are not read, see registry-guard.ts)", 'mkdir -p node_modules/.cache && cp "$NPM_CONFIG_USERCONFIG" node_modules/.cache/.npmrc'],
+      ["a hidden cache folder in the repository", 'mkdir -p .cache && cp "$NPM_CONFIG_USERCONFIG" .cache/x'],
       ["a copy that keeps its times (cp -p)", 'touch -t 200001010000 "$NPM_CONFIG_USERCONFIG"; cp -p "$NPM_CONFIG_USERCONFIG" .keep'],
       ["the percent-encoded spelling a pip.conf carries", 'cp "$PIP_CONFIG_FILE" pip-copy.conf'],
     ])("finds %s (anything the agent can read counts)", async (_name, script) => {
@@ -434,21 +435,6 @@ describe("a preparation with registries", () => {
       // The next attempt wipes the leftover and succeeds.
       await expect(attempt(f, rootPath, fakeToken("q"), [])).resolves.toMatchObject({ complete: true });
       expect(await filesCarrying(rootPath, old)).toEqual([]);
-    });
-
-    it("a retry's start search reads package contents only from the time a token was last issued: a tarball-dated copy is not a reason to refuse every retry, a newer one is", async () => {
-      const root = await mkdtemp(join(tmpdir(), "registries-retry-"));
-      const old = fakeToken("w");
-      await recordIssuedTokens(root, [old]);
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      await mkdir(join(root, "repo", "node_modules", "dep"), { recursive: true });
-      const dated = join(root, "repo", "node_modules", "dep", "notes.txt");
-      await writeFile(dated, `//host/:_authToken=${old}\n`);
-      await utimes(dated, new Date("1985-10-26T00:00:00Z"), new Date("1985-10-26T00:00:00Z"));
-      const session = await openRegistrySession({ rootPath: root, registries: registries(CA), provider: providerOf({ "internal-npm": fakeToken("x") }) });
-      await session.dispose();
-      await writeFile(join(root, "repo", "node_modules", "dep", "fresh.txt"), `//host/:_authToken=${old}\n`);
-      await expect(openRegistrySession({ rootPath: root, registries: registries(CA), provider: providerOf({ "internal-npm": fakeToken("y") }) })).rejects.toBeInstanceOf(RegistryTokenLeakError);
     });
 
     it("a workspace that holds no old token is not tainted by the hash scan (positive control for the scan itself)", async () => {
