@@ -1,8 +1,9 @@
 // MARK-READY: a draft Rovara does not take out of draft says why. The tracking pass logs which condition held it (the autonomy, a head that is not Rovara's, GitHub refusing the step) and records it on the item, and the
 // merge refusal says it in plain words. Nothing here changes what the autonomy allows: the same drafts stay drafts as before.
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_AGENT_GUARDRAILS, MERGE_NOT_READY_MESSAGES as M, ReadyHoldSchema, agentGuardrailsKey, agentXError, type JsonValue } from "@agentx/contracts";
-import { NO_CI_GRACE_MS, mergeStateOf, readMergeTracking, refusalDetailOf, registerMergeActionDecider, trackPullRequest } from "../../packages/broker/src/core/merge/index.js";
+import { z } from "zod";
+import { DEFAULT_AGENT_GUARDRAILS, MERGE_NOT_READY_MESSAGES as M, ReadyHoldSchema, agentGuardrailsKey, agentXError, mergeTrackingKey, type JsonValue } from "@agentx/contracts";
+import { NO_CI_GRACE_MS, mergeStateOf, readMergeTracking, refusalDetailOf, registerMergeActionDecider, trackPullRequest, trackingItemOf } from "../../packages/broker/src/core/merge/index.js";
 import { mergeReadiness, type MergePullRequestFacts, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
 import { hostedAutonomy } from "../../packages/broker/src/core-host/reviewer-authority.js";
 import { sweepLogEntryOf } from "../../packages/broker/src/aws/core-job-services.js";
@@ -45,7 +46,8 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     expect(draft()).toBe(true);
     expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { taskId: TASK_ID, number: 1, reason: "autonomy_suggest", autonomy: "suggest" } }]);
     expect((await item()).readyHold).toEqual({ reason: "autonomy_suggest" });
-    expect(await words()).toBe("Rovara can't mark the pull request ready: your company's AI permission is set to suggest only. You can mark it ready on GitHub.");
+    expect(await words()).toBe("Rovara can't mark the pull request ready: your company's agent guardrails set the maximum autonomy to Suggest, so Rovara only proposes. You can mark it ready on GitHub.");
+    expect(await words()).not.toMatch(/AI permission|\u2014/u);
   });
   it("a setting that cannot be read (the flow says unreadable): stays a draft, logged with the error class and code, recorded, said", async () => {
     const { sweep, draft, logged, item, words } = await hostedDraft(async () => ({ autonomy: "suggest", unreadable: true }));
@@ -53,7 +55,36 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     expect(draft()).toBe(true);
     expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { reason: "autonomy_unreadable", error: "AgentXError", code: "RUNTIME_UNAVAILABLE" } }]);
     expect((await item()).readyHold).toEqual({ reason: "autonomy_unreadable" });
-    expect(await words()).toContain("couldn't read your company's AI permission");
+    expect(await words()).toContain("couldn't read your company's agent guardrails (the maximum autonomy)");
+    expect(await words()).toContain("It will try again");
+  });
+  it("a task tied to no company (the flow says noCompany): its own reason and honest words, not 'unreadable' and not 'it will try again'", async () => {
+    const { sweep, draft, logged, item, words } = await hostedDraft(async () => ({ autonomy: "suggest", noCompany: true }));
+    await sweep(); await sweep();
+    expect(draft()).toBe(true);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { reason: "autonomy_no_company", error: "AgentXError", code: "FORBIDDEN" } }]);
+    expect((await item()).readyHold).toEqual({ reason: "autonomy_no_company" });
+    expect(ReadyHoldSchema.safeParse({ reason: "autonomy_no_company" }).success).toBe(true);
+    const said = await words();
+    expect(said).toBe(M.readyHeld({ reason: "autonomy_no_company" }));
+    expect(said).toContain("isn't tied to a company");
+    expect(said).not.toMatch(/try again\b(?!\s+won't)|couldn't read|\u2014/iu);
+    expect(M.readyHeld({ reason: "autonomy_unreadable" })).not.toBe(said);
+  });
+  it("rollback: the no-company hold is STORED in a shape the build before it reads, and a stored hold this build cannot read drops only the hold", async () => {
+    const { w, sweep, item } = await hostedDraft(async () => ({ autonomy: "suggest", noCompany: true }));
+    await sweep(); await sweep();
+    const key = mergeTrackingKey(TASK_ID, w.world.prs[0]!.repositoryId, w.world.prs[0]!.number);
+    const raw = (await w.h.store.get(key))!;
+    // The hold reasons of the first build that stored holds (strict enum): a reason outside them would make that build read no item and then fail to create one (tracking stuck).
+    const olderHold = z.object({ reason: z.enum(["autonomy_suggest", "autonomy_unreadable", "head_not_rovara", "mark_ready_refused"]), detail: z.string().min(1).max(120).optional() }).strict();
+    expect(olderHold.safeParse(raw["readyHold"]).success).toBe(true);
+    expect(raw["readyHold"]).toEqual({ reason: "autonomy_unreadable", detail: "autonomy_no_company" });
+    expect((await item()).readyHold).toEqual({ reason: "autonomy_no_company" });
+    // A hold reason from a later build: this build still reads the item (without the hold), so tracking goes on.
+    await w.h.store.put({ item: { ...raw, readyHold: { reason: "a_later_reason" } } });
+    expect(trackingItemOf(await w.h.store.get(key), ORG, TASK_ID)).toMatchObject({ taskId: TASK_ID, ci: raw["ci"] });
+    expect(trackingItemOf(await w.h.store.get(key), ORG, TASK_ID)!.readyHold).toBeUndefined();
   });
   it("a guardrails read that throws (the hosted reader): the same hold, and nothing from the error's message is logged", async () => {
     const throwing = { get: async () => { throw new Error("private-canary ghs_SECRET"); } } as never;
@@ -125,10 +156,28 @@ describe("a head Rovara did not record holds the draft and says so", () => {
     const deps = { ...world.tracking, log: (event: string, fields: Record<string, unknown>) => { const kept = sweepLogEntryOf({ event, ...fields }); if (kept !== undefined) logged.push({ event, fields: kept }); } };
     await trackPullRequest(deps, TASK_ID);
     expect(cr.draft).toBe(true);
-    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_head")).toMatchObject([{ event: "merge_tracking.ready_held_head", fields: { taskId: TASK_ID, number: pr.number, reason: "head_not_rovara" } }]);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_head")).toMatchObject([{ event: "merge_tracking.ready_held_head", fields: { taskId: TASK_ID, number: pr.number, reason: "head_not_rovara", detail: "head differs from the recorded one" } }]);
     expect(await world.trackingOf(pr)).toMatchObject({ headByRovara: false, readyHold: { reason: "head_not_rovara" } });
     const state = await mergeStateOf(world.deps, await world.task(), await readMergeTracking(world.store, TASK_ID, ORG), "owner-1");
     expect(state!.view.message).toBe(M.readyHeld({ reason: "head_not_rovara" }));
+  });
+});
+
+describe("a pull request with no recorded head at all says so (the log's detail is reachable)", () => {
+  it("a workflow record without a head and no recorded head: held, logged as 'no head recorded', never as 'differs'", async () => {
+    const world = await mergeWorld();
+    const pr = world.prs[0]!;
+    const cr = pr.model.getChangeRequest(String(pr.number));
+    cr.draft = true;
+    pr.model.setChecks(pr.head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: "11" }]);
+    const stored = (await world.task()).workflow.pullRequests ?? [];
+    await world.setWorkflow({ pullRequests: stored.map((entry) => Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "headSha"))) });
+    const logged: Logged[] = [];
+    const deps = { ...world.tracking, recordedHead: async () => undefined, log: (event: string, fields: Record<string, unknown>) => { const kept = sweepLogEntryOf({ event, ...fields }); if (kept !== undefined) logged.push({ event, fields: kept }); } };
+    await trackPullRequest(deps, TASK_ID);
+    expect(cr.draft).toBe(true);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_head")).toMatchObject([{ fields: { reason: "head_not_rovara", detail: "no head recorded" } }]);
+    expect(await world.trackingOf(pr)).toMatchObject({ headByRovara: false, readyHold: { reason: "head_not_rovara" } });
   });
 });
 
@@ -214,7 +263,7 @@ describe("the words and the job's log", () => {
   it("a draft nothing holds keeps the existing words; a held draft says its reason; no em dash anywhere", () => {
     expect(mergeReadiness(input(facts({})))).toEqual({ ready: false, message: M.draftNoCi });
     expect(mergeReadiness(input(facts({ ci: "passing" })))).toEqual({ ready: false, message: M.draft });
-    for (const hold of [{ reason: "autonomy_suggest" }, { reason: "autonomy_unreadable" }, { reason: "head_not_rovara" }, { reason: "mark_ready_refused", detail: "it answered HTTP 403" }, { reason: "mark_ready_refused" }] as const) {
+    for (const hold of [{ reason: "autonomy_suggest" }, { reason: "autonomy_unreadable" }, { reason: "autonomy_no_company" }, { reason: "head_not_rovara" }, { reason: "mark_ready_refused", detail: "it answered HTTP 403" }, { reason: "mark_ready_refused" }] as const) {
       expect(mergeReadiness(input(facts({ readyHold: hold })))).toEqual({ ready: false, message: M.readyHeld(hold) });
       expect(M.readyHeld(hold)).not.toMatch(/—|–/u);
     }
