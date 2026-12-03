@@ -20,7 +20,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 /** The package's public surface: one module per file, no barrel. Adding a module is a decision for the owner (it becomes Cloud's too), so it is spelled out here. */
 const SURFACE = [
   "agent-own-key-backfill", "aws", "aws-kms", "bedrock-byo", "bedrock-model-ids", "dynamo", "dynamo-product-keys", "endpoint-connection", "endpoint-guard", "model-gateway-token",
-  "price-identity", "price-limits", "probe-results", "product-keys", "product-seal", "product-vertex-credential", "provider-key-check", "release-guard", "rovara-ai-models", "service-call-client", "service-call-wire",
+  "price-identity", "price-limits", "pricing", "probe-results", "product-keys", "product-seal", "product-vertex-credential", "provider-key-check", "release-guard", "rovara-ai-models", "service-call-client", "service-call-wire",
 ];
 const CONTRACT = "contracts/model-gateway-token.v1.json";
 const SHA = "0123456789abcdef0123456789abcdef01234567";

@@ -2,6 +2,7 @@ import { record, whole } from "./model-gateway-token.js";
 import { RATE_KEYS, CONTEXT_THRESHOLDS, copyRates, maxEffectivePrice, type RateKey } from "./price-tiers.js";
 import { PRICE_MAX } from "./price-constants.js";
 import { validRate } from "@preplabsai/rovara-gateway-client/price-limits";
+import { cautionOverflows, cautionScale } from "@preplabsai/rovara-gateway-client/pricing";
 import type { MediaRates } from "./media-price.js";
 export interface TokenRates { inputMicrosPerMTok: number; outputMicrosPerMTok: number; cacheReadMicrosPerMTok?: number; cacheWrite5mMicrosPerMTok?: number; cacheWrite1hMicrosPerMTok?: number; cacheWriteMicrosPerMTok?: number }
 export interface Price extends TokenRates {
@@ -58,11 +59,10 @@ export function dearerPrice(a: ResolvedPrice, b: ResolvedPrice): ResolvedPrice {
 
 /** Exact integer ×1.5 without BigInt, saturation before unsafe arithmetic. */
 export function cautiousPrice(price: Price): Price {
-  const scale = (n: number): number => n > Number.MAX_SAFE_INTEGER - Math.ceil(n / 2) ? Number.MAX_SAFE_INTEGER : n + Math.ceil(n / 2);
   let overflow = !!price.operatorReview;
   const scaled = (rates: Partial<TokenRates>): Partial<TokenRates> => {
     const result = copyRates(rates);
-    for (const key of RATE_KEYS) if (result[key] !== undefined) { overflow ||= result[key] > Number.MAX_SAFE_INTEGER - Math.ceil(result[key] / 2); result[key] = scale(result[key]); }
+    for (const key of RATE_KEYS) if (result[key] !== undefined) { overflow ||= cautionOverflows(result[key]); result[key] = cautionScale(result[key]); }
     return result;
   };
   const rates = scaled(price) as TokenRates;

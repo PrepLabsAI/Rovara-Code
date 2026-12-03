@@ -27,6 +27,7 @@ RUN npm ci --ignore-scripts
 
 COPY packages/model-runtime packages/model-runtime
 COPY packages/code-api packages/code-api
+COPY packages/gateway-client packages/gateway-client
 COPY packages/contracts packages/contracts
 COPY packages/orchestrator packages/orchestrator
 COPY packages/slack-service packages/slack-service
@@ -42,6 +43,7 @@ WORKDIR /opt/agentx
 COPY --from=build /opt/agentx/node_modules ./node_modules
 COPY --from=build /opt/agentx/packages/model-runtime ./packages/model-runtime
 COPY --from=build /opt/agentx/packages/code-api ./packages/code-api
+COPY --from=build /opt/agentx/packages/gateway-client ./packages/gateway-client
 COPY --from=build /opt/agentx/packages/contracts ./packages/contracts
 COPY --from=build /opt/agentx/packages/orchestrator ./packages/orchestrator
 COPY --from=build /opt/agentx/packages/slack-service ./packages/slack-service

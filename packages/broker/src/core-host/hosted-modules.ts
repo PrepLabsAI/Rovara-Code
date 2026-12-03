@@ -22,6 +22,7 @@
 //               decides nothing for a person) refuses every proof.
 //
 // Not here: `model-keys` (lane L2b). It stays empty, so the registry refuses the switch by name.
+import { BROKER_UNKNOWN_MODEL_RATES } from "@preplabsai/rovara-gateway-client/pricing";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
@@ -526,10 +527,10 @@ export function createHostedHoldSweep(deps: { store: DocumentStore; companyId: O
  * unknown model is assumed expensive, so a cap holds back rather than letting it run free (DEC 172/216).
  */
 export const UNKNOWN_MODEL_PRICE: ModelPrice = Object.freeze({
-  inputMicrosPerMillionTokens: 15_000_000,
-  outputMicrosPerMillionTokens: 75_000_000,
-  cacheReadMicrosPerMillionTokens: 1_500_000,
-  cacheWriteMicrosPerMillionTokens: 18_750_000,
+  inputMicrosPerMillionTokens: BROKER_UNKNOWN_MODEL_RATES.input,
+  outputMicrosPerMillionTokens: BROKER_UNKNOWN_MODEL_RATES.output,
+  cacheReadMicrosPerMillionTokens: BROKER_UNKNOWN_MODEL_RATES.cacheRead,
+  cacheWriteMicrosPerMillionTokens: BROKER_UNKNOWN_MODEL_RATES.cacheWrite,
 });
 
 /** The rate quote of a company's source for one model, or undefined (no reader, no quote: the table prices). */

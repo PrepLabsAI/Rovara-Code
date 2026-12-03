@@ -4,6 +4,7 @@
 import { E2E_AGENT_ELIGIBLE_MODELS, canonicalModelName, RunPriceSchema, agentXError, type InvocationModelRoute } from "@agentx/contracts";
 import { ROUTE_PROVIDER, routeUsageIdentity, type ModelProxyOptions } from "@agentx/model-runtime";
 import { listPricesPerMillion } from "@agentx/model-runtime/catalog";
+import { UNKNOWN_CACHE_READ_FACTOR, UNKNOWN_CACHE_WRITE_FACTOR } from "@preplabsai/rovara-gateway-client/pricing";
 
 /** Internal evidence from the selected proxy adapter; a payload route or an unused fallback is not metering evidence. */
 export function modelSpendIsMetered(
@@ -38,7 +39,7 @@ export interface ModelPriceBand { upToInputTokens: number; inputPerMTok: number;
  * A cache write with no known rate is priced at twice the input rate: Anthropic-class providers charge 1.25 times input for a 5 minute write and 2 times for a 1 hour write, and the run cannot tell which one a
  * call used. The dearer one is taken, so an unknown write rate can only over-count.
  */
-export const SETUP_CACHE_WRITE_FALLBACK_MULTIPLIER = 2;
+export const SETUP_CACHE_WRITE_FALLBACK_MULTIPLIER = UNKNOWN_CACHE_WRITE_FACTOR;
 
 /** The four rates a turn is priced at, every one filled in. */
 export interface PriceRates { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -56,7 +57,7 @@ const given = (value: number | undefined): value is number => value !== undefine
 export function priceRatesOf(price: ModelPrice): PriceRates {
   return {
     input: price.inputPerMTok, output: price.outputPerMTok,
-    cacheRead: given(price.cacheReadPerMTok) ? price.cacheReadPerMTok : price.inputPerMTok,
+    cacheRead: given(price.cacheReadPerMTok) ? price.cacheReadPerMTok : price.inputPerMTok * UNKNOWN_CACHE_READ_FACTOR,
     cacheWrite: given(price.cacheWritePerMTok) ? price.cacheWritePerMTok : price.inputPerMTok * SETUP_CACHE_WRITE_FALLBACK_MULTIPLIER,
   };
 }

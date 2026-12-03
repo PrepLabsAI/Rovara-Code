@@ -1,9 +1,11 @@
-/** DEC 172: dearest provider/kind already errs high; 50% covers a newly listed model. */
-export const CAUTION_FACTOR = 1.5;
-/** R3a fallback, only when there are no usable known provider rates. */
-export const FLAT_CEILING_MICROS_PER_MTOK = 100_000_000;
 // PRICE_MAX (the most a rate may be) is defined in the shared client package; re-exported here for the price code.
 import { PRICE_MAX } from "@preplabsai/rovara-gateway-client/price-limits";
+import { MICROS_PER_USD, UNKNOWN_CACHE_READ_FACTOR, UNKNOWN_CACHE_WRITE_FACTOR, UNKNOWN_LONG_CONTEXT_FACTOR, UNKNOWN_MODEL_CAUTION_FACTOR, UNKNOWN_MODEL_FLAT_MICROS_PER_MTOK } from "@preplabsai/rovara-gateway-client/pricing";
+// The unknown-model rule and its factors live in the shared pricing vocabulary (@preplabsai/rovara-gateway-client/pricing); they are re-exported here under the names the gateway's price code already uses.
+/** DEC 172: dearest provider/kind already errs high; 50% covers a newly listed model. */
+export const CAUTION_FACTOR = UNKNOWN_MODEL_CAUTION_FACTOR;
+/** R3a fallback, only when there are no usable known provider rates. */
+export const FLAT_CEILING_MICROS_PER_MTOK = UNKNOWN_MODEL_FLAT_MICROS_PER_MTOK;
 export { PRICE_MAX };
 /** Daily prices, hourly retry, and three-day stale alarm (alarm wiring is a later lane). */
 export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -38,7 +40,7 @@ export const MAX_BAD_PRICE_FRACTION = 0.01;
 export const MAX_DRIFT_FRACTION = 0.1;
 export const USD_PER_TOKEN_SANITY_MAX = 0.01;
 export const RATE_ROUNDING_TOLERANCE = 1e-9;
-export const MICROS_PER_USD = 1_000_000;
+export { MICROS_PER_USD };
 export const RATE_SCALE = 1_000_000_000_000;
 /** Legacy export; pooled effective-price confirmation now governs every decrease. */
 export const ALLOW_LOWER: readonly string[] = [];
@@ -46,11 +48,11 @@ export const ALLOW_LOWER: readonly string[] = [];
 export const REFRESH_JITTER = 0.05;
 
 /** Unknown cached reads cannot cost more than this identity's input rate. */
-export const UNKNOWN_READ_FACTOR = 1;
+export const UNKNOWN_READ_FACTOR = UNKNOWN_CACHE_READ_FACTOR;
 /** R3a M3: the highest current provider cache-write multiplier, applied only to own input. */
-export const UNKNOWN_WRITE_FACTOR = 2;
+export const UNKNOWN_WRITE_FACTOR = UNKNOWN_CACHE_WRITE_FACTOR;
 /** Conservative unknown long-context component, applied to its own base component. */
-export const UNKNOWN_LONG_FACTOR = 2;
+export const UNKNOWN_LONG_FACTOR = UNKNOWN_LONG_CONTEXT_FACTOR;
 /**
  * AWS's offer names a `_long_ctx` rate but never where its band starts (checked against the public AmazonBedrockFoundationModels
  * offer, 2026-11-17: no attribute or description states it). fetchAWS stores that rate at this band; pooling then moves it down to
