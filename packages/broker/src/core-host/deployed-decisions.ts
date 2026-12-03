@@ -54,12 +54,13 @@ import { textReaderOf } from "../core/build-step/plan-input.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../developer/plan-self-check.js";
 import { standingBlockingPoints } from "../rovara-code/critique-lines.js";
+import { planCheckPointsOf } from "../core/decisions/plan-points.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
 import { APPROVAL_PROOF_METHOD, issueApprovalProof, issueKnownFailingApprovalProof, type HostedChatApproval, type ApprovalProofInput } from "./hosted-approvers.js";
 import type { ChatThreads } from "./chat-threads.js";
-import { setupChangeLines } from "@agentx/contracts";
+import { setupChangeLines, type PlanCheckPoint } from "@agentx/contracts";
 
 /** The company's own records of its people, as the broker keeps them. A read that fails throws (the caller refuses); `undefined` is "none". */
 export interface DeployedPeople {
@@ -99,6 +100,12 @@ async function planProblemsOf(blobs: Parameters<typeof textReaderOf>[0], artifac
   // Points the planner already answered by revising the plan (and the revision was not checked again) do not stand.
   const planProblems = (selfCheck?.contradicted ?? 0) + standingBlockingPoints(workflow.critique);
   return planProblems === 0 ? {} : { planProblems };
+}
+
+/** The plan check's open points for the plan's card (`core/decisions/plan-points.ts`); nothing when it left none. */
+function planPointsOfLoaded(workflow: Pick<WorkflowSnapshot, "critique">, loaded: Awaited<ReturnType<typeof loadWorkflowDocument>>): { planPoints?: PlanCheckPoint[] } {
+  const planPoints = planCheckPointsOf(workflow.critique, loaded?.format === "structured" ? loaded.plan : undefined);
+  return planPoints.length === 0 ? {} : { planPoints };
 }
 
 const PERSON_ID = /^[^#\s]{1,256}$/u;
@@ -370,6 +377,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       return {
         ...(planFeature === undefined ? {} : { planFeature }),
         ...(await planProblemsOf(blobs, artifact, workflow)),
+        ...planPointsOfLoaded(workflow, loaded),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
         ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate) } : {}),
         ...notInPlanOf(loaded),

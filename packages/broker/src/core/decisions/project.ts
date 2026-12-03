@@ -8,13 +8,14 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
-  isValidTestId, type CardAction, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PLAN_CARD_POINTS_MAX, PlanFeatureSchema, decisionFriction, canonicalJson,
+  isValidTestId, type CardAction, type PlanCheckPoint, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
 import { DECISION_SPEND_LOW_MAX_USD, riskTierOf, type DecisionLocks, type TierInputs, type TierResult } from "./risk-tier.js";
 import { reviewCoverage, type DesignCardFacts } from "./design-facts.js";
 import { cardDigest } from "./digest.js";
+import { planCheckPointLine } from "./plan-points.js";
 import { isSafeRelativePath, plainLine } from "./text.js";
 
 /** What the card's digest covers of an item's version: its content version and, when the source bound the card to a revision, that revision too (a plan that moved on with the same document is another card). */
@@ -81,6 +82,13 @@ export type DecisionItem =
      * and blocking points of the plan check still open. Never "every claim has a check" and never "recommended: approve" while it is above zero; computed on read, never stored.
      */
     planProblems?: number | undefined;
+    /**
+     * The plan's up-to figure is above `PLAN_CONFIRM_ABOVE_USD`: only a company owner or admin approves it (owner decision 2026-12-03). The card says so plainly; `viewerMay` is whether the person it is drawn for is one, and a card for
+     * someone who is not carries no Approve (the decision itself refuses them in words). Absent: any approver may approve.
+     */
+    needsAdmin?: { viewerMay: boolean } | undefined;
+    /** The points the plan check left open (text, severity, the claim each is about), blocking first: the card lists them and says them under "Why this needs a look" (`plan-points.ts`). Computed on read, never stored. */
+    planPoints?: readonly PlanCheckPoint[] | undefined;
     /** OWNER DECISION 7: the plan's questions, optional checks and open comments, decided on the card (plan-cards.ts). */
     choices?: DecisionPlanChoices | undefined;
   })
@@ -455,6 +463,15 @@ function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { ac
 
 const REJECTABLE_REASONS: readonly DecisionRejectReason[] = DECISION_REJECT_REASONS;
 
+/** The members only a pending coding plan's card carries: who may approve it (`needsAdmin`) and the points the plan check left open (`planPoints`, `plan-points.ts`). Nothing for another kind or a closed card. */
+function planCardMembers(item: DecisionItem, closed: boolean): { needsAdmin?: { viewerMay: boolean }; planPoints?: PlanCheckPoint[] } {
+  if (item.kind !== "approve_plan" || closed) return {};
+  return {
+    ...(item.needsAdmin === undefined ? {} : { needsAdmin: { viewerMay: item.needsAdmin.viewerMay === true } }),
+    ...(item.planPoints === undefined || item.planPoints.length === 0 ? {} : { planPoints: item.planPoints.slice(0, PLAN_CARD_POINTS_MAX) }),
+  };
+}
+
 /** The card for one item, or undefined when the item cannot become a safe one. */
 export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { card: DecisionCard; tier: TierResult } | undefined {
   if (!SUBJECT_ID.test(item.subjectId) || !isSafeRelativePath(item.openPath)) return undefined;
@@ -482,6 +499,7 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     actions: closed ? [] : actions,
     ...(item.revealMoney === true && item.kind === "approve_plan" && item.runLimit !== undefined && Number.isFinite(item.runLimit.proposedUsd)
       ? { runLimit: { proposedUsd: item.runLimit.proposedUsd, ...(item.runLimit.currentUsd === undefined || !Number.isFinite(item.runLimit.currentUsd) ? {} : { currentUsd: item.runLimit.currentUsd }) } } : {}),
+    ...planCardMembers(item, closed),
     ...(item.kind === "approve_plan" && item.notInPlan !== undefined && item.notInPlan.length > 0 ? { notInPlan: item.notInPlan.slice(0, 5).map((entry) => plainLine(entry, 200)) } : {}),
     ...(item.kind === "approve_plan" && !closed && item.planFeature !== undefined && PlanFeatureSchema.safeParse(item.planFeature).success ? { planFeature: item.planFeature } : {}),
     rejectReasons: closed || !actions.some((action) => action.kind === "reject") ? [] : [...REJECTABLE_REASONS],
@@ -521,7 +539,8 @@ export function detailsOfItem(item: DecisionItem, card: DecisionCard, tab?: Deci
     if (item.review.disagreements.length > 0) groups.push({ title: "Disagreements", lines: listed(item.review.disagreements.map((finding) => `${finding.section}: ${finding.text}`)) });
   }
   for (const group of item.details ?? []) groups.push({ title: plainLine(group.title, 60), lines: listed(group.lines) });
-  groups.push({ title: "Why this needs a look", lines: card.riskReasons.length > 0 ? listed(card.riskReasons) : ["It is a kind of decision that always gets a look first."] });
+  const reasons = card.riskReasons.length > 0 ? listed(card.riskReasons) : ["It is a kind of decision that always gets a look first."];
+  groups.push({ title: "Why this needs a look", lines: [...reasons, ...(card.planPoints ?? []).map(planCheckPointLine)] });
   return groups.filter((group) => group.lines.length > 0 && group.title !== "").slice(0, 8).map((group) => ({ ...(tab === undefined ? {} : { tab }), title: group.title, lines: group.lines }));
 }
 
