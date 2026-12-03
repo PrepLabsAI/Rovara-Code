@@ -43,9 +43,9 @@ const PLAN_SHAPE = [
 ];
 
 const CODE_EVIDENCE_PLAIN = '  | { kind: "code"; path: string; startLine: number; endLine: number; note?: string } // a file you read, by workspace path and line range (up to 80 lines); note up to 200 characters';
-const CODE_EVIDENCE_ANCHORED = '  | { kind: "code"; path: string; startLine: number; endLine: number; anchor?: string; note?: string } // a file you read, by workspace path and line range (up to 80 lines); anchor: the first line of the range, copied exactly from the file, up to 300 characters; note up to 200 characters';
+const CODE_EVIDENCE_ANCHORED = '  | { kind: "code"; path: string; startLine: number; endLine: number; anchor?: string; note?: string } // a file you read, by workspace path and line range (up to 80 lines); anchor: the first line of the range, copied exactly from the file, as ONE line with no line breaks, up to 300 characters; note up to 200 characters';
 /** Asked only of a worker that lists "task.codeAnchors"; an older worker reads an `anchor` as an unknown property. */
-const CODE_ANCHOR_SENTENCE = "For each `code` item, copy the first cited line exactly into its `anchor`; AgentX uses it to correct line numbers that are off.";
+const CODE_ANCHOR_SENTENCE = "For each `code` item, copy the first cited line exactly into its `anchor`: that one line only, never several lines and never a blank line (when the first line is blank, use the next line that has text and start the range there); AgentX uses it to correct line numbers that are off.";
 /** Said only when the context lists a mock, so a context with none keeps the instructions it always had. */
 const MOCK_TARGETS_SENTENCE = "A fixture is listed once with every target that may use it in `requestedTargetIds`; each `mockFixtureRefs` entry names exactly one of those targets as its `requestedTargetId`, so a fixture you use on several targets gets one entry per target.";
 const CITE_SENTENCE = "Re-read files before citing them, and cite the exact lines.";

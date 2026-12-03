@@ -36,6 +36,9 @@ describe("planDocumentInstructions", () => {
     expect(plain).not.toContain("anchor");
     expect(anchored).toContain("anchor?: string");
     expect(anchored).toContain("copy the first cited line exactly into its `anchor`");
+    // The validator takes one line (`anchor` may not contain line breaks), so the prompt says so where the shape and the sentence ask for it.
+    expect(anchored).toContain("as ONE line with no line breaks");
+    expect(anchored).toContain("that one line only, never several lines and never a blank line");
     expect(asksForCodeAnchors(anchored)).toBe(true);
     expect(asksForCodeAnchors(plain)).toBe(false);
     // The text for a worker that cannot read an anchor is the plain text, word for word.
