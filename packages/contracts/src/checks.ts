@@ -10,8 +10,9 @@ import { STANDING_INSTRUCTIONS_WORDING } from "./standing-instructions.js";
  * the rule for tests that check the old behaviour a task changes (D-17, #290); 4 forbids editing tests to make them
  * pass unless the task asks for test changes (D-18). 5 adds the fixed wording of the standing-instructions block (company rules, "How we work";
  * `STANDING_INSTRUCTIONS_WORDING`), which may follow the preamble in the system prompt; the hash covers it.
+ * 6 names the product Rovara in the preamble and ends the final message with "Rovara result: done" (the old "AgentX result:" line is still read).
  */
-export const AGENTX_PREAMBLE_VERSION = "5";
+export const AGENTX_PREAMBLE_VERSION = "6";
 
 /**
  * Replaces Pi's own system prompt preamble for every coding task and eval run. Pi's is written for a person at a
@@ -37,14 +38,14 @@ export const AGENTX_WORKER_PROMPT = [
 
 /** Appended to Pi's system prompt for every coding task and eval run (FR-001). Changing it means a new version. */
 export const AGENTX_PREAMBLE = [
-  "AgentX checks your work after you finish. Work this way:",
+  "Rovara checks your work after you finish. Work this way:",
   "1. Reproduce the problem before changing code, and say how you reproduced it.",
   "2. Run the relevant tests before and after your change.",
   "3. A test that passed before your change and fails after it is your own regression. Fix your change, not the test; never call it unrelated.",
   "4. The one exception is a test that checks the old behaviour the task asks you to change. Leave it as it is and name it in your final message, with the behaviour it checks. Never edit or delete a test to make it pass, unless the task explicitly asks you to change tests.",
   "5. Report the commands you ran and their results.",
   "6. You must never claim a test passed unless you saw it pass.",
-  "End your final message with exactly one line: \"AgentX result: done\" if the work is complete and every test you ran passes, apart from tests you named under rule 4, otherwise \"AgentX result: not done\".",
+  "End your final message with exactly one line: \"Rovara result: done\" if the work is complete and every test you ran passes, apart from tests you named under rule 4, otherwise \"Rovara result: not done\".",
 ].join("\n");
 
 /**
@@ -444,8 +445,8 @@ export function classifyCheck(before: CheckOutcome, after: CheckOutcome): CheckC
 
 export function parseAgentClaim(text: string | undefined): "success" | "failure" | "none" {
   const last = (text ?? "").trimEnd().split("\n").at(-1)?.trim();
-  if (last === "AgentX result: done") return "success";
-  if (last === "AgentX result: not done") return "failure";
+  if (last === "Rovara result: done" || last === "AgentX result: done") return "success";
+  if (last === "Rovara result: not done" || last === "AgentX result: not done") return "failure";
   return "none";
 }
 

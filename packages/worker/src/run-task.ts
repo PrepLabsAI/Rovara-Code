@@ -1752,12 +1752,12 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       throw agentXError("CONFIG_INVALID", NO_PROJECT_CHECK);
     }
     await events.append("progress", { message: invocation.payload.workflowE2EAdmission?.purpose === "baseline"
-      ? "AgentX is running the approved browser and API checks once on the code as the task started, for information only. It has no code-editing tools and decides nothing about the change."
+      ? "Rovara is running the approved browser and API checks once on the code as the task started, for information only. It has no code-editing tools and decides nothing about the change."
       : invocation.payload.workflowE2EAdmission?.purpose === "replay"
-      ? "AgentX is replaying a verified AI-navigated check from its recording, with no model, for an operator's audit. It has no code-editing tools and decides nothing about the change."
+      ? "Rovara is replaying a verified AI-navigated check from its recording, with no model, for an operator's audit. It has no code-editing tools and decides nothing about the change."
       : invocation.payload.workflowE2EAdmission?.purpose === "grounding"
-      ? "AgentX is checking the plan's unchanged-behaviour checks against the current app. It has no code-editing tools and decides nothing about the change."
-      : "AgentX is running the selected project checks against the current code. This retry has no code-editing tools." });
+      ? "Rovara is checking the plan's unchanged-behaviour checks against the current app. It has no code-editing tools and decides nothing about the change."
+      : "Rovara is running the selected project checks against the current code. This retry has no code-editing tools." });
     // General fakes (DEC 234): only when the broker sent the payload (the project setting is on); slice 1 serves them on the local shell only, and says so otherwise.
     const fakesCollector = generalFakesFactsCollector();
     let candidateFakeFactsTaken = false;

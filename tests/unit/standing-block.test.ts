@@ -70,8 +70,8 @@ describe("buildStandingInstructions: the one block (golden)", () => {
 });
 
 describe("the prompt version", () => {
-  it("is bumped to 5, and the hash recorded with each check report now covers the block's fixed wording", () => {
-    expect(AGENTX_PREAMBLE_VERSION).toBe("5");
+  it("is bumped to 6, and the hash recorded with each check report now covers the block's fixed wording", () => {
+    expect(AGENTX_PREAMBLE_VERSION).toBe("6");
     expect(agentxPreambleSha256()).toMatch(/^[a-f0-9]{64}$/);
   });
 });
