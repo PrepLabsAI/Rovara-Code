@@ -173,6 +173,20 @@ describe("parsePlanDocument", () => {
     }
   });
 
+  it("reads a code citation the planner wrote with the workspace's own folder in front, as the same file relative to the workspace", () => {
+    const cite = (path: string) => answerOf((plan) => { plan["claims"][0]["evidence"] = [{ kind: "code", path, startLine: 1, endLine: 2 }]; });
+    const pathOf = (path: string): unknown => {
+      const read = parsePlanDocument(cite(path), { kind: "requirements" });
+      return read.ok ? (read.plan.claims[0]!.evidence![0] as { path: string }).path : errorsOf(cite(path));
+    };
+    expect(pathOf("/mnt/workspace/repo/app/README.md")).toBe("repo/app/README.md");
+    expect(pathOf("repo/app/README.md")).toBe("repo/app/README.md");
+    // Any other absolute path, and a path that leaves the workspace, are still refused.
+    expect(pathOf("/etc/passwd")).toEqual([expect.stringMatching(/claim 1: evidence 1 path/)]);
+    expect(pathOf("/mnt/workspace/../etc/passwd")).toEqual([expect.stringMatching(/claim 1: evidence 1 path/)]);
+    expect(pathOf("/mnt/workspace//repo/app/README.md")).toEqual([expect.stringMatching(/claim 1: evidence 1 path/)]);
+  });
+
   it("reads an anchor the planner wrote over several lines as its first line with text, and still refuses one that is only line breaks", () => {
     const cite = (anchor: unknown) => answerOf((plan) => { plan["claims"][0]["evidence"] = [{ kind: "code", path: "repo/app/README.md", startLine: 40, endLine: 42, anchor }]; });
     const anchorOf = (anchor: unknown): unknown => {

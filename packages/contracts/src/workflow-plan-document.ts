@@ -96,9 +96,20 @@ export function singleLineAnchor(value: string): string {
   return value.split(/\r\n|\r|\n/u).find((line) => line.trim() !== "") ?? "";
 }
 
+/** The folder every task's workspace is mounted at; the file tools show a planner its files under it. */
+const WORKSPACE_ROOT_PREFIX = "/mnt/workspace/";
+
+/**
+ * A planner that read a file through the file tools saw it as `/mnt/workspace/repo/<name>/README.md` and cites it that way, though a citation names the file relative to the workspace (`repo/<name>/README.md`).
+ * The workspace's own folder is dropped from the front, which names the same file; any other absolute path, and any path that leaves the workspace, is still refused by the relative-path rule.
+ */
+export function workspaceRelativePath(value: string): string {
+  return value.startsWith(WORKSPACE_ROOT_PREFIX) ? value.slice(WORKSPACE_ROOT_PREFIX.length) : value;
+}
+
 const CodeEvidenceSchema = z.object({
   kind: z.literal("code"),
-  path: RelativeWorkspacePathSchema,
+  path: z.string().transform(workspaceRelativePath).pipe(RelativeWorkspacePathSchema),
   startLine: LineSchema,
   endLine: LineSchema,
   /** One exact line of the file; the worker uses it to correct the line numbers before the plan is posted. */

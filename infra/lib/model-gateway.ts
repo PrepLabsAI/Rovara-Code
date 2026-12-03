@@ -358,7 +358,7 @@ function table(scope: Construct, id: string, ttl: boolean, indexes: readonly dyn
  * The Cloud-only gateway layout (`rovara-cloud-<env>-gateway`), deployed by the release pipeline for beta and production until they move onto
  * the one stack below (#1685). Its own VPC, public load balancer and certificate, and the product, learning, answers, Bedrock and Vertex parts.
  */
-/** OpenRouter's public model list is fetched by the daily price job only where `openrouter` is switched on, so an install without it (production) fetches nothing new. */
+/** OpenRouter's public model list is fetched by the daily price job only where `openrouter` is switched on, so an install without it fetches nothing new. */
 function openRouterFetchEnvironment(enabled: boolean, aiSourceKinds: string | undefined): Record<string, string> {
   return enabled && aiSourceKinds !== undefined ? { [MODEL_GATEWAY_ENV.aiSourceKinds]: aiSourceKinds } : {};
 }
@@ -592,11 +592,11 @@ export class CloudModelGatewayStack extends Stack {
     // Bring your own Bedrock (DEC 238, DEC 254zzz520): no switch. With product AI (company-key mode) the gateway always carries the retained
     // broker role and the external-id key; a company's saved, sealed role is what turns it on for that company (none saved: 404 not_set_up).
     const bedrockByo = product === undefined ? undefined : this.bedrockByo(env, serveRole);
-    // DEC 254t: company-key mode only (product AI). Rovara-cloud#308: production may switch on only PRODUCTION_SOURCE_KINDS (OpenAI).
+    // DEC 254t: company-key mode only (product AI). Rovara-cloud#308: production may switch on only PRODUCTION_SOURCE_KINDS (OpenAI, Bedrock, OpenRouter).
     if (props.aiSourceKinds !== undefined && product === undefined) throw new Error("company AI source kinds need the product AI additions (rovaraModelGatewayProductAi=on)");
     if (env === "production" && !productionSourceKindsAllowed(props.aiSourceKinds)) throw new Error(PRODUCTION_SOURCE_KINDS_REFUSAL);
     // DEC 254zzz520: an install that names NO kinds keeps own Bedrock for the AGENTS on (agent-ai.ts PRE_SWITCH_ONLY_WITHOUT_KINDS), and production carries the
-    // broker role whenever product AI is on: so a production deploy must name its kinds (the release pipeline always does, with "openai").
+    // broker role whenever product AI is on: so a production deploy must name its kinds (the release pipeline always does, with its switches.ts value).
     if (env === "production" && product !== undefined && parseSourceKindsSwitch(props.aiSourceKinds).length === 0) throw new Error(PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL);
     const openRouterEnabled = parseSourceKindsSwitch(props.aiSourceKinds).includes("openrouter");
 
