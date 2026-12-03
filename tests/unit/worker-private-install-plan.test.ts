@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  classifyInstallOutput, inspectRepository, installCommand, nameableKey, parseNpmrc, renderDerivedNpmrc, renderUserNpmrc, renderYarnrc, selectManager,
+  classifyInstallOutput, inspectRepository, installCommand, nameableKey, parseNpmrc, renderDerivedNpmrc, renderDerivedNpmrcFor, renderUserNpmrc, renderUserNpmrcFor, renderYarnrc, renderYarnrcFor, selectManager, yarnTokenTrap, yarnTokenTrapHosts, type HeldScopes, type HostAccess,
 } from "../../packages/worker/src/private-install-plan.js";
 
 const canary = (): string => `ghp_${randomBytes(24).toString("base64url")}`;
@@ -56,7 +56,7 @@ describe("the repository's .npmrc is checked against an allow-list", () => {
       "//npm.pkg.github.com/:_authToken=${NPM_TOKEN}",
     ].join("\n"), ["@acme"]);
     expect(reading).toEqual({
-      ok: true, droppedAuth: true, githubScopes: ["@acme"],
+      ok: true, droppedAuth: true, routed: { "npm.pkg.github.com": ["@acme"] },
       kept: ["engine-strict=true", "legacy-peer-deps=true", "save-prefix=~", "loglevel=warn", "registry=https://registry.npmjs.org/", "@other:registry=https://registry.npmjs.org/"],
     });
   });
@@ -111,8 +111,9 @@ describe("the manager comes from the lockfile, never from the repository's own p
   });
 
   it("the commands are fixed: the image's own program, scripts off; yarn 1 reads its npm userconfig (a `--no-default-rc` yarn 1 sends no token), the repository's rc files being replaced in the container", () => {
-    expect(installCommand("npm")).toEqual(["/usr/local/bin/npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=warn", "--include=dev"]);
-    const yarn = installCommand("yarn1");
+    expect(installCommand("npm", "k1")).toEqual(["/usr/local/bin/npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=warn", "--include=dev"]);
+    const yarn = installCommand("yarn1", "k1");
+    expect(yarn[yarn.indexOf("--use-yarnrc") + 1]).toBe("/run/rovara-install/k1.yarnrc");
     expect(yarn.slice(0, 2)).toEqual(["/usr/local/bin/yarn", "install"]);
     for (const flag of ["--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--use-yarnrc"]) expect(yarn).toContain(flag);
     expect(yarn).not.toContain("--no-default-rc");
@@ -196,5 +197,156 @@ describe("one run is reduced to a fixed outcome code", () => {
     const answer = classifyInstallOutput(run(1, `npm error 401 Unauthorized - GET https://npm.pkg.github.com/x ${token}`));
     expect(answer).toBe("untested_refused");
     expect(answer).not.toContain(token);
+  });
+});
+
+// ---- npmjs.com: the second private host. Every token is built at runtime from a repeated character (no literal), and every assertion on a file's text has the token REDACTED first.
+const GITHUB = "npm.pkg.github.com";
+const NPMJS = "registry.npmjs.org";
+const npmToken = (char: string): string => ["npm", "_", char.repeat(36)].join("");
+const githubToken = (char: string): string => ["ghp", "_", char.repeat(36)].join("");
+const redacted = (text: string, tokens: readonly string[]): string => tokens.reduce((out, token, index) => out.replaceAll(token, `<TOKEN${String(index + 1)}>`), text);
+const BOTH: HeldScopes = { [GITHUB]: ["@acme"], [NPMJS]: ["@acme-npm"] };
+
+describe("npmjs.com in the repository's .npmrc", () => {
+  it("routes a scope the company holds at npmjs.com (ours to route), keeps a scope held nowhere on the public default, and drops the repository's own npmjs.com token line whatever its value", () => {
+    const reading = parseNpmrc([
+      "@acme-npm:registry=https://registry.npmjs.org/", "@public-thing:registry=https://registry.npmjs.org/", "@acme:registry=https://npm.pkg.github.com/",
+      "//registry.npmjs.org/:_authToken=${NPM_TOKEN}", "//npm.pkg.github.com/:_authToken=${GH_TOKEN}", "registry=https://registry.npmjs.org/", "engine-strict=true",
+    ].join("\n"), BOTH);
+    expect(reading).toEqual({
+      ok: true, droppedAuth: true, routed: { [NPMJS]: ["@acme-npm"], [GITHUB]: ["@acme"] },
+      kept: ["@public-thing:registry=https://registry.npmjs.org/", "registry=https://registry.npmjs.org/", "engine-strict=true"],
+    });
+  });
+  it("a committed npm token is dropped, never kept or named", () => {
+    const token = npmToken("A");
+    const reading = parseNpmrc(`@acme-npm:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${token}\n`, BOTH);
+    expect(reading).toMatchObject({ ok: true, droppedAuth: true });
+    expect(JSON.stringify(reading)).not.toContain(token);
+  });
+  it("never sends a scope to a host that does not hold it: a GitHub scope to npmjs.com, an npm scope to GitHub Packages, either to another host, are refused (the key is named, not the value)", () => {
+    for (const [line, key] of [["@acme:registry=https://registry.npmjs.org/", "@acme:registry"], ["@acme-npm:registry=https://npm.pkg.github.com/", "@acme-npm:registry"], ["@acme-npm:registry=https://registry.yarnpkg.com/", "@acme-npm:registry"], ["@acme-npm:registry=https://evil.example/", "@acme-npm:registry"], ["@acme-npm:registry=http://registry.npmjs.org/", "@acme-npm:registry"]] as const) {
+      expect(parseNpmrc(`${line}\n`, BOTH), line).toEqual({ ok: false, key });
+    }
+  });
+  it("with only GitHub Packages held, an npm scope line is the public default (kept) and the npmjs.com token line is still dropped", () => {
+    expect(parseNpmrc("@acme-npm:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=x\n", { [GITHUB]: ["@acme"] })).toEqual({ ok: true, droppedAuth: true, routed: {}, kept: ["@acme-npm:registry=https://registry.npmjs.org/"] });
+  });
+});
+
+describe("the token files with two hosts (each token only on its own host's line)", () => {
+  const gh = githubToken("g"), np = npmToken("n");
+  const access: HostAccess[] = [{ host: NPMJS, scopes: ["@acme-npm", "@acme-npm"], token: np }, { host: GITHUB, scopes: ["@b", "@a"], token: gh }];
+  it("the npm userconfig routes each scope to its own host and has exactly one token line per host, host-keyed, in host order", () => {
+    const text = renderUserNpmrcFor(access);
+    expect(redacted(text, [gh, np])).toBe([
+      "@a:registry=https://npm.pkg.github.com/", "@b:registry=https://npm.pkg.github.com/", "@acme-npm:registry=https://registry.npmjs.org/",
+      "//npm.pkg.github.com/:_authToken=<TOKEN1>", "//registry.npmjs.org/:_authToken=<TOKEN2>", "",
+    ].join("\n"));
+    for (const [token, host] of [[gh, GITHUB], [np, NPMJS]] as const) {
+      const lines = text.split("\n").filter((line) => line.includes(token));
+      expect(lines).toEqual([`//${host}/:_authToken=${token}`]);
+    }
+    expect(text).not.toMatch(/always-auth|^_auth|^_authToken|:_auth=/mu);
+  });
+  it("a single npm host writes npm's scope mapping and one npm token line, and nothing of GitHub", () => {
+    const text = renderUserNpmrcFor([{ host: NPMJS, scopes: ["@acme-npm"], token: np }]);
+    expect(redacted(text, [np])).toBe("@acme-npm:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=<TOKEN1>\n");
+    expect(text).not.toContain(GITHUB);
+  });
+  it("the derived copy is the kept lines, our routing and one token line per host it was given", () => {
+    const text = renderDerivedNpmrcFor(["engine-strict=true", "registry=https://registry.npmjs.org/"], [access[0]!]);
+    expect(redacted(text, [np])).toBe("engine-strict=true\nregistry=https://registry.npmjs.org/\n@acme-npm:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=<TOKEN1>\n");
+    expect(text).not.toContain(gh);
+    expect(text).not.toMatch(/always-auth|_password|\$\{/u);
+  });
+  it("the yarn 1 rc routes and keys the same way", () => {
+    expect(redacted(renderYarnrcFor(access), [gh, np])).toBe([
+      '"@a:registry" "https://npm.pkg.github.com/"', '"@b:registry" "https://npm.pkg.github.com/"', '"@acme-npm:registry" "https://registry.npmjs.org/"',
+      '"//npm.pkg.github.com/:_authToken" "<TOKEN1>"', '"//registry.npmjs.org/:_authToken" "<TOKEN2>"', "",
+    ].join("\n"));
+  });
+  it("the GitHub-only forms are unchanged", () => {
+    expect(redacted(renderUserNpmrc(["@acme"], gh), [gh])).toBe("@acme:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=<TOKEN1>\n");
+    expect(redacted(renderYarnrc(["@acme"], gh), [gh])).toBe('"@acme:registry" "https://npm.pkg.github.com/"\n"//npm.pkg.github.com/:_authToken" "<TOKEN1>"\n');
+    expect(redacted(renderDerivedNpmrc([], ["@acme"], gh), [gh])).toBe("@acme:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=<TOKEN1>\n");
+  });
+});
+
+describe("inspecting names npmjs.com only through a scope the company holds there", () => {
+  async function repo(files: Record<string, string>): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), "pi-npmjs-"));
+    for (const [name, text] of Object.entries(files)) await writeFile(join(directory, name), text);
+    return directory;
+  }
+  const lock = (resolved: string): string => JSON.stringify({ packages: { "node_modules/x": { resolved } } });
+  it("an ordinary npm repository names nothing (the public default is no reason to run the install); a held scope's resolved address does", async () => {
+    const held: HeldScopes = { [NPMJS]: ["@acme-npm"] };
+    const plain = await inspectRepository(await repo({ "package-lock.json": lock("https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz") }), held);
+    expect([plain.namesHost, plain.hosts]).toEqual([false, []]);
+    const unheld = await inspectRepository(await repo({ "package-lock.json": lock("https://registry.npmjs.org/@other/x/-/x-1.0.0.tgz") }), held);
+    expect(unheld.hosts).toEqual([]);
+    const named = await inspectRepository(await repo({ "package-lock.json": lock("https://registry.npmjs.org/@acme-npm/x/-/x-1.0.0.tgz") }), held);
+    expect([named.namesHost, named.hosts]).toEqual([true, [NPMJS]]);
+    expect((await inspectRepository(await repo({ "package-lock.json": lock("https://registry.npmjs.org/@acme-npm/x/-/x-1.0.0.tgz") }))).hosts).toEqual([]);
+  });
+  it("yarn 1's alias and an rc that routes the scope name it too; both hosts are listed in host order", async () => {
+    const held: HeldScopes = { [NPMJS]: ["@acme-npm"], [GITHUB]: ["@acme"] };
+    expect((await inspectRepository(await repo({ "yarn.lock": 'x@1:\n  resolved "https://registry.yarnpkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"\n' }), held)).hosts).toEqual([NPMJS]);
+    expect((await inspectRepository(await repo({ "package-lock.json": "{}", ".npmrc": "@acme-npm:registry=https://registry.npmjs.org/\n" }), held)).hosts).toEqual([NPMJS]);
+    const both = await inspectRepository(await repo({ "package-lock.json": `${lock("https://registry.npmjs.org/@acme-npm/x/-/x-1.0.0.tgz")}\n${lock("https://npm.pkg.github.com/download/@acme/y/1.0.0/abc")}` }), held);
+    expect(both.hosts).toEqual([GITHUB, NPMJS]);
+  });
+});
+
+describe("classifying a run that used npmjs.com", () => {
+  const hosts = [NPMJS] as const;
+  it("a 401, 403 or 404 that names npmjs.com is the registry saying no to the token", () => {
+    for (const line of ["npm error code E401\nnpm error 401 Unauthorized - GET https://registry.npmjs.org/@acme-npm%2fx", "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@acme-npm%2fx - Not found", "npm error code E403\nnpm error 403 Forbidden - GET https://registry.npmjs.org/@acme-npm%2fx"]) {
+      expect(classifyInstallOutput(run(1, line), hosts), line).toBe("untested_refused");
+    }
+  });
+  it("npmjs.com that cannot be found is a network fault, never 'staff must turn on GitHub Packages'; the same words for GitHub Packages still are", () => {
+    expect(classifyInstallOutput(run(1, "npm error code ENOTFOUND\nnpm error request to https://registry.npmjs.org/@acme-npm%2fx failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org"), hosts)).toBe("failed_network");
+    expect(classifyInstallOutput(run(1, "getaddrinfo ENOTFOUND npm.pkg.github.com"), [GITHUB, NPMJS])).toBe("registry_unreachable");
+  });
+  it("a default run reads as before (GitHub Packages only), so a 404 from npmjs.com is a public registry's", () => {
+    expect(classifyInstallOutput(run(1, "npm error 404 Not Found - GET https://registry.npmjs.org/nope"))).toBe("failed_public_registry");
+    expect(classifyInstallOutput(run(0, ""), hosts)).toBe("installed");
+  });
+});
+
+// MUTANT Y1: the yarn 1 guard accepts a host that is a substring of yarn's alias address (yarn 1.22 `isRequestToRegistry` uses indexOf, so it would send the npmjs.com token there).
+describe("yarn 1 would send the npmjs.com token to any host inside \"https://registry.yarnpkg.com\": such a host refuses the repository", () => {
+  it("finds pkg.com, npkg.com, arnpkg.com, g.com and a single-label host, in a resolved line, a package.json address, a protocol-relative address, with a port, userinfo, www, upper case, an escape or a full-width spelling", () => {
+    const lock = (address: string): string => `# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  version "1.0.0"\n  resolved "${address}"\n`;
+    expect(yarnTokenTrapHosts(lock("https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"))).toEqual(["pkg.com"]);
+    for (const [address, host] of [["https://npkg.com/@a/x.tgz", "npkg.com"], ["https://arnpkg.com/@a/x.tgz", "arnpkg.com"], ["http://g.com/@a/x.tgz", "g.com"], ["https://registry/@a/x.tgz", "registry"],
+      ["//pkg.com/@a/x.tgz", "pkg.com"], ["https://pkg.com:443/@a/x.tgz", "pkg.com"], ["https://user:pw@pkg.com/@a/x.tgz", "pkg.com"], ["https://www.pkg.com/@a/x.tgz", "pkg.com"], ["https://PKG.COM/@a/x.tgz", "pkg.com"],
+      ["https://\\u0070kg.com/@a/x.tgz", "pkg.com"], ["https://\uff50\uff4b\uff47.com/@a/x.tgz", "pkg.com"], ["https://yarnpkg.com/@a/x.tgz", "yarnpkg.com"]] as const) {
+      expect(yarnTokenTrapHosts(lock(address)), address).toContain(host);
+    }
+    expect(yarnTokenTrapHosts(JSON.stringify({ dependencies: { "@acme-npm/x": "https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz" } }))).toEqual(["pkg.com"]);
+  });
+  it("npm's registry, yarn's alias itself and ordinary hosts are not such hosts", () => {
+    const text = ["https://registry.yarnpkg.com/@a/x/-/x-1.0.0.tgz", "https://registry.npmjs.org/@a/x/-/x-1.0.0.tgz", "https://npm.pkg.github.com/download/@a/x/1.0.0/abc", "https://codeload.github.com/a/b/tar.gz/abc",
+      "https://www.registry.yarnpkg.com/@a/x.tgz", "https://pkg.com.evil.example/@a/x.tgz", "https://pkg.com./@a/x.tgz", "https://registry.yarnpkg.com.evil.example/x"].map((address) => `  resolved "${address}"`).join("\n");
+    expect(yarnTokenTrapHosts(text)).toEqual([]);
+  });
+  it("looks at yarn.lock and every package.json (workspaces included, node_modules skipped)", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-yarn-trap-"));
+    const clean = '# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  resolved "https://registry.yarnpkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"\n';
+    await writeFile(join(directory, "yarn.lock"), clean);
+    await writeFile(join(directory, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
+    await mkdir(join(directory, "node_modules", "z"), { recursive: true });
+    await writeFile(join(directory, "node_modules", "z", "package.json"), JSON.stringify({ homepage: "https://pkg.com/" }));
+    expect(await yarnTokenTrap(directory)).toBe(false);
+    await mkdir(join(directory, "packages", "app"), { recursive: true });
+    await writeFile(join(directory, "packages", "app", "package.json"), JSON.stringify({ dependencies: { "@acme-npm/y": "https://kg.com/@acme-npm/y/-/y-1.0.0.tgz" } }));
+    expect(await yarnTokenTrap(directory)).toBe(true);
+    const lockOnly = await mkdtemp(join(tmpdir(), "pi-yarn-trap-"));
+    await writeFile(join(lockOnly, "yarn.lock"), clean.replace("registry.yarnpkg.com", "pkg.com"));
+    expect(await yarnTokenTrap(lockOnly)).toBe(true);
   });
 });

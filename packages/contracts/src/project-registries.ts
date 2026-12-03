@@ -2,7 +2,7 @@
 //
 // Two sources, never a token in either record:
 //   - a PROJECT may name a CodeArtifact registry (a domain the install bound to its company): where it is, and nothing that reaches it (the broker's own identity mints a short-lived token);
-//   - a COMPANY holds one install secret per supported registry host (`PRIVATE_REGISTRY_HOSTS`: GitHub Packages' npm registry first), pasted once, write-only. Every project of the company gets the
+//   - a COMPANY holds one install secret per supported registry host (`PRIVATE_REGISTRY_HOSTS`: GitHub Packages' npm registry and npmjs.com), pasted once, write-only. Every project of the company gets the
 //     company's entries at its `prepare`, each with the npm scopes the company set for it. No project holds a credential reference: a generic `npm`/`pypi`/`maven` project entry is refused.
 // At `prepare` the worker asks the broker for each registry's token by NAME (`/registry-credentials`), writes the package manager's config outside every repository, runs the setup and readiness
 // commands, and removes the file. The token never enters model context, the transcript, evidence, logs, the manifest or a pull request: every command result passes `scrubRegistrySecrets` first.
@@ -176,9 +176,13 @@ export type RegistryCredential = z.infer<typeof RegistryCredentialSchema>;
 
 /**
  * The registry hosts a company may hold a package token for (v1). A fixed table: the form, the exchange and the card refuse any other host. `key` is the host's id in the secret's name, `tokenPrefix` what
- * its token starts with (GitHub Packages' npm registry takes a classic personal access token only).
+ * its token starts with and `tokenShape` the whole shape the save-time check holds it to. GitHub Packages' npm registry takes a classic personal access token only. npmjs.com takes an npm access token: `npm_`
+ * and then base62 characters (npm's granular and automation tokens are 40 characters, `npm_` and 36; GitHub's own secret-scanning pattern for them is `npm_[A-Za-z0-9]{36}`), so the check takes 36 or more and does not pin the length.
  */
-export const PRIVATE_REGISTRY_HOSTS = { "npm.pkg.github.com": { key: "ghnpm", format: "npm", tokenPrefix: "ghp_" } } as const satisfies Record<string, { key: string; format: RegistryFormat; tokenPrefix: string }>;
+export const PRIVATE_REGISTRY_HOSTS = {
+  "npm.pkg.github.com": { key: "ghnpm", format: "npm", tokenPrefix: "ghp_", tokenShape: /^ghp_[\x21-\x7e]+$/u },
+  "registry.npmjs.org": { key: "npmjs", format: "npm", tokenPrefix: "npm_", tokenShape: /^npm_[A-Za-z0-9]{36,}$/u },
+} as const satisfies Record<string, { key: string; format: RegistryFormat; tokenPrefix: string; tokenShape: RegExp }>;
 export type PrivateRegistryHost = keyof typeof PRIVATE_REGISTRY_HOSTS;
 export const isPrivateRegistryHost = (host: string): host is PrivateRegistryHost => Object.hasOwn(PRIVATE_REGISTRY_HOSTS, host);
 

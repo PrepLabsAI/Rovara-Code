@@ -60,9 +60,13 @@ describe("a company's package token", () => {
   it("is nothing for a company, an environment or a host that is not valid, or not in the table", () => {
     expect(companyRegistrySecretName("production", "not-a-company", HOST)).toBeUndefined();
     expect(companyRegistrySecretName("../production", COMPANY, HOST)).toBeUndefined();
-    expect(companyRegistrySecretName("production", COMPANY, "registry.npmjs.org")).toBeUndefined();
+    expect(companyRegistrySecretName("production", COMPANY, "registry.npmjs.org")).toBe(`agentx/production/org-connectors/${COMPANY}/pkgreg_npmjs`);
+    expect(companyRegistrySecretName("production", COMPANY, "registry.yarnpkg.com")).toBeUndefined();
+    expect(companyRegistrySecretName("production", COMPANY, "REGISTRY.NPMJS.ORG")).toBeUndefined();
     expect(companyRegistrySecretName("production", COMPANY, "npm.pkg.github.com/../x")).toBeUndefined();
     expect(isPrivateRegistryHost("npm.pkg.github.com")).toBe(true);
+    expect(isPrivateRegistryHost("registry.npmjs.org")).toBe(true);
+    expect(isPrivateRegistryHost("registry.yarnpkg.com")).toBe(false);
     expect(isPrivateRegistryHost("constructor")).toBe(false);
   });
   it("is offered to a worker as one registry per scope, each asked for by a stable name, and an entry with no scope routes nothing", () => {

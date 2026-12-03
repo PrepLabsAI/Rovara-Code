@@ -2,7 +2,7 @@
 //   1. the live role: only a company owner or admin saves or deletes (the host reads membership for this request; nothing is remembered). A member reads the status line only.
 //   2. the body (strict; `requestId` + `expectedRevision` as every signed write has), the host (a fixed table), then a replay of the same `requestId` answers the status it already made.
 //   3. the revision the person saw must still be the row's (else "changed since you loaded it"); a token being removed cannot be replaced until its recovery window is over.
-//   4. SAVE-TIME VALIDATION, before anything is stored: the token's shape and, with one live call to GitHub, its scopes: read:packages required, only harmless reads beside it (token-check.ts). A refusal is audited (a reason code) and stores nothing.
+//   4. SAVE-TIME VALIDATION, before anything is stored: the token's shape (per host: ghp_ for GitHub Packages, npm_ for npmjs.com) and, for GitHub Packages, with one live call to GitHub, its scopes: read:packages required, only harmless reads beside it (token-check.ts; npm has no such call). A refusal is audited (a reason code) and stores nothing.
 //   5. the audit record (who, when, host, scopes: never the value) is written BEFORE the secret changes; an act whose record cannot be written is not done.
 //   6. the secret: create or a new version of `companyRegistrySecretName`, through the company's own secret store (the company-tagged session in the hosted install). A removal schedules the secret's deletion
 //      WITH the 7 day recovery window, so a wrong delete can be undone by hand.

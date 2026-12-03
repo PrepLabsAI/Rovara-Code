@@ -52,8 +52,9 @@ export type CompanyRegistriesView = z.infer<typeof CompanyRegistriesViewSchema>;
 export const COMPANY_REGISTRY_WORDS = {
   adminOnly: "Only a company owner or admin can change the company's package tokens.",
   bodyInvalid: "Send the registry host, the npm scopes it serves and the token, as the form does.",
-  hostUnsupported: "Rovara can hold a package token for GitHub Packages (npm.pkg.github.com) only, for now.",
+  hostUnsupported: "Rovara can hold a package token for GitHub Packages (npm.pkg.github.com) or npmjs.com (registry.npmjs.org), for now.",
   tokenShape: "GitHub Packages' npm registry needs a classic personal access token (it starts with ghp_).",
+  tokenShapeNpm: "npmjs.com needs an npm access token (it starts with npm_). Use a granular access token that can only read your private packages.",
   tokenFineGrained: "GitHub Packages' npm registry needs a classic token, not a fine-grained one.",
   scopesTooBroad: "That token can do more than read packages. Use a classic token with the read:packages scope (read:org, read:user and user:email are also fine and nothing else), made by a machine user that can only read packages.",
   scopesMissing: "That token does not have the read:packages scope. Use a classic token with the read:packages scope (read:org, read:user and user:email are also fine and nothing else).",

@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { e2eSecretSpellings, prepareRegistriesOfCompany, type PrepareRegistry } from "../../packages/contracts/src/index.js";
 import { assertNoInstallSecrets } from "../../packages/worker/src/install-secrets.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER, packageCacheEnvironment } from "../../packages/worker/src/package-cache.js";
-import { getReadyInstallOf, privateInstallApplies, runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallInput, type PrivateInstallOptions } from "../../packages/worker/src/private-install.js";
+import { getReadyInstallOf, holdingsOf, privateInstallApplies, runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallInput, type PrivateInstallOptions } from "../../packages/worker/src/private-install.js";
 import { RegistryTokenLeakError } from "../../packages/worker/src/registry-guard.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 
@@ -37,6 +37,9 @@ async function workspace(files: Record<string, string>, repoPath = "repo/web"): 
 
 type RunReply = { exitCode: number | null; stdout: string; stderr: string; timedOut?: boolean };
 interface RunContext { args: string[]; secretsDirectory: string; calls: number }
+/** The npm userconfig and the yarn rc THIS run's container was pointed at (its own files, by its repository key), as host paths. */
+const userconfigOf = (context: RunContext): string => join(context.secretsDirectory, context.args.find((value) => value.startsWith("npm_config_userconfig="))!.split("/").at(-1)!);
+const yarnrcOf = (context: RunContext): string => join(context.secretsDirectory, (context.args.find((value) => value.startsWith("npm_config_userconfig="))!.split("/").at(-1)!).replace(/\.userrc$/u, ".yarnrc"));
 type RunInput = Omit<Partial<PrivateInstallInput>, "options"> & { options?: Partial<PrivateInstallOptions> };
 interface Harness {
   calls: string[][];
@@ -148,7 +151,7 @@ describe("when the step does nothing", () => {
     expect(getReadyInstallOf({ readOnly: true, pins, registries: [{ name: "internal", kind: "codeartifact", format: "npm", url: "https://x-123456789012.d.codeartifact.us-west-2.amazonaws.com/npm/shared/" }] })).toBe(false);
     const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
     let during: string | undefined;
-    const h = await harness(root, { async onRun(context) { during = await readFile(join(context.secretsDirectory, "npmrc"), "utf8"); return ok; } });
+    const h = await harness(root, { async onRun(context) { during = await readFile(userconfigOf(context), "utf8"); return ok; } });
     const result = await h.run({ readOnly: true, options: { readOnlyInstall: true } });
     const token = during!.trim().split("=").at(-1)!;
     expect(token).toMatch(/^ghp_/u);
@@ -239,7 +242,7 @@ describe("the happy path, in order", () => {
     const h = await harness(root, {
       async onRun(context) {
         const guard = await assertNoInstallSecrets(h.secretsRoot).then(() => "allowed", (error: Error) => error.message);
-        during = { files: (await readdir(context.secretsDirectory)).sort(), npmrc: await readFile(join(context.secretsDirectory, "npmrc"), "utf8"), guard };
+        during = { files: (await readdir(context.secretsDirectory)).sort(), npmrc: await readFile(userconfigOf(context), "utf8"), guard };
         return ok;
       },
     });
@@ -247,7 +250,9 @@ describe("the happy path, in order", () => {
     const token = during!.npmrc.trim().split("=").at(-1)!;
     // The token really was in play.
     expect(token).toMatch(/^ghp_/u);
-    expect(during!.files).toEqual(["empty", "npmrc", "yarnrc"]);
+    const own = during!.files.find((name) => name.endsWith(".userrc"))!;
+    expect(own).toMatch(/^[0-9a-f]{12}\.userrc$/u);
+    expect(during!.files).toEqual([own, own.replace(".userrc", ".yarnrc"), "empty"].sort());
     expect(during!.npmrc).toBe(`@acme:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=${token}\n`);
     // Every sandbox start path is refused while it is there (the central guard), and allowed again after.
     expect(during!.guard).toMatch(/package token file is still on this machine/u);
@@ -284,7 +289,7 @@ describe("the happy path, in order", () => {
   it("yarn 1 gets its rc (scopes and the one token line), and reads the npm userconfig: no repository rc is mounted when the repository has none", async () => {
     const { root } = await workspace({ "yarn.lock": "# yarn lockfile v1\n\n\"@acme/x@^1\":\n  resolved \"https://npm.pkg.github.com/download/@acme/x/1.0.0/abc\"\n" });
     let yarnrc = "";
-    const h = await harness(root, { async onRun(context) { yarnrc = await readFile(join(context.secretsDirectory, "yarnrc"), "utf8"); return ok; } });
+    const h = await harness(root, { async onRun(context) { yarnrc = await readFile(yarnrcOf(context), "utf8"); return ok; } });
     const result = await h.run();
     expect(result.privateInstall?.[0]).toMatchObject({ manager: "yarn1", outcome: "installed" });
     const args = h.runs[0]!.args;
@@ -377,7 +382,7 @@ describe("what the registry answers decides the outcome, with no retry on the pr
     const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
     const h = await harness(root, {
       onRun: async (context) => {
-        const token = (await readFile(join(context.secretsDirectory, "npmrc"), "utf8")).trim().split("=").at(-1)!;
+        const token = (await readFile(userconfigOf(context), "utf8")).trim().split("=").at(-1)!;
         return { exitCode: 1, stdout: "", stderr: `npm error 401 Unauthorized - GET https://npm.pkg.github.com/x - {"authorization":"Bearer ${token}","again":"${Buffer.from(token).toString("base64")}"}` };
       },
     });
@@ -433,7 +438,7 @@ describe("the fail-closed cases throw and taint; the token is gone anyway", () =
   const plant = async (path: string, token: string): Promise<void> => { await mkdir(join(path, ".."), { recursive: true }); await writeFile(path, `//npm.pkg.github.com/:_authToken=${token}\n`); };
   async function leakCase(where: (root: string, repo: string) => string): Promise<{ error: unknown; h: Harness }> {
     const { root, repo } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
-    const h = await harness(root, { async onRun(context) { await plant(where(root, repo), (await readFile(join(context.secretsDirectory, "npmrc"), "utf8")).trim().split("=").at(-1)!); return ok; } });
+    const h = await harness(root, { async onRun(context) { await plant(where(root, repo), (await readFile(userconfigOf(context), "utf8")).trim().split("=").at(-1)!); return ok; } });
     const error = await h.run().then(() => undefined, (caught: unknown) => caught);
     return { error, h };
   }
@@ -541,5 +546,198 @@ describe("the worker says it has the install step only when the step is wired", 
     for (const file of ["task-sandbox.ts", "devcontainer.ts", "test-services-run.ts"]) {
       expect(await source(file), file).toContain("assertNoInstallSecrets(");
     }
+  });
+});
+
+// ---- two registries: GitHub Packages and npmjs.com. Each token is built at runtime from a repeated character; the files the container is given are read while it runs, with the tokens redacted in every assertion.
+describe("npmjs.com beside GitHub Packages", () => {
+  const GITHUB = "npm.pkg.github.com", NPMJS = "registry.npmjs.org";
+  const ghToken = ["ghp", "_", "g".repeat(36)].join(""), npToken = ["npm", "_", "n".repeat(36)].join("");
+  const both = (): PrepareRegistry[] => prepareRegistriesOfCompany([{ host: GITHUB, scopes: ["@acme"] }, { host: NPMJS, scopes: ["@acme-npm", "@acme-two"] }]);
+  const npmOnly = (): PrepareRegistry[] => prepareRegistriesOfCompany([{ host: NPMJS, scopes: ["@acme-npm"] }]);
+  const NPM_LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/@acme-npm/x": { version: "1.0.0", resolved: "https://registry.npmjs.org/@acme-npm/x/-/x-1.0.0.tgz" } } }, null, 2);
+  const BOTH_LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/@acme/x": { resolved: "https://npm.pkg.github.com/download/@acme/x/1.0.0/abc" }, "node_modules/@acme-npm/y": { resolved: "https://registry.npmjs.org/@acme-npm/y/-/y-1.0.0.tgz" } } }, null, 2);
+  const tokens = (name: string): { token: string } => ({ token: name.startsWith("npmjs") ? npToken : ghToken });
+  const redact = (text: string): string => text.replaceAll(ghToken, "<GITHUB>").replaceAll(npToken, "<NPM>");
+  const provider = (asked: string[]) => (name: string) => { asked.push(name); return Promise.resolve(tokens(name)); };
+
+  it("groups the company's registries by host: one token is asked for per host, by its first registry, with every scope of the host", () => {
+    expect(holdingsOf(both())).toEqual([{ host: GITHUB, name: "ghnpm-1", scopes: ["@acme"] }, { host: NPMJS, name: "npmjs-1", scopes: ["@acme-npm", "@acme-two"] }]);
+    expect(splitRegistries(both()).company).toHaveLength(3);
+    expect(splitRegistries([...both(), { name: "internal", kind: "codeartifact", format: "npm", url: "https://x-123456789012.d.codeartifact.us-west-2.amazonaws.com/npm/shared/" }]).others).toHaveLength(1);
+  });
+
+  it("a repository that names a held npm scope runs the install with ONLY npmjs.com's token: the scope mapping, one host-keyed token line, the other host's token never fetched", async () => {
+    const { root } = await workspace({ "package-lock.json": NPM_LOCK });
+    const asked: string[] = [];
+    let seen = "";
+    const h = await harness(root, { async onRun(context) { seen = await readFile(userconfigOf(context), "utf8"); return ok; } });
+    const result = await h.run({ registries: both(), options: { provider: provider(asked) } });
+    expect(result.privateInstall).toEqual([expect.objectContaining({ repo: "web", host: NPMJS, manager: "npm", outcome: "installed" })]);
+    expect(asked).toEqual(["npmjs-1"]);
+    expect(redact(seen)).toBe("@acme-npm:registry=https://registry.npmjs.org/\n@acme-two:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=<NPM>\n");
+    expect(seen).not.toContain(ghToken);
+    expect(await readdir(h.secretsRoot)).toEqual([]);
+    expect(await filesCarrying(root, npToken)).toEqual([]);
+    expect(JSON.stringify([result, h.logs, h.diagnostics, h.calls.map((call) => call.filter((arg) => !arg.includes("rovara-install-root")))])).not.toContain(npToken);
+  });
+
+  it("a repository that names both hosts gets both tokens, each on its own host's line and nowhere else; no log, diagnostic, result or workspace file holds either", async () => {
+    const { root } = await workspace({ "package-lock.json": BOTH_LOCK, ".npmrc": "@acme:registry=https://npm.pkg.github.com/\n@acme-npm:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\nengine-strict=true\n" });
+    const asked: string[] = [];
+    const files: Record<string, string> = {};
+    const h = await harness(root, { async onRun(context) { for (const name of await readdir(context.secretsDirectory)) files[name] = await readFile(join(context.secretsDirectory, name), "utf8"); return ok; } });
+    const result = await h.run({ registries: both(), options: { provider: provider(asked) } });
+    expect(result.privateInstall?.[0]?.outcome).toBe("installed");
+    expect(asked).toEqual(["ghnpm-1", "npmjs-1"]);
+    expect(redact(Object.entries(files).find(([name]) => name.endsWith(".userrc"))![1])).toBe([
+      "@acme:registry=https://npm.pkg.github.com/", "@acme-npm:registry=https://registry.npmjs.org/", "@acme-two:registry=https://registry.npmjs.org/",
+      "//npm.pkg.github.com/:_authToken=<GITHUB>", "//registry.npmjs.org/:_authToken=<NPM>", "",
+    ].join("\n"));
+    expect(redact(Object.entries(files).find(([name]) => name.endsWith(".yarnrc"))![1])).toContain('"//registry.npmjs.org/:_authToken" "<NPM>"');
+    const derived = Object.entries(files).filter(([name]) => name.endsWith(".npmrc"));
+    expect(derived).toHaveLength(1);
+    const text = redact(derived[0]![1]);
+    expect(text).toContain("engine-strict=true");
+    expect(text.split("\n").filter((line) => line.includes("_authToken"))).toEqual(["//npm.pkg.github.com/:_authToken=<GITHUB>", "//registry.npmjs.org/:_authToken=<NPM>"]);
+    expect(text).not.toContain("${NPM_TOKEN}");
+    expect(await readdir(h.secretsRoot)).toEqual([]);
+    for (const token of [ghToken, npToken]) {
+      expect(await filesCarrying(root, token)).toEqual([]);
+      expect(JSON.stringify([result, h.logs, h.diagnostics])).not.toContain(token);
+    }
+  });
+
+  it("a repository that names only GitHub Packages never gets npmjs.com's token (and the reverse), even when both are held", async () => {
+    const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
+    const asked: string[] = [];
+    let seen = "";
+    const h = await harness(root, { async onRun(context) { seen = await readFile(userconfigOf(context), "utf8"); return ok; } });
+    expect((await h.run({ registries: both(), options: { provider: provider(asked) } })).privateInstall?.[0]?.outcome).toBe("installed");
+    expect(asked).toEqual(["ghnpm-1"]);
+    expect(redact(seen)).toBe("@acme:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=<GITHUB>\n");
+    expect(seen).not.toContain(npToken);
+  });
+
+  it("an ordinary npm repository that names no held scope is left alone: no token fetched, no Docker call", async () => {
+    const { root } = await workspace({ "package-lock.json": JSON.stringify({ packages: { x: { resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz" } } }) });
+    const h = await harness(root);
+    const asked: string[] = [];
+    expect(await h.run({ registries: npmOnly(), options: { provider: provider(asked) } })).toEqual({});
+    expect(asked).toEqual([]);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("a repository that names GitHub Packages when only npmjs.com is held is 'untested: missing' at once: nothing is fetched or run", async () => {
+    const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
+    const h = await harness(root);
+    const asked: string[] = [];
+    const result = await h.run({ registries: npmOnly(), options: { provider: provider(asked) } });
+    expect(result.privateInstall?.[0]).toMatchObject({ repo: "web", host: GITHUB, outcome: "untested_missing" });
+    expect(asked).toEqual([]);
+    expect(h.calls).toEqual([]);
+  });
+
+  // MUTANT H2: a repository's derived .npmrc gets every host of the step, not only the hosts that repository needs.
+  it("in a two-repository step, the derived .npmrc of the repository that names only GitHub Packages carries GitHub's token line alone", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rovara-private-install-")));
+    for (const [name, files] of [["gh", { "package-lock.json": LOCK_WITH_HOST, ".npmrc": "engine-strict=true\n" }], ["np", { "package-lock.json": NPM_LOCK }]] as const) {
+      const repo = join(root, "repo", name);
+      await mkdir(repo, { recursive: true });
+      await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", repo], { env: gitEnv });
+      for (const [file, text] of Object.entries(files)) await writeFile(join(repo, file), text);
+      await execFileAsync("git", ["-C", repo, "add", "-A"], { env: gitEnv });
+      await execFileAsync("git", ["-C", repo, "commit", "--quiet", "-m", "init"], { env: gitEnv });
+    }
+    const files: Record<string, string> = {};
+    const h = await harness(root, { async onRun(context) { for (const name of await readdir(context.secretsDirectory)) files[name] = await readFile(join(context.secretsDirectory, name), "utf8"); return ok; } });
+    const result = await h.run({ registries: both(), repositories: [{ name: "gh", path: "repo/gh" }, { name: "np", path: "repo/np" }], options: { provider: provider([]) } });
+    expect((result.privateInstall ?? []).map((entry) => entry.outcome)).toEqual(["installed", "installed"]);
+    const derived = Object.entries(files).filter(([name]) => name.endsWith(".npmrc")).map(([, text]) => redact(text));
+    expect(derived).toHaveLength(1);
+    expect(derived[0]!.split("\n").filter((line) => line.includes("_authToken"))).toEqual(["//npm.pkg.github.com/:_authToken=<GITHUB>"]);
+  });
+
+  // MUTANT H3: one npm userconfig / yarn rc for the whole step (every repository reads every host's token).
+  it("in a two-repository step, each repository's own npm userconfig and yarn rc carry only its host's token: the GitHub-only repository's have no npmjs.com token line", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rovara-private-install-")));
+    for (const [name, files] of [["gh", { "package-lock.json": LOCK_WITH_HOST }], ["np", { "package-lock.json": NPM_LOCK }]] as const) {
+      const repo = join(root, "repo", name);
+      await mkdir(repo, { recursive: true });
+      await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", repo], { env: gitEnv });
+      for (const [file, text] of Object.entries(files)) await writeFile(join(repo, file), text);
+      await execFileAsync("git", ["-C", repo, "add", "-A"], { env: gitEnv });
+      await execFileAsync("git", ["-C", repo, "commit", "--quiet", "-m", "init"], { env: gitEnv });
+    }
+    const seen: Array<{ workdir: string; userconfig: string; yarnrc: string }> = [];
+    const h = await harness(root, { async onRun(context) {
+      seen.push({ workdir: context.args[context.args.indexOf("--workdir") + 1]!, userconfig: redact(await readFile(userconfigOf(context), "utf8")), yarnrc: redact(await readFile(yarnrcOf(context), "utf8")) });
+      return ok;
+    } });
+    const result = await h.run({ registries: both(), repositories: [{ name: "gh", path: "repo/gh" }, { name: "np", path: "repo/np" }], options: { provider: provider([]) } });
+    expect((result.privateInstall ?? []).map((entry) => entry.outcome)).toEqual(["installed", "installed"]);
+    const gh = seen.find((one) => one.workdir.endsWith(join("repo", "gh")))!, np = seen.find((one) => one.workdir.endsWith(join("repo", "np")))!;
+    expect(gh.userconfig).toBe("@acme:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=<GITHUB>\n");
+    expect(gh.yarnrc).not.toContain("<NPM>");
+    expect(gh.yarnrc).not.toContain("registry.npmjs.org");
+    expect(np.userconfig).toBe("@acme-npm:registry=https://registry.npmjs.org/\n@acme-two:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=<NPM>\n");
+    expect(np.yarnrc).not.toContain("<GITHUB>");
+    expect(await readdir(h.secretsRoot)).toEqual([]);
+  });
+
+  // MUTANT Y2: the yarn 1 guard is not called (or only when the repository itself names npmjs.com): the npmjs.com token would go to pkg.com.
+  it("yarn 1: a yarn.lock address at a host inside yarn's alias address (pkg.com) is refused before any token is fetched, while the company holds an npmjs.com token", async () => {
+    const trap = '# yarn lockfile v1\n\n"@acme-npm/x@^1":\n  version "1.0.0"\n  resolved "https://pkg.com/@acme-npm/x/-/x-1.0.0.tgz#abc"\n"@acme/y@^1":\n  resolved "https://npm.pkg.github.com/download/@acme/y/1.0.0/abc"\n';
+    const { root } = await workspace({ "yarn.lock": trap });
+    const h = await harness(root);
+    const asked: string[] = [];
+    const result = await h.run({ registries: both(), options: { provider: provider(asked) } });
+    expect(result.privateInstall?.[0]).toMatchObject({ repo: "web", manager: "yarn1", outcome: "refused_npmrc_key" });
+    expect(asked).toEqual([]);
+    expect(h.runs).toEqual([]);
+    const clean = await workspace({ "yarn.lock": trap.replace("pkg.com", "registry.yarnpkg.com") });
+    const fine = await harness(clean.root);
+    expect((await fine.run({ registries: both(), options: { provider: provider([]) } })).privateInstall?.[0]?.outcome).toBe("installed");
+    const ghOnly = await harness(root);
+    expect((await ghOnly.run({ registries: prepareRegistriesOfCompany([{ host: GITHUB, scopes: ["@acme"] }]), options: { provider: provider([]) } })).privateInstall?.[0]?.outcome).toBe("installed");
+  });
+
+  it("one host's token that cannot be had records that reason for the repositories that need it; the others still install", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rovara-private-install-")));
+    for (const [name, files] of [["gh", { "package-lock.json": LOCK_WITH_HOST }], ["np", { "package-lock.json": NPM_LOCK }]] as const) {
+      const repo = join(root, "repo", name);
+      await mkdir(repo, { recursive: true });
+      await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", repo], { env: gitEnv });
+      for (const [file, text] of Object.entries(files)) await writeFile(join(repo, file), text);
+      await execFileAsync("git", ["-C", repo, "add", "-A"], { env: gitEnv });
+      await execFileAsync("git", ["-C", repo, "commit", "--quiet", "-m", "init"], { env: gitEnv });
+    }
+    const h = await harness(root);
+    const asked: string[] = [];
+    const result = await h.run({
+      registries: both(), repositories: [{ name: "gh", path: "repo/gh" }, { name: "np", path: "repo/np" }],
+      options: { provider: (name) => { asked.push(name); return name.startsWith("npmjs") ? Promise.reject(new Error("no")) : Promise.resolve({ token: ghToken }); } },
+    });
+    expect(asked).toEqual(["ghnpm-1", "npmjs-1"]);
+    expect(Object.fromEntries((result.privateInstall ?? []).map((entry) => [entry.repo, entry.outcome]))).toEqual({ gh: "installed", np: "failed_token_unavailable" });
+    expect(h.runs).toHaveLength(1);
+    expect(await readdir(h.secretsRoot)).toEqual([]);
+  });
+
+  it("a token that is not safe for a config line is refused for its host (nothing is written)", async () => {
+    const { root } = await workspace({ "package-lock.json": NPM_LOCK });
+    const h = await harness(root);
+    const unsafe = ["npm", "_", "n".repeat(30), "\n", "evil=1"].join("");
+    const result = await h.run({ registries: npmOnly(), options: { provider: () => Promise.resolve({ token: unsafe }) } });
+    expect(result.privateInstall?.[0]?.outcome).toBe("refused_unsafe_token");
+    expect(h.runs).toEqual([]);
+  });
+
+  it("a registry that refuses the npm token reads as 'untested_refused' (the token was tried), and the token is scrubbed from what the step read", async () => {
+    const { root } = await workspace({ "package-lock.json": NPM_LOCK });
+    const h = await harness(root, { onRun: () => ({ exitCode: 1, stdout: "", stderr: `npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@acme-npm%2fx\nnpm error using ${npToken}` }) });
+    const result = await h.run({ registries: npmOnly(), options: { provider: provider([]) } });
+    expect(result.privateInstall?.[0]?.outcome).toBe("untested_refused");
+    expect(JSON.stringify([result, h.logs, h.diagnostics])).not.toContain(npToken);
   });
 });

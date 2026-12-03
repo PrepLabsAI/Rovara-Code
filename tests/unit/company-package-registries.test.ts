@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { COMPANY_REGISTRY_AUDIT, COMPANY_REGISTRY_WORDS, CompanyRegistriesViewSchema, companyRegistrySecretName, type AuditEvent, type OrgId, type OrgRole } from "@agentx/contracts";
+import { COMPANY_REGISTRY_AUDIT, COMPANY_REGISTRY_WORDS, CompanyRegistriesViewSchema, companyRegistrySecretName, prepareRegistriesOfCompany, type AuditEvent, type OrgId, type OrgRole } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { isPackageRegistriesPath, routeHostedPackageRegistries } from "../../packages/broker/src/core-host/package-registries-routes.js";
 import { admitSecretName, BEING_REMOVED_MESSAGE, type ConnectionSecrets } from "../../packages/broker/src/connections/org-secrets.js";
@@ -147,13 +147,13 @@ describe("who may write (a LIVE company owner or admin only)", () => {
       const got = await w.call("GET", { role: role as OrgRole });
       expect(got.status, role).toBe(200);
       const view = CompanyRegistriesViewSchema.parse(got.body);
-      expect(view.registries).toEqual([{ host: HOST, state: "set", revision: 1, scopes: ["@acme", "@beta"], setAt: new Date(T0).toISOString(), setBy: PERSON }]);
+      expect(view.registries).toEqual([{ host: HOST, state: "set", revision: 1, scopes: ["@acme", "@beta"], setAt: new Date(T0).toISOString(), setBy: PERSON }, { host: "registry.npmjs.org", state: "not_set", revision: 0, scopes: [] }]);
       expect(got.text).not.toContain(CANARY);
       expect(got.text).not.toContain("token");
       expect(got.headers["cache-control"]).toBe("no-store");
     }
     const empty = await world().call("GET");
-    expect(CompanyRegistriesViewSchema.parse(empty.body).registries).toEqual([{ host: HOST, state: "not_set", revision: 0, scopes: [] }]);
+    expect(CompanyRegistriesViewSchema.parse(empty.body).registries).toEqual([{ host: HOST, state: "not_set", revision: 0, scopes: [] }, { host: "registry.npmjs.org", state: "not_set", revision: 0, scopes: [] }]);
   });
 });
 
@@ -294,7 +294,7 @@ describe("the body, the host, the revision and replays (a signed write)", () => 
       expect(errorOf(answer).message).toBe(COMPANY_REGISTRY_WORDS.bodyInvalid);
       expect(answer.text).not.toContain(CANARY);
     }
-    for (const host of ["registry.npmjs.org", "NPM.PKG.GITHUB.COM", "npm.pkg.github.com.evil.example", "__proto__", "constructor"]) {
+    for (const host of ["registry.yarnpkg.com", "NPM.PKG.GITHUB.COM", "REGISTRY.NPMJS.ORG", "registry.npmjs.org.evil.example", "npm.pkg.github.com.evil.example", "__proto__", "constructor"]) {
       const answer = await w.put(CANARY, { host });
       expect(answer.status, host).toBe(400);
       expect(errorOf(answer).message, host).toBe(COMPANY_REGISTRY_WORDS.hostUnsupported);
@@ -673,5 +673,114 @@ describe("no route returns the value", () => {
     // And the route table of the install has no other row on this path than the three.
     const routeTable = textOf(join(root, "code-api/src/routes.ts"));
     expect(routeTable.match(/path: "\/v1\/app\/company\/package-registries[^"]*"/gu)).toEqual(Array(3).fill('path: "/v1/app/company/package-registries"'));
+  });
+});
+
+// ---- npmjs.com (registry.npmjs.org): the second host. Every token is built at runtime from a repeated character; npm has no scope probe, so a well-shaped token is saved without a call to anyone.
+const NPMJS = "registry.npmjs.org";
+/** A fake npm access token: `npm_` and `length` base62 characters of one repeated letter (never a literal in the source). */
+const npmToken = (length = 36, char = "q"): string => ["npm", "_", char.repeat(length)].join("");
+const NPM_CANARY = npmToken(36, "Z");
+
+describe("npmjs.com tokens: the shape rule (no network)", () => {
+  const never = vi.fn(async (): Promise<GithubScopeAnswer> => ({ status: 200, scopes: "read:packages" }));
+  it("accepts npm_ and 36 or more base62 characters, and never asks anyone (npm has no scope call)", async () => {
+    for (const token of [npmToken(36), npmToken(36, "Z"), npmToken(36, "7"), npmToken(40), npmToken(64), ["npm", "_", "aB3".repeat(12)].join("")]) {
+      expect(await checkRegistryToken({ host: NPMJS, token, probe: never }), token.length.toString()).toEqual({ ok: true });
+    }
+    expect(never).not.toHaveBeenCalled();
+  });
+  it("refuses a short token, a wrong prefix, characters outside base62, spaces and a GitHub token, with npmjs.com's own words", async () => {
+    const refused = [npmToken(35), npmToken(0), ["np", "_", "q".repeat(36)].join(""), ["NPM", "_", "q".repeat(36)].join(""), "q".repeat(40), `${npmToken(30)}-${"q".repeat(5)}`, `${npmToken(30)}_${"q".repeat(5)}`, `${npmToken(36)} `, ` ${npmToken(36)}`,
+      `${npmToken(36)}\n`, ["ghp", "_", "q".repeat(36)].join(""), ["github_pat", "_", "q".repeat(40)].join(""), ""];
+    for (const token of refused) {
+      expect(await checkRegistryToken({ host: NPMJS, token, probe: never })).toEqual({ ok: false, reason: "shape", message: COMPANY_REGISTRY_WORDS.tokenShapeNpm });
+    }
+    expect(never).not.toHaveBeenCalled();
+  });
+  it("an npm token is refused for GitHub Packages (its own words), and a GitHub token still passes there", async () => {
+    expect(await checkRegistryToken({ host: HOST, token: npmToken(36), probe: never })).toEqual({ ok: false, reason: "shape", message: COMPANY_REGISTRY_WORDS.tokenShape });
+    expect((await checkRegistryToken({ host: HOST, token: CANARY, probe: never })).ok).toBe(true);
+    expect(never).toHaveBeenCalledTimes(1);
+  });
+  it("the words name npm and never GitHub's, and say nothing of the value", () => {
+    expect(COMPANY_REGISTRY_WORDS.tokenShapeNpm).toContain("npm_");
+    expect(COMPANY_REGISTRY_WORDS.tokenShapeNpm).toContain("npmjs.com");
+    expect(COMPANY_REGISTRY_WORDS.tokenShapeNpm).not.toMatch(/ghp_|GitHub/u);
+    expect(COMPANY_REGISTRY_WORDS.hostUnsupported).toContain("npm.pkg.github.com");
+    expect(COMPANY_REGISTRY_WORDS.hostUnsupported).toContain(NPMJS);
+    for (const text of Object.values(COMPANY_REGISTRY_WORDS)) expect(text).not.toContain("\u2014");
+  });
+});
+
+describe("npmjs.com through the route, and two registries side by side", () => {
+  const putNpm = (w: World, token: string, extra: Record<string, unknown> = {}) => w.put(token, { host: NPMJS, scopes: ["@acme-npm"], ...extra });
+  it("saves an npm token with no call to GitHub, in its own secret (pkgreg_npmjs), audited by host and scopes and never by value", async () => {
+    const w = world();
+    const saved = await putNpm(w, NPM_CANARY);
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({ host: NPMJS, state: "set", revision: 1, scopes: ["@acme-npm"] });
+    expect(w.probe).not.toHaveBeenCalled();
+    expect(w.secrets.puts.map((one) => one.name)).toEqual([`agentx/${ENV}/org-connectors/${COMPANY_A}/pkgreg_npmjs`]);
+    expect(companyRegistrySecretName(ENV, COMPANY_A, NPMJS)).toBe(w.secrets.puts[0]!.name);
+    expect(w.audited.map((event) => event.action)).toEqual([COMPANY_REGISTRY_AUDIT.set]);
+    expect(w.audited[0]!.details).toMatchObject({ host: NPMJS, scopes: ["@acme-npm"] });
+    expect(JSON.stringify([saved, w.audited])).not.toContain(NPM_CANARY);
+  });
+  it("a refused npm token stores nothing, asks nobody, writes no audit of the value and answers npmjs.com's words", async () => {
+    const w = world();
+    for (const token of [npmToken(35), CANARY, ["github_pat", "_", "x".repeat(40)].join("")]) {
+      const answer = await putNpm(w, token);
+      expect(answer.status).toBe(400);
+      expect(errorOf(answer)).toEqual({ code: "CONFIG_INVALID", message: COMPANY_REGISTRY_WORDS.tokenShapeNpm });
+      expect(answer.text).not.toContain(token);
+    }
+    expect(w.probe).not.toHaveBeenCalled();
+    expect(w.secrets.calls.filter((call) => call.op !== "read")).toEqual([]);
+    expect(await w.store.get(companyRegistryKey(COMPANY_A, NPMJS))).toBeUndefined();
+    expect(JSON.stringify(w.audited)).not.toContain(CANARY);
+  });
+  it("GitHub Packages and npmjs.com are stored side by side: two secrets, two rows, two revisions, each replaced and removed on its own", async () => {
+    const w = world();
+    expect((await w.put(CANARY)).body).toMatchObject({ host: HOST, revision: 1, state: "set" });
+    expect((await putNpm(w, NPM_CANARY)).body).toMatchObject({ host: NPMJS, revision: 1, state: "set" });
+    const view = CompanyRegistriesViewSchema.parse((await w.call("GET")).body);
+    expect(view.registries.map((line) => [line.host, line.state, line.scopes])).toEqual([[HOST, "set", ["@acme"]], [NPMJS, "set", ["@acme-npm"]]]);
+    const names = w.secrets.puts.map((one) => one.name).sort();
+    expect(names).toEqual([`agentx/${ENV}/org-connectors/${COMPANY_A}/pkgreg_ghnpm`, `agentx/${ENV}/org-connectors/${COMPANY_A}/pkgreg_npmjs`]);
+    // Replacing npm moves npm's revision only; removing GitHub leaves npm set.
+    expect((await putNpm(w, npmToken(36, "Y"), { expectedRevision: 1 })).body).toMatchObject({ host: NPMJS, revision: 2, state: "set" });
+    expect((await w.del({ expectedRevision: 1 })).body).toMatchObject({ host: HOST, state: "being_removed" });
+    const after = CompanyRegistriesViewSchema.parse((await w.call("GET")).body);
+    expect(after.registries.map((line) => [line.host, line.state, line.revision])).toEqual([[HOST, "being_removed", 2], [NPMJS, "set", 2]]);
+    expect(w.audited.map((event) => [event.action, (event.details as { host?: string }).host])).toEqual([
+      [COMPANY_REGISTRY_AUDIT.set, HOST], [COMPANY_REGISTRY_AUDIT.set, NPMJS], [COMPANY_REGISTRY_AUDIT.replace, NPMJS], [COMPANY_REGISTRY_AUDIT.delete, HOST],
+    ]);
+  });
+  it("a worker is offered both: one registry per scope under each host's key, and each token is read from its own secret", async () => {
+    const w = world();
+    await w.put(CANARY);
+    await putNpm(w, NPM_CANARY, { scopes: ["@acme-npm", "@acme-two"] });
+    const entries = await companyRegistryEntries(w.store, w.now)(COMPANY_A);
+    expect(entries).toEqual([{ host: HOST, scopes: ["@acme"] }, { host: NPMJS, scopes: ["@acme-npm", "@acme-two"] }]);
+    expect(prepareRegistriesOfCompany(entries).map((one) => [one.name, new URL(one.url).hostname, one.scope])).toEqual([
+      ["ghnpm-1", HOST, "@acme"], ["npmjs-1", NPMJS, "@acme-npm"], ["npmjs-2", NPMJS, "@acme-two"],
+    ]);
+    const store = companyRegistryStore({ env: ENV, store: w.store, secrets: w.secrets.store, now: w.now });
+    expect((await store.token(COMPANY_A, HOST))?.token).toBe(CANARY);
+    expect((await store.token(COMPANY_A, NPMJS))?.token).toBe(NPM_CANARY);
+  });
+  it("the token never reaches a log line, an answer, a thrown error or the audit, on a save, a replace, a refusal and a delete", async () => {
+    const lines: string[] = [];
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")); }));
+    try {
+      const w = world();
+      const seen: string[] = [];
+      for (const answer of [await putNpm(w, NPM_CANARY), await putNpm(w, npmToken(36, "Y"), { expectedRevision: 1 }), await putNpm(w, npmToken(10), { expectedRevision: 2 }), await w.del({ host: NPMJS, expectedRevision: 2 })]) seen.push(answer.text);
+      expect(seen).toHaveLength(4);
+      expect(w.secrets.puts).toHaveLength(2);
+      const everything = JSON.stringify([seen, w.audited, lines]);
+      for (const secret of [NPM_CANARY, npmToken(36, "Y")]) expect(everything).not.toContain(secret);
+    } finally { for (const spy of spies) spy.mockRestore(); }
   });
 });
