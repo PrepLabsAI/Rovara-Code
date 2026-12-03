@@ -218,12 +218,12 @@ export function checksSection(
   } else if (latestChecks !== undefined) {
     if (latestChecks.checks.length > 0) {
       const heading = latestChecks.status === "not_verified"
-        ? `After the last task: Not verified. AgentX could not rerun ${sourceText(latestChecks.source)}:`
-        : `After the last task, AgentX reran ${sourceText(latestChecks.source)}:`;
+        ? `After the last task: Not verified. Rovara could not rerun ${sourceText(latestChecks.source)}:`
+        : `After the last task, Rovara reran ${sourceText(latestChecks.source)}:`;
       groups.push({ heading, checks: latestChecks.checks, where: "after the last task", atPublish: false });
     } else {
       latestNote = latestChecks.notVerifiedReason === "stopped" || latestChecks.notVerifiedReason === "error"
-        ? "After the last task: Not verified (the task stopped before AgentX could check it)."
+        ? "After the last task: Not verified (the task stopped before Rovara could check it)."
         : "After the last task: Not verified (no checks ran).";
     }
   }
@@ -231,7 +231,7 @@ export function checksSection(
   const earlier = failing.filter((failure) => isMarker(latestChecks) || latestChecks === undefined
     || !latestChecks.checks.some((check) => sameCheck(check, failure)));
   if (earlier.length > 0) groups.push({ heading: "Still failing from earlier tasks:", checks: [], earlier, where: "earlier tasks", atPublish: false, passesAtPublish: (failure) => passesAtPublish(failure, publish) });
-  if (publish.length > 0) groups.push({ heading: "At publish, AgentX reran the project's checks:", checks: publish, where: "at publish", atPublish: true });
+  if (publish.length > 0) groups.push({ heading: "At publish, Rovara reran the project's checks:", checks: publish, where: "at publish", atPublish: true });
   const totalLines = groups.reduce((sum, group) => sum + groupLines(group).length, 0);
   const outputs = groups.flatMap((group) => group.checks
     .filter((check) => check.after === "failed" || check.after === "timed_out")
@@ -246,9 +246,9 @@ export function checksSection(
       shown += lines.length;
       if (lines.length > 0) blocks.push([group.heading, ...lines].join("\n"));
     }
-    if (shown < totalLines) blocks.push(`_AgentX left out ${countText(totalLines - shown, "more check")} to keep this description within GitHub's limit._`);
+    if (shown < totalLines) blocks.push(`_Rovara left out ${countText(totalLines - shown, "more check")} to keep this description within GitHub's limit._`);
     blocks.push(...outputs.slice(0, outputLimit));
-    if (outputLimit < outputs.length) blocks.push(`_AgentX left out ${countText(outputs.length - outputLimit, "check output")} to keep this description within GitHub's limit._`);
+    if (outputLimit < outputs.length) blocks.push(`_Rovara left out ${countText(outputs.length - outputLimit, "check output")} to keep this description within GitHub's limit._`);
     return blocks.join("\n\n");
   };
 

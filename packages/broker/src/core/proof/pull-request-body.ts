@@ -4,7 +4,7 @@
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
 import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
-import { inertLine } from "./inert-text.js";
+import { atWordBoundary, inertLine, publicSummaryLine } from "./inert-text.js";
 import { reviewModelLines } from "./review-model-lines.js";
 import { linearCloseLine, neutralizeLinearWords, normalizeIssueKey, sealLinearText } from "./linear-close.js";
 import { LAYOUT_LEVEL_LAST, layoutBlockLines, verdictOfLayout } from "./pull-request-layout.js";
@@ -339,7 +339,7 @@ function summaryOf(lines: readonly string[], files?: number): string[] {
   const kept: string[] = [];
   let bytes = 0;
   for (const line of lines) {
-    const text = withDiffFileCount(inertLine(line, SUMMARY_LINE_MAX), files);
+    const text = withDiffFileCount(publicSummaryLine(inertLine(line, SUMMARY_LINE_MAX)), files);
     if (text === "") continue;
     bytes += byteLength(text) + 1;
     if (bytes > SUMMARY_MAX_BYTES) break;
@@ -365,7 +365,7 @@ export function rovaraPullRequestBody(input: {
   const summary = summaryOf(input.summary, read !== undefined && read.complete && read.files.length > 0 ? read.files.length : undefined);
   // The top claim as a sentence: a list marker of the plan's own ("1. ", "- ") is not part of it.
   const first = summary.length > 0 ? summary[0]!.replace(/^(?:[-*+]|\d{1,3}[.)])\s+/u, "") : inertLine(input.fallbackTitle, SUMMARY_LINE_MAX);
-  const quote = `> ${neutralizeLinearWords(Array.from(first).slice(0, QUOTE_MAX).join(""))}`;
+  const quote = `> ${neutralizeLinearWords(atWordBoundary(first, QUOTE_MAX))}`;
   const who = attributionBodyLines(input.context.attribution);
   // Each line of who asked, who approved and where the audit record is stays a line of its own, in the words erasure rewrites a person's line by (`rewriteAttributionBody`).
   const record = [

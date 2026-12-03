@@ -112,7 +112,7 @@ export function modelFallbackReporter(sink: EventBatchSink): (notice: ModelFallb
   return (notice) => {
     if (told) return;
     told = true;
-    void sink([{ type: "progress", payload: { message: `AgentX ${notice.text}.` }, timestamp: new Date().toISOString() }]).catch((error: unknown) => {
+    void sink([{ type: "progress", payload: { message: `Rovara ${notice.text}.` }, timestamp: new Date().toISOString() }]).catch((error: unknown) => {
       console.info(JSON.stringify({ event: "model_fallback_unreported", errorName: error instanceof Error ? error.name : "unknown" }));
     });
   };

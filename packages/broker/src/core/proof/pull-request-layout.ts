@@ -8,7 +8,7 @@
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
 import {
-  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
+  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
 import { boundEvidence } from "./evidence-lines.js";
@@ -17,7 +17,7 @@ import { inertLine } from "./inert-text.js";
 import { setupDrawerSummary, setupFailureBlock, setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
-import { plainText, testingTableLines } from "./testing-section.js";
+import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -64,11 +64,11 @@ export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
   const results = new Map(proofCheckResults(workflow).map((result) => [result.checkId, result]));
   return workflowSelectedChecks(workflow.checkPolicy).map((check): TestingRow => {
     const label = plainText(check.label, TESTING_LABEL_MAX) || check.id;
-    const command = plainText([check.command.executable, ...check.command.args].join(" "), TESTING_COMMAND_MAX) || "command";
+    const cmd = commandFieldsOf(check.command);
     const result = results.get(check.id);
-    if (result === undefined || result.status === "UNKNOWN") return { label, command, status: "not_run", reason: "check_not_run" };
-    if (result.status === "PASS") return { label, command, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) };
-    return result.couldNotRun === true ? { label, command, status: "blocked", reason: "check_command_broken" } : { label, command, status: "failed", reason: "check_failed" };
+    if (result === undefined || result.status === "UNKNOWN") return { label, ...cmd, status: "not_run", reason: "check_not_run" };
+    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) };
+    return result.couldNotRun === true ? { label, ...cmd, status: "blocked", reason: "check_command_broken" } : { label, ...cmd, status: "failed", reason: "check_failed" };
   });
 }
 
@@ -117,6 +117,12 @@ export function noEvalOf(workflow: WorkflowSnapshot, ai: { eval: { label: string
   return checksRead ? { reason: "not_connected" } : undefined;
 }
 
+/** The task has a plan (its requirements may not be matched to checks): the verdict then says what is known instead of "no requirements". */
+const planRecordedOf = (workflow: WorkflowSnapshot): Pick<PrVerdictInput, "planRecorded"> => ((workflow.artifacts ?? []).some((artifact) => artifact.type === "plan") ? { planRecorded: true } : {});
+
+/** The Test setup drawer's words when nothing was recorded: a clean run needed no special setup; anything else keeps the plain "not recorded". */
+const noSetupWords = (rows: readonly TestingRow[]): string => (rows.length > 0 && rows.every((row) => row.status === "passed") ? "No special test setup was needed." : "No test setup details were recorded for this code.");
+
 export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const { workflow, context } = input;
   const digest = workflow.candidate?.digest;
@@ -159,7 +165,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...((): Pick<PrVerdictInput, "testResult"> => { const facts = pack === undefined ? undefined : skippedFactsOf(pack.notTested); return facts === undefined ? {} : { testResult: facts }; })(),
     ...(reviewOnly ? { reviewOnly: { why: workflow.checkPolicy?.noneReason === undefined ? undefined : redactText(workflow.checkPolicy.noneReason) } } : {}),
     ...(otherNotTested.length === 0 ? {} : { notTested: otherNotTested }),
-    ...(requirements === undefined ? {} : { requirements }), ...(parts?.stale === true ? { requirementsPending: true as const } : {}),
+    ...(requirements === undefined ? planRecordedOf(workflow) : { requirements }), ...(parts?.stale === true ? { requirementsPending: true as const } : {}),
     ...(pack === undefined || pack.environment.dependencies === undefined ? {} : { dependencies: pack.environment.dependencies }),
     ...(pack === undefined ? {} : { testedIn: pack.environment.tier }),
     ...(read === undefined ? {} : {
@@ -228,7 +234,7 @@ export function layoutBlockLines(input: LayoutInput, level: number): { verdict: 
   // Test setup
   const setupLines = [...setupSectionLines(context), ...(render === undefined ? [] : render.setupEvidence.map((line) => `- ${line}`)), ...setupFailureBlock(context.setupFailure, context.repositoryKnownPrivate)];
   const setupNotTested = render !== undefined && render.notTested.length > 0 && !hasRequirements ? ["", "What wasn't tested:", ...render.notTested] : [];
-  const setupBody = setupLines.length + setupNotTested.length === 0 ? ["No test setup details were recorded for this code."] : [...setupLines, ...setupNotTested];
+  const setupBody = setupLines.length + setupNotTested.length === 0 ? [noSetupWords(rows)] : [...setupLines, ...setupNotTested];
   // Reviews
   const reviewsBody = [...input.reviewLines(at >= 3 ? 3 : 20), ...input.reviewExtra, ...(context.secondReview?.state === "agreed" ? ["Second review: no blocking finding."] : []), ...(context.secondReviewLines ?? [])];
   const screenshots = verdict.drawers.screenshots === undefined ? [] : context.browserEvidenceLines?.filter((line) => typeof line === "string" && line !== "" && !/[\r\n]/u.test(line)) ?? [];

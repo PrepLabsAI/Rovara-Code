@@ -105,6 +105,7 @@ export const TESTING_ROWS_MAX = 100;
 export const TESTING_REASONS_MAX = 16;
 export const TESTING_COMMAND_MAX = 120;
 export const TESTING_LABEL_MAX = 120;
+export const TESTING_WHAT_MAX = 160;
 export const TESTING_PASSED_DETAIL_MAX = 100_000_000;
 
 /**
@@ -115,6 +116,8 @@ export const TestingRowSchema = z
   .object({
     label: line(TESTING_LABEL_MAX),
     command: line(TESTING_COMMAND_MAX),
+    /** What the check does in plain words ("Looks for the text ... in README.md"), when Rovara wrote the command itself (a built-in file check). Absent: the command is the plainest words there are. */
+    what: line(TESTING_WHAT_MAX).optional(),
     status: z.enum(TESTING_ROW_STATUSES),
     reason: TestingReasonSchema.optional(),
     /** Tests that passed in a passed row, for the one-line summary ("37 passed"). */

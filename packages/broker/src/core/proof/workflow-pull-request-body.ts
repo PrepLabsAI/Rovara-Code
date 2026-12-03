@@ -20,7 +20,7 @@ import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { documentSummaryLines } from "../../developer/workflow-messages.js";
 import { breakLinearKeys, normalizeIssueKey, sealLinearText } from "./linear-close.js";
-import { inertPlanLine } from "./inert-text.js";
+import { inertPlanLine, publicSummaryLine } from "./inert-text.js";
 import { reviewSameModelOf } from "./review-model-lines.js";
 import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
 
@@ -129,7 +129,7 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
   const summary = (typeof plan === "object" && plan.format === "structured"
     ? planSummaryLines(plan.plan).map(inertPlanLine)
     : documentSummaryLines((typeof plan === "string" ? plan : plan?.markdown ?? "").split("\n").map(inertPlanLine).join("\n")))
-    .map((line) => line.slice(0, WORKFLOW_PLAN_SUMMARY_LINE_MAX));
+    .map((line) => publicSummaryLine(line.slice(0, WORKFLOW_PLAN_SUMMARY_LINE_MAX)));
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   const reviewDidNotClear = requiredReviewDidNotClear(workflow);
   // Model-written: one line, redacted and made inert like a plan line.

@@ -88,6 +88,8 @@ export interface PrVerdictInput {
   reviewOnly?: { why?: string | undefined } | undefined;
   /** Absent: the task has no approved plan with requirements. */
   requirements?: readonly VerdictRequirement[] | undefined;
+  /** The task has an approved plan, but its requirements are not linked to checks (no requirement table): the Proven line then says that, never "no requirements". */
+  planRecorded?: true | undefined;
   /** The requirement table could not be rebuilt in time for this code: its results are not known yet (never read as "no requirements"). */
   requirementsPending?: true | undefined;
   /** What the plan or the evidence says was not tested beyond the requirements' own rows: a planned browser or API scenario that did not run, a check that could not run, a mocked service no dependency row explains. Raw text, made inert here. */
@@ -219,6 +221,25 @@ function resultOf(input: PrVerdictInput): { kind: VerdictResultKind; words: stri
   const said = kind === "checks_passed" ? skippedResultOf(input.testResult) : undefined;
   if (said !== undefined) return said;
   return { kind, words: VERDICT_RESULT_WORDS[kind as keyof typeof VERDICT_RESULT_WORDS] };
+}
+
+/** The "Tested against" words for checks that used no outside service (a recorded empty list, or checks that all passed with nothing recorded): a clean run, not a missing record. */
+export const NO_SERVICES_WORDS = "No outside services needed.";
+
+const allChecksPassed = (checks: readonly VerdictCheckRow[]): boolean => checks.length > 0 && checks.every((check) => check.status === "passed");
+
+/** The "Tested against" words when no service is recorded: a clean run says so; a missing record on checks that did not all pass keeps its words. */
+const noServicesWords = (input: PrVerdictInput): string => (input.dependencies !== undefined || allChecksPassed(input.checks) ? NO_SERVICES_WORDS : "Rovara has no record of which services the checks used.");
+
+/**
+ * What the Proven line says with no requirement table: with an approved plan whose requirements are not matched to checks, what is known (how many checks passed), without saying there are no requirements; with no plan, that there is none.
+ */
+function noRequirementsWords(input: PrVerdictInput): string {
+  if (input.planRecorded !== true) return "No approved requirements to prove.";
+  const checks = input.checks;
+  const passed = checks.filter((check) => check.status === "passed").length;
+  const known = checks.length === 0 ? "" : ` ${passed} of ${checks.length} ${checks.length === 1 ? "check" : "checks"} passed.`;
+  return `The plan's requirements are not matched to individual checks.${known}`;
 }
 
 // ---- requirements (rule V2)
@@ -430,7 +451,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   const proven = ((): string => {
     const parts: string[] = [];
     if (input.requirementsPending === true) parts.push("Requirements are being checked against the latest change.");
-    else if (requirements === undefined || counts === undefined) parts.push("No approved requirements to prove.");
+    else if (requirements === undefined || counts === undefined) parts.push(noRequirementsWords(input));
     else {
       parts.push(counts.total === 0 ? "No requirements." : `${counts.proven} of ${counts.total} requirements proven.`);
       if (counts.failed > 0) parts.push(`${counts.failed} failed.`);
@@ -452,7 +473,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   })();
 
   const testedAgainst = ((): string => {
-    if (dependencies.length === 0) return "Rovara has no record of which services the checks used.";
+    if (dependencies.length === 0) return noServicesWords(input);
     // Only plain real services are ever left out of the line (and counted); every fake, emulator, missing service and test account stays named.
     const plain = (dependency: EvidenceDependency) => dependency.label === "real" || dependency.label === "real_project_image" || dependency.label === "company_approved";
     const plainKept = new Set(dependencies.filter(plain).slice(0, Math.max(3, LIST_MAX - dependencies.filter((dependency) => !plain(dependency)).length)));

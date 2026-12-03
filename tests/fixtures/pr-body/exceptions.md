@@ -66,7 +66,7 @@ What wasn't tested:
 
 Result: Code failed.
 
-| Check | Command | Result |
+| Check | What it does | Result |
 | --- | --- | --- |
 | Unit tests | `npm test` | ❌ failed |
 | Integration tests | `npm run test:integration` | ✅ passed |

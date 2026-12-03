@@ -29,7 +29,7 @@ What wasn't tested:
 
 Result: Verified.
 
-| Check | Command | Result |
+| Check | What it does | Result |
 | --- | --- | --- |
 | Unit tests | `npm test` | ✅ passed |
 | Integration tests | `npm run test:integration` | ✅ passed |
