@@ -1,7 +1,7 @@
 // The default list a cloud install's DNS firewall allows is pinned exactly, and the names that let anyone
 // upload (a bucket of any AWS account, a GitHub repository or gist of any user) are not on it. Adding an entry means changing this file on purpose, with the reason.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_AGENT_ALLOW_DOMAINS, hostMatchesDomain, isAllowedDomain } from "@agentx/contracts";
+import { DEFAULT_AGENT_ALLOW_DOMAINS, PRIVATE_REGISTRY_HOSTS, hostMatchesDomain, isAllowedDomain } from "@agentx/contracts";
 import { VERTEX_LOCATIONS } from "../../packages/contracts/src/vertex-locations.js";
 import { hostAlreadyAllowed } from "../../packages/broker/src/core/environment/host-refusal.js";
 
@@ -63,5 +63,17 @@ describe("the default allow-list", () => {
       if (entry.endsWith("github.com")) expect(["github.com", "codeload.github.com", "npm.pkg.github.com"]).toContain(entry);
     }
     for (const entry of DEFAULT_AGENT_ALLOW_DOMAINS.filter((name) => !name.endsWith(".internal") && !name.endsWith(".in-addr.arpa"))) expect(isAllowedDomain(entry), entry).toBe(true);
+  });
+});
+
+describe("private package registries and the default allow-list", () => {
+  it("every host a company may hold a package token for (GitHub Packages and npmjs.com) is on the list by its exact name, so an install reaches it with no staff step and no other private registry is opened", () => {
+    expect(Object.keys(PRIVATE_REGISTRY_HOSTS).sort()).toEqual(["npm.pkg.github.com", "registry.npmjs.org"]);
+    for (const host of Object.keys(PRIVATE_REGISTRY_HOSTS)) {
+      expect(DEFAULT_AGENT_ALLOW_DOMAINS, host).toContain(host);
+      expect(hostMatchesDomain(host, DEFAULT_AGENT_ALLOW_DOMAINS), host).toBe(true);
+    }
+    // npm's tarballs come from the registry host itself: no second npmjs.com name is needed, and no wildcard for it exists.
+    expect(DEFAULT_AGENT_ALLOW_DOMAINS.filter((entry) => entry.includes("npmjs.org"))).toEqual(["registry.npmjs.org"]);
   });
 });

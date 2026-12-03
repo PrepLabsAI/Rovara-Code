@@ -1,8 +1,8 @@
 // Private packages P2a (owner decision 254zzz434, PRIVATE-PACKAGES-PLAN-CHECK-OPUS (c), P2-PLAN): the INSTALL CONTAINER.
 //
 // ONE Rovara-owned step of the worker's preparation, after the clone and the meta repository and BEFORE any devcontainer, test service, setup or readiness command or sandbox of the workspace:
-//   for each repository whose lockfile or `.npmrc` names the company's package registry (GitHub Packages), run the IMAGE's npm or yarn 1 (scripts off) in a throw-away container on its own walled `rvbp` bridge, with the company's
-//   token in a file on the host tmpfs `/run/rovara-install/<operation>/` (mounted read-only into that container only), and the node_modules written into the repository and the tarballs into `<workspace>/.agentx-pkgcache`.
+//   for each repository whose lockfile or `.npmrc` names a registry the company holds a package token for (GitHub Packages; npmjs.com through a scope the company holds there), run the IMAGE's npm or yarn 1 (scripts off) in a throw-away container on its own walled `rvbp` bridge, with the company's
+//   token in a file on the host tmpfs `/run/rovara-install/<operation>/` (mounted read-only into that container only; ONE token per host, each written as that host's own `_authToken` line, so a token is only ever sent to its host), and the node_modules written into the repository and the tarballs into `<workspace>/.agentx-pkgcache`.
 // The token then goes: the file and its folder are removed and their absence is asserted, the workspace is scanned for the token (every spelling, and by hash for every token ever issued for it), and only then may any sandbox start
 // (`assertNoInstallSecrets` is called by every start path). The project's own commands never see the token; they reinstall from the cache, offline (package-cache.ts).
 //
@@ -11,11 +11,11 @@
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
-import { REGISTRY_TOKEN_MIN_LENGTH, agentXError, isPrivateRegistryHost, scrubRegistrySecrets, type PrepareRegistry, type RegistryCredential } from "@agentx/contracts";
+import { REGISTRY_TOKEN_MIN_LENGTH, agentXError, isPrivateRegistryHost, scrubRegistrySecrets, type PrepareRegistry, type PrivateRegistryHost, type RegistryCredential } from "@agentx/contracts";
 import { isSlotCollision } from "./setup-network.js";
 import {
-  GITHUB_PACKAGES_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrc, renderUserNpmrc, renderYarnrc, selectManager,
-  type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection,
+  GITHUB_PACKAGES_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrcFor, renderUserNpmrcFor, renderYarnrcFor, selectManager,
+  type HeldScopes, type HostAccess, type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection, type RoutedScopes,
 } from "./private-install-plan.js";
 import {
   INSTALL_LABEL, INSTALL_WORKSPACE_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installNameServers, installRepositoryKey,
@@ -77,7 +77,7 @@ export interface PrivateInstallInput {
   /** The canonical workspace root. */
   rootPath: string;
   repositories: ReadonlyArray<{ name: string; path: string }>;
-  /** The company's registries for the supported host (see `splitRegistries`); empty when the company holds no token. */
+  /** The company's registries for the supported hosts (see `splitRegistries`); empty when the company holds no token. */
   registries: readonly PrepareRegistry[];
   /** The broker could not read the company's package token settings for this start (`registriesWithheld`): the repository is recorded as not installed for that reason, not as "no token". */
   registriesWithheld?: true;
@@ -113,16 +113,38 @@ interface InstallJob {
   keptNpmrc?: string[];
   /** The repository has a `.yarnrc` (yarn 1 reads it from the project folder): an empty file covers it inside the container. */
   blankYarnrc?: true;
-  githubScopes: string[];
+  /** The scopes the repository's `.npmrc` routes to a host the company holds a token for, by host. */
+  routed: RoutedScopes;
+  /** The hosts whose tokens this repository's install needs: those it names and those its `.npmrc` routes to. */
+  hosts: PrivateRegistryHost[];
 }
 type Planned = { kind: "skip" } | { kind: "entry"; entry: PrivateInstallEntry } | { kind: "job"; job: InstallJob };
+
+interface Holding { host: PrivateRegistryHost; name: string; scopes: string[] }
+
+/** The company's registries grouped by host: ONE token is asked for per host (by the first registry name of that host), and its scopes are every scope set for it. */
+export function holdingsOf(registries: readonly PrepareRegistry[]): Holding[] {
+  const byHost = new Map<PrivateRegistryHost, Holding>();
+  for (const registry of registries) {
+    let host: string;
+    try { host = new URL(registry.url).hostname.toLowerCase(); } catch { continue; }
+    if (!isPrivateRegistryHost(host)) continue;
+    const holding = byHost.get(host) ?? { host, name: registry.name, scopes: [] };
+    if (registry.scope !== undefined && !holding.scopes.includes(registry.scope)) holding.scopes.push(registry.scope);
+    byHost.set(host, holding);
+  }
+  return [...byHost.values()].sort((left, right) => (left.host < right.host ? -1 : left.host > right.host ? 1 : 0));
+}
+
+const heldOf = (holdings: readonly Holding[]): HeldScopes => Object.fromEntries(holdings.map((holding) => [holding.host, holding.scopes]));
 
 interface Context {
   input: PrivateInstallInput;
   options: PrivateInstallOptions;
   root: string;
   environment: NodeJS.ProcessEnv;
-  companyScopes: string[];
+  /** What the company holds, one per host in host order: the registry name its token is asked for by, and the scopes set for it. */
+  holdings: Holding[];
   now: () => number;
   log: (event: Record<string, unknown>) => void;
 }
@@ -135,7 +157,7 @@ const contained = (root: string, path: string): string | undefined => {
 
 const entryOf = (repo: string, inspected: RepositoryInspection | undefined, outcome: PrivateInstallOutcome, detail?: string): PrivateInstallEntry => {
   const manager: PrivateInstallEntry["manager"] = inspected?.lockfiles.length === 1 ? inspected.lockfiles[0]! : "unknown";
-  return { repo, host: GITHUB_PACKAGES_HOST, manager, ...(inspected?.lockfileSha256 === undefined ? {} : { lockfileSha256: inspected.lockfileSha256 }), outcome, ...(detail === undefined ? {} : { detail }) };
+  return { repo, host: inspected?.hosts[0] ?? GITHUB_PACKAGES_HOST, manager, ...(inspected?.lockfileSha256 === undefined ? {} : { lockfileSha256: inspected.lockfileSha256 }), outcome, ...(detail === undefined ? {} : { detail }) };
 };
 
 async function alreadyInstalled(ctx: Context, repo: string, directory: string, inspected: RepositoryInspection): Promise<PrivateInstallEntry | undefined> {
@@ -148,29 +170,35 @@ async function alreadyInstalled(ctx: Context, repo: string, directory: string, i
 /** The refusal that does not need a token, in the plan's order; undefined when the repository can join the install set. */
 function refusalFor(ctx: Context, inspected: RepositoryInspection): { outcome: PrivateInstallOutcome; detail?: string } | undefined {
   if (ctx.input.registries.length === 0) return { outcome: ctx.input.registriesWithheld === true ? "untested_withheld" : "untested_missing" };
+  // A host the repository names that the company holds no token for (GitHub Packages named, a token held for npmjs.com only).
+  if (inspected.hosts.some((host) => !ctx.holdings.some((holding) => holding.host === host))) return { outcome: "untested_missing" };
   if (ctx.input.hasDevcontainer) return { outcome: "refused_devcontainer" };
   if (ctx.environment["AGENTX_RUNTIME"] !== "ec2" || ctx.options.image === undefined || ctx.options.image === "") return { outcome: "refused_not_ec2" };
   if (inspected.npmrc.kind === "other") return { outcome: "refused_npmrc_key", detail: "(not a regular file)" };
   return undefined;
 }
 
+const hostsOfJob = (inspected: RepositoryInspection, routed: RoutedScopes | undefined): PrivateRegistryHost[] => [...new Set([...inspected.hosts, ...(Object.keys(routed ?? {}) as PrivateRegistryHost[])])].sort();
+
 async function planRepository(ctx: Context, repository: { name: string; path: string }): Promise<Planned> {
   const directory = contained(ctx.root, repository.path);
   if (directory === undefined) return { kind: "skip" };
   let inspected: RepositoryInspection;
-  try { inspected = await inspectRepository(directory); } catch { return { kind: "skip" }; }
+  try { inspected = await inspectRepository(directory, heldOf(ctx.holdings)); } catch { return { kind: "skip" }; }
   if (!inspected.namesHost) return { kind: "skip" };
   const refused = refusalFor(ctx, inspected);
   if (refused !== undefined) return { kind: "entry", entry: entryOf(repository.name, inspected, refused.outcome, refused.detail) };
   const selection = selectManager(inspected.lockfiles);
   if (!selection.ok) return { kind: "entry", entry: entryOf(repository.name, inspected, selection.outcome) };
   if (selection.manager === "yarn1" && inspected.yarnrc.kind === "other") return { kind: "entry", entry: entryOf(repository.name, inspected, "refused_npmrc_key", "(.yarnrc is not a regular file)") };
-  const reading = inspected.npmrc.kind === "file" ? parseNpmrc(inspected.npmrc.text, ctx.companyScopes) : undefined;
+  const reading = inspected.npmrc.kind === "file" ? parseNpmrc(inspected.npmrc.text, heldOf(ctx.holdings)) : undefined;
   if (reading?.ok === false) return { kind: "entry", entry: entryOf(repository.name, inspected, "refused_npmrc_key", reading.key) };
+  const hosts = hostsOfJob(inspected, reading?.routed);
+  if (hosts.some((host) => !ctx.holdings.some((holding) => holding.host === host))) return { kind: "entry", entry: entryOf(repository.name, inspected, "untested_missing") };
   const earlier = await alreadyInstalled(ctx, repository.name, directory, inspected);
   if (earlier !== undefined) return { kind: "entry", entry: earlier };
   const entry = entryOf(repository.name, inspected, "installed");
-  return { kind: "job", job: { repo: repository.name, directory, manager: selection.manager, entry, githubScopes: reading?.githubScopes ?? [], ...(reading === undefined ? {} : { keptNpmrc: reading.kept }), ...(selection.manager === "yarn1" && inspected.yarnrc.kind === "file" ? { blankYarnrc: true as const } : {}) } };
+  return { kind: "job", job: { repo: repository.name, directory, manager: selection.manager, entry, routed: reading?.routed ?? {}, hosts, ...(reading === undefined ? {} : { keptNpmrc: reading.kept }), ...(selection.manager === "yarn1" && inspected.yarnrc.kind === "file" ? { blankYarnrc: true as const } : {}) } };
 }
 
 // ---- the run
@@ -183,9 +211,9 @@ async function assertNoLiveSandboxes(docker: DockerCli, workspace: string): Prom
   if (listed.exitCode !== 0 || listed.stdout.trim() !== "") throw agentXError("RUNTIME_UNAVAILABLE", "Rovara did not install private packages because a sandbox of this workspace is already running");
 }
 
-async function fetchToken(ctx: Context): Promise<{ token: string } | { outcome: PrivateInstallOutcome }> {
+async function fetchToken(ctx: Context, holding: Holding): Promise<{ token: string } | { outcome: PrivateInstallOutcome }> {
   let credential: RegistryCredential;
-  try { credential = await ctx.options.provider(ctx.input.registries[0]!.name); } catch { return { outcome: "failed_token_unavailable" }; }
+  try { credential = await ctx.options.provider(holding.name); } catch { return { outcome: "failed_token_unavailable" }; }
   const expired = credential.expiresAt !== undefined && Date.parse(credential.expiresAt) <= ctx.now();
   if (!SAFE_TOKEN.test(credential.token) || credential.token.length < REGISTRY_TOKEN_MIN_LENGTH || expired) return { outcome: "refused_unsafe_token" };
   return { token: credential.token };
@@ -193,7 +221,8 @@ async function fetchToken(ctx: Context): Promise<{ token: string } | { outcome: 
 
 interface RunState {
   ctx: Context;
-  token: string;
+  /** Every token of this step (one per host): scrubbed from the output, recorded, and looked for in the workspace. */
+  tokens: string[];
   workspace: string;
   deadline: number;
   sleep: (ms: number) => Promise<void>;
@@ -230,11 +259,11 @@ async function runOnce(state: RunState, args: string[]): Promise<InstallRunResul
   if (left <= 0) return { exitCode: null, stdout: "", stderr: "", timedOut: true };
   const result = await state.ctx.options.docker.run(args, { timeoutMs: left }).catch(() => ({ exitCode: -1, stdout: "", stderr: "", timedOut: false }));
   // The output is scrubbed for the token in memory before ANYTHING else reads it.
-  const scrub = (text: string): string => scrubRegistrySecrets(text, [state.token]);
+  const scrub = (text: string): string => scrubRegistrySecrets(text, state.tokens);
   return { exitCode: result.exitCode, stdout: scrub(result.stdout), stderr: scrub(result.stderr), timedOut: result.timedOut === true };
 }
 
-async function runJob(state: RunState, job: InstallJob, directory: InstallDirectory): Promise<PrivateInstallOutcome> {
+async function runJob(state: RunState, job: InstallJob, directory: InstallDirectory, access: readonly HostAccess[]): Promise<PrivateInstallOutcome> {
   const { ctx } = state;
   const input: InstallContainerInput = {
     operationId: ctx.options.operationId, repository: job.repo, workspace: state.workspace, image: ctx.options.image!, rootPath: ctx.root, repositoryDirectory: job.directory, manager: job.manager, secretsDirectory: directory.directory,
@@ -249,7 +278,7 @@ async function runJob(state: RunState, job: InstallJob, directory: InstallDirect
     // A container of this name left by a crashed or earlier run of the same operation would make `docker run` fail on the name: it is removed first, and one that cannot be confirmed gone stops the step like any other.
     if (!await removeContainer(ctx.options.docker, name)) throw new RegistryTokenLeakError("Rovara could not confirm that an earlier package install container was gone, so the workspace was set aside and will be set up again from a fresh clone");
     const result = await runOnce(state, args);
-    outcome = classifyInstallOutput(result);
+    outcome = classifyInstallOutput(result, access.map((entry) => entry.host));
     // A stop that did not stop: the container may still hold the token and write the workspace.
     if (!await removeContainer(ctx.options.docker, name)) throw new RegistryTokenLeakError("Rovara could not confirm that the package install container stopped, so the workspace was set aside and will be set up again from a fresh clone");
     if (!isRetryable(outcome) || attempt === 1) break;
@@ -258,15 +287,18 @@ async function runJob(state: RunState, job: InstallJob, directory: InstallDirect
   return outcome;
 }
 
-/** The token files: the npm userconfig, the yarn rc, an empty global config, and for a repository with an `.npmrc` its derived copy. */
-async function writeTokenFiles(directory: InstallDirectory, jobs: readonly InstallJob[], scopes: readonly string[], token: string, operationId: string): Promise<void> {
-  await directory.write("npmrc", renderUserNpmrc(scopes, token));
-  await directory.write("yarnrc", renderYarnrc(scopes, token));
+/** The token files: the npm userconfig, the yarn rc, an empty global config, and for a repository with an `.npmrc` its derived copy (with the hosts that repository's install needs). */
+async function writeTokenFiles(directory: InstallDirectory, jobs: readonly InstallJob[], access: readonly HostAccess[], operationId: string): Promise<void> {
+  await directory.write("npmrc", renderUserNpmrcFor(access));
+  await directory.write("yarnrc", renderYarnrcFor(access));
   await directory.write("empty", "");
   for (const job of jobs) {
-    if (job.keptNpmrc !== undefined) await directory.write(`${installRepositoryKey(operationId, job.repo)}.npmrc`, renderDerivedNpmrc(job.keptNpmrc, scopes, token));
+    if (job.keptNpmrc !== undefined) await directory.write(`${installRepositoryKey(operationId, job.repo)}.npmrc`, renderDerivedNpmrcFor(job.keptNpmrc, accessOf(access, job)));
   }
 }
+
+/** The hosts one repository's install needs, out of the step's. */
+const accessOf = (access: readonly HostAccess[], job: InstallJob): HostAccess[] => access.filter((entry) => job.hosts.includes(entry.host));
 
 /** The cache folders, real directories of the worker's with a `.gitignore` of `*` (a link or file a task left in their place is removed first, never followed). */
 async function prepareCache(root: string, managers: ReadonlySet<InstallManager>): Promise<void> {
@@ -280,7 +312,7 @@ async function prepareCache(root: string, managers: ReadonlySet<InstallManager>)
 
 const asError = (value: unknown): Error => (value instanceof Error ? value : new Error("the package install failed"));
 
-async function executeJobs(state: RunState, jobs: readonly InstallJob[], scopes: readonly string[]): Promise<PrivateInstallEntry[]> {
+async function executeJobs(state: RunState, jobs: readonly InstallJob[], access: readonly HostAccess[]): Promise<PrivateInstallEntry[]> {
   const { ctx } = state;
   const secretsRoot = ctx.options.secretsRoot ?? INSTALL_SECRETS_ROOT;
   const docker = ctx.options.docker;
@@ -291,9 +323,9 @@ async function executeJobs(state: RunState, jobs: readonly InstallJob[], scopes:
   try {
     await prepareCache(ctx.root, new Set(jobs.map((job) => job.manager)));
     directory = await openInstallDirectory(secretsRoot, ctx.options.operationId);
-    await writeTokenFiles(directory, jobs, scopes, state.token, ctx.options.operationId);
+    await writeTokenFiles(directory, jobs, access, ctx.options.operationId);
     network = await createNetwork(docker, ctx.options.operationId, state.workspace);
-    for (const job of jobs) results.push({ ...job.entry, outcome: await runJob(state, job, directory) });
+    for (const job of jobs) results.push({ ...job.entry, outcome: await runJob(state, job, directory, accessOf(access, job)) });
   } catch (error) {
     failure = error;
   }
@@ -317,31 +349,54 @@ async function assertRepositoriesUntouched(root: string, jobs: readonly InstallJ
   }
 }
 
-async function scanWorkspace(root: string, token: string, issued: readonly IssuedTokenRecord[], sinceMs: number): Promise<void> {
-  if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [token], issued, changedSinceMs: sinceMs })) throw new RegistryTokenLeakError();
+async function scanWorkspace(root: string, tokens: readonly string[], issued: readonly IssuedTokenRecord[], sinceMs: number): Promise<void> {
+  if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: tokens, issued, changedSinceMs: sinceMs })) throw new RegistryTokenLeakError();
 }
+
+/**
+ * One token per host the repositories need, asked for once each. A repository whose host's token cannot be had is recorded with that reason (`refused`); the others (`runnable`) go on.
+ */
+async function fetchTokens(ctx: Context, jobs: readonly InstallJob[]): Promise<{ tokens: Map<PrivateRegistryHost, string>; runnable: InstallJob[]; refused: PrivateInstallEntry[] }> {
+  const tokens = new Map<PrivateRegistryHost, string>();
+  const failed = new Map<PrivateRegistryHost, PrivateInstallOutcome>();
+  for (const holding of ctx.holdings.filter((candidate) => jobs.some((job) => job.hosts.includes(candidate.host)))) {
+    const fetched = await fetchToken(ctx, holding);
+    if ("outcome" in fetched) failed.set(holding.host, fetched.outcome); else tokens.set(holding.host, fetched.token);
+  }
+  const runnable: InstallJob[] = [], refused: PrivateInstallEntry[] = [];
+  for (const job of jobs) {
+    const host = job.hosts.find((candidate) => failed.has(candidate));
+    if (host === undefined) runnable.push(job); else refused.push({ ...job.entry, outcome: failed.get(host)! });
+  }
+  return { tokens, runnable, refused };
+}
+
+/** What the run writes per host: the scopes routed to it (the company's, and those the repositories' `.npmrc` files route) and its token, for the hosts the runnable repositories need. */
+const accessFor = (holdings: readonly Holding[], jobs: readonly InstallJob[], tokens: ReadonlyMap<PrivateRegistryHost, string>): HostAccess[] => holdings.filter((holding) => jobs.some((job) => job.hosts.includes(holding.host))).map((holding) => ({
+  host: holding.host, token: tokens.get(holding.host)!, scopes: [...new Set([...holding.scopes, ...jobs.flatMap((job) => job.routed[holding.host] ?? [])])],
+}));
 
 async function installAll(ctx: Context, jobs: readonly InstallJob[]): Promise<PrivateInstallEntry[]> {
   const { options } = ctx;
   const workspace = workspaceKey(ctx.root);
   await assertNoLiveSandboxes(options.docker, workspace);
   try { await (options.assertTmpfs ?? assertSecureInstallTmpfs)(options.secretsRoot ?? INSTALL_SECRETS_ROOT); } catch { return refusedAll(jobs, "refused_no_secure_tmpfs"); }
-  const fetched = await fetchToken(ctx);
-  if ("outcome" in fetched) return refusedAll(jobs, fetched.outcome);
+  const { tokens, runnable, refused } = await fetchTokens(ctx, jobs);
+  if (runnable.length === 0) return refused;
+  const secrets = [...tokens.values()];
   const issued = await readIssuedTokens(ctx.root);
-  await recordIssuedTokens(ctx.root, [fetched.token]);
+  await recordIssuedTokens(ctx.root, secrets);
   const startedAt = ctx.now();
   const before = await gitStates(ctx.root);
   const state: RunState = {
-    ctx, token: fetched.token, workspace, deadline: startedAt + STEP_INSTALL_MS, sleep: options.sleep ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms); })),
+    ctx, tokens: secrets, workspace, deadline: startedAt + STEP_INSTALL_MS, sleep: options.sleep ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms); })),
     nameServers: options.nameServers ?? await workerNameServers(),
   };
-  const scopes = [...new Set([...ctx.companyScopes, ...jobs.flatMap((job) => job.githubScopes)])];
-  const results = await executeJobs(state, jobs, scopes);
-  await assertRepositoriesUntouched(ctx.root, jobs, before);
-  await scanWorkspace(ctx.root, fetched.token, issued, startedAt - 2_000);
+  const results = await executeJobs(state, runnable, accessFor(ctx.holdings, runnable, tokens));
+  await assertRepositoriesUntouched(ctx.root, runnable, before);
+  await scanWorkspace(ctx.root, secrets, issued, startedAt - 2_000);
   if (results.some((entry) => entry.outcome === "installed")) await writeFile(join(ctx.root, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER), "installed\n");
-  return results;
+  return [...refused, ...results];
 }
 
 /**
@@ -352,7 +407,7 @@ export async function runPrivateInstallStep(input: PrivateInstallInput): Promise
   if (options === undefined || !privateInstallApplies(input.readOnly, options)) return {};
   const environment = options.environment ?? process.env;
   const log = options.log ?? ((event: Record<string, unknown>) => { console.log(JSON.stringify({ component: "worker", ...event })); });
-  const ctx: Context = { input, options, root: resolve(input.rootPath), environment, companyScopes: [...new Set(input.registries.flatMap((registry) => (registry.scope === undefined ? [] : [registry.scope])))], now: options.now ?? Date.now, log };
+  const ctx: Context = { input, options, root: resolve(input.rootPath), environment, holdings: holdingsOf(input.registries), now: options.now ?? Date.now, log };
   const entries: PrivateInstallEntry[] = [];
   const jobs: InstallJob[] = [];
   for (const repository of input.repositories) {

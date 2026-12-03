@@ -3,8 +3,12 @@
 //   - the SCOPES: one live call to GitHub's API with the token; only the `x-oauth-scopes` header is read (the body is dropped unread, nothing is logged). The token is accepted ONLY when its scopes are
 //     `read:packages` (required), with at most the harmless reads `read:org`, `read:user` and `user:email` beside it (owner/Opus review of P1b; GitHub's docs: read:packages alone installs a private repository's packages): a token that can write or delete packages, or reach code (`repo`), could publish into the company's private scope from a package script, so the allowed access is the one that
 //     makes the allow-listed host safe. A 401 is "GitHub did not accept this token"; anything else (no answer, a 5xx, a rate limit) is "could not check", and nothing is saved on an unchecked token.
+//   - npmjs.com (`registry.npmjs.org`): the SHAPE only (`npm_` and 36 or more base62 characters). npm gives a token no call that tells its own access (the token list needs a login session, not the token), so there
+//     is no live check and no scope rule here; the words ask for a read-only granular token, and a token the registry does not accept is found at the first install (`untested_refused`).
 // The probe is injected (a fake GitHub in tests). Nothing here puts the token in an error, a log line or a return value.
 import { COMPANY_REGISTRY_WORDS, GITHUB_PACKAGES_ALLOWED_EXTRA_SCOPES, GITHUB_PACKAGES_READ_SCOPE, PRIVATE_REGISTRY_HOSTS, REGISTRY_TOKEN_MAX_LENGTH, REGISTRY_TOKEN_MIN_LENGTH, type PrivateRegistryHost } from "@agentx/contracts";
+
+const NPMJS_HOST: PrivateRegistryHost = "registry.npmjs.org";
 
 export type RegistryTokenRefusal = "shape" | "fine_grained" | "scopes_too_broad" | "scopes_missing" | "rejected" | "unchecked";
 export type RegistryTokenVerdict = { ok: true } | { ok: false; reason: RegistryTokenRefusal; message: string };
@@ -25,12 +29,12 @@ const MESSAGES: Record<RegistryTokenRefusal, string> = {
   rejected: COMPANY_REGISTRY_WORDS.tokenRejected,
   unchecked: COMPANY_REGISTRY_WORDS.unchecked,
 };
-const refuse = (reason: RegistryTokenRefusal): RegistryTokenVerdict => ({ ok: false, reason, message: MESSAGES[reason] });
+const refuse = (reason: RegistryTokenRefusal, host?: PrivateRegistryHost): RegistryTokenVerdict => ({ ok: false, reason, message: reason === "shape" && host === NPMJS_HOST ? COMPANY_REGISTRY_WORDS.tokenShapeNpm : MESSAGES[reason] });
 
 /** The shape rule alone (no network): the host's token prefix and the printable, bounded characters of a token. */
 export function checkRegistryTokenShape(host: PrivateRegistryHost, token: string): RegistryTokenVerdict {
-  if (token.startsWith("github_pat_")) return refuse("fine_grained");
-  if (!token.startsWith(PRIVATE_REGISTRY_HOSTS[host].tokenPrefix) || token.length < REGISTRY_TOKEN_MIN_LENGTH || token.length > REGISTRY_TOKEN_MAX_LENGTH || !PRINTABLE.test(token)) return refuse("shape");
+  if (host !== NPMJS_HOST && token.startsWith("github_pat_")) return refuse("fine_grained");
+  if (!token.startsWith(PRIVATE_REGISTRY_HOSTS[host].tokenPrefix) || token.length < REGISTRY_TOKEN_MIN_LENGTH || token.length > REGISTRY_TOKEN_MAX_LENGTH || !PRINTABLE.test(token) || !PRIVATE_REGISTRY_HOSTS[host].tokenShape.test(token)) return refuse("shape", host);
   return { ok: true };
 }
 
@@ -43,6 +47,7 @@ export function parseOAuthScopes(header: string): string[] {
 export async function checkRegistryToken(input: { host: PrivateRegistryHost; token: string; probe: GithubScopeProbe }): Promise<RegistryTokenVerdict> {
   const shape = checkRegistryTokenShape(input.host, input.token);
   if (!shape.ok) return shape;
+  if (input.host === NPMJS_HOST) return { ok: true };
   let answer: GithubScopeAnswer;
   try { answer = await input.probe(input.token); } catch { return refuse("unchecked"); }
   if (answer.status === 401) return refuse("rejected");

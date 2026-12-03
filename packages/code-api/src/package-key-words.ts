@@ -11,13 +11,14 @@ const SCOPES_NAMED = 2;
 const SCOPE_NAMED_MAX = 24;
 const REGISTRY_NAMED_MAX = 63;
 const GITHUB_PACKAGES = "npm.pkg.github.com";
+const NPMJS = "registry.npmjs.org";
 const GENERIC_REGISTRY = "a private registry";
 const SCOPE_NAME = /^@[a-z0-9][a-z0-9._-]{0,63}$/u;
 const HOST_NAME = /^[a-z0-9][a-z0-9.-]*$/u;
 /** The registry's plain name for the words; any other host is named as it is, unless it is too long or not a host name (then it is "a private registry"). */
-export const packageRegistryName = (host: string | undefined): string => (host === GITHUB_PACKAGES ? "GitHub Packages" : host !== undefined && host.length <= REGISTRY_NAMED_MAX && HOST_NAME.test(host) ? host : GENERIC_REGISTRY);
-/** Whether the Cloud page may offer its GitHub token form for this host (the only registry Rovara stores a token for). */
-export const storesPackageToken = (host: string | undefined): boolean => host === GITHUB_PACKAGES;
+export const packageRegistryName = (host: string | undefined): string => (host === GITHUB_PACKAGES ? "GitHub Packages" : host === NPMJS ? "npmjs.com" : host !== undefined && host.length <= REGISTRY_NAMED_MAX && HOST_NAME.test(host) ? host : GENERIC_REGISTRY);
+/** Whether the Cloud page may offer its token form for this host (the registries Rovara stores a token for: GitHub Packages and npmjs.com). */
+export const storesPackageToken = (host: string | undefined): boolean => host === GITHUB_PACKAGES || host === NPMJS;
 function scopesNamed(scopes: readonly string[]): string {
   const valid = scopes.filter((scope) => SCOPE_NAME.test(scope));
   const short = valid.filter((scope) => scope.length <= SCOPE_NAMED_MAX).slice(0, SCOPES_NAMED);

@@ -71,6 +71,8 @@ describe("a package-token ask never trips a broker limit or the redactor", () =>
   it("the pending line and the one registry Rovara stores a token for", () => {
     expect(pendingTokenWords("npm.pkg.github.com")).toBe("Pending: package token (GitHub Packages)");
     expect(pendingTokenWords(undefined)).toBe("Pending: package token (a private registry)");
-    expect([storesPackageToken("npm.pkg.github.com"), storesPackageToken("npm.corp.example.com"), storesPackageToken(undefined)]).toEqual([true, false, false]);
+    expect([storesPackageToken("npm.pkg.github.com"), storesPackageToken("registry.npmjs.org"), storesPackageToken("npm.corp.example.com"), storesPackageToken(undefined)]).toEqual([true, true, false, false]);
+    expect(pendingTokenWords("registry.npmjs.org")).toBe("Pending: package token (npmjs.com)");
+    expect(packageRegistryName("registry.npmjs.org")).toBe("npmjs.com");
   });
 });
