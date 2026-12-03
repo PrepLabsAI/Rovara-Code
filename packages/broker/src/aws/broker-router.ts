@@ -30,6 +30,9 @@ import { handleLinearAppWebhook, LINEAR_WEBHOOK_PATH, linearWebhookResponse } fr
 import { issueRuntimeInstallChallenge, registerRuntimeInstallation, type RuntimeInstallationDependencies } from "./runtime-installation.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { isSlackChatGptCommandEvent, isSlackChatGptFinishEvent } from "./slack-chatgpt.js";
+import { companyRecordName } from "./company-details-routes.js";
+import { isSlackChannelSharedEvent, SlackChannelSharedEventSchema } from "./slack-channel-shared.js";
+import { pauseUnconfirmedSharedLink } from "./slack-channel-link.js";
 import { handleSlackWorkspaceRemoved } from "./slack-company-install.js";
 import { answerSlackLinkNotice, answerSlackOutsiderNotice, isSlackLinkNoticeEvent, isSlackOutsiderNoticeEvent } from "./slack-company-wiring.js";
 import { answerSlackTaskAction, isSlackTaskActionEvent } from "./slack-core-task-action.js";
@@ -141,6 +144,23 @@ async function handleSlackWorkspaceRemovedEvent(dependencies: AwsBrokerDependenc
   } catch { return json({ outcome: "failed" }, "slack-workspace", 500); }
 }
 
+/** The Rovara company's display name from the sign-in table's company record, for the outsider's reply; none where there is no sign-in table, no record or one that does not read. */
+function companyNameReader(dependencies: AwsBrokerDependencies): { companyName?: (companyId: string) => Promise<string | undefined> } {
+  const signInTableName = dependencies.developer?.signInTableName;
+  if (signInTableName === undefined) return {};
+  return { companyName: async (companyId) => (await companyRecordName({ documentClient: dependencies.documentClient, signInTableName }, companyId)) ?? undefined };
+}
+
+/** Shared Slack channels: the Slack ingress's verified `channel_shared`. A linked channel not yet confirmed as shared is paused (pauseUnconfirmedSharedLink); a failure answers 500 so Slack retries the event. */
+async function handleSlackChannelSharedEvent(dependencies: AwsBrokerDependencies, event: unknown): Promise<BrokerHttpResponse> {
+  const parsed = SlackChannelSharedEventSchema.safeParse(event);
+  if (!parsed.success) return json({ outcome: "refused" }, "slack-channel-shared", 400);
+  try {
+    const outcome = await pauseUnconfirmedSharedLink({ documentClient: dependencies.documentClient, tableName: dependencies.tableName, now: Date.now, log: dependencies.slackChannels?.log ?? (() => undefined) }, parsed.data);
+    return json({ outcome }, "slack-channel-shared");
+  } catch { return json({ outcome: "failed" }, "slack-channel-shared", 500); }
+}
+
 async function handleSlackRovaraEvent(dependencies: AwsBrokerDependencies, event: unknown): Promise<BrokerHttpResponse> {
   const parsed = SlackRovaraEventSchema.safeParse(event);
   if (!parsed.success) return json({ error: "invalid_request" }, "slack-rovara", 400);
@@ -199,7 +219,8 @@ export async function dispatchCoreAndOperatorEvent(
 ): Promise<BrokerHttpResponse | undefined> {
   if (core !== undefined && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined)) return handleCoreEngineEvent(core, event, context, hooks.logStderr);
   if (dependencies.workspaces !== undefined && isSlackLinkNoticeEvent(event)) return json(await answerSlackLinkNotice(dependencies, event), "slack-link-notice");
-  if (dependencies.workspaces !== undefined && isSlackOutsiderNoticeEvent(event)) return json(await answerSlackOutsiderNotice(dependencies, event), "slack-outsider-notice");
+  if (dependencies.workspaces !== undefined && isSlackOutsiderNoticeEvent(event)) return json(await answerSlackOutsiderNotice({ workspaces: dependencies.workspaces, ...companyNameReader(dependencies) }, event), "slack-outsider-notice");
+  if (isSlackChannelSharedEvent(event)) return handleSlackChannelSharedEvent(dependencies, event);
   if (isAdminChangePressEvent(event)) return handleAdminChangePress();
   if (isSlackWorkspaceOperatorEvent(event)) return handleSlackWorkspaceOperator(dependencies, event);
   if (isSlackWorkspaceRemovedEvent(event)) return handleSlackWorkspaceRemovedEvent(dependencies, event);

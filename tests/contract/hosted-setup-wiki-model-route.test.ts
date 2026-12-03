@@ -149,7 +149,7 @@ for (const mode of ["WIKI_BUILD"] as const) {
   it(`${mode} ends before another model call when the next turn no longer fits`, async () => {
     const t = await world(mode, "bridge", { alias: "zai.glm-5", catalog: "zai.glm-5", api: "anthropic-messages" }, true);
     const result = await t.run(); expect(t.outbound).toHaveLength(1);
-    expect(JSON.stringify({ result, bodies: t.bodies })).toContain("budget_used");
+    expect(JSON.stringify({ result, bodies: t.bodies })).toContain("page_too_large");
   });
   it.each(["capability", "stale-fence", "wrong-company"])(`${mode} refuses %s access before allocation`, async denial => {
     const t = await world(mode, "bridge", { alias: "zai.glm-5", catalog: "zai.glm-5", api: "anthropic-messages" });

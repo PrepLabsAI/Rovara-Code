@@ -14,6 +14,8 @@ export interface ChannelBindingDeps {
 /** The binding of one space, or undefined when it is not bound. A stored row that does not read is an error (a corrupt row is not "unbound"). */
 export async function readChannelBinding(deps: Pick<ChannelBindingDeps, "store" | "orgId">, ref: ChannelSpaceRef): Promise<ChannelBinding | undefined> {
   const item = await deps.store.get(orgChannelBindingKey(deps.orgId, ref));
+  // A link paused because its channel became shared after it was linked (`pausedAt`, slack-channel-link.ts) serves nothing until an owner or admin confirms it again: no work, no reply.
+  if (item !== undefined && typeof item["pausedAt"] === "string") return undefined;
   return readChannelBindingItem(ref, item);
 }
 

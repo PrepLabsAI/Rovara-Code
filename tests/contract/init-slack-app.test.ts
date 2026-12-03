@@ -61,6 +61,11 @@ describe("Slack app manifest", () => {
     expect(SIGN_IN_BOT_SCOPES).toEqual(["channels:read", "groups:read", "im:write", "users:read", "users:read.email"]);
   });
 
+  it("subscribes to channel_shared, so a linked channel that becomes shared is paused until an owner or admin confirms it again", () => {
+    const events = slackAppManifest({ appName: "AgentX", eventsUrl: EVENTS, interactivityUrl: INTERACTIONS, signInCallbackUrl: SIGNIN }).settings.event_subscriptions!.bot_events;
+    expect(events).toEqual(["app_mention", "channel_shared", "message.channels", "message.groups"]);
+  });
+
   it("derives a valid bot display name from any app name", () => {
     expect(slackBotDisplayName("AgentX Staging!")).toBe("agentx-staging");
     expect(slackBotDisplayName("***")).toBe("agentx");

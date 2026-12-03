@@ -185,6 +185,20 @@ export function createPurposeCaps(companyCaps: CapsSource, monthFor: (company: C
   };
 }
 
+/**
+ * Who serves a call by the company's saved source (agent-ai.ts resolveAgentSource): `rovara` (company-billed Rovara AI), `own` (the company's own account of this path's provider, checked next) or `pause`.
+ * Read on the Anthropic path, and on the learning flavor's OpenAI path: that path serves only a company that SELECTED its own OpenAI key (a connected key alone, or a client that picks the wrong path,
+ * never moves a company that chose another source onto it). Gemini, Vertex and the answers flavor's OpenAI path keep their own rule (their connection alone).
+ */
+async function sourceServing(rovaraDefault: RovaraDefaultOptions | undefined, keys: LearningKeySource, provider: "anthropic" | "gemini" | "vertex" | "openai", purpose: CompanyKeyFlavor["purpose"], claims: { iss: string; cid: string }, signal: AbortSignal | undefined): Promise<"rovara" | "own" | "pause"> {
+  const checked = provider === "anthropic" || (provider === "openai" && purpose === "learning");
+  if (!checked || rovaraDefault === undefined) return "own";
+  const resolved = await resolveAgentSource({ sources: rovaraDefault.sources, keys }, claims.iss, claims.cid, signal);
+  if (provider === "openai") return resolved.source === "openai_key" ? "own" : "pause";
+  if (resolved.source === "rovara") return agentSourceSwitchedOn("rovara", rovaraDefault.switchedOn ?? new Set<string>()) ? "rovara" : "pause";
+  return resolved.source === "anthropic_key" ? "own" : "pause";
+}
+
 export function createLearningRoutes(options: LearningRouteOptions): LearningRouteFactory & { caps: CapsSource } {
   const ceiling = options.monthCeilingMicros ?? LEARNING_DEFAULT_MONTH_MICROS;
   if (!Number.isSafeInteger(ceiling) || ceiling < 1) throw new Error("invalid learning ceiling");
@@ -222,14 +236,9 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
             // The switch first: while it is off nothing else is read, held or sent.
             if (options.lessons !== undefined && (await options.lessons.isOn(claims.cid, signal)) !== true) return paused("lessons_off");
             const ai = options.rovaraDefault;
-            if (provider === "anthropic" && ai !== undefined) {
-              const resolved = await resolveAgentSource({ sources: ai.sources, keys: options.keys }, claims.iss, claims.cid, signal);
-              if (resolved.source === "rovara") {
-                if (!agentSourceSwitchedOn("rovara", ai.switchedOn ?? new Set<string>())) return paused("no_provider");
-                rovara = { ai: ai.ai, marker: `rovara-ai-${randomUUID()}` };
-              }
-              else if (resolved.source !== "anthropic_key") return paused("no_provider");
-            }
+            const serving = await sourceServing(options.rovaraDefault, options.keys, provider, flavor.purpose, claims, signal);
+            if (serving === "pause") return paused("no_provider");
+            if (serving === "rovara" && ai !== undefined) rovara = { ai: ai.ai, marker: `rovara-ai-${randomUUID()}` };
             // Connected FOR THIS provider: one account's key is never used on another provider's path.
             if (rovara === undefined) {
               if (options.keys.resolveForCharge !== undefined) {

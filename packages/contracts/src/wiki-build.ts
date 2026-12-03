@@ -35,9 +35,10 @@ export type WikiBuildLimitName = (typeof WIKI_BUILD_LIMIT_NAMES)[number];
 
 /**
  * `pages`: pages one run may write (W0's per-project page cap). `budgetCents`: the build's own hard cap (placeholder $25 until the first measured build). `wallClockMin`: the run's clock.
- * `pageReserveCents`: what one page is assumed to cost at most before it starts; a page starts only when spend + reserve fits under the cap.
+ * `pageReserveCents`: what one page is assumed to cost at most before it starts; a page starts only when spend + reserve fits under the cap, and the worker stops the page's session before a turn that could cross it.
+ * It is $3, not $1: the overview of a project with several repositories reads a lot of code (about 40 turns of ~76k tokens each, seen on a real project), and a $1 reserve ended every such run with no page written.
  */
-export const WIKI_BUILD_LIMITS_DEFAULT = { pages: 300, budgetCents: 2_500, wallClockMin: 180, pageReserveCents: 100 } as const satisfies Record<WikiBuildLimitName, number>;
+export const WIKI_BUILD_LIMITS_DEFAULT = { pages: 300, budgetCents: 2_500, wallClockMin: 180, pageReserveCents: 300 } as const satisfies Record<WikiBuildLimitName, number>;
 export const WIKI_BUILD_LIMITS_MAX = { pages: 300, budgetCents: 10_000, wallClockMin: 480, pageReserveCents: 500 } as const satisfies Record<WikiBuildLimitName, number>;
 /** The smallest page reserve a setting may give: a reserve of zero would let the last page start with nothing left. */
 export const WIKI_PAGE_RESERVE_MIN_CENTS = 10 as const;
@@ -177,12 +178,13 @@ export type WikiPageDraft = z.infer<typeof WikiPageDraftSchema>;
 // ---- how a run ends
 
 /**
- * `built`: every planned page was handed out. `budget_used`: the next page did not fit under the cap. `pages_used`: the page limit. `time_used`: the clock. `stopped_by_person`: Stop.
+ * `built`: every planned page was handed out. `budget_used`: the next page did not fit under the cap, or the gateway refused for a spent limit. `page_too_large`: ONE page needed more than its own reserve (`pageReserveCents`), so its
+ * session was stopped before it could cost more; the build cap itself is not used up, and a Continue tries that page once more and then skips it. `pages_used`: the page limit. `time_used`: the clock. `stopped_by_person`: Stop.
  * `needs_ai_key`: the company has no AI key connected (or the gateway refused for that reason). `repo_unreadable`: Rovara could not read a repository at its commit. `access_lost`: the person who
  * started it can no longer build the wiki (read again before every page). `infrastructure`: anything else. `code_moved`: the commit the run was pinned to is no longer on the default branch (it was rewritten), so the run could not read it; a new Build pins the current head. `upkeep_paused` (lead 4 N1): a NIGHTLY refresh the gateway refused at the project's upkeep limit; only an
  * unattended run ends with it.
  */
-export const WIKI_BUILD_END_WORDS = ["built", "budget_used", "pages_used", "time_used", "stopped_by_person", "needs_ai_key", "repo_unreadable", "access_lost", "infrastructure", "code_moved", "upkeep_paused"] as const;
+export const WIKI_BUILD_END_WORDS = ["built", "budget_used", "pages_used", "time_used", "stopped_by_person", "needs_ai_key", "repo_unreadable", "access_lost", "infrastructure", "code_moved", "upkeep_paused", "page_too_large"] as const;
 export const WikiBuildEndWordSchema = z.enum(WIKI_BUILD_END_WORDS);
 export type WikiBuildEndWord = z.infer<typeof WikiBuildEndWordSchema>;
 
@@ -197,6 +199,7 @@ export const WIKI_BUILD_WORDS = {
   raiseCap: "This wiki build used its own spending limit, and that limit cannot be changed from this page yet. The pages it finished are kept and can be read. Refresh now writes the pages that are missing.",
   built: "Wiki built.",
   budget_used: "The wiki build reached its spending limit. It kept the pages it finished.",
+  page_too_large: "One page needed more than its share of the build budget. Nothing was charged past it. The pages it finished are kept.",
   pages_used: "The wiki build reached its page limit. It kept the pages it finished.",
   time_used: "The wiki build ran out of time. It kept the pages it finished.",
   stopped_by_person: "The wiki build was stopped. It kept the pages it finished.",

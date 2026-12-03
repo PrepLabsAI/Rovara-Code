@@ -191,6 +191,7 @@ import { hostedStartRoute } from "../core/answers/model-start-router.js";
 import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
 import { companyEngineModelRoute, companyEngineModelStartCheck, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { companyRecordsGatewayFromEnvironment } from "../core-host/company-records-gateway.js";
+import { companyLearningProvider } from "../core-host/company-learning-source.js";
 import { createCompanyModelChoices, type OfferedModelsReader } from "../core-host/gateway-model-selection.js";
 import { RepositoryGrantService } from "../repository-access.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -931,7 +932,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const learningOf = (companyId: OrgId, settings: NonNullable<HostedLearningContext["settings"]>): CoreLessonsOptions["learning"] => {
     if (inputs.lessonsLearning === undefined || !switchCovers(lessonsSwitch.value, companyId)) return undefined;
     try {
-      const port = inputs.lessonsLearning(companyId, { settings });
+      // The company's saved AI choice picks the learning provider (an OpenAI-key company learns on its own OpenAI key); the gateway's company records are where that choice lives.
+      const port = inputs.lessonsLearning(companyId, { settings, ...(companyRecordsGateway === undefined ? {} : { source: companyLearningProvider(companyRecordsGateway) }) });
       // Said once per company build: a covered company with no port (no gateway settings, no task-token key, a SET learning model that is not Claude; DEC 254zzz58: never the agent model) learns nothing, and that is never silent.
       if (port === undefined) log({ event: "core_engine.lessons_learning_not_set_up", companyId });
       return port;

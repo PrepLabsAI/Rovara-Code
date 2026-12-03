@@ -87,7 +87,7 @@ export interface LinearTrackerAccess {
    * One issue by id, for the hosted doorbell: its team (Linear's word) and, when it asks for work now (the `label`, or assigned to this token's own account), the item with who made the latest such act, when, and the change it was.
    * `workspace` is stamped on the actor's account. Undefined: no such issue. Not part of the Tracker port: a company's access gives it, the neutral `askedFor` stays what a laptop polls with.
    */
-  askedIssue?: ((input: { issueId: string; label: string; workspace: string; signal: AbortSignal }) => Promise<{ teamId: string; item: TrackerAskedItem | undefined } | undefined>) | undefined;
+  askedIssue?: ((input: { issueId: string; label: string; workspace: string; signal: AbortSignal; /** The agent session an event named (@mention): its author is read back from Linear, never taken from the event. */ session?: string | undefined }) => Promise<{ teamId: string; item: TrackerAskedItem | undefined } | undefined>) | undefined;
   /**
    * One page (numbered from 1, at most 100) of an issue's comments, those created after `since` when given; `nextPage` when there are more. Fetch only. Absent: the adapter has no `comments`. Undefined: no such issue.
    */
