@@ -10,7 +10,7 @@ import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type CatalogEndpointConnection, type CatalogEndpointModel } from "./endpoint-source.js";
-import { OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_MODEL, OPENAI_AGENT_UPSTREAM, toChatCompletions, type OpenAiAgentProvider } from "./agent-openai.js";
+import { agentUpstreamRequest, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_MODEL, toChatCompletions, type OpenAiAgentProvider } from "./agent-openai.js";
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
@@ -518,13 +518,13 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         // Ruling (b): a larger request is CLAMPED to the row's ceiling (the dearest output the hold, the wire cap and the proof cover), never refused.
         // The clamped value is what the hold, appliedMaxOutputTokens and the forwarded body all use.
         const maxTokens = Math.min(checked.maxTokens, typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, policy?.max_completion_tokens ?? Number.POSITIVE_INFINITY);
-        let translated: Record<string, unknown> | undefined;
-        try { translated = toChatCompletions(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, checked.model, maxTokens, chat.provider, policy); } catch { translated = undefined; }
+        let translated: { body: Record<string, unknown>; path: string } | undefined;
+        try { translated = agentUpstreamRequest(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, checked.model, maxTokens, chat.provider, policy); } catch { translated = undefined; }
         if (translated === undefined) return AGENT_CHAT_FEATURE;
         let forwarded: Buffer;
-        try { forwarded = Buffer.from(JSON.stringify(translated)); } catch { return AGENT_CHAT_FEATURE; }
-        // Keep admission tied to the translated body, which carries no prompt-cache write controls.
-        return { ...checked, usesPromptCache: false, maxTokens, bytes: forwarded, headers: { "content-type": "application/json" }, path: OPENAI_AGENT_UPSTREAM[chat.provider].path };
+        try { forwarded = Buffer.from(JSON.stringify(translated.body)); } catch { return AGENT_CHAT_FEATURE; }
+        // Keep admission tied to the translated body, which carries no prompt-cache write controls. Chat Completions or Responses: a per-model choice (agentUpstreamRequest).
+        return { ...checked, usesPromptCache: false, maxTokens, bytes: forwarded, headers: { "content-type": "application/json" }, path: translated.path };
       }
       if (byo !== undefined && checked.ok) {
         // Only a model the company picked, sent as the Claude id or profile it picked for it (Claude only in slice 1).
