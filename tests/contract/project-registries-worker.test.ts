@@ -329,7 +329,8 @@ describe("a preparation with registries", () => {
       ["a gitignored file in the repository", 'echo .env.local >> .git/info/exclude; cp "$NPM_CONFIG_USERCONFIG" .env.local'],
       ["a file at the workspace root, outside every repository", 'cp "$NPM_CONFIG_USERCONFIG" ../../stash.txt'],
       ["a folder at the workspace root (the Python user base)", 'mkdir -p ../../.agentx-python/lib && cp "$NPM_CONFIG_USERCONFIG" ../../.agentx-python/lib/cfg'],
-      ["a hidden cache under node_modules", 'mkdir -p node_modules/.cache && cp "$NPM_CONFIG_USERCONFIG" node_modules/.cache/x'],
+      ["a config copy under node_modules (a hot file name; other files in node_modules are not read, see registry-guard.ts)", 'mkdir -p node_modules/.cache && cp "$NPM_CONFIG_USERCONFIG" node_modules/.cache/.npmrc'],
+      ["a hidden cache folder in the repository", 'mkdir -p .cache && cp "$NPM_CONFIG_USERCONFIG" .cache/x'],
       ["a copy that keeps its times (cp -p)", 'touch -t 200001010000 "$NPM_CONFIG_USERCONFIG"; cp -p "$NPM_CONFIG_USERCONFIG" .keep'],
       ["the percent-encoded spelling a pip.conf carries", 'cp "$PIP_CONFIG_FILE" pip-copy.conf'],
     ])("finds %s (anything the agent can read counts)", async (_name, script) => {

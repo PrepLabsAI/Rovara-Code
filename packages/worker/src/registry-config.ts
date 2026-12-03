@@ -128,7 +128,7 @@ export async function openRegistrySession(input: {
   const scan = async (sinceMs: number, onlyPrevious = false): Promise<void> => {
     try {
       if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new RegistryTokenLeakError(GIT_CHANGED_MESSAGE);
-      if (await workspaceHoldsToken({ rootPath: root, skip: [directory], secrets: onlyPrevious ? [] : secrets, issued: previous, changedSinceMs: sinceMs })) throw new RegistryTokenLeakError();
+      if (await workspaceHoldsToken({ rootPath: root, skip: [directory], secrets: onlyPrevious ? [] : secrets, issued: previous, changedSinceMs: sinceMs, packageAreas: "hot-only" })) throw new RegistryTokenLeakError();
     } catch (error) {
       leaked ??= error instanceof RegistryTokenLeakError ? error : new RegistryTokenLeakError();
       throw leaked;
