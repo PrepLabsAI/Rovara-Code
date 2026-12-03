@@ -7,8 +7,7 @@
 // Cache writes are priced at the dearer of the 5 minute and 1 hour rates: exact for 1 hour writes and for writes whose duration the gateway did not see (it prices those at the dearer rate), and high, never low,
 // for a write the gateway saw as a 5 minute one. A long-context band applies when the call's whole input (plain + cache read + cache write) is ABOVE its threshold, as the gateway applies it.
 import type { RateQuoteV1, RunPrice } from "@agentx/contracts";
-
-const MILLION = 1_000_000;
+import { costMicrosUp, microsToUsd } from "@preplabsai/rovara-gateway-client/pricing";
 
 /** USD per million tokens (the shape Pi's model cost has). */
 export interface GatewayRates { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -17,7 +16,7 @@ export interface GatewayModelCost extends GatewayRates { tiers?: Array<GatewayRa
 export type GatewayCostBasis = "rate_quote" | "run_price" | "run_price_pooled";
 
 type QuoteRates = RateQuoteV1["base"];
-const ratesOfQuote = (rates: QuoteRates): GatewayRates => ({ input: rates.input / MILLION, output: rates.output / MILLION, cacheRead: rates.cacheRead / MILLION, cacheWrite: Math.max(rates.cacheWrite5m, rates.cacheWrite1h) / MILLION });
+const ratesOfQuote = (rates: QuoteRates): GatewayRates => ({ input: microsToUsd(rates.input), output: microsToUsd(rates.output), cacheRead: microsToUsd(rates.cacheRead), cacheWrite: microsToUsd(Math.max(rates.cacheWrite5m, rates.cacheWrite1h)) });
 
 /** The model cost a rate quote states: base rates and a tier for every band. */
 export function modelCostFromRateQuote(quote: RateQuoteV1): GatewayModelCost {
@@ -51,8 +50,7 @@ export function rateQuoteCallMicros(quote: RateQuoteV1, tokens: CallTokens, base
   const whole = tokens.input + tokens.cacheRead + tokens.cacheWrite;
   let rates = quote.base;
   if (!baseBandOnly) for (const band of [...quote.longContext].sort((left, right) => left.aboveInputTokens - right.aboveInputTokens)) if (whole > band.aboveInputTokens) rates = band.rates;
-  const perMillion = BigInt(tokens.input) * BigInt(rates.input) + BigInt(tokens.output) * BigInt(rates.output) + BigInt(tokens.cacheRead) * BigInt(rates.cacheRead) + BigInt(tokens.cacheWrite) * BigInt(Math.max(rates.cacheWrite5m, rates.cacheWrite1h));
-  const micros = Number((perMillion + BigInt(MILLION - 1)) / BigInt(MILLION));
+  const micros = costMicrosUp(tokens, { input: rates.input, output: rates.output, cacheRead: rates.cacheRead, cacheWrite: Math.max(rates.cacheWrite5m, rates.cacheWrite1h) });
   return micros === 0 && whole + tokens.output > 0 ? 1 : micros;
 }
 

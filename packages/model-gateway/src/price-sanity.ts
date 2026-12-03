@@ -1,7 +1,9 @@
 import { whole } from "./model-gateway-token.js";
 import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, completePrice, copyRates, uncertainComponents } from "./price-tiers.js";
 export { maxPrice } from "./price-tiers.js";
-import { CAUTION_FACTOR, FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
+import { FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
+import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
+import { applyBilledFloors } from "./price-billed-floors.js";
 import { cautiousPrice, validPrice, validRate, type PriceSource, type Price, type PriceKind, type PriceOrigin, type ResolvedPrice } from "./price.js";
 import { identityKey, normalizedModel } from "./price-identity.js";
 import type { EffectiveIdentity, ModelFallback, ModelFloor, PriceEntry, PriceSnapshot } from "./price-snapshot.js";
@@ -164,6 +166,7 @@ export function priceBook(snapshot: PriceSnapshot | undefined, overrides: Array<
     index.set(identityKey(e.provider, e.model), e); for (const alias of e.aliases) knownAliases.add(alias);
     if (e.tokenPrice !== undefined) addMaximum(maxima, e.provider, e.kind, e.tokenPrice);
   }
+  applyBilledFloors(index, (raised) => { if (raised.tokenPrice !== undefined) addMaximum(maxima, raised.provider, raised.kind, raised.tokenPrice); });
   const unknown = new Set((snapshot?.sources.litellm?.unidentified ?? []).filter((e) => !knownAliases.has(e.model)).map((e) => e.model.trim().toLowerCase()));
   let redundantOverrides = 0; let expiresAt = Infinity;
   for (const e of overrides) {
@@ -205,8 +208,8 @@ export async function resolvePrice(source: PriceSource, provider: string, model:
     const price = await source.cautiousFor?.(provider, kind);
     if (validPrice(price, Number.MAX_SAFE_INTEGER)) return { ...price, estimated: true };
     const legacy = await source.dearestKnown?.(provider);
-    if (validRate(legacy)) { const rate = Math.ceil(legacy * CAUTION_FACTOR); return { inputMicrosPerMTok: rate, outputMicrosPerMTok: rate, estimated: true }; }
+    if (validRate(legacy)) { const rate = unknownModelRate(legacy); return { inputMicrosPerMTok: rate, outputMicrosPerMTok: rate, estimated: true }; }
   } catch { /* Keep the configured R3a fallback. */ }
-  const fallback = validRate(ceiling) ? ceiling : FLAT_CEILING_MICROS_PER_MTOK;
+  const fallback = unknownModelRate(undefined, ceiling);
   return { inputMicrosPerMTok: fallback, outputMicrosPerMTok: fallback, estimated: true };
 }
