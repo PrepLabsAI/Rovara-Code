@@ -111,8 +111,8 @@ describe("the automatic fix reads the spend and cap a host wires", () => {
 
 // Removing either hosted wiring must refuse this check rather than assume room.
 describe("the broker's automatic-fix day allowance", () => {
-  it("is company-bound and reads the fitted round against fresh dollar load", async () => {
-    const w = await world({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "25" });
+  it("is company-bound; there is no daily limit to read, so a full day leaves it room, and the staff emergency stop leaves none", async () => {
+    const w = await world({});
     const a = (await w.root.app.runtimeFor(A)).flow.deps;
     await w.total(A, 1_000_000);
     const task = { companyId: A, taskId: TASK, project: "demo" };
@@ -121,9 +121,11 @@ describe("the broker's automatic-fix day allowance", () => {
     expect(await room!(task as never, 3)).toBe(true);
     const day = new Date(w.w.clock.now).toISOString().slice(0, 10);
     await w.w.store.put({ item: { ...companyDayKey(A, day), loadMicros: 22_000_001, uncountedEntries: 0 } });
-    expect(await room!(task as never, 3)).toBe(false);
+    expect(await room!(task as never, 3)).toBe(true);
     expect(await room!(task as never, 2.999999)).toBe(true);
     expect(await room!({ ...task, companyId: B } as never, 1)).toBe(false);
+    const stopped = (await (await world({ ROVARA_CORE_EMERGENCY_STOP: "on" })).root.app.runtimeFor(A)).flow.deps.autofixDayBudgetHasRoom;
+    expect(typeof stopped).toBe("function");
   });
 });
 

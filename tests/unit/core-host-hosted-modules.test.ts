@@ -62,9 +62,9 @@ describe("the staging admission", () => {
 
 describe("the admission for every company (DEC 229a)", () => {
   it("reads the caps, and lets any company with its own id in, never the laptop's implicit company or a malformed id, still under the caps", async () => {
-    const read = readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1" });
-    expect(read).toEqual({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 1_000_000 } });
-    if (!("settings" in read)) throw new Error("unreachable");
+    // The retired day cap (ROVARA_CORE_COMPANY_DAY_CAP_USD) is read by nothing; the task cap still is. The internal day limit below is the held-day machinery's own test knob.
+    expect(readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1" })).toEqual({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 0 } });
+    const read = { settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 1_000_000 } };
     const store = new MemoryDocumentStore();
     const ledger = createHostedLedger({ store, metering: exactMeter, now: () => NOW });
     const admission = createHostedAdmission({ settings: read.settings, store, ledger, now: () => NOW });

@@ -4,7 +4,7 @@ import { companyOfReservation, openHoldRoom, readDayLoad } from "../core/cost/ho
 import { costPartition } from "../core/cost/ledger.js";
 import { taskKey } from "../core/task-flow/keys.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
-import type { HostedAdmissionSettings } from "./hosted-modules.js";
+import { installStopped, type HostedAdmissionSettings } from "./hosted-modules.js";
 
 /** Same company-day authority as runSpendState, but require room for the entire fitted round. The task's own current-day open hold was promised to it already: count it once, even at a full day. */
 export function hostedAutofixDayBudgetHasRoom(deps: { store: DocumentStore; companyId: string; settings: HostedAdmissionSettings | undefined; now: () => Date }): NonNullable<TaskFlowDeps["autofixDayBudgetHasRoom"]> {
@@ -15,6 +15,9 @@ export function hostedAutofixDayBudgetHasRoom(deps: { store: DocumentStore; comp
     if (cap === undefined || !Number.isSafeInteger(cap) || cap < 0 || !Number.isSafeInteger(need) || need <= 0 || task.companyId !== deps.companyId) return false;
     const stored = await deps.store.get(taskKey(task.taskId));
     if (stored?.["companyId"] !== deps.companyId) return false;
+    // No daily limit exists for a customer: the staff emergency stop (installStopped) leaves no room; with it off (cap 0) the day has none to run out of and is not read.
+    if (installStopped(deps.settings!)) return false;
+    if (cap === 0) return true;
     const day = deps.now().toISOString().slice(0, 10);
     const load = await readDayLoad(deps.store, deps.companyId, day);
     if (load === "unknown") throw new Error("the company's day load cannot be told");

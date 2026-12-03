@@ -359,21 +359,22 @@ describe("the core on the dispatcher", () => {
     expect(JSON.stringify(refusals)).not.toContain(task);
   });
 
-  it("wires the real dollar day gate on the dispatcher without an opt-in", async () => {
-    const made = inputs(env({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "25" }));
+  it("wires the day gate on the dispatcher without an opt-in: no daily limit for a customer, none left while the staff emergency stop is on", async () => {
     const owed = new Set<string>(["admission", "metering", "identity", "approvers", "audit-sink", "model-keys"]);
-    const built = createDispatcherCoreHost({ ...made.inputs, flow: () => ({ standingInstructions: null, modelAccess: null, learned: null }), extraModules: createFakeWorld().modules.filter((module) => owed.has(module.point)) });
-    const a = await built.app.runtimeFor(COMPANY_A);
-    expect(typeof a.flow.deps.autofixDayBudgetHasRoom).toBe("function");
     const taskId = "44444444-4444-4444-8444-444444444444";
-    await a.flow.deps.store.put({ item: { ...taskKey(taskId), companyId: COMPANY_A, taskId, project: "demo" } });
-    expect(await a.flow.deps.autofixDayBudgetHasRoom!({ companyId: COMPANY_A, taskId, project: "demo" } as never, 26)).toBe(false);
-    expect(await a.flow.deps.autofixDayBudgetHasRoom!({ companyId: COMPANY_A, taskId, project: "demo" } as never, 3)).toBe(true);
-    // Review test (lead 4 Opus, e48d7b1b1): the dispatcher's reader counts TODAY's load on the host's own clock (a reader on another day would see an empty day and say "room").
-    const today = made.inputs.now!().toISOString().slice(0, 10);
-    await a.flow.deps.store.put({ item: { ...companyDayKey(COMPANY_A, today), loadMicros: 23_000_000, uncountedEntries: 0 } });
-    expect(await a.flow.deps.autofixDayBudgetHasRoom!({ companyId: COMPANY_A, taskId, project: "demo" } as never, 3)).toBe(false);
-    expect(await a.flow.deps.autofixDayBudgetHasRoom!({ companyId: COMPANY_A, taskId, project: "demo" } as never, 2)).toBe(true);
+    const roomFor = async (variables: Record<string, string>) => {
+      const made = inputs(env(variables));
+      const built = createDispatcherCoreHost({ ...made.inputs, flow: () => ({ standingInstructions: null, modelAccess: null, learned: null }), extraModules: createFakeWorld().modules.filter((module) => owed.has(module.point)) });
+      const a = await built.app.runtimeFor(COMPANY_A);
+      expect(typeof a.flow.deps.autofixDayBudgetHasRoom).toBe("function");
+      await a.flow.deps.store.put({ item: { ...taskKey(taskId), companyId: COMPANY_A, taskId, project: "demo" } });
+      // Today's load is huge, and still the default has room: the retired day cap (25 here) is read by nothing.
+      const today = made.inputs.now!().toISOString().slice(0, 10);
+      await a.flow.deps.store.put({ item: { ...companyDayKey(COMPANY_A, today), loadMicros: 90_000_000, uncountedEntries: 0 } });
+      return a.flow.deps.autofixDayBudgetHasRoom!({ companyId: COMPANY_A, taskId, project: "demo" } as never, 26);
+    };
+    expect(await roomFor({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "25" })).toBe(true);
+    expect(await roomFor({ ROVARA_CORE_EMERGENCY_STOP: "on" })).toBe(false);
   });
 
   it("L4-TA6: each company's runtime on the dispatcher carries its own taskCapUsd (the live cap automatic fixing is held to) from the host's input, and nothing when the host gives none; the deployed dispatcher gives it", async () => {
