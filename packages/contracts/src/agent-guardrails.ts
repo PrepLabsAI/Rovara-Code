@@ -98,3 +98,27 @@ export const DEFAULT_AGENT_GUARDRAILS: AgentGuardrails = {
   extraCommandWords: [],
   reportLinkDomains: [],
 };
+
+// ---- the maximum autonomy on its own (the company's "What Rovara may do" setting)
+
+const RequestIdSchema = z.string().min(8).max(100).regex(/^[A-Za-z0-9_.:-]+$/u);
+
+/** What `GET /v1/app/org/agent-guardrails` answers: only the one setting a person edits, never the rest of the document. `revision` is 0 while the company has never saved (the default shows); a save names the revision it opened. */
+export const MaxAutonomyViewSchema = z.object({
+  maxAutonomy: AutonomySchema,
+  revision: z.number().int().min(0),
+  /** Whether the caller's live role may change it (a company owner or admin). Members read the value only. */
+  canChange: z.boolean(),
+}).strict();
+export type MaxAutonomyView = z.infer<typeof MaxAutonomyViewSchema>;
+
+/** `PUT /v1/app/org/agent-guardrails`: changes the maximum autonomy and nothing else of the guardrails. A request id seen before changes nothing twice. */
+export const MaxAutonomySaveRequestSchema = z.object({
+  requestId: RequestIdSchema,
+  expectedRevision: z.number().int().min(0),
+  maxAutonomy: AutonomySchema,
+}).strict();
+export type MaxAutonomySaveRequest = z.infer<typeof MaxAutonomySaveRequestSchema>;
+
+/** The default a company has until it saves: Rovara may prepare. */
+export const DEFAULT_MAX_AUTONOMY_LEVEL = DEFAULT_MAX_AUTONOMY;

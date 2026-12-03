@@ -28,6 +28,7 @@ export const CODE_AUDIT_ACTIONS = [
   "company.created",
   "company.engine_model_cleared",
   "company.engine_model_set",
+  "company.guardrails_set",
   "company.import_undone",
   "company.imported",
   "company.install_adopted",

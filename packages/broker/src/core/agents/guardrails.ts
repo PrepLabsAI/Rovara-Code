@@ -2,7 +2,7 @@
 // error, never the defaults: the defaults forbid nothing, so falling back to them would quietly undo what the owner set. Changing the guardrails is the owner's act on the local page; nothing here reads who is asking.
 import {
   AgentGuardrailsSchema, AgentGuardrailsWriteSchema, AutonomySchema, DEFAULT_AGENT_GUARDRAILS, agentGuardrailsKey, agentXError, canonicalModelName, change, forbiddenModelMatcher, modelCompany, recipeProblems, when,
-  type AgentGuardrails, type ModelCompany, type ModelIdentifier, type OrgId, type RecipeProblem, type ResolvedRecipe, type ResolvedStep,
+  type AgentGuardrails, type Autonomy, type AuditSink, type ModelCompany, type ModelIdentifier, type OrgId, type RecipeProblem, type ResolvedRecipe, type ResolvedStep, type TransactItem,
 } from "@agentx/contracts";
 import { coded, iso, type Table } from "../automation/kit.js";
 
@@ -43,6 +43,52 @@ export async function writeGuardrails(table: Table, orgId: OrgId, value: AgentGu
     : await table.store.update({ key, ops: Object.entries(fields).map(([name, v]) => change.set([name], v as never)), condition: when.eq("revision", expected) });
   if (!result.applied) throw coded("CHANGE_STALE", "the guardrails changed while you were editing them; reload and make your change again");
   return { guardrails: parsed.data, revision: next };
+}
+
+// ---- the maximum autonomy, on its own
+
+export interface SetMaxAutonomyInput {
+  orgId: OrgId;
+  /** The person who changes it (their person id). */
+  by: string;
+  /** Why they may: the role the dev routes read for this request. Recorded in the audit entry. */
+  basis: string;
+  requestId: string;
+  /** The revision the person opened (0 while nothing is saved). */
+  expectedRevision: number;
+  maxAutonomy: Autonomy;
+}
+
+/**
+ * Changes ONLY `maxAutonomy` and keeps every other field of the stored document. The change and its audit entry commit in one step. A save from another revision is `CHANGE_STALE`; the request id the stored row last applied
+ * is a replay (the current answer, nothing written twice); the same value as stored writes nothing. A document that cannot be read is never replaced here (`readGuardrailsWithRevision` throws): the person cannot see what
+ * else it holds. The caller has proved who may change it.
+ */
+export async function setMaxAutonomy(table: Table, audit: AuditSink | undefined, input: SetMaxAutonomyInput): Promise<StoredGuardrails & { replayed: boolean }> {
+  const key = agentGuardrailsKey(input.orgId);
+  const current = await readGuardrailsWithRevision(table, input.orgId);
+  const lastRequestId = (await table.store.get(key))?.["lastRequestId"];
+  if (lastRequestId === input.requestId) return { ...current, replayed: true };
+  if (current.revision !== input.expectedRevision) throw coded("CHANGE_STALE", "the guardrails changed while you were editing them; reload and make your change again");
+  if (current.guardrails.maxAutonomy === input.maxAutonomy) return { ...current, replayed: false };
+  const parsed = AgentGuardrailsWriteSchema.safeParse({ ...current.guardrails, maxAutonomy: input.maxAutonomy });
+  if (!parsed.success) throw agentXError("CONFIG_INVALID", `${parsed.error.issues[0]?.path.join(".") || "guardrails"}: ${parsed.error.issues[0]?.message ?? "is not valid"}`);
+  const revision = current.revision + 1;
+  const at = iso(table);
+  const fields = { entityType: "AGENT_GUARDRAILS", orgId: input.orgId, guardrails: parsed.data, revision, updatedBy: input.by, updatedAt: at, lastRequestId: input.requestId } as const;
+  const items: TransactItem[] = [
+    current.revision === 0
+      ? { kind: "put", item: { ...key, ...fields } as never, condition: when.absent() }
+      : { kind: "update", key, ops: Object.entries(fields).map(([name, v]) => change.set([name], v as never)), condition: when.eq("revision", current.revision) },
+    ...(audit?.stage({
+      eventId: `company.guardrails_set:${input.orgId}:${input.requestId}`, companyId: input.orgId, at, actor: { type: "person", id: input.by }, action: "company.guardrails_set",
+      subject: { type: "company", id: input.orgId },
+      details: { basis: input.basis, outcome: "applied", requestId: input.requestId, setting: "maxAutonomy", from: current.guardrails.maxAutonomy, to: input.maxAutonomy, widened: AUTONOMY_ORDER.indexOf(input.maxAutonomy) > AUTONOMY_ORDER.indexOf(current.guardrails.maxAutonomy), revision, previousRevision: current.revision },
+    }) ?? []),
+  ];
+  const written = await table.store.transact(items);
+  if (!written.applied) throw coded("CHANGE_STALE", "the guardrails changed while you were editing them; reload and make your change again");
+  return { guardrails: parsed.data, revision, replayed: false };
 }
 
 // ---- checking a recipe
