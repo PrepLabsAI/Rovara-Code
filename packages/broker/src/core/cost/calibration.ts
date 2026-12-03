@@ -5,8 +5,15 @@
 // With `ESTIMATE_MIN_SAMPLES` or more of the newest `ESTIMATE_HISTORY_SIZE`, each call stage's profile is the project's median task (typical) and 90th-percentile task (up to) for that stage. The profile is a real task's own
 // tokens (the task at that rank, ranked by what its tokens cost at a reference price), never a mix of classes taken from different tasks. Tokens carry over a model change, so the estimate follows the model at once;
 // a per-model correction factor is not built yet.
-import { ESTIMATE_HISTORY_SIZE, ESTIMATE_MIN_SAMPLES, ROVARA_CODE_AGENT_ID, runCostKey, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { readStageTokens, type StageTokens } from "./stage-tokens.js";
+//
+// Three tiers, in order (the first with enough samples wins):
+//   1. the project's own history (above);
+//   2. the INSTALL's history for the same path: the newest `ESTIMATE_INSTALL_HISTORY_SIZE` receipt-backed Rovara Code tasks of every project and company on the install, once there are
+//      `ESTIMATE_INSTALL_MIN_SAMPLES` of them, so a new project does not start at the old dollar-shaped defaults. Same median / 90th-percentile math. Tokens and call counts ONLY: the result is a profile
+//      set and a sample count, never a price, an org, a project, a task id or a time of another company's task (the rows are read through the install-wide sample index, `installSamplePartition`);
+//   3. the default profiles (`token-profile.ts`), when neither has enough.
+import { ESTIMATE_HISTORY_SIZE, ESTIMATE_INSTALL_HISTORY_SIZE, ESTIMATE_INSTALL_MIN_SAMPLES, ESTIMATE_MIN_SAMPLES, ROVARA_CODE_AGENT_ID, WORKFLOW_DISPATCH_DUE_INDEX, runCostKey, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { installSamplePartition, readStageTokens, type StageTokens } from "./stage-tokens.js";
 import { CALL_STAGES, type CallStage, type ProfilePath, type ProfileSet, type StageProfile, type TokenProfile } from "./token-profile.js";
 import type { ProfileBasis } from "./estimate-service.js";
 
@@ -41,14 +48,39 @@ async function completedHistory(store: Pick<DocumentStore, "query">, orgId: OrgI
   return rows.slice(0, ESTIMATE_HISTORY_SIZE);
 }
 
-/** The profiles the project's own history gives for a path, or undefined when it has too few completed tasks (the defaults then stand). Never throws: an unreadable history is the defaults, said as such by `basis`. */
-export async function calibratedProfiles(deps: { store: Pick<DocumentStore, "query"> }, input: { orgId: OrgId; project: string; path: ProfilePath }): Promise<{ set: ProfileSet; basis: ProfileBasis } | undefined> {
-  let history: HistoryRow[];
-  try { history = await completedHistory(deps.store, input.orgId, input.project, input.path); } catch { return undefined; }
-  if (history.length < ESTIMATE_MIN_SAMPLES) return undefined;
-  const stages = Object.fromEntries(CALL_STAGES.map((stage: CallStage): [CallStage, StageProfile] => {
+/** The install's newest completed, receipt-backed Rovara Code tasks of a path, newest first, as bare token samples (every company's; nothing but tokens and the ordering time is kept). Throws when it cannot be read. */
+async function installHistory(store: Pick<DocumentStore, "queryIndex">, path: ProfilePath): Promise<HistoryRow[]> {
+  const rows: HistoryRow[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < SCAN_PAGES && rows.length < ESTIMATE_INSTALL_HISTORY_SIZE; page++) {
+    const result = await store.queryIndex({ index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: installSamplePartition(path), descending: true, limit: SCAN_PAGE, ...(cursor === undefined ? {} : { cursor }) });
+    rows.push(...result.items.flatMap((item) => (item["entityType"] === "RUN_COST" && item["path"] === path && item["agentId"] === ROVARA_CODE_AGENT_ID ? sampleOf(item) : undefined) ?? []));
+    cursor = result.cursor;
+    if (cursor === undefined) break;
+  }
+  return rows.slice(0, ESTIMATE_INSTALL_HISTORY_SIZE);
+}
+
+/** Each call stage's median (typical) and 90th-percentile (up to) task of a history, by the same nearest-rank math for every tier. */
+export function profilesOfHistory(history: ReadonlyArray<{ tokens: StageTokens }>): ProfileSet {
+  return Object.fromEntries(CALL_STAGES.map((stage: CallStage): [CallStage, StageProfile] => {
     const ranked = history.map((row) => row.tokens[stage] ?? ZERO).sort((a, b) => weight(a) - weight(b));
     return [stage, { typical: ranked[rankOf(ranked.length, 50)]!, upTo: ranked[rankOf(ranked.length, 90)]! }];
   })) as unknown as ProfileSet;
-  return { set: stages, basis: { kind: "history", samples: history.length, newestSampleAt: history[0]!.endedAt } };
+}
+
+/**
+ * The profiles history gives for a path: the project's own when it has enough completed tasks, else the install's (tokens across every project and company) when IT has enough, else undefined (the defaults then
+ * stand). Never throws: an unreadable history is the next tier down, said as such by `basis`.
+ */
+export async function calibratedProfiles(deps: { store: Pick<DocumentStore, "query"> & Partial<Pick<DocumentStore, "queryIndex">> }, input: { orgId: OrgId; project: string; path: ProfilePath }): Promise<{ set: ProfileSet; basis: ProfileBasis } | undefined> {
+  let history: HistoryRow[] | undefined;
+  try { history = await completedHistory(deps.store, input.orgId, input.project, input.path); } catch { history = undefined; }
+  if (history !== undefined && history.length >= ESTIMATE_MIN_SAMPLES) return { set: profilesOfHistory(history), basis: { kind: "history", samples: history.length, newestSampleAt: history[0]!.endedAt } };
+  const queryIndex = deps.store.queryIndex?.bind(deps.store);
+  if (queryIndex === undefined) return undefined;
+  let installed: HistoryRow[];
+  try { installed = await installHistory({ queryIndex }, input.path); } catch { return undefined; }
+  // No `newestSampleAt`: when another company's task last finished is not this company's to know.
+  return installed.length < ESTIMATE_INSTALL_MIN_SAMPLES ? undefined : { set: profilesOfHistory(installed), basis: { kind: "install", samples: installed.length } };
 }

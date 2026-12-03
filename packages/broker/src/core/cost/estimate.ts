@@ -25,7 +25,7 @@ const isCost = (value: unknown): value is number => typeof value === "number" &&
 export function runEstimateOf(estimate: TaskEstimate, maximumUsd?: number): RunEstimate {
   const lowUsd = cleanUsd(estimate.typicalMicros / 1_000_000), highUsd = cleanUsd(estimate.upToMicros / 1_000_000);
   const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
-  return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples };
+  return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind === "default" ? "default" : "history", samples: estimate.basis.samples };
 }
 
 /**
@@ -97,7 +97,7 @@ export async function recordRunCost(deps: { store: Pick<DocumentStore, "transact
     item: {
       ...runCostKey(input.orgId, input.project, agentId, input.path, endedAt, input.taskId), entityType: "RUN_COST",
       orgId: input.orgId, project: input.project, agentId, path: input.path, taskId: input.taskId, endedAt, costUsd: input.partial === true || input.costUsd === 0 ? null : input.costUsd,
-      ...calibrationRow(input),
+      ...calibrationRow({ ...input, endedAt, agentId }),
       [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(Date.parse(endedAt) / 1000) + RUN_COST_KEPT_SECONDS,
     },
     ...(revised ? {} : { condition: when.absent() }),
