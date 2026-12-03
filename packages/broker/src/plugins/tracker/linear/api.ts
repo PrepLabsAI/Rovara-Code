@@ -154,6 +154,9 @@ export function linearActOf(entries: readonly unknown[], hasMore: boolean, act: 
   return accountId === undefined ? undefined : { kind: "account", accountId, at, ...withId };
 }
 
+/** Whether a history entry delegated the issue to, or took it from, this app's user. */
+const delegatesOf = (entry: unknown, app: string | undefined): boolean => app !== undefined && [str(rec(rec(entry)["toDelegate"])["id"]), str(rec(rec(entry)["fromDelegate"])["id"])].includes(app);
+
 /**
  * Each kind of act on its own (a later removal of one does not hide the other), then the latest of those that still stand. A delegation is told to the engine as an assignment to Rovara (the one act kind for
  * "this ticket is Rovara's"); its change id is the history entry's, so the delegation is claimed once.
@@ -470,12 +473,15 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
 
   /**
    * The act that asks for work on this issue, proved: a standing ask (the label, an assignment, a delegation) by the issue's history; with none, an @mention that began a session, by the session Linear holds. A standing ask
-   * always decides over a session (an automation's delegation names the assignee as the session's creator, who did not ask).
+   * always decides over a session (an automation's delegation names the assignee as the session's creator, who did not ask). A session cannot be shown to come from a comment mention (Linear's `AgentSession` has a comment and
+   * `sourceMetadata`, but nothing that says which of a mention or a delegation began it), so a mention is credited only on an issue whose history shows no delegation to or from this app and is read to its end: a session
+   * begun by a delegation that was since undone must not read as a mention by whoever the session names.
    */
   const actOf = async (issue: Record<string, unknown>, identifier: string, ask: { label: string; labelIds: ReadonlySet<string>; viewer: string | undefined; assigned: boolean; delegated: boolean; session: string | undefined }, signal: AbortSignal) => {
-    if (ask.labelIds.size === 0 && !ask.assigned && !ask.delegated) return await mentionOf({ session: ask.session!, issueUuid: str(issue["id"]), viewer: ask.viewer }, signal);
     const { entries, more } = await historyOf(issue, identifier, signal);
-    return latestActOf(entries, more, ask);
+    if (ask.labelIds.size > 0 || ask.assigned || ask.delegated) return latestActOf(entries, more, ask);
+    if (more || entries.some((entry) => delegatesOf(entry, ask.viewer))) return undefined;
+    return await mentionOf({ session: ask.session!, issueUuid: str(issue["id"]), viewer: ask.viewer }, signal);
   };
 
   /**

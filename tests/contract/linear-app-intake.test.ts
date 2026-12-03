@@ -674,6 +674,19 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(w.intake.started).toEqual([]);
   });
 
+  it("M-9 a mention on a running task by someone who is not a linked member gets the generic words only: no link to the task", async () => {
+    const w = await world();
+    const id = w.issue("ENG-64", { history: [] });
+    mentioned(w, id, { creator: "user-maya" });
+    await w.appHook(sessionBody(id));
+    expect(w.intake.started).toHaveLength(1);
+    const second = "5e5e5e5e-0000-4000-8000-000000000006";
+    mentioned(w, id, { creator: "user-nobody", session: second, offsetMs: 10 * 60_000 });
+    await w.appHook({ ...sessionBody(id), webhookId: "wh-6", agentSession: { ...sessionBody(id).agentSession, id: second } });
+    expect(w.intake.started).toHaveLength(1);
+    expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => [entry.type, entry.body])).toEqual([["thought", AGENT_LOOKING], ["response", AGENT_ALREADY]]);
+  });
+
   it("agentLinksOf: the web origin of the configured redirect address and fixed paths; an unreadable or unsafe address gives no links", () => {
     expect(agentLinksOf({ redirectUri: LINEAR_REDIRECT })).toMatchObject({ account: "https://app.rovara.example/app/account" });
     expect(agentLinksOf({ redirectUri: LINEAR_REDIRECT })!.task("ses_abc")).toBe("https://app.rovara.example/s/ses_abc");

@@ -12,7 +12,8 @@
 // believed), and Rovara says so in the session within Linear's 10 second window (a `thought`), then what came of it (started, or why it waits), with the task's link or the page to link a Linear account. An @mention
 // asks like the label does: with no delegation, assignment or label on the issue, the session's own author (`AgentSession.creator`, the person who mentioned) is READ BACK from Linear through the company token (never taken from
 // the event; the session must be this app's, on this issue), and stands as the act's author: a linked member whose link predates the mention starts, anyone else waits; the mention is claimed once (`session:<id>`). Where the issue
-// already has a standing ask, that ask (and its history) decides, never the session's creator (an automation's delegation names the assignee as creator). `prompted` (a follow-up in the session) is answered once: follow-ups are
+// already has a standing ask, that ask (and its history) decides, never the session's creator (an automation's delegation names the assignee as creator); and a mention is credited only on an issue whose history shows no
+// delegation to or from the app (a session begun by a delegation that was undone is not a mention). A running task's link goes only to a linked member. `prompted` (a follow-up in the session) is answered once: follow-ups are
 // read in the task thread, not here. Activities are posted with the same company token; each has an id made from the session, so a redelivery posts nothing twice. The links are made from the web origin of the app's configured
 // redirect address and fixed paths only, never from a delivery.
 // The issue is read, and replies are written, with the COMPANY's own OAuth access token (actor=app, `linearCompanyApiAccess`), never an API key, never another company's token. A company whose connection is not
@@ -137,7 +138,7 @@ function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick:
 }
 
 /** What the doorbell's one ring came to (the log's words; a Linear session is told them). `sessionId` is the ticket's running task's session, when it has one. */
-type Ring = { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined } | { kind: "none" };
+type Ring = { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none" };
 const NOTHING: Ring = { kind: "none" };
 
 /**
@@ -213,7 +214,7 @@ function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "resp
   const task = (sessionId: string | undefined): string | undefined => (sessionId === undefined ? undefined : links?.task(sessionId));
   if (result.kind === "started") return { type: "response", body: withLink(AGENT_STARTED, AGENT_OPEN_TASK, task(result.sessionId)) };
   if (result.kind === "waiting") return { type: "elicitation", body: withLink(AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason], AGENT_LINK_ACCOUNT, result.reason === "unlinked" ? links?.account : undefined) };
-  if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: withLink(AGENT_ALREADY, AGENT_OPEN_TASK, task(result.sessionId)) };
+  if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: withLink(AGENT_ALREADY, AGENT_OPEN_TASK, result.linked ? task(result.sessionId) : undefined) };
   return { type: "response", body: AGENT_COULD_NOT };
 }
 
@@ -268,12 +269,12 @@ function actorOf(item: ProvenItem): IntakeActor {
 }
 
 /** What the engine's answer comes to, for the log's and the session's words; a ticket whose task runs is given that task's session, so the session can be told where it is. */
-async function ringOf(ports: IntakePorts, item: ProvenItem, outcome: Awaited<ReturnType<typeof ingestIntake>>, orgId: OrgId): Promise<Ring> {
+async function ringOf(ports: IntakePorts, item: ProvenItem, outcome: Awaited<ReturnType<typeof ingestIntake>>, orgId: OrgId, linked: boolean): Promise<Ring> {
   if (outcome.outcome === "started") return { kind: "started", ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }) };
   if (outcome.outcome === "waiting") return { kind: "waiting", reason: outcome.reason };
   if (outcome.outcome !== "duplicate") return NOTHING;
   const running = outcome.state === "started" ? await ports.sessionOfTicket(orgId, { kind: "tracker_item", system: item.ref.tracker, id: item.ref.id, url: item.ref.url ?? "" }).catch(() => undefined) : undefined;
-  return { kind: "duplicate", state: outcome.state, ...(running === undefined ? {} : { sessionId: running.sessionId }) };
+  return { kind: "duplicate", state: outcome.state, linked, ...(running === undefined ? {} : { sessionId: running.sessionId }) };
 }
 
 /** The proven act as the engine's candidate: the history entry is the change (`eventId`), the act's author is the actor, and a person's starts per hour are bounded. */
@@ -295,7 +296,7 @@ async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, id
       ...(developerId === undefined ? {} : { admit: () => admitTrackerStart({ store: ports.table.store, now }, ids.companyId, developerId) }),
     });
     wiring.log({ event: "linear.intake_delivered", ...ids, outcome: outcome.outcome === "waiting" || outcome.outcome === "skipped" ? `${outcome.outcome}:${outcome.reason}` : outcome.outcome });
-    return await ringOf(ports, input.item, outcome, ids.companyId);
+    return await ringOf(ports, input.item, outcome, ids.companyId, developerId !== undefined);
   } catch (error) {
     // A refusal that will never pass is said once and answered 200, so Linear does not retry it; anything else may pass and is thrown for a 503 and Linear's retry. The error's code only, never its words.
     const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
