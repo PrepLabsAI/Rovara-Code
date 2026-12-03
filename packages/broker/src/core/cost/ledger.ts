@@ -21,6 +21,8 @@ const ENTRY_KEPT_SECONDS = 400 * 86_400;
  * known to have started with its usage missing. A marker (a lost run's unknown tail, the gateway-record marker: no tokens, no missing calls) stands for spend that is counted elsewhere, so it is left as it was.
  */
 const heldUnknownCalls = (keepsHolds: boolean, cost: Cost | null, calls: number, call: boolean): number => (keepsHolds && cost === null && call ? calls : 0);
+/** What an entry row notes of the unknown-call hold its calls were counted at (so a later settlement of the run can take it into account). */
+const heldEntryFields = (heldMicros: number): { heldMicros?: number } => (heldMicros > 0 ? { heldMicros } : {});
 /** The day row's changes for calls that have no dollar figure: held ones are counted (and noted), the rest are uncounted. */
 function noFigureOps(cost: Cost | null, heldUnknown: number, calls: number): UpdateOp[] {
   const uncounted = cost !== null && cost.currency === "USD" ? 0 : calls - heldUnknown;
@@ -142,6 +144,9 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
     const currency = typeof total?.["currency"] === "string" ? total["currency"] : undefined;
     // One currency per task: a usage in another one is kept as an entry but cannot be added to the total, and counts as unpriced there.
     const adds = result.cost !== null && (currency === undefined || currency === result.cost.currency);
+    // With holds: a call with no price (or still waiting for its usage) is counted on the day's load at the unknown-call hold, never as "cannot work out the day" (PRICING-REVIEW-1202 B4). Another currency is still unknown.
+    const heldUnknown = heldUnknownCalls(deps.holds !== undefined, result.cost, calls, accounting?.missingCalls !== undefined || tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite > 0);
+    const heldMicros = heldUnknown * UNKNOWN_CALL_HOLD_MICROS;
     const entryDoc: StoredDocument = {
       ...entryKey, entityType: "COST_ENTRY", companyId: entry.companyId, taskId: entry.taskId, entryId: entry.entryId, at: entry.at, provider: entry.usage.provider, modelId: entry.usage.modelId,
       tokensInput: tokens.input, tokensOutput: tokens.output, tokensCacheRead: tokens.cacheRead, tokensCacheWrite: tokens.cacheWrite, source: result.source, chargeStatus: accounting?.status ?? "estimated", reason: accounting?.status === "awaiting_usage" ? "missing_usage" : "legacy_unknown",
@@ -149,12 +154,10 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
       ...(runUsageCalls === undefined ? {} : { runUsageCalls: JSON.parse(JSON.stringify(runUsageCalls)) as JsonValue }),
       ...(runUsage === undefined ? {} : { runUsage: JSON.parse(JSON.stringify(runUsage)) as JsonValue }),
       ...(entry.usageGranularity === undefined ? {} : { usageGranularity: entry.usageGranularity }),
+      ...heldEntryFields(heldMicros),
       ...(result.cost === null ? {} : { micros: result.cost.micros, currency: result.cost.currency }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(at.getTime() / 1000) + ENTRY_KEPT_SECONDS,
     };
     const usdMicros = result.cost !== null && result.cost.currency === "USD" ? result.cost.micros : 0;
-    // With holds: a call with no price (or still waiting for its usage) is counted on the day's load at the unknown-call hold, never as "cannot work out the day" (PRICING-REVIEW-1202 B4). Another currency is still unknown.
-    const heldUnknown = heldUnknownCalls(deps.holds !== undefined, result.cost, calls, accounting?.missingCalls !== undefined || tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite > 0);
-    const heldMicros = heldUnknown * UNKNOWN_CALL_HOLD_MICROS;
     const today = utcDayOf(at);
     // With holds: the booked dollars (and the unknown calls' hold) join the day's load, less what they draw from the task's own hold (that part was on the load already). Without: the row is written as it always was.
     const drawn = deps.holds === undefined ? undefined : await deps.holds.drawdown({ companyId: entry.companyId, taskId: entry.taskId, total, usdMicros: usdMicros + heldMicros });

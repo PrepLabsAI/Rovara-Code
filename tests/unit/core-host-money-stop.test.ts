@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { companyDayKey, costPartition } from "../../packages/broker/src/core/cost/ledger.js";
+import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
 import {
   COMPANY_DAY_CAP_REACHED, CORE_OUTBOX_STREAM_RELAY_VARIABLE, RUN_STOP_NOT_WIRED, SPEND_UNKNOWN, TASK_CAP_REACHED, createHostedAdmission, createHostedLedger, createHostedMoneyStop, hostedSecurityModules,
@@ -238,6 +238,21 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     expect((await w2.ledger.taskCost(A, t2)).micros).toBe(5_000_000);
     await stop2.keepHoldAsEstimate!(undefined, { operationId: third, taskId: t2 });
     expect((await w2.ledger.taskCost(A, t2)).micros).toBe(5_000_000);
+  });
+
+  it("the second kept-hold estimate brings the task to its cap counting its unpriced calls at the hold, so the estimated total does not end above the cap", async () => {
+    const w = setup();
+    const task = randomUUID();
+    await w.book(A, task, 1_000_000);
+    await w.book(A, task, 10, "unpriced");
+    await w.book(A, task, 10, "unpriced");
+    const [first, second] = [randomUUID(), randomUUID()];
+    await seedRuns(w, task, [first, second]);
+    const stop = stopOf(w);
+    await stop.keepHoldAsEstimate!(undefined, { operationId: first, taskId: task });
+    await stop.keepHoldAsEstimate!(undefined, { operationId: second, taskId: task });
+    // Priced 1.0 + two calls at the hold 2.0 + the estimate that brings it to the $5 cap (2.0) = the cap, not $7.
+    expect(estimatedTaskSpend(await w.ledger.taskCost(A, task)).micros).toBe(5_000_000);
   });
 
   it("an estimate whose run is found by the earlier-estimate read stays found however many usage entries the task holds (it reads the runs' two marker ids, never a scan that can run out)", async () => {
