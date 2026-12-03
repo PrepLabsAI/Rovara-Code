@@ -546,6 +546,60 @@ describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which Agen
   });
 });
 
+describe("CHECK-QUOTING-1202: an inline script never carries a backslash before a quote outside a string", () => {
+  const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "README ends with the line", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint" && finding.lint === "script-escaped-quote");
+  /** The check the failing task stored: the JSON was escaped twice, so the argument holds a backslash before each quote. */
+  const doubleEscaped = 'END{exit $0==\\"Beta check 1202.\\"?0:1}';
+  const plain = 'END{exit $0=="Beta check 1202."?0:1}';
+
+  it("flags the double-escaped awk program the failing task stored, and its single-quote form", () => {
+    expect(lint("awk", [doubleEscaped, "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("awk", ["-F", ",", "-v", "x=1", doubleEscaped, "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("mawk", ["END{exit $0==\\'x\\'?0:1}", "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("python3", ["-c", 'print(\\"hi\\")'])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("node", ["-e", "console.log(\\'hi\\')"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+  });
+
+  it("flags it inside a shell script that hands the awk program over in single quotes (the shell passes the backslashes on)", () => {
+    expect(lint("sh", ["-c", `awk '${doubleEscaped}' README.md`])).toMatchObject([{ lint: "script-escaped-quote" }]);
+  });
+
+  it("accepts plain quotes, and a backslash-quote that is valid where it stands", () => {
+    expect(lint("awk", [plain, "README.md"])).toEqual([]);
+    expect(lint("awk", ['BEGIN{print "a\\"b"}'])).toEqual([]);
+    expect(lint("awk", ['/a\\"b/{found=1} END{exit found?0:1}', "README.md"])).toEqual([]);
+    expect(lint("awk", ['END{exit ($0 ~ /x\\"y/ && $0 == "z\\"w")?0:1} # \\"', "README.md"])).toEqual([]);
+    expect(lint("awk", ["-f", "check.awk", 'a\\"b'])).toEqual([]);
+    expect(lint("python3", ["-c", 'print("a\\"b")'])).toEqual([]);
+    expect(lint("node", ["-e", "console.log('it\\'s')"])).toEqual([]);
+    expect(lint("sh", ["-c", `awk '${plain}' README.md`])).toEqual([]);
+    // Only the program text is read: a file name or a grep pattern may hold a backslash and a quote.
+    expect(lint("awk", [plain, 'weird\\"name.md'])).toEqual([]);
+    expect(lint("grep", ["-qF", 'say \\"hi\\"', "README.md"])).toEqual([]);
+  });
+
+  it("tells the planner what to write and the owner what is wrong", () => {
+    const [finding] = lint("awk", [doubleEscaped, "README.md"]);
+    expect(finding?.plannerLine).toContain("plain quote");
+    expect(finding?.plannerLine).toContain("syntax error");
+    expect(finding?.ownerSentence).toContain("backslash before a quote");
+  });
+
+  it("end to end: awk stops with 2 on the stored form and exits 0 on the plain form; the doubled JSON parses to the bad argument and is flagged", () => {
+    const folder = mkdtempSync(join(tmpdir(), "awk-quote-"));
+    writeFileSync(join(folder, "README.md"), "old\nBeta check 1202.\n");
+    const run = (args: string[]): number => { try { execFileSync("awk", args, { cwd: folder, stdio: "ignore" }); return 0; } catch (error) { return (error as { status: number }).status; } };
+    expect(run([doubleEscaped, "README.md"])).toBe(2);
+    expect(run([plain, "README.md"])).toBe(0);
+    // The planner's JSON with the escape written twice: JSON.parse leaves a backslash and a quote in the argument.
+    const stored = (JSON.parse('["END{exit $0==\\\\\\"x\\\\\\"?0:1}"]') as string[])[0]!;
+    expect(stored).toBe('END{exit $0==\\"x\\"?0:1}');
+    expect(lint("awk", [stored, "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    // The correct JSON gives plain quotes.
+    expect((JSON.parse('["END{exit $0==\\"x\\"?0:1}"]') as string[])[0]).toBe('END{exit $0=="x"?0:1}');
+  });
+});
+
 describe("CHECK-AND-WORDING: a line count must not depend on a trailing newline", () => {
   const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "notes.txt has one line", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint");
 

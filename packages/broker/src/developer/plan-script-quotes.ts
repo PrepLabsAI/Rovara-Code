@@ -1,0 +1,94 @@
+import type { PlanQualityLint } from "@agentx/contracts";
+
+/**
+ * `script-escaped-quote`. A check's arguments reach the program exactly as the plan's JSON decodes them, with no shell. A planner that escapes its JSON twice stores a backslash before each
+ * quote of an inline script, and awk, python and node stop with a syntax error on a backslash outside a string, so a correct change fails the check round (CHECK-QUOTING-1202).
+ * Only the program text of an awk, python or node check is read: a file name, an option value or a grep pattern may hold a backslash and a quote on purpose.
+ */
+
+type Language = "awk" | "python" | "node";
+interface ScriptCommand { executable: string; args: readonly string[] }
+
+const AWKS = new Set(["awk", "gawk", "mawk"]);
+const PYTHONS = /^python(?:3(?:\.\d+)?)?$/u;
+const NODES = new Set(["node", "nodejs"]);
+const DELIMITERS: Record<Language, string> = { awk: '"', python: "\"'", node: "\"'`" };
+/** The characters after which an awk `/` starts a regular expression (anywhere else it divides). */
+const BEFORE_REGEX = "~(,!&|{;\n";
+
+interface Step { hit: boolean; open: string | undefined; index: number }
+
+const commentEnd = (text: string, index: number): number => {
+  const end = text.indexOf("\n", index);
+  return end < 0 ? text.length : end;
+};
+
+/** One character read outside any string, regular expression or comment. */
+function readOutside(text: string, index: number, language: Language, previous: string): Step {
+  const char = text[index]!;
+  const next = text[index + 1];
+  if (char === "\\" && (next === '"' || next === "'")) return { hit: true, open: undefined, index };
+  if (DELIMITERS[language].includes(char)) return { hit: false, open: char, index };
+  if (char === "#" && language !== "node") return { hit: false, open: undefined, index: commentEnd(text, index) };
+  if (char === "/" && language === "awk" && (previous === "" || BEFORE_REGEX.includes(previous))) return { hit: false, open: "/", index };
+  return { hit: false, open: undefined, index };
+}
+
+/** The last character that was neither a blank nor inside a string, with a line break counting as one. */
+const lastSignificant = (previous: string, at: string): string => (at === "\n" ? at : at.trim() === "" ? previous : at);
+
+/**
+ * Whether script text has a backslash right before a quote OUTSIDE any string literal (and, in awk, any `/regex/` or comment). Inside a string `\"` is a valid escape and inside an awk
+ * regular expression it is a quote; outside one it can only be a double escape.
+ */
+export function hasEscapedQuoteOutsideString(text: string, language: Language): boolean {
+  let open: string | undefined;
+  let previous = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (open !== undefined) {
+      if (char === "\\") index += 1;
+      else if (char === open) { open = undefined; previous = char; }
+      continue;
+    }
+    const step = readOutside(text, index, language, previous);
+    if (step.hit) return true;
+    open = step.open;
+    index = step.index;
+    if (open === undefined) previous = lastSignificant(previous, text[index] ?? "\n");
+  }
+  return false;
+}
+
+/** The program text of an awk check: its first operand, unless `-f` names a program file. */
+function awkProgramOf(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "-f" || arg === "--file") return undefined;
+    if (arg === "-v" || arg === "-F") index += 1;
+    else if (!arg.startsWith("-")) return arg;
+  }
+  return undefined;
+}
+
+/** The program text of an awk, python or node check: the one argument the interpreter reads as code (`-c`, `-e`, or awk's program operand), and nothing when the code is in a file. */
+function scriptOf(item: ScriptCommand): { text: string; language: Language } | undefined {
+  if (AWKS.has(item.executable)) {
+    const text = awkProgramOf(item.args);
+    return text === undefined ? undefined : { text, language: "awk" };
+  }
+  const language: Language | undefined = PYTHONS.test(item.executable) ? "python" : NODES.has(item.executable) ? "node" : undefined;
+  if (language === undefined) return undefined;
+  const flags = language === "python" ? ["-c"] : ["-e", "-p", "--eval", "--print"];
+  const text = item.args[item.args.findIndex((arg) => flags.includes(arg)) + 1];
+  return item.args.some((arg) => flags.includes(arg)) && text !== undefined ? { text, language } : undefined;
+}
+
+/** `script-escaped-quote` when some command's inline script has a backslash before a quote outside a string. */
+export function scriptEscapedQuoteLints(commands: readonly ScriptCommand[]): PlanQualityLint[] {
+  const found = commands.some((item) => {
+    const script = scriptOf(item);
+    return script !== undefined && hasEscapedQuoteOutsideString(script.text, script.language);
+  });
+  return found ? ["script-escaped-quote"] : [];
+}

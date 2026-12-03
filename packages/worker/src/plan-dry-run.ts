@@ -6,6 +6,7 @@ import {
   type PlanDryRunClass, type PlanDryRunReport, type PlanDryRunUnavailableReason,
 } from "@agentx/contracts";
 import { ROVARA_CREATED_LABEL, ROVARA_RUN_LABEL, createProcessDockerCli, type DockerCli } from "@agentx/verifier";
+import { awkFileOperands } from "./plan-dry-run-awk.js";
 import { materializeBaseSource } from "./baseline-source-export.js";
 import type { CandidateRepositoryInput } from "./verification/candidate.js";
 import { workflowE2EApplicationRuntimeConfig } from "./workflow-e2e-application-runtime.js";
@@ -30,8 +31,13 @@ const SAFE_PATH = /^[A-Za-z0-9._/+-]+$/;
 const GREP_LIKE = new Set(["grep", "egrep", "fgrep", "rg"]);
 const SHELLS = new Set(["sh", "bash", "dash", "zsh"]);
 const TEST_LIKE = new Set(["test", "["]);
-/** The programs, besides AgentX's own built-in file checks, whose result on the base export does not depend on installed dependencies or tools: plain grep and test, run directly (no shell). */
-const TRIED_PROGRAMS = new Set(["grep", "egrep", "fgrep", "test"]);
+const AWK_LIKE = new Set(["awk", "gawk", "mawk"]);
+/**
+ * The programs, besides AgentX's own built-in file checks, whose result on the base export does not depend on installed dependencies or tools: plain grep, test and awk, run directly (no shell).
+ * awk is tried so that an argument the program cannot read (a stray backslash before a quote, a double-escaped JSON string) shows as a broken check before anyone approves it. Only `awk`:
+ * the executor image (Debian slim) has its mawk under that name and no gawk, so a check that names gawk would read as broken on a program that works on the worker.
+ */
+const TRIED_PROGRAMS = new Set(["grep", "egrep", "fgrep", "test", "awk"]);
 const PREFLIGHT_TIMEOUT_MS = 15_000;
 /** Blank in the container whatever the image sets, so an ambient proxy or Node option cannot change what a check does. */
 const BLANKED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_OPTIONS"].flatMap((name) => ["-e", `${name}=`]);
@@ -54,6 +60,11 @@ export function dryRunTries(command: { executable: string; args: readonly string
 }
 
 const GREP_PROGRAMS = new Set(["grep", "egrep", "fgrep"]);
+
+/** The file operands of the programs whose missing file is a failed check, not a broken one: grep (and its kin) and awk. */
+const fileOperandsOf = (executable: string, args: readonly string[]): string[] =>
+  GREP_PROGRAMS.has(executable) ? grepFileOperands(args) : executable === "awk" ? awkFileOperands(args) : [];
+
 /** grep options that take a value in the next argument (or fused to the option); `-e` and `-f` also supply the pattern. */
 const GREP_SHORT_WITH_VALUE = new Set(["e", "f", "m", "A", "B", "C", "d", "D"]);
 const GREP_LONG_WITH_VALUE = new Set(["regexp", "file", "max-count", "after-context", "before-context", "context", "directories", "devices", "include", "exclude", "exclude-from", "exclude-dir", "label", "binary-files", "color", "colour"]);
@@ -100,9 +111,9 @@ export function classifyDryRunExit(executable: string, exitCode: number, options
   if (exitCode === 126 || exitCode === 127 || exitCode >= 128) return "broken";
   // A built-in file check says what its exit code means (a file that is not there fails it), so a missing file on the unchanged code is a check that failed, not one that is broken.
   if (options.builtinFileCheck === true) return "failed";
-  // A usage error of grep, a shell or test (2) says nothing about the code either.
+  // A usage error of grep, a shell or test (2) says nothing about the code either; nor does awk's 2, which is its exit for a program it cannot parse (a missing file also exits 2 in some awks, but a base file a check reads is there).
   const name = executable.slice(executable.lastIndexOf("/") + 1);
-  if (exitCode >= 2 && (GREP_LIKE.has(name) || SHELLS.has(name) || TEST_LIKE.has(name))) return "broken";
+  if (exitCode >= 2 && (GREP_LIKE.has(name) || SHELLS.has(name) || TEST_LIKE.has(name) || AWK_LIKE.has(name))) return "broken";
   return "failed";
 }
 
@@ -240,15 +251,13 @@ async function runOne(input: { docker: DockerCli; config: { executorImage: strin
   // A folder that does not exist on the unchanged code is a check that cannot pass there; no container is needed to know that.
   const info = await stat(inside === "" ? input.source : join(input.source, inside)).catch(() => undefined);
   if (info === undefined || !info.isDirectory()) return "failed";
-  // A grep on a file the change will create: the file is not on the unchanged code, so the check fails there (grep itself would exit 2, which reads as broken).
-  if (GREP_PROGRAMS.has(executable)) {
-    const base = inside === "" ? input.source : join(input.source, inside);
-    for (const file of grepFileOperands(args)) {
-      if (file.startsWith("/") || file.includes("\0")) continue;
-      const target = resolve(base, file);
-      if (target !== input.source && !target.startsWith(`${input.source}${sep}`)) continue;
-      if (await lstat(target).then(() => false, () => true)) return "failed";
-    }
+  // A grep or awk on a file the change will create: the file is not on the unchanged code, so the check fails there (grep itself would exit 2, which reads as broken).
+  const base = inside === "" ? input.source : join(input.source, inside);
+  for (const file of fileOperandsOf(executable, args)) {
+    if (file.startsWith("/") || file.includes("\0")) continue;
+    const target = resolve(base, file);
+    if (target !== input.source && !target.startsWith(`${input.source}${sep}`)) continue;
+    if (await lstat(target).then(() => false, () => true)) return "failed";
   }
   const name = `rovara-plan-dry-${input.runId}-${input.index}`;
   const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.config.executorImage, source: input.source, repositoryPath: input.repositoryPath, cwd, executable, args });

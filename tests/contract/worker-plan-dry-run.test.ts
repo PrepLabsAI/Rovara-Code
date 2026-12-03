@@ -12,7 +12,8 @@ import {
   type PlanDryRunReport,
 } from "@agentx/contracts";
 import type { DockerCli } from "@agentx/verifier";
-import { classifyDryRunExit, grepFileOperands, proposedChecksOfPlan, runPlanDryRun, type ProposedCheckToTry } from "../../packages/worker/src/plan-dry-run.js";
+import { awkFileOperands } from "../../packages/worker/src/plan-dry-run-awk.js";
+import { classifyDryRunExit, dryRunTries, grepFileOperands, proposedChecksOfPlan, runPlanDryRun, type ProposedCheckToTry } from "../../packages/worker/src/plan-dry-run.js";
 import { materializeBaseSource } from "../../packages/worker/src/baseline-source-export.js";
 import { WorkerCancellationController, WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
@@ -118,7 +119,7 @@ const classes = (report: PlanDryRunReport) => (report.status === "COMPLETE" ? re
 
 describe("the exit code and the program say what a check result is; the output never does", () => {
   it.each([
-    ["grep", 0, "passed"], ["grep", 1, "failed"], ["grep", 2, "broken"], ["sh", 2, "broken"], ["sh", 1, "failed"], ["test", 2, "broken"], ["node", 2, "failed"],
+    ["grep", 0, "passed"], ["grep", 1, "failed"], ["grep", 2, "broken"], ["awk", 2, "broken"], ["awk", 1, "failed"], ["awk", 0, "passed"], ["sh", 2, "broken"], ["sh", 1, "failed"], ["test", 2, "broken"], ["node", 2, "failed"],
     ["npm", 1, "failed"], ["anything", 126, "broken"], ["anything", 127, "broken"], ["anything", 137, "broken"], ["anything", 139, "broken"], ["anything", 125, "not-run"],
   ] as const)("%s exiting %i is %s", (executable, code, expected) => { expect(classifyDryRunExit(executable, code)).toBe(expected); });
   it("looks at the program's name, not its path", () => { expect(classifyDryRunExit("./tools/grep", 2)).toBe("broken"); });
@@ -167,6 +168,32 @@ describe("a dry run on the unchanged code", () => {
     expect(observed.calls.filter((call) => call[0] === "run")).toHaveLength(2);
     // The built-in file checks say the same for a file that is not there yet: failed, not broken.
     expect(classes((await dryRun([builtin("file-contains", "src/new-file.js", "x"), builtin("file-not-contains", "src/new-file.js", "x")])).report)).toEqual(["failed", "failed"]);
+  });
+
+  it("tries awk (a stored awk argument the program cannot read shows as broken at plan time), and a good awk check passes end to end", async () => {
+    expect(dryRunTries({ executable: "awk", args: [] })).toBe(true);
+    expect(dryRunTries({ executable: "gawk", args: [] })).toBe(false);
+    const stored = 'END{exit $0==\\"BASE\\"?0:1}';
+    const { report } = await dryRun([
+      program("awk", [stored, "keep.txt"]),
+      program("awk", ['END{exit $0=="kept"?0:1}', "keep.txt"]),
+      program("awk", ['END{exit $0=="other"?0:1}', "keep.txt"]),
+    ]);
+    expect(classes(report)).toEqual(["broken", "passed", "failed"]);
+  });
+
+  it("an awk on a file the change will create fails on the base without a container", async () => {
+    const { report, observed } = await dryRun([program("awk", ["END{exit NR==1?0:1}", "src/new-file.js"]), program("awk", ["-v", "x=1", "END{exit NR==1?0:1}", "x=2", "keep.txt"])]);
+    expect(classes(report)).toEqual(["failed", "passed"]);
+    expect(observed.calls.filter((call) => call[0] === "run")).toHaveLength(1);
+  });
+
+  it("reads an awk's file operands: not the program, not assignments, not the value of -v or -F", () => {
+    expect(awkFileOperands(["END{exit NR==1?0:1}", "a.txt", "b.txt"])).toEqual(["a.txt", "b.txt"]);
+    expect(awkFileOperands(["-F", ",", "-v", "x=1", "{print}", "a.txt", "y=2", "-"])).toEqual(["a.txt"]);
+    expect(awkFileOperands(["-f", "prog.awk", "a.txt"])).toEqual(["prog.awk", "a.txt"]);
+    expect(awkFileOperands(["--", "{print}", "a.txt"])).toEqual(["a.txt"]);
+    expect(awkFileOperands(["END{exit 0}"])).toEqual([]);
   });
 
   it("reads a grep's file operands: not the pattern, not the values of options, not stdin", () => {

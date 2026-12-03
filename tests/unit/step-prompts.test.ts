@@ -13,8 +13,8 @@ import { DEFAULT_PROMPTS, PLAN_EARLIER_HEADER, PLAN_PREVIOUS_HEADER, PLAN_SECTIO
 import { planContextOf } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { UNDERSTAND_REQUEST_HEADER, PLAN_UNDERSTANDING_HEADER, ANSWERS_BLOCK_HEADER } from "../../packages/broker/src/rovara-code/understand.js";
 import { approvedCodingPlan } from "../../packages/broker/src/core/build-step/plan-input.js";
-import { TEXT_FILE_NEWLINE_NOTE, implementPrompt, sendBackPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
-import { CHANGED_FILES_GUIDANCE, LINE_COUNT_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
+import { CHECK_COMMAND_NOTE, TEXT_FILE_NEWLINE_NOTE, implementPrompt, sendBackPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
+import { CHANGED_FILES_GUIDANCE, CHECK_ARGUMENT_GUIDANCE, LINE_COUNT_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { documentSummary } from "../../packages/broker/src/core/decisions/plan-summary.js";
 import { planFactsOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { loadWorkflowDocument } from "../../packages/broker/src/developer/plan-document-reader.js";
@@ -131,6 +131,29 @@ describe("the coding, send-back and review prompts", () => {
 
   it("the saved understanding artifact the broker reads back is the same shape the prompt asks for", () => {
     expect(readIntentArtifact(JSON.stringify({ kind: "ready", path: "FULL", restatement: "x", assumptions: [] })).ok).toBe(true);
+  });
+});
+
+describe("CHECK-QUOTING-1202: checks are argv with no shell, and are run as stored", () => {
+  const plan = { text: "Append a line to README.md", sha256: "b".repeat(64) };
+
+  it("tells the planner to write one awk program as one argument with plain quotes and one JSON escape, never two", () => {
+    const text = planChecksInstructions(["repo"]);
+    expect(text).toContain(CHECK_ARGUMENT_GUIDANCE);
+    expect(CHECK_ARGUMENT_GUIDANCE).toContain("no shell");
+    expect(CHECK_ARGUMENT_GUIDANCE).toContain("ONE argument");
+    expect(CHECK_ARGUMENT_GUIDANCE).toContain("Never escape twice");
+    expect(CHECK_ARGUMENT_GUIDANCE).toContain('END{exit $0=="<text>"?0:1}');
+    expect(CHECK_ARGUMENT_GUIDANCE).toContain(String.raw`"END{exit $0==\"<text>\"?0:1}"`);
+    expect(text).not.toContain("without backslash escapes");
+  });
+
+  it("tells the coder to run a listed check exactly as stored, in every coding prompt", () => {
+    expect(CHECK_COMMAND_NOTE).toContain("exactly as stored");
+    expect(CHECK_COMMAND_NOTE).toContain("never retyped");
+    for (const prompt of [implementPrompt(plan), implementPrompt(plan, false), sendBackPrompt({ problems: "x", plan, constraints: "" }), sendBackPrompt({ problems: "x", plan, constraints: "", approved: false })]) {
+      expect(prompt).toContain(CHECK_COMMAND_NOTE);
+    }
   });
 });
 

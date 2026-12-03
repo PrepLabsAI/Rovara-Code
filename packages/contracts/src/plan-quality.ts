@@ -51,6 +51,7 @@ export const PLAN_QUALITY_LINTS = [
   "grep-count",
   "wc-line-count",
   "git-worktree-state",
+  "script-escaped-quote",
   "exit-ignores-match",
   "quoted-literal",
 ] as const;
@@ -167,6 +168,10 @@ const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }
   "git-worktree-state": {
     owner: "reads the state of the working tree (git status, or git diff with no base commit), but AgentX commits the agent's change before it runs the checks, so the tree always looks clean and the check fails correct work",
     planner: "reads the working tree with git status, git diff or git ls-files --others and no base commit; AgentX commits the change before the checks run, so the tree is always clean. Compare with the base commit instead (`git diff --name-only <base sha> HEAD`, the sha from `git rev-parse HEAD` in the repository you read) or use a file-contains check",
+  },
+  "script-escaped-quote": {
+    owner: "has a backslash before a quote in an awk, python or node script, outside a string, so the program cannot read it and the check would stop with a syntax error instead of checking the change",
+    planner: "has a backslash before a quote in an awk, python or node script, outside a string; arguments reach the program exactly as written, with no shell, so the program receives that backslash and stops with a syntax error. Write a quote as a plain quote in the argument (in the JSON, one escaped quote, never an escaped backslash followed by an escaped quote) and never shell-quote an argument",
   },
   "exit-ignores-match": {
     owner: "ends with a command (sed, awk, wc, head...) that succeeds whether or not the text is found, so it can pass without proving anything",
