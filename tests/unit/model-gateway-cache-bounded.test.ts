@@ -55,8 +55,9 @@ it("GLM Converse needs no cache-write price because its outgoing request has no 
   expect((await call(f.deps, body, mint({ mdl: [body.model], runPrice: f.grant }))).status).toBe(200);
   expect(f.sent).toHaveLength(1);
   expect(f.sent[0]!.toString()).not.toMatch(/cache_control|cachePoint/u);
-  expect(reserve.mock.calls[0]![0].estimateMicros).toBe(f.sent[0]!.length + 4096 + 64 * 2);
-  expect(settle.mock.calls[0]![0].receipt).toMatchObject({ status: "final", reason: "rated_usage", amountMicros: { value: 12 } });
+  // zai.glm-5 is held at the billed floor ($1.20 in, $3.20 out per million; pricing PR 9 price change), not at this fixture's own $1 / $2.
+  expect(reserve.mock.calls[0]![0].estimateMicros).toBe(Math.ceil(((f.sent[0]!.length + 4096) * 1_200_000 + 64 * 3_200_000) / 1_000_000));
+  expect(settle.mock.calls[0]![0].receipt).toMatchObject({ status: "final", reason: "rated_usage", amountMicros: { value: 19 } });
 });
 
 it("admits Pi's exact cached system/message/tool request and settles split usage at actual cache rates", async () => {
@@ -137,9 +138,9 @@ it("admits Pi's exact cached shape on zai.glm-5 without snapshot cache-write pri
     toolConfig: { tools: [{ toolSpec: { name: "read" } }] }, inferenceConfig: { maxTokens: 64 } });
   expect(JSON.stringify(upstream)).not.toMatch(/"[^"]*cache[^"]*"\s*:/iu);
   // Converse drops every marker, so only input + output can be held (one token/byte plus the tool allowance).
-  expect(reserve.mock.calls[0]![0]).toMatchObject({ estimateMicros: sent[0]!.body.length + 4096 + 64 * 2 });
+  expect(reserve.mock.calls[0]![0]).toMatchObject({ estimateMicros: Math.ceil(((sent[0]!.body.length + 4096) * 1_200_000 + 64 * 3_200_000) / 1_000_000) });
   expect(reserve.mock.calls[0]![0].overrun).toBeUndefined();
-  expect(settle.mock.calls[0]![0].receipt).toMatchObject({ status: "final", amountMicros: { value: 12 }, usage: { value: { input: 2, output: 5, cacheRead: 0 } } });
+  expect(settle.mock.calls[0]![0].receipt).toMatchObject({ status: "final", amountMicros: { value: 19 }, usage: { value: { input: 2, output: 5, cacheRead: 0 } } });
 });
 
 for (const model of [pi.model, "zai.glm-5"]) it.each(["toolResult", "final"] as const)(`admits Pi's real multi-turn tool-args history on ${model}: %s`, async (turn) => {
