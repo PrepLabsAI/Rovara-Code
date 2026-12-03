@@ -2448,7 +2448,7 @@ export class GitHubAppCredentialProvider {
     });
     if (!response.ok) throw feedbackReadError(`thread lookup HTTP ${response.status}`);
     const body = feedbackRecord(await response.json());
-    if (body.errors !== undefined) throw feedbackReadError("thread lookup incomplete");
+    if (body.errors !== undefined) throw feedbackReadError(`thread lookup incomplete${graphqlErrorTypes(body.errors)}`);
     return feedbackRecord(body.data);
   }
 
@@ -3180,6 +3180,12 @@ function feedbackDatabaseId(value: unknown): string | null {
   if (typeof value === "number" && !Number.isSafeInteger(value)) return null;
   const text = String(value);
   return /^[1-9][0-9]*$/.test(text) ? text : null;
+}
+/** GitHub's own error types for a GraphQL answer that carried errors (FORBIDDEN, NOT_FOUND, ...), as " (FORBIDDEN)": only fixed upper-case words, at most three, never GitHub's message. */
+function graphqlErrorTypes(errors: unknown): string {
+  if (!Array.isArray(errors)) return "";
+  const types = errors.flatMap((entry) => (entry !== null && typeof entry === "object" && typeof (entry as { type?: unknown }).type === "string" && /^[A-Z_]{3,40}$/u.test((entry as { type: string }).type) ? [(entry as { type: string }).type] : []));
+  return types.length === 0 ? "" : ` (${[...new Set(types)].slice(0, 3).join(", ")})`;
 }
 function feedbackReadError(reason: string): AgentXError { return agentXError("RUNTIME_UNAVAILABLE", `GitHub feedback read refused: ${reason}`); }
 function feedbackRecord(value: unknown): Record<string, unknown> {

@@ -38,6 +38,7 @@ import {
   type HostScope,
   type MergeTrackingItem,
   type OrgId,
+  type ReadyHold,
   type PipelineReportParser,
   type TransactItem,
   type WorkflowSnapshot,
@@ -592,17 +593,59 @@ async function autonomyBoundTo(deps: Pick<MergeTrackingDependencies, "autonomy" 
   }
 }
 
-/** MARK-READY: whether the project's autonomy lets Rovara take a no-CI draft out of draft itself (`applies`: this is that case, else nothing is asked): never at "suggest", and never when the autonomy cannot be read (`prepare` when the host gives no reader). */
-async function autonomyAllowsReady(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">, task: TrackedTask, applies: boolean): Promise<boolean> {
-  if (!applies) return true;
+/** MARK-READY: what the project's autonomy says of Rovara taking a no-CI draft out of draft itself: allowed, or the hold that says why not (never at "suggest", and never when the autonomy cannot be read; `prepare` when the host gives no reader). */
+type AutonomyReadyCheck = { allowed: true } | { allowed: false; hold: ReadyHold; logged: Record<string, string> };
+async function autonomyAllowsReady(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding">, task: TrackedTask): Promise<AutonomyReadyCheck> {
   try {
     const autonomy = deps.autonomyBinding !== undefined ? (await deps.autonomyBinding(task)).autonomy : await (deps.autonomy?.(task) ?? "prepare");
-    if (autonomy === "suggest") deps.log?.("merge_tracking.ready_held_autonomy", { taskId: task.taskId });
-    return autonomy !== "suggest";
-  } catch {
-    deps.log?.("merge_tracking.ready_held_autonomy", { taskId: task.taskId, unreadable: true });
-    return false;
+    return autonomy === "suggest" ? { allowed: false, hold: { reason: "autonomy_suggest" }, logged: { reason: "autonomy_suggest", autonomy } } : { allowed: true };
+  } catch (error) {
+    // Fixed words only: the error's class and its code (never its message).
+    return { allowed: false, hold: { reason: "autonomy_unreadable" }, logged: { reason: "autonomy_unreadable", error: error instanceof Error ? error.name : "unknown", ...(isAgentXError(error) ? { code: error.code } : {}) } };
   }
+}
+
+/** The short words for what GitHub said to a step Rovara tried (never GitHub's own text: only a status number or a fixed GraphQL error type, else a fixed phrase). */
+export function refusalDetailOf(error: AgentXError): string {
+  const status = /\bHTTP (\d{3})\b/u.exec(error.message)?.[1];
+  if (status !== undefined) return `it answered HTTP ${status}`;
+  const types = /\(([A-Z_]{3,40}(?:, [A-Z_]{3,40}){0,2})\)$/u.exec(error.message)?.[1];
+  // The item's schema holds at most 120 characters of detail (a longer one would make the stored item unreadable): three long types keep only the first.
+  if (types !== undefined) return `it answered ${types}`.length <= 120 ? `it answered ${types}` : `it answered ${types.split(", ")[0]!}`;
+  if (error.code === "GITHUB_NOT_CONNECTED") return "the Rovara GitHub app does not have the access it needs";
+  if (/out of draft/u.test(error.message)) return "it left the pull request a draft";
+  return "it returned an error";
+}
+
+/**
+ * MARK-READY: whether Rovara would take this pull request out of draft (`wants`: it waits for the merge, on a head that is Rovara's, and the autonomy allows it where there is no CI) and, when a draft waiting for that is
+ * held, the hold. A hold is logged when it first appears on the item (not on every pass), with the fixed words of which condition held it.
+ */
+async function assessReady(
+  deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">,
+  input: {
+    task: TrackedTask & { workflow: WorkflowSnapshot }; pullRequest: { number: number; headSha?: string | undefined }; status: ChangeRequestStatus; early: Pick<MergeTrackingItem, "readyAt" | "headByRovara">;
+    ci: MergeTrackingItem["ci"]; ciMode: ProjectCiMode; recordedHead: string | undefined; priorHold: ReadyHold | undefined;
+  },
+): Promise<{ wants: boolean; hold?: ReadyHold }> {
+  const { task, pullRequest, status, early, ci, ciMode } = input;
+  const waits = status.state === "open" && early.readyAt === undefined
+    // A draft is taken out of draft only where the mode allows it; a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
+    && (status.draft ? ciAllowsReady(ci, ciMode) : ciAllowsMerge(ci))
+    && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
+  const noted = (hold: ReadyHold, event: string, logged: Record<string, string | number>): { wants: false; hold: ReadyHold } => {
+    if (input.priorHold?.reason !== hold.reason) deps.log?.(event, { taskId: task.taskId, number: pullRequest.number, ...logged });
+    return { wants: false, hold };
+  };
+  if (!waits) return { wants: false };
+  if (!early.headByRovara) {
+    if (!status.draft) return { wants: false };
+    // The head is not one Rovara recorded pushing: a person's push, or no record of Rovara's (`recordedHeadOf` answers nothing for a record that is missing or was seen changed outside Rovara).
+    return noted({ reason: "head_not_rovara" }, "merge_tracking.ready_held_head", { reason: "head_not_rovara", detail: input.recordedHead === undefined && pullRequest.headSha === undefined ? "no head recorded" : "head differs from the recorded one" });
+  }
+  if (!(status.draft && ci === "none" && ciMode !== "sandbox_only")) return { wants: true };
+  const autonomy = await autonomyAllowsReady(deps, task);
+  return autonomy.allowed ? { wants: true } : noted(autonomy.hold, "merge_tracking.ready_held_autonomy", autonomy.logged);
 }
 
 /**
@@ -803,12 +846,11 @@ async function trackOne(
   // GitHub refusing one of the two (a missing permission, an error) leaves that step undone and the item still written; a rate limit or a spent allowance goes on up.
   // Only while the task waits for the merge with nothing being changed or checked: a pull request whose code is being fixed, or merged with its base and not yet checked and reviewed again (lane L10, owner
   // decision b), is not called ready, whatever its CI says.
-  const wantsReadyOtherwise = status.state === "open" && early.readyAt === undefined && early.headByRovara
-    // A draft is taken out of draft only where the mode allows it; a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
-    && (status.draft ? ciAllowsReady(ci.ci, ciMode) : ciAllowsMerge(ci.ci))
-    && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING"
-    // MARK-READY: no CI at all, so Rovara's own checks are all there is. Where a project's autonomy is "suggest" (or cannot be read) Rovara does not take such a draft out of draft: a person does.
-    && await autonomyAllowsReady(deps, task, status.draft && ci.ci === "none" && ciMode !== "sandbox_only");
+  // MARK-READY: no CI at all, so Rovara's own checks are all there is. Where a project's autonomy is "suggest" (or cannot be read) Rovara does not take such a draft out of draft: a person does.
+  // Why a draft is held (the autonomy, a head that is not Rovara's, GitHub refusing) is recorded on the item and logged, so the task page and the job's logs can say it.
+  const assessed = await assessReady(deps, { task, pullRequest, status, early, ci: ci.ci, ciMode, recordedHead, priorHold: prior?.readyHold });
+  const wantsReadyOtherwise = assessed.wants;
+  const hold: { current?: ReadyHold | undefined } = { current: assessed.hold };
   // A change that grew to risky stays a draft until a person keeps it and the risky reviews pass: it is not marked ready, and one a person marked ready on the code host is noted (it cannot be undone from here).
   // A task that skipped planning is also held until its tier, its reviewer's questions and any grown review are on the record for the head the host shows (never ready on a stale or untiered head).
   const scopeHeld = deps.readyHold === undefined ? false : await deps.readyHold(task, { repositoryId: pullRequest.repositoryId, headSha: status.headRevision }).catch(() => true);
@@ -832,20 +874,21 @@ async function trackOne(
   let readyNow = false;
   let asked = false;
   let markedReady = false;
-  const attempt_ = async (step: () => Promise<unknown>, what: string): Promise<boolean> => {
+  const attempt_ = async (step: () => Promise<unknown>, what: string, refusedBy?: (error: AgentXError) => void): Promise<boolean> => {
     try {
       await step();
       return true;
     } catch (error) {
       if (!isAgentXError(error) || error.code === "CONFIG_INVALID") throw error;
-      deps.log?.("merge_tracking.step_refused", { taskId: task.taskId, step: what, code: error.code });
+      deps.log?.("merge_tracking.step_refused", { taskId: task.taskId, number: pullRequest.number, step: what, code: error.code, detail: refusalDetailOf(error) });
+      refusedBy?.(error);
       return false;
     }
   };
   if (wantsReady && !held) {
     // A host that cannot take a change request out of draft leaves it a draft: it is never read as ready.
     const markReady = codeHost.markReady?.bind(codeHost);
-    const drafted = !status.draft || (markReady !== undefined && await attempt_(() => markReady(ref, scope, budget), "mark_ready"));
+    const drafted = !status.draft || (markReady !== undefined && await attempt_(() => markReady(ref, scope, budget), "mark_ready", (error) => { hold.current = { reason: "mark_ready_refused", detail: refusalDetailOf(error) }; }));
     if (drafted) {
       markedReady = status.draft;
       if (settings.codeReviewers.length > 0 && status.requestedReviewers === 0 && early.reviewersRequestedAt === undefined) {
@@ -868,6 +911,7 @@ async function trackOne(
   });
   const fields = reviewsOf(reviews);
   if (markedReady) fields.draft = false;
+  if (hold.current !== undefined && !readyNow) fields.readyHold = hold.current;
   // TE-E0 option A: each marked check's entry for this head, on its own clock; the decision the CI slot needs when one failed or timed out; the results that landed on this pass, told once after the commit.
   const pipeline = evidence === undefined || marked === undefined ? undefined : await ciEvidencePass({
     settings: evidence, status, prior, fields, now, runner: home.checkRunner, ref, repository: { url }, scope, budget, store: deps.store, task, pullRequest, host: codeHost,
