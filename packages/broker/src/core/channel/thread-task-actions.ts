@@ -21,11 +21,13 @@ export const takesTaskActions = (capabilities: ChatChannelCapabilities, served: 
  */
 export async function registryPlanCard(input: {
   capabilities: ChatChannelCapabilities; served: OfferCapabilities | undefined; chatTakes: boolean; requirement: Pick<ApprovalRequirement, "rejectMethods">; chatMethod: string; task: TaskRecord; taskUrl: string | undefined; text: string; nowMs: number;
+  /** The plan leaves parts of the request out: Approve opens its box at once (layout only; Code judges the press again and asks for the tick). */
+  leavesOut?: boolean;
   deliver(data: { text: string; parts: MessagePart[] }): Promise<void>;
 }): Promise<{ cardUntil: number } | undefined> {
   if (!input.chatTakes || !takesTaskActions(input.capabilities, input.served)) return undefined;
   const wanted = planIds(input.requirement.rejectMethods?.includes(input.chatMethod) === true);
-  const offers = (await stateOffers({ plan: true }, input.task)).filter((offer) => wanted.has(offer.id));
+  const offers = (await stateOffers({ plan: true }, input.task)).filter((offer) => wanted.has(offer.id)).map((offer) => (input.leavesOut === true && offer.id === "plan.approve" ? { ...offer, needsDialog: true } : offer));
   const actions = taskActionButtons(offers, { taskId: input.task.taskId, taskUrl: input.taskUrl, limit: input.capabilities.buttons });
   await input.deliver({ text: input.text, parts: [{ type: "section", text: input.text }, ...(actions.length === 0 ? [] : [{ type: "actions" as const, actions }])] });
   return { cardUntil: Math.floor(input.nowMs / 1000) + CARD_TTL_SECONDS };

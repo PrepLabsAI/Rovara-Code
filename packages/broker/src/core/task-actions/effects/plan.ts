@@ -57,6 +57,11 @@ function optionalChecks(task: TaskRecord): InputField | undefined {
     options: policy.optional.map((check) => ({ value: check.id, label: inert(check.label, 100), selected: policy.selectedOptionalIds.includes(check.id) })) };
 }
 
+/** The words of the question a plan that leaves parts out puts to the person (the Slack box and any surface that draws the registry's form). */
+export const LEFT_OUT_TITLE = "Approve this plan?";
+export const LEFT_OUT_HEADING = "This plan leaves out:";
+export const LEFT_OUT_TICK = "I accept that these parts are left out";
+
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
 export async function describeApprove(env: ActionEnv, caller: ActionCaller, task: TaskRecord): Promise<Description> {
@@ -65,8 +70,11 @@ export async function describeApprove(env: ActionEnv, caller: ActionCaller, task
   const checks = optionalChecks(task);
   if (checks !== undefined) fields.push(checks);
   if (facts?.reasonRequired === true) fields.push({ kind: "text", id: "reason", label: "A line on why (this design has an open blocker)", required: true, max: 500 });
-  if (leavesOut(facts)) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, options: [{ value: "yes", label: inert(`I accept that these parts are left out: ${facts!.notInPlan!.join("; ")}`, 300) }] });
-  if (facts === undefined || !raisesLimit(facts)) return { spec: { fields } };
+  // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
+  const leftOut = leavesOut(facts) ? { title: LEFT_OUT_TITLE } : {};
+  const shown = (facts?.notInPlan ?? []).slice(0, 5).map((line) => inert(line, 280)).filter((line) => line !== "");
+  if (leavesOut(facts)) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, checkbox: true, heading: LEFT_OUT_HEADING, ...(shown.length === 0 ? {} : { lines: shown }), options: [{ value: "yes", label: LEFT_OUT_TICK }] });
+  if (facts === undefined || !raisesLimit(facts)) return { spec: { fields }, ...leftOut };
   const proposed = facts.runLimit!.proposedUsd;
   fields.push({ kind: "choice", id: "limit_ack", label: "Run limit", required: true, options: [{ value: String(proposed), label: `Accept a run limit of ${dollars(proposed)}` }] });
   const lines = [
@@ -76,7 +84,7 @@ export async function describeApprove(env: ActionEnv, caller: ActionCaller, task
     ...(facts.next === undefined ? [] : [`Approving starts: ${inert(facts.next, 160)}`]),
   ];
   const confirm: ConfirmLines = { title: "Approve and raise the run limit", lines, button: "Approve", danger: false };
-  return { spec: { fields }, confirm, bound: { limit: proposed } };
+  return { spec: { fields }, confirm, bound: { limit: proposed }, ...leftOut };
 }
 
 /** A plan that leaves parts of the request out is approved only after the person accepted that; what goes to the decision when it did. */

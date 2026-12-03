@@ -68,7 +68,7 @@ export interface ActionEnv {
 }
 
 /** What `describe` answers for one entry: the form, and the confirm when the move needs one (`confirmDigest` hashes `lines` plus `bound`, so a press carries what was shown). */
-export interface Description { spec: InputSpec; confirm?: ConfirmLines | undefined; bound?: unknown }
+export interface Description { spec: InputSpec; confirm?: ConfirmLines | undefined; bound?: unknown; /** The dialog's own title when it is not the button's label. */ title?: string | undefined }
 
 export interface PressContext {
   env: ActionEnv;

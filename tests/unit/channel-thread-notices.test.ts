@@ -60,11 +60,13 @@ interface WorldOptions {
   taskOrg?: OrgId;
   /** What the host says of whether the waiting plan leaves parts of the request out (absent: the host cannot say, so no plan does). */
   leavesOut?: () => Promise<boolean>;
+  /** The thread's chat takes the task action registry's presses and the host serves it: the plan card is the registry's. */
+  registry?: boolean;
 }
 
 async function world(options: WorldOptions = {}) {
   const store = new MemoryDocumentStore();
-  const adapter = new FakeChannelAdapter({ ...FAKE_CHANNEL_CAPABILITIES, ...(options.forms === false ? {} : { forms: true }) });
+  const adapter = new FakeChannelAdapter({ ...FAKE_CHANNEL_CAPABILITIES, ...(options.forms === false ? {} : { forms: true }), ...(options.registry === true ? { taskActions: true } : {}) });
   const deliveries: ChannelEvent[] = [];
   const realDeliver = adapter.deliver.bind(adapter);
   adapter.deliver = async (event) => { deliveries.push(event); await realDeliver(event); };
@@ -92,6 +94,7 @@ async function world(options: WorldOptions = {}) {
     store, registry, now, ...(options.e2e === undefined ? {} : { e2e: options.e2e }), ...(options.companyOf === undefined ? {} : { companyOf: options.companyOf }), ...(options.isMember === undefined ? {} : { isMember: options.isMember }),
     ...(options.milestones === undefined ? {} : { milestones: options.milestones }), ...(options.taskUrl === false ? {} : { taskUrl: () => PAGE }), footer: "Open it with `rovara open`.",
     ...(options.withGate === false ? {} : { plan: { gate } }), ...(options.leavesOut === undefined ? {} : { leavesOut: options.leavesOut }),
+    ...(options.registry === true ? { taskActions: { plan: true } } : {}),
   });
   return { store, adapter, deliveries, risk, gate, sink, handler, deps };
 }
@@ -155,6 +158,36 @@ describe("the plan card, by risk", () => {
     const covered = await card(await world({ risk: "low", leavesOut: async () => false }));
     expect(covered?.data.actions?.map((action) => action.decision)).toEqual(["APPROVE", "REQUEST_CHANGES"]);
     expect(covered?.data.text).not.toContain("leaves out");
+  });
+
+  describe("with the task action registry's buttons (the hosted Slack card)", () => {
+    const buttons = async (w: Awaited<ReturnType<typeof world>>) => {
+      await w.handler.on(milestone("plan_ready"));
+      const message = ofType(w.deliveries, "message").at(-1) as { data: { text: string; parts?: Array<{ type: string; actions?: Array<{ actionId: string; value?: string }> }> } } | undefined;
+      return { text: message?.data.text ?? "", actions: (message?.data.parts ?? []).flatMap((part) => (part.type === "actions" ? part.actions ?? [] : [])) };
+    };
+    const valueOf = (actions: Array<{ actionId: string; value?: string }>, id: string) => JSON.parse(actions.find((action) => action.actionId === id)?.value ?? "null") as Record<string, unknown> | null;
+
+    it("a plan that leaves parts out HAS Approve: it opens the box at once (layout hint), and the card says what Approve will ask", async () => {
+      for (const leavesOut of [async () => true, async () => { throw new Error("the plan could not be read"); }]) {
+        const { text, actions } = await buttons(await world({ risk: "low", leavesOut, registry: true }));
+        expect(actions.map((action) => action.actionId)).toContain("rovara_task:plan.approve");
+        expect(valueOf(actions, "rovara_task:plan.approve")).toMatchObject({ n: 1 });
+        expect(text).toContain("This plan leaves out part of the request. Approve shows what is left out and asks you to accept that.");
+        expect(text).not.toContain("Open the task in the Rovara web app to accept");
+      }
+    });
+
+    it("a plan that leaves nothing out keeps one-click Approve: no box hint, no words about what is left out", async () => {
+      const { text, actions } = await buttons(await world({ risk: "low", leavesOut: async () => false, registry: true }));
+      expect(valueOf(actions, "rovara_task:plan.approve")).not.toHaveProperty("n");
+      expect(text).not.toContain("leaves out");
+    });
+
+    it("a high risk plan has no Approve even with the registry, whatever it leaves out", async () => {
+      const { actions } = await buttons(await world({ risk: "high", leavesOut: async () => true, registry: true }));
+      expect(actions.map((action) => action.actionId)).not.toContain("rovara_task:plan.approve");
+    });
   });
 
   it("Request changes carries the person's own words: they are made safe and cut, an empty one is refused, and nothing is decided without them", async () => {

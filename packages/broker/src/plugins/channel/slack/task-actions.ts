@@ -46,16 +46,25 @@ function optionOf(option: { value: string; label: string }): Record<string, unkn
   return { text: plain(cut(option.label, 75)), value: cut(option.value, 150) };
 }
 
+/** A choice: a menu, or (Code says so) a tick box, with the lines of what is being accepted said above it. */
+function choiceBlocks(field: Extract<InputField, { kind: "choice" }>, given: ActionValues[string] | undefined): unknown[] {
+  const initial = field.options.find((option) => option.value === (typeof given === "string" ? given : field.initial));
+  // What the person is about to accept, said above the field (Code's lines, as served: escaped here for Slack's markup).
+  const said = field.lines === undefined ? [] : [section(`${field.heading === undefined ? "" : `*${field.heading}*\n`}${field.lines.map((line) => `\u2022 ${line}`).join("\n")}`)];
+  // A tick box: required means the person must tick it before the form can be sent.
+  if (field.checkbox === true) {
+    return [...said, blockOf(`f:${field.id}`, field.label, { type: "checkboxes", action_id: INPUT_ACTION, options: field.options.slice(0, 10).map(optionOf), ...(initial === undefined ? {} : { initial_options: [optionOf(initial)] }) }, !field.required)];
+  }
+  return [...said, blockOf(`f:${field.id}`, field.label, { type: "static_select", action_id: INPUT_ACTION, placeholder: plain("Choose"), options: field.options.slice(0, 100).map(optionOf), ...(initial === undefined ? {} : { initial_option: optionOf(initial) }) }, !field.required)];
+}
+
 function fieldBlocks(field: InputField, values: ActionValues): unknown[] {
   const given = values[field.id];
   if (field.kind === "text") {
     const initial = typeof given === "string" ? given : field.initial;
     return [blockOf(`f:${field.id}`, field.label, { type: "plain_text_input", action_id: INPUT_ACTION, multiline: field.multiline === true, max_length: field.max, ...(initial === undefined || initial === "" ? {} : { initial_value: cut(initial, field.max) }) }, !field.required)];
   }
-  if (field.kind === "choice") {
-    const initial = field.options.find((option) => option.value === (typeof given === "string" ? given : field.initial));
-    return [blockOf(`f:${field.id}`, field.label, { type: "static_select", action_id: INPUT_ACTION, placeholder: plain("Choose"), options: field.options.slice(0, 100).map(optionOf), ...(initial === undefined ? {} : { initial_option: optionOf(initial) }) }, !field.required)];
-  }
+  if (field.kind === "choice") return choiceBlocks(field, given);
   if (field.kind === "pick-many") {
     const chosen = Array.isArray(given) ? new Set(given) : undefined;
     const initial = field.options.filter((option) => (chosen === undefined ? option.selected === true : chosen.has(option.value)));
@@ -83,15 +92,16 @@ export function taskFormMetadata(context: TaskFormContext): string {
 
 /**
  * The form: the confirm (when the move has one) above the fields, the fields filled from `values` (so a form shown again after a confirm keeps what the person typed), and a submit button named for the move.
+ * `title` is the form's own heading when it is a question ("Approve this plan?"); the button keeps the move's name.
  * `note` is one line above everything (a refusal of the last submit, or "fill in the required fields").
  */
-export function taskActionModal(input: { label: string; spec: InputSpec; confirm?: ConfirmLines | undefined; context: TaskFormContext; values?: ActionValues | undefined; note?: string | undefined }): Record<string, unknown> {
+export function taskActionModal(input: { label: string; title?: string | undefined; spec: InputSpec; confirm?: ConfirmLines | undefined; context: TaskFormContext; values?: ActionValues | undefined; note?: string | undefined }): Record<string, unknown> {
   const values = input.values ?? {};
   const confirmBlocks = input.confirm === undefined ? [] : [section(input.confirm.title === input.label ? input.confirm.lines.join("\n") : `*${input.confirm.title}*\n${input.confirm.lines.join("\n")}`)];
   const blocks = [...(input.note === undefined ? [] : [section(input.note)]), ...confirmBlocks, ...input.spec.fields.flatMap((field) => fieldBlocks(field, values))].slice(0, 100);
   return {
     type: "modal", callback_id: TASK_ACTION_FORM, private_metadata: taskFormMetadata(input.context),
-    title: plain(cut(input.label, 24)), submit: plain(cut(input.confirm?.button ?? input.label, 24)), close: plain("Cancel"),
+    title: plain(cut(input.title ?? input.label, 24)), submit: plain(cut(input.confirm?.button ?? input.label, 24)), close: plain("Cancel"),
     blocks: blocks.length === 0 ? [section(input.label)] : blocks,
   };
 }
@@ -107,7 +117,9 @@ export function valuesOfSubmission(view: Record<string, unknown>): ActionValues 
     const entry = asRecord(asRecord(block)[INPUT_ACTION]) as StateValue;
     const key = blockId.startsWith("f:") ? blockId.slice(2) : (() => { const found = /^i:([^:]+):([cn])$/u.exec(blockId); return found === null ? undefined : found[2] === "c" ? found[1]! : `${found[1]!}#note`; })();
     if (key === undefined) continue;
-    if (Array.isArray(entry.selected_options)) values[key] = entry.selected_options.flatMap((option) => (typeof option.value === "string" ? [option.value] : []));
+    // A tick box answers with the one value it offers (nothing ticked: no value, so a required one is asked for again).
+    if (entry.type === "checkboxes") { const ticked = (entry.selected_options ?? []).find((option) => typeof option.value === "string"); if (ticked?.value !== undefined) values[key] = ticked.value; }
+    else if (Array.isArray(entry.selected_options)) values[key] = entry.selected_options.flatMap((option) => (typeof option.value === "string" ? [option.value] : []));
     else if (typeof entry.selected_option?.value === "string") values[key] = entry.selected_option.value;
     else if (typeof entry.value === "string" && entry.value.trim() !== "") values[key] = entry.value;
   }
