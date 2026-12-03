@@ -18,6 +18,7 @@ import {
   NO_CI_OWN_CHECKS_WORDS,
   CodeMilestoneSchema,
   agentXError,
+  errorMessageOf,
   codeMilestoneKey,
   mergeTrackingDecisionDigest,
   sessionEventId,
@@ -89,7 +90,7 @@ export const NO_CI_GRACE_MS = SWEEP_INTERVAL_MS;
 export const CI_UNREADABLE_AFTER_MS = NO_CI_GRACE_MS;
 /**
  * TE-B5: how long after Rovara's push a required check may stay unreported, with nothing else running, before the state is `required_missing`. Longer than a sweep: a job that `needs` another appears only when the first
- * one is done, and a queued workflow can take a while to start. Measured from Rovara's push of this head, so a head a person pushed has no clock and keeps waiting as `pending`.
+ * one is done, and a queued workflow can take a while to start. Measured from Rovara's push of this head; for a head a person pushed, from the first time the head was seen (`ciClockOf`). It is also how long a head that had checks before waits, with none reporting now, before it reads as `none`.
  */
 export const CI_REQUIRED_MISSING_AFTER_MS = 15 * 60_000;
 /** How many reviewers' permissions one pass looks up; more than this and the approval is not trusted. */
@@ -303,9 +304,20 @@ const plainCheckName = (name: string): string => Array.from(name.replace(/[\p{Cc
 const missingNames = (entries: ReadonlyArray<{ name: string }>): string[] => [...new Set(entries.map((entry) => plainCheckName(entry.name)).filter((name) => name !== ""))].slice(0, 10);
 
 /**
+ * The clock of "nothing, or a required check, has reported on this head". For Rovara's own push it starts at that push. For a head a PERSON pushed (or a head with no recorded Rovara push) it starts the first time this head was seen,
+ * kept on the row as `missingSince` (`mark`), never at an older Rovara push: so a head with no checks always reaches a real answer instead of waiting for ever. TE-B5 (L1).
+ */
+function ciClockOf(input: { lastRovaraPushAt: number | undefined; now: number; headByRovara?: boolean | undefined; missingSince?: number | undefined }): { start: number; mark: { missingSince?: number } } {
+  const firstSeen = input.missingSince !== undefined && input.missingSince <= input.now ? input.missingSince : input.now;
+  if (input.headByRovara !== false && input.lastRovaraPushAt !== undefined) return { start: input.lastRovaraPushAt, mark: {} };
+  return { start: firstSeen, mark: { missingSince: firstSeen } };
+}
+
+/**
  * What the head's checks say. The checks that count are the base branch's required ones when it has any, else all of them (`ciBasis`). A required check that has not
  * reported is pending, not passing. "No CI" (`none`) is read only when nothing has ever reported on the pull request, Rovara's push is a full sweep interval old and
- * the head holds no workflow files: anything less is `pending`, so a slow start is never read as "nothing to wait for". Checks that cannot be read (`checksUnavailable`, or checks that exist but none can be
+ * the head holds no workflow files: anything less is `pending`, so a slow start is never read as "nothing to wait for". The clock is Rovara's push, or for a head a person pushed (or no recorded push) the first time the head was seen; a head
+ * that had checks before reads `none` after the longer `CI_REQUIRED_MISSING_AFTER_MS`, so no head is `pending` for ever just because nothing reports. Checks that cannot be read (`checksUnavailable`, or checks that exist but none can be
  * counted) are `pending` for `CI_UNREADABLE_AFTER_MS` from `unreadableSince` (the first time they were seen unreadable on this head; `now` when not given), then `unreadable`: never `pending` forever, never `passing`.
  */
 export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boolean; lastRovaraPushAt: number | undefined; now: number; unreadableSince?: number | undefined; headByRovara?: boolean | undefined; missingSince?: number | undefined; marked?: ReadonlyArray<{ name: string; source?: string | undefined }> | undefined }): CiReading {
@@ -322,24 +334,22 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
   if (status.checksUnavailable === true) return unreadable();
   const required = status.requiredChecks.filter((entry) => !isMarkedCheck(entry));
   const markedUnreported = marked.some((entry) => !status.checks.some((check) => isMarkedCheck(check) && check.name === entry.name && (entry.source === undefined || check.source === entry.source)));
-  // TE-B5 (L1): the clock of "a required check has not reported" starts at Rovara's push of this head; for a head a PERSON pushed it starts the first time this head was seen (kept on the row), never at an older Rovara push.
-  const person = input.headByRovara === false;
-  const missingStart = person ? (input.missingSince !== undefined && input.missingSince <= input.now ? input.missingSince : input.now) : input.lastRovaraPushAt;
-  const missingMark = person ? { missingSince: missingStart! } : {};
+  const { start: missingStart, mark: missingMark } = ciClockOf(input);
   // A required check is met by a check of that name, from the named source when the host's rule names one (a check with no source cannot meet a requirement that names one).
   const meets = (entry: ChangeRequestStatus["requiredChecks"][number], check: ChangeRequestStatus["checks"][number]): boolean =>
     check.name === entry.name && (entry.source === undefined || check.source === entry.source);
   if (status.checks.length === 0) {
-    const settled = input.lastRovaraPushAt !== undefined && input.now - input.lastRovaraPushAt >= NO_CI_GRACE_MS;
-    if (!input.checksEverSeen && !status.headDefinesChecks && required.length === 0 && settled && marked.length === 0) return { ci: "none", ciBasis, failingChecks: [], failingDetails: [] };
-    const waitEnds = !input.checksEverSeen && !status.headDefinesChecks && required.length === 0 && input.lastRovaraPushAt !== undefined ? input.lastRovaraPushAt + NO_CI_GRACE_MS : undefined;
+    // A head with no required or marked checks and no workflow files has nothing to wait for once its clock is a whole wait old; a head that had checks before waits the longer "not reported" time.
+    const nothingToWait = !status.headDefinesChecks && required.length === 0;
+    const settleEnds = missingStart + (input.checksEverSeen ? CI_REQUIRED_MISSING_AFTER_MS : NO_CI_GRACE_MS);
+    if (nothingToWait && marked.length === 0 && settleEnds <= input.now) return { ci: "none", ciBasis, failingChecks: [], failingDetails: [] };
     // TE-B5: a required check and nothing reported at all for a whole wait after Rovara's push: a workflow that never started, or a check no app runs.
-    if (required.length > 0 && missingStart !== undefined) {
+    if (required.length > 0) {
       const missingAt = missingStart + CI_REQUIRED_MISSING_AFTER_MS;
       if (missingAt <= input.now) return { ci: "required_missing", ciBasis, failingChecks: [], failingDetails: [], missingChecks: missingNames(required), ...missingMark };
       return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: missingAt, ...missingMark };
     }
-    return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], ...(waitEnds === undefined || waitEnds <= input.now ? {} : { recheckAt: waitEnds }) };
+    return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], ...(nothingToWait && settleEnds > input.now ? { recheckAt: settleEnds } : {}), ...missingMark };
   }
   // A check counts when the host says the target requires it for this change request, or when a protection rule names it (the name is the fallback when `isRequired` says nothing).
   const counted = ciBasis === "required" ? status.checks.filter((check) => check.required || required.some((entry) => meets(entry, check)) || isMarkedCheck(check)) : status.checks;
@@ -357,7 +367,7 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
   if (unreported.length > 0) {
     // TE-B5: still running checks may be what the missing one waits for, so only a head with nothing running, a whole wait after Rovara's push, is told "a required check has not reported".
     const running = status.checks.some((check) => check.state !== "completed" || check.conclusion === "action_required");
-    if (!running && missingStart !== undefined) {
+    if (!running) {
       const missingAt = missingStart + CI_REQUIRED_MISSING_AFTER_MS;
       if (missingAt <= input.now) return { ci: "required_missing", ciBasis, failingChecks: [], failingDetails: [], missingChecks: missingNames(unreported), ...missingMark };
       return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: missingAt, ...missingMark };
@@ -593,6 +603,9 @@ async function autonomyBoundTo(deps: Pick<MergeTrackingDependencies, "autonomy" 
   }
 }
 
+/** The words of the error a host's autonomy reader throws for a task that belongs to no company on this install: a task cannot be tied to a company's guardrails, so asking again never helps. */
+export const AUTONOMY_NO_COMPANY_MESSAGE = "the task is not tied to a company on this install, so its autonomy has no setting to read";
+
 /** MARK-READY: what the project's autonomy says of Rovara taking a no-CI draft out of draft itself: allowed, or the hold that says why not (never at "suggest", and never when the autonomy cannot be read; `prepare` when the host gives no reader). */
 type AutonomyReadyCheck = { allowed: true } | { allowed: false; hold: ReadyHold; logged: Record<string, string> };
 async function autonomyAllowsReady(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding">, task: TrackedTask): Promise<AutonomyReadyCheck> {
@@ -600,6 +613,8 @@ async function autonomyAllowsReady(deps: Pick<MergeTrackingDependencies, "autono
     const autonomy = deps.autonomyBinding !== undefined ? (await deps.autonomyBinding(task)).autonomy : await (deps.autonomy?.(task) ?? "prepare");
     return autonomy === "suggest" ? { allowed: false, hold: { reason: "autonomy_suggest" }, logged: { reason: "autonomy_suggest", autonomy } } : { allowed: true };
   } catch (error) {
+    // A task tied to no company has no setting to read: its own reason and words, never "it will try again".
+    if (isAgentXError(error) && errorMessageOf(error) === AUTONOMY_NO_COMPANY_MESSAGE) return { allowed: false, hold: { reason: "autonomy_no_company" }, logged: { reason: "autonomy_no_company", error: error.name, code: error.code } };
     // Fixed words only: the error's class and its code (never its message).
     return { allowed: false, hold: { reason: "autonomy_unreadable" }, logged: { reason: "autonomy_unreadable", error: error instanceof Error ? error.name : "unknown", ...(isAgentXError(error) ? { code: error.code } : {}) } };
   }
@@ -624,14 +639,14 @@ export function refusalDetailOf(error: AgentXError): string {
 async function assessReady(
   deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">,
   input: {
-    task: TrackedTask & { workflow: WorkflowSnapshot }; pullRequest: { number: number; headSha?: string | undefined }; status: ChangeRequestStatus; early: Pick<MergeTrackingItem, "readyAt" | "headByRovara">;
+    task: TrackedTask & { workflow: WorkflowSnapshot }; pullRequest: { number: number; headSha?: string | undefined }; status: ChangeRequestStatus; early: Pick<MergeTrackingItem, "readyAt" | "headByRovara" | "checksEverSeen">;
     ci: MergeTrackingItem["ci"]; ciMode: ProjectCiMode; recordedHead: string | undefined; priorHold: ReadyHold | undefined;
   },
 ): Promise<{ wants: boolean; hold?: ReadyHold }> {
   const { task, pullRequest, status, early, ci, ciMode } = input;
   const waits = status.state === "open" && early.readyAt === undefined
-    // A draft is taken out of draft only where the mode allows it; a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
-    && (status.draft ? ciAllowsReady(ci, ciMode) : ciAllowsMerge(ci))
+    // A draft is taken out of draft only where the mode allows it, and never on a `none` read of a head whose pull request had checks before (the repository has CI whose checks stopped reporting: that is not "no CI at all"); a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
+    && (status.draft ? ciAllowsReady(ci, ciMode) && !(ci === "none" && early.checksEverSeen) : ciAllowsMerge(ci))
     && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
   const noted = (hold: ReadyHold, event: string, logged: Record<string, string | number>): { wants: false; hold: ReadyHold } => {
     if (input.priorHold?.reason !== hold.reason) deps.log?.(event, { taskId: task.taskId, number: pullRequest.number, ...logged });

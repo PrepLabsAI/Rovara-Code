@@ -31,7 +31,7 @@ import { changeRequestRef } from "../core/merge/host-port.js";
 import { storeLinkedChangeRequests } from "../core/merge/linked.js";
 import { mergedMilestoneItems, mergedStateItems } from "../core/merge/merged.js";
 import { createDocumentMilestones, type DocumentMilestones } from "../core/milestones/milestones.js";
-import { reconcileTrackingTask, registerMergeActionDecider, rowBudget, type MergeTrackingDependencies, type TrackingReconcileDependencies } from "../core/merge/merge-tracking.js";
+import { AUTONOMY_NO_COMPANY_MESSAGE, reconcileTrackingTask, registerMergeActionDecider, rowBudget, type MergeTrackingDependencies, type TrackingReconcileDependencies } from "../core/merge/merge-tracking.js";
 import type { MergePeople } from "../core/merge/people.js";
 import { outOfOrderMilestoneItems } from "../core/merge/order-watch.js";
 import { registryRepositoryResolver } from "../core/merge/resolver.js";
@@ -291,7 +291,9 @@ function trackingAutonomy(flow: TaskFlowDeps): (task: MergeTask) => Promise<Auto
     const record = await readTask(flow, task.taskId);
     if (record === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "the task's autonomy could not be read");
     const found = await flow.autonomy(record);
-    if (found.unreadable === true || found.noCompany === true) throw agentXError("RUNTIME_UNAVAILABLE", "the company's autonomy could not be read");
+    // A task tied to no company is not a read that failed: asking again never helps, and the task page must not promise it will.
+    if (found.noCompany === true) throw agentXError("FORBIDDEN", AUTONOMY_NO_COMPANY_MESSAGE);
+    if (found.unreadable === true) throw agentXError("RUNTIME_UNAVAILABLE", "the company's autonomy could not be read");
     return found.autonomy;
   };
 }
