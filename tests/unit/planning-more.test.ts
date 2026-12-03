@@ -87,6 +87,17 @@ describe("planning that hits its allowance pauses on a card instead of failing",
     expect((await taskOf(w)).taskLimitMicros).toBe(limit + task.planningAllowanceMicros!);
   });
 
+  it("a press for a stop whose allowance was already added (its retry left the task blocked at the same revision) runs the step again but adds nothing", async () => {
+    const w = await world({ mode: "never", quote: true });
+    const task = await stoppedAtLimit(w);
+    const limit = task.taskLimitMicros!;
+    // The first press added its allowance and then its retry did not move the task on: the mark names this very revision.
+    const stored = await w.h.store.get(taskKey(w.taskId));
+    await w.h.store.put({ item: { ...stored!, planningMoreRevision: task.workflow.revision } });
+    await allowMorePlanning(w.h.deps, w.taskId, PERSON).catch(() => undefined);
+    expect((await taskOf(w)).taskLimitMicros).toBe(limit);
+  });
+
   it("a stop at the planning limit a second time asks again, once more for one allowance", async () => {
     const w = await world({ mode: "never", quote: true });
     const first = await stoppedAtLimit(w);
