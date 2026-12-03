@@ -47,8 +47,8 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     environment: view.environment, // undefined drops out below
     ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }),
     // What the run is expected to cost (kept with the plan), for the tools and the CLI.
-    // `updatedAfterPlanning` and `pricedFromPlan` stay on the server (the card and the plan page say it): the view's `runEstimate` is a strict object, so a CLI or tool from before the field would refuse the whole task.
-    ...(!revealMoney || task.runEstimate === undefined ? {} : { runEstimate: { ...task.runEstimate, updatedAfterPlanning: undefined, pricedFromPlan: undefined } }),
+    // `updatedAfterPlanning` stays on the server (the card and the plan page say it): the view's `runEstimate` is a strict object, so a CLI or tool from before the field would refuse the whole task.
+    ...(!revealMoney || task.runEstimate === undefined ? {} : { runEstimate: { ...task.runEstimate, updatedAfterPlanning: undefined } }),
     ...(secondReview === undefined || secondReview.lines.length === 0 ? {} : { secondReview: { ...secondReview, ...(secondReview.needsAcknowledgement && !secondReview.acknowledged ? { canAcknowledge: true } : {}) } }),
   })) as Record<string, unknown>;
 }

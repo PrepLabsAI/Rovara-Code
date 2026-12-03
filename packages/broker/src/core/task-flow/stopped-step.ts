@@ -1,9 +1,10 @@
 // A workflow step whose run was stopped (a Stop, or the per-run dollar stop) has nothing running: the step is blocked with its reason and waits for the owner's Retry.
-import { WorkflowSnapshotSchema, type Stop, WorkflowTransitionError, blockWorkflow } from "@agentx/contracts";
+import { WorkflowSnapshotSchema, type Stop, WorkflowTransitionError, blockWorkflow, stopWords } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { readTask } from "./reads.js";
 import type { OperationRecord } from "./records.js";
 import { blockTaskWorkflow, commitWorkflow, readWorkspace } from "./stage-machine.js";
+import { planningStopOf } from "./planning-allowance.js";
 import { iso } from "./support.js";
 import { progressAfterStoppedRun } from "../work-breakdown/results.js";
 
@@ -15,10 +16,14 @@ export async function isCurrentRun(deps: Pick<TaskFlowDeps, "store" | "companyId
   return (await readWorkspace(deps, operation.workspaceId))?.fence === operation.fence;
 }
 
-export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, operation: OperationRecord, reason: string, stop?: Stop): Promise<void> {
+/** Blocks the step the stopped run was on, and answers the words it was blocked with (the planning stop's own when the task hit its limit before its plan was approved), for the line the run's activity says them in. */
+export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, operation: OperationRecord, reason: string, stop?: Stop): Promise<string> {
   const after = await readTask(deps, taskId);
   const workflow = after?.workflow;
-  if (after === undefined || workflow === undefined || (workflow.state !== "RUNNING" && workflow.state !== "READY")) return;
+  if (after === undefined || workflow === undefined || (workflow.state !== "RUNNING" && workflow.state !== "READY")) return reason;
+  // A task that hit its limit before its plan was approved waits on the planning card, whose words say so (no Spending limits there).
+  const planning = await planningStopOf(deps, after, stop);
+  if (planning !== undefined) { reason = stopWords(planning); stop = planning; }
   // An ordered run (spec 059) that was stopped marks the item it was on as unknown in the same write that blocks the task, so Retry resumes only from what was acknowledged as done.
   const now = iso(deps);
   const marked = operation.workflowMode === "IMPLEMENT" && workflow.stage === "IMPLEMENT" ? progressAfterStoppedRun(workflow, operation, now) : undefined;
@@ -29,4 +34,5 @@ export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, opera
       if (!(error instanceof WorkflowTransitionError)) throw error;
     }
   } else await blockTaskWorkflow(deps, taskId, workflow.revision, reason, stop);
+  return reason;
 }

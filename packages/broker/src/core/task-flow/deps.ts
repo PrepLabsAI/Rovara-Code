@@ -234,6 +234,11 @@ export interface DesignReviewSteps {
    * reason to offer Full where the review the offer is about can run). Rejects when the setting cannot be read; the caller then reads it as "cannot run". Absent: the review cannot run.
    */
   reviewCanRun?(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean>;
+  /**
+   * Whether every task of this project starts with the design review (its effective setting is `always` and the stage can run): a Full task's planning then includes the review, so the quote it starts with is priced with
+   * it ticked (the planning allowance covers it). Rejects when the setting cannot be read; the caller then prices without it. Absent: the review is not part of the start quote.
+   */
+  reviewAlwaysOn?(deps: TaskFlowDeps, project: string): Promise<boolean>;
   /** The row the workflow's new state makes due (a design handed to the reviewers, the planner's turn to answer them), or undefined. */
   rowFor(workflow: WorkflowSnapshot): "CRITIQUE" | "CRITIC_REPLAN" | undefined;
   /** What the planner is told beside its prompt while the design review is on and the phase is the design (the fixed template), or undefined. */
@@ -255,7 +260,7 @@ export interface TaskFlowDeps {
   resumeAcceptedClose?: (operation: OperationRecord) => Promise<void>;
   taskSharing?: TaskSharing;
   /** Advisory snapshot captured by the host; never supplied as browser authority. */
-  captureStartComparison?: (input: { project: string; inputText: string }) => Promise<PreviewV2>;
+  captureStartComparison?: (input: { project: string; inputText: string; /** The optional work already ticked at Start (the design review: `design first:` or a project that always runs it), priced with the quote. */ options?: { designReview?: boolean } }) => Promise<PreviewV2>;
   /**
    * What each stage of this install runs on right now (its model, key source, price reference and rates): the input of the estimate service, the SAME read the Start quote takes, so the plan's estimate and Start's
    * agree. Absent (a laptop with no priced models): a plan carries no estimate, which is never read as a cheap one.

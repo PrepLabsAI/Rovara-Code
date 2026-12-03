@@ -85,13 +85,13 @@ export function planLimit(input: { upToUsd: number; spentUsd: number; maximumUsd
 
 /**
  * What a Full plan carries once it is priced from its own size (`plan-pricing.ts`): the typical and up-to figures for the work still to do (`lowUsd`, `highUsd`), and the limit the task WILL have, what is already spent plus the up-to figure
- * (`runLimitUsd`, `stopAtUsd`). Approving the plan freezes it again with the spend of that moment (`task-limit.ts`), so what is shown is the limit enforced to within what planning spent in between. `pricedFromPlan` makes the card say
- * "This plan: ..." instead of a whole-task figure.
+ * (`runLimitUsd`, `stopAtUsd`). Approving the plan freezes it again with the spend of that moment (`task-limit.ts`), so what is shown is the limit enforced to within what planning spent in between. The task keeps that these figures are
+ * the plan's own beside the estimate (`runEstimateFromPlan`, never inside it: an older build's strict estimate has no such key), and the card then says "This plan: ..." instead of a whole-task figure.
  */
 export function planEstimateOf(estimate: TaskEstimate, input: { spentUsd: number; maximumUsd?: number | undefined }): RunEstimate {
   const lowUsd = cleanUsd(estimate.typicalMicros / 1_000_000), highUsd = cleanUsd(estimate.upToMicros / 1_000_000);
   const runLimitUsd = planLimit({ upToUsd: highUsd, spentUsd: input.spentUsd, maximumUsd: input.maximumUsd })?.usd ?? 0;
-  return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples, pricedFromPlan: true };
+  return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples };
 }
 
 /**

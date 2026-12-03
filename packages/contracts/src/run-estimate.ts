@@ -44,11 +44,6 @@ export const RunEstimateSchema = z.object({
   minutes: RunMinutesSchema.optional(),
   /** The plan priced the task afresh because the figure it started with could not stand (the path changed after planning, or no start figure was kept): the card says "updated after planning". Absent: the start figure. */
   updatedAfterPlanning: z.literal(true).optional(),
-  /**
-   * The figures are the plan's own price for the work still to do (build, test and review), worked out from the plan's size and what planning really used, and the limit is what was already spent plus the up-to figure
-   * (owner decision 2026-12-03). The card then says "This plan: usually about $Y, up to $Z". Absent: the figures are a whole-task start figure (Quick). Stays on the server like `updatedAfterPlanning`: the task view drops it.
-   */
-  pricedFromPlan: z.literal(true).optional(),
 }).strict();
 export type RunEstimate = z.infer<typeof RunEstimateSchema>;
 
@@ -71,6 +66,17 @@ export const formatRunLimitUsd = (usd: number): string => {
  */
 export const runLimitRaiseText = (currentUsd: number, proposedUsd: number): string =>
   `This raises the run limit from ${formatRunLimitUsd(currentUsd)} to ${formatRunLimitUsd(proposedUsd)}`;
+
+/**
+ * A plan whose up-to figure is above this many dollars is approved only by a company owner or admin (owner decision 2026-12-03, "Confirm above $25"). The card says so plainly; a plain approver who tries is refused in `PLAN_NEEDS_ADMIN_WORDS`.
+ * At this figure or below, approval works as it always did.
+ */
+export const PLAN_CONFIRM_ABOVE_USD = 25;
+export const PLAN_NEEDS_ADMIN_WORDS = `This plan can cost more than $${String(PLAN_CONFIRM_ABOVE_USD)}, so only a company owner or admin can approve it. Ask one of them to approve it, or send it back.`;
+/** What the card says of such a plan, for a person who may see money (the figure) and for one who may not (the rule alone). */
+export const planNeedsAdminWords = (showMoney: boolean): string => (showMoney ? `This plan can cost more than $${String(PLAN_CONFIRM_ABOVE_USD)}. Only a company owner or admin can approve it.` : "This plan is large. Only a company owner or admin can approve it.");
+/** Whether a plan's up-to figure needs an owner or admin to approve it. */
+export const planNeedsAdmin = (upToUsd: number | undefined): boolean => upToUsd !== undefined && Number.isFinite(upToUsd) && upToUsd > PLAN_CONFIRM_ABOVE_USD;
 
 /** How the words a workflow blocks with begin when approving its plan needs a higher tier to accept the run limit (Task 34). */
 export const RUN_LIMIT_BLOCK_PREFIX = "This plan's run limit is $";

@@ -83,11 +83,17 @@ export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string 
  * fails because the project's setup or tests fail; only a task's start sets this, the setup check stays strict).
  */
 /** The limit a task starts with (`startAllowanceMicros`), as the fields it sets on the task and on the admission request; none when no usable quote was kept. */
-function startLimitOf(comparison: TaskRecord["startComparison"], start: { asWorkflow: boolean; understandFirst: boolean; requested: "QUICK" | "FULL" | undefined; workflowPath: "QUICK" | "FULL" }): { task: Pick<TaskRecord, "taskLimitMicros">; admission: Pick<AdmissionTaskStart, "planningAllowanceMicros"> } {
+function startLimitOf(comparison: TaskRecord["startComparison"], start: { asWorkflow: boolean; understandFirst: boolean; requested: "QUICK" | "FULL" | undefined; workflowPath: "QUICK" | "FULL" }): { task: Pick<TaskRecord, "taskLimitMicros" | "planningAllowanceMicros">; admission: Pick<AdmissionTaskStart, "planningAllowanceMicros"> } {
   // A task that understands first and was not told its path has none yet: Understand chooses it.
   const chosenLater = start.asWorkflow && start.requested === undefined && start.understandFirst;
   const micros = startAllowanceMicros(comparison, chosenLater ? undefined : start.workflowPath);
-  return micros === undefined ? { task: {}, admission: {} } : { task: { taskLimitMicros: micros }, admission: { planningAllowanceMicros: micros } };
+  return micros === undefined ? { task: {}, admission: {} } : { task: { taskLimitMicros: micros, planningAllowanceMicros: micros }, admission: { planningAllowanceMicros: micros } };
+}
+
+/** The optional work already ticked when the task starts, to be priced with its quote: the design review, when the request asks for it (`design first:`) or the project always runs it (a setting that cannot be read prices it without). */
+async function tickedAtStart(deps: TaskFlowDeps, project: string, asked: boolean): Promise<{ options?: { designReview: true } }> {
+  const always = asked || await deps.designReview?.reviewAlwaysOn?.(deps, project).catch(() => false) === true;
+  return always ? { options: { designReview: true } } : {};
 }
 
 function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined, phase: Record<string, JsonValue>): { requires: boolean; installs: boolean; payload: Record<string, JsonValue> } {
@@ -280,7 +286,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   let startComparison: TaskRecord["startComparison"];
   if (asWorkflow && run?.setupAgent === undefined && run?.wikiBuild === undefined && deps.captureStartComparison !== undefined) {
     try {
-      const quote = parsePreviewV2(await deps.captureStartComparison({ project: request.project, inputText: request.instructions }));
+      // The design review is part of planning, so a task that starts with it (`design first:`, or a project that always runs it) is quoted with it: its planning allowance covers it (owner review 2026-12-03).
+      const quote = parsePreviewV2(await deps.captureStartComparison({ project: request.project, inputText: request.instructions, ...await tickedAtStart(deps, request.project, designFirst?.designFirst === true) }));
       const capturedAt = iso(deps);
       if (quote !== undefined && quote.orgId === deps.companyId && quote.project === request.project && Date.parse(quote.asOf) <= Date.parse(capturedAt) && Date.parse(quote.expiresAt) > Date.parse(capturedAt)) startComparison = { ...quote, selectedPath: workflowPath };
     } catch { /* Unavailable advisory data never authorizes or prevents a start. */ }

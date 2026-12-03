@@ -88,7 +88,7 @@ describe("advisory start comparison", () => {
 
 it("pins the mirrored PreviewV2 contract and member boundary", () => {
  const bytes = readFileSync("packages/contracts/src/start-estimates.ts");
- expect(createHash("sha256").update(bytes).digest("hex")).toBe("b426600eeed7ab865ba75dcf658fc93f2a7a857296dc185d3ec72f29388b320c");
+ expect(createHash("sha256").update(bytes).digest("hex")).toBe("d0d2c86977336096d1f808e00a6a220ba9a61360a367d8c2a4030f0a4fc2e2e3");
 });
 
  it("keeps only each binding scope and status when restricting a quote, idempotently", async () => {

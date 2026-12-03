@@ -1,6 +1,13 @@
+import { estimateWords, planningEstimateWords } from "./money-words.js";
 /** Negotiated advisory quote. No reservation or spending authority is conveyed. */
 export type QuoteField<T> = { state: "available"; value: T } | { state: "unavailable"; reason: "not_measured" | "missing_price" | "unreadable" | "restricted" | "legacy_data" | "not_applicable" };
-export interface PreviewRequestV2 { requestId?: string; quoteVersion: 2; inputText?: string; options?: { designReview?: boolean; secondReview?: boolean; eval?: boolean } }
+/**
+ * `scopeLabels`: the caller can read a Full option that prices its planning alone (`scope: "planning"`). Only a caller that says so is sent that label; every other caller reads the option as it always did (`whole_task`), so a client from before the
+ * label never refuses a quote. What a Full option's range covers is also readable from its stages (`quotePlanningOnly`), which no older client needs to understand.
+ */
+export interface PreviewRequestV2 { requestId?: string; quoteVersion: 2; inputText?: string; options?: { designReview?: boolean; secondReview?: boolean; eval?: boolean }; scopeLabels?: true }
+/** What an option's range covers: the whole task (a Quick path, or any quote an older client asks for), or only the planning stages (a Full path: build, test and review are priced from the plan once it exists). */
+export type QuoteScope = "whole_task" | "planning";
 export interface QuoteRange { lowMicros: number; highMicros: number }
 export interface QuoteModel { provider: string; modelId: string }
 export interface QuoteSource { kind: "rovara_ai" | "company_key"; id: string; name: string; provider: string; connectionRevision: string }
@@ -10,8 +17,8 @@ export interface QuoteLimit { scope: QuoteLimitScope; maximumMicros: QuoteField<
 export interface EstimateBasis { kind: "default" | "history" | "blended"; defaultVersion: QuoteField<string>; samples: number; effectiveSamples: number; newestSampleAt: QuoteField<string>; modelPriced: boolean; confidence: "low" | "medium" | "high"; interval: QuoteField<{ lowQuantile: number; highQuantile: number; targetCoverage: number; observedCoverage: QuoteField<number>; validationSamples: number }> }
 export interface StageQuote { stage: string; optional: boolean; included: boolean; range: QuoteField<QuoteRange>; basis: EstimateBasis; model: QuoteField<QuoteModel>; source: QuoteField<QuoteSource>; price: QuoteField<QuotePrice> }
 export interface RestrictedQuoteBinding { scope: "RESTRICTED"; blocked: boolean | null; bindingScope?: QuoteLimitScope }
-export interface PathQuote { path: "QUICK" | "FULL"; scope: "whole_task"; range: QuoteField<QuoteRange>; basis: EstimateBasis; stages: StageQuote[]; planningAllowanceMicros: QuoteField<number>; initialHoldMicros: QuoteField<number>; limits: QuoteLimit[]; limitCoverage: "complete" | "partial"; firstBindingLimit: QuoteField<RestrictedQuoteBinding | { scope: QuoteLimitScope; appliesAt: "start" | "next_call" | "task_total"; requiredMicros: QuoteField<number>; availableMicros: number; blocked: boolean | null; reason: "tightest_known" | "held" | "exhausted" | "overrun" } | null>; notices: Array<"path_may_escalate" | "legacy_dollar_default" | "optional_cost_unavailable" | "compute_excluded" | "limits_partial"> }
-export interface RestrictedPathQuote { path: "QUICK" | "FULL"; scope: "whole_task"; range: QuoteField<QuoteRange>; taskMaximumMicros: QuoteField<number>; limitCoverage: "complete" | "partial"; firstBindingLimit: QuoteField<RestrictedQuoteBinding>; notices: PathQuote["notices"] }
+export interface PathQuote { path: "QUICK" | "FULL"; scope: QuoteScope; range: QuoteField<QuoteRange>; basis: EstimateBasis; stages: StageQuote[]; planningAllowanceMicros: QuoteField<number>; initialHoldMicros: QuoteField<number>; limits: QuoteLimit[]; limitCoverage: "complete" | "partial"; firstBindingLimit: QuoteField<RestrictedQuoteBinding | { scope: QuoteLimitScope; appliesAt: "start" | "next_call" | "task_total"; requiredMicros: QuoteField<number>; availableMicros: number; blocked: boolean | null; reason: "tightest_known" | "held" | "exhausted" | "overrun" } | null>; notices: Array<"path_may_escalate" | "legacy_dollar_default" | "optional_cost_unavailable" | "compute_excluded" | "limits_partial"> }
+export interface RestrictedPathQuote { path: "QUICK" | "FULL"; scope: QuoteScope; range: QuoteField<QuoteRange>; taskMaximumMicros: QuoteField<number>; limitCoverage: "complete" | "partial"; firstBindingLimit: QuoteField<RestrictedQuoteBinding>; notices: PathQuote["notices"] }
 export interface PreviewV2 { quoteVersion: 2; kind: "comparison"; orgId: string; project: string; quoteId: string; asOf: string; expiresAt: string; inputsDigest: string; policyRevision: string; currency: "USD"; options: [(PathQuote | RestrictedPathQuote) & { path: "QUICK" }, (PathQuote | RestrictedPathQuote) & { path: "FULL" }] }
 const record = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype ? v as Record<string, unknown> : undefined;
 const exact = (v: Record<string, unknown>, keys: string): boolean => Object.keys(v).sort().join(" ") === keys.split(" ").sort().join(" ");
@@ -35,9 +42,9 @@ function pathQuote(v: unknown): boolean {
  const raw = record(v);
  const bound = record(record(raw?.firstBindingLimit)?.value);
  if (bound?.scope === "RESTRICTED") {
-  return shape(v, "path scope range taskMaximumMicros limitCoverage firstBindingLimit notices", q => word(q.path, "QUICK FULL") && q.scope === "whole_task" && field(q.range, range) && field(q.taskMaximumMicros, natural) && word(q.limitCoverage, "complete partial") && field(q.firstBindingLimit, b => record(b)?.scope === "RESTRICTED" && binding(b)) && Array.isArray(q.notices) && q.notices.length <= 5 && q.notices.every(n => word(n, "path_may_escalate legacy_dollar_default optional_cost_unavailable compute_excluded limits_partial")) && (q.limitCoverage !== "partial" || q.notices.includes("limits_partial")));
+  return shape(v, "path scope range taskMaximumMicros limitCoverage firstBindingLimit notices", q => word(q.path, "QUICK FULL") && word(q.scope, "whole_task planning") && field(q.range, range) && field(q.taskMaximumMicros, natural) && word(q.limitCoverage, "complete partial") && field(q.firstBindingLimit, b => record(b)?.scope === "RESTRICTED" && binding(b)) && Array.isArray(q.notices) && q.notices.length <= 5 && q.notices.every(n => word(n, "path_may_escalate legacy_dollar_default optional_cost_unavailable compute_excluded limits_partial")) && (q.limitCoverage !== "partial" || q.notices.includes("limits_partial")));
  }
- if (!shape(v, "path scope range basis stages planningAllowanceMicros initialHoldMicros limits limitCoverage firstBindingLimit notices", q => word(q.path, "QUICK FULL") && q.scope === "whole_task" && field(q.range, range) && basis(q.basis) && Array.isArray(q.stages) && q.stages.length > 0 && q.stages.length <= 32 && q.stages.every(stage) && field(q.planningAllowanceMicros, natural) && field(q.initialHoldMicros, natural) && Array.isArray(q.limits) && q.limits.length <= 8 && q.limits.every(limit) && word(q.limitCoverage, "complete partial") && field(q.firstBindingLimit, binding) && Array.isArray(q.notices) && q.notices.length <= 5 && q.notices.every(n => word(n, "path_may_escalate legacy_dollar_default optional_cost_unavailable compute_excluded limits_partial")))) return false;
+ if (!shape(v, "path scope range basis stages planningAllowanceMicros initialHoldMicros limits limitCoverage firstBindingLimit notices", q => word(q.path, "QUICK FULL") && word(q.scope, "whole_task planning") && field(q.range, range) && basis(q.basis) && Array.isArray(q.stages) && q.stages.length > 0 && q.stages.length <= 32 && q.stages.every(stage) && field(q.planningAllowanceMicros, natural) && field(q.initialHoldMicros, natural) && Array.isArray(q.limits) && q.limits.length <= 8 && q.limits.every(limit) && word(q.limitCoverage, "complete partial") && field(q.firstBindingLimit, binding) && Array.isArray(q.notices) && q.notices.length <= 5 && q.notices.every(n => word(n, "path_may_escalate legacy_dollar_default optional_cost_unavailable compute_excluded limits_partial")))) return false;
  const q = v as PathQuote;
  if (new Set(q.limits.map(l => l.scope)).size !== q.limits.length || new Set(q.stages.map(s => s.stage)).size !== q.stages.length) return false;
  if (q.limitCoverage === "partial" && (q.firstBindingLimit.state === "available" && q.firstBindingLimit.value === null || !q.notices.includes("limits_partial"))) return false;
@@ -53,7 +60,8 @@ function pathQuote(v: unknown): boolean {
  return true;
 }
 export function parsePreviewRequestV2(raw: unknown): PreviewRequestV2 | undefined {
- const r = record(raw); if (r === undefined || r.quoteVersion !== 2 || Object.keys(r).some(k => !["requestId", "quoteVersion", "inputText", "options"].includes(k))) return undefined;
+ const r = record(raw); if (r === undefined || r.quoteVersion !== 2 || Object.keys(r).some(k => !["requestId", "quoteVersion", "inputText", "options", "scopeLabels"].includes(k))) return undefined;
+ if (r.scopeLabels !== undefined && r.scopeLabels !== true) return undefined;
  if (r.requestId !== undefined && !(typeof r.requestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(r.requestId))) return undefined;
  if (r.inputText !== undefined && !(typeof r.inputText === "string" && r.inputText.length <= 4000)) return undefined;
  if (r.options !== undefined) { const o = record(r.options); if (o === undefined || Object.keys(o).some(k => !["designReview", "secondReview", "eval"].includes(k) || typeof o[k] !== "boolean")) return undefined; }
@@ -82,4 +90,21 @@ export function restrictPreviewV2(quote: PreviewV2): PreviewV2 {
   };
  });
  return { ...structuredClone(quote), options: options as PreviewV2["options"] };
+}
+
+/**
+ * Whether an option's range prices the planning stages alone: a quote that labels it (`scope: "planning"`), or one whose stage list shows a stage that is not optional and not included (a Full path's build, test and review, priced from
+ * the plan later). A member's restricted quote carries no stages, so only its label says it.
+ */
+export const quotePlanningOnly = (option: Pick<PathQuote | RestrictedPathQuote, "scope"> & { stages?: ReadonlyArray<{ optional: boolean; included: boolean }> }): boolean =>
+  option.scope === "planning" || (option.stages ?? []).some((stage) => !stage.optional && !stage.included);
+
+/**
+ * The words a Start box shows for an option's range: "Planning: up to $X" for a range that prices planning alone (so a Full path is never read as cheaper than a Quick path whose range is the whole task), "about $A to $B" otherwise.
+ * Undefined when the range is not known.
+ */
+export function startQuoteWords(option: Pick<PathQuote | RestrictedPathQuote, "scope" | "range"> & { stages?: ReadonlyArray<{ optional: boolean; included: boolean }> }): string | undefined {
+  if (option.range.state !== "available") return undefined;
+  const { lowMicros, highMicros } = option.range.value;
+  return quotePlanningOnly(option) ? planningEstimateWords(highMicros / 1_000_000) : estimateWords(lowMicros / 1_000_000, highMicros / 1_000_000);
 }

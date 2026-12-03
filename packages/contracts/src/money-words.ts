@@ -45,3 +45,10 @@ export const withFigureWords = (words: string, figure: string | undefined): stri
   const end = words.indexOf(". ");
   return end < 0 ? `${words.replace(/\.$/u, "")} (${figure}).` : `${words.slice(0, end)} (${figure})${words.slice(end)}`;
 };
+
+/**
+ * The card a task waits on when its planning used what it was allowed before its plan was approved (owner decision 2026-12-03, "Ask to allow more"): the question names the amount for a person who may see money, and only
+ * says more is asked for to anyone else. The stop's own words (`budgetExhaustedWords("planning")`) name this card by its title.
+ */
+export const PLANNING_MORE_TITLE = "Planning needs more than expected";
+export const planningMoreQuestion = (moreUsd?: number): string => `${PLANNING_MORE_TITLE}: allow ${moreUsd === undefined ? "more" : `up to ${usdWords(moreUsd)} more`}?`;

@@ -1,7 +1,7 @@
 // A task is priced from its own plan (owner decision 2026-12-03): Full commits at Start only to planning; once the plan exists the rest is priced from its size, what planning used and the chosen models, and the limit is
 // what is already spent plus the up-to figure. Quick is priced whole from its request. The project's own history replaces the static budgets after 5 tasks.
 import { describe, expect, it } from "vitest";
-import { RunEstimateSchema, restrictPreviewV2, parsePreviewV2, planEstimateWords, planningEstimateWords, runCostKey, type OrgId, type PlanDocument } from "@agentx/contracts";
+import { RunEstimateSchema, estimateWords, parsePreviewRequestV2, quotePlanningOnly, restrictPreviewV2, parsePreviewV2, planEstimateWords, planningEstimateWords, runCostKey, startQuoteWords, type OrgId, type PlanDocument } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { calibratedProfiles } from "../../packages/broker/src/core/cost/calibration.js";
 import { costPartition } from "../../packages/broker/src/core/cost/ledger.js";
@@ -17,6 +17,8 @@ import { taskLimitFreezeOps } from "../../packages/broker/src/core/task-flow/tas
 import { developerTaskView } from "../../packages/broker/src/core-host/app/task-view.js";
 import { holdMicrosOf, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { newRequestId } from "../support/task-flow-harness.js";
 import { blockedReview, seed, taskOf as actionTaskOf } from "../support/task-actions-world.js";
 import { approve, finish, nextJob, design, planned, plannedStructured, taskOf, world, BASE, REQUIREMENTS } from "../support/design-review-flow-world.js";
 import { planDocument } from "../support/plan-documents.js";
@@ -145,7 +147,7 @@ describe("after the plan exists: priced from the plan", () => {
 describe("the limit is what is already spent plus the up-to figure", () => {
   const phase = (stage: string, state: string) => ({ stage, state }) as never;
   const approve = { before: phase("PLAN_REVIEW", "WAITING"), after: phase("IMPLEMENT", "READY") };
-  const planned = (highUsd: number) => ({ taskId: "t1", runEstimate: { lowUsd: highUsd / 2, highUsd, runLimitUsd: 3, stopAtUsd: 3, basis: "default", samples: 0, pricedFromPlan: true } }) as never;
+  const planned = (highUsd: number) => ({ taskId: "t1", runEstimateFromPlan: true, runEstimate: { lowUsd: highUsd / 2, highUsd, runLimitUsd: 3, stopAtUsd: 3, basis: "default", samples: 0 } }) as never;
 
   it("planLimit: spent plus up-to, rounded up to the cent, at least $1, never above the maximum or the $50 safety net", () => {
     expect(planLimit({ upToUsd: 1.07, spentUsd: 0.32 })).toEqual({ micros: 1_390_000, usd: 1.39 });
@@ -184,7 +186,9 @@ describe("the limit is what is already spent plus the up-to figure", () => {
 
   it("the plan card's words: 'This plan: usually about $Y, up to $Z'", () => {
     const estimate = planEstimateOf(estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }), stages: sonnetStages() }), { spentUsd: 0.3, maximumUsd: 50 });
-    expect(estimate).toMatchObject({ lowUsd: 0.43, highUsd: 1.07, runLimitUsd: 1.37, stopAtUsd: 1.37, pricedFromPlan: true });
+    expect(estimate).toMatchObject({ lowUsd: 0.43, highUsd: 1.07, runLimitUsd: 1.37, stopAtUsd: 1.37 });
+    // The flag that the figures are the plan's own is never inside the estimate (an older build's strict estimate has no such key).
+    expect(Object.keys(estimate)).not.toContain("pricedFromPlan");
     expect(planEstimateWords(estimate.lowUsd, estimate.highUsd)).toBe("This plan: usually about $0.43, up to $1.07");
     expect(planEstimateWords(1, 1)).toBe("This plan: about $1.00");
   });
@@ -261,7 +265,7 @@ describe("in the task flow: what planning used and the spend are read from the t
     const plan = planOf(files(6));
     const plain = await fullPlanEstimate(w.h.deps, task, { plan, stages: sonnetStages(), maximumUsd: 50 });
     const expected = estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 6, workItems: 6, checks: 1 }), stages: sonnetStages() });
-    expect(plain).toMatchObject({ pricedFromPlan: true, basis: "default", lowUsd: usd(expected.typicalMicros), highUsd: usd(expected.upToMicros) });
+    expect(plain).toMatchObject({ basis: "default", lowUsd: usd(expected.typicalMicros), highUsd: usd(expected.upToMicros) });
     expect(plain.runLimitUsd).toBeCloseTo(Math.ceil((0.4 + usd(expected.upToMicros)) * 100) / 100, 2);
     expect(plain.stopAtUsd).toBe(plain.runLimitUsd);
     // The task's planning receipts (a light understand and plan) lower the price of what follows.
@@ -301,10 +305,13 @@ describe("in the task flow: what planning used and the spend are read from the t
     await approve(w);
     const planning = await nextJob(w);
     await finish(w, planning.operation, plannedStructured(w, planning.operation, planOf(files(6), { claims: [{ id: "1", text: "x" }] }), 1));
-    const stored = await taskOf(w) as unknown as { workflow: { path: string }; runEstimate: { lowUsd: number; highUsd: number; runLimitUsd: number; pricedFromPlan?: true; updatedAfterPlanning?: true } };
+    const stored = await taskOf(w) as unknown as { workflow: { path: string }; runEstimate: { lowUsd: number; highUsd: number; runLimitUsd: number; updatedAfterPlanning?: true }; runEstimateFromPlan?: true };
     const expected = estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 6, workItems: 6, checks: 1 }), stages: sonnetStages() });
     expect(stored.workflow.path).toBe("FULL");
-    expect(stored.runEstimate).toMatchObject({ pricedFromPlan: true, lowUsd: usd(expected.typicalMicros), highUsd: usd(expected.upToMicros) });
+    expect(stored.runEstimate).toMatchObject({ lowUsd: usd(expected.typicalMicros), highUsd: usd(expected.upToMicros) });
+    // Kept beside the estimate, so a mainline task view that strips only `updatedAfterPlanning` still parses it with the strict estimate schema.
+    expect(stored.runEstimateFromPlan).toBe(true);
+    expect(Object.keys(stored.runEstimate)).not.toContain("pricedFromPlan");
     expect(stored.runEstimate.updatedAfterPlanning).toBeUndefined();
     expect(stored.runEstimate.runLimitUsd).toBeCloseTo(Math.ceil((0.4 + usd(expected.upToMicros)) * 100) / 100, 2);
   });
@@ -337,17 +344,20 @@ describe("in the task flow: what planning used and the spend are read from the t
 describe("members see no dollars, and older builds still parse the task", () => {
   it("a member's view of the task carries no estimate; a manager's carries it without the server-side fields, so a client from before them parses it", async () => {
     const { h } = await seed({ workflow: blockedReview({ stage: "PLAN", state: "RUNNING", blockReason: undefined }) });
-    const task = { ...(await actionTaskOf(h)), runEstimate: { lowUsd: 0.4, highUsd: 1, runLimitUsd: 1.5, stopAtUsd: 1.5, basis: "default" as const, samples: 0, pricedFromPlan: true as const, updatedAfterPlanning: true as const } };
+    const task = { ...(await actionTaskOf(h)), runEstimate: { lowUsd: 0.4, highUsd: 1, runLimitUsd: 1.5, stopAtUsd: 1.5, basis: "default" as const, samples: 0, updatedAfterPlanning: true as const }, runEstimateFromPlan: true as const };
     const view = await taskViewOf(h.deps, task);
     const member = await developerTaskView(task, view, { get: async () => undefined } as never, undefined, undefined, false);
     expect(member["runEstimate"]).toBeUndefined();
-    expect(JSON.stringify(member)).not.toMatch(/1\.5|"highUsd"|pricedFromPlan/u);
+    expect(JSON.stringify(member)).not.toMatch(/1\.5|"highUsd"|pricedFromPlan|runEstimateFromPlan/u);
     const manager = await developerTaskView(task, view, { get: async () => undefined } as never, undefined, undefined, true);
     expect(manager["runEstimate"]).toEqual({ lowUsd: 0.4, highUsd: 1, runLimitUsd: 1.5, stopAtUsd: 1.5, basis: "default", samples: 0 });
     // The strict schema of a client from before both fields parses it.
-    expect(RunEstimateSchema.omit({ updatedAfterPlanning: true, pricedFromPlan: true }).safeParse(manager["runEstimate"]).success).toBe(true);
-    // A client that knows the field accepts it too.
-    expect(RunEstimateSchema.safeParse({ ...(manager["runEstimate"] as object), pricedFromPlan: true }).success).toBe(true);
+    expect(RunEstimateSchema.omit({ updatedAfterPlanning: true }).safeParse(manager["runEstimate"]).success).toBe(true);
+    // The mainline task view strips only `updatedAfterPlanning` and nothing else: the plan flag is not in the estimate, so a rollback keeps parsing it.
+    const mainline: Record<string, unknown> = { ...task.runEstimate };
+    delete mainline["updatedAfterPlanning"];
+    expect(RunEstimateSchema.strict().omit({ updatedAfterPlanning: true }).safeParse(mainline).success).toBe(true);
+    expect(RunEstimateSchema.safeParse(manager["runEstimate"]).success).toBe(true);
   });
 
   it("a member's copy of the start quote carries no planning price, allowance or stages", async () => {
@@ -371,6 +381,69 @@ describe("members see no dollars, and older builds still parse the task", () => 
     const quote = await quoteOf("Fix README.md");
     const estimate = runEstimateFromStart({ ...quote, selectedPath: "QUICK" }, "QUICK")!;
     expect(estimate.runLimitUsd).toBe(frozenTaskLimit({ highUsd: estimate.highUsd }, undefined)!.usd);
-    expect(estimate.pricedFromPlan).toBeUndefined();
+    expect(Object.keys(estimate)).not.toContain("pricedFromPlan");
+  });
+});
+
+describe("the Start quote says what its Full range covers, without breaking a client that does not know", () => {
+  const request = (extra: Record<string, unknown> = {}) => ({ quoteVersion: 2 as const, inputText: "Fix README.md", ...extra });
+  const quoteFor = (extra: Record<string, unknown> = {}) => startEstimates({ store: new MemoryDocumentStore() }, { orgId: ORG, project: "web", request: request(extra), asOf: "2026-12-03T12:00:00.000Z", context: { policyRevision: "1", stages: sonnetStages(), limits: [] } });
+
+  it("a caller that asks for scope labels is told the Full range is planning only; every other caller is sent the shape it always was", async () => {
+    const labelled = await quoteFor({ scopeLabels: true });
+    expect(labelled.options.map((option) => option.scope)).toEqual(["whole_task", "planning"]);
+    expect(parsePreviewV2(labelled)).toBeDefined();
+    expect(parsePreviewRequestV2({ quoteVersion: 2, scopeLabels: true })).toBeDefined();
+    expect(parsePreviewRequestV2({ quoteVersion: 2, scopeLabels: false })).toBeUndefined();
+    const plain = await quoteFor();
+    expect(plain.options.map((option) => option.scope)).toEqual(["whole_task", "whole_task"]);
+    // The quote of a caller that did not ask is never the labelled one's, even for the same words (the digest differs).
+    expect(plain.inputsDigest).not.toBe(labelled.inputsDigest);
+  });
+
+  it("a Full range is read as planning only from the label or, with no label, from the stages that wait for the plan; Quick never is", async () => {
+    for (const quote of [await quoteFor(), await quoteFor({ scopeLabels: true })]) {
+      expect(quotePlanningOnly(quote.options[0])).toBe(false);
+      expect(quotePlanningOnly(quote.options[1])).toBe(true);
+    }
+    // A member's copy has no stages; the label alone says it.
+    const restricted = restrictPreviewV2(await quoteFor({ scopeLabels: true }));
+    expect(quotePlanningOnly(restricted.options[1])).toBe(true);
+    expect(parsePreviewV2(restricted)).toBeDefined();
+  });
+
+  it("the Start words: 'Planning: up to $X' for the Full range, the whole-task words for Quick, nothing for an unknown range", async () => {
+    const quote = await quoteFor();
+    const full = quote.options[1].range.state === "available" ? quote.options[1].range.value : undefined;
+    const quick = quote.options[0].range.state === "available" ? quote.options[0].range.value : undefined;
+    expect(startQuoteWords(quote.options[1])).toBe(planningEstimateWords(full!.highMicros / 1_000_000));
+    expect(startQuoteWords(quote.options[0])).toBe(estimateWords(quick!.lowMicros / 1_000_000, quick!.highMicros / 1_000_000));
+    expect(startQuoteWords({ ...quote.options[1], range: { state: "unavailable", reason: "not_measured" } })).toBeUndefined();
+  });
+});
+
+describe("a task that starts with the design review has it in its planning allowance", () => {
+  it("ticking the review at Start prices it into the planning range and the allowance", async () => {
+    const store = new MemoryDocumentStore();
+    const ask = (options?: { designReview: boolean }) => startEstimates({ store }, { orgId: ORG, project: "web", request: { quoteVersion: 2, inputText: "Fix README.md", ...(options === undefined ? {} : { options }) }, asOf: "2026-12-03T12:00:00.000Z", context: { policyRevision: "1", stages: sonnetStages(), limits: [] } });
+    const without = (await ask()).options[1], reviewed = (await ask({ designReview: true })).options[1];
+    const allowance = (option: typeof without) => (option.planningAllowanceMicros.state === "available" ? option.planningAllowanceMicros.value : 0);
+    expect(allowance(reviewed)).toBeGreaterThan(allowance(without));
+    expect(reviewed.stages.some((stage) => stage.optional && stage.included)).toBe(true);
+    expect(without.stages.some((stage) => stage.optional && stage.included)).toBe(false);
+  });
+
+  it("a project whose review is always on, or a request that starts with `design first:`, starts its task with the larger allowance", async () => {
+    const plain = await world({ mode: "never", quote: true });
+    const always = await world({ mode: "always", quote: true });
+    expect((await taskOf(always)).taskLimitMicros!).toBeGreaterThan((await taskOf(plain)).taskLimitMicros!);
+    expect((await taskOf(always)).planningAllowanceMicros).toBe((await taskOf(always)).taskLimitMicros);
+    // A request that starts with `design first:` asks for the review whatever the project's setting says.
+    const first = await plain.h.flow.start(plain.h.owner, { requestId: newRequestId(), project: "payments", instructions: "design first: Retry timed-out payments", workflow: true });
+    expect((await plain.h.store.get(taskKey(first.task.taskId)))!["taskLimitMicros"]).toBeGreaterThan((await taskOf(plain)).taskLimitMicros!);
+    // A review that cannot be read (the setting's read throws) leaves the plain quote and the task still starts.
+    const unreadable = await world({ mode: "never", quote: true });
+    unreadable.h.deps.designReview!.reviewAlwaysOn = async () => { throw new Error("down"); };
+    expect(await nextJob(unreadable)).toBeDefined();
   });
 });

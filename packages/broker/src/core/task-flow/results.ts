@@ -112,8 +112,8 @@ async function finishRecordedResult(deps: TaskFlowDeps, ended: OperationRecord, 
   if (deps.moneyStop !== undefined && ended.status === "CANCELLED" && isSpendStopCode(ended.stopReason)) {
     const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: ended.companyId }, ended.workspaceId)).taskPointerKey()))?.["taskId"];
     const figures = figuresOf(ended), words = spendStopReason(ended.stopReason, figures);
-    if (typeof taskId === "string" && taskId !== "" && await isCurrentRun(deps, ended)) await blockStoppedStep(deps, taskId, ended, words, spendStopOf(ended.stopReason, figures));
-    await recordSpendStopLine(deps, ended, words);
+    const said = typeof taskId === "string" && taskId !== "" && await isCurrentRun(deps, ended) ? await blockStoppedStep(deps, taskId, ended, words, spendStopOf(ended.stopReason, figures)) : words;
+    await recordSpendStopLine(deps, ended, said);
   }
   await syncTaskIndex(deps, ended.workspaceId);
   return { duplicate };

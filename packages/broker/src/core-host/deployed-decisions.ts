@@ -46,6 +46,8 @@ import type { SessionCompanyRole, SessionMembers, SessionPerson } from "../core/
 import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role-may.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
+import { waitsForPlanningMore } from "../core/task-flow/planning-allowance.js";
+import { needsAdminOf, planningCardActs, planningCardItem } from "./planning-card.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -73,14 +75,14 @@ export interface DeployedPeople {
  * The cost a plan's card shows: the whole range of the task's own estimate, and the time when it has one, so the card says what the start box said ("about $1.00 to $3.00"), not only its high end. The low end and the
  * minutes are kept only when they are sound numbers; the high end alone (what an older estimate gives) still reads as the one amount it is.
  */
-function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown; pricedFromPlan?: unknown; minutes?: { low?: unknown; high?: unknown } } | undefined, highUsd: number): { lowUsd?: number; highUsd: number; updatedAfterPlanning?: true; pricedFromPlan?: true; minutes?: { low: number; high: number } } {
+function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown; minutes?: { low?: unknown; high?: unknown } } | undefined, highUsd: number, fromPlan: boolean): { lowUsd?: number; highUsd: number; updatedAfterPlanning?: true; pricedFromPlan?: true; minutes?: { low: number; high: number } } {
   const low = estimate?.lowUsd;
   const minutesLow = estimate?.minutes?.low;
   const minutesHigh = estimate?.minutes?.high;
   return {
     highUsd,
     ...(estimate?.updatedAfterPlanning === true ? { updatedAfterPlanning: true as const } : {}),
-    ...(estimate?.pricedFromPlan === true ? { pricedFromPlan: true as const } : {}),
+    ...(fromPlan ? { pricedFromPlan: true as const } : {}),
     ...(typeof low === "number" && Number.isFinite(low) && low >= 0 && low <= highUsd ? { lowUsd: low } : {}),
     ...(typeof minutesLow === "number" && typeof minutesHigh === "number" && Number.isInteger(minutesLow) && Number.isInteger(minutesHigh) && minutesLow >= 0 && minutesLow <= minutesHigh ? { minutes: { low: minutesLow, high: minutesHigh } } : {}),
   };
@@ -116,6 +118,9 @@ export async function liveMemberRole(people: DeployedPeople, companyId: OrgId, p
   if (membership === undefined || membership === null || typeof membership !== "object" || membership.companyId !== companyId || !OrgRoleSchema.safeParse(membership.role).success) return undefined;
   return membership.role;
 }
+
+/** The approver's LIVE company role in this company, for the rule that a plan above $25 needs an owner or admin: undefined for anyone who is not a current member, or whose role cannot be read. */
+export const liveCompanyRoleOf = (people: DeployedPeople, companyId: OrgId) => async (approver: Principal): Promise<string | undefined> => (typeof approver.personId === "string" ? await liveMemberRole(people, companyId, approver.personId).catch(() => undefined) : undefined);
 
 /**
  * HW5b: the chat the approvers point lets a person approve a low or medium risk plan in, from the deployment's chat seam (`ChatThreads`) and the company's own records of its people. ONE chat that can name a person
@@ -270,11 +275,12 @@ function approverOwnerActing(deps: TaskFlowDeps, companyId: OrgId): NonNullable<
  * The approval gate of one company's deployed core: over the company's approvers point (with the policy hook's wrapper the registry was sealed with), where the task's own person, or a People owner the live owner rule names, decides its documents.
  * One definition for the decision cards and for what only READS the gate (HW5: the plan card's `requirement`), so both ask the same gate, the same approvers and the same rule for who decides.
  */
-export function hostedDecisionService(input: { deps: TaskFlowDeps; registry: AdapterRegistry; companyId: OrgId; now: () => Date }): DecisionService {
+export function hostedDecisionService(input: { deps: TaskFlowDeps; registry: AdapterRegistry; companyId: OrgId; now: () => Date; /** The company's people: a plan above $25 is approved only by a company owner or admin, read live from here. Absent: the roles the verified principal carries. */ people?: DeployedPeople }): DecisionService {
   const { deps, registry, companyId } = input;
   return createDecisionService({
     flow: deps, blobs: registry.require("object-storage"), store: deps.store, approvers: registry.require("approvers"), audit: deps.audit, companyId, identity: registry.require("identity"),
     now: input.now,
+    ...(input.people === undefined ? {} : { companyRole: liveCompanyRoleOf(input.people, companyId) }),
     workflowSubject: {
       actorFor: (approver, workflow) => (approver.companyId === companyId && typeof approver.personId === "string" && taskOwnerKey(approver.personId, workflow.taskId) === workflow.ownerId
         ? { actorId: workflow.ownerId, role: "TASK_OWNER" } : undefined),
@@ -320,6 +326,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const decisionOptions: DecisionServiceOptions = {
     flow: deps, blobs, store: deps.store, approvers: registry.require("approvers"), audit: deps.audit, companyId, identity: registry.require("identity"),
     now: () => new Date(nowMs()),
+    // A plan above $25 is approved only by a company owner or admin, read live (never from the proof alone).
+    companyRole: liveCompanyRoleOf(people, companyId),
     workflowSubject: {
       // Who decides as the task's owner: read live for each verified approver (`ownerOf`), never from the proof alone.
       actorFor: (approver, workflow) => (approver.companyId === companyId && typeof approver.personId === "string" && taskOwnerKey(approver.personId, workflow.taskId) === workflow.ownerId
@@ -361,18 +369,20 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     };
     const claims = loaded?.format === "structured" ? loaded.plan.claims.length : 0;
     if (type === "plan") {
-      const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; updatedAfterPlanning?: unknown; pricedFromPlan?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
+      const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; updatedAfterPlanning?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
       const estimate = runEstimate?.highUsd;
       // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
       // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.
       const mayFile = await deps.access.canAct(viewer.principal, task).catch(() => false);
       const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: await liveGrant(people, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)) });
       const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
+      // A plan whose up-to figure is above $25 is approved only by a company owner or admin; the card says so, and for anyone else carries no Approve (the decision refuses them in words anyway).
       return {
+        ...needsAdminOf(estimate, viewer.role),
         ...(planFeature === undefined ? {} : { planFeature }),
         ...(await planProblemsOf(blobs, artifact, workflow)),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
-        ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate) } : {}),
+        ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate, (task as { runEstimateFromPlan?: unknown }).runEstimateFromPlan === true) } : {}),
         ...notInPlanOf(loaded),
       };
     }
@@ -402,6 +412,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         const task = await readTask(deps, taskId);
         if (task === undefined || task.companyId !== companyId || !(await granted(task.project)) || !(await isOwner(caller.principal, task))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
+        if (waitsForPlanningMore(task)) return await planningCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
         if (waitingDocument(task) === undefined) return undefined;
         return await itemOf(task, viewer);
       };
@@ -526,7 +537,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const result = await kfGate.decide({ companyId, kind: "known_failing", subjectId: input.item.subjectId, requestId: input.requestId, outcome, seen: binding, credentials: [credential], card: { cardId: input.card.id, contentVersion: input.item.contentVersion }, details: { webApp: true } });
     return result.status === "refused" ? { kind: "refused", reason: CARD_REFUSAL_OF_GATE[result.reason] } : { kind: "done" };
   };
-  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") } });
+  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: planningCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
     decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs,

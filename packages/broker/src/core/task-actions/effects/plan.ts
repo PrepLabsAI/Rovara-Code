@@ -15,6 +15,8 @@ const REFUSAL_REASON: Record<string, "stale" | "not_yours" | "not_offered"> = {
   method_not_allowed: "not_offered",
   // Paid work cannot start while the task's spend is unreadable: not on offer now (the registry has no reason of its own for it; the decision card and the plan page say why).
   spend_unreadable: "not_offered",
+  // A plan above $25 is approved only by a company owner or admin: this person may not (the page and the card say why).
+  needs_admin: "not_yours",
 };
 function refusalOf(reason: string): Error {
   const mapped = REFUSAL_REASON[reason] ?? "not_yours";

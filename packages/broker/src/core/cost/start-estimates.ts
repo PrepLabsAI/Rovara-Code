@@ -14,6 +14,10 @@ export const DEFAULT_PROFILE_VERSION = "token-profile-v1";
 const startScopeOf = (path: "QUICK" | "FULL"): "planning" | "all" => (path === "FULL" ? "planning" : "all");
 /** What a task may spend before its plan is approved (a Quick task in all): twice the up-to figure, never below the floor. */
 const allowanceOf = (estimate: TaskEstimate): number => frozenTaskLimit({ highUsd: estimate.upToMicros / 1_000_000 }, undefined)?.micros ?? 0;
+/** What a path's range is called to a caller: a Full range prices planning alone, said only to a caller that asked for the labels (any other reads the option as it always did, the whole task). */
+const scopeOf = (path: "QUICK" | "FULL", request: PreviewRequestV2): PathQuote["scope"] => (path === "FULL" && request.scopeLabels === true ? "planning" : "whole_task");
+/** The labelled quote is another answer to the same words, so it is another quote (another digest). */
+const scopeLabelKey = (request: PreviewRequestV2): { scopeLabels?: true } => (request.scopeLabels === true ? { scopeLabels: true } : {});
 export interface PreviewContext { expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
 const digest = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
@@ -60,10 +64,10 @@ export async function startEstimates(deps: { store: Pick<DocumentStore, "query">
   const blocked = candidates.find(blocks);
   const tightest = blocked ?? candidates.reduce<QuoteLimit | undefined>((a, b) => a === undefined || (b.availableMicros as { value: number }).value < (a.availableMicros as { value: number }).value ? b : a, undefined);
   const firstBindingLimit: PathQuote["firstBindingLimit"] = tightest === undefined ? un : av({ scope: tightest.scope, appliesAt: required(tightest).state === "available" ? "start" : "next_call", requiredMicros: required(tightest), availableMicros: (tightest.availableMicros as { value: number }).value, blocked: required(tightest).state === "available" ? blocks(tightest) : null, reason: blocked !== undefined ? ((tightest.availableMicros as { value: number }).value === 0 ? "exhausted" : tightest.heldMicros.state === "available" && tightest.heldMicros.value > 0 ? "held" : "overrun") : "tightest_known" });
-  options.push({ path, scope: "whole_task", range, basis, stages, planningAllowanceMicros: av(allowance), initialHoldMicros, limits, limitCoverage: "partial", firstBindingLimit, notices: ["path_may_escalate", "compute_excluded", "limits_partial"] });
+  options.push({ path, scope: scopeOf(path, request), range, basis, stages, planningAllowanceMicros: av(allowance), initialHoldMicros, limits, limitCoverage: "partial", firstBindingLimit, notices: ["path_may_escalate", "compute_excluded", "limits_partial"] });
  }
  const { expiresAt: rateExpiresAt, ...identityContext } = context;
- const inputsDigest = digest({ orgId, project, inputText: request.inputText ?? "", options: { designReview: request.options?.designReview ?? false, secondReview: request.options?.secondReview ?? false, eval: request.options?.eval ?? false }, context: identityContext, paths: ["QUICK", "FULL"] });
+ const inputsDigest = digest({ orgId, project, inputText: request.inputText ?? "", ...scopeLabelKey(request), options: { designReview: request.options?.designReview ?? false, secondReview: request.options?.secondReview ?? false, eval: request.options?.eval ?? false }, context: identityContext, paths: ["QUICK", "FULL"] });
  const quote = parsePreviewV2({ quoteVersion: 2, kind: "comparison", orgId, project, quoteId: digest({ inputsDigest, asOf, options }), asOf, expiresAt: new Date(Math.min(Date.parse(asOf) + 60_000, rateExpiresAt === undefined ? Infinity : Date.parse(rateExpiresAt))).toISOString(), inputsDigest, policyRevision: context.policyRevision, currency: "USD", options });
  if (quote === undefined) throw new Error("start estimate could not be read");
  return quote as Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] };

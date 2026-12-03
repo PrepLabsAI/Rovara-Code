@@ -55,7 +55,7 @@ describe("the install-wide per-task ceiling is a $50 safety net, not the working
     const full = estimateTask({ path: "FULL", scope: "rest", size: planSizeFrom({ files: 10, workItems: 6, checks: 4 }), stages: sonnetStages() });
     const maximumUsd = (await taskMaximumOf({ store, settings: (defaults as { settings: HostedAdmissionSettings }).settings }, COMPANY, "t-new", "web")).micros / 1_000_000;
     expect(maximumUsd).toBe(50);
-    expect(planEstimateOf(full, { spentUsd: 0.8, maximumUsd })).toMatchObject({ highUsd: 4.17, runLimitUsd: 4.97, stopAtUsd: 4.97, pricedFromPlan: true });
+    expect(planEstimateOf(full, { spentUsd: 0.8, maximumUsd })).toMatchObject({ highUsd: 4.17, runLimitUsd: 4.97, stopAtUsd: 4.97 });
     expect(frozenTaskLimit({ highUsd: 10.01 }, maximumUsd)).toEqual({ micros: 20_020_000, usd: 20.02 });
   });
 
