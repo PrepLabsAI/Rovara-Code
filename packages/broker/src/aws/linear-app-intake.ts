@@ -9,8 +9,12 @@
 //   - Once: the history entry is the change (`eventId` `linear:<issue id>:<entry id>`): claimed once per company, and a NEW entry after the task ended starts the next generation. Comment events do not ring it.
 //   - Bounded: a person's tracker starts are capped per hour (`TRACKER_STARTS_PER_PERSON_HOUR`); the rest wait, saying why.
 // Linear agent sessions (AgentSessionEvent): `created` (someone delegated an issue to Rovara or @mentioned it) rings the same doorbell for the session's issue (the session in the body is only a name; the issue is read, never
-// believed), and Rovara says so in the session within Linear's 10 second window (a `thought`), then what came of it (started, or why it waits). A mention alone is not an ask: with no delegation or label the session is told how to
-// ask. `prompted` (a follow-up in the session) is answered once: follow-ups are read in the task thread, not here. Activities are posted with the same company token; each has an id made from the session, so a redelivery posts nothing twice.
+// believed), and Rovara says so in the session within Linear's 10 second window (a `thought`), then what came of it (started, or why it waits), with the task's link or the page to link a Linear account. An @mention
+// asks like the label does: with no delegation, assignment or label on the issue, the session's own author (`AgentSession.creator`, the person who mentioned) is READ BACK from Linear through the company token (never taken from
+// the event; the session must be this app's, on this issue), and stands as the act's author: a linked member whose link predates the mention starts, anyone else waits; the mention is claimed once (`session:<id>`). Where the issue
+// already has a standing ask, that ask (and its history) decides, never the session's creator (an automation's delegation names the assignee as creator). `prompted` (a follow-up in the session) is answered once: follow-ups are
+// read in the task thread, not here. Activities are posted with the same company token; each has an id made from the session, so a redelivery posts nothing twice. The links are made from the web origin of the app's configured
+// redirect address and fixed paths only, never from a delivery.
 // The issue is read, and replies are written, with the COMPANY's own OAuth access token (actor=app, `linearCompanyApiAccess`), never an API key, never another company's token. A company whose connection is not
 // `connected` starts nothing and is logged with its status (the notice is Cloud's, PR 13).
 import { createHash } from "node:crypto";
@@ -132,15 +136,15 @@ function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick:
   return { ...item, occurredAt: item.occurredAt, change: item.change };
 }
 
-/** What the doorbell's one ring came to (the log's words; a Linear session is told them). */
-type Ring = { kind: "started" } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string } | { kind: "none"; why: "not_asked" | "other" };
-const NOTHING: Ring = { kind: "none", why: "other" };
+/** What the doorbell's one ring came to (the log's words; a Linear session is told them). `sessionId` is the ticket's running task's session, when it has one. */
+type Ring = { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined } | { kind: "none" };
+const NOTHING: Ring = { kind: "none" };
 
 /**
  * One issue's ring: the issue is read from Linear by id through the company's token, and the engine is given what Linear says. A failure that may pass throws, so the webhook gives the delivery back (503) and Linear
  * retries it; the history entry's event key keeps the retry from starting a second task.
  */
-async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: TeamPick; connectedWorkspace: string }, issueId: string): Promise<Ring> {
+async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: TeamPick; connectedWorkspace: string }, issueId: string, session?: string): Promise<Ring> {
   const { companyId } = ids;
   // A company with no intake here spends no Linear read: asked before anything is read (the ports are rebuilt below for the act's own time).
   if (await wiring.intakeFor?.(companyId) === undefined) {
@@ -148,10 +152,10 @@ async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: Team
     wiring.log({ event: "linear.intake_not_wired", ...ids });
     return NOTHING;
   }
-  const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace });
+  const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace, ...(session === undefined ? {} : { session }) });
   if (asked === undefined) return NOTHING;
   const item = provenItem(wiring, ids, asked, heard.pick);
-  if (item === undefined) return asked.item === undefined ? { kind: "none", why: "not_asked" } : NOTHING;
+  if (item === undefined) return NOTHING;
   const ports = await wiring.intakeFor?.(companyId, { actAt: item.occurredAt });
   if (ports === undefined) return NOTHING;
   return ingestAsked(wiring, ports, ids, { item, issueId });
@@ -187,18 +191,30 @@ async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionI
 export const AGENT_LOOKING = "Rovara is looking at this.";
 export const AGENT_STARTED = "Rovara started a task for this issue. Follow it, and answer its questions, in the Rovara task thread on this issue.";
 export const AGENT_ALREADY = "Rovara already has a task for this issue. Follow it in the Rovara task thread on this issue.";
-export const AGENT_NOT_ASKED = "To start work, delegate this issue to Rovara or add the `rovara` label.";
 export const AGENT_COULD_NOT = "Rovara could not start work from this request.";
 export const AGENT_FOLLOW_UPS = "Rovara does not read follow-up messages sent in this session. Reply in the Rovara task thread on this issue.";
+export const AGENT_LINK_ACCOUNT = "Link your Linear account in Rovara:";
+export const AGENT_OPEN_TASK = "Open the task:";
 const AGENT_WAITING = "Rovara has not started work yet. ";
 const AGENT_WAITING_DUPLICATE = "Rovara has not started work yet. A member of your company can press Start on this ticket in Rovara.";
 
+/** The pages a session is pointed to, made from the web origin of the app's configured redirect address (the same web app Linear sends people back to) and fixed paths; never from a delivery. Absent when the address cannot be read. */
+export interface AgentLinks { account: string; task(sessionId: string): string | undefined }
+export function agentLinksOf(app: Pick<LinearAppSettings, "redirectUri"> | undefined): AgentLinks | undefined {
+  let origin: string;
+  try { origin = new URL(app?.redirectUri ?? "").origin; } catch { return undefined; }
+  if (!origin.startsWith("https://") && !origin.startsWith("http://localhost")) return undefined;
+  return { account: `${origin}/app/account`, task: (sessionId) => (/^[A-Za-z0-9_-]{1,100}$/.test(sessionId) ? `${origin}/s/${sessionId}` : undefined) };
+}
+const withLink = (words: string, label: string, url: string | undefined): string => (url === undefined ? words : `${words} ${label} ${url}`);
+
 /** What to tell the session once the ring is over: a response ends the turn, an elicitation says the ticket is waiting for a person. */
-function outcomeSaid(result: Ring): { type: "response" | "elicitation"; body: string } {
-  if (result.kind === "started") return { type: "response", body: AGENT_STARTED };
-  if (result.kind === "waiting") return { type: "elicitation", body: AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason] };
-  if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: AGENT_ALREADY };
-  return { type: "response", body: result.why === "not_asked" ? AGENT_NOT_ASKED : AGENT_COULD_NOT };
+function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "response" | "elicitation"; body: string } {
+  const task = (sessionId: string | undefined): string | undefined => (sessionId === undefined ? undefined : links?.task(sessionId));
+  if (result.kind === "started") return { type: "response", body: withLink(AGENT_STARTED, AGENT_OPEN_TASK, task(result.sessionId)) };
+  if (result.kind === "waiting") return { type: "elicitation", body: withLink(AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason], AGENT_LINK_ACCOUNT, result.reason === "unlinked" ? links?.account : undefined) };
+  if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: withLink(AGENT_ALREADY, AGENT_OPEN_TASK, task(result.sessionId)) };
+  return { type: "response", body: AGENT_COULD_NOT };
 }
 
 /**
@@ -220,8 +236,8 @@ async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "looking"), type: "thought", body: AGENT_LOOKING });
   const issueId = named.data.agentSession.issueId ?? named.data.agentSession.issue?.id;
   if (issueId === undefined) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue" }); return; }
-  const result = await ring(wiring, ids, heard, issueId);
-  const said = outcomeSaid(result);
+  const result = await ring(wiring, ids, heard, issueId, sessionId);
+  const said = outcomeSaid(result, agentLinksOf(await wiring.app().catch(() => undefined)));
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: said.type, body: said.body });
 }
 
@@ -251,11 +267,13 @@ function actorOf(item: ProvenItem): IntakeActor {
   return actor === undefined ? { kind: "unknown" } : actor.account === undefined ? { kind: actor.kind } : { kind: actor.kind, account: actor.account };
 }
 
-/** What the engine's answer comes to, for the log's and the session's words. */
-function ringOf(outcome: Awaited<ReturnType<typeof ingestIntake>>): Ring {
-  if (outcome.outcome === "started") return { kind: "started" };
+/** What the engine's answer comes to, for the log's and the session's words; a ticket whose task runs is given that task's session, so the session can be told where it is. */
+async function ringOf(ports: IntakePorts, item: ProvenItem, outcome: Awaited<ReturnType<typeof ingestIntake>>, orgId: OrgId): Promise<Ring> {
+  if (outcome.outcome === "started") return { kind: "started", ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }) };
   if (outcome.outcome === "waiting") return { kind: "waiting", reason: outcome.reason };
-  return outcome.outcome === "duplicate" ? { kind: "duplicate", state: outcome.state } : NOTHING;
+  if (outcome.outcome !== "duplicate") return NOTHING;
+  const running = outcome.state === "started" ? await ports.sessionOfTicket(orgId, { kind: "tracker_item", system: item.ref.tracker, id: item.ref.id, url: item.ref.url ?? "" }).catch(() => undefined) : undefined;
+  return { kind: "duplicate", state: outcome.state, ...(running === undefined ? {} : { sessionId: running.sessionId }) };
 }
 
 /** The proven act as the engine's candidate: the history entry is the change (`eventId`), the act's author is the actor, and a person's starts per hour are bounded. */
@@ -277,7 +295,7 @@ async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, id
       ...(developerId === undefined ? {} : { admit: () => admitTrackerStart({ store: ports.table.store, now }, ids.companyId, developerId) }),
     });
     wiring.log({ event: "linear.intake_delivered", ...ids, outcome: outcome.outcome === "waiting" || outcome.outcome === "skipped" ? `${outcome.outcome}:${outcome.reason}` : outcome.outcome });
-    return ringOf(outcome);
+    return await ringOf(ports, input.item, outcome, ids.companyId);
   } catch (error) {
     // A refusal that will never pass is said once and answered 200, so Linear does not retry it; anything else may pass and is thrown for a 503 and Linear's retry. The error's code only, never its words.
     const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
@@ -288,12 +306,12 @@ async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, id
 }
 
 /** The doorbell's one read: the issue by id through the company's own token. Permanent refusals are said once and read as nothing; a fault that may pass is thrown. */
-async function readAsk(wiring: LinearAppIntakeWiring, ids: Ids, input: { companyId: OrgId; issueId: string; workspace: string }) {
+async function readAsk(wiring: LinearAppIntakeWiring, ids: Ids, input: { companyId: OrgId; issueId: string; workspace: string; session?: string }) {
   const app = await wiring.app();
   if (app === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Linear app webhooks are not set up");
   const ask = linearCompanyApiAccess(wiring.connections, input.companyId, wiring.fetch).askedIssue!;
   try {
-    const asked = await ask({ issueId: input.issueId, label: ROVARA_TRIGGER_LABEL, workspace: input.workspace, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+    const asked = await ask({ issueId: input.issueId, label: ROVARA_TRIGGER_LABEL, workspace: input.workspace, signal: AbortSignal.timeout(READ_TIMEOUT_MS), ...(input.session === undefined ? {} : { session: input.session }) });
     if (asked === undefined) wiring.log({ event: "linear.intake_skipped", ...ids, reason: "issue_not_found" });
     return asked;
   } catch (error) {

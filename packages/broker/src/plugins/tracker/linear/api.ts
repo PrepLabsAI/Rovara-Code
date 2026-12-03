@@ -52,6 +52,12 @@ const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const str = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 const cut = (text: string, max: number): string => [...text].slice(0, max).join("");
 const unavailable = () => agentXError("RUNTIME_UNAVAILABLE", "Linear could not be reached just now.");
+/** A failed read, as the fixed search faults the intake knows (a refused token, a rate limit, anything else); never Linear's words. */
+const searchFault = (error: unknown): never => {
+  if (error instanceof TrackerWriteRefusedError) throw new TrackerSearchError(error.reason === "not_connected" ? "CONNECTION_MISSING" : "CONNECTION_REFUSED");
+  if (error instanceof Error && (error as { code?: string }).code === "TOO_MANY_REQUESTS") throw new TrackerSearchError("RATE_LIMITED");
+  throw new TrackerSearchError("SEARCH_FAILED");
+};
 const rateLimited = () => agentXError("TOO_MANY_REQUESTS", "Linear asked Rovara to slow down.");
 const errorCodes = (errors: unknown[]): string[] => errors.map((entry) => str(rec(rec(entry)["extensions"])["code"]) ?? "");
 const isRateLimitAnswer = (errors: unknown[]): boolean => errorCodes(errors).includes("RATELIMITED");
@@ -86,6 +92,10 @@ const ASKED_QUERY = `query($filter: IssueFilter!, $first: Int!) { viewer { id } 
 creator { displayName } labels { nodes { id name } } history(first: 25) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId } } } } }`;
 const HISTORY_PAGE_QUERY = `query($id: String!, $after: String) { issue(id: $id) { history(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId toDelegate { id } fromDelegate { id } } } } }`;
 /** Linear's agent activity: one entry in an agent session (`agentActivityCreate`, input `AgentActivityCreateInput`; verified against Linear's schema 2026-12-03). */
+/** An agent session as Linear has it: who is responsible for it (for a mention, the person who mentioned), when it began, whose agent it is and which issue it is on (`AgentSession`, verified against Linear's schema 2026-12-03). */
+const AGENT_SESSION_QUERY = "query($id: String!) { agentSession(id: $id) { id createdAt creator { id } appUser { id } issue { id } } }";
+/** The act a delegation or a mention is told as: "this ticket is Rovara's" (the one act kind the engine knows for it). */
+const OWN_ACT = { kind: "assignee" as const, value: "rovara" };
 const AGENT_ACTIVITY_MUTATION = "mutation($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }";
 /** One issue by id, with who made each change to its labels and assignee (R1 + L1 6.2b: the hosted doorbell reads exactly the issue a delivery names). */
 const ISSUE_ASKED_QUERY = `query($id: String!) { viewer { id } issue(id: $id) { id identifier title description url team { id } project { id name url } parent { id identifier title url }
@@ -150,11 +160,10 @@ export function linearActOf(entries: readonly unknown[], hasMore: boolean, act: 
  */
 function latestActOf(entries: readonly unknown[], more: boolean, input: { label: string; labelIds: ReadonlySet<string>; viewer: string | undefined; assigned: boolean; delegated: boolean }) {
   const { viewer, labelIds } = input;
-  const own = { kind: "assignee" as const, value: "rovara" };
   const found = [
     labelIds.size === 0 ? undefined : { found: linearActOf(entries, more, { labelIds }), act: { kind: "label" as const, value: input.label } },
-    !input.assigned ? undefined : { found: linearActOf(entries, more, { labelIds: new Set(), assignedTo: viewer }), act: own },
-    !input.delegated ? undefined : { found: linearActOf(entries, more, { labelIds: new Set(), delegatedTo: viewer }), act: own },
+    !input.assigned ? undefined : { found: linearActOf(entries, more, { labelIds: new Set(), assignedTo: viewer }), act: OWN_ACT },
+    !input.delegated ? undefined : { found: linearActOf(entries, more, { labelIds: new Set(), delegatedTo: viewer }), act: OWN_ACT },
   ];
   return found.flatMap((entry) => (entry?.found === undefined ? [] : [{ found: entry.found, act: entry.act }])).sort((x, y) => Date.parse(y.found.at) - Date.parse(x.found.at))[0];
 }
@@ -415,11 +424,7 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
       wanted.push({ assignee: { id: { eq: viewerId } } });
     }
     if (wanted.length === 0) return [];
-    const answer = await call(ASKED_QUERY, { first: Math.min(limit, 50), filter: { ...open, or: wanted } }, signal).catch((error: unknown) => {
-      if (error instanceof TrackerWriteRefusedError) throw new TrackerSearchError(error.reason === "not_connected" ? "CONNECTION_MISSING" : "CONNECTION_REFUSED");
-      if (error instanceof Error && (error as { code?: string }).code === "TOO_MANY_REQUESTS") throw new TrackerSearchError("RATE_LIMITED");
-      throw new TrackerSearchError("SEARCH_FAILED");
-    });
+    const answer = await call(ASKED_QUERY, { first: Math.min(limit, 50), filter: { ...open, or: wanted } }, signal).catch(searchFault);
     if ("errors" in answer) throw new TrackerSearchError(isRateLimitAnswer(answer.errors) ? "RATE_LIMITED" : isPermissionAnswer(answer.errors) ? "CONNECTION_REFUSED" : "SEARCH_FAILED");
     const viewer = str(rec(answer.data["viewer"])["id"]) ?? viewerId;
     const items: TrackerAskedItem[] = [];
@@ -446,16 +451,40 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
   };
 
   /**
+   * An @mention's act: the agent session an event named, read from Linear with the company's token, never taken from the event. It counts only when the session is this app's own (`appUser` is this token's account), is on THIS
+   * issue, has a responsible person (`creator`: the person who mentioned) and a time; anything else is no act. Its change id is the session's (`session:<id>`), so the mention is claimed once. A fault that may pass is thrown.
+   */
+  const mentionOf = async (input: { session: string; issueUuid: string | undefined; viewer: string | undefined }, signal: AbortSignal): Promise<{ found: NonNullable<ReturnType<typeof linearActOf>>; act: typeof OWN_ACT } | undefined> => {
+    if (input.viewer === undefined || input.issueUuid === undefined || !AGENT_ID.test(input.session)) return undefined;
+    const answer = await call(AGENT_SESSION_QUERY, { id: input.session }, signal).catch(searchFault);
+    if ("errors" in answer) {
+      if (isNotFoundAnswer(answer.errors)) return undefined;
+      throw new TrackerSearchError(isRateLimitAnswer(answer.errors) ? "RATE_LIMITED" : isPermissionAnswer(answer.errors) ? "CONNECTION_REFUSED" : "SEARCH_FAILED");
+    }
+    const found = rec(answer.data["agentSession"]);
+    const [creator, at] = [str(rec(found["creator"])["id"]), Date.parse(str(found["createdAt"]) ?? "")];
+    const ours = str(rec(found["appUser"])["id"]) === input.viewer && str(rec(found["issue"])["id"]) === input.issueUuid && str(found["id"]) === input.session;
+    if (!ours || creator === undefined || !Number.isFinite(at)) return undefined;
+    return { found: { kind: "account", accountId: creator, at: new Date(at).toISOString(), entryId: `session:${input.session}` }, act: OWN_ACT };
+  };
+
+  /**
+   * The act that asks for work on this issue, proved: a standing ask (the label, an assignment, a delegation) by the issue's history; with none, an @mention that began a session, by the session Linear holds. A standing ask
+   * always decides over a session (an automation's delegation names the assignee as the session's creator, who did not ask).
+   */
+  const actOf = async (issue: Record<string, unknown>, identifier: string, ask: { label: string; labelIds: ReadonlySet<string>; viewer: string | undefined; assigned: boolean; delegated: boolean; session: string | undefined }, signal: AbortSignal) => {
+    if (ask.labelIds.size === 0 && !ask.assigned && !ask.delegated) return await mentionOf({ session: ask.session!, issueUuid: str(issue["id"]), viewer: ask.viewer }, signal);
+    const { entries, more } = await historyOf(issue, identifier, signal);
+    return latestActOf(entries, more, ask);
+  };
+
+  /**
    * One issue by id for the hosted doorbell (R1 + L1 6.2b): its team as LINEAR says (never a delivery body's word), and, when it asks for work NOW (it carries `label`, or it is assigned or delegated to this token's own account), the item with who
    * made the latest such act, when, and the history entry (the change) that was. An act whose history was not read to its end, or was undone, credits nobody and carries no change. `workspace` is the connected workspace's id, stamped on the
    * actor's account (the link rows are per workspace). Undefined: no such issue.
    */
-  const askedIssue: NonNullable<LinearTrackerAccess["askedIssue"]> = async ({ issueId, label, workspace, signal }) => {
-    const answer = await call(ISSUE_ASKED_QUERY, { id: issueId }, signal).catch((error: unknown) => {
-      if (error instanceof TrackerWriteRefusedError) throw new TrackerSearchError(error.reason === "not_connected" ? "CONNECTION_MISSING" : "CONNECTION_REFUSED");
-      if (error instanceof Error && (error as { code?: string }).code === "TOO_MANY_REQUESTS") throw new TrackerSearchError("RATE_LIMITED");
-      throw new TrackerSearchError("SEARCH_FAILED");
-    });
+  const askedIssue: NonNullable<LinearTrackerAccess["askedIssue"]> = async ({ issueId, label, workspace, signal, session }) => {
+    const answer = await call(ISSUE_ASKED_QUERY, { id: issueId }, signal).catch(searchFault);
     if ("errors" in answer) {
       if (isNotFoundAnswer(answer.errors)) return undefined;
       throw new TrackerSearchError(isRateLimitAnswer(answer.errors) ? "RATE_LIMITED" : isPermissionAnswer(answer.errors) ? "CONNECTION_REFUSED" : "SEARCH_FAILED");
@@ -470,9 +499,9 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     const assigned = viewer !== undefined && str(rec(issue["assignee"])["id"]) === viewer;
     // Linear agents: assigning an issue to an agent sets its DELEGATE (the human stays the assignee), so delegation to this token's own app user is asked for like an assignment.
     const delegated = viewer !== undefined && str(rec(issue["delegate"])["id"]) === viewer;
-    if (labelIds.size === 0 && !assigned && !delegated) return { teamId, item: undefined };
-    const { entries, more } = await historyOf(issue, identifier, signal);
-    const chosen = latestActOf(entries, more, { label, labelIds, viewer, assigned, delegated });
+    const asks = { label, labelIds, viewer, assigned, delegated };
+    if (labelIds.size === 0 && !assigned && !delegated && session === undefined) return { teamId, item: undefined };
+    const chosen = await actOf(issue, identifier, { ...asks, session }, signal);
     const actor = actorOf(chosen?.found, viewer, workspace);
     const reporter = str(rec(issue["creator"])["displayName"]);
     return { teamId, item: {

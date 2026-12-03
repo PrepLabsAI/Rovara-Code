@@ -44,6 +44,8 @@ export function fakeLinear(now: () => number) {
   /** Linear agent sessions: every `agentActivityCreate` as sent (a repeat of an activity id is refused, as Linear does), and what the next ones answer. */
   const agentActivities: Array<{ workspace: string; authorization: string; id: string; sessionId: string; type: string; body: string }> = [];
   const agentAnswer: { next: "ok" | "error" | "forbidden" } = { next: "ok" };
+  /** Linear's own record of each agent session (the `agentSession(id)` read): whose agent, which issue (by id), who is responsible, and when it began. */
+  const agentSessions = new Map<string, { appUserId: string; issueId: string; creatorId?: string; createdAt: string }>();
   let refreshGate: Promise<void> | undefined;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const issue = (grant: Grant) => {
@@ -110,6 +112,11 @@ export function fakeLinear(now: () => number) {
         agentActivities.push({ workspace: workspace.id, authorization, id: input.id, sessionId: input.agentSessionId, type: input.content.type, body: input.content.body });
         return json({ data: { agentActivityCreate: { success: true } } });
       }
+      if (query.includes("agentSession(id: $id)")) {
+        const found = agentSessions.get(String(variables["id"]));
+        if (found === undefined) return json({ errors: [{ message: "Entity not found: AgentSession", extensions: { code: "NOT_FOUND" } }] });
+        return json({ data: { agentSession: { id: String(variables["id"]), createdAt: found.createdAt, creator: found.creatorId === undefined ? null : { id: found.creatorId }, appUser: { id: found.appUserId }, issue: { id: found.issueId } } } });
+      }
       // R1 + L1 6.2b: the doorbell's one read: the issue by id with its team, labels, assignee and the history of who changed them (the viewer is the token's own account).
       if (query.includes("issue(id: $id)") && query.includes("history(first: 25)")) {
         const found = issues.get(`${workspace.id}:${String(variables["id"])}`);
@@ -145,7 +152,7 @@ export function fakeLinear(now: () => number) {
     return json({ error: "not linear" }, 404);
   });
   return {
-    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer,
+    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer, agentSessions,
     /** The issue as stored (a test changes its labels, assignee or history as a person in Linear would). */
     issueOf(workspace: FakeWorkspace, id: string) { return issues.get(`${workspace.id}:${id}`); },
     answerRevokeWith(value: number | "down") { revokeAnswer = value; },
