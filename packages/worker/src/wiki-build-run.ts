@@ -6,7 +6,7 @@
 //   - the session's tools are `WIKI_BUILD_TOOLS` (read, grep, find, ls): no shell, no write, no network tool. The session runs in the `WIKI` mode (no repository context file is loaded into it);
 //   - the run's scope is the operation's: the callback carries NO company, project or task (the broker reads them from the authenticated operation), so nothing here can name another project's page loop;
 //   - money: the run is metered (the larger of the session's reported cost and the run's own count from each turn's tokens at the catalog price; a turn with no readable usage is unreadable = used up), `spentCents` only
-//     goes up, and the session is stopped BEFORE a turn that could cross the job's `spendCeilingCents`; a stop there reports the failure word `budget_used` (the page is not marked done);
+//     goes up, and the session is stopped BEFORE a turn that could cross the job's `spendCeilingCents`; a stop there reports the failure word `page_too_large` (the page's own ceiling; the page is not marked done), while a spend that cannot be read, or a gateway refusal, stays `budget_used`;
 //   - failures are fixed words: `needs_ai_key` (the gateway refuses the model: no AI source serves it), `repo_unreadable` (a repository folder cannot be read), `budget_used`, `infrastructure`, and (lead 4 N1) `upkeep_paused`
 //     with its reason when the gateway's upkeep limit refused a nightly refresh's call (read from the gateway's fixed sentence; the broker only takes it from an unattended run).
 import { lstat, readdir } from "node:fs/promises";
@@ -160,7 +160,18 @@ export async function runWikiBuild(input: WikiRunInput): Promise<WikiRunResult> 
   }
 }
 
-interface PageOutcome { spentCents: number; draft?: unknown; failure?: "needs_ai_key" | "repo_unreadable" | "budget_used" | "infrastructure" | "upkeep_paused"; pause?: UpkeepPauseReason; limit?: StopLimit }
+interface PageOutcome { spentCents: number; draft?: unknown; failure?: "needs_ai_key" | "repo_unreadable" | "budget_used" | "page_too_large" | "infrastructure" | "upkeep_paused"; pause?: UpkeepPauseReason; limit?: StopLimit }
+
+/**
+ * A model call that failed with nothing back (the provider or the gateway refused or broke it: a 404 for a model the key's endpoint does not serve, a 502): not the spending limit and not a missing key. It costs
+ * nothing to read, so it is a failed AI call, never an unreadable spend (which would end the build as `budget_used`, "reached its spending limit").
+ */
+const failedWithNoOutput = (outcome: ReturnType<typeof assistantOutcome>, failure: Error | undefined, tokens: number, content: unknown): boolean =>
+  outcome?.stopReason === "error" && tokens === 0 && !producedOutput(content) && failure instanceof AgentXError && failure.code === "RUNTIME_UNAVAILABLE";
+/** Whether a message carries any output (non-empty text, or any other part such as a tool call): a failed call that produced output with no usage is an unreadable spend (fail closed), never free. */
+const producedOutput = (content: unknown): boolean =>
+  typeof content === "string" ? content.length > 0
+    : Array.isArray(content) && content.some((part) => !(typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text" && (part as { text?: unknown }).text === ""));
 
 /** One page: a fresh read-only session, metered turn by turn, stopped before a turn that could cross the ceiling. */
 async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, ports: WikiRunPorts, hold: (session: PiSessionHandle | undefined) => void): Promise<PageOutcome> {
@@ -178,6 +189,8 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
   /** Set when a model turn reported no usage and no new cost: what that turn cost cannot be told, so the spend is unreadable (used up) from then on. */
   let unreadable = false;
   let lastReportedCents = 0;
+  /** The last model call failed with no output (see failedWithNoOutput). */
+  let lastCallFailed = false;
   let stopped: "budget_used" | "needs_ai_key" | "upkeep_paused" | undefined;
   /** The limit the gateway named when it refused a call for a spent budget (W-STOP): the build ends naming it. */
   let limit: StopLimit | undefined;
@@ -199,15 +212,29 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
   };
   /** The run's spend now: what earlier pages cost plus this session's. Undefined when it cannot be read. */
   const spendNow = (): number | undefined => { const own = sessionSpend(); return own === undefined ? undefined : baseCents + own; };
+  /** A turn that gave output (or none, which is then an unreadable spend unless the session's cost moved): counted at the catalog price. */
+  const countTurn = (usage: Parameters<typeof tokensOfUsage>[0], used: number, produced: number): void => {
+    turns += 1;
+    const reportedNow = centsFromDollars(session?.getSessionStats().cost) ?? 0;
+    if (used === 0 && produced === 0 && reportedNow <= lastReportedCents) unreadable = true;
+    lastReportedCents = Math.max(lastReportedCents, reportedNow);
+    if (used > 0) lastInputTokens = used;
+    lastOutputTokens = produced;
+    // Every token class at its own rate (the same pricing as the setup run).
+    ownUsd += turnCostUsd(price, tokensOfUsage(usage));
+  };
   const check = (): void => {
     if (stopped !== undefined) return;
     const spent = spendNow();
     const next = nextTurn();
     // The ceiling is the most the run's own spend may reach: stop when the spend (or an unreadable spend) plus the next turn would reach it.
-    if (spent === undefined || !Number.isFinite(next) || spent + next > job.spendCeilingCents) { stopped = "budget_used"; void session?.abort().catch(() => undefined); }
+    // An unreadable spend or estimate is used up (`budget_used`, fail closed); a readable one that would cross the ceiling is this page outgrowing its own share (`page_too_large`).
+    if (spent === undefined || !Number.isFinite(next) || spent + next > job.spendCeilingCents) { stopped = "budget_used"; ownCeilingHit = ceilingCrossed(spent, next, job.spendCeilingCents); void session?.abort().catch(() => undefined); }
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  /** Set when the stop was this page's own ceiling (a readable spend that would cross it), as opposed to an unreadable spend or a gateway refusal: the page's word is then `page_too_large`. */
+  let ownCeilingHit = false;
   try {
     session = await ports.openSession({ workflowMode: "WIKI", agentTools: WIKI_BUILD_TOOLS, sequentialTools: true, maxOutputTokens: SETUP_AGENT_MAX_OUTPUT_TOKENS });
     hold(session);
@@ -219,17 +246,11 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
         const written = message.usage?.cacheWrite ?? 0;
         const used = (message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + written;
         const produced = message.usage?.output ?? 0;
-        turns += 1;
-        toolRuns = 0;
-        const reportedNow = centsFromDollars(session?.getSessionStats().cost) ?? 0;
-        if (used === 0 && produced === 0 && reportedNow <= lastReportedCents) unreadable = true;
-        lastReportedCents = Math.max(lastReportedCents, reportedNow);
-        if (used > 0) lastInputTokens = used;
-        lastOutputTokens = produced;
-        // Every token class at its own rate (the same pricing as the setup run).
-        ownUsd += turnCostUsd(price, tokensOfUsage(message.usage));
         const outcome = assistantOutcome(event);
         const failure = failedTurn(outcome);
+        lastCallFailed = failedWithNoOutput(outcome, failure, used + produced, message.content);
+        if (!lastCallFailed) countTurn(message.usage, used, produced);
+        toolRuns = 0;
         const paused = upkeepPauseReasonOfText(outcome?.errorMessage) ?? upkeepPauseReasonOfText(failure?.message);
         if (paused !== undefined) { stopped = "upkeep_paused"; pause = paused; void session?.abort().catch(() => undefined); }
         else if (failure instanceof ModelBudgetExhaustedError) { stopped = "budget_used"; limit = failure.stop.limit; }
@@ -251,15 +272,17 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
     };
     try { await session.prompt(task); } catch (error) { refused(error); }
     // One more try when the answer is not readable as the page (not when the run was stopped).
-    if (!failed && stopped === undefined && !timedOut && wikiDraftFromAnswer(finalText) === undefined) {
+    if (!failed && stopped === undefined && !timedOut && !lastCallFailed && wikiDraftFromAnswer(finalText) === undefined) {
       try { await session.prompt(RETRY_PROMPT); } catch (error) { refused(error); }
     }
     unsubscribe();
     const spent = spendNow();
     const spentCents = spent === undefined ? Math.max(baseCents, job.spendCeilingCents) : spent;
-    if (stopped !== undefined) return { spentCents, failure: stopped, ...(stopped === "upkeep_paused" && pause !== undefined ? { pause } : {}), ...limitField(limit, stopped) };
+    if (stopped !== undefined) return { spentCents, failure: pageStopWord(stopped, ownCeilingHit, limit), ...(stopped === "upkeep_paused" && pause !== undefined ? { pause } : {}), ...limitField(limit, stopped) };
     if (failed || timedOut) return { spentCents, failure: "infrastructure" };
     const draft = wikiDraftFromAnswer(finalText);
+    // The AI call itself failed and no page came of it: the build ends saying so (the broker's `infrastructure` words name the failed AI calls), never as the spending limit.
+    if (draft === undefined && lastCallFailed) return { spentCents, failure: "infrastructure" };
     return draft === undefined ? { spentCents } : { spentCents, draft };
   } catch (error) {
     // A session that could not even open: the gateway's refusal of the model is the missing key; anything else is a fault.
@@ -272,6 +295,12 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
     session?.dispose();
   }
 }
+
+/** A readable spend and estimate that would cross the page's ceiling (the page outgrew its share), as opposed to a spend that cannot be read. */
+const ceilingCrossed = (spent: number | undefined, next: number, ceiling: number): boolean => spent !== undefined && Number.isFinite(next) && spent + next > ceiling;
+
+/** The failure word of a stopped page: its own ceiling is `page_too_large`; an unreadable spend or a gateway refusal (which names a limit) stays `budget_used`. */
+const pageStopWord = <T extends string>(stopped: T, ownCeilingHit: boolean, limit: StopLimit | undefined): T | "page_too_large" => (stopped === "budget_used" && ownCeilingHit && limit === undefined ? "page_too_large" : stopped);
 
 /** The page answer's `limit` field (W-STOP): present only when a gateway refusal named the limit that ended the run. */
 const limitField = (limit: StopLimit | undefined, failure: string | undefined): { limit?: StopLimit } => (failure === "budget_used" && limit !== undefined ? { limit } : {});

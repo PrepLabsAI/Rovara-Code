@@ -4,7 +4,8 @@ import { publishAgentModelChoice } from "./stored-agent-model-choice.js";
 //
 //   - the LIST is the gateway's (`OfferedModelsReader`, one company at a time; Code holds no copy). A list that cannot be read, or is malformed, is no list: nothing is offered and nothing is chosen.
 //   - the CHOICE is the company's per-step model setting (`core/model-selection`, the same service and policy row the laptop uses), made on the web page only. A model is accepted only if it is on the list now,
-//     and a model that is saved but no longer on the list is refused again at every step (it ends the step with fixed words before any machine starts).
+//     and a model that is saved but no longer on the list is not refused: its step runs on the source's default (the first model the list offers when the install default is not on it), the saved setting is left as it
+//     is, and the step says so (`effective.fallback`, DEFAULT_MODEL_UNAVAILABLE). A LOCKED setting that is no longer offered still refuses.
 //   - the ROUTE of a chosen model is always the gateway's agent route (Anthropic Messages) under the model's own name as the alias: the core never reaches a model any other way.
 //   - with no setting, every step runs on the install's default model (ROVARA_CORE_AGENT_MODEL), as it did before this existed, when that model is on the list.
 //
@@ -14,6 +15,8 @@ import {
   type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type OfferedAgentModel, type OrgId,
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
+import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { noLongerOfferedNote, tellOnce, withoutUnofferedModels, type DroppedStepModel } from "./unoffered-step-models.js";
 
 /** Reads the models the gateway offers ONE company's agents, as the contract's `OfferedAgentModels` (a wrong shape is refused here, never trusted). */
 export interface OfferedModelsReader {
@@ -118,6 +121,8 @@ export interface AgentModelChoiceInputs {
   now: () => number;
   /** How long a read of the list may take (default OFFERED_MODELS_TIMEOUT_MS). */
   readTimeoutMs?: number;
+  /** Told once per company, step and model when a saved step model that is no longer offered runs on the default instead. */
+  log?: (entry: Record<string, unknown>) => void;
 }
 
 const NO_PRICES = { find: () => undefined, findCap: () => undefined };
@@ -161,6 +166,25 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
     capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS,
   });
   const base = build(inputs.audit);
+  const policyKey = modelSelectionPolicyKey(inputs.companyId);
+  /** The saved steps whose model is not on the list now (empty when the list or the setting cannot be read: the rule's own refusals then stand as before). */
+  const unoffered = async (): Promise<DroppedStepModel[]> => {
+    try {
+      const names = new Set((await view.list()).map((entry) => entry.model));
+      return withoutUnofferedModels((await readModelSelectionPolicy(inputs.store, inputs.companyId)).stepOverrides, names).dropped;
+    } catch { return []; }
+  };
+  /** The rule READ through the list: the saved policy row with the models no longer offered left out. Only for choosing and showing; a change is always made on the real row (`base`). */
+  const throughList: ModelSelectionService = createModelSelection({
+    store: { get: async (key) => {
+      const row = await inputs.store.get(key);
+      if (row === undefined || key.pk !== policyKey.pk || key.sk !== policyKey.sk || row["orgId"] !== inputs.companyId || row["entityType"] !== "MODEL_SELECTION_POLICY") return row;
+      let names: Set<string>;
+      try { names = new Set((await view.list()).map((entry) => entry.model)); } catch { return row; }
+      return { ...row, stepOverrides: withoutUnofferedModels(row["stepOverrides"], names).overrides } as typeof row;
+    }, put: async (...args) => inputs.store.put(...args), transact: async (...args) => inputs.store.transact(...args) },
+    companyId: inputs.companyId, audit: inputs.audit, approvers: inputs.approvers, seams, prices: NO_PRICES, usable: NO_USABILITY, capApplies: () => false, now: inputs.now, words: HOSTED_MODEL_WORDS,
+  });
   let publishing: Promise<void> | undefined;
   const publish = (): Promise<void> => {
     publishing ??= (async () => publishAgentModelChoice({ store: inputs.store, companyId: inputs.companyId, offered: { version: 1, models: await view.list() }, defaultModel: await inputs.defaultModel(), now: inputs.now }))().finally(() => { publishing = undefined; });
@@ -170,8 +194,21 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
     const underlying = audit === undefined ? base : build(audit);
     return { ...underlying,
       async state() {
-        const state = await underlying.state();
+        const saved = await underlying.state();
         await publish().catch(() => undefined);
+        // A step whose saved model is no longer offered shows what it runs on now (the default) with the fallback note; its saved setting is shown as saved.
+        const gone = await unoffered();
+        const state = gone.length === 0 ? saved : await (async () => {
+          const shown = await throughList.state();
+          return { ...saved, steps: saved.steps.map((step) => {
+            const dropped = gone.find((entry) => entry.stage === step.stage);
+            const now = shown.steps.find((entry) => entry.stage === step.stage);
+            if (dropped === undefined || now === undefined) return step;
+            const { refusal: _refusal, effective: _effective, ...rest } = step;
+            void _refusal; void _effective;
+            return { ...rest, ...(now.effective === undefined ? (now.refusal === undefined ? {} : { refusal: now.refusal }) : { effective: { ...now.effective, fallback: now.effective.fallback ?? noLongerOfferedNote(step.stage, dropped.wanted, now.effective.model) } }) };
+          }) };
+        })();
         // The list was just read for the state (reused within its TTL); a list or setting that cannot be read now only leaves the prices and the words as they were.
         const [offered, companyModelSet] = await Promise.all([view.list().catch(() => []), (inputs.companyModelSet?.() ?? Promise.resolve(false)).catch(() => false)]);
         return hostedStateView(state, { offered, companyModelSet });
@@ -179,7 +216,18 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
       async apply(...args) { const result = await underlying.apply(...args); if (result.ok) await publish(); return result; },
     };
   };
-  return { stepModels: { async choose(input) { const result = await base.choose(input); if (result.ok) { try { await publish(); } catch { return { ok: false, code: "MODEL_STALE", words: HOSTED_MODEL_WORDS.refusals.MODEL_STALE }; } } return result; } }, service, offered: () => view.list() };
+  /** The step's model: the rule read through the list picks it, and the validated choice is published (a choice that cannot be published is stale). */
+  const choose: AgentModelChoice["stepModels"]["choose"] = async (input) => {
+    const result = await throughList.choose(input);
+    if (!result.ok) return result;
+    const dropped = (await unoffered()).find((entry) => entry.stage === input.stage);
+    // The step's saved model is no longer offered: it runs on the default instead, said once in the log and in the step's fallback note.
+    if (dropped !== undefined) tellOnce(inputs.log, inputs.companyId, dropped, `${result.step.model.provider}/${result.step.model.modelId}`);
+    const chosen = dropped === undefined || result.step.fallback !== undefined ? result : { ...result, step: { ...result.step, fallback: noLongerOfferedNote(input.stage, dropped.wanted, result.step.model) } };
+    try { await publish(); } catch { return { ok: false, code: "MODEL_STALE", words: HOSTED_MODEL_WORDS.refusals.MODEL_STALE }; }
+    return chosen;
+  };
+  return { stepModels: { choose }, service, offered: () => view.list() };
 }
 
 /**
@@ -192,10 +240,11 @@ export function agentModelChoiceFromRegistry(input: {
   reader: OfferedModelsReader | undefined;
   modelAccess: { route(): Promise<InvocationModelRoute | undefined>; isCompanyModel?(): Promise<boolean> };
   now: () => number;
+  log?: (entry: Record<string, unknown>) => void;
 }): AgentModelChoice | undefined {
   if (input.reader === undefined) return undefined;
   return createAgentModelChoice({
-    store: input.registry.require("storage"), companyId: input.companyId, audit: input.registry.require("audit-sink"), approvers: input.registry.require("approvers"), reader: input.reader, now: input.now,
+    store: input.registry.require("storage"), companyId: input.companyId, audit: input.registry.require("audit-sink"), approvers: input.registry.require("approvers"), reader: input.reader, now: input.now, ...(input.log === undefined ? {} : { log: input.log }),
     defaultModel: async () => {
       const declared = await input.modelAccess.route();
       if (declared === undefined) throw new OfferedModelsUnavailable();
@@ -209,7 +258,7 @@ export function agentModelChoiceFromRegistry(input: {
  * Every company's step rule in one deployment root (the broker's): one rule per company, built on its own registry and kept for that company's page routes, so the engine and the page of a
  * company always read the same rule and no company ever reaches another's.
  */
-export function createCompanyModelChoices(input: { reader: OfferedModelsReader | undefined; now: () => number }): {
+export function createCompanyModelChoices(input: { reader: OfferedModelsReader | undefined; now: () => number; log?: ((entry: Record<string, unknown>) => void) | undefined }): {
   /** The flow options of a company's runtime: the gateway wiring's own object while no reader is wired (nothing changes), else a copy with the company's step rule. */
   flowOptionsFor<O extends { modelAccess: { route(): Promise<InvocationModelRoute | undefined> } }>(registry: Parameters<typeof agentModelChoiceFromRegistry>[0]["registry"], companyId: OrgId, options: O): O & { stepModels?: AgentModelChoice["stepModels"] };
   /** The company's rule for its page's routes (undefined until its runtime was built, and without a reader). */
@@ -218,7 +267,7 @@ export function createCompanyModelChoices(input: { reader: OfferedModelsReader |
   const choices = new Map<string, AgentModelChoice>();
   return {
     flowOptionsFor(registry, companyId, options) {
-      const choice = agentModelChoiceFromRegistry({ registry, companyId, reader: input.reader, modelAccess: options.modelAccess, now: input.now });
+      const choice = agentModelChoiceFromRegistry({ registry, companyId, reader: input.reader, modelAccess: options.modelAccess, now: input.now, ...(input.log === undefined ? {} : { log: input.log }) });
       if (choice === undefined) return options;
       choices.set(companyId, choice);
       return { ...options, stepModels: choice.stepModels };

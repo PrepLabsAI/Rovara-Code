@@ -6,6 +6,7 @@ import { AGENT_MODEL_NAME, OfferedAgentModelsSchema, StageModelOverridesSchema, 
   type DocumentStore, type InvocationModelRoute, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionService, type StepChoice } from "../core/model-selection/service.js";
 import { modelSelectionPolicyKey, readModelSelectionPolicy } from "../core/model-selection/policy-store.js";
+import { noLongerOfferedNote, tellOnce, withoutUnofferedModels } from "./unoffered-step-models.js";
 
 export const STORED_MODEL_CHOICE_UNAVAILABLE = "The company's validated model choice could not be read just now, so this step cannot run.";
 const VALIDATION_TTL_MS = 60_000;
@@ -23,16 +24,13 @@ export async function publishAgentModelChoice(input: { store: Pick<DocumentStore
   const policy = await readModelSelectionPolicy(input.store, input.companyId);
   const names = new Set(offered.models.map((model) => model.model));
   if (!names.has(input.defaultModel)) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
-  for (const choice of Object.values(policy.stepOverrides)) {
-    for (const model of [choice?.model, choice?.fallbackModel]) {
-      if (model !== undefined && !names.has(agentModelName(model) ?? "")) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
-    }
-  }
+  // A saved step model the company's sources no longer offer is left out of the validated choice (its step runs on the source's default); the saved setting itself is not changed. Never a refusal.
+  const { overrides: stepOverrides } = withoutUnofferedModels(policy.stepOverrides, names);
   const key = modelSelectionPolicyKey(input.companyId);
   const row = await input.store.get(key);
   if (row !== undefined && (row["orgId"] !== input.companyId || row["entityType"] !== "MODEL_SELECTION_POLICY" || row["revision"] !== policy.revision)) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
   const at = input.now();
-  const validation = Validation.parse({ choice: { ...policy, defaultModel: input.defaultModel }, offered, validatedAt: at, expiresAt: at + VALIDATION_TTL_MS });
+  const validation = Validation.parse({ choice: { ...policy, stepOverrides, defaultModel: input.defaultModel }, offered, validatedAt: at, expiresAt: at + VALIDATION_TTL_MS });
   const item = JSON.parse(JSON.stringify({ ...(row ?? { ...key, entityType: "MODEL_SELECTION_POLICY", orgId: input.companyId, version: 1, rankingVersion: "g3-v1", ...policy }), agentModelValidation: validation })) as StoredDocument;
   const result = await input.store.transact([{ kind: "put", item, condition: row === undefined ? when.absent() : when.eq("revision", policy.revision) }]);
   if (!result.applied) throw new Error(STORED_MODEL_CHOICE_UNAVAILABLE);
@@ -50,17 +48,24 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
       const { choice, offered, validatedAt, expiresAt } = parsed.data;
       const now = input.now();
       if (validatedAt > now || expiresAt <= now || expiresAt <= validatedAt || expiresAt - validatedAt > VALIDATION_TTL_MS || row["revision"] !== choice.revision
-        || !isDeepStrictEqual(row["stepOverrides"], choice.stepOverrides) || row["reviewDefault"] !== choice.reviewDefault) return refused();
+        || row["reviewDefault"] !== choice.reviewDefault) return refused();
       const names = new Set(offered.models.map((model) => model.model));
+      // The validated choice holds the steps' settings without the models the sources no longer offered; the saved row must be exactly that plus those models.
+      const left = withoutUnofferedModels(row["stepOverrides"], names);
+      if (!isDeepStrictEqual(left.overrides, choice.stepOverrides)) return refused();
       if (!names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
-      const service = createModelSelection({ companyId: input.companyId, store: { get: async () => row, put: async () => { throw new Error("read only"); }, transact: async () => { throw new Error("read only"); } },
+      const viewed = { ...row, stepOverrides: left.overrides } as typeof row;
+      const service = createModelSelection({ companyId: input.companyId, store: { get: async () => viewed, put: async () => { throw new Error("read only"); }, transact: async () => { throw new Error("read only"); } },
         audit: { stage: () => [], record: async () => undefined }, approvers: { requirement: async () => { throw new Error("read only"); }, verify: async () => { throw new Error("read only"); } },
         now: input.now, capApplies: () => false, prices: { find: () => undefined, findCap: () => undefined }, usable: { unusable: async () => new Set<string>(), markUnusable: async () => undefined },
         seams: { servable: async () => offered.models.map((entry) => agentModelIdentity(entry.model)), installModel: async () => agentModelIdentity(choice.defaultModel),
           canServe: async (model) => names.has(agentModelName(model) ?? ""), route: async (model) => { const name = agentModelName(model); return name === undefined || !names.has(name) ? undefined : { alias: name, api: "anthropic-messages", catalog: name, ...(offered.models.find(entry => entry.model === name)?.identity === undefined ? {} : { identity: offered.models.find(entry => entry.model === name)!.identity! }) }; } },
       });
       const chosen = await service.choose(request);
-      return chosen.ok ? chosen : refused();
+      if (!chosen.ok) return refused();
+      const dropped = left.dropped.find((entry) => entry.stage === request.stage);
+      if (dropped === undefined || chosen.step.fallback !== undefined) return chosen;
+      return { ...chosen, step: { ...chosen.step, fallback: noLongerOfferedNote(request.stage, dropped.wanted, chosen.step.model) } };
     } catch { return refused(); }
   } };
 }
@@ -96,13 +101,18 @@ export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentSt
     const { choice, offered, validatedAt, expiresAt } = parsed.data;
     const now = input.now();
     const names = new Set(offered.models.map((model) => model.model));
-    if (row["revision"] !== choice.revision || !isDeepStrictEqual(row["stepOverrides"], choice.stepOverrides) || row["reviewDefault"] !== choice.reviewDefault
+    const left = withoutUnofferedModels(row["stepOverrides"], names);
+    if (row["revision"] !== choice.revision || !isDeepStrictEqual(left.overrides, choice.stepOverrides) || row["reviewDefault"] !== choice.reviewDefault
       || !names.has(choice.defaultModel) || Object.values(choice.stepOverrides).some((setting) => [setting?.model, setting?.fallbackModel].some((model) => model !== undefined && !names.has(agentModelName(model) ?? "")))) return refused();
     if (expiresAt <= now && expiresAt > validatedAt && expiresAt - validatedAt <= VALIDATION_TTL_MS) {
       input.log({ component: "dispatcher", event: "core_engine.model_choice_expired" });
       return dispatcherDefault(input.defaultRoute, request);
     }
-    return validated.choose(request);
+    const chosen = await validated.choose(request);
+    // The step's saved model is no longer offered: it ran on the source's default, which is said once in the log (the step's own record carries the fallback note).
+    const dropped = left.dropped.find((entry) => entry.stage === request.stage);
+    if (chosen.ok && dropped !== undefined) tellOnce(input.log, input.companyId, dropped, `${chosen.step.model.provider}/${chosen.step.model.modelId}`);
+    return chosen;
     } catch { return refused(); }
   } };
 }

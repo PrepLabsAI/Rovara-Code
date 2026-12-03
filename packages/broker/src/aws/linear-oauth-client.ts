@@ -26,7 +26,9 @@ export const LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
  *   app:assignable   people can assign (delegate) an issue to Rovara, like a teammate (Linear agents; needs actor=app, as here);
  *   app:mentionable  people can @mention Rovara in issues, documents and comments (Linear agents; needs actor=app).
  *                    Owner 2026-11-19: asked for now, before workspaces connect, so a later assign/mention feature needs no re-authorization.
- *                    Assignments and mentions arrive as Linear "Agent session events" webhooks; until Rovara handles them they change nothing.
+ *                    An assignment sets the issue's DELEGATE to Rovara (the person stays the assignee) and a mention creates an agent session; both arrive as Linear "Agent session events" webhooks (and the delegation as an
+ *                    Issue update). Rovara starts work from a delegation, acknowledges the session, and says in it what came of it (linear-app-webhook.ts, linear-app-intake.ts). Posting into a session is `agentActivityCreate`, with this app's own token.
+ *                    The operator enables, in the Linear app's settings, the webhook categories "Agent session events" and "Issues" (one webhook URL, one signing secret).
  * The targeted scopes stay beside `write` so the consent screen still says what Rovara does. Never `admin` (refused with actor=app, and nothing Rovara does needs it).
  * Linear takes the scopes comma-separated in the authorize address (`LINEAR_SCOPES.join(",")` below). Adding a scope later forces every connected workspace to authorize again, so it is added before workspaces connect.
  */

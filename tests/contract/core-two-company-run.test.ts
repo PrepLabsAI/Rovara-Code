@@ -176,7 +176,7 @@ const companyModel = (h: Awaited<ReturnType<typeof world>>) => h.w.store.put({ i
 const NOT_AVAILABLE = "This company's AI model isn't available. Pick another model in Company settings, AI and spending.";
 it("the company's own model that no source in the saved order serves is MODEL_NOT_ALLOWED with the company words, refused before any task, machine or spend, and never rewritten", async () => {
   const offered = createFakeOfferedModels();
-  offered.set(A, ["gpt-5", "gpt-5-mini", "gpt-5-codex"]);
+  offered.set(A, ["gpt-5", "gpt-5-mini"]);
   const h = await world({ priceState: "missing", offeredModels: offered });
   await companyModel(h);
   const flow = (await h.root.app.runtimeFor(A)).flow;
@@ -199,7 +199,7 @@ it("the company's own model that no source in the saved order serves is MODEL_NO
 
 it("a company that chose no model, whose sources do not offer the install default, starts on the best offered model; the company's own setting is not written", async () => {
   const offered = createFakeOfferedModels();
-  offered.set(A, ["gpt-5", "gpt-5-mini", "gpt-5-codex"]);
+  offered.set(A, ["gpt-5", "gpt-5-mini"]);
   const h = await world({ offeredModels: offered });
   const broker = await createAdminBroker({ core: h.root });
   const answer = await h.start(personA);

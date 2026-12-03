@@ -11,6 +11,9 @@
 //               (ORG#<company>#SETTINGS / LEARNING_MODEL, core-host/company-learning-model.ts, set by its owners or admins from the Claude models the gateway offers it), else the install's
 //               (ROVARA_CORE_LEARNING_MODEL: the stack parameter CoreLearningModel, `agentx config set coreEngine.learningModel`), else CORE_LEARNING_MODEL_DEFAULT (Claude Haiku 5.5). A company
 //               that is not offered the model by its selected source gets the gateway's own pause (the Lessons tab and Home say why); nothing is spent.
+//   THE SOURCE  A company whose AI is its own OpenAI key (the saved choice the gateway holds, `context.source`: company-learning-source.ts) learns on the gateway's OpenAI learning path, on gpt-5 (the reflector)
+//               and gpt-5-mini (the judges), never on a Claude model; the token's `mdl` names that one model, as on the Anthropic path. A source with no learning path (own Bedrock, OpenRouter, an own
+//               endpoint, an unreadable record) pauses as `no_provider` and nothing is sent. No source reader (an install without company records): the Anthropic path, as before.
 //   FAIL CLOSED No gateway settings, no task-token signer or issuer, a SET install learning model that is not a Claude engine name (the route is Anthropic Messages; never a fall back to another
 //               model), a company id that is not well formed, a call with no project or a project name that is not one, a call for another company, a company setting that cannot be read or is
 //               not exactly the company's: no port, no token or a refused call, so nothing is sent, nothing is spent. Anything unknown is a refusal.
@@ -25,10 +28,12 @@ import type { LearningSpend, PipelineModel } from "../lessons/ports.js";
 import { gatewayCallUsd as worstCaseUsd } from "./gateway-call-price.js";
 import { runPriceReader } from "./run-price-http.js";
 export { gatewayCallUsd as worstCaseUsd } from "./gateway-call-price.js";
-import { LearningRefusal } from "../lessons/pause.js";
+import { LearningRefusal, isLearningRefusal } from "../lessons/pause.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
 import type { EngineModelRowReader } from "./company-engine-model.js";
 import { installLearningModel, readCompanyLearningModel } from "./company-learning-model.js";
+import { OPENAI_LEARNING_MODELS } from "./company-learning-source.js";
+import type { LearningProvider } from "../lessons/gateway-learning-wire.js";
 
 export interface HostedLearning { model: PipelineModel; spend: LearningSpend }
 
@@ -42,8 +47,11 @@ export interface HostedLearningOptions {
   timeoutMs?: number;
 }
 
-/** What the root gives per company: where the company's own learning model setting is read (its core store). Absent: the install's model only. */
-export interface HostedLearningContext { settings?: EngineModelRowReader }
+/**
+ * What the root gives per company: where the company's own learning model setting is read (its core store; absent: the install's model only), and which provider its learning goes to (the saved AI choice;
+ * absent: Anthropic Messages). The reader answers undefined for a source no learning path serves and throws when the choice cannot be read.
+ */
+export interface HostedLearningContext { settings?: EngineModelRowReader; source?: (companyId: OrgId) => Promise<LearningProvider | undefined> }
 
 /**
  * The learning port for each company, or undefined for a company that cannot have one (the lessons' learning calls then refuse). Settings are read when a company asks, never earlier, so a broken or
@@ -74,8 +82,19 @@ export function hostedLessonsLearning(
       try { own = await readCompanyLearningModel(context.settings, companyId); } catch { throw new Error(READ_FAILED_WORDS); }
       return own ?? installModel;
     };
-    const innerFor = (modelName: string, price: RunPrice) => createGatewayLearningModel({
+    // Where the call goes and on which model: the company's saved source picks the provider; OpenAI has one model per purpose (Code's), Anthropic the company's own or the install's. A source no path
+    // serves is the no-provider pause; a choice that cannot be read is a failure in fixed words (a fault, never a pause and never the Anthropic path in its place).
+    const targetOf = async (request: Call): Promise<{ provider: LearningProvider; model: string }> => {
+      let provider: LearningProvider | undefined = "anthropic";
+      if (context?.source !== undefined) {
+        try { provider = await context.source(companyId); } catch { throw new Error(READ_FAILED_WORDS); }
+      }
+      if (provider === undefined) throw new LearningRefusal("no_provider", LEARNING_NOT_AVAILABLE);
+      return { provider, model: provider === "openai" ? OPENAI_LEARNING_MODELS[request.purpose] : await modelNow() };
+    };
+    const innerFor = (provider: LearningProvider, modelName: string, price: RunPrice) => createGatewayLearningModel({
       gatewayUrl: settings.gatewayUrl,
+      provider,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       now,
@@ -96,8 +115,9 @@ export function hostedLessonsLearning(
     const model: PipelineModel = {
       async quote(request) {
         if (!ours(request)) return { ok: false, code: "no_provider" };
-        const modelName = await modelNow();
-        const price = await readPrice(companyId, modelName);
+        let target: Awaited<ReturnType<typeof targetOf>>;
+        try { target = await targetOf(request); } catch (error) { if (isLearningRefusal(error)) return { ok: false, code: "no_provider" }; throw error; }
+        const price = await readPrice(companyId, target.model);
         const usd = worstCaseUsd(price, request);
         if (usd === undefined) return { ok: false, code: "no_suitable_model" };
         if (request.maxHoldUsd !== undefined && usd > request.maxHoldUsd) return { ok: false, code: "cost_too_high" };
@@ -105,12 +125,12 @@ export function hostedLessonsLearning(
       },
       async complete(request) {
         if (!ours(request)) throw new LearningRefusal("no_provider", LEARNING_NOT_AVAILABLE);
-        const modelName = await modelNow();
+        const { provider, model: modelName } = await targetOf(request);
         const price = await readPrice(companyId, modelName);
         const usd = worstCaseUsd(price, request);
         if (usd === undefined || price === undefined) throw new LearningRefusal("no_suitable_model", NO_PRICE_WORDS);
         if ((request.maxHoldUsd !== undefined && usd > request.maxHoldUsd) || (request.budgetUsd !== undefined && usd > request.budgetUsd)) throw new LearningRefusal("cost_too_high", CAP_WORDS);
-        return await innerFor(modelName, price).complete(request);
+        return await innerFor(provider, modelName, price).complete(request);
       },
     };
     return { model, spend: gatewayLearningSpend() };
