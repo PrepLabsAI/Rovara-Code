@@ -41,7 +41,7 @@ export async function planFeatureChoices(deps: PlanFeatureReadDeps): Promise<Arr
 }
 
 /**
- * The plan card's feature view for one task, or undefined when it cannot be read. A merged feature reads as the one it was merged into (as the task view and the report do). The task's own row is
+ * The plan card's feature view for one task, or undefined when it cannot be read, or when the task has no feature and this person cannot file one. A merged feature reads as the one it was merged into (as the task view and the report do). The task's own row is
  * ignored when it names another project (the task view's rule).
  */
 export async function readPlanFeature(deps: PlanFeatureReadDeps, task: { taskId: string; project: string }, who: { mayFile: boolean; manager: boolean; admin: boolean }): Promise<PlanFeature | undefined> {
@@ -56,6 +56,8 @@ export async function readPlanFeature(deps: PlanFeatureReadDeps, task: { taskId:
     }
     const feature = own === undefined || record === undefined ? null : { id: record.id, name: record.name, source: own.source };
     const canChange = who.mayFile && mayReplaceTaskFeature(who.manager, own?.source);
+    // No feature and nothing the person can do about it: no line at all ("Feature: No feature" tells them nothing). A person who may file the task still gets the line, as the label of the control that sets one.
+    if (feature === null && !canChange) return undefined;
     return { line: planFeatureLine(feature === null ? null : { ...feature, tracker: record?.trackerLink?.tracker }), feature, canChange, canCreate: canChange && who.admin };
   } catch {
     return undefined;

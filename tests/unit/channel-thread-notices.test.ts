@@ -526,7 +526,7 @@ describe("the plan card's feature line in the chat", () => {
     const theirs = await features(w, OTHER).create({ name: "Other company canary" }, SYSTEM);
     await features(w, OTHER).setTaskFeature({ taskId: TASK, project: "web", featureId: theirs.id, source: "chosen" }, SYSTEM);
     const first = await card(w);
-    expect(first?.data.text).toContain("Feature: No feature");
+    expect(first?.data.text).not.toContain("Feature:");
     expect(first?.data.text).not.toContain("canary");
     const w2 = await world({ risk: "low" });
     const get = w2.store.get.bind(w2.store);

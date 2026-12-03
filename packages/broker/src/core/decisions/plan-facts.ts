@@ -54,8 +54,17 @@ const STAYS = /\b(?:unchanged|not\s+(?:be\s+)?(?:change[ds]?|touch(?:ed)?|modif(
 const REPO_FOLDER = /^repo\/([^/]+)\/(.+)$/u;
 
 const sentences = (text: string): string[] => text.split(/(?<=[.!?;])\s+|\n+|,?\s+but\s+/u);
-/** The paths a piece of the plan's text names in the sentences that do not say the place stays as it is. */
-const changedPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => (STAYS.test(sentence) ? [] : sentence.match(PATH_TOKEN) ?? []));
+/** A word that says a place is changed: the clause that carries it names a file the plan changes. */
+const CHANGES = /\b(?:append|add|insert|creat|writ|edit|updat|chang|modif|replac|renam|delet|remov|extend|rewrit|fix)\w*/iu;
+/** The parts of one sentence that can say different things about different files ("append X to README.md and leave package.json unchanged"). */
+const clauses = (sentence: string): string[] => sentence.split(/,\s+|\s+(?:and|while|whereas|then)\s+|:\s+/u);
+/** The paths in the clauses that say a file IS changed (a change word, and no "stays as it is" in the same clause). */
+const changingPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => clauses(sentence).flatMap((clause) => (CHANGES.test(clause) && !STAYS.test(clause) ? clause.match(PATH_TOKEN) ?? [] : [])));
+/**
+ * The paths a piece of the plan's text names in the sentences that do not say the place stays as it is. A sentence that does say so still counts the files its other clauses change ("append the line to README.md and
+ * leave package.json unchanged" counts README.md): a file a plan changes is never dropped because the same sentence keeps another file as it is.
+ */
+const changedPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => (STAYS.test(sentence) ? changingPathsIn(sentence) : sentence.match(PATH_TOKEN) ?? []));
 
 /** One path form, once each: no `./`, no folders nobody edits, no website addresses; one repository's `repo/<name>/` folder dropped when it is the only one named; a path another one ends with (the same file named without its folders) dropped. */
 export function tidyFilePaths(values: readonly string[]): string[] {
@@ -84,7 +93,10 @@ function derivedChangedFiles(plan: PlanDocument): string[] {
     ...claimTexts(plan.claims).flatMap(changedPathsIn),
     ...(plan.workBreakdown?.items ?? []).flatMap((item) => changedPathsIn(`${item.title}. ${item.description}`)),
   ];
-  const stays = (path: string): boolean => staying.some((kept) => path === kept || path.endsWith(`/${kept}`) || kept.endsWith(`/${path}`));
+  const same = (path: string, other: string): boolean => path === other || path.endsWith(`/${other}`) || other.endsWith(`/${path}`);
+  // A file a clause of the plan says it changes stays on the list even when `notChanging` also names it ("the rest of README.md stays as is" beside "append the line to README.md").
+  const changing = cleaned([...claimTexts(plan.claims), ...(plan.workBreakdown?.items ?? []).map((item) => `${item.title}. ${item.description}`)].flatMap(changingPathsIn));
+  const stays = (path: string): boolean => staying.some((kept) => same(path, kept)) && !changing.some((now) => same(path, now));
   return tidyFilePaths(cleaned(named).filter((path) => !stays(path)));
 }
 

@@ -145,7 +145,7 @@ describe("what a close leaves for calibration, and the plan that reads it", () =
     expect(await calibrationFields({ store: s, operations: async () => { throw new Error("down"); } }, { ...task, workflow: { stage: "MERGED" } })).toEqual({});
   });
 
-  it("a project with five completed tasks gets a plan estimate from its own history, priced at the current model", async () => {
+  it("history that arrives after Start does not move the plan: the plan says the figure the task started with (and the limit follows it)", async () => {
     const w = await world({ mode: "never", quote: true });
     for (let i = 1; i <= 5; i++) await w.h.store.put({ item: { ...runCostKey(w.company, "payments", "rovara-code", "QUICK", `2026-12-0${i}T00:00:00.000Z`, `h${i}`), entityType: "RUN_COST", endedAt: `2026-12-0${i}T00:00:00.000Z`, completed: true, stageTokens: mkTokens(3) } as never });
     const prepare = await nextJob(w);
@@ -155,7 +155,11 @@ describe("what a close leaves for calibration, and the plan that reads it", () =
     const planning = await nextJob(w);
     await finish(w, planning.operation, plannedStructured(w, planning.operation, planDocument({ claims: [{ id: "1", text: "x" }] }), 1));
     const stored = await taskOf(w) as unknown as { runEstimate: { lowUsd: number; highUsd: number; basis: string; samples: number }; startComparison: { options: Array<{ path: string; basis: { kind: string; samples: number }; range: { value: { lowMicros: number; highMicros: number } } }> } };
-    expect(stored.runEstimate).toMatchObject({ basis: "history", samples: 5 });
-    expect(stored.runEstimate.highUsd).toBeLessThan(estimateTask({ path: "QUICK", stages: sonnetStages() }).upToMicros / 1e6);
+    const started = stored.startComparison.options.find((option) => option.path === "QUICK")!;
+    expect(started.basis).toMatchObject({ kind: "default", samples: 0 });
+    expect(stored.runEstimate).toMatchObject({ basis: "default", samples: 0, lowUsd: started.range.value.lowMicros / 1e6, highUsd: started.range.value.highMicros / 1e6 });
+    expect((stored.runEstimate as { updatedAfterPlanning?: true }).updatedAfterPlanning).toBeUndefined();
+    // A project's own history is read when a task starts (startEstimates), and by the plan only when it has to price afresh.
+    expect((await calibratedProfiles({ store: w.h.store }, { orgId: w.company, project: "payments", path: "QUICK" }))?.basis).toMatchObject({ kind: "history", samples: 5 });
   });
 });

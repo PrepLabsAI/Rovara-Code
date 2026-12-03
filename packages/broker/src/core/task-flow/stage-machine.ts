@@ -42,7 +42,7 @@ import {
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { workflowDocumentType } from "../../developer/workflow-messages.js";
-import { estimatePathOf, runEstimateOf } from "../cost/estimate.js";
+import { estimatePathOf, runEstimateFromStart, runEstimateOf } from "../cost/estimate.js";
 import { calibratedProfiles } from "../cost/calibration.js";
 import { estimateTask } from "../cost/estimate-service.js";
 import { tickedOptions } from "../cost/start-estimates.js";
@@ -1012,10 +1012,14 @@ function withTierEstimate(workflow: WorkflowSnapshot, plan: PlanDocument | undef
 async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<RunEstimate | undefined> {
   if (workflowDocumentType(workflow) !== "plan" || deps.estimateContext === undefined) return undefined;
   try {
-    const { stages } = await deps.estimateContext(task.project);
     const path = estimatePathOf({ workflow });
     const maximumUsd = await deps.taskMaximumUsd?.(task).catch(() => undefined);
-    return runEstimateOf(estimateTask({ path, stages, options: tickedOptions(task.startComparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) }), maximumUsd);
+    // The figure the task started with stands (the start box and the plan card say the same, and the limit follows it); only a plan that cannot use it is priced afresh, and says so.
+    const started = runEstimateFromStart(task.startComparison, path, maximumUsd);
+    if (started !== undefined) return started;
+    const { stages } = await deps.estimateContext(task.project);
+    const fresh = runEstimateOf(estimateTask({ path, stages, options: tickedOptions(task.startComparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) }), maximumUsd);
+    return task.startComparison === undefined ? fresh : { ...fresh, updatedAfterPlanning: true };
   } catch {
     return undefined;
   }

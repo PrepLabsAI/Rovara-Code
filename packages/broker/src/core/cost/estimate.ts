@@ -5,6 +5,7 @@ import {
   INDEX_EXPIRY_ATTRIBUTE, MAX_RUN_LIMIT_USD, ROVARA_CODE_AGENT_ID, RUN_LIMIT_MULTIPLIER, TASK_LIMIT_FLOOR_USD, runCostKey, when,
   type AgentId, type DocumentStore, type OrgId, type RunEstimate, type TransactItem,
 } from "@agentx/contracts";
+import type { PreviewV2, PathQuote, RestrictedPathQuote } from "@agentx/contracts";
 import type { TaskEstimate } from "./estimate-service.js";
 import { calibrationRow, type StageTokens } from "./stage-tokens.js";
 
@@ -26,6 +27,21 @@ export function runEstimateOf(estimate: TaskEstimate, maximumUsd?: number): RunE
   const lowUsd = cleanUsd(estimate.typicalMicros / 1_000_000), highUsd = cleanUsd(estimate.upToMicros / 1_000_000);
   const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
   return { lowUsd, highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: estimate.basis.kind, samples: estimate.basis.samples };
+}
+
+/**
+ * The plan's estimate taken from the quote the task STARTED with (`task.startComparison`), so the plan card says the figure the start box said and the limit follows it (owner decision 2: the limit follows the estimate,
+ * frozen at approval). Undefined when there is no usable quote for this path (none was kept, the path changed after planning, or the quote has no range): the caller then prices the plan afresh and says it was updated.
+ */
+export function runEstimateFromStart(comparison: (PreviewV2 & { selectedPath: "QUICK" | "FULL" }) | undefined, path: EstimatePath, maximumUsd?: number): RunEstimate | undefined {
+  if (comparison === undefined || comparison.selectedPath !== path) return undefined;
+  const option: PathQuote | RestrictedPathQuote | undefined = comparison.options.find((candidate) => candidate.path === path);
+  if (option === undefined || option.range.state !== "available") return undefined;
+  const { lowMicros, highMicros } = option.range.value;
+  const highUsd = cleanUsd(highMicros / 1_000_000);
+  const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
+  const basis = "basis" in option ? option.basis : undefined;
+  return { lowUsd: cleanUsd(lowMicros / 1_000_000), highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: basis?.kind === "default" || basis === undefined ? "default" : "history", samples: basis?.samples ?? 0 };
 }
 
 /**

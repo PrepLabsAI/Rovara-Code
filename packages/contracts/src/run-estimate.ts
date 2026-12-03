@@ -42,6 +42,8 @@ export const RunEstimateSchema = z.object({
   basis: z.enum(["history", "default"]),
   samples: z.number().int().min(0),
   minutes: RunMinutesSchema.optional(),
+  /** The plan priced the task afresh because the figure it started with could not stand (the path changed after planning, or no start figure was kept): the card says "updated after planning". Absent: the start figure. */
+  updatedAfterPlanning: z.literal(true).optional(),
 }).strict();
 export type RunEstimate = z.infer<typeof RunEstimateSchema>;
 

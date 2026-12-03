@@ -93,7 +93,7 @@ function proofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScreenProofKind
 /** The cost and time line of an estimate, or undefined when there is none. */
 export function costLine(estimate: RunEstimate | undefined): string | undefined {
   if (estimate === undefined) return undefined;
-  const cost = estimateMoneyWords(estimate.lowUsd, estimate.highUsd);
+  const cost = `${estimate.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(estimate.lowUsd, estimate.highUsd)}`;
   return estimate.minutes === undefined ? cost : `${cost}, ${formatMinutes(estimate.minutes.low, estimate.minutes.high)}`;
 }
 
