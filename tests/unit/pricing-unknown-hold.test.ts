@@ -10,7 +10,8 @@ import { readDayLoad } from "../../packages/broker/src/core/cost/holds.js";
 import { COMPANY_DAY_CAP_REACHED, UNKNOWN_CALL_HOLD_MICROS, createHostedAdmission, createHostedLedger, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 import { COMPANY, GPT, OWNER, createWorld } from "../support/second-review-world.js";
-import { createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
+import { costLine, costUsdOf, createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
+import { readTaskMoney } from "../../packages/broker/src/core/cost/task-money.js";
 
 const ORG = "org_staging0000000000001" as OrgId;
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -163,6 +164,29 @@ describe("B4 on the task itself: its unpriced calls count at the hold, as an est
     const staged2 = await s.admission.stage({ companyId: ORG, idempotencyKey: "stale2", action: "model.call", subject: { type: "task", id: other }, estimate: { cost: { micros: 1, currency: "USD" } } });
     await s.book("u3", "unpriced", 0, other);
     expect((await s.store.transact([...staged2.items])).applied).toBe(false);
+  });
+
+  it("what the task shows and what the round's cap and the reviewers' room read include the held estimate, marked as not final", async () => {
+    const s = setup();
+    await s.book("p", "m", 2_000_000);
+    await s.book("u1", "unpriced");
+    const cost = await s.ledger.taskCost(ORG, TASK);
+    expect(costUsdOf(cost)).toBe(3);
+    expect(costLine(cost)).toBe("$3.00 so far, 1 call not priced");
+    const money = await readTaskMoney({ store: s.store, companyId: ORG, hosted: true, task: { taskId: TASK, companyId: ORG, workspaceId: "w", updatedAt: NOW.toISOString(), createdAt: NOW.toISOString() } });
+    expect(money.spentMicros).toEqual({ state: "available", value: 3_000_000 });
+    expect(money.finalMicros).toEqual({ state: "available", value: 0 });
+    expect(money.estimatedMicros).toEqual({ state: "available", value: 3_000_000 });
+    expect(money.unpricedCalls).toEqual({ state: "available", value: 1 });
+    expect(money).toMatchObject({ state: "partial", finality: "provisional" });
+  });
+
+  it("a task with only unpriced calls shows the held estimate, never a fabricated exact zero", async () => {
+    const s = setup();
+    await s.book("u1", "unpriced");
+    const money = await readTaskMoney({ store: s.store, companyId: ORG, hosted: true, task: { taskId: TASK, companyId: ORG, workspaceId: "w", updatedAt: NOW.toISOString(), createdAt: NOW.toISOString() } });
+    expect(money.spentMicros).toEqual({ state: "available", value: UNKNOWN_CALL_HOLD_MICROS });
+    expect(money.finality).toBe("provisional");
   });
 
   it("a marker no hold covers still leaves the task's spend unknown", async () => {

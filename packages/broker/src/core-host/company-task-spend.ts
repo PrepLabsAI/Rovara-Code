@@ -119,14 +119,14 @@ async function readyRuns(options: CompanyTaskSpendOptions, taskId: string): Prom
 function figureOf(row: StoredDocument | undefined, companyId: OrgId, taskId: string, kept: number): number | TaskSpendRefusal {
   if (row === undefined) return "not_recorded";
   if (row["companyId"] !== companyId || row["taskId"] !== taskId) return "other_owner";
-  const { micros, entries, unpricedEntries, currency } = row as { micros?: unknown; entries?: unknown; unpricedEntries?: unknown; currency?: unknown };
-  if (!whole(micros) || !whole(entries) || !whole(unpricedEntries)) return "unreadable_figures";
-  // A call with no price (or one in another currency) is not in the total: it is a floor, and a floor under a cap is not a figure.
-  if (unpricedEntries > 0) return "unpriced_usage";
+  const { micros, entries, unpricedEntries, currency, heldUnknownEntries = 0, heldUnknownMicros = 0 } = row as { micros?: unknown; entries?: unknown; unpricedEntries?: unknown; currency?: unknown; heldUnknownEntries?: unknown; heldUnknownMicros?: unknown };
+  if (!whole(micros) || !whole(entries) || !whole(unpricedEntries) || !whole(heldUnknownEntries) || !whole(heldUnknownMicros)) return "unreadable_figures";
+  // A call with no price (or one in another currency) is not in the total: it is a floor, and a floor under a cap is not a figure, unless the call is counted at the unknown-call hold (an estimate, PRICING-REVIEW-1202 B4).
+  if (unpricedEntries > heldUnknownEntries) return "unpriced_usage";
   if (currency !== undefined && currency !== "USD") return "other_currency";
   // The ledger sets the currency with the first priced entry: dollars with no currency are a row it did not write.
   if (currency === undefined && micros > 0) return "unreadable_figures";
-  return (micros + kept) / 1_000_000;
+  return (micros + heldUnknownMicros + kept) / 1_000_000;
 }
 
 /** The settled spend of one task of this company, in US dollars. Throws `TASK_SPEND_UNKNOWN` whenever the figure is not known to be complete. */

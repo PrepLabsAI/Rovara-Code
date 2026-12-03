@@ -68,6 +68,15 @@ async function world(rows: StoredDocument[], refused?: (reason: TaskSpendRefusal
 
 describe("the hosted task spend reader (L4-TSU)", () => {
 
+  it("unpriced calls counted at the unknown-call hold are an estimate in the figure; one no hold covers still refuses (PRICING-REVIEW-1202 B4)", async () => {
+    const held = await world([total(A, TASK, { unpricedEntries: 2, heldUnknownEntries: 2, heldUnknownMicros: 2_000_000 })]);
+    expect(await held.spend(TASK)).toBeCloseTo(6.25, 6);
+    const partly = await world([total(A, TASK, { unpricedEntries: 2, heldUnknownEntries: 1, heldUnknownMicros: 1_000_000 })], undefined);
+    await expect(partly.spend(TASK)).rejects.toThrow(TASK_SPEND_UNKNOWN);
+    const bad = await world([total(A, TASK, { unpricedEntries: 1, heldUnknownEntries: 1, heldUnknownMicros: "lots" })]);
+    await expect(bad.spend(TASK)).rejects.toThrow(TASK_SPEND_UNKNOWN);
+  });
+
   it("a row that names another company or another task is no figure for this one", async () => {
     for (const over of [{ companyId: B }, { taskId: OTHER_TASK }, { companyId: undefined }, { taskId: undefined }]) {
       const reasons: TaskSpendRefusal[] = [];
