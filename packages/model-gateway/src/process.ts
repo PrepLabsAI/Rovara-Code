@@ -40,7 +40,8 @@ import { COMPANY_RECORDS_PATH, COMPANY_RECORDS_TOKEN_KIND, createCompanyRecordsH
 import { CompanyRecords } from "./company-records.js";
 import { COMPANY_INSTRUCTIONS_PATH, COMPANY_INSTRUCTIONS_TOKEN_KIND, CompanyStoredInstructions, createCompanyInstructionsHandler, type CompanyInstructionsSource } from "./company-instructions.js";
 import { createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
-import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_PATH, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
+import { companyCapReadHandler, createInstallTaskCapReadHandler, isCompanyCapReadPath } from "./task-cap-read.js";
+import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
 import { createRunChargesHandler, RUN_CHARGES_PATH, RUN_CHARGES_TOKEN_KIND } from "./run-charges-read.js";
 import { createBedrockServiceHandlers, createVertexCheckHandler } from "./service-call.js";
 import { BEDROCK_CHECK_PATH, BEDROCK_SETUP_PATH, VERTEX_CHECK_PATH, type MacVerifier } from "@preplabsai/rovara-gateway-client/service-call-wire";
@@ -716,6 +717,9 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, RUN_CHARGES_TOKEN_KIND),
     meter, now,
   });
+  // PRICING PR 12 (F2): Code's read of the company's per-task cap (task-cap-read.ts), over the SAME caps the agent route enforces, signed with the task key: the limit Code shows is never above it.
+  const taskCapRead = createInstallTaskCapReadHandler({ install: config.install, fetch: deps.fetch, caps, now });
+  const companyCapRead = companyCapReadHandler(upkeepCapRead, taskCapRead);
   const rateQuote = companyKeys === undefined ? undefined : createRateQuoteHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, RATE_QUOTE_TOKEN_KIND),
     sources: agentAiSources, keys: companyKeys, prices, region: config.region, now, disabled: rovaraDisabled, switchedOn, openRouter: openRouterCatalog,
@@ -753,7 +757,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
       : bedrockCalls !== undefined && (path === BEDROCK_SETUP_PATH || path === BEDROCK_CHECK_PATH) ? bedrockCalls[path]
       : offeredModels !== undefined && OFFERED_MODELS_PATH.test(req.url ?? "") ? offeredModels
       : rateQuote !== undefined && RATE_QUOTE_PATH.test(req.url ?? "") ? rateQuote
-      : UPKEEP_CAP_READ_PATH.test(req.url ?? "") ? upkeepCapRead
+      : isCompanyCapReadPath(req.url ?? "") ? companyCapRead
       : RUN_CHARGES_PATH.test(path ?? "") ? runCharges
       : evalAuthority !== undefined && path === EVAL_AUTHORITY_PATH ? evalAuthority
       : serviceAt(exactServices, endpointHosts, path ?? "");

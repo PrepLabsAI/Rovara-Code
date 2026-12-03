@@ -47,14 +47,14 @@ const OWNER = "E2 step 5 (the first staging run)";
 
 // ---- settings (the function's environment)
 
-/** The per-task cap in whole dollars. Default 5. */
-export const CORE_TASK_CAP_VARIABLE = "ROVARA_CORE_TASK_CAP_USD";
+/** The install-wide per-task ceiling in whole dollars. Default 50: a safety net only; the working limit of a task is derived from its estimate (2 x up to), frozen at plan approval, and still capped by the company's and the project's own per-task maximum. */
+export const CORE_TASK_CAP_VARIABLE = "ROVARA_CORE_TASK_SAFETY_CAP_USD";
 /**
  * The STAFF-ONLY emergency stop (install parameter `CoreCompanyEmergencyStop`, `off` by default). On, no company on the install starts new work or a model run, and a run in flight is stopped at its next booking. It is
  * not a company setting and no screen shows it. Customers have no daily limit (pricing review owner decision 3, 2026-12-02): the retired per-company day cap `CoreCompanyDayCapUsd` is no longer read by anything.
  */
 export const CORE_EMERGENCY_STOP_VARIABLE = "ROVARA_CORE_EMERGENCY_STOP";
-export const DEFAULT_TASK_CAP_USD = 5;
+export const DEFAULT_TASK_CAP_USD = 50;
 /** The highest cap either setting may hold, in dollars: a typo of extra digits refuses instead of lifting the cap. */
 const CAP_MAX_USD = 1_000;
 

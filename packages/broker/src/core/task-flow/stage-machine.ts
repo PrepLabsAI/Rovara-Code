@@ -855,10 +855,16 @@ async function maybeRestorePlanningSteps(
   return true;
 }
 
-function planCommitTaskOps(task: TaskRecord, estimate: RunEstimate | undefined, sizeOps: readonly ChangeOp[]): ChangeOp[] {
+/**
+ * The task fields a plan commit writes. `approved`: the commit itself moves a small plan on to coding with no decision (the lighter flow), so THIS is the moment the task's limit is frozen (the estimate's limit
+ * is already derived under the maximum, so it is the figure `taskLimitFreezeOps` would freeze at an approval): a plan that skips its approval is still held to its limit and signs it into its token.
+ */
+export function planCommitTaskOps(task: TaskRecord, estimate: RunEstimate | undefined, sizeOps: readonly ChangeOp[], approved: boolean): ChangeOp[] {
   const ops: ChangeOp[] = [];
   if (task.planUnreadable !== undefined) ops.push(change.remove("planUnreadable"));
   if (estimate !== undefined) ops.push(change.set("runEstimate", estimate as unknown as JsonValue));
+  const limit = approved && estimate !== undefined ? Math.round(estimate.runLimitUsd * 1_000_000) : 0;
+  if (limit > 0 && Number.isSafeInteger(limit)) ops.push(change.set("taskLimitMicros", limit));
   ops.push(...sizeOps);
   return ops;
 }
@@ -901,7 +907,7 @@ async function handlePlannedOutcome(deps: TaskFlowDeps, task: TaskRecord, workfl
   const extra: TransactItem[] = [];
   if (toCheck) extra.push(dispatchRowItem(deps, task.taskId, next.revision, "CRITIQUE", iso(deps)));
   else if (toCode) extra.push(dispatchRowItem(deps, task.taskId, next.revision, "IMPLEMENT", iso(deps)));
-  const committed = await commitWorkflow(deps, task, next, extra, planCommitTaskOps(task, estimate, sizeOps));
+  const committed = await commitWorkflow(deps, task, next, extra, planCommitTaskOps(task, estimate, sizeOps, toCode));
   if (committed) await runAfterPlanCommit(deps, task, next, outcome, { toCheck, toCode });
 }
 

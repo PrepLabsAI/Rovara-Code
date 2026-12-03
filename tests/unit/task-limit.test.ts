@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { estimateTask } from "../../packages/broker/src/core/cost/estimate-service.js";
-import { runEstimateOf } from "../../packages/broker/src/core/cost/estimate.js";
-import { hostedTaskCapUsd, hostedTaskMaximumUsd, taskCapOf, taskMaximumOf, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { frozenTaskLimit, runEstimateOf } from "../../packages/broker/src/core/cost/estimate.js";
+import { hostedTaskCapUsd, hostedTaskMaximumUsd, readHostedAdmissionSettings, taskCapOf, taskMaximumOf, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { shownLimitUsd } from "../../packages/broker/src/core-host/dev-routes.js";
+import { planCommitTaskOps } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { taskLimitFreezeOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
 import { createTaskTokenDescriber } from "../../packages/broker/src/core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescription } from "../../packages/broker/src/core/model-gateway/token.js";
@@ -40,6 +41,36 @@ describe("the one task limit: derived from the estimate", () => {
     const dear = limit({ input: 6_000_000, output: 30_000_000, cacheRead: 600_000, cacheWrite: 7_500_000 });
     expect(cheap).toBeLessThan(sonnet);
     expect(sonnet).toBeLessThan(dear);
+  });
+});
+
+describe("the install-wide per-task ceiling is a $50 safety net, not the working limit", () => {
+  const defaults = readHostedAdmissionSettings({});
+
+  it("defaults to $50, so a Full task's limit follows its estimate instead of being cut to $5", async () => {
+    expect(defaults).toEqual({ settings: { taskCapMicros: 50_000_000, companyDayCapMicros: 0 } });
+    const store = new MemoryDocumentStore();
+    const full = estimateTask({ path: "FULL", stages: sonnetStages() });
+    // Full's up-to is $10.01 on Sonnet: twice that is $20.02, well under the ceiling.
+    const maximumUsd = (await taskMaximumOf({ store, settings: (defaults as { settings: HostedAdmissionSettings }).settings }, COMPANY, "t-new", "web")).micros / 1_000_000;
+    expect(maximumUsd).toBe(50);
+    expect(runEstimateOf(full, maximumUsd)).toMatchObject({ highUsd: 10.01, runLimitUsd: 20.02, stopAtUsd: 20.02 });
+    expect(frozenTaskLimit({ highUsd: 10.01 }, maximumUsd)).toEqual({ micros: 20_020_000, usd: 20.02 });
+  });
+
+  it("a company or project maximum below it still caps the limit, and the ceiling itself still caps a huge estimate", async () => {
+    const full = estimateTask({ path: "FULL", stages: sonnetStages() });
+    expect(runEstimateOf(full, 4)).toMatchObject({ highUsd: 10.01, runLimitUsd: 4 });
+    expect(frozenTaskLimit({ highUsd: 10.01 }, 4)).toEqual({ micros: 4_000_000, usd: 4 });
+    expect(frozenTaskLimit({ highUsd: 400 }, 50)).toEqual({ micros: 50_000_000, usd: 50 });
+    // Through the cap every check reads: a project's own maximum lowers a frozen limit that is above it.
+    const store = new MemoryDocumentStore();
+    await taskRow(store, "t-full", { taskLimitMicros: 20_020_000 });
+    const settings50 = (defaults as { settings: HostedAdmissionSettings }).settings;
+    expect(await taskCapOf({ store, settings: settings50 }, COMPANY, "t-full", "web")).toEqual({ micros: 20_020_000, project: false });
+    expect(await taskCapOf({ store, settings: settings50, projectTaskCap: async () => 4_000_000 }, COMPANY, "t-full", "web")).toEqual({ micros: 4_000_000, project: true });
+    // An operator's own setting still wins over the default.
+    expect(readHostedAdmissionSettings({ ROVARA_CORE_TASK_SAFETY_CAP_USD: "8" })).toMatchObject({ settings: { taskCapMicros: 8_000_000 } });
   });
 });
 
@@ -109,6 +140,19 @@ describe("the one task limit: enforced where every spend check reads it", () => 
     expect(shownLimitUsd(task(5.96), 5.96)).toBe(5.96);
     expect(shownLimitUsd(task(5.96), 4)).toBe(4);
     expect(shownLimitUsd(task(undefined), 20)).toBe(20);
+  });
+
+  it("a plan that skips its approval (the lighter flow moves it on to coding in its own commit) is frozen in that same write; a plan that waits for a person is not", () => {
+    const task = {} as never;
+    const estimateOf = { lowUsd: 0.1, highUsd: 0.3, runLimitUsd: 1, stopAtUsd: 1, basis: "default", samples: 0 } as const;
+    const paths = (ops: ReadonlyArray<{ path: readonly string[] }>) => ops.map((op) => op.path[0]);
+    const skipping = planCommitTaskOps(task, estimateOf, [], true);
+    expect(paths(skipping)).toEqual(["runEstimate", "taskLimitMicros"]);
+    expect(JSON.stringify(skipping.at(-1))).toContain("1000000");
+    // It waits for a person: only the proposal is written; the approval freezes it.
+    expect(paths(planCommitTaskOps(task, estimateOf, [], false))).toEqual(["runEstimate"]);
+    // No estimate: nothing to freeze either way.
+    expect(paths(planCommitTaskOps(task, undefined, [], true))).toEqual([]);
   });
 
   it("only an approved coding plan with an estimate freezes anything, under the maximum at that moment", async () => {
