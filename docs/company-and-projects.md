@@ -121,7 +121,7 @@ Use the project lifecycle API to preview an archive or restore before confirming
 
 ## Company AI model and spending limits
 
-Any company member can read the company's AI model. An owner or admin can choose a model from the offered list. If the company does not choose one, Rovara uses the default for the installation. If a chosen model is no longer offered, new tasks are refused until an owner or admin chooses another.
+Any company member can read the company's AI model. An owner or admin can choose a model from the offered list. If the company does not choose one, Rovara uses the default for the installation. If a chosen model is no longer offered, the step runs on the default model instead, and the model screen says the saved model is no longer available. An owner or admin can choose another.
 <!-- Source: packages/broker/src/company-engine-model-routes.ts; PrepLabsAI/Rovara-Code#835. -->
 
 Each step of a task (understand, plan, plan check, build, code review, security review, pull request) can also run on its own model. A step with no model of its own follows the company's model. Understand and plan share one setting, and so do code review and security review: changing one changes both.
