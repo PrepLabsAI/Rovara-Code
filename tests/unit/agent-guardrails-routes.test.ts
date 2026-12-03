@@ -113,14 +113,14 @@ describe("changing", () => {
     const w = world();
     // Stored as an earlier writer left it: the reader reads it (it lower-cases a label), but a writer that re-made the document would change these bytes.
     const raw = { ...DEFAULT_AGENT_GUARDRAILS, extraTriggerLabels: ["Deploy-*"], extraCommandWords: [" Ship "], maxAgentMonthlyUsd: 12 };
-    await w.store.put({ item: { ...agentGuardrailsKey(COMPANY_A), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_A, guardrails: raw, revision: 3 } });
+    await w.store.put({ item: JSON.parse(JSON.stringify({ ...agentGuardrailsKey(COMPANY_A), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_A, guardrails: raw, revision: 3 })) });
     expect((await w.call("PUT", save("suggest", 3))).body).toMatchObject({ maxAutonomy: "suggest", revision: 4 });
     expect(JSON.stringify((await w.store.get(agentGuardrailsKey(COMPANY_A)))?.["guardrails"])).toBe(JSON.stringify({ ...raw, maxAutonomy: "suggest" }));
   });
 
   it("is one company's: another company's document is never read or written", async () => {
     const w = world();
-    const other = { ...agentGuardrailsKey(COMPANY_B), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_B, guardrails: { ...DEFAULT_AGENT_GUARDRAILS, maxAutonomy: "suggest" }, revision: 7 };
+    const other = JSON.parse(JSON.stringify({ ...agentGuardrailsKey(COMPANY_B), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_B, guardrails: { ...DEFAULT_AGENT_GUARDRAILS, maxAutonomy: "suggest" }, revision: 7 }));
     await w.store.put({ item: other });
     expect((await w.call("GET", undefined, "member")).body).toEqual({ maxAutonomy: "prepare", revision: 0, canChange: false });
     expect((await w.call("PUT", save("run", 0))).body).toMatchObject({ maxAutonomy: "run", revision: 1 });
