@@ -26,7 +26,7 @@ async function hostedDraft(autonomy: NonNullable<Parameters<typeof createMergeTr
   pr.model.getChangeRequest(String(pr.number)).draft = true;
   const logged: Logged[] = [];
   const tracking = createMergeTrackingService({
-    flow: { ...w.h.deps, autonomy } as never, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people,
+    flow: { ...w.h.deps, autonomy }, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people,
     settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now: () => w.clock.ms,
     log: (entry) => { const kept = sweepLogEntryOf(entry); if (kept !== undefined) logged.push({ event: String(kept["event"]), fields: kept }); },
   });
@@ -43,7 +43,7 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     const { sweep, draft, logged, item, words } = await hostedDraft(async () => ({ autonomy: "suggest" }));
     await sweep(); await sweep();
     expect(draft()).toBe(true);
-    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toEqual([{ event: "merge_tracking.ready_held_autonomy", fields: expect.objectContaining({ taskId: TASK_ID, number: 1, reason: "autonomy_suggest", autonomy: "suggest" }) }]);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { taskId: TASK_ID, number: 1, reason: "autonomy_suggest", autonomy: "suggest" } }]);
     expect((await item()).readyHold).toEqual({ reason: "autonomy_suggest" });
     expect(await words()).toBe("Rovara can't mark the pull request ready: your company's AI permission is set to suggest only. You can mark it ready on GitHub.");
   });
@@ -51,7 +51,7 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     const { sweep, draft, logged, item, words } = await hostedDraft(async () => ({ autonomy: "suggest", unreadable: true }));
     await sweep(); await sweep();
     expect(draft()).toBe(true);
-    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toEqual([{ event: "merge_tracking.ready_held_autonomy", fields: expect.objectContaining({ reason: "autonomy_unreadable", error: "AgentXError", code: "RUNTIME_UNAVAILABLE" }) }]);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_autonomy")).toMatchObject([{ event: "merge_tracking.ready_held_autonomy", fields: { reason: "autonomy_unreadable", error: "AgentXError", code: "RUNTIME_UNAVAILABLE" } }]);
     expect((await item()).readyHold).toEqual({ reason: "autonomy_unreadable" });
     expect(await words()).toContain("couldn't read your company's AI permission");
   });
@@ -125,7 +125,7 @@ describe("a head Rovara did not record holds the draft and says so", () => {
     const deps = { ...world.tracking, log: (event: string, fields: Record<string, unknown>) => { const kept = sweepLogEntryOf({ event, ...fields }); if (kept !== undefined) logged.push({ event, fields: kept }); } };
     await trackPullRequest(deps, TASK_ID);
     expect(cr.draft).toBe(true);
-    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_head")).toEqual([{ event: "merge_tracking.ready_held_head", fields: expect.objectContaining({ taskId: TASK_ID, number: pr.number, reason: "head_not_rovara" }) }]);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.ready_held_head")).toMatchObject([{ event: "merge_tracking.ready_held_head", fields: { taskId: TASK_ID, number: pr.number, reason: "head_not_rovara" } }]);
     expect(await world.trackingOf(pr)).toMatchObject({ headByRovara: false, readyHold: { reason: "head_not_rovara" } });
     const state = await mergeStateOf(world.deps, await world.task(), await readMergeTracking(world.store, TASK_ID, ORG), "owner-1");
     expect(state!.view.message).toBe(M.readyHeld({ reason: "head_not_rovara" }));
@@ -157,7 +157,7 @@ describe("GitHub refusing to mark ready is surfaced and tried again", () => {
     await trackPullRequest(deps, TASK_ID);
     await pass();
     expect(draft()).toBe(true);
-    expect(logged.filter((entry) => entry.event === "merge_tracking.step_refused")).toEqual([{ event: "merge_tracking.step_refused", fields: expect.objectContaining({ taskId: TASK_ID, number: pr.number, step: "mark_ready", code: "RUNTIME_UNAVAILABLE", detail: "it answered HTTP 403" }) }]);
+    expect(logged.filter((entry) => entry.event === "merge_tracking.step_refused")).toMatchObject([{ event: "merge_tracking.step_refused", fields: { taskId: TASK_ID, number: pr.number, step: "mark_ready", code: "RUNTIME_UNAVAILABLE", detail: "it answered HTTP 403" } }]);
     expect(JSON.stringify(logged)).not.toMatch(/canary|ghs_/u);
     expect(await world.trackingOf(pr)).toMatchObject({ draft: true, readyHold: { reason: "mark_ready_refused", detail: "it answered HTTP 403" } });
     expect(await world.trackingOf(pr)).not.toHaveProperty("readyAt");
