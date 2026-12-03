@@ -161,6 +161,16 @@ describe("money: metered spend, a ceiling that holds", () => {
     }
   });
 
+  // MUTANT: failedWithNoOutput reads only the usage, so a call that streamed output and then failed with no usage report is counted as free and the page goes on unmetered.
+  it("a call that failed AFTER producing output (text or a tool call) with no usage report is still an unreadable spend: the run stops `budget_used` (fail closed)", async () => {
+    const outputs = [[{ type: "text", text: "partial page" }], [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "a" } }]];
+    for (const content of outputs) {
+      const w = world([pageJob("overview", 1_000)], (session) => { session.emit({ type: "turn_start" }); session.emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "502 provider unavailable", content, usage: { input: 0, output: 0 } } }); });
+      await runWikiBuild(w.input);
+      expect(answers(w)[0]).toMatchObject({ pageId: "overview", failure: "budget_used" });
+    }
+  });
+
   it("the words a failed AI call ends the build with name the failed AI calls, not the spending limit", () => {
     expect(WIKI_BUILD_WORDS.infrastructure).toMatch(/AI calls failed/u);
     expect(WIKI_BUILD_WORDS.infrastructure).not.toMatch(/spending limit/u);

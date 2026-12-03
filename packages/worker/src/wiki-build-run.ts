@@ -166,8 +166,12 @@ interface PageOutcome { spentCents: number; draft?: unknown; failure?: "needs_ai
  * A model call that failed with nothing back (the provider or the gateway refused or broke it: a 404 for a model the key's endpoint does not serve, a 502): not the spending limit and not a missing key. It costs
  * nothing to read, so it is a failed AI call, never an unreadable spend (which would end the build as `budget_used`, "reached its spending limit").
  */
-const failedWithNoOutput = (outcome: ReturnType<typeof assistantOutcome>, failure: Error | undefined, tokens: number): boolean =>
-  outcome?.stopReason === "error" && tokens === 0 && failure instanceof AgentXError && failure.code === "RUNTIME_UNAVAILABLE";
+const failedWithNoOutput = (outcome: ReturnType<typeof assistantOutcome>, failure: Error | undefined, tokens: number, content: unknown): boolean =>
+  outcome?.stopReason === "error" && tokens === 0 && !producedOutput(content) && failure instanceof AgentXError && failure.code === "RUNTIME_UNAVAILABLE";
+/** Whether a message carries any output (non-empty text, or any other part such as a tool call): a failed call that produced output with no usage is an unreadable spend (fail closed), never free. */
+const producedOutput = (content: unknown): boolean =>
+  typeof content === "string" ? content.length > 0
+    : Array.isArray(content) && content.some((part) => !(typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text" && (part as { text?: unknown }).text === ""));
 
 /** One page: a fresh read-only session, metered turn by turn, stopped before a turn that could cross the ceiling. */
 async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, ports: WikiRunPorts, hold: (session: PiSessionHandle | undefined) => void): Promise<PageOutcome> {
@@ -241,7 +245,7 @@ async function writePage(input: WikiRunInput, job: PageJob, baseCents: number, p
         const produced = message.usage?.output ?? 0;
         const outcome = assistantOutcome(event);
         const failure = failedTurn(outcome);
-        lastCallFailed = failedWithNoOutput(outcome, failure, used + produced);
+        lastCallFailed = failedWithNoOutput(outcome, failure, used + produced, message.content);
         if (!lastCallFailed) countTurn(message.usage, used, produced);
         toolRuns = 0;
         const paused = upkeepPauseReasonOfText(outcome?.errorMessage) ?? upkeepPauseReasonOfText(failure?.message);
