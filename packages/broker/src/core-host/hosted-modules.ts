@@ -25,7 +25,7 @@
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
+  CORE_OUTBOX_STREAM_RELAY_VARIABLE, DEFAULT_PLANNING_LIMIT_USD, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
@@ -33,7 +33,6 @@ import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utc
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import { RUN_START_ACTION, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
-import { DEFAULT_PLANNING_LIMIT_USD } from "../core/cost/limits.js";
 import type { CoreService } from "./core-runtime.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
 import { costMicrosOf, createModelPrices, type ModelPrices } from "../core/cost/price-table.js";
@@ -115,10 +114,10 @@ export type ProjectTaskCap = (companyId: string, project: string) => Promise<num
 const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
 
 /**
- * The cap that applies to one task: the install's task cap, lowered to the project's own per-task limit when the project sets one. The project is the request's (a start names it; the
+ * The most one task may be limited to: the install's task cap, lowered to the project's own per-task limit when the project sets one. The project is the request's (a start names it; the
  * task row may not exist yet), else the task's own row, which must be this company's. Without a reader: the install's cap, nothing read. Throws when the project or its limit cannot be read.
  */
-export async function taskCapOf(deps: { store: DocumentStore; settings: HostedAdmissionSettings; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<{ micros: number; project: boolean }> {
+export async function taskMaximumOf(deps: { store: DocumentStore; settings: HostedAdmissionSettings; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<{ micros: number; project: boolean }> {
   const install = deps.settings.taskCapMicros;
   if (deps.projectTaskCap === undefined) return { micros: install, project: false };
   // The task's own row names its project; the request's name is used only for a start (its row is written in the same transaction), and must agree with the row when both exist.
@@ -138,6 +137,18 @@ export async function taskCapOf(deps: { store: DocumentStore; settings: HostedAd
 }
 
 /**
+ * THE cap one task is held to: its maximum (`taskMaximumOf`), lowered to the limit frozen on the task when its plan was approved (`taskLimitMicros`, derived from the approved plan's estimate: pricing review PR 12). The admission,
+ * the per-run stop, the owner's round, automatic fixing, the reviewers, the task header and the plan tab all read this one figure, and the gateway's task row enforces the same number (the task token carries it). A task
+ * whose plan is not yet approved, or whose plan has no estimate, has its maximum. `project` is true only when the project's own limit is what binds.
+ */
+export async function taskCapOf(deps: { store: DocumentStore; settings: HostedAdmissionSettings; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<{ micros: number; project: boolean }> {
+  const maximum = await taskMaximumOf(deps, companyId, taskId, projectName);
+  const task = await readTask({ store: deps.store }, taskId);
+  const limit = task?.companyId === companyId ? task.taskLimitMicros : undefined;
+  return limit !== undefined && Number.isSafeInteger(limit) && limit >= 0 && limit < maximum.micros ? { micros: limit, project: false } : maximum;
+}
+
+/**
  * L4-TA6: the cap one task is held to now, in dollars, for the flow's `taskCapUsd` (automatic fixing holds its rounds to it): the very value Admission, the per-run stop and the owner's round read (`taskCapOf`: the install's
  * task cap lowered to the project's own per-task limit), read fresh on every call for ONE company. No caps on this install (`settings` undefined), a task of another company, or a project or limit that cannot be read: throws,
  * so the flow asks the owner; it never answers a larger or invented figure.
@@ -151,6 +162,14 @@ export function hostedTaskCapUsd(deps: { store: DocumentStore; companyId: string
 }
 
 export { UNKNOWN_CALL_HOLD_MICROS };
+
+/** The most the task's limit may be (`taskMaximumOf`, in dollars), for the plan to derive its limit under: the same read as `hostedTaskCapUsd` but before the task's own limit. */
+export function hostedTaskMaximumUsd(deps: { store: DocumentStore; companyId: string; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<number> {
+  return async (task) => {
+    if (deps.settings === undefined || task.companyId !== deps.companyId) throw new Error("the task cap is unavailable");
+    return (await taskMaximumOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, task.taskId, task.project)).micros / 1_000_000;
+  };
+}
 
 /** The cost ledger a deployed install books into: it keeps holds, so a booked dollar is on the day's load once. */
 export function createHostedLedger(deps: { store: DocumentStore; metering: Metering; now?: () => Date }): CostLedger {

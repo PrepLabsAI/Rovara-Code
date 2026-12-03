@@ -534,9 +534,17 @@ async function withDecidedByYou(view: Record<string, unknown>, target: Mounted, 
 async function maySeeTaskSpend(target: Mounted, task: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<boolean> {
   return maySeeTaskMoney(target, task, caller, membership) || await isLiveCoOwner(target, task, caller, membership);
 }
+/**
+ * The limit a task's screens show: the cap it is held to now, or, before its plan is approved (when it is held to its maximum alone), the limit its plan says it WILL have, so the task page and the plan tab read one
+ * number (pricing review PR 12). After approval the two are the same figure.
+ */
+export const shownLimitUsd = (task: TaskRecord, capUsd: number): number => {
+  const planned = task.runEstimate?.runLimitUsd;
+  return typeof planned === "number" && Number.isFinite(planned) && planned >= 0 ? Math.min(capUsd, planned) : capUsd;
+};
 async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd: number }): Promise<TaskMoneyV1> {
   const cap = knownCap ?? await target.wiring.taskActions?.roundCap?.(task).catch(() => undefined);
-  const maximum = cap === undefined ? undefined : Math.round(cap.limitUsd * 1_000_000);
+  const maximum = cap === undefined ? undefined : Math.round(shownLimitUsd(task, cap.limitUsd) * 1_000_000);
   return readTaskMoney({ store: target.runtime.flow.deps.store, companyId: target.runtime.companyId, task, hosted: true, revealPayer: true, ...(maximum === undefined ? {} : { taskMaximumMicros: maximum }) });
 }
 /** The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. */
@@ -1238,7 +1246,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
         if (cap === undefined || typeof cap.limitUsd !== "number" || !Number.isFinite(cap.limitUsd) || cap.limitUsd < 0) return undefined;
         const spent = cap.spentUsd;
         const money = await moneyOf(target, record, cap);
-        return { money, runLimitUsd: cap.limitUsd, ...(typeof spent === "number" && Number.isFinite(spent) && spent >= 0 ? { costUsd: spent } : {}) };
+        return { money, runLimitUsd: shownLimitUsd(record, cap.limitUsd), ...(typeof spent === "number" && Number.isFinite(spent) && spent >= 0 ? { costUsd: spent } : {}) };
       } catch (error) {
         rethrowMembershipReadFailure(error);
         return undefined;

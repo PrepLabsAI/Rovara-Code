@@ -49,6 +49,11 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   startComparison?: PreviewV2 & { selectedPath: "QUICK" | "FULL" };
   /** Immutable advisory range captured before any execution; learning only. */
   usageStartQuote?: RunStartQuote;
+  /**
+   * THE task limit in whole micro-dollars, frozen when the plan is APPROVED (pricing review PR 12, owner decision 2) from the approved plan's estimate (2 x up to), under the task's maximum, and never written again.
+   * Every spend check holds the task to the lower of this and its maximum, and the gateway's task row enforces it through the task token. Absent before approval and on a plan with no estimate.
+   */
+  taskLimitMicros?: number;
   provider: string;
   charge: WorkspaceCharge;
   companyId: string;
