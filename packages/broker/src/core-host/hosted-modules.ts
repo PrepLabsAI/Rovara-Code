@@ -94,7 +94,7 @@ export function readHostedAdmissionSettings(env: NodeJS.ProcessEnv): { settings:
 
 export const COMPANY_NOT_ALLOWED = "This company cannot start work on this install.";
 /** The words of a refusal while the staff emergency stop is on (code `company_day_cap`, the existing money refusal of the company's day). */
-export const EMERGENCY_STOP_WORDS = "New work is paused on this install by its operator. Ask whoever runs the install.";
+export const EMERGENCY_STOP_WORDS = "Rovara has paused new AI work for maintenance. Try again later.";
 export const COMPANY_DAY_CAP_REACHED = "This company has reached today's spending limit on this install. Try again tomorrow (UTC).";
 export const TASK_CAP_REACHED = "This task has reached its spending limit on this install.";
 /** L2-5 (b): the task cap that bound was its project's own per-task limit: who can raise it. */
@@ -287,7 +287,8 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
         if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
         const state = await runSpendState({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName);
         if (state === "within") return { allowed: true };
-        return runStopRefusal(state);
+        // The staff emergency stop has its own plain words, not the daily limit's.
+        return installStopped(settings) && state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(state);
       }
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const earlier = await heldBefore(request);
