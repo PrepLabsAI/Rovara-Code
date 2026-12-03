@@ -24,8 +24,8 @@ function setup(settings: HostedAdmissionSettings) {
   const ledger = createHostedLedger({ store, metering: meter, now });
   return { store, ledger, now, admission: createHostedAdmission({ settings, store, ledger, now, runStopWired: true }) };
 }
-const runStart = (): AdmissionRequest => ({ companyId: ORG, idempotencyKey: "run:1", action: RUN_START_ACTION, subject: { type: "task", id: TASK } } as AdmissionRequest);
-const start = (): AdmissionRequest => ({ companyId: ORG, idempotencyKey: `task.start:${TASK}:1`, action: "task.start", subject: { type: "task", id: TASK }, taskStart: { workflow: true, path: "FULL", pathFrom: "request" } } as AdmissionRequest);
+const runStart = (): AdmissionRequest => ({ companyId: ORG, idempotencyKey: "run:1", action: RUN_START_ACTION, subject: { type: "task", id: TASK } });
+const start = (): AdmissionRequest => ({ companyId: ORG, idempotencyKey: `task.start:${TASK}:1`, action: "task.start", subject: { type: "task", id: TASK }, taskStart: { workflow: true, path: "FULL", pathFrom: "request" } });
 
 describe("emergency stop at the run-start gate", () => {
   it("stop on: a model run is not dispatched; stop off: it is, with the day far past the old $25", async () => {
@@ -37,7 +37,7 @@ describe("emergency stop at the run-start gate", () => {
   });
 });
 
-describe("start hold expiry (2 h) against a booking drawing it", () => {
+describe("start hold expiry against a booking drawing it", () => {
   it("a close and a drawdown planned on the same hold state cannot both commit; a released hold is never drawn", async () => {
     const w = setup(OFF);
     const admitted = await w.admission.admit(start());

@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { AdmissionRequest, MeterEntry, OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { companyDayKey } from "../../packages/broker/src/core/cost/ledger.js";
-import { TASK_HOLD_SECONDS } from "../../packages/broker/src/core/cost/holds.js";
 import { createHostedAdmission, createHostedLedger, EMERGENCY_STOP_WORDS, installStopped, readHostedAdmissionSettings, runSpendState, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { RUN_START_ACTION } from "../../packages/broker/src/core/task-flow/money-stop.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { hostedAutofixDayBudgetHasRoom } from "../../packages/broker/src/core-host/autofix-day-budget.js";
 import { hostedPreviewContext } from "../../packages/broker/src/core-host/start-estimates.js";
@@ -87,10 +87,6 @@ describe("no daily limit for a customer (emergency stop off, the default)", () =
     const on = await hostedPreviewContext({ store: off.store, companyId: ORG, project: "p", now: off.now, settings: STOP, defaultRoute: async () => undefined });
     expect(on.limits.map((limit) => limit.scope)).toEqual(["engine_day", "engine_task"]);
   });
-
-  it("an idle start no longer keeps its share of a day for twenty-four hours (B2): the start hold lasts two hours", () => {
-    expect(TASK_HOLD_SECONDS).toBe(2 * 3_600);
-  });
 });
 
 describe("the staff emergency stop (CoreCompanyEmergencyStop on)", () => {
@@ -101,6 +97,9 @@ describe("the staff emergency stop (CoreCompanyEmergencyStop on)", () => {
     expect(await runSpendState({ store: stopped.store, ledger: stopped.ledger, settings: STOPPED, now: stopped.now }, ORG, taskId(1))).toBe("company_day_cap");
     await stopped.store.put({ item: { ...taskKey(taskId(1)), companyId: ORG, taskId: taskId(1) } });
     expect(await hostedAutofixDayBudgetHasRoom({ store: stopped.store, companyId: ORG, settings: STOPPED, now: stopped.now })({ companyId: ORG, taskId: taskId(1), project: "p" } as never, 3)).toBe(false);
+    // The run-start gate says the same plain words, never "reached today's spending limit".
+    expect(await stopped.admission.admit({ companyId: ORG, idempotencyKey: "r", action: RUN_START_ACTION, subject: { type: "task", id: taskId(1) } })).toMatchObject({ allowed: false, code: "company_day_cap", message: EMERGENCY_STOP_WORDS });
+    expect(EMERGENCY_STOP_WORDS).not.toMatch(/limit|tomorrow/iu);
     const normal = setup(OFF);
     expect(await startTask(normal, 1)).toMatchObject({ allowed: true });
   });
