@@ -23,7 +23,7 @@ import type { ApplicationE2ESeams, ApplicationTask } from "../e2e/application-se
 
 type ChangeOp = ReturnType<typeof change.set>;
 /** The task fields a host asks to write with the decision (none by default). */
-async function decidedTaskOpsOf(options: Pick<WorkflowSubjectOptions, "decidedTaskOps">, context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot }): Promise<readonly ChangeOp[]> {
+async function decidedTaskOpsOf(options: Pick<WorkflowSubjectOptions, "decidedTaskOps">, context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt }): Promise<readonly ChangeOp[]> {
   return options.decidedTaskOps === undefined ? [] : options.decidedTaskOps(context);
 }
 export const WORKFLOW_DOCUMENT_KIND = "workflow-document";
@@ -81,9 +81,9 @@ export interface WorkflowSubjectOptions {
   /**
    * A rule of the document's own that must hold before the decision is applied (the design review's: a design with an open blocker is approved only with a one-line reason). Throws `SubjectRefusal`. Runs for every verified approver's decision, on the state the gate loaded.
    */
-  checkDecision?: (context: { task: Record<string, unknown>; workflow: WorkflowSnapshot; attempt: DecisionAttempt }) => void | Promise<void>;
+  checkDecision?: (context: { task: Record<string, unknown>; workflow: WorkflowSnapshot; attempt: DecisionAttempt; /** Every verified approver, the first being the one the decision is recorded under. */ approvers: readonly Principal[] }) => void | Promise<void>;
   /** Task fields written in the SAME update as the decision (they ride the task's own write, so they cannot be added as extra items). Used to freeze the task's limit at plan approval. */
-  decidedTaskOps?: (context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot }) => readonly ChangeOp[] | Promise<readonly ChangeOp[]>;
+  decidedTaskOps?: (context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt }) => readonly ChangeOp[] | Promise<readonly ChangeOp[]>;
   onDecided?: (context: { taskId: string; task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt; approver: Principal; at: string; /** The risk the request was graded at. */ risk?: DecisionRisk | undefined }) => readonly TransactItem[] | Promise<readonly TransactItem[]>;
   /** Whether a verified repository collaborator may decide as a project approver (decision 45.3). Default true. Ignored when `actorFor` is given. */
   collaboratorsMayDecide?: boolean;
@@ -212,7 +212,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       if (first === undefined || actors.some((entry) => entry === undefined)) throw notTheApprover();
       const actor = first.actor;
       const approver = approvers[0]!;
-      await options.checkDecision?.({ task, workflow, attempt });
+      await options.checkDecision?.({ task, workflow, attempt, approvers });
       const given = (attempt.details ?? {}) as WorkflowDecisionDetails;
       // The plan's own decisions and what it says of needing no change come from the stored document the decision binds, never from what a surface sent: the surface's copies are dropped. A structured plan
       // that cannot be read back is refused when it is approved or answered (fail closed): an approval is never recorded for bytes nobody could check.
@@ -280,7 +280,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       // method the proof came through, never a field of the request.
       const logged = decisionLogItems(task, taskId, workflow, attempt, approver, at);
       return {
-        ops: [...workflowWriteOps(workflow, after).ops, change.set("updatedAt", at), ...(await decidedTaskOpsOf(options, { task, before: workflow, after }))],
+        ops: [...workflowWriteOps(workflow, after).ops, change.set("updatedAt", at), ...(await decidedTaskOpsOf(options, { task, before: workflow, after, attempt }))],
         extra: [...extra, ...logged],
         result: { workflow: after },
       };

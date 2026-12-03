@@ -56,6 +56,8 @@ export interface AdmissionTaskStart {
   pathFrom?: "request" | "understand";
   /** The request opens with a design review before any plan (`designFirst`). */
   designFirst?: boolean;
+  /** What the task may spend before its plan is approved, in micro-dollars: the planning stages priced from their token budgets (the limit the task starts with). Absent: the host's own default. Optional and additive. */
+  planningAllowanceMicros?: number;
 }
 
 export interface AdmissionRequest {

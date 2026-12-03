@@ -20,6 +20,7 @@ import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 
 import { readTask, workspaceOperations } from "../task-flow/reads.js";
 import { baseOf, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
+import { planningAddOps } from "../task-flow/planning-allowance.js";
 import { acceptStep, blockTaskWorkflow, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
@@ -144,6 +145,17 @@ async function criticAnswerOf(deps: TaskFlowDeps, operation: OperationRecord): P
 }
 
 /**
+ * Commits the plan check's verdict. A blocking point sends the plan back to the planner once, by a row of its own; anything else is the person's now. A re-plan the check asked for is another planning run: it adds one planning
+ * allowance to the task's limit (owner decision 2026-12-03), under the task's maximum, in the same write.
+ */
+async function commitVerdict(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, now: string): Promise<void> {
+  const revise = next.stage === "PLAN" && next.state === "READY";
+  if (!revise) { await commitWorkflow(deps, task, next, []); return; }
+  const rows = [dispatchRowItem(deps, task.taskId, next.revision, "CRITIC_REPLAN", now)];
+  if (await commitWorkflow(deps, task, next, rows, await planningAddOps(deps, task))) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "CRITIC_REPLAN" });
+}
+
+/**
  * What a plan check's result does to the workflow. A readable answer is the critic's advice: it is kept for the person (or, with a blocking point, sent to the planner once) and can do nothing else.
  * A check that could not run (it failed, was stopped, or gave no readable block) goes on to the person, who is told the plan was not checked; except a check that could not read the rules it is to
  * apply, or could not first stop the programs earlier work left running, which stops here with its own reason and the owner's Retry plan check. The critique's model is the one the operation ran on.
@@ -187,11 +199,7 @@ export async function recordCritiqued(
     });
     // The catch counters: how many points the plan check made, and how many block.
     const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: read.points.length, mustFix: read.points.filter((point) => point.severity === "blocking").length }) };
-    // A blocking point sends the plan back to the planner once, by a row of its own; anything else is the person's now.
-    const revise = next.stage === "PLAN" && next.state === "READY";
-    if (await move(next, revise ? [dispatchRowItem(deps, task.taskId, next.revision, "CRITIC_REPLAN", now)] : []) && revise) {
-      await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "CRITIC_REPLAN" });
-    }
+    await commitVerdict(deps, task, next, now);
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;
     log(deps, { event: "plan_check.unreadable_result", taskId: task.taskId });

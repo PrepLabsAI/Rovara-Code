@@ -970,10 +970,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         if (!wanted.shareToChannel && developerTaskPolicy(latest.definition).share !== "required") return undefined;
         const person = { developerId: caller.principal.personId, name: caller.principal.displayName };
         return prepareCoreShare(inputs.taskRules!(person, companyId), { ...person, sessionId: "core", amr: "oidc", ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }) }, project, developerTaskPolicy(latest.definition), wanted);
-      } } }), captureStartComparison: async ({ project, inputText }) => {
+      } } }), captureStartComparison: async ({ project, inputText, options }) => {
         const store = registry.require("storage");
         const context = await previewContextFor(registry, companyId)(project);
-        return startEstimates({ store }, { orgId: companyId, project, request: { quoteVersion: 2, ...(inputText.length <= 4000 ? { inputText } : {}) }, asOf: now().toISOString(), context });
+        return startEstimates({ store }, { orgId: companyId, project, request: { quoteVersion: 2, ...(inputText.length <= 4000 ? { inputText } : {}), ...(options === undefined ? {} : { options }) }, asOf: now().toISOString(), context });
       },
       // PRICING PR 10: the plan's estimate is the estimate service priced at the SAME read the start box takes, so the plan card and Start agree.
       estimateContext: previewContextFor(registry, companyId), understandFirst: inputs.understandFirst ?? true, limits: async () => {
@@ -1209,7 +1209,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const routes = createCoreDevRoutes({
       app, companyOf, log,
       // S1: the task action registry's chat presses (the chat seam, the install's proof key, the company's approval gate: the same one the web's cards and the chat decision use).
-      chat: taskActionChatOf(chatApproval, inputs.chatThreads, approvalProofKeyOf(inputs.callbackSigningKey), async (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: await app.registry(), companyId, now }).gate),
+      chat: taskActionChatOf(chatApproval, inputs.chatThreads, approvalProofKeyOf(inputs.callbackSigningKey), async (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: await app.registry(), companyId, now, people: { membershipOf, projectGrantRole } }).gate),
       wiring: async (runtime) => {
         const companyLessons = lessonsByCompany.get(runtime.companyId);
         // Lane L11: the session levels, the decision cards and how we work, from the company's own records (membership and the broker's project grants).
@@ -1376,7 +1376,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           const runtime = await app.runtimeFor(companyId);
           const registry = await app.registry();
           // The same gate as the web's decision cards (the company's approvers point, with the policy hook's wrapper); it is rebuilt per press, as the card routes' is per company.
-          return { store: runtime.flow.deps.store, gate: hostedDecisionService({ deps: runtime.flow.deps, registry, companyId, now }).gate };
+          return { store: runtime.flow.deps.store, gate: hostedDecisionService({ deps: runtime.flow.deps, registry, companyId, now, people: { membershipOf, projectGrantRole } }).gate };
         },
       }, deployed, press));
     // Lane L12: the same routes and caller mapping on /v1/app/*, with the person erase (below) next to them.

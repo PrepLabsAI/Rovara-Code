@@ -1,12 +1,23 @@
 import { createHash } from "node:crypto";
-import { DEFAULT_PLANNING_LIMIT_USD, type DocumentStore, type OrgId } from "@agentx/contracts";
+import type { DocumentStore, OrgId } from "@agentx/contracts";
 import { parsePreviewV2, type EstimateBasis, type PathQuote, type PreviewRequestV2, type PreviewV2, type QuoteField, type QuoteLimit, type StageQuote } from "@agentx/contracts";
 import { calibratedProfiles } from "./calibration.js";
+import { frozenTaskLimit } from "./estimate.js";
 import { estimateTask, type EstimateStages, type TaskEstimate } from "./estimate-service.js";
+import { requestFilesNamed } from "./plan-pricing.js";
+import { startSizeOf } from "./token-profile.js";
 const av = <T>(value: T): QuoteField<T> => ({ state: "available", value });
 const un = { state: "unavailable", reason: "not_measured" } as const;
 /** The version of the default token profiles a quote on defaults names (token-profile.ts). */
 export const DEFAULT_PROFILE_VERSION = "token-profile-v1";
+/** What Start prices of each path: a Full task's planning alone, a Quick task's whole run. */
+const startScopeOf = (path: "QUICK" | "FULL"): "planning" | "all" => (path === "FULL" ? "planning" : "all");
+/** What a task may spend before its plan is approved (a Quick task in all): twice the up-to figure, never below the floor. */
+const allowanceOf = (estimate: TaskEstimate): number => frozenTaskLimit({ highUsd: estimate.upToMicros / 1_000_000 }, undefined)?.micros ?? 0;
+/** What a path's range is called to a caller: a Full range prices planning alone, said only to a caller that asked for the labels (any other reads the option as it always did, the whole task). */
+const scopeOf = (path: "QUICK" | "FULL", request: PreviewRequestV2): PathQuote["scope"] => (path === "FULL" && request.scopeLabels === true ? "planning" : "whole_task");
+/** The labelled quote is another answer to the same words, so it is another quote (another digest). */
+const scopeLabelKey = (request: PreviewRequestV2): { scopeLabels?: true } => (request.scopeLabels === true ? { scopeLabels: true } : {});
 export interface PreviewContext { expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
 const digest = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
@@ -23,7 +34,7 @@ export function basisOf(estimate: TaskEstimate): EstimateBasis {
 }
 /** The quote's stages: each stage's typical and up-to figures summed to the whole task's, so the stages and the total can never disagree. */
 const stagesOf = (estimate: TaskEstimate, basis: EstimateBasis): StageQuote[] => estimate.stages.map((s) => ({
- stage: s.stage, optional: s.optional, included: s.included, range: av({ lowMicros: s.typicalMicros, highMicros: s.upToMicros }), basis, model: s.model, source: s.source, price: s.price,
+ stage: s.stage, optional: s.optional, included: s.included, range: s.deferred === true ? un : av({ lowMicros: s.typicalMicros, highMicros: s.upToMicros }), basis, model: s.model, source: s.source, price: s.price,
 }));
 /** The optional work a person ticked at Start, read back from the comparison the task kept (a member's restricted quote carries no stages: nothing is read from it). */
 export function tickedOptions(comparison: { selectedPath: string; options: ReadonlyArray<{ path: string; stages?: ReadonlyArray<{ stage: string; optional: boolean; included: boolean }> }> } | undefined): NonNullable<PreviewRequestV2["options"]> {
@@ -35,12 +46,15 @@ export async function startEstimates(deps: { store: Pick<DocumentStore, "query">
  const { orgId, project, request, asOf, context } = input;
  const options: PathQuote[] = [];
  for (const path of ["QUICK", "FULL"] as const) {
-  // The project's own completed tasks replace the default profiles once there are enough (calibration.ts); the default profiles stand until then.
-  const estimate = estimateTask({ path, stages: context.stages, options: request.options, profiles: await calibratedProfiles(deps, { orgId, project, path }) });
+  // Priced from the request itself (owner decision 2026-12-03): a Full task commits at Start only to its planning stages (understand, plan, plan check), so its range is the planning price, and build, test and review are priced
+  // from the plan once it exists (plan-pricing.ts). A Quick task has no plan approval and is priced whole, from the files its request names. The project's own completed tasks replace the static budgets once there are enough (calibration.ts).
+  const size = startSizeOf(requestFilesNamed(request.inputText));
+  const estimate = estimateTask({ path, scope: startScopeOf(path), size, stages: context.stages, options: request.options, profiles: await calibratedProfiles(deps, { orgId, project, path, size }) });
   const basis = basisOf(estimate);
   const range: PathQuote["range"] = av({ lowMicros: estimate.typicalMicros, highMicros: estimate.upToMicros });
   const stages = stagesOf(estimate, basis);
-  const allowance = DEFAULT_PLANNING_LIMIT_USD[path] * 1_000_000;
+  // What the task may spend before its plan is approved (and a Quick task in all): twice the up-to figure, never below the floor (the 2x rule), so the limit a person is told at Start is the limit the task starts with.
+  const allowance = allowanceOf(estimate);
   const initialHoldMicros = context.initialHoldCeilingMicros === undefined ? un : av(Math.min(allowance, context.initialHoldCeilingMicros));
   const limits = structuredClone(context.limits);
   const candidates = limits.filter(l => l.availableMicros.state === "available");
@@ -50,10 +64,10 @@ export async function startEstimates(deps: { store: Pick<DocumentStore, "query">
   const blocked = candidates.find(blocks);
   const tightest = blocked ?? candidates.reduce<QuoteLimit | undefined>((a, b) => a === undefined || (b.availableMicros as { value: number }).value < (a.availableMicros as { value: number }).value ? b : a, undefined);
   const firstBindingLimit: PathQuote["firstBindingLimit"] = tightest === undefined ? un : av({ scope: tightest.scope, appliesAt: required(tightest).state === "available" ? "start" : "next_call", requiredMicros: required(tightest), availableMicros: (tightest.availableMicros as { value: number }).value, blocked: required(tightest).state === "available" ? blocks(tightest) : null, reason: blocked !== undefined ? ((tightest.availableMicros as { value: number }).value === 0 ? "exhausted" : tightest.heldMicros.state === "available" && tightest.heldMicros.value > 0 ? "held" : "overrun") : "tightest_known" });
-  options.push({ path, scope: "whole_task", range, basis, stages, planningAllowanceMicros: av(allowance), initialHoldMicros, limits, limitCoverage: "partial", firstBindingLimit, notices: ["path_may_escalate", "compute_excluded", "limits_partial"] });
+  options.push({ path, scope: scopeOf(path, request), range, basis, stages, planningAllowanceMicros: av(allowance), initialHoldMicros, limits, limitCoverage: "partial", firstBindingLimit, notices: ["path_may_escalate", "compute_excluded", "limits_partial"] });
  }
  const { expiresAt: rateExpiresAt, ...identityContext } = context;
- const inputsDigest = digest({ orgId, project, inputText: request.inputText ?? "", options: { designReview: request.options?.designReview ?? false, secondReview: request.options?.secondReview ?? false, eval: request.options?.eval ?? false }, context: identityContext, paths: ["QUICK", "FULL"] });
+ const inputsDigest = digest({ orgId, project, inputText: request.inputText ?? "", ...scopeLabelKey(request), options: { designReview: request.options?.designReview ?? false, secondReview: request.options?.secondReview ?? false, eval: request.options?.eval ?? false }, context: identityContext, paths: ["QUICK", "FULL"] });
  const quote = parsePreviewV2({ quoteVersion: 2, kind: "comparison", orgId, project, quoteId: digest({ inputsDigest, asOf, options }), asOf, expiresAt: new Date(Math.min(Date.parse(asOf) + 60_000, rateExpiresAt === undefined ? Infinity : Date.parse(rateExpiresAt))).toISOString(), inputsDigest, policyRevision: context.policyRevision, currency: "USD", options });
  if (quote === undefined) throw new Error("start estimate could not be read");
  return quote as Omit<PreviewV2, "options"> & { options: [PathQuote & { path: "QUICK" }, PathQuote & { path: "FULL" }] };

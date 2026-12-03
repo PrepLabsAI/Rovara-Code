@@ -8,7 +8,7 @@
 //   - a Full-path requirements and design pair is ONE card with two tabs that still records two approvals (owner Q1).
 // Anything an item says in words (a title, a question, a path) is flattened to plain text and cut; fixed words come from this file.
 import {
-  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
+  CI_STATE_WORDS, SETUP_CHANGE_CHIP, estimateMoneyWords, planEstimateWords, planNeedsAdminWords, planningMoreQuestion, formatMinutes, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
 import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
@@ -57,7 +57,7 @@ export interface ItemBase {
   outcome?: "approved" | "rejected" | "expired" | "cancelled" | undefined;
 }
 
-export interface Cost { lowUsd?: number | undefined; highUsd: number; /** The plan priced the task afresh after planning; the words say so (`RunEstimate.updatedAfterPlanning`). */ updatedAfterPlanning?: boolean | undefined; minutes?: { low: number; high: number } | undefined }
+export interface Cost { lowUsd?: number | undefined; highUsd: number; /** The plan priced the task afresh after planning; the words say so (`RunEstimate.updatedAfterPlanning`). */ updatedAfterPlanning?: boolean | undefined; /** The figures are the plan's own price for the work still to do (`RunEstimate.pricedFromPlan`): the words say "This plan: ...". */ pricedFromPlan?: boolean | undefined; minutes?: { low: number; high: number } | undefined }
 export interface ProofCounts { proven: number; passed: number; failed: number; notTested: number }
 
 export type DecisionItem =
@@ -83,6 +83,11 @@ export type DecisionItem =
     planProblems?: number | undefined;
     /** OWNER DECISION 7: the plan's questions, optional checks and open comments, decided on the card (plan-cards.ts). */
     choices?: DecisionPlanChoices | undefined;
+    /**
+     * The plan's up-to figure is above `PLAN_CONFIRM_ABOVE_USD`: only a company owner or admin approves it (owner decision 2026-12-03). The card says so plainly; `viewerMay` is whether the person it is drawn for is one, and a card for
+     * someone who is not carries no Approve (the decision itself refuses them in words). Absent: any approver may approve.
+     */
+    needsAdmin?: { viewerMay: boolean } | undefined;
   })
   | (ItemBase & { kind: "approve_requirements"; claims: number; /** OWNER DECISION 7: the requirements' questions and open comments. */ choices?: DecisionPlanChoices | undefined })
   | (ItemBase & {
@@ -113,6 +118,11 @@ export type DecisionItem =
      * `estimateUsd` is absent for "cost unavailable" (no catalog price: never a guess). `choices` is what the cost gate allowed, already filtered by the skip rules for this person; an empty list opens the page.
      */
     design?: { why: "over_cap" | "cost_unavailable"; capUsd: number; estimateUsd?: number | undefined; choices: ReadonlyArray<{ label: string; href: string }> } | undefined;
+    /**
+     * Planning hit its limit before the plan was approved ("Planning needs more than expected: allow up to $X more?"): `amountUsd` is the one planning allowance Approve adds (`Allow more`), and the card's reject is `Close task`, which ends
+     * the task. `subjectId` and `taskId` are the task's; the card is bound to the workflow revision the task is blocked at. Members' cards carry no figure (`revealMoney`). Absent: the ordinary spend request.
+     */
+    planning?: { moreUsd: number } | undefined;
   })
   | (ItemBase & { kind: "approve_test_env"; risk: DecisionRisk; riskReasons: readonly string[]; tier: string; /** The revision of the approved environment the person looked at (0: none yet): the approval is bound to it. */ expectedRevision: number })
   | (ItemBase & { kind: "confirm_env_change"; what: "accounts" | "selection" | "environment" })
@@ -199,7 +209,8 @@ const plural = (count: number, one: string, many: string): string => `${String(c
 const chip = (kind: EvidenceChip["kind"], label: string, value: string, state: EvidenceChip["state"]): EvidenceChip => ({ kind, label: plainLine(label, 60), value: plainLine(value, 80), state });
 
 function costText(cost: Cost | undefined): string | undefined {
-  return cost === undefined ? undefined : `${cost.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(cost.lowUsd, cost.highUsd)}`;
+  if (cost === undefined) return undefined;
+  return cost.pricedFromPlan === true ? planEstimateWords(cost.lowUsd, cost.highUsd) : `${cost.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(cost.lowUsd, cost.highUsd)}`;
 }
 
 /** The words of a setup ask's card: the fixed question for what is needed (`SESSION_ASK_WORDS`), the repository, and the name the run gave (never a value). */
@@ -226,10 +237,47 @@ function planProblemChips(item: Extract<DecisionItem, { kind: "approve_plan" }>)
 const planNeedsLook = (item: DecisionItem): boolean => item.kind === "approve_plan" && (item.planProblems ?? 0) > 0;
 
 /** Why the plan card recommends what it does: unread first, then problems Rovara's own checks left, then whether every claim has a planned check. */
+/** The chip that says who approves a plan above $25: a company owner or admin. None for a plan any approver may approve. */
+const adminChips = (item: Extract<DecisionItem, { kind: "approve_plan" }>): EvidenceChip[] => (item.needsAdmin === undefined ? [] : [chip("other", "Who approves", "A company owner or admin", "warning")]);
+
 function approvePlanWhy(item: Extract<DecisionItem, { kind: "approve_plan" }>): string {
+  if (item.needsAdmin !== undefined) return planNeedsAdminWords(item.revealMoney === true);
   if (item.unread === true) return "The plan does not say what it changes or how it is proved; read it before you approve.";
   if (planNeedsLook(item)) return "Rovara's own checks found a problem the planner did not fix; look before you approve.";
   return item.untestedClaims === 0 ? "Every claim in the plan has a planned check." : "Some claims have no planned check; look before you approve.";
+}
+
+/** What a spend card says: the planning card (planning needs more than expected), a design review's cost gate, or the ordinary request to raise the limit. A member's copy carries no figure. */
+function spendWords(item: Extract<DecisionItem, { kind: "approve_spend" }>): ReturnType<typeof wordsOf> {
+  if (item.planning !== undefined) {
+    return {
+      question: plainLine(planningMoreQuestion(item.revealMoney === true ? item.planning.moreUsd : undefined), 160),
+      next: "Planning goes on from where it stopped. Close the task instead to end it.",
+      ...(item.revealMoney === true ? { costUsd: item.planning.moreUsd } : {}),
+      evidence: [chip("cost", "Planning", item.revealMoney === true ? `Used what was expected; ${usd(item.planning.moreUsd)} more asked` : "Used what was expected", "warning")],
+      why: "The task is paused until a person decides. The task's maximum still holds.",
+    };
+  }
+  if (item.revealMoney !== true) return {
+    question: item.design === undefined ? plainLine(`Raise the limit for ${item.scopeLabel}?`, 160) : item.design.why === "cost_unavailable" ? "Run the design review without a price?" : "The design review is blocked by its limit. What now?",
+    next: item.design === undefined ? "The limit is raised so the task can continue." : "Nothing runs until you choose. The design review stays within its limit.",
+    evidence: [chip("cost", item.design === undefined ? "Task limit" : "Design review limit", "Blocked", "warning")],
+    why: "The task is paused until a person decides.",
+  };
+  if (item.design !== undefined) {
+    const unpriced = item.design.why === "cost_unavailable";
+    return {
+      question: unpriced ? "Run the design review without a price?" : "The design review costs more than the limit. What now?",
+      next: unpriced ? `The price of the chosen model is not known, so the cost cannot be shown. Nothing runs until you choose. If you run it, Rovara stops it as soon as the measured spend reaches ${usd(item.design.capUsd)}.` : `The design review is estimated at ${usd(item.design.estimateUsd ?? item.amountUsd)}; the limit is ${usd(item.design.capUsd)}. Nothing runs until you choose.`,
+      ...(unpriced || item.design.estimateUsd === undefined ? {} : { costUsd: item.design.estimateUsd }),
+      evidence: [
+        chip("cost", "Estimate", unpriced ? "Cost unavailable" : usd(item.design.estimateUsd ?? item.amountUsd), unpriced ? "unknown" : "warning"),
+        chip("cost", "Limit for this task", usd(item.design.capUsd), "unknown"),
+      ],
+      why: unpriced ? "Without a price, Rovara asks before it spends." : "Rovara never steps the reviewers down to save money; you decide.",
+    };
+  }
+  return { question: plainLine(`Raise the limit for ${item.scopeLabel}?`, 160), next: `The limit goes up by ${usd(item.amountUsd)}.`, costUsd: item.amountUsd, evidence: [chip("cost", "Amount", usd(item.amountUsd), item.amountUsd > DECISION_SPEND_LOW_MAX_USD ? "warning" : "good")], why: "The task is paused until the limit is raised." };
 }
 
 /** What each kind says in the card: the fixed question, what happens next, and the evidence chips. Only counts and fixed words, plus plain text of the item's own title or question. */
@@ -251,6 +299,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
           ...planProblemChips(item),
           ...(item.tooBig === true ? [chip("other", "Size", "too big for one screen", "warning")] : []),
           ...(item.setupChange === true ? [chip("environment", "Setup", SETUP_CHANGE_CHIP, "warning")] : []),
+          ...adminChips(item),
         ],
         why: approvePlanWhy(item),
       };
@@ -311,27 +360,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
       return { question: "Let Rovara try to fix this?", next: "Rovara tries one more fix and re-runs the checks.", evidence: [chip("checks", "Attempts so far", String(item.attempts), item.attempts > 0 ? "warning" : "unknown"), chip("other", "Why asking", plainLine(item.reasonWords, 80), "warning")], why: "Rovara already tried and wants your go-ahead." };
     case "approve_setting":
       return { question: plainLine(`Change this setting: ${item.settingLabel}?`, 160), next: "Rovara works less safely until the setting is changed back.", evidence: [chip("risk", "Effect", "less safe", "bad")], why: "A less-safe setting needs a full look." };
-    case "approve_spend":
-      if (item.revealMoney !== true) return {
-        question: item.design === undefined ? plainLine(`Raise the limit for ${item.scopeLabel}?`, 160) : item.design.why === "cost_unavailable" ? "Run the design review without a price?" : "The design review is blocked by its limit. What now?",
-        next: item.design === undefined ? "The limit is raised so the task can continue." : "Nothing runs until you choose. The design review stays within its limit.",
-        evidence: [chip("cost", item.design === undefined ? "Task limit" : "Design review limit", "Blocked", "warning")],
-        why: "The task is paused until a person decides.",
-      };
-      if (item.design !== undefined) {
-        const unpriced = item.design.why === "cost_unavailable";
-        return {
-          question: unpriced ? "Run the design review without a price?" : "The design review costs more than the limit. What now?",
-          next: unpriced ? `The price of the chosen model is not known, so the cost cannot be shown. Nothing runs until you choose. If you run it, Rovara stops it as soon as the measured spend reaches ${usd(item.design.capUsd)}.` : `The design review is estimated at ${usd(item.design.estimateUsd ?? item.amountUsd)}; the limit is ${usd(item.design.capUsd)}. Nothing runs until you choose.`,
-          ...(unpriced || item.design.estimateUsd === undefined ? {} : { costUsd: item.design.estimateUsd }),
-          evidence: [
-            chip("cost", "Estimate", unpriced ? "Cost unavailable" : usd(item.design.estimateUsd ?? item.amountUsd), unpriced ? "unknown" : "warning"),
-            chip("cost", "Limit for this task", usd(item.design.capUsd), "unknown"),
-          ],
-          why: unpriced ? "Without a price, Rovara asks before it spends." : "Rovara never steps the reviewers down to save money; you decide.",
-        };
-      }
-      return { question: plainLine(`Raise the limit for ${item.scopeLabel}?`, 160), next: `The limit goes up by ${usd(item.amountUsd)}.`, costUsd: item.amountUsd, evidence: [chip("cost", "Amount", usd(item.amountUsd), item.amountUsd > DECISION_SPEND_LOW_MAX_USD ? "warning" : "good")], why: "The task is paused until the limit is raised." };
+    case "approve_spend": return spendWords(item);
     case "approve_test_env":
       return { question: "Approve this test setup?", next: "Tasks in this project use it from now on.", evidence: [chip("environment", "Tier", item.tier, item.risk === "high" ? "warning" : "unknown"), chip("risk", "Risk", item.risk, item.risk === "high" ? "bad" : "warning")], why: "Rovara booted the app and proved the setup." };
     case "spec_choice":
@@ -402,6 +431,28 @@ function tierInputsOf(item: DecisionItem): TierInputs {
   }
 }
 
+type CardActions = { actions: CardAction[]; recommended: CardAction["kind"] };
+/** The choices a design review's cost gate allowed, as card actions (the money in their labels only for a viewer who sees money). */
+const designChoiceActions = (item: Extract<DecisionItem, { kind: "approve_spend" }>): CardAction[] =>
+  (item.design?.choices ?? []).slice(0, 3).map((choice): CardAction => ({ kind: "choose", label: plainLine(item.revealMoney === true ? choice.label : choice.label.replace(/\s*\(about \$[0-9.,]+\)/gu, "").replace(/ to \$[0-9.,]+/gu, ""), 60), href: choice.href, method: "POST" }));
+
+/**
+ * The actions of the cards whose kind sets them apart; undefined for every other card. A HIGH design cost card keeps its choices (decided on its task page behind the evidence, each under the decide-grade sign-in): it opens first. A lower one
+ * offers the choices the gate allowed (none allowed: it only opens the page). Planning that needs more than expected (owner decision 2026-12-03): Allow more adds one planning allowance and goes on, Close task ends the task; both are decided
+ * on the card, never from a high card (that is decided behind its confirmation). A plan above $25 for a person who is not a company owner or admin has nothing to approve: it opens or is sent back (the decision refuses them in words anyway).
+ */
+function spendActions(item: DecisionItem, { base, open, risk, changes }: { base: string; open: CardAction; risk: DecisionRisk; changes: CardAction | undefined }): CardActions | undefined {
+  if (item.kind === "approve_plan") return item.needsAdmin?.viewerMay === false ? { actions: changes === undefined ? [open] : [open, changes], recommended: "open" } : undefined;
+  if (item.kind !== "approve_spend") return undefined;
+  if (item.design !== undefined) {
+    const choices = designChoiceActions(item);
+    if (risk === "high") return { actions: [open, ...choices], recommended: "open" };
+    return choices.length === 0 ? { actions: [open], recommended: "open" } : { actions: [...choices, open], recommended: "choose" };
+  }
+  if (item.planning === undefined || risk === "high") return undefined;
+  return { actions: [{ kind: "approve", label: DECISION_LABELS.allowMore, href: `${base}/approve`, method: "POST" }, { kind: "reject", label: DECISION_LABELS.closeTask, href: `${base}/reject`, method: "POST" }, open], recommended: "approve" };
+}
+
 function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { actions: CardAction[]; recommended: CardAction["kind"] } {
   const base = decisionCardPath(cardId);
   // Slice 2: a document to approve (requirements, a coding plan, a design) can always be sent back with a reason, on its card: never "Not now", which decided nothing.
@@ -414,10 +465,9 @@ function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { ac
   const open: CardAction = { kind: "open", label: DECISION_LABELS.open, href: risk === "high" ? item.confirmPath ?? page : page, method: "GET" };
   // An outside approval is decided on its card (Approve through the high-on-card route, Decline here): it carries Decline as its reject.
   if (item.kind === "approve_request") return { actions: [open, { kind: "reject", label: "Decline", href: `${base}/reject`, method: "POST" }], recommended: "open" };
-  // A HIGH design cost card keeps its choices (decided on its task page behind the evidence, each under the decide-grade sign-in); it still opens first, and Slack and Home show only Open.
-  if (risk === "high" && item.kind === "approve_spend" && item.design !== undefined) {
-    return { actions: [open, ...item.design.choices.slice(0, 3).map((choice): CardAction => ({ kind: "choose", label: plainLine(item.revealMoney === true ? choice.label : choice.label.replace(/\s*\(about \$[0-9.,]+\)/gu, "").replace(/ to \$[0-9.,]+/gu, ""), 60), href: choice.href, method: "POST" }))], recommended: "open" };
-  }
+  // The spend cards (a design review's cost gate, planning that needs more) and a plan only a company owner or admin may approve have their own actions.
+  const spend = spendActions(item, { base, open, risk, changes });
+  if (spend !== undefined) return spend;
   if (risk === "high") return { actions: changes === undefined ? [open] : [open, changes], recommended: "open" };
   // A question or a checks choice is answered on its own page: the card only opens it (an answer or a choice is a POST of that page, never a link).
   if (item.kind === "answer_question") return { actions: [{ ...open, label: DECISION_LABELS.answer }], recommended: "open" };
@@ -435,11 +485,6 @@ function actionsOf(item: DecisionItem, cardId: string, risk: DecisionRisk): { ac
     const reject: CardAction = { kind: "reject", label: DECISION_LABELS.notNow, href: `${base}/reject`, method: "POST" };
     const mark: CardAction = { kind: "approve", label: "Mark as known failing", href: `${base}/approve`, method: "POST" };
     return { actions: completeFixSetupTests(item) ? [{ ...open, label: "Open the setup" }, reject, mark] : [{ ...open, label: "Open the setup" }, reject], recommended: "open" };
-  }
-  // A design review's cost gate (DR8): the choices the gate allowed are the card's actions. None allowed: the card only opens the page.
-  if (item.kind === "approve_spend" && item.design !== undefined) {
-    const choices: CardAction[] = item.design.choices.slice(0, 3).map((choice) => ({ kind: "choose", label: plainLine(item.revealMoney === true ? choice.label : choice.label.replace(/\s*\(about \$[0-9.,]+\)/gu, "").replace(/ to \$[0-9.,]+/gu, ""), 60), href: choice.href, method: "POST" }));
-    return choices.length === 0 ? { actions: [open], recommended: "open" } : { actions: [...choices, open], recommended: "choose" };
   }
   if (!APPROVABLE.has(item.kind)) return { actions: [open], recommended: "open" };
   // A design with an open blocker is never a one-tap approve (owner Q8): the action says a reason goes with it, the approve body takes `reason`, and the handler refuses an approval without one.

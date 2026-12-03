@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  agentXError, canonicalPlanJson, spendUnreadableWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
+  PLAN_NEEDS_ADMIN_WORDS, agentXError, blockWorkflow, canonicalPlanJson, spendUnreadableWords, stopWords, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
   type AdapterRegistry, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -19,7 +19,7 @@ import type { CoreRuntime } from "../../packages/broker/src/core-host/core-runti
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
-import { routeDecisionCards } from "../../packages/broker/src/core/decisions/routes.js";
+import { DECISION_REFUSALS, routeDecisionCards } from "../../packages/broker/src/core/decisions/routes.js";
 import { decisionCardPath, projectDecisionCards } from "../../packages/broker/src/core/decisions/project.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
@@ -996,5 +996,125 @@ describe("the deployed decision cards: what Get ready still needs (setup asks)",
     const second = (await askCards(t.deps, "dev-b"))[0]!;
     expect(second.id).toBe(first.id);
     expect(second.taskId).toBe(NEXT_RUN);
+  });
+});
+
+describe("the planning card: Planning needs more than expected (owner decision 2026-12-03)", () => {
+  const NOW_ISO = "2026-11-15T10:00:00.000Z";
+  /** A task of this person whose planning stopped at its limit: blocked with the planning stop's own words, with its one allowance and limit on the task. */
+  async function stoppedWorld(options: { limitMicros?: number; allowanceMicros?: number } = {}) {
+    const t = await setup();
+    const taskId = await t.waitingTask("dev-a", ORG, { notWaiting: true });
+    const row = (await t.world.store.get(taskKey(taskId)))!;
+    const stop = { limit: "planning" as const };
+    const workflow = blockWorkflow(row["workflow"], stopWords(stop), NOW_ISO, { stop });
+    await t.world.store.put({ item: { ...row, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue, taskLimitMicros: options.limitMicros ?? 1_000_000, planningAllowanceMicros: options.allowanceMicros ?? 1_000_000 } });
+    const planning = async (personId = "dev-a") => (await t.deps.sources.list(cardCaller(personId))).find((entry) => entry.taskId === taskId && entry.kind === "approve_spend" && "planning" in entry && entry.planning !== undefined);
+    return { ...t, taskId, planning };
+  }
+  const taskRow = async (t: { world: { store: { get: (key: { pk: string; sk: string }) => Promise<Record<string, unknown> | undefined> } } }, taskId: string) => (await t.world.store.get(taskKey(taskId)))!;
+
+  it("lists the card to the task's own person with the one allowance Approve adds, and to no one else", async () => {
+    const t = await stoppedWorld();
+    const item = (await t.planning())!;
+    expect(item).toMatchObject({ kind: "approve_spend", amountUsd: 1, planning: { moreUsd: 1 }, taskId: t.taskId, subjectId: t.taskId });
+    const card = projectDecisionCards([item]).cards[0]!;
+    expect(card.question).toBe("Planning needs more than expected: allow up to $1.00 more?");
+    expect(card.actions.map((action) => [action.kind, action.label])).toEqual(expect.arrayContaining([["approve", "Allow more"], ["reject", "Close task"]]));
+    // Another person of the company, and another company's person, are not listed it.
+    expect(await t.planning("dev-b")).toBeUndefined();
+    expect((await t.otherDeps.sources.list(cardCaller("dev-x", OTHER))).filter((entry) => entry.taskId === t.taskId)).toEqual([]);
+  });
+
+  it("a member who may not see money gets the question with no dollars anywhere on the card", async () => {
+    const t = await stoppedWorld();
+    const item = (await t.planning())!;
+    const card = projectDecisionCards([{ ...item, revealMoney: false }]).cards[0]!;
+    expect(card.question).toBe("Planning needs more than expected: allow more?");
+    expect(JSON.stringify(card)).not.toMatch(/\$\d/u);
+  });
+
+  it("a task that is not waiting on the planning stop, or whose maximum leaves no room, has no card", async () => {
+    const stopped = await stoppedWorld();
+    const row = await taskRow(stopped, stopped.taskId);
+    await stopped.world.store.put({ item: { ...row, closedAt: NOW_ISO } as never });
+    expect(await stopped.planning()).toBeUndefined();
+    const capped = await stoppedWorld({ limitMicros: 1_000_000_000, allowanceMicros: 1_000_000 });
+    expect(await capped.planning()).toBeUndefined();
+  });
+
+  it("Allow more adds one allowance, runs the step again, and acts once for the same stop", async () => {
+    const t = await stoppedWorld();
+    const item = (await t.planning())!;
+    const card = projectDecisionCards([item]).cards[0]!;
+    const who = cardCaller("dev-a");
+    const outcome = await t.deps.performer.approve(who, { card, item, requestId: randomUUID() });
+    expect(outcome).toMatchObject({ kind: "done" });
+    const after = await taskRow(t, t.taskId);
+    expect(after["taskLimitMicros"]).toBe(2_000_000);
+    expect((after["workflow"] as WorkflowSnapshot).state).not.toBe("BLOCKED");
+    // The same card pressed again: the stop is gone, so it is stale and the limit stays.
+    expect(await t.deps.performer.approve(who, { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "stale" });
+    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(2_000_000);
+  });
+
+  it("Close task ends the task and raises nothing", async () => {
+    const t = await stoppedWorld();
+    const item = (await t.planning())!;
+    const card = projectDecisionCards([item]).cards[0]!;
+    const outcome = await t.deps.performer.reject(cardCaller("dev-a"), { card, item, requestId: randomUUID(), reason: "not_needed" } as never);
+    expect(outcome).toMatchObject({ kind: "done" });
+    const after = await taskRow(t, t.taskId);
+    expect(after["closedAt"]).toBeDefined();
+    expect(after["taskLimitMicros"]).toBe(1_000_000);
+  });
+
+  it("only someone who may decide the task acts: another member, a lost grant and another company are refused, and nothing is raised", async () => {
+    const t = await stoppedWorld();
+    const item = (await t.planning())!;
+    const card = projectDecisionCards([item]).cards[0]!;
+    expect(await t.deps.performer.approve(cardCaller("dev-b"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+    t.grants.delete("dev-a|payments");
+    expect(await t.deps.performer.approve(cardCaller("dev-a"), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+    expect(await t.otherDeps.performer.approve(cardCaller("dev-x", OTHER), { card, item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
+    expect((await taskRow(t, t.taskId))["taskLimitMicros"]).toBe(1_000_000);
+  });
+});
+
+describe("a plan above $25 says so on its card (owner decision 2026-12-03)", () => {
+  async function planWorld(highUsd: number) {
+    const t = await setup();
+    const taskId = await t.waitingTask("dev-a");
+    await t.world.store.put({ item: { ...(await t.world.store.get(taskKey(taskId)))!, runEstimate: { lowUsd: 1, highUsd, runLimitUsd: highUsd * 2, stopAtUsd: highUsd * 2, basis: "default", samples: 0 } } });
+    const plan = async (personId = "dev-a") => (await t.deps.sources.list(cardCaller(personId))).find((entry) => entry.taskId === taskId && entry.kind === "approve_plan") as { needsAdmin?: { viewerMay: boolean } } | undefined;
+    return { ...t, taskId, plan };
+  }
+
+  it("at $25 or below the card is as before; above it the card names who approves, and for a plain member carries no Approve", async () => {
+    const low = await planWorld(25);
+    expect((await low.plan())!.needsAdmin).toBeUndefined();
+    const high = await planWorld(25.5);
+    const item = (await high.plan())!;
+    expect(item.needsAdmin).toEqual({ viewerMay: false });
+    const card = projectDecisionCards([item as never]).cards[0]!;
+    expect(JSON.stringify(card)).toContain("A company owner or admin");
+    expect(card.actions.map((action) => action.kind)).not.toContain("approve");
+  });
+
+  it("through the deployed gate: a plain member is refused in words and nothing is decided; a company admin approves", async () => {
+    const t = await planWorld(40);
+    const who = cardCaller("dev-a");
+    // The card has no Approve for them; a call made anyway (an old page, a hand-made request) is refused by the decision itself.
+    const item = (await t.plan())! as never;
+    const card = projectDecisionCards([item]).cards[0]!;
+    const refused = await t.deps.performer.approve(who, { card, item, requestId: randomUUID() });
+    expect(refused).toMatchObject({ kind: "refused", reason: "needs_admin" });
+    expect(DECISION_REFUSALS.needs_admin.message).toBe(PLAN_NEEDS_ADMIN_WORDS);
+    expect((await t.stored(t.taskId)).stage).toBe("PLAN_REVIEW");
+    t.memberships.set("dev-a", { companyId: ORG, role: "admin" });
+    expect(((await t.plan())!).needsAdmin).toEqual({ viewerMay: true });
+    const done = await approve(t.deps, t.taskId, who);
+    expect(JSON.stringify(done)).not.toMatch(/needs_admin|only a company owner/u);
+    expect((await t.stored(t.taskId)).stage).not.toBe("PLAN_REVIEW");
   });
 });

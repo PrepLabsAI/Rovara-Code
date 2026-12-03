@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { estimateTask } from "../../packages/broker/src/core/cost/estimate-service.js";
 import { runEstimateOf } from "../../packages/broker/src/core/cost/estimate.js";
 import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
-import { CAUTIOUS_RATES, defaultProfiles, profileCostMicros } from "../../packages/broker/src/core/cost/token-profile.js";
+import { CAUTIOUS_RATES, SMALLEST_PLAN, defaultProfiles, planSizeFrom, profileCostMicros, startSizeOf } from "../../packages/broker/src/core/cost/token-profile.js";
 import { finish, nextJob, plannedStructured, taskOf, world, BASE } from "../support/design-review-flow-world.js";
 import { planDocument } from "../support/plan-documents.js";
 import { SONNET_RATES, pricedStage, sonnetStages } from "../support/estimate-stages.js";
@@ -25,15 +25,19 @@ describe("the estimate service", () => {
     expect(dear.modelPriced).toBe(true);
   });
 
-  it("on a Sonnet-priced model the default profiles land on the old dollar defaults, within a few percent", () => {
-    const legacy = { QUICK: [1, 3], FULL: [4, 10], TASK: [2, 5], AGENT: [0.5, 2] } as const;
-    for (const path of ["QUICK", "FULL", "TASK", "AGENT"] as const) {
-      const e = estimateTask({ path, stages: sonnetStages() });
-      expect(e.typicalMicros / 1e6 / legacy[path][0]).toBeGreaterThan(0.95);
-      expect(e.typicalMicros / 1e6 / legacy[path][0]).toBeLessThan(1.08);
-      expect(e.upToMicros / 1e6 / legacy[path][1]).toBeGreaterThan(0.95);
-      expect(e.upToMicros / 1e6 / legacy[path][1]).toBeLessThan(1.08);
-    }
+  it("the static budgets are per unit of plan size, not one flat figure: a ten-file plan costs more than a one-file plan, stage by stage", () => {
+    const small = estimateTask({ path: "FULL", scope: "rest", stages: sonnetStages(), size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }) });
+    const big = estimateTask({ path: "FULL", scope: "rest", stages: sonnetStages(), size: planSizeFrom({ files: 10, workItems: 6, checks: 4 }) });
+    expect(big.typicalMicros).toBeGreaterThan(small.typicalMicros * 3);
+    expect(big.upToMicros).toBeGreaterThan(small.upToMicros * 3);
+    for (const stage of ["build", "test", "review"] as const) expect(big.stages.find((s) => s.stage === stage)!.upToMicros).toBeGreaterThan(small.stages.find((s) => s.stage === stage)!.upToMicros);
+    // The planning stages are sized by the files the request names, nothing else.
+    const named = (files: number) => estimateTask({ path: "FULL", scope: "planning", stages: sonnetStages(), size: startSizeOf(files) });
+    expect(named(8).upToMicros).toBeGreaterThan(named(1).upToMicros * 2);
+    // A one-file, one-item, one-check Full task on Sonnet lands in the band real small tasks cost ($0.27 to $0.82 whole), not at the old $4 default.
+    const whole = estimateTask({ path: "FULL", stages: sonnetStages(), size: SMALLEST_PLAN });
+    expect(whole.typicalMicros).toBeGreaterThan(270_000);
+    expect(whole.typicalMicros).toBeLessThan(820_000);
   });
 
   it("a model switch changes the estimate at once, and different models per stage simply sum", () => {
@@ -86,7 +90,7 @@ describe("the estimate service", () => {
     expect(ticked.stages.filter((s) => s.optional && s.included).map((s) => s.stage)).toEqual(["designReview", "secondReview", "eval"]);
     // They are counted at the cautious rate until their model is named, and say so.
     expect(ticked.modelPriced).toBe(false);
-    expect(ticked.stages.find((s) => s.stage === "eval")?.typicalMicros).toBe(Math.ceil(profileCostMicros({ calls: 6, input: 48_000, output: 9_000, cacheRead: 360_000, cacheWrite: 36_000 }, CAUTIOUS_RATES) / 10_000) * 10_000);
+    expect(ticked.stages.find((s) => s.stage === "eval")?.typicalMicros).toBe(Math.ceil(profileCostMicros({ calls: 6, input: 24_000, output: 7_200, cacheRead: 240_000, cacheWrite: 24_000 }, CAUTIOUS_RATES) / 10_000) * 10_000);
   });
 
   it("the default profile of every path has typical at or below up to, stage by stage", () => {
@@ -98,10 +102,11 @@ describe("the estimate service", () => {
   it("the plan carries the same figures the start box quotes: the typical and up-to dollars of the same call", async () => {
     const quote = await startEstimates({ store: { query: async () => ({ items: [] }) } }, { orgId: "org_corehost00000000000a", project: "web", request: { quoteVersion: 2 }, asOf: "2026-12-02T12:00:00.000Z", context: { policyRevision: "1", stages: sonnetStages(), limits: [] } });
     for (const q of quote.options) {
-      const plan = runEstimateOf(estimateTask({ path: q.path, stages: sonnetStages() }));
+      // A Full task's Start prices its planning alone; a Quick task's is the whole run.
+      const plan = runEstimateOf(estimateTask({ path: q.path, scope: q.path === "FULL" ? "planning" : "all", size: startSizeOf(1), stages: sonnetStages() }));
       expect(q.range).toEqual({ state: "available", value: { lowMicros: Math.round(plan.lowUsd * 1e6), highMicros: Math.round(plan.highUsd * 1e6) } });
     }
-    expect(range(estimateTask({ path: "QUICK", stages: sonnetStages() }))).toEqual([970_000, 2_980_000]);
+    expect(range(estimateTask({ path: "QUICK", stages: sonnetStages(), size: startSizeOf(1) }))).toEqual([510_000, 1_260_000]);
   });
 });
 

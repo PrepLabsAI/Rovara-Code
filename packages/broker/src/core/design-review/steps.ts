@@ -123,6 +123,12 @@ export function createDesignReviewSteps(runtime: DesignReviewRuntime): Omit<Desi
       return effective !== undefined && effective.setting.mode !== "never";
     },
 
+    async reviewAlwaysOn(deps, project) {
+      if (!designReviewEnabled(runtime.env)) return false;
+      const effective = await readEffectiveWhenAllowed(runtime.reader, deps.companyId, project);
+      return effective?.setting.mode === "always";
+    },
+
     rowFor: designRowFor,
 
     planInstructions: (workflow) => (workflow.designReview !== undefined && workflow.reviewPhase === "DESIGN" ? designTemplateInstructions({ resolving: false }) : undefined),

@@ -15,13 +15,14 @@ describe("advisory start comparison", () => {
  it("returns distinct default estimates, planning exposure and the start blocker without any writable capability", async () => {
   const quote = await startEstimates({ store }, input);
   expect(parsePreviewV2(quote)).toEqual(quote);
-  // On a Sonnet-priced model the default profiles land on the old dollar defaults ($1 to $3, $4 to $10): typical is the median task, up to the 9-in-10 task.
+  // Priced from the request (owner decision 2026-12-03), on a Sonnet-priced model, for a request that names one file: Quick is the whole run; Full is its planning alone. Typical is the median task, up to the 9-in-10 task.
+  // The starting limit (planning allowance) is twice the up-to figure; the hold is that, capped by the ceiling.
   expect(quote.options.map(q => [q.path, q.range, q.planningAllowanceMicros, q.initialHoldMicros])).toEqual([
-   ["QUICK", av({ lowMicros: 970_000, highMicros: 2_980_000 }), av(2_000_000), av(2_000_000)],
-   ["FULL", av({ lowMicros: 4_020_000, highMicros: 10_010_000 }), av(6_000_000), av(5_000_000)],
+   ["QUICK", av({ lowMicros: 510_000, highMicros: 1_260_000 }), av(2_520_000), av(2_520_000)],
+   ["FULL", av({ lowMicros: 230_000, highMicros: 530_000 }), av(1_060_000), av(1_060_000)],
   ]);
   expect(quote.options[0].basis).toMatchObject({ kind: "default", defaultVersion: av("token-profile-v1"), samples: 0, modelPriced: true, confidence: "low", interval: av({ lowQuantile: 0.5, highQuantile: 0.9, targetCoverage: 0.9, observedCoverage: un, validationSamples: 0 }) });
-  expect(quote.options[0].firstBindingLimit).toEqual(av({ scope: "engine_day", appliesAt: "start", requiredMicros: av(2_000_000), availableMicros: 1_000_000, blocked: true, reason: "held" }));
+  expect(quote.options[0].firstBindingLimit).toEqual(av({ scope: "engine_day", appliesAt: "start", requiredMicros: av(2_520_000), availableMicros: 1_000_000, blocked: true, reason: "held" }));
   expect(quote.options[0].limitCoverage).toBe("partial");
   expect(Object.keys(store)).toEqual(["query"]);
  });
@@ -40,13 +41,18 @@ describe("advisory start comparison", () => {
   expect(quick.range.state).toBe("available");
   expect(quick.basis.modelPriced).toBe(false);
   expect(quick.stages.find(s => s.stage === "build")).toMatchObject({ price: { state: "unavailable", reason: "missing_price" } });
-  expect((quick.range as { value: { highMicros: number } }).value.highMicros).toBeGreaterThan(10_000_000);
+  expect((quick.range as { value: { highMicros: number } }).value.highMicros).toBeGreaterThan(5_000_000);
  });
  it("ticking optional work adds its own number instead of blanking the estimate", async () => {
   const plain = await startEstimates({ store }, input);
   const ticked = await startEstimates({ store }, { ...input, request: { quoteVersion: 2, options: { eval: true, secondReview: true } } });
   expect(parsePreviewV2(ticked)).toEqual(ticked);
-  for (const i of [0, 1] as const) {
+  // A Full task's Start prices its planning alone: a second review and an eval wait for the plan, so they add nothing to its range and say they are priced later.
+  expect(ticked.options[1].range).toEqual(plain.options[1].range);
+  expect(ticked.options[1].stages.find(s => s.stage === "eval")).toMatchObject({ optional: true, included: false, range: { state: "unavailable", reason: "not_measured" } });
+  const designed = await startEstimates({ store }, { ...input, request: { quoteVersion: 2, options: { designReview: true } } });
+  expect((designed.options[1].range as { value: { highMicros: number } }).value.highMicros).toBeGreaterThan((plain.options[1].range as { value: { highMicros: number } }).value.highMicros);
+  for (const i of [0] as const) {
    expect(ticked.options[i].range.state).toBe("available");
    const valueOf = (range: unknown, key: "lowMicros" | "highMicros") => (range as { value: Record<string, number> }).value[key]!;
    const added = (key: "lowMicros" | "highMicros") => valueOf(ticked.options[i].range, key) - valueOf(plain.options[i].range, key);
@@ -82,7 +88,7 @@ describe("advisory start comparison", () => {
 
 it("pins the mirrored PreviewV2 contract and member boundary", () => {
  const bytes = readFileSync("packages/contracts/src/start-estimates.ts");
- expect(createHash("sha256").update(bytes).digest("hex")).toBe("b426600eeed7ab865ba75dcf658fc93f2a7a857296dc185d3ec72f29388b320c");
+ expect(createHash("sha256").update(bytes).digest("hex")).toBe("d0d2c86977336096d1f808e00a6a220ba9a61360a367d8c2a4030f0a4fc2e2e3");
 });
 
  it("keeps only each binding scope and status when restricting a quote, idempotently", async () => {

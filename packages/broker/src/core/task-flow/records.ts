@@ -54,6 +54,17 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
    * Every spend check holds the task to the lower of this and its maximum, and the gateway's task row enforces it through the task token. Absent before approval and on a plan with no estimate.
    */
   taskLimitMicros?: number;
+  /**
+   * What ONE planning allowance is, in micro-dollars: the limit the task started with (`taskLimitMicros` before its plan is approved). Each rejected plan and each re-plan the plan check asks for adds one more to `taskLimitMicros`, and the
+   * decision "Planning needs more than expected" adds one when planning stops at its limit. Gone once the plan is approved: the limit is then frozen from the plan.
+   */
+  planningAllowanceMicros?: number;
+  /** The workflow revision whose planning stop the card already added an allowance for: pressing the card again for the same stop never adds a second one. */
+  planningMoreRevision?: number;
+  /** How big the approved-for-review plan is (files it changes, work items, checks), written with the plan: the size the finished task's tokens are recorded against, so the project's history can be scaled to a new plan (`cost/calibration.ts`). */
+  planSize?: { files: number; workItems: number; checks: number };
+  /** The plan's estimate is the plan's own price for the work still to do (Full path), so the card says "This plan: ...". Kept beside `runEstimate`, never inside it: an older build's strict estimate has no such key. */
+  runEstimateFromPlan?: true;
   provider: string;
   charge: WorkspaceCharge;
   companyId: string;
