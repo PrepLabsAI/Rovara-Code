@@ -71,6 +71,7 @@ import { hostedMachineCapacity } from "../core-host/machine-capacity.js";
 import { isWholeLimit, MAX_PER_PERSON, MAX_PER_ORGANIZATION, readWorkspaceLimits } from "../developer/limits.js";
 import { costUsdOf } from "../core/cost/ledger.js";
 import { estimatePathOf, recordRunCost } from "../core/cost/estimate.js";
+import { calibrationFields } from "../core/cost/stage-tokens.js";
 import { withSharedMergeRecovery, policyCiReporting } from "./core-job-services.js";
 import type { CoreServiceWiring, CoreRuntimeOptions, CoreService, CoreServiceName } from "../core-host/core-runtime.js";
 import type { CiReporting } from "../core-host/core-wiring-guard.js";
@@ -1001,6 +1002,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const outcome = await recordRunCost({ store }, {
           orgId: companyId, project: task.project, taskId: task.taskId, path: estimatePathOf(task), endedAt: closedAt,
           ...runCostInputOf(await ledger.taskCost(companyId, task.taskId)),
+          // PRICING PR 11: a merged task whose receipts are all final leaves its tokens by call stage, so the project's estimates calibrate on completed work only.
+          ...await calibrationFields({ store }, task),
         });
         log({ component: "cost", event: "cost.run_recorded", outcome });
         try { await recordClosedRunUsage({ store }, task, closedAt); }
