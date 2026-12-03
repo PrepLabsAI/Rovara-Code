@@ -16,7 +16,11 @@ const modelLabel = (model: ModelIdentifier): string => `${model.provider}/${mode
 
 /** The guardrails and their revision (0 while the owner has never changed them). */
 export async function readGuardrailsWithRevision(table: Table, orgId: OrgId): Promise<StoredGuardrails> {
-  const item = await table.store.get(agentGuardrailsKey(orgId));
+  return storedGuardrailsOf(await table.store.get(agentGuardrailsKey(orgId)));
+}
+
+/** The guardrails row as read (absent: the defaults at revision 0); throws for a row that cannot be read. */
+function storedGuardrailsOf(item: Record<string, unknown> | undefined): StoredGuardrails {
   if (item === undefined) return { guardrails: structuredClone(DEFAULT_AGENT_GUARDRAILS), revision: 0 };
   const parsed = AgentGuardrailsSchema.safeParse(item["guardrails"]);
   const revision = item["revision"];
@@ -60,34 +64,42 @@ export interface SetMaxAutonomyInput {
 }
 
 /**
- * Changes ONLY `maxAutonomy` and keeps every other field of the stored document. The change and its audit entry commit in one step. A save from another revision is `CHANGE_STALE`; the request id the stored row last applied
- * is a replay (the current answer, nothing written twice); the same value as stored writes nothing. A document that cannot be read is never replaced here (`readGuardrailsWithRevision` throws): the person cannot see what
- * else it holds. The caller has proved who may change it.
+ * Changes ONLY `maxAutonomy`: the stored document is copied as it is stored (every other field byte for byte, never re-made by the writer's schema) with that one field replaced. The change and its audit entry commit in
+ * one step. A save from another revision is `CHANGE_STALE`; the request id the stored row last applied is a replay (the current answer, nothing written twice); the same value as stored writes nothing. A document that
+ * cannot be read is never replaced here (the read schema throws): the person cannot see what else it holds. The caller has proved who may change it.
  */
-export async function setMaxAutonomy(table: Table, audit: AuditSink | undefined, input: SetMaxAutonomyInput): Promise<StoredGuardrails & { replayed: boolean }> {
+export async function setMaxAutonomy(table: Table, audit: AuditSink, input: SetMaxAutonomyInput): Promise<StoredGuardrails & { replayed: boolean }> {
   const key = agentGuardrailsKey(input.orgId);
-  const current = await readGuardrailsWithRevision(table, input.orgId);
-  const lastRequestId = (await table.store.get(key))?.["lastRequestId"];
-  if (lastRequestId === input.requestId) return { ...current, replayed: true };
+  // One read: the row, its revision and the request id it last applied all come from the same item.
+  const item = await table.store.get(key);
+  const current = storedGuardrailsOf(item);
+  if (item?.["lastRequestId"] === input.requestId) return { ...current, replayed: true };
   if (current.revision !== input.expectedRevision) throw coded("CHANGE_STALE", "the guardrails changed while you were editing them; reload and make your change again");
   if (current.guardrails.maxAutonomy === input.maxAutonomy) return { ...current, replayed: false };
-  const parsed = AgentGuardrailsWriteSchema.safeParse({ ...current.guardrails, maxAutonomy: input.maxAutonomy });
-  if (!parsed.success) throw agentXError("CONFIG_INVALID", `${parsed.error.issues[0]?.path.join(".") || "guardrails"}: ${parsed.error.issues[0]?.message ?? "is not valid"}`);
+  // The stored object itself (or the defaults while nothing is saved), with only `maxAutonomy` replaced; it must still read.
+  const base = item === undefined ? structuredClone(DEFAULT_AGENT_GUARDRAILS) : (item["guardrails"] as Record<string, unknown>);
+  const next = { ...base, maxAutonomy: input.maxAutonomy };
+  const parsed = AgentGuardrailsSchema.safeParse(next);
+  if (!parsed.success) throw agentXError("CONFIG_INVALID", "the agent guardrails can't be read; look at them on the guardrails page");
   const revision = current.revision + 1;
   const at = iso(table);
-  const fields = { entityType: "AGENT_GUARDRAILS", orgId: input.orgId, guardrails: parsed.data, revision, updatedBy: input.by, updatedAt: at, lastRequestId: input.requestId } as const;
+  const fields = { entityType: "AGENT_GUARDRAILS", orgId: input.orgId, guardrails: next, revision, updatedBy: input.by, updatedAt: at, lastRequestId: input.requestId } as const;
   const items: TransactItem[] = [
     current.revision === 0
       ? { kind: "put", item: { ...key, ...fields } as never, condition: when.absent() }
       : { kind: "update", key, ops: Object.entries(fields).map(([name, v]) => change.set([name], v as never)), condition: when.eq("revision", current.revision) },
-    ...(audit?.stage({
+    ...audit.stage({
       eventId: `company.guardrails_set:${input.orgId}:${input.requestId}`, companyId: input.orgId, at, actor: { type: "person", id: input.by }, action: "company.guardrails_set",
       subject: { type: "company", id: input.orgId },
       details: { basis: input.basis, outcome: "applied", requestId: input.requestId, setting: "maxAutonomy", from: current.guardrails.maxAutonomy, to: input.maxAutonomy, widened: AUTONOMY_ORDER.indexOf(input.maxAutonomy) > AUTONOMY_ORDER.indexOf(current.guardrails.maxAutonomy), revision, previousRevision: current.revision },
-    }) ?? []),
+    }),
   ];
   const written = await table.store.transact(items);
-  if (!written.applied) throw coded("CHANGE_STALE", "the guardrails changed while you were editing them; reload and make your change again");
+  if (!written.applied) {
+    // Only the document's own step (index 0) losing is a stale save; the audit step failing is a fault, never told as "someone changed it".
+    if (written.failed.includes(0)) throw coded("CHANGE_STALE", "the guardrails changed while you were editing them; reload and make your change again");
+    throw agentXError("RUNTIME_UNAVAILABLE", "the change to the agent guardrails could not be recorded");
+  }
   return { guardrails: parsed.data, revision, replayed: false };
 }
 
