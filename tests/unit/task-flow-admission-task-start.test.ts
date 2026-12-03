@@ -1,5 +1,6 @@
 // The admission request for task.start says which path the task takes (Quick or Full) and the flow options that matter, so a host can set a different minimum room for each.
 // The field is optional and additive: Code's own admission ignores it.
+import { SONNET_RATES } from "../support/estimate-stages.js";
 import { describe, expect, it } from "vitest";
 import type { Admission, AdmissionRequest, TransactItem } from "@agentx/contracts";
 import { createHarness, newRequestId } from "../support/task-flow-harness.js";
@@ -45,6 +46,7 @@ it("captures the server quote once on the real idempotent start", async () => {
    model: { state: "available", value: { provider: "anthropic", modelId: "claude-test" } },
    source: { state: "available", value: { kind: "company_key", id: "own", name: "Own", provider: "anthropic", connectionRevision: "1" } },
    price: { state: "available", value: { authority: "gateway", version: "1", hash: "a".repeat(64), fetchedAt: "2026-11-09T09:00:00.000Z" } },
+   rates: SONNET_RATES,
   } }, limits: [] } });
  } }) });
  await h.registerProject();

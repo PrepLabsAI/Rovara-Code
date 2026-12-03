@@ -1,3 +1,4 @@
+import { sonnetStages } from "../support/estimate-stages.js";
 import { CORE_CONTEXT_WORKER_ROUTES, coreContextWorkerRouteOf, appRouteOf as contextAppRouteOf, devRouteOf as contextDevRouteOf } from "../../packages/broker/src/aws/dev-route-scopes.js";
 // Engine host (lane E2): the core's own handlers mounted on the deployed developer API behind the switch. Off is byte-identical (nothing read, nothing answered); the company comes from
 // membership only and fails closed; another company's task reads exactly like a missing one; unwired parts say so in fixed words; a script token is never made through this API.
@@ -1170,7 +1171,7 @@ it("redacts every company figure in the member JSON while owners and admins keep
  const av = <T>(value: T) => ({ state: "available" as const, value });
  const un = { state: "unavailable" as const, reason: "not_measured" as const };
  const companyNumbers = [9100011, 8100013, 7100017, 5100023, 4100029];
- const context = { policyRevision: "p1", stages: {}, initialHoldCeilingMicros: 5100023, limits: [
+ const context = { policyRevision: "p1", stages: sonnetStages(), initialHoldCeilingMicros: 5100023, limits: [
   { scope: "engine_day" as const, maximumMicros: av(9100011), availableMicros: av(8100013), heldMicros: av(7100017), resetAt: un },
   { scope: "engine_task" as const, maximumMicros: av(6100019), availableMicros: av(5100023), heldMicros: av(4100029), resetAt: un },
  ] };
@@ -1188,27 +1189,21 @@ it("redacts every company figure in the member JSON while owners and admins keep
  expect(member).toMatchObject({ options: [{ firstBindingLimit: { value: { bindingScope: "engine_task" } } }, { firstBindingLimit: { value: { bindingScope: "engine_task" } } }] });
  expect(numbers(member).filter(n => companyNumbers.includes(n))).toEqual([]);
  expect(options.map(q => Object.keys(q).sort())).toEqual([0, 1].map(() => ["path", "scope", "range", "taskMaximumMicros", "limitCoverage", "firstBindingLimit", "notices"].sort()));
- expect(member).toMatchObject({ options: [{ range: av({ lowMicros: 1_000_000, highMicros: 3_000_000 }), taskMaximumMicros: av(6100019) }, { range: av({ lowMicros: 4_000_000, highMicros: 10_000_000 }), taskMaximumMicros: av(6100019) }] });
- expect(numbers(member)).toEqual([2, 1_000_000, 3_000_000, 6100019, 4_000_000, 10_000_000, 6100019]);
+ expect(member).toMatchObject({ options: [{ range: av({ lowMicros: 970_000, highMicros: 2_980_000 }), taskMaximumMicros: av(6100019) }, { range: av({ lowMicros: 4_020_000, highMicros: 10_010_000 }), taskMaximumMicros: av(6100019) }] });
+ expect(numbers(member)).toEqual([2, 970_000, 2_980_000, 6100019, 4_020_000, 10_010_000, 6100019]);
  for (const role of ["owner", "admin"] as const) {
   const quote = await read(role);
   expect(numbers(quote)).toEqual(expect.arrayContaining(companyNumbers));
  }
 });
 
-describe("start-estimates history and refresh boundary", () => {
- it("labels five historical runs, preserves unknown optional increments, refreshes changed options and discloses blocking held room", async () => {
-  const { world, app, companyOf, remember } = await world2();
-  const { recordRunCost } = await import("../../packages/broker/src/core/cost/estimate.js");
+describe("start-estimates refresh boundary", () => {
+ it("prices the default profiles, refreshes changed options, adds optional work as its own number and discloses blocking held room", async () => {
+  const { app, companyOf, remember } = await world2();
   const { parsePreviewV2 } = await import("../../packages/contracts/src/start-estimates.js");
-  for (let i = 0; i < 5; i++) {
-   const taskId = `history-${i}`;
-   await world.store.put({ item: { pk: `DEVTASK#${taskId}`, sk: "META", companyId: FAKE_COMPANY } });
-   await recordRunCost({ store: world.store }, { orgId: FAKE_COMPANY, project: "payments", taskId, path: "QUICK", endedAt: "2026-11-17T00:00:00.000Z", costUsd: 0.5 + i / 2 });
-  }
   const av = <T>(value: T) => ({ state: "available" as const, value });
   const un = { state: "unavailable" as const, reason: "not_measured" as const };
-  const context = { policyRevision: "p1", stages: {}, initialHoldCeilingMicros: 5_000_000, limits: [{ scope: "engine_day" as const, maximumMicros: av(5_000_000), availableMicros: av(1_000_000), heldMicros: av(4_000_000), resetAt: un }] };
+  const context = { policyRevision: "p1", stages: sonnetStages(), initialHoldCeilingMicros: 5_000_000, limits: [{ scope: "engine_day" as const, maximumMicros: av(5_000_000), availableMicros: av(1_000_000), heldMicros: av(4_000_000), resetAt: un }] };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, canReadProject: async () => false, startEstimates: async () => context }) });
   const caller = remember(FAKE_COMPANY);
   const read = async (body: unknown) => parsePreviewV2(JSON.parse((await routes.route(post("/v1/dev/projects/payments/start-estimates", body), caller))!.body))!;
@@ -1216,18 +1211,19 @@ describe("start-estimates history and refresh boundary", () => {
   // This caller reads the full (non-restricted) quote: narrow before reading its admin-only fields.
   const [quickQuote, fullQuote] = q.options;
   if (!("basis" in quickQuote) || !("planningAllowanceMicros" in fullQuote)) throw new Error("expected the full (unrestricted) quote");
-  expect(quickQuote.basis).toMatchObject({ kind: "history", modelPriced: false, samples: 5 });
-  expect(q.options[0].range).toEqual(av({ lowMicros: 1_500_000, highMicros: 2_000_000 }));
-  expect(q.options[1].range).toEqual(av({ lowMicros: 4_000_000, highMicros: 10_000_000 }));
+  expect(quickQuote.basis).toMatchObject({ kind: "default", modelPriced: true, samples: 0 });
+  expect(q.options[0].range).toEqual(av({ lowMicros: 970_000, highMicros: 2_980_000 }));
   expect(fullQuote.planningAllowanceMicros).toEqual(av(6_000_000));
   expect(fullQuote.initialHoldMicros).toEqual(av(5_000_000));
   expect(q.options[0].firstBindingLimit).toMatchObject({ state: "available", value: { scope: "engine_day", appliesAt: "start", blocked: true, reason: "held" } });
   const refreshed = await read({ quoteVersion: 2, options: { eval: true } });
   expect(refreshed.inputsDigest).not.toBe(q.inputsDigest);
   expect(refreshed.quoteId).not.toBe(q.quoteId);
-  expect(refreshed.options[0].range).toEqual(un);
   if (!("stages" in refreshed.options[0])) throw new Error("admin comparison must retain stage details");
-  expect(refreshed.options[0].stages.find(s => s.stage === "legacy_aggregate")?.range).toEqual(q.options[0].range);
+  // Optional work adds its own number: the estimate is not blanked.
+  expect(refreshed.options[0].range.state).toBe("available");
+  expect((refreshed.options[0].range as { value: { highMicros: number } }).value.highMicros).toBeGreaterThan((q.options[0].range as { value: { highMicros: number } }).value.highMicros);
+  expect(refreshed.options[0].stages.find(s => s.stage === "eval")).toMatchObject({ included: true, range: { state: "available" } });
   expect(refreshed.options[0].limitCoverage).toBe("partial");
  });
 });

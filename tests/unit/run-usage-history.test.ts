@@ -1,3 +1,4 @@
+import { sonnetStages } from "../support/estimate-stages.js";
 import { describe, expect, it } from "vitest";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { RateQuoteV1Schema, RunUsageSampleV1Schema, type RunUsageSampleV1, type RateQuoteV1 } from "../../packages/contracts/src/run-usage.js";
@@ -64,16 +65,18 @@ describe("run usage learning", () => {
 });
 
 
-it("uses full stored comparisons for learning and falls back safely for a restricted member comparison", async () => {
+it("uses full stored comparisons for learning and records no figure for a restricted member comparison", async () => {
  const { startEstimates } = await import("../../packages/broker/src/core/cost/start-estimates.js");
  const { restrictPreviewV2 } = await import("../../packages/contracts/src/start-estimates.js");
  const store = new MemoryDocumentStore();
- const full = await startEstimates({ store }, { orgId: companyId, project: "web", request: { quoteVersion: 2 }, asOf: at, context: { policyRevision: "1", stages: {}, limits: [], initialHoldCeilingMicros: 0 } });
+ const full = await startEstimates({ store }, { orgId: companyId, project: "web", request: { quoteVersion: 2 }, asOf: at, context: { policyRevision: "1", stages: sonnetStages(), limits: [], initialHoldCeilingMicros: 0 } });
  const task = { companyId, project: "web", taskId: "task", workflow: { path: "QUICK" } };
  expect((await captureStartQuote({ store }, { ...task, startComparison: { ...full, selectedPath: "QUICK" } }, at)).inputs.optionsVersion.state).toBe("available");
  const restricted = restrictPreviewV2(full);
  const fallback = await captureStartQuote({ store }, { ...task, startComparison: { ...restricted, selectedPath: "QUICK" } }, at);
- expect(fallback.range).toEqual(available({ lowMicros: 1_000_000, highMicros: 3_000_000 }));
+ // A member's restricted comparison carries no stages, and no figure is invented in its place.
+ expect(fallback.range).toEqual({ state: "unavailable", reason: "unreadable" });
+ expect(fallback.basis).toBe("unavailable");
  expect(fallback.inputs.optionsVersion.state).toBe("unavailable");
 });
 

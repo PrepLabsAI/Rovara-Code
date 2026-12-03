@@ -35,7 +35,7 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
    if (pending === undefined) { pending = input.rateQuote!(companyId, alias).catch(() => undefined);reads.set(alias, pending); }
    const quote = await pending;
    if (quote === undefined) return;
-   stages[stage] = { model: av(quote.model), source: av(quote.source), price: av(quote.ref) };
+   stages[stage] = { model: av(quote.model), source: av(quote.source), price: av(quote.ref), rates: quote.rates };
    if (expiresAt === undefined || Date.parse(quote.expiresAt) < Date.parse(expiresAt)) expiresAt = quote.expiresAt;
   }));
  }

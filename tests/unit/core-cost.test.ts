@@ -5,7 +5,7 @@ import { runCostKey, type MeterEntry, type Metering, type OrgId, type PriceTable
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createPriceTableMetering } from "../../packages/broker/src/ports/policy-defaults.js";
 import { costLine, costUsdOf, createCostLedger, type LearningMeterEntry } from "../../packages/broker/src/core/cost/ledger.js";
-import { estimatePathOf, estimateRun, planRunLimit, recordRunCost, runCostInputOf } from "../../packages/broker/src/core/cost/estimate.js";
+import { estimatePathOf, recordRunCost, runCostInputOf, runEstimateOf } from "../../packages/broker/src/core/cost/estimate.js";
 import { remainingUsd, taskLimitUsd } from "../../packages/broker/src/core/cost/limits.js";
 
 const ORG = "org_00000000000000000000" as OrgId;
@@ -14,21 +14,16 @@ const table: PriceTable = { currency: "USD", models: { "any-provider/model-a": {
 const usage = (modelId = "model-a", input = 1_000_000, output = 100_000) => ({ provider: "any-provider", modelId, tokens: { input, output, cacheRead: 0, cacheWrite: 0 } });
 const entry = (entryId: string, overrides: Partial<MeterEntry> = {}): MeterEntry => ({ companyId: ORG, entryId, at: "2026-11-09T10:00:00.000Z", usage: usage(), taskId: TASK, ...overrides });
 
-describe("estimateRun", () => {
-
-  it("an agent's cap on one run lowers the stop but not the limit, and the multiplier is an option", async () => {
-    const store = new MemoryDocumentStore();
-    const estimate = await estimateRun({ store, runLimitMultiplier: 3 }, { orgId: ORG, project: "web", agentId: "rovara-code", path: "FULL", maxPerRunUsd: 5 });
-    expect(estimate).toMatchObject({ highUsd: 10, runLimitUsd: 30, stopAtUsd: 5 });
-  });
-
-  it("the path of a task is its workflow's, else TASK; a plan's run limit takes the lower of the estimate and what the start asked for", async () => {
+describe("the estimate path and what a plan carries", () => {
+  it("the path of a task is its workflow's, else TASK", () => {
     expect(estimatePathOf({ workflow: { path: "FULL" } })).toBe("FULL");
     expect(estimatePathOf({})).toBe("TASK");
-    const store = new MemoryDocumentStore();
-    expect(await planRunLimit({ store }, { orgId: ORG, project: "web", workflow: { path: "QUICK" } })).toBe(6);
-    expect(await planRunLimit({ store }, { orgId: ORG, project: "web", workflow: { path: "QUICK" }, requestedRunLimitUsd: 2.5 })).toBe(2.5);
-    expect(await planRunLimit({ store }, { orgId: ORG, project: "web", runEstimate: { runLimitUsd: 4 }, requestedRunLimitUsd: 50 })).toBe(4);
+  });
+
+  it("a plan carries the typical and up-to figures in dollars, the limit that follows (twice up to, never past the ceiling) and where the profiles came from", () => {
+    const estimate = { path: "FULL" as const, stages: [], typicalMicros: 1_230_000, upToMicros: 2_800_000, modelPriced: true, basis: { kind: "default" as const, samples: 0 } };
+    expect(runEstimateOf(estimate)).toEqual({ lowUsd: 1.23, highUsd: 2.8, runLimitUsd: 6, stopAtUsd: 6, basis: "default", samples: 0 });
+    expect(runEstimateOf({ ...estimate, upToMicros: 900_000_000_000, basis: { kind: "history", samples: 7 } })).toMatchObject({ highUsd: 900_000, runLimitUsd: 1000, basis: "history", samples: 7 });
   });
 });
 

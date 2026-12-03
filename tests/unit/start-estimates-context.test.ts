@@ -27,10 +27,12 @@ it("keeps unreadable project/day limits partial and never invents an initial hol
 
 it("refreshes source/model/price identity from the approved rate read and bounds quote expiry without reserving", async () => {
  const world = createFakeWorld(), now = () => new Date("2026-11-18T12:00:00.000Z");
- let revision = "1", calls = 0;
+ let revision = "1", calls = 0, scale = 1;
+ // The rate read carries the quoted rates; the quote prices its token profile at them.
+ const priceOf = () => ({ input: 3_000_000 * scale, output: 15_000_000 * scale, cacheRead: 300_000 * scale, cacheWrite: 3_750_000 * scale });
  const read = async () => {
   calls++;
-  return { model: { provider: "bedrock", modelId: "served-model" }, source: { kind: "company_key" as const, id: "company-key", name: "Company AI", provider: "bedrock", connectionRevision: revision }, ref: { authority: "gateway" as const, version: revision, hash: "a".repeat(64), fetchedAt: "2026-11-18T11:00:00.000Z" }, expiresAt: "2026-11-18T12:00:20.000Z" };
+  return { model: { provider: "bedrock", modelId: "served-model" }, source: { kind: "company_key" as const, id: "company-key", name: "Company AI", provider: "bedrock", connectionRevision: revision }, ref: { authority: "gateway" as const, version: revision, hash: "a".repeat(64), fetchedAt: "2026-11-18T11:00:00.000Z" }, expiresAt: "2026-11-18T12:00:20.000Z", rates: priceOf() };
  };
  const args = { store: world.store, companyId: FAKE_COMPANY, project: "web", now, rateQuote: read, defaultRoute: async () => ({ alias: "claude-sonnet-4-6", api: "anthropic-messages" as const, catalog: "anthropic" }) };
  const firstContext = await hostedPreviewContext(args);
@@ -41,5 +43,11 @@ it("refreshes source/model/price identity from the approved rate read and bounds
  revision = "2";
  const second = await startEstimates({ store: world.store }, { orgId: FAKE_COMPANY, project: "web", request: { quoteVersion: 2 }, asOf: now().toISOString(), context: await hostedPreviewContext(args) });
  expect(second.inputsDigest).not.toBe(first.inputsDigest);
- expect(second.options[0].basis.modelPriced).toBe(false);
+ expect(second.options[0].basis.modelPriced).toBe(true);
+ // A dearer model on the same install changes the estimate at once (the profile is tokens, the price is the model's).
+ scale = 5;
+ const dearer = await startEstimates({ store: world.store }, { orgId: FAKE_COMPANY, project: "web", request: { quoteVersion: 2 }, asOf: now().toISOString(), context: await hostedPreviewContext(args) });
+ const highOf = (q: typeof first, i: 0 | 1) => (q.options[i].range as { value: { highMicros: number } }).value.highMicros;
+ expect(highOf(dearer, 0)).toBeGreaterThan(highOf(second, 0) * 4);
+ expect(highOf(dearer, 1)).toBeGreaterThan(highOf(second, 1) * 4);
 });

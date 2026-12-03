@@ -3,8 +3,14 @@ import { RateQuoteV1Schema, OrgIdSchema, type QuoteModel, type QuoteSource, type
 import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
 import type { TokenSigner } from "../developer/tokens.js";
+import type { StageRates } from "../core/cost/token-profile.js";
 const envelope = z.object({ state: z.literal("available"), value: RateQuoteV1Schema }).strict();
-export interface PreviewRateQuote { model: QuoteModel; source: QuoteSource; ref: QuotePrice; expiresAt: string }
+/** `rates`: the quote's own per-million-token rates (the estimate service prices a token profile at them); the 5-minute cache write is the write rate an estimate assumes. */
+export interface PreviewRateQuote { model: QuoteModel; source: QuoteSource; ref: QuotePrice; expiresAt: string; rates: StageRates }
+type QuotedRates = { input: number; output: number; cacheRead: number; cacheWrite5m: number };
+const tokenRatesOf = (r: QuotedRates) => ({ input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite5m });
+export const stageRatesOf = (quote: { base: QuotedRates; longContext: ReadonlyArray<{ aboveInputTokens: number; rates: QuotedRates }> }): StageRates =>
+ ({ ...tokenRatesOf(quote.base), ...(quote.longContext.length === 0 ? {} : { longContext: quote.longContext.map((band) => ({ aboveInputTokens: band.aboveInputTokens, rates: tokenRatesOf(band.rates) })) }) });
 export type PreviewRateReader = (companyId: string, model: string) => Promise<PreviewRateQuote | undefined>;
 /** E's existing read only: no model invocation, reservation, key read or new IAM permission. */
 export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewRateReader {
@@ -20,7 +26,7 @@ export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewR
    if (!parsed.success) return undefined;
    const q = parsed.data.value, now = input.now?.() ?? Date.now();
    if (Date.parse(q.asOf) > now || Date.parse(q.expiresAt) <= now) return undefined;
-   return { model: q.model, source: q.source, ref: q.ref, expiresAt: q.expiresAt };
+   return { model: q.model, source: q.source, ref: q.ref, expiresAt: q.expiresAt, rates: stageRatesOf(q) };
   };
   try { return await Promise.race([read(), timeout]); } catch { return undefined; }
   finally { clearTimeout(timer); }

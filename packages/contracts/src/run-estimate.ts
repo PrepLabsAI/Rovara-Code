@@ -2,6 +2,7 @@
 // that follows from it and the words a blocked plan uses. This is the part of Cloud's spend.ts that the task flow reads. Budgets, approval thresholds, top-ups,
 // payers, spend requests and the pause and counter keys stay in Cloud's spend.ts (decision 41), which imports from here.
 import { z } from "zod";
+import { estimateWords } from "./money-words.js";
 
 /** A run's limit is its estimate's high end times this. */
 export const RUN_LIMIT_MULTIPLIER = 2;
@@ -12,22 +13,8 @@ export interface RunEstimateRange {
   highUsd: number;
 }
 
-/** What a run is expected to cost before the org has history to estimate from. */
-export const DEFAULT_RUN_ESTIMATE_USD = {
-  QUICK: { lowUsd: 1, highUsd: 3 },
-  FULL: { lowUsd: 4, highUsd: 10 },
-  TASK: { lowUsd: 2, highUsd: 5 },
-  AGENT: { lowUsd: 0.5, highUsd: 2 },
-} as const satisfies Record<"QUICK" | "FULL" | "TASK" | "AGENT", RunEstimateRange>;
-
-/**
- * A cost estimate in the one wording every screen uses (the start box, the plan card, the "what happens next" line): "about $3.00" when both ends are the same amount, else "about $1.00 to $3.00".
- * A card that knows only the high end says that one amount; it is given the low end whenever the task's estimate has it.
- */
-export const estimateMoneyWords = (lowUsd: number | undefined, highUsd: number): string => {
-  const usd = (value: number): string => `$${value.toFixed(2)}`;
-  return lowUsd === undefined || lowUsd === highUsd ? `about ${usd(highUsd)}` : `about ${usd(lowUsd)} to ${usd(highUsd)}`;
-};
+/** The estimate words every surface says: the one function in money-words.ts ("usually about $1.20, up to $2.80"), kept under this name for the plan card and the plan one-screen. */
+export const estimateMoneyWords = estimateWords;
 
 /** The longest time an estimate of a task's duration may show, in minutes: a task that sat waiting for a person is counted as no more than this. */
 export const RUN_MINUTES_MAX = 480;

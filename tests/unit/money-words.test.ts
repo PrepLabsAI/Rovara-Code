@@ -4,8 +4,12 @@ import { budgetExhaustedWords, estimateWords, readStop, spentOfLimitWords, stopW
 
 describe("the shared money words", () => {
   it("says an estimate as one phrase, two places, the same everywhere", () => {
-    expect(estimateWords(0.5, 2)).toBe("about $0.50 to $2.00");
+    expect(estimateWords(0.5, 2)).toBe("usually about $0.50, up to $2.00");
     expect(estimateWords(3, 3)).toBe("about $3.00");
+    // Typical to the nearest cent, up to rounded UP: the words never promise less than the estimate; a card that knows only its up-to figure says that one.
+    expect(estimateWords(1.204, 2.801)).toBe("usually about $1.20, up to $2.81");
+    expect(estimateWords(undefined, 2.5)).toBe("about $2.50");
+    expect(estimateWords(5, 3)).toBe("about $3.00");
   });
 
   it("says spent against a limit, both rounded up to the cent, and nothing for a figure that is not a whole micro-dollar count", () => {

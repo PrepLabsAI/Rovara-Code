@@ -20,7 +20,7 @@ describe("planOneScreen", () => {
     expect(view.files).toEqual(["payments/src/charge.ts"]);
     expect(view.risks).toEqual(["A slow gateway could keep a retry open for a long time."]);
     expect(view.cost).toBe(costLine(estimate));
-    expect(view.cost).toContain("$1.20 to $3.10");
+    expect(view.cost).toContain("usually about $1.20, up to $3.10");
     expect(view.proof.map((entry) => entry.how)).toEqual(["not_planned", "not_planned"]);
     expect(view.tooBig).toBe(false);
     expect(PlanOneScreenSchema.safeParse(view).success).toBe(true);
