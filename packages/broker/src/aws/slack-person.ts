@@ -155,6 +155,8 @@ export interface SlackWorkspaceAccess extends SlackWorkspaceDelivery {
 }
 export interface SlackCompanyDependencies {
   workspaces?: SlackWorkspaceAccess;
+  /** The Rovara company's display name, for the outsider's reply ("Only <name> members can start work here."); absent or undefined: the Slack workspace's name from its install record, else "company". */
+  companyName?: (companyId: string) => Promise<string | undefined>;
   companies?: CompanyMembershipReader;
   now?: () => number;
   /** L2-2 PR 18c: told after the broker accepted a verified removal (#836), to drop this process's cached token. */
@@ -224,8 +226,8 @@ export async function slackLinkNotice(deps: SlackCompanyDependencies, teamId: st
 
 /** An outsider's mention in a thread is answered once; the claim lasts this long (a thread is quiet by then). */
 export const SLACK_OUTSIDER_NOTICE_SECONDS = 30 * 24 * 3_600;
-/** The fixed sentence an outsider is told: the workspace's name when the install recorded one, else "company". */
-export const slackOutsiderWords = (name: string | undefined): string => `Only ${name === undefined ? "company" : name} members can start work here.`;
+/** The fixed sentence an outsider is told: the name given (escaped for Slack), else "company". Callers give the Rovara company's display name, else the Slack workspace's. */
+export const slackOutsiderWords = (name: string | undefined): string => `Only ${name === undefined ? "company" : name.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;")} members can start work here.`;
 const THREAD_TS = /^[0-9]{6,12}\.[0-9]{3,8}$/u;
 
 /**
@@ -245,6 +247,9 @@ export async function slackOutsiderNotice(deps: SlackCompanyDependencies, teamId
   const key = { pk: orgScoped(company, `CHANNEL_CLAIM#slack/OUTSIDER_NOTICE#${teamId}/${channelId}/${threadTs}`), sk: "CLAIM" };
   const claim = await deps.workspaces.store.put({ item: { ...key, expiresAt: seconds + SLACK_OUTSIDER_NOTICE_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", seconds)) });
   if (!claim.applied) return undefined;
+  // The Rovara company's own display name when the host can read it; else the Slack workspace's name from the install record; else "company".
+  const companyName = await deps.companyName?.(company).catch(() => undefined);
+  if (companyName !== undefined && companyName.length > 0 && companyName.length <= 80) return slackOutsiderWords(companyName);
   const install = await deps.workspaces.store.get({ pk: `ORG#${company}#SLACK_INSTALL`, sk: "WORKSPACE" }).catch(() => undefined);
   const name = install?.["teamName"];
   return slackOutsiderWords(typeof name === "string" && name.length > 0 && name.length <= 80 ? name : undefined);

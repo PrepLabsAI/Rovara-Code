@@ -32,7 +32,8 @@ export function companySlackSpaceBinding(company?: SlackCompanyDependencies): Bu
     let named: OrgId;
     try { named = await slackBindingCompany(company, ref.tenant); } catch { return undefined; }
     const binding = await namedCompanySlackBinding(state.documentClient, state.tableName, named, ref.tenant, ref.space);
-    return binding === undefined ? undefined : { channel: SLACK_CHANNEL, tenant: binding.teamId, space: binding.channelId, projectName: binding.projectName, updatedAt: binding.updatedAt };
+    // A paused link (its channel became shared after it was linked) serves nothing until an owner or admin confirms it again.
+    return binding === undefined || binding.paused === true ? undefined : { channel: SLACK_CHANNEL, tenant: binding.teamId, space: binding.channelId, projectName: binding.projectName, updatedAt: binding.updatedAt };
   };
 }
 const AWS_MAKERS: ChannelApiSlackMakers = { router: createAwsSlackChannelRouter, presses: createAwsSlackChannelPresses, finish: createAwsSlackChatGptFinish, binding: companySlackSpaceBinding };

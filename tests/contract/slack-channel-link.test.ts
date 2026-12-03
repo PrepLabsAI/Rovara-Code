@@ -9,7 +9,7 @@ import { companyMembershipFromDynamo, membershipKey } from "../../packages/broke
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
 import { handleSlackInstallRequest, slackInstallSecretsFromSecretsManager, slackInstallThroughLambda } from "../../packages/broker/src/aws/slack-install-identity.js";
 import {
-  CHANNEL_ARCHIVED, CHANNEL_INVITE, CHANNEL_LINK_NOT_ALLOWED, CHANNEL_NO_TOKEN, CHANNEL_NOT_CONNECTED, CHANNEL_SHARED_ADMIN_ONLY, CHANNEL_SHARED_CONFIRM, CHANNEL_TAKEN, type SlackChannelWiring,
+  CHANNEL_ARCHIVED, CHANNEL_INVITE, CHANNEL_LINK_NOT_ALLOWED, CHANNEL_NO_TOKEN, CHANNEL_NOT_CONNECTED, CHANNEL_SHARED_ADMIN_ONLY, CHANNEL_SHARED_CONFIRM, CHANNEL_TAKEN, pauseUnconfirmedSharedLink, type SlackChannelWiring,
 } from "../../packages/broker/src/aws/slack-channel-link.js";
 import {
   handleSlackRovara, ROVARA_CHANGED, ROVARA_EXPIRED, ROVARA_INVITE, ROVARA_NO_PROJECTS, ROVARA_NOT_ALLOWED, ROVARA_PROJECT_NOT_FOUND, ROVARA_SHARED_IN_WEB, ROVARA_SIGN_IN_FIRST, rovaraActionKey,
@@ -669,5 +669,117 @@ describe("shared channels: linked only with a company owner or admin's confirm",
     w.slack.share("C0BOTIN");
     expect((await w.press(w.adminA, ROVARA_LINK_ACTION, value, "C0BOTIN"))!.text).toBe(ROVARA_SHARED_IN_WEB);
     expect(w.linkRow(ACME, "C0BOTIN")).toBeUndefined();
+  });
+});
+
+describe("a linked channel that becomes shared is paused until an owner or admin confirms it again", () => {
+  const event = (channelId: string, teamId = ACME) => ({ teamId, channelId });
+  const pause = (w: ReturnType<typeof world>, channelId: string, teamId = ACME) => pauseUnconfirmedSharedLink({ ...w.context(), log: (entry) => w.logs.push(entry) }, event(channelId, teamId));
+  const linkedView = async (w: ReturnType<typeof world>) => (await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body.channels;
+  const pausedAudits = (w: ReturnType<typeof world>, company = A) => w.audits(company).filter((row) => row.action === "slack.channel_paused");
+
+  it("pauses an ordinary link: the row, the audit event, the log line and the link read all say so, and an owner's other links are untouched", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    await w.link(w.adminA, "api", "G0BOTPRIV");
+    expect(await pause(w, "C0BOTIN")).toBe("paused");
+    expect(w.linkRow(ACME, "C0BOTIN")).toMatchObject({ projectName: "web", shared: true, pausedAt: TIME, pausedReason: "became_shared" });
+    expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("confirmedBy");
+    expect(w.linkRow(ACME, "G0BOTPRIV")).not.toHaveProperty("pausedAt");
+    const [audit] = pausedAudits(w);
+    expect(audit).toMatchObject({ action: "slack.channel_paused", actor: { type: "system", id: "slack" }, scope: { project: "web" } });
+    expect(audit!.changes).toEqual(expect.arrayContaining([{ key: "channel_id", after: "C0BOTIN" }, { key: "reason", after: "became_shared" }]));
+    expect(w.logs).toContainEqual({ companyId: A, event: "slack.channel_paused", teamId: ACME, channelId: "C0BOTIN", reason: "became_shared", actor: "slack" });
+    // The read the web shows: shared, paused, why and when; no one confirmed it.
+    expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN", shared: true, paused: true, pausedReason: "became_shared", pausedAt: TIME }]);
+    // A second event changes nothing.
+    expect(await pause(w, "C0BOTIN")).toBe("already_paused");
+    expect(pausedAudits(w)).toHaveLength(1);
+  });
+
+  it("leaves a confirmed shared link, an unlinked channel, a workspace no company holds and another company's link alone", async () => {
+    const w = world();
+    await w.call(w.adminA, "PUT", "/v1/dev/company/slack/projects/web/channel", { channelId: "C0SHARED", confirmShared: true });
+    expect(await pause(w, "C0SHARED")).toBe("confirmed");
+    expect(w.linkRow(ACME, "C0SHARED")).not.toHaveProperty("pausedAt");
+    expect(await pause(w, "C0GENERAL")).toBe("not_linked");
+    expect(await pause(w, "C0BOTIN", "T0NOBODY")).toBe("not_ours");
+    await w.link(w.ownerB, "beta-app", "C0BETA");
+    // A's workspace's event never reaches B's row, and B's event never reaches A's.
+    expect(await pause(w, "C0BETA", ACME)).toBe("not_linked");
+    expect(w.linkRow(BETA, "C0BETA")).not.toHaveProperty("pausedAt");
+    expect(await pause(w, "C0BETA", BETA)).toBe("paused");
+    expect(pausedAudits(w, A)).toEqual([]);
+    expect(pausedAudits(w, B)).toHaveLength(1);
+  });
+
+  it("an owner or admin's confirm ends the pause and is what the read then shows; the confirm is asked while the channel is shared", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    await pause(w, "C0BOTIN");
+    w.slack.share("C0BOTIN");
+    expect((await w.link(w.adminA, "web", "C0BOTIN")).body.error.code).toBe("SLACK_CHANNEL_SHARED_CONFIRM");
+    expect(w.linkRow(ACME, "C0BOTIN")).toHaveProperty("pausedAt");
+    // A project admin alone may not confirm it.
+    w.tick(1_000);
+    const forbidden = await w.call(w.apiAdminA, "PUT", "/v1/dev/company/slack/projects/web/channel", { channelId: "C0BOTIN", confirmShared: true });
+    expect(forbidden.status).toBe(403);
+    expect(w.linkRow(ACME, "C0BOTIN")).toHaveProperty("pausedAt");
+    const answer = await w.call(w.adminA, "PUT", "/v1/dev/company/slack/projects/web/channel", { channelId: "C0BOTIN", confirmShared: true });
+    expect(answer.body).toMatchObject({ status: "linked", alreadyLinked: true, shared: true });
+    expect(w.linkRow(ACME, "C0BOTIN")).toMatchObject({ shared: true, confirmedBy: w.adminA.personId });
+    expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("pausedAt");
+    expect(await linkedView(w)).toEqual([expect.objectContaining({ channelId: "C0BOTIN", shared: true, confirmedByName: "U0ADA" })]);
+    expect((await linkedView(w))[0]).not.toHaveProperty("paused");
+    // The pause does not come back for a confirmed link.
+    expect(await pause(w, "C0BOTIN")).toBe("confirmed");
+  });
+
+  it("a paused link whose channel is not shared any more is linked again without the confirm (nothing to confirm)", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    await pause(w, "C0BOTIN");
+    const answer = await w.link(w.adminA, "web", "C0BOTIN");
+    expect(answer.body).toMatchObject({ status: "linked", alreadyLinked: true });
+    expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("pausedAt");
+    expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("shared");
+    expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN" }]);
+  });
+
+  it("unlinking a paused link works as any, and the CLI's bind of the same project leaves the pause as it is", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    await pause(w, "C0BOTIN");
+    const bound = await w.call(w.adminA, "PUT", `/v1/dev/company/slack/projects/web/bindings/${ACME}/C0BOTIN`);
+    expect(bound.body).toMatchObject({ alreadyLinked: true });
+    expect(w.linkRow(ACME, "C0BOTIN")).toHaveProperty("pausedAt");
+    expect((await w.call(w.adminA, "DELETE", "/v1/dev/company/slack/projects/web/channel")).body).toMatchObject({ status: "unlinked", channels: ["C0BOTIN"] });
+    expect(w.linkRow(ACME, "C0BOTIN")).toBeUndefined();
+  });
+
+  it("a link that was confirmed while the event was being handled is not paused: the write is read again and finds the confirm", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    const send = w.db.send.bind(w.db);
+    let confirmed = false;
+    const racing = { send: async (command: unknown) => {
+      if (!confirmed && (command as { constructor: { name: string } }).constructor.name === "TransactWriteCommand") {
+        confirmed = true;
+        const row = w.linkRow(ACME, "C0BOTIN")!;
+        w.db.set({ ...row, updatedAt: "2026-12-03T12:00:09.000Z", shared: true, confirmedBy: w.adminA.personId, confirmedAt: "2026-12-03T12:00:09.000Z" });
+      }
+      return send(command as never);
+    } };
+    expect(await pauseUnconfirmedSharedLink({ documentClient: racing, tableName: "State", now: w.context().now, log: () => undefined }, event("C0BOTIN"))).toBe("confirmed");
+    expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("pausedAt");
+    expect(pausedAudits(w)).toEqual([]);
+  });
+
+  it("a link row that does not read is an error (the event is retried), not a pause", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    w.db.set({ ...w.linkRow(ACME, "C0BOTIN")!, projectName: "no good name" });
+    await expect(pause(w, "C0BOTIN")).rejects.toThrow();
+    expect(pausedAudits(w)).toEqual([]);
   });
 });

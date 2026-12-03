@@ -34,8 +34,8 @@ export function slackBotScopes(input: { publicInvitations?: boolean; privateInvi
     ...(input.privateInvitations === true ? ["groups:write.invites"] : []),
   ];
 }
-/** The Events API subscriptions: mentions, and messages in public and private channels the bot is in. */
-export const SLACK_BOT_EVENTS: readonly string[] = ["app_mention", "message.channels", "message.groups"];
+/** The Events API subscriptions: mentions, messages in public and private channels the bot is in, and `channel_shared` (a channel already linked that is then shared with another company is paused until an owner or admin confirms it again). */
+export const SLACK_BOT_EVENTS: readonly string[] = ["app_mention", "channel_shared", "message.channels", "message.groups"];
 /** Sign in with Slack (OpenID Connect). */
 export const SLACK_USER_SCOPES: readonly string[] = ["email", "openid", "profile"];
 /** What developer sign-in needs of the bot token: users.info, users.lookupByEmail, conversations.members, and 25e's DMs. */

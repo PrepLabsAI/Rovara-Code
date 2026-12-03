@@ -42,6 +42,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.17": "ee1b9967814febf9bb74b010c3d6ea97fce37a705586c062749f28b5e7f504e3",
   // 1.18 (SHARED-SLACK): the code SLACK_CHANNEL_SHARED_CONFIRM (409), appended: a shared Slack channel is linked only with a company owner or admin's `confirmShared: true`. No row carries a schema or `webAppOnly` for it, so only the code list changes. Code first: an older client shows its generic refusal.
   "1.18": "436bdedcb3603932d72edd52b7ab72c4d2ea8553e8e2e19aa3ad7a1f9acf1eb1",
+  // 1.19 (SHARED-SLACK follow-up): one audit action joins the closed list, `slack.channel_paused` (a linked Slack channel that becomes shared is paused until an owner or admin confirms it again). It carries no schema or `webAppOnly`, so the digest is 1.18's, copied.
+  "1.19": "436bdedcb3603932d72edd52b7ab72c4d2ea8553e8e2e19aa3ad7a1f9acf1eb1",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

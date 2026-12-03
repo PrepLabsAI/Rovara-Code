@@ -3,6 +3,7 @@ import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
 import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slack-workspace-removal.js";
+import { slackChannelSharedOf, type SlackChannelSharedEvent } from "./slack-channel-shared.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { THREAD_INPUT_WORDS, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
@@ -82,10 +83,37 @@ async function answerRemoval(handOff: SlackWorkspaceRemovedHandOff | undefined, 
   return respond(200, { ok: true });
 }
 
+/** A binding as the ingress reads it: with what its link row says about sharing (`shared`: a shared channel's link; `paused`: held until an owner or admin confirms it again), and the company it was read for. */
+export type SlackBindingRead = SlackChannelBinding & { companyId?: string; shared?: true; paused?: true };
+
+/** Shared Slack channels: hands a verified `channel_shared` to the broker, which pauses a link that was not confirmed as shared; throws when the broker did not take it (Slack then retries). */
+export type SlackChannelSharedHandOff = (event: SlackChannelSharedEvent) => Promise<void>;
+
+/** The answer to a verified `channel_shared`. Without a hand-off (no broker here) it is ignored, as before. */
+async function answerChannelShared(handOff: SlackChannelSharedHandOff | undefined, event: SlackChannelSharedEvent, log: SlackIngressLog): Promise<HttpResponse> {
+  if (handOff === undefined) return ignore(log, "channel_shared_not_handled");
+  try { await handOff(event); }
+  catch (error) {
+    log("channel.shared_hand_off_failed", { errorName: errorName(error) });
+    return respond(500, { error: "channel_shared could not be handed on" });
+  }
+  log("channel.shared_handed_off", {});
+  return respond(200, { ok: true });
+}
+
+/** The events the broker alone acts on, handed to it after the signature check: a workspace removal and a channel that became shared. Undefined: the payload is neither. */
+async function answerBrokerEvent(handOffs: { workspaceRemoved?: SlackWorkspaceRemovedHandOff | undefined; channelShared?: SlackChannelSharedHandOff | undefined }, payload: Record<string, unknown>, log: SlackIngressLog): Promise<HttpResponse | undefined> {
+  const removal = slackWorkspaceRemovalOf(payload);
+  if (removal !== undefined) return answerRemoval(handOffs.workspaceRemoved, removal, log);
+  const sharing = slackChannelSharedOf(payload);
+  return sharing === undefined ? undefined : answerChannelShared(handOffs.channelShared, sharing, log);
+}
+
 export interface SlackIngressDependencies extends SlackCompanyDependencies {
   secrets: () => Promise<SlackSecrets>;
   workspaceRemoved?: SlackWorkspaceRemovedHandOff;
-  getBinding: (teamId: string, channelId: string) => Promise<SlackChannelBinding | undefined>;
+  channelShared?: SlackChannelSharedHandOff;
+  getBinding: (teamId: string, channelId: string) => Promise<SlackBindingRead | undefined>;
   claimEvent: (eventId: string, expiresAtSeconds: number) => Promise<boolean>;
   releaseEvent: (eventId: string) => Promise<void>;
   changePending: (threadSubject: string, delta: 1 | -1) => Promise<number>;
@@ -311,11 +339,13 @@ export function createSlackIngressHandler(dependencies: SlackIngressDependencies
       return respond(200, { challenge: typeof payload.challenge === "string" ? payload.challenge : "" });
     }
     if (payload.type !== "event_callback") return ignore(log, "not_event_callback");
-    const removal = slackWorkspaceRemovalOf(payload);
-    if (removal !== undefined) return answerRemoval(dependencies.workspaceRemoved, removal, log);
+    const handedOn = await answerBrokerEvent(dependencies, payload, log);
+    if (handedOn !== undefined) return handedOn;
 
     const mention = parseMention(payload);
     if ("reason" in mention) return refusedMention(dependencies, mention, log);
+    const held = await unnamedSpeakerHold(dependencies, mention, log);
+    if (held !== undefined) return held;
     return route(mention);
   };
 }
@@ -338,6 +368,7 @@ export function createSlackAdapterFront(deps: {
   /** The outsider's reply in a shared channel's thread (a plain post, seen by everyone in the channel). Absent: none is posted. */
   postMessage?: SlackIngressDependencies["postMessage"];
   workspaceRemoved?: SlackWorkspaceRemovedHandOff;
+  channelShared?: SlackChannelSharedHandOff;
 } & SlackCompanyDependencies) {
   const now = deps.now ?? Date.now;
   const log: SlackIngressLog = deps.log ?? (() => undefined);
@@ -357,8 +388,8 @@ export function createSlackAdapterFront(deps: {
     }
     if (payload.type === "url_verification") return respond(200, { challenge: typeof payload.challenge === "string" ? payload.challenge : "" });
     if (payload.type !== "event_callback") return ignore(log, "not_event_callback");
-    const removal = slackWorkspaceRemovalOf(payload);
-    if (removal !== undefined) return answerRemoval(deps.workspaceRemoved, removal, log);
+    const handedOn = await answerBrokerEvent(deps, payload, log);
+    if (handedOn !== undefined) return handedOn;
     const mention = parseMention(payload);
     if ("reason" in mention) return refusedMention(deps, mention, log);
     if (mention.kind === "message") {
@@ -449,6 +480,8 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     const binding = await dependencies.getBinding(thread.teamId, thread.channelId);
     if (binding === undefined) return notBound(mention);
     if (!await slackBindingInCompany(dependencies, thread.teamId, binding)) return ignore(log, "channel_not_bound");
+    // A link paused because its channel became shared after it was linked answers nothing, not even the not-bound notice, until an owner or admin confirms it again.
+    if (binding.paused === true) return ignore(log, "channel_paused");
     return route(mention, binding);
   }
   /**
@@ -1158,6 +1191,23 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
 }
 
+/** The reason a shared channel's event is not read when Slack names no workspace for its speaker. */
+export const SHARED_SPEAKER_UNKNOWN = "shared_channel_speaker_unknown";
+
+/**
+ * An event that names no workspace for its speaker (neither `user_team` nor `team`; older payload shapes omit both) is read as the company's own in an unshared channel, as before. In a channel whose link row
+ * is `shared` it fails closed: nobody can say the speaker is not from the other side, so nothing is read. The link row is read only for such an event. A read that fails is ignored like any company check.
+ */
+async function unnamedSpeakerHold(deps: SlackIngressDependencies, mention: SlackMention, log: SlackIngressLog): Promise<HttpResponse | undefined> {
+  if (mention.userTeamId !== undefined || deps.workspaces === undefined) return undefined;
+  // A workspace with no company is the router's to refuse, with its own reason (no token is read here).
+  try { await deps.workspaces.requireCompany(mention.thread.teamId); } catch { return undefined; }
+  try {
+    const binding = await deps.getBinding(mention.thread.teamId, mention.thread.channelId);
+    return binding?.shared === true ? ignore(log, SHARED_SPEAKER_UNKNOWN) : undefined;
+  } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
+}
+
 /** An event that is not read: ignored with its reason, except a typed mention from the other side of a shared channel, which is answered once (answerOutsiderMention). */
 function refusedMention(deps: SlackCompanyDependencies & { getBinding?: SlackIngressDependencies["getBinding"]; postMessage?: SlackIngressDependencies["postMessage"] }, refusal: SlackMentionRefusal, log: SlackIngressLog): Promise<HttpResponse> | HttpResponse {
   return refusal.outsider === undefined || deps.workspaces === undefined ? ignore(log, refusal.reason) : answerOutsiderMention({ ...deps, workspaces: deps.workspaces }, refusal.outsider, log);
@@ -1175,6 +1225,7 @@ async function answerOutsiderMention(deps: SlackCompanyDependencies & { workspac
   try {
     const binding = await deps.getBinding?.(thread.teamId, thread.channelId);
     if (binding === undefined || !await slackBindingInCompany(deps, thread.teamId, binding)) return ignore(log, "external_organization_user");
+    if (binding.paused === true) return ignore(log, "channel_paused");
     const text = await slackOutsiderNotice(deps, thread.teamId, thread.channelId, thread.threadTs);
     if (text === undefined) return ignore(log, "external_organization_user");
     await slackRequestWorkspace.run(checked.workspace, () => deps.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text }));
@@ -1194,6 +1245,8 @@ async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspac
   try {
     const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
     if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
+    if (binding.paused === true) return ignore(log, "channel_paused");
+    if (binding.shared === true && mention.userTeamId === undefined) return ignore(log, SHARED_SPEAKER_UNKNOWN);
     const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId, mention.userTeamId);
     if (person.kind === "outsider") return ignore(log, "external_organization_user");
     if (person.kind === "linked") return undefined;
@@ -1546,6 +1599,14 @@ function cachedSlackSecrets(): () => Promise<SlackSecrets> {
   };
 }
 
+/** A verified Slack event goes to the broker by a direct invoke (it already lets this Lambda invoke it): an answer 200 from the broker, or a throw (Slack then retries). */
+async function invokeBroker(lambda: Pick<LambdaClient, "send">, functionName: string, payload: object, failure: string): Promise<void> {
+  const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload)) }));
+  if (response.FunctionError !== undefined || response.Payload === undefined) throw new Error(failure);
+  const reply = JSON.parse(Buffer.from(response.Payload).toString("utf8")) as BrokerReply;
+  if (reply.statusCode !== 200) throw new Error(failure);
+}
+
 /** Guided onboarding PR 4: a verified removal goes to the broker by a direct invoke (it already lets this Lambda invoke it); none without a broker. */
 /** Exported for tests (L2-2 PR 18c): the cache is dropped only after the broker accepted the removal. */
 export function brokerWorkspaceRemoved(onRemoved?: (teamId: string) => void, lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { workspaceRemoved?: SlackWorkspaceRemovedHandOff } {
@@ -1553,19 +1614,23 @@ export function brokerWorkspaceRemoved(onRemoved?: (teamId: string) => void, lam
   if (functionName === undefined || functionName === "") return {};
   return {
     async workspaceRemoved(removal) {
-      const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(removal)) }));
-      if (response.FunctionError !== undefined || response.Payload === undefined) throw new Error("broker removal failed");
-      const reply = JSON.parse(Buffer.from(response.Payload).toString("utf8")) as BrokerReply;
-      if (reply.statusCode !== 200) throw new Error("broker removal failed");
+      await invokeBroker(lambda, functionName, removal, "broker removal failed");
       // L2-2 PR 18c: this process's cached token for the removed workspace goes at once (other processes' copies expire within five minutes).
       onRemoved?.(removal.teamId);
     },
   };
 }
 
+/** Shared Slack channels: a verified `channel_shared` goes to the broker the same way; none without a broker. Exported for tests. */
+export function brokerChannelShared(lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { channelShared?: SlackChannelSharedHandOff } {
+  const functionName = process.env.BROKER_FUNCTION_NAME;
+  if (functionName === undefined || functionName === "") return {};
+  return { channelShared: (event) => invokeBroker(lambda, functionName, event, "broker channel_shared failed") };
+}
+
 export function createAwsSlackIngressHandler(company: SlackCompanyDependencies = {}) {
   const secrets = cachedSlackSecrets();
-  return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved) });
+  return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved), ...brokerChannelShared() });
 }
 
 /** Slack's interactivity request URL path (spec 014): button presses, and 14d's Details view. */
@@ -1588,6 +1653,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
   return createSlackAdapterFront({
     ...company,
     ...brokerWorkspaceRemoved(company.onWorkspaceRemoved),
+    ...brokerChannelShared(),
     postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company), input),
     postMessage: async (input) => { await postSlackMessage(await slackCompanyToken(company), input); },
     secrets,

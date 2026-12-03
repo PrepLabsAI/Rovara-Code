@@ -169,9 +169,13 @@ Then configure the Slack app:
   request URL. The app-level `xapp-` token is no longer used and can be revoked.
 - Under **Event Subscriptions**, enable events and set the request URL to the `SlackEventsUrl`
   output. Slack verifies the URL immediately, which succeeds only after the secret is stored.
-- Subscribe to the bot events `app_mention`, `message.channels` and `message.groups`. The two
-  message events deliver replies in the thread of a task started in Slack, which are saved as input
-  for the task's next step; Rovara ignores, and does not store, any other channel message.
+- Subscribe to the bot events `app_mention`, `channel_shared`, `message.channels` and
+  `message.groups`. The two message events deliver replies in the thread of a task started in Slack,
+  which are saved as input for the task's next step; Rovara ignores, and does not store, any other
+  channel message. `channel_shared` tells Rovara that a channel it is linked to has just been shared
+  with another company: Rovara pauses that link (it answers nothing there) until a company owner or
+  admin confirms it again in Rovara. An existing app needs the event added under **Event
+  Subscriptions**, or its manifest updated; no reinstall is needed.
 - Bot token scopes: `app_mentions:read`, `channels:history`, `groups:history`, `chat:write` and
   `users:read` (`channels:history` and `groups:history` go with the message events). The manifest
   `agentx init` generates (`packages/cli/src/init/slack-app.ts`) lists every scope and event AgentX

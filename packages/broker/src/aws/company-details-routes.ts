@@ -54,8 +54,8 @@ async function liveMembership(ctx: CompanyDetailsContext, caller: DeveloperCalle
   return member.data;
 }
 
-/** The company's stored name; null where it has no record. A record that does not read, or names another company, is refused. */
-async function companyName(ctx: CompanyDetailsContext, companyId: string): Promise<string | null> {
+/** The company's stored name; null where it has no record. A record that does not read, or names another company, is refused. Also read for the outsider's reply in a shared Slack channel (broker-router.ts). */
+export async function companyRecordName(ctx: Pick<CompanyDetailsContext, "documentClient" | "signInTableName">, companyId: string): Promise<string | null> {
   const key = companyKey(companyId);
   const stored = (await ctx.documentClient.send(new GetCommand({ TableName: ctx.signInTableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> }).Item;
   if (stored === undefined) return null;
@@ -81,7 +81,7 @@ async function memberCount(ctx: CompanyDetailsContext, companyId: string): Promi
 
 async function viewOf(ctx: CompanyDetailsContext, member: z.infer<typeof Membership>): Promise<CompanyDetailsView> {
   try {
-    const [name, count] = await Promise.all([companyName(ctx, member.companyId), memberCount(ctx, member.companyId)]);
+    const [name, count] = await Promise.all([companyRecordName(ctx, member.companyId), memberCount(ctx, member.companyId)]);
     return { companyId: member.companyId, name, role: member.role, ...count };
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", COMPANY_DETAILS_UNAVAILABLE); }
 }

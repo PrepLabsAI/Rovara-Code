@@ -17,6 +17,9 @@
 //     confirm the answer is SLACK_CHANNEL_SHARED_CONFIRM; the link row then carries `shared`, `confirmedBy` and `confirmedAt`, and the audit event says so. Who may speak in it is decided elsewhere (the outsider rule, slack-person.ts).
 //   - The link row is the company's own row (ORG#<company>#SLACK_BINDING#<team> / CHANNEL#<channel>, channelBindingAttributes, updatedBy), written conditionally: absent, or already this project's
 //     (first wins; another project's link is never overwritten), in one transaction with the team-binding check and an audit row naming the person.
+//   - A channel that becomes shared AFTER it was linked (Slack's channel_shared, slack-channel-shared.ts) is paused unless it was already confirmed as shared: its row gets `pausedAt` (and `shared`), nothing
+//     is answered there (the binding readers hold it), an audit event `slack.channel_paused` records it, and the link read says `paused: true, pausedReason: "became_shared"`. An owner or admin's confirm
+//     (the same PUT with `confirmShared`) writes the row again without the pause.
 //   - Unlinking deletes only the link row (conditional on its project), exactly as the CLI's unbind: thread workspaces and records are untouched.
 import { change, companyEventStep } from "../events/company-events.js";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
@@ -138,14 +141,17 @@ export async function mayLinkProject(ctx: SlackChannelStore, linker: ChannelLink
   return grant !== undefined && roleMay(linker.role, "project.slack_channel", { name: project, role: grant.role });
 }
 
-interface TeamLink { channelId: string; projectName: string; shared?: true; confirmedBy?: string; confirmedAt?: string }
+interface TeamLink { channelId: string; projectName: string; shared?: true; confirmedBy?: string; confirmedAt?: string; paused?: true; pausedAt?: string }
 
 /** What a link row says about a shared channel: that it is one, who confirmed it (a person id) and when. A mark that does not read is left out (the link still reads; it just does not claim to be confirmed). */
-function sharedOfRow(item: Record<string, unknown>): Pick<TeamLink, "shared" | "confirmedBy" | "confirmedAt"> {
+function sharedOfRow(item: Record<string, unknown>): Pick<TeamLink, "shared" | "confirmedBy" | "confirmedAt" | "paused" | "pausedAt"> {
   if (item.shared !== true) return {};
   const confirmedBy = typeof item.confirmedBy === "string" && /^[a-f0-9]{64}$/u.test(item.confirmedBy) ? item.confirmedBy : undefined;
   const confirmedAt = typeof item.confirmedAt === "string" && z.iso.datetime().safeParse(item.confirmedAt).success ? item.confirmedAt : undefined;
-  return { shared: true, ...(confirmedBy === undefined ? {} : { confirmedBy }), ...(confirmedAt === undefined ? {} : { confirmedAt }) };
+  const pausedAt = typeof item.pausedAt === "string" && z.iso.datetime().safeParse(item.pausedAt).success ? item.pausedAt : undefined;
+  // A pause that does not read still pauses (the binding readers hold on any `pausedAt` text); it just has no time to show.
+  return { shared: true, ...(confirmedBy === undefined ? {} : { confirmedBy }), ...(confirmedAt === undefined ? {} : { confirmedAt }),
+    ...(typeof item.pausedAt === "string" ? { paused: true as const } : {}), ...(pausedAt === undefined ? {} : { pausedAt }) };
 }
 /** `{ shared: true }` for a shared channel, else nothing (an old client ignores the member). */
 const sharedFlag = (shared: boolean): { shared?: true } => (shared ? { shared: true } : {});
@@ -256,10 +262,12 @@ export async function linkChannel(ctx: SlackChannelContext, linker: ChannelLinke
   if (!parsedChannel.success) throw agentXError("CONFIG_INVALID", "a Slack channel id (C... or G...) is required");
   const channelId = parsedChannel.data;
   const teamId = await prepare(ctx, linker, project, expectedTeam);
-  let existing: string | undefined; let others: TeamLink[];
+  let existing: string | undefined; let others: TeamLink[]; let paused: boolean;
   try {
     existing = await channelLink(ctx, linker.companyId, teamId, channelId);
-    others = (await teamLinks(ctx, linker.companyId, teamId)).filter((link) => link.projectName === project && link.channelId !== channelId);
+    const links = await teamLinks(ctx, linker.companyId, teamId);
+    others = links.filter((link) => link.projectName === project && link.channelId !== channelId);
+    paused = links.some((link) => link.channelId === channelId && link.paused === true);
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE); }
   if (existing !== undefined && existing !== project) throw agentXError("SLACK_CHANNEL_TAKEN", CHANNEL_TAKEN);
   if (others.length > REPLACED_MAX) throw agentXError("CONFIG_INVALID", CHANNEL_TOO_MANY);
@@ -267,8 +275,8 @@ export async function linkChannel(ctx: SlackChannelContext, linker: ChannelLinke
   if (checked === "invite_needed") return { status: "invite_needed", teamId, channel: { id: channelId } };
   const channel = { id: checked.id, name: checked.name, isPrivate: checked.isPrivate };
   const shared = checked.isShared;
-  // A shared channel is written again with the confirm (who confirmed it, and when, is what the row says), even when it is this project's already.
-  if (existing === project && others.length === 0 && !shared) return { status: "linked", teamId, channel, alreadyLinked: true, replaced: [] };
+  // A shared channel is written again with the confirm (who confirmed it, and when, is what the row says), even when it is this project's already; so is a paused link, which the write ends.
+  if (existing === project && others.length === 0 && !shared && !paused) return { status: "linked", teamId, channel, alreadyLinked: true, replaced: [] };
   const at = new Date(ctx.now()).toISOString();
   const row = { ...slackChannelBindingKeyFor(linker.companyId, teamId, channelId),
     ...channelBindingAttributes({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId, projectName: project, updatedAt: at }), updatedBy: linker.personId,
@@ -379,6 +387,67 @@ export async function unlinkChannel(ctx: SlackChannelContext, linker: ChannelLin
   return "unlinked";
 }
 
+// ---- A linked channel that becomes shared ---------------------------------------------------------------------------------------------------------------------------
+
+export type SharedPauseOutcome = "paused" | "already_paused" | "confirmed" | "not_linked" | "not_ours";
+/** Why a link is paused: the channel was linked first and became shared after. */
+export const PAUSED_BECAME_SHARED = "became_shared";
+/** How often the pause is tried again when the link row changed between its read and its write (a re-link racing the event). */
+const PAUSE_ATTEMPTS = 3;
+const transactionCancelled = (error: unknown) => error instanceof Error && error.name === "TransactionCanceledException";
+type PauseContext = Pick<SlackChannelStore, "documentClient" | "tableName" | "now"> & { log: (entry: Record<string, unknown>) => void };
+
+/** The company that holds a Slack team (its workspace binding), when it is a named company. */
+async function companyOfTeam(ctx: PauseContext, teamId: string): Promise<string | undefined> {
+  const team = await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: teamKey(teamId), ConsistentRead: true })) as { Item?: unknown };
+  if (team.Item === undefined) return undefined;
+  const companyId = parseBinding(team.Item).companyId;
+  return namedCompany(companyId) === companyId ? companyId : undefined;
+}
+
+/** One channel's link row for the pause: what is decided from it, or an outcome that needs no write. An unreadable row throws. */
+async function pauseCandidate(ctx: PauseContext, companyId: string, teamId: string, channelId: string): Promise<{ outcome: SharedPauseOutcome } | { row: Record<string, unknown> & { updatedAt: string }; project: string }> {
+  const key = slackChannelBindingKeyFor(companyId, teamId, channelId);
+  const row = (await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> }).Item;
+  if (row === undefined) return { outcome: "not_linked" };
+  const project = AgentXNameSchema.safeParse(row.projectName);
+  if (row.pk !== key.pk || row.sk !== key.sk || !ownPartitionRow(row, companyId) || !project.success || row.teamId !== teamId || row.channelId !== channelId || typeof row.updatedAt !== "string") throw new Error("link");
+  const marks = sharedOfRow(row);
+  if (marks.confirmedBy !== undefined && marks.confirmedAt !== undefined) return { outcome: "confirmed" };
+  if (typeof row.pausedAt === "string") return { outcome: "already_paused" };
+  return { row: { ...row, updatedAt: row.updatedAt }, project: project.data };
+}
+
+/**
+ * Slack's `channel_shared` for a channel of the company's workspace. A link that is not already confirmed as shared (its row carries `shared` with who confirmed it and when) is paused: `pausedAt` on
+ * the row, in one transaction with the team check and an audit event (`slack.channel_paused`, actor Slack). The binding readers hold a paused link (no reply, no work), and the link read says so. A channel
+ * that is not linked, a team no company holds, a confirmed link and an already paused one change nothing. The row is read again when it changed under the write; a failure throws (Slack retries the event).
+ */
+export async function pauseUnconfirmedSharedLink(ctx: PauseContext, event: { teamId: string; channelId: string }): Promise<SharedPauseOutcome> {
+  const companyId = await companyOfTeam(ctx, event.teamId);
+  if (companyId === undefined) return "not_ours";
+  for (let attempt = 0; attempt < PAUSE_ATTEMPTS; attempt++) {
+    const candidate = await pauseCandidate(ctx, companyId, event.teamId, event.channelId);
+    if ("outcome" in candidate) return candidate.outcome;
+    const at = new Date(ctx.now()).toISOString();
+    try {
+      await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [
+        { ConditionCheck: { TableName: ctx.tableName, Key: teamKey(event.teamId), ConditionExpression: "companyId = :company", ExpressionAttributeValues: { ":company": companyId } } },
+        { Update: { TableName: ctx.tableName, Key: slackChannelBindingKeyFor(companyId, event.teamId, event.channelId), ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(pausedAt) AND updatedAt = :seen",
+          UpdateExpression: "SET #shared = :shared, pausedAt = :at, pausedReason = :reason", ExpressionAttributeNames: { "#shared": "shared" }, ExpressionAttributeValues: { ":shared": true, ":at": at, ":reason": PAUSED_BECAME_SHARED, ":seen": candidate.row.updatedAt } } },
+        companyEventStep(ctx.tableName, { action: "slack.channel_paused", company: companyId, at, system: "slack", project: candidate.project,
+          changes: [...change("team_id", event.teamId), ...change("channel_id", event.channelId), ...change("reason", PAUSED_BECAME_SHARED)] }),
+      ] }));
+    } catch (error) {
+      if (transactionCancelled(error) && attempt + 1 < PAUSE_ATTEMPTS) continue;
+      throw error;
+    }
+    companyLog(companyId, ctx.log)({ event: "slack.channel_paused", teamId: event.teamId, channelId: event.channelId, reason: PAUSED_BECAME_SHARED, actor: "slack" });
+    return "paused";
+  }
+  throw new Error("link changed");
+}
+
 // ---- The web routes -------------------------------------------------------------------------------------------------------------------------------------------------
 
 async function liveLinker(ctx: SlackChannelStore, caller: DeveloperCaller, companyId: string): Promise<ChannelLinker> {
@@ -440,8 +509,10 @@ async function displayNameOf(ctx: SlackChannelContext, personId: string): Promis
 /** One linked channel as a member reads it; a shared one says who confirmed it (their display name, when they have one) and when. */
 async function linkedChannelView(ctx: SlackChannelContext, link: TeamLink): Promise<Record<string, unknown>> {
   if (link.shared !== true) return { channelId: link.channelId };
+  // A link paused because its channel became shared after it was linked: nothing is answered there until an owner or admin confirms it again.
+  const pause = link.paused === true ? { paused: true, pausedReason: "became_shared", ...(link.pausedAt === undefined ? {} : { pausedAt: link.pausedAt }) } : {};
   const name = link.confirmedBy === undefined ? undefined : await displayNameOf(ctx, link.confirmedBy);
-  return { channelId: link.channelId, shared: true, ...(link.confirmedAt === undefined ? {} : { confirmedAt: link.confirmedAt }), ...(name === undefined ? {} : { confirmedByName: name }) };
+  return { channelId: link.channelId, shared: true, ...pause, ...(link.confirmedAt === undefined ? {} : { confirmedAt: link.confirmedAt }), ...(name === undefined ? {} : { confirmedByName: name }) };
 }
 
 /** Any member: the project's channel(s) in the company's workspace. */
