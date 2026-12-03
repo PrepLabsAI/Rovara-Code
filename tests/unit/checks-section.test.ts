@@ -35,10 +35,10 @@ describe("checksSection (FR-008)", () => {
       "",
       "No check that passed before this change fails now.",
       "",
-      "After the last task, AgentX reran the agent's own test commands:",
+      "After the last task, Rovara reran the agent's own test commands:",
       "- `pytest -k x`: unknown → passed, passing",
       "",
-      "At publish, AgentX reran the project's checks:",
+      "At publish, Rovara reran the project's checks:",
       "- `npm test`: passed → passed, passing",
     ].join("\n"));
   });
@@ -50,10 +50,10 @@ describe("checksSection (FR-008)", () => {
       "",
       "**This pull request is a draft: a check that passed before this change fails now.**",
       "",
-      "After the last task, AgentX reran the project's checks:",
+      "After the last task, Rovara reran the project's checks:",
       "- `npm test`: passed → failed, regression",
       "",
-      "At publish, AgentX reran the project's checks:",
+      "At publish, Rovara reran the project's checks:",
       "- `npm test`: passed → failed, regression (passed at preparation, fails now)",
       "",
       "### Output: `npm test` (after the last task)",
@@ -70,7 +70,7 @@ describe("checksSection (FR-008)", () => {
     ].join("\n"));
   });
 
-  // Ruling Y (C-1): AgentX cannot tell that a check the agent's own task found failing was not the agent's doing, so it
+  // Ruling Y (C-1): Rovara cannot tell that a check the agent's own task found failing was not the agent's doing, so it
   // is a draft; a project check that publish reran and found passing is left out (publish judges those itself).
   it("notes a check the task found already failing, and makes a draft", () => {
     const already = entry({ label: "make lint", before: "failed", after: "failed", class: "already_failing", output: "" });
@@ -80,7 +80,7 @@ describe("checksSection (FR-008)", () => {
       "",
       "**This pull request is a draft: a check still fails.**",
       "",
-      "After the last task, AgentX reran the project's checks:",
+      "After the last task, Rovara reran the project's checks:",
       "- `make lint`: failed → failed, already failing before this change",
       "",
       "### Output: `make lint` (after the last task)",
@@ -101,7 +101,7 @@ describe("checksSection (FR-008)", () => {
       "",
       "**This pull request is a draft: a check fails at publish.**",
       "",
-      "At publish, AgentX reran the project's checks:",
+      "At publish, Rovara reran the project's checks:",
       "- `make lint`: unknown → failed, fails now, with no earlier result",
       "",
       "### Output: `make lint` (at publish)",
@@ -126,7 +126,7 @@ describe("checksSection (FR-008)", () => {
       "",
       "**This pull request is a draft: a check that passed before this change fails now.**",
       "",
-      "After the last task, AgentX reran the project's checks:",
+      "After the last task, Rovara reran the project's checks:",
       "- `npm test`: passed → passed, passing",
       "- `npm run lint`: unknown → failed, fails now, with no earlier result",
       "- `npm run e2e`: failed → passed, fixed",
@@ -152,9 +152,9 @@ describe("checksSection (FR-008)", () => {
     expect(checksSection(undefined, report({ status: "not_verified", notVerifiedReason: "no_checks", source: "none" })))
       .toBe(`${head}After the last task: Not verified (no checks ran).`);
     expect(checksSection(undefined, report({ status: "not_verified", notVerifiedReason: "stopped", source: "none" })))
-      .toBe(`${head}After the last task: Not verified (the task stopped before AgentX could check it).`);
+      .toBe(`${head}After the last task: Not verified (the task stopped before Rovara could check it).`);
     expect(checksSection(undefined, report({ status: "not_verified", checks: [entry({ after: "not_run", class: "not_rerun" })] })))
-      .toBe(`${head}After the last task: Not verified. AgentX could not rerun the project's checks:\n- \`npm test\`: passed → not run, not rerun`);
+      .toBe(`${head}After the last task: Not verified. Rovara could not rerun the project's checks:\n- \`npm test\`: passed → not run, not rerun`);
   });
 
   // Ruling T: a task that ended without a report leaves a marker, never an older report.
@@ -169,7 +169,7 @@ describe("checksSection (FR-008)", () => {
       "",
       `After the last task: Not verified (${text}).`,
       "",
-      "At publish, AgentX reran the project's checks:",
+      "At publish, Rovara reran the project's checks:",
       "- `npm test`: passed → passed, passing",
     ].join("\n"));
     expect(checksMakeDraft([entry({})], marker)).toBe(false);
@@ -186,7 +186,7 @@ describe("checksSection (FR-008)", () => {
       "",
       `After the last task: Not verified (the task was ${reason}).`,
       "",
-      "At publish, AgentX reran the project's checks:",
+      "At publish, Rovara reran the project's checks:",
       "- `npm test`: passed → passed, passing",
     ].join("\n"));
     // A later task's report replaces the marker and clears the draft.
@@ -214,7 +214,7 @@ describe("checksSection (FR-008)", () => {
       "Still failing from earlier tasks:",
       "- `npm test`: regressed in the last task, passes at publish",
       "",
-      "At publish, AgentX reran the project's checks:",
+      "At publish, Rovara reran the project's checks:",
       "- `npm test`: passed → passed, passing",
     ].join("\n"));
   });
@@ -292,7 +292,7 @@ describe("checksSection (FR-008)", () => {
     expect(full.length).toBeGreaterThan(65_536);
     const capped = checksSection(checks, undefined, 30_000);
     expect(capped.length).toBeLessThanOrEqual(30_000);
-    expect(capped).toMatch(/_AgentX left out \d+ check outputs to keep this description within GitHub's limit\._$/);
+    expect(capped).toMatch(/_Rovara left out \d+ check outputs to keep this description within GitHub's limit\._$/);
     expect(capped.split("\n").filter((text) => text.startsWith("- "))).toHaveLength(64);
     const tight = checksSection(checks, undefined, 2_000);
     expect(tight.length).toBeLessThanOrEqual(2_000);

@@ -210,7 +210,7 @@ What wasn't tested:
 
 Result: Code failed.
 
-| Check | Command | Result |
+| Check | What it does | Result |
 | --- | --- | --- |
 | Type check | `npm run typecheck` | ❌ failed |
 | Package check 6 | `npm run check:6` | ❌ failed |

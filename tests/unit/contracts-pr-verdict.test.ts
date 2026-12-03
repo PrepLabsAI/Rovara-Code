@@ -173,6 +173,16 @@ describe("rule V2: proven means proven", () => {
     expect(v.lines.proven).toBe("No approved requirements to prove.");
     expect(v.drawers.requirements).toBeUndefined();
   });
+  it("a task with an approved plan whose requirements are not linked to checks never says there are no requirements (G1203-2)", () => {
+    const v = verdict({ requirements: undefined, planRecorded: true });
+    expect(v.lines.proven).toBe("The plan's requirements are not matched to individual checks. 4 of 4 checks passed.");
+    expect(v.lines.proven).not.toContain("No approved requirements");
+    expect(verdict({ requirements: undefined, planRecorded: true, checks: [pass("Lint"), { label: "Unit tests", status: "failed", reason: "check_failed" }] }).lines.proven).toContain("1 of 2 checks passed.");
+    expect(verdict({ requirements: undefined, planRecorded: true, checks: [pass("Lint")] }).lines.proven).toContain("1 of 1 check passed.");
+    expect(verdict({ requirements: undefined, planRecorded: true, checks: [] }).lines.proven).toBe("The plan's requirements are not matched to individual checks.");
+    // A real requirement table still wins over the flag.
+    expect(verdict({ requirements: [{ id: "R1", text: "a", result: "proven" }], planRecorded: true }).lines.proven).toBe("1 of 1 requirements proven.");
+  });
 });
 
 describe("rule V4: every service is named, and only the quiet fake is quiet", () => {
@@ -206,9 +216,12 @@ describe("rule V4: every service is named, and only the quiet fake is quiet", ()
     expect(item.lines).toContain("Stripe: approved 91 days before this pull request");
     expect(item.lines).toContain("Mailer: recorded 91 days before this pull request");
   });
-  it("no recorded dependency says so, never nothing", () => {
-    expect(verdict({ dependencies: undefined }).lines.testedAgainst).toBe("Rovara has no record of which services the checks used.");
-    expect(verdict({ dependencies: [] }).lines.testedAgainst).toBe("Rovara has no record of which services the checks used.");
+  it("no outside services on a clean run says so, and a missing record on checks that did not pass keeps its words (G1203-3)", () => {
+    expect(verdict({ dependencies: undefined }).lines.testedAgainst).toBe("No outside services needed.");
+    expect(verdict({ dependencies: [] }).lines.testedAgainst).toBe("No outside services needed.");
+    const failing = { testing: { result: "code_failed" as const, reasons: ["check_failed" as const] }, checks: [{ label: "Unit tests", status: "failed" as const, reason: "check_failed" as const }] };
+    expect(verdict({ ...failing, dependencies: undefined }).lines.testedAgainst).toBe("Rovara has no record of which services the checks used.");
+    expect(verdict({ ...failing, dependencies: [] }).lines.testedAgainst).toBe("No outside services needed.");
   });
 });
 

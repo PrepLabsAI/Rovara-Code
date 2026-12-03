@@ -192,7 +192,7 @@ describe("handing the pictures to the broker", () => {
     const progress: string[] = [];
     expect(await saveBrowserEvidence({ ...w.input(), sink: async (bytes) => { uploaded = bytes; }, progress: async (message) => { progress.push(message); } })).toBe(true);
     expect(decodeBrowserEvidenceUpload(uploaded!).routes[0]).toMatchObject({ route: "/checkout", status: "shown" });
-    expect(progress).toEqual(["AgentX took before and after screenshots of 1 changed page (visual evidence only)."]);
+    expect(progress).toEqual(["Rovara took before and after screenshots of 1 changed page (visual evidence only)."]);
   });
   it("uploads a run that did not happen too, so the pack can say why, and treats an upload the broker refuses as a progress line, never a failed round", async () => {
     const w = world({ changed: ["README.md"] });
@@ -201,7 +201,7 @@ describe("handing the pictures to the broker", () => {
     expect(decodeBrowserEvidenceUpload(uploaded!).notRun).toBe("no_changed_page");
     const progress: string[] = [];
     expect(await saveBrowserEvidence({ ...w.input(), sink: async () => { throw new Error("HTTP 500 at /secret/path"); }, progress: async (message) => { progress.push(message); } })).toBe(false);
-    expect(progress).toEqual(["AgentX could not keep the screenshots of the changed pages."]);
+    expect(progress).toEqual(["Rovara could not keep the screenshots of the changed pages."]);
     expect(await saveBrowserEvidence({ ...w.input(), sink: undefined, progress: async () => undefined })).toBe(false);
   });
   it("rethrows the faults that must stop the task", async () => {

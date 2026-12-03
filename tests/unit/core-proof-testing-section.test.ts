@@ -95,7 +95,7 @@ describe("the Testing view: one row per selected check, in order", () => {
 
 describe("the pull request's Testing section", () => {
   const many = (): TestingView => {
-    const checks = Array.from({ length: 40 }, (_, n) => ({ id: `c${String(n)}`, label: `Check number ${String(n)} @team #123`, command: command("run-all-the-things", ["--flag", "x".repeat(100)]) }));
+    const checks = Array.from({ length: 40 }, (_, n) => ({ id: `c${String(n)}`, label: `Check number ${String(n)} @team #123`, command: command("run-all-the-things", ["--flag", ...Array.from({ length: 12 }, () => "xxxxxxxxx")]) }));
     const rows = checks.map((entry, n) => (n === 39 ? check(entry.id, "FAILED", { neverStarted: true }) : check(entry.id, "PASS")));
     return view({ workflow: workflow({ stage: "VERIFY", checkPolicy: { required: checks, optional: [], selectedOptionalIds: [], proposed: [] }, ...results(...rows) }, "BLOCKED"), evidence: pack([{ checkId: "c0" }]), planned: { fullSuite: "pending" } });
   };
@@ -104,7 +104,7 @@ describe("the pull request's Testing section", () => {
     const lines = testingSectionLines(view({ planned: { fullSuite: "pending" } }), 0, ["- Tested on head commit 11111111"]);
     expect(lines[0]).toBe("## Testing — Partially verified");
     expect(lines[1]).toBe("Result: everything that ran passed; 1 check did not run yet.");
-    expect(lines).toContain("| Check | Command | Result |");
+    expect(lines).toContain("| Check | What it does | Result |");
     expect(lines.some((line) => line.includes("⏳ pending: the full suite has not finished yet"))).toBe(true);
     expect(lines).toContain("- Tested on head commit 11111111");
   });

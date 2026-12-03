@@ -33,7 +33,7 @@ describe("the pull request's checks section", () => {
   });
 
   it("a report with no label is exactly what it was (golden)", () => {
-    expect(checksSection([], report([entry()]))).toBe(["## Checks", "", "No check that passed before this change fails now.", "", "After the last task, AgentX reran the project's checks:", "- `npm test`: passed → passed, passing"].join("\n"));
+    expect(checksSection([], report([entry()]))).toBe(["## Checks", "", "No check that passed before this change fails now.", "", "After the last task, Rovara reran the project's checks:", "- `npm test`: passed → passed, passing"].join("\n"));
   });
 });
 

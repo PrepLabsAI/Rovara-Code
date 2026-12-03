@@ -294,11 +294,11 @@ export async function saveBrowserEvidence(input: BrowserEvidenceWorkInput & {
     await input.sink(encodeBrowserEvidenceUpload(captured));
     const shown = captured.routes.filter((row) => row.status === "shown").length;
     const clips = captured.routes.filter((row) => row.video !== undefined).length;
-    await input.progress(`${shown > 0 ? `AgentX took before and after screenshots of ${String(shown)} changed page${shown === 1 ? "" : "s"} (visual evidence only).` : "AgentX took no screenshots of the changed pages (see the evidence for why)."}${clips > 0 ? ` It kept a video of ${String(clips)} page${clips === 1 ? "" : "s"} that failed.` : ""}`).catch(() => undefined);
+    await input.progress(`${shown > 0 ? `Rovara took before and after screenshots of ${String(shown)} changed page${shown === 1 ? "" : "s"} (visual evidence only).` : "Rovara took no screenshots of the changed pages (see the evidence for why)."}${clips > 0 ? ` It kept a video of ${String(clips)} page${clips === 1 ? "" : "s"} that failed.` : ""}`).catch(() => undefined);
     return true;
   } catch (error) {
     if (isWorkspaceUnsafe(error)) throw error;
-    await input.progress("AgentX could not keep the screenshots of the changed pages.").catch(() => undefined);
+    await input.progress("Rovara could not keep the screenshots of the changed pages.").catch(() => undefined);
     return false;
   }
 }

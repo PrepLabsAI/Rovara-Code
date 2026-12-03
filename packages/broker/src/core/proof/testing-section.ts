@@ -9,13 +9,13 @@
 // The section's shrink order (`testingSectionLines(view, level)`, level 0..4): 0 every row in full; 1 commands cut to 60 characters; 2 and above the passed rows fold into one count line; 3 and above the other
 // commands are cut to 40. NEVER dropped at any level: the result line, and every blocked, failed, not-run, pending and already-failing row with its fixed reason.
 import {
-  E2E_PROJECT_CHECK_ID, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary,
+  E2E_PROJECT_CHECK_ID, TESTING_WHAT_MAX, builtinFileCheckOf, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary,
   workflowCheckResultBroken, workflowSelectedChecks,
   type AutoFixBudget, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingReason, type TestingRow, type TestingView, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
 import { classifyTestingResult, hasUnconfirmedFailingTest, type FullSuiteState, type KnownFailingEntry, type ResultWaiting } from "./verification-result.js";
-import { inertCodeLine, inertLine } from "./inert-text.js";
+import { atWordBoundary, inertCodeLine, inertLine } from "./inert-text.js";
 
 export interface TestingViewInput {
   workflow: WorkflowSnapshot;
@@ -37,7 +37,29 @@ export function plainText(text: string, max: number): string {
   return points.length <= max ? plain : `${points.slice(0, max - 1).join("")}…`;
 }
 
-const commandOf = (command: { executable: string; args: readonly string[] }): string => plainText([command.executable, ...command.args].join(" "), TESTING_COMMAND_MAX) || "command";
+/** The command as the row stores it: one plain line, cut at a word boundary (never in the middle of a word or a quoted line). */
+export const commandOf = (command: { executable: string; args: readonly string[] }): string => atWordBoundary(plainText([command.executable, ...command.args].join(" "), 10_000), TESTING_COMMAND_MAX) || "command";
+
+/** The longest text of a file check that its plain description quotes. */
+const WHAT_TEXT_MAX = 60;
+
+/**
+ * What a check does in plain words, for a command Rovara wrote itself (a built-in file check): "Looks for the text "..." in README.md". Undefined for any other command: it is the person's own, and the command is the plainest words there are.
+ * The text is cut at a word boundary. One plain line, like every stored row word.
+ */
+export function whatOf(command: { executable: string; args: readonly string[] }): string | undefined {
+  const builtin = builtinFileCheckOf(command);
+  if (builtin === undefined) return undefined;
+  const text = atWordBoundary(plainText(builtin.text, 10_000).replaceAll('"', "'"), WHAT_TEXT_MAX);
+  const path = plainText(builtin.path, 80);
+  return plainText(builtin.kind === "file-contains" ? `Looks for the text "${text}" in ${path}` : `Checks that the text "${text}" is not in ${path}`, TESTING_WHAT_MAX);
+}
+
+/** A row's `command` and `what` fields, from the check's command. */
+export function commandFieldsOf(command: { executable: string; args: readonly string[] }): { command: string; what?: string } {
+  const what = whatOf(command);
+  return { command: commandOf(command), ...(what === undefined ? {} : { what }) };
+}
 
 function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"]; reasons: readonly TestingReason[] }, evidence: EvidencePack | undefined): TestingRow[] {
   const { workflow } = input;
@@ -48,27 +70,27 @@ function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"
   for (const check of workflowSelectedChecks(workflow.checkPolicy)) {
     if (check.id === E2E_PROJECT_CHECK_ID) continue;
     const label = plainText(check.label, TESTING_LABEL_MAX) || check.id;
-    const command = commandOf(check.command);
+    const cmd = commandFieldsOf(check.command);
     const result = verification?.results.find((entry) => entry.checkId === check.id);
     const proof = evidence?.checks.find((entry) => entry.checkId === check.id);
     if (result === undefined) {
-      rows.push(outcome.result === "blocked_by_environment" && firstBlocked !== undefined ? { label, command, status: "blocked", reason: firstBlocked } : { label, command, status: "not_run", reason: "check_not_run" });
+      rows.push(outcome.result === "blocked_by_environment" && firstBlocked !== undefined ? { label, ...cmd, status: "blocked", reason: firstBlocked } : { label, ...cmd, status: "not_run", reason: "check_not_run" });
     } else if (result.status === "PASS") {
       const passed = proof?.tests?.passed;
-      rows.push({ label, command, status: "passed", ...(passed === undefined ? {} : { passedTests: passed }), ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) });
+      rows.push({ label, ...cmd, status: "passed", ...(passed === undefined ? {} : { passedTests: passed }), ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) });
     } else if (workflowCheckResultBroken(result) || result.neverStarted === true) {
-      rows.push({ label, command, status: "blocked", reason: result.neverStarted === true ? "check_could_not_start" : "check_command_broken" });
+      rows.push({ label, ...cmd, status: "blocked", reason: result.neverStarted === true ? "check_could_not_start" : "check_command_broken" });
     } else if (proof?.after === "timed_out") {
-      rows.push({ label, command, status: "blocked", reason: "timed_out" });
+      rows.push({ label, ...cmd, status: "blocked", reason: "timed_out" });
     } else if (proof?.after === "failed" && proof.class === "already_failing" && hasUnconfirmedFailingTest(proof, input.alreadyFailing)) {
       // Failed before, but with a failing test that was not failing before (or one the change added): the code's fault, however the old failure looks.
-      rows.push({ label, command, status: "failed", reason: "new_failing_test" });
+      rows.push({ label, ...cmd, status: "failed", reason: "new_failing_test" });
     } else if (proof?.after === "failed" && proof.class === "already_failing") {
-      rows.push(outcome.result === "partially_verified" ? { label, command, status: "known_failing", reason: "known_failing_only" } : { label, command, status: "blocked", reason: "fails_on_original_code" });
+      rows.push(outcome.result === "partially_verified" ? { label, ...cmd, status: "known_failing", reason: "known_failing_only" } : { label, ...cmd, status: "blocked", reason: "fails_on_original_code" });
     } else if (outcome.result === "blocked_by_environment") {
-      rows.push({ label, command, status: "blocked", reason: firstBlocked ?? "check_runner_failed" });
+      rows.push({ label, ...cmd, status: "blocked", reason: firstBlocked ?? "check_runner_failed" });
     } else {
-      rows.push({ label, command, status: "failed", ...(proof?.class === "regression" ? { reason: "check_failed" as const } : {}) });
+      rows.push({ label, ...cmd, status: "failed", ...(proof?.class === "regression" ? { reason: "check_failed" as const } : {}) });
     }
   }
   const fullSuite = input.planned?.fullSuite;
@@ -102,6 +124,27 @@ function rowResult(row: TestingRow): string {
   return `${ROW_MARK[row.status]} ${word}${row.reason === undefined ? "" : `: ${TESTING_REASON_TEXT[row.reason]}`}`;
 }
 
+/** The command, cut at a word boundary to `max` (never in the middle of a word), as a code span's text. */
+const commandCell = (command: string, max: number): string => cell(inertCodeLine(atWordBoundary(command, max), max));
+
+/**
+ * The table of checks: the check's name, what it does in plain words, and the result. A command Rovara wrote itself (a built-in file check) is said as what it does, never as its shell script; any other command is
+ * the person's own, shown as a code span. The exact command of a plain-worded row is in the collapsed drawer under the table (`exactCommandLines`).
+ */
+function checkTable(rows: readonly TestingRow[], labelMax: number, commandMax: number): string[] {
+  return ["| Check | What it does | Result |", "| --- | --- | --- |", ...rows.map((row) => {
+    const does = row.what === undefined ? `\`${commandCell(row.command, commandMax)}\`` : cell(inertLine(row.what, TESTING_WHAT_MAX));
+    return `| ${cell(inertLine(row.label, labelMax))} | ${does} | ${rowResult(row)} |`;
+  })];
+}
+
+/** The exact commands of the rows that are said in plain words, in a collapsed drawer. Left out from the third shrink level on: the plain words are the table's. */
+function exactCommandLines(rows: readonly TestingRow[], level: number): string[] {
+  const worded = rows.filter((row) => row.what !== undefined);
+  if (level >= 3 || worded.length === 0) return [];
+  return ["", "<details>", "<summary>Exact commands</summary>", "", ...worded.map((row) => `- ${cell(inertLine(row.label, 80))}: \`${commandCell(row.command, TESTING_COMMAND_MAX)}\``), "", "</details>"];
+}
+
 /**
  * L4-C: the table of a Checks drawer: one row per check, a row that is not a plain pass FIRST (a failed row is the first row), the plain passes after, then at level 2 and above the plain passes as one count line. The rows' words
  * are the section's (`rowResult`); a Rovara-made-mock pass is never folded into the plain count. Nothing is dropped at any level but plain passes.
@@ -114,7 +157,7 @@ export function testingTableLines(rows: readonly TestingRow[], level: number): s
   const commandMax = level >= 4 ? 30 : level === 3 ? 40 : level === 1 || level === 2 ? 60 : TESTING_COMMAND_MAX;
   const labelMax = level >= 4 ? 40 : level === 3 ? 60 : 80;
   const lines: string[] = [];
-  if (shown.length > 0) lines.push("| Check | Command | Result |", "| --- | --- | --- |", ...shown.map((row) => `| ${cell(inertLine(row.label, labelMax))} | \`${cell(inertCodeLine(row.command, commandMax))}\` | ${rowResult(row)} |`));
+  if (shown.length > 0) lines.push(...checkTable(shown, labelMax, commandMax), ...exactCommandLines(shown, level));
   const passed = rows.filter(plain);
   if (fold && passed.length > 0) {
     const tests = passed.reduce((sum, row) => sum + (row.passedTests ?? 0), 0);
@@ -143,8 +186,7 @@ export function testingSectionLines(view: TestingView, level: number, extra: rea
   const labelMax = level >= 4 ? 40 : level === 3 ? 60 : 80;
   const lines = [testingHeading(view), testingSummary(view)];
   if (shown.length > 0) {
-    lines.push("", "| Check | Command | Result |", "| --- | --- | --- |",
-      ...shown.map((row) => `| ${cell(inertLine(row.label, labelMax))} | \`${cell(inertCodeLine(row.command, commandMax))}\` | ${rowResult(row)} |`));
+    lines.push("", ...checkTable(shown, labelMax, commandMax), ...exactCommandLines(shown, level));
   }
   if (foldPassed && passed.length > 0) {
     const tests = passed.reduce((sum, row) => sum + (row.passedTests ?? 0), 0);

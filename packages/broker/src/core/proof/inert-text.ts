@@ -47,3 +47,36 @@ export function inertCodeLine(text: string, max: number): string {
   const points = Array.from(inert);
   return points.length <= max ? inert : `${points.slice(0, max - 1).join("")}…`;
 }
+
+/** The requester's name a plan's "Why" quote ends with ("(from Name)"), or the cut-off start of it ("(from Na..."). It is a person's name on a public page, so it never stays. */
+const REQUESTER_TAIL = /\s*\(from\s[^)]*\)?\s*$/iu;
+/** What a cut leaves at the end of a line: three dots or an ellipsis. */
+const CUT_MARK = /(?:\.{3}|\u2026)$/u;
+
+/**
+ * `text` cut to `max` code points at a word boundary and ended with "…" (a word is never cut in half); unchanged when it fits. A word longer than half of `max` is cut where it stands.
+ */
+export function atWordBoundary(text: string, max: number): string {
+  const points = Array.from(text);
+  if (points.length <= max) return text;
+  const room = points.slice(0, Math.max(0, max - 1));
+  const wholeWord = /\s/u.test(points[room.length] ?? "");
+  const space = room.findLastIndex((point) => /\s/u.test(point));
+  const kept = wholeWord || space < max / 2 ? room : room.slice(0, space);
+  return `${kept.join("").replace(/[\s,;:(-]+$/u, "")}\u2026`;
+}
+
+/**
+ * A plan summary line as the public pull request shows it: without the requester's name ("(from Name)", whole or cut off) and, when an earlier cut left a partial last word ("so it run..."), ended at the last whole word
+ * with "…". A line that needs neither is returned as it is.
+ */
+export function publicSummaryLine(text: string): string {
+  const unnamed = text.replace(REQUESTER_TAIL, "").trimEnd();
+  if (unnamed !== text.trimEnd()) return unnamed;
+  const cut = CUT_MARK.exec(text);
+  // Only a long line was cut by an earlier step (the plan's summary lines are cut at 160 characters); a short one that ends in dots is the writer's own.
+  if (cut === null || cut.index < 100) return text;
+  const before = text.slice(0, cut.index);
+  const whole = /\s$/u.test(before) ? before : before.replace(/\S*$/u, "");
+  return `${whole.trimEnd()}\u2026`;
+}
