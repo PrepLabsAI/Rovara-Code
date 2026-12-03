@@ -40,7 +40,19 @@ export interface TaskCost {
   /** How many usages were recorded, and how many of them no price covers (an unknown model): the total is then a floor, and the figure says so. */
   entries: number;
   unpricedEntries: number;
+  /** Of `unpricedEntries`, the calls counted at the unknown-call hold (PRICING-REVIEW-1202 B4), and what they were counted at. Present only when there are some; `micros` stays the priced floor. */
+  heldUnknownEntries?: number;
+  heldUnknownMicros?: number;
   updatedAt?: string;
+}
+
+/**
+ * What a task has spent as a CAP reads it: the priced floor plus what its unpriced calls were counted at (the unknown-call hold), an estimate and never a final figure. `unknown` when some unpriced entry is not
+ * covered by a hold (a marker, an unreadable report) or the currency is not dollars: the spend cannot be worked out. Unchanged for a task with no held calls.
+ */
+export function estimatedTaskSpend(cost: Pick<TaskCost, "micros" | "currency" | "unpricedEntries" | "heldUnknownEntries" | "heldUnknownMicros">): { micros: number; unknown: boolean; estimated: boolean } {
+  const held = cost.heldUnknownEntries ?? 0;
+  return { micros: cost.micros + (cost.heldUnknownMicros ?? 0), unknown: cost.unpricedEntries > held || (cost.currency !== undefined && cost.currency !== "USD"), estimated: held > 0 };
 }
 
 /** Explicit provisional accounting for engine fallbacks and calls with no recoverable usage. */
@@ -168,6 +180,7 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
           { op: "add", path: ["tokensInput"], amount: tokens.input }, { op: "add", path: ["tokensOutput"], amount: tokens.output },
           { op: "add", path: ["tokensCacheRead"], amount: tokens.cacheRead }, { op: "add", path: ["tokensCacheWrite"], amount: tokens.cacheWrite },
           { op: "add", path: ["revision"], amount: 1 }, { op: "add", path: ["entries"], amount: calls }, { op: "add", path: ["unpricedEntries"], amount: adds ? 0 : calls },
+          ...(heldUnknown > 0 ? [{ op: "add" as const, path: ["heldUnknownEntries"] as const, amount: heldUnknown }, { op: "add" as const, path: ["heldUnknownMicros"] as const, amount: heldMicros }] : []),
           ...(accounting === undefined ? [] : [{ op: "add" as const, path: ["provisionalCalls"] as const, amount: calls }]), { op: "set", path: ["updatedAt"], value: at.toISOString() },
         ],
         // The total's currency was read above: the update holds only while it is still what that read saw.
@@ -232,7 +245,7 @@ export function taskCostFromTotal(taskId: string, total: StoredDocument | undefi
     ...(typeof total["provisionalCalls"] === "number" ? { provisionalCalls: number("provisionalCalls") } : {}),
     taskId, currency: typeof total["currency"] === "string" ? total["currency"] : undefined, micros: number("micros"),
     tokens: { input: number("tokensInput"), output: number("tokensOutput"), cacheRead: number("tokensCacheRead"), cacheWrite: number("tokensCacheWrite") },
-    entries: number("entries"), unpricedEntries: number("unpricedEntries"), ...(typeof total["updatedAt"] === "string" ? { updatedAt: total["updatedAt"] } : {}),
+    entries: number("entries"), unpricedEntries: number("unpricedEntries"), ...(number("heldUnknownEntries") > 0 ? { heldUnknownEntries: number("heldUnknownEntries"), heldUnknownMicros: number("heldUnknownMicros") } : {}), ...(typeof total["updatedAt"] === "string" ? { updatedAt: total["updatedAt"] } : {}),
   };
 }
 
