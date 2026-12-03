@@ -1,6 +1,7 @@
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
 import { ROVARA_AI_PAUSED } from "./rovara-ai-stop.js";
 import { taskFiguresOf } from "./limits.js";
+import { withPriceRose } from "./price-rose-body.js";
 import { chargeValue, type ChargeReceiptV1 } from "./charge-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -864,6 +865,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   // The cap row a cap refusal is about, set just before it is answered (the reason code alone says "budget_exceeded" for every row).
   let refusedCap: MeterItem | undefined;
   let refusedReason: RefusedLogReason | undefined;
+  // PRICING-REVIEW-1202 PR2: the refusal is a price rise (the rate is above the run's signed ceiling): its body also says `error.reason: "price_rose"` (additive).
+  let priceRoseBody = false;
   // The provider's HTTP status, set only when the provider itself answered with an error (never its body).
   let refusedUpstream: number | undefined;
   const refusedLine = (type: string, status: number): RefusedLog => {
@@ -875,7 +878,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     refusedCode = type;
     if (head) { sink.destroy(); return; }
     head = true; sink.head(status, { ...JSON_HEADERS, ...extra });
-    await wait(sink.write(Buffer.from(JSON.stringify(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
+    await wait(sink.write(Buffer.from(JSON.stringify(withPriceRose(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures), priceRoseBody))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
     if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
@@ -943,7 +946,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const rovaraPurpose = route.purpose !== undefined && route.payer === "rovara";
     const PRICE_CHANGED = "AI source or price changed; pause this run for fresh authorization.";
     // The run-price refusal: the client sees the same 409 and words as ever; the log line also names the check that refused.
-    const priceRefused = async (reason: RunPriceRefusedReason, message: string = PRICE_CHANGED) => { refusedReason = reason; await respond(409, "run_price_authorization_required", message); };
+    const priceRefused = async (reason: RunPriceRefusedReason, message: string = PRICE_CHANGED) => { refusedReason = reason; priceRoseBody = reason === "rate_above_ceiling"; await respond(409, "run_price_authorization_required", message); };
     const rovaraWhy: RunPriceRefusedReason | undefined = !rovaraPurpose ? undefined : claims.runPrice === undefined ? "rovara_signed_price_missing" : price.estimated ? "price_estimated" : usageEstimated(price, { input: inputCeiling, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) ? "price_usage_estimated" : deps.chargeReceipts === undefined ? "receipts_unavailable" : route.meter.settleV2 === undefined ? "settlement_unavailable" : undefined;
     if (rovaraWhy !== undefined) { await priceRefused(rovaraWhy); return; }
     const customerBedrock = route.payer === "bedrock_byo";
