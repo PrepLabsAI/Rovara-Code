@@ -41,9 +41,10 @@ describe("a large install finishes", () => {
   it.each([
     ["npm's tarball store", ".agentx-pkgcache/npm/_cacache/content-v2/sha512/ab/cd"],
     ["a pnpm store", ".agentx-cache/xdg-data/pnpm/store/v3/files/ab"],
-    ["a .pnpm-store folder", "repo/.pnpm-store/v3/stuff"],
+    ["a .pnpm-store folder in the home caches", ".agentx-cache/xdg-data/.pnpm-store/v3/stuff"],
+    ["a pnpm store in node_modules", "repo/node_modules/.pnpm-store/v3/files/ab"],
     ["yarn 2+ archives", ".agentx-cache/yarn-berry/cache"],
-    ["a project's yarn 2+ cache", "repo/.yarn/cache"],
+    ["a yarn 2+ cache in the package cache", ".agentx-pkgcache/.yarn/cache"],
   ])("%s is opaque: not read, not counted", async (_name, folder) => {
     const root = await workspace();
     await fill(root, folder, 30, 10_000, (index) => `blob${String(index)}`);
@@ -87,8 +88,50 @@ describe("a large install finishes", () => {
     expect(isPackageStoreContent("/w/.agentx-pkgcache/npm/_cacache", "index-v5")).toBe(false);
     expect(isPackageStoreContent("/w/.agentx-pkgcache/npm", "_logs")).toBe(false);
     expect(isPackageStoreContent("/w/x/store/v3", "files")).toBe(true);
+    expect(isPackageStoreContent("/w/x/.pnpm-store/v10", "files")).toBe(true);
     expect(isPackageStoreContent("/w/x/store", "files")).toBe(false);
+    expect(isPackageStoreContent("/w/repo/public/v1", "files")).toBe(false);
+    expect(isPackageStoreContent("/w/repo/src/api/v2", "files")).toBe(false);
     expect(isPackageStoreContent("/w/repo", "cache")).toBe(false);
+  });
+});
+
+describe("package stores are skipped only inside node_modules and the cache roots", () => {
+  // MUTANT R1: the store rules apply in every folder of the workspace (the reviewer's look-alike repro, plus a committed yarn 2+ cache and a repository .pnpm-store).
+  it.each(["hot-only", "secrets"] as const)("%s: look-alike folders in the repository are read", async (mode) => {
+    for (const path of ["repo/public/v1/files/env.js", "repo/src/api/v2/files/config.json", "repo/.yarn/cache/pkg.zip", "repo/.pnpm-store/v3/x", "repo/vendor/_cacache/content-v2/blob", "repo/.yarn-tarball.tgz", "repo/yarn-berry/cache/x"]) {
+      const root = await workspace();
+      await put(join(root, path), `x${TOKEN}`);
+      expect(await scanner(undefined, mode).run(root), path).toBe(true);
+    }
+  });
+
+  // MUTANT R2: a cache root is not recognised (a store under .agentx-cache or .agentx-pkgcache is read and counted).
+  it("stores in the cache roots are still skipped", async () => {
+    for (const path of [".agentx-pkgcache/npm/_cacache/content-v2/a", ".agentx-cache/xdg-data/pnpm/store/v3/files/a", ".agentx-cache/yarn-berry/cache/a"]) {
+      const root = await workspace();
+      await put(join(root, path), `x${TOKEN}`);
+      expect(await scanner(undefined, "hot-only").run(root), path).toBe(false);
+    }
+  });
+
+  // MUTANT R4: store rules do not apply inside node_modules (a hot-named file inside a store there is read), or apply by name alone inside the cache roots.
+  it("inside node_modules a store is skipped, even a hot-named file in it; a look-alike name inside a cache root is read", async () => {
+    const root = await workspace();
+    await put(join(root, "repo/node_modules/.pnpm-store/v3/files/package.json"), `x${TOKEN}`);
+    expect(await scanner(undefined, "hot-only").run(root)).toBe(false);
+    for (const path of [".agentx-pkgcache/other/content-v2/a", ".agentx-cache/project/v1/files/a", ".agentx-pkgcache/mine/cache/a"]) {
+      const other = await workspace();
+      await put(join(other, path), `x${TOKEN}`);
+      expect(await scanner(undefined, "hot-only").run(other), path).toBe(true);
+    }
+  });
+
+  // MUTANT R3: a sibling that merely starts with a cache root's name counts as inside it.
+  it("a folder that only starts with a cache root's name is not a cache root", async () => {
+    const root = await workspace();
+    await put(join(root, ".agentx-pkgcache-copy/npm/_cacache/content-v2/a"), `x${TOKEN}`);
+    expect(await scanner(undefined, "hot-only").run(root)).toBe(true);
   });
 });
 

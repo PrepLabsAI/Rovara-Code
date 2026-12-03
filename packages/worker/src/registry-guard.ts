@@ -14,7 +14,8 @@
 //         yarn metadata and integrity, `.package-lock.json`, `*.log`, `.env*`): the places a package manager writes an address or a token, and where a script or a log leaves one by accident.
 //       * `"secrets"` (the project-secrets scan): the same hot files, PLUS everything under a `.cache` folder inside `node_modules`, at any depth, read fully (bundler and build caches inline env values: that is
 //         exactly the accidental persistence this scan exists for). `.cache` has its own limits (`cacheBytes`, `cacheFileBytes`).
-//       Both: package-store content is opaque registry content and is not read or entered (npm's `_cacache/content-v2` gzip blobs, the pnpm store's `files`, `.pnpm-store`, yarn 1's `.yarn-tarball.tgz`, yarn 2+'s
+//       Both: package-store content is opaque registry content and is not read or entered, but ONLY inside `node_modules` and the sandbox's cache roots (`.agentx-pkgcache`, `.agentx-cache`); a repository folder that
+//       merely looks like a store (`public/v1/files`, a committed `.yarn/cache`) is ordinary workspace and is read in every mode (npm's `_cacache/content-v2` gzip blobs, the pnpm store's `files`, `.pnpm-store`, yarn 1's `.yarn-tarball.tgz`, yarn 2+'s
 //       `cache` of archives; npm's `_cacache/index-v5` and `_logs` are ordinary files, read with the workspace). A package file that is not read does not count against the file or byte limits; the hot files
 //       and the `.cache` files have their own limits. A file with several hard links is read and counted once PER AREA (workspace, packages, cache), so which budget it is charged to never depends on the
 //       order the walk meets its paths.
@@ -28,10 +29,11 @@
 // no later attempt resumes it. The next attempt starts from a fresh clone. The log names the area that hit the limit (`workspace`, `packages` or `cache`), never a path.
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { REGISTRY_TOKEN_MIN_LENGTH, e2eSecretSpellings } from "@agentx/contracts";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
+import { PACKAGE_CACHE_DIRECTORY } from "./package-cache.js";
 
 export const ISSUED_TOKENS_PATH = ".agentx/registry-issued-tokens.json";
 /** Worker-private folders of the workspace root: never scanned (the worker's own state), never wiped with a tainted workspace. */
@@ -58,10 +60,14 @@ export function nextArea(mode: PackageAreas, area: ScanArea, folder: string): Sc
   return folder === "node_modules" ? "packages" : "workspace";
 }
 
-/** A folder or file that is opaque registry content (never read, never entered, never counted): npm's tarball store, the pnpm store, yarn 1's tarballs, yarn 2+'s archive cache. */
+/**
+ * A folder or file that is opaque registry content (never read, never entered, never counted): npm's tarball store, a pnpm store (`.pnpm-store/v<n>/files`, `store/v<n>/files`), yarn 1's tarballs, yarn 2+'s
+ * archive cache. Only ever asked inside `node_modules` and the sandbox's cache roots (see `inStoreRoot`): a repository folder that looks like one of these is ordinary workspace.
+ */
 export function isPackageStoreContent(parent: string, name: string): boolean {
   const parentName = basename(parent);
-  return (name === "content-v2" && parentName === "_cacache") || name === ".pnpm-store" || (name === "files" && /^v\d+$/.test(parentName)) || name === ".yarn-tarball.tgz" || (name === "cache" && (parentName === ".yarn" || parentName === "yarn-berry"));
+  const pnpmStore = name === "files" && /^v\d+$/.test(parentName) && [".pnpm-store", "store"].includes(basename(dirname(parent)));
+  return (name === "content-v2" && parentName === "_cacache") || name === ".pnpm-store" || pnpmStore || name === ".yarn-tarball.tgz" || (name === "cache" && (parentName === ".yarn" || parentName === "yarn-berry"));
 }
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -153,6 +159,9 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   const skipped = new Set([...PRIVATE_ROOT_FOLDERS.map((name) => join(root, name)), ...input.skip.map((path) => resolve(path))]);
   const limits = { ...SCAN_LIMITS, ...input.limits };
   const mode: PackageAreas = input.packageAreas ?? "full";
+  // The sandbox's cache roots (package cache, home caches): where package stores live outside node_modules. Anywhere else a folder that looks like a store is an ordinary one.
+  const storeRoots = [PACKAGE_CACHE_DIRECTORY, SANDBOX_CACHE_DIRECTORY].map((name) => join(root, name));
+  const inStoreRoot = (directory: string): boolean => storeRoots.some((cacheRoot) => directory === cacheRoot || directory.startsWith(`${cacheRoot}${sep}`));
   const started = Date.now();
   let files = 0;
   let bytes = 0;
@@ -214,7 +223,7 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
     if (skipped.has(path)) return false;
     // `.git/objects` holds compressed objects; a copy of a token appears in the working tree first.
     if (entry.name === "objects" && directory.endsWith(`${"/"}.git`)) return false;
-    if (mode !== "full" && isPackageStoreContent(directory, entry.name)) return false;
+    if (mode !== "full" && (area !== "workspace" || inStoreRoot(directory)) && isPackageStoreContent(directory, entry.name)) return false;
     const info = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable", area));
     if (info === undefined) return false;
     if (info.isDirectory()) return walk(path, nextArea(mode, area, entry.name));
