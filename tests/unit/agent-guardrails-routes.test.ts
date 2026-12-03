@@ -11,6 +11,8 @@ import { hostedAutonomy } from "../../packages/broker/src/core-host/reviewer-aut
 import { readGuardrailsWithRevision, writeGuardrails } from "../../packages/broker/src/core/agents/guardrails.js";
 import { COMPANY_A } from "../support/wiki-build-fixtures.js";
 
+type StoredItem = Parameters<ReturnType<typeof world>["store"]["put"]>[0]["item"];
+
 const COMPANY_B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 
 const T0 = Date.parse("2026-12-03T12:00:00.000Z");
@@ -113,14 +115,14 @@ describe("changing", () => {
     const w = world();
     // Stored as an earlier writer left it: the reader reads it (it lower-cases a label), but a writer that re-made the document would change these bytes.
     const raw = { ...DEFAULT_AGENT_GUARDRAILS, extraTriggerLabels: ["Deploy-*"], extraCommandWords: [" Ship "], maxAgentMonthlyUsd: 12 };
-    await w.store.put({ item: JSON.parse(JSON.stringify({ ...agentGuardrailsKey(COMPANY_A), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_A, guardrails: raw, revision: 3 })) });
+    await w.store.put({ item: JSON.parse(JSON.stringify({ ...agentGuardrailsKey(COMPANY_A), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_A, guardrails: raw, revision: 3 })) as StoredItem });
     expect((await w.call("PUT", save("suggest", 3))).body).toMatchObject({ maxAutonomy: "suggest", revision: 4 });
     expect(JSON.stringify((await w.store.get(agentGuardrailsKey(COMPANY_A)))?.["guardrails"])).toBe(JSON.stringify({ ...raw, maxAutonomy: "suggest" }));
   });
 
   it("is one company's: another company's document is never read or written", async () => {
     const w = world();
-    const other = JSON.parse(JSON.stringify({ ...agentGuardrailsKey(COMPANY_B), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_B, guardrails: { ...DEFAULT_AGENT_GUARDRAILS, maxAutonomy: "suggest" }, revision: 7 }));
+    const other = JSON.parse(JSON.stringify({ ...agentGuardrailsKey(COMPANY_B), entityType: "AGENT_GUARDRAILS", orgId: COMPANY_B, guardrails: { ...DEFAULT_AGENT_GUARDRAILS, maxAutonomy: "suggest" }, revision: 7 })) as StoredItem;
     await w.store.put({ item: other });
     expect((await w.call("GET", undefined, "member")).body).toEqual({ maxAutonomy: "prepare", revision: 0, canChange: false });
     expect((await w.call("PUT", save("run", 0))).body).toMatchObject({ maxAutonomy: "run", revision: 1 });
