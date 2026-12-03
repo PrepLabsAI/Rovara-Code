@@ -12,7 +12,7 @@
 import type { EndpointModelConfirm, EndpointTypedPrice } from "@preplabsai/rovara-gateway-client/endpoint-connection";
 import { OPENAI_AGENT_MODEL } from "@preplabsai/rovara-gateway-client/endpoint-connection";
 import { record } from "./model-gateway-token.js";
-import { FLAT_CEILING_MICROS_PER_MTOK } from "./price-constants.js";
+import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
 import { rateMicros } from "./price-classify.js";
 import { resolvePrice, typedResolvedPrice, UnknownPriceSource, validRate, type PriceSource, type ResolvedPrice } from "./price.js";
 import { maxEffectivePrice } from "./price-tiers.js";
@@ -165,7 +165,7 @@ async function catalogPrice(prices: PriceSource, ceiling: number | undefined, in
   return best;
 }
 /** The cautious rate of a model nothing knows: one safe high flat rate both ways ($100 per million by default), marked estimated, never a known price. */
-export const unknownPrice = (ceiling: number | undefined): ResolvedPrice => { const rate = validRate(ceiling) ? ceiling : FLAT_CEILING_MICROS_PER_MTOK; return { inputMicrosPerMTok: rate, outputMicrosPerMTok: rate, estimated: true }; };
+export const unknownPrice = (ceiling: number | undefined): ResolvedPrice => { const rate = unknownModelRate(undefined, ceiling); return { inputMicrosPerMTok: rate, outputMicrosPerMTok: rate, estimated: true }; };
 /** An admin-confirmed free model: the smallest rate a price can be (a price must be above zero), a known price; the gateway's reported cost still counts when larger. */
 const confirmedFree = (): ResolvedPrice => typedResolvedPrice({ inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 });
 

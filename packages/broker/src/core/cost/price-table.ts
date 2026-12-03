@@ -7,6 +7,7 @@
 // `model_not_priced` to a budgeted call, the per-step rule leaves it out of a run that has a limit, and the broker learns it as unusable the way it learns a model an account refused (`core/model-selection/usability.ts`).
 // A catalog price of zero is not a free model but a missing price (the catalog lists the free variants of an aggregator's models at 0), so it is unpriced too; only a provider's own table may say `free: true`.
 import { type ModelIdentifier, type ModelPrice, type ModelProviderAdapter } from "@agentx/contracts";
+import { costMicrosNearest, dearerRates, microsToUsd, usdToMicros } from "@preplabsai/rovara-gateway-client/pricing";
 
 /** The catalog's list prices for one model, in US dollars per million tokens. */
 export interface CatalogPrices { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -34,22 +35,21 @@ export interface ModelPricesOptions {
   catalog?: ((model: ModelIdentifier) => CatalogPrices | undefined) | undefined;
 }
 
-const MICROS = 1_000_000;
 const known = (value: number): boolean => Number.isFinite(value) && value > 0;
 
 /** A catalog price as the metering port reads it, or undefined when the catalog's figure is not a price (zero or missing: not known to be free). */
 export function catalogPriceOf(listed: CatalogPrices | undefined): ModelPrice | undefined {
   if (listed === undefined || !known(listed.input) || !known(listed.output)) return undefined;
-  const input = Math.round(listed.input * MICROS);
-  const output = Math.round(listed.output * MICROS);
+  const input = usdToMicros(listed.input);
+  const output = usdToMicros(listed.output);
   // A figure so small that it rounds to nothing is no price either: a budget would pass every call of it.
   if (input === 0 || output === 0) return undefined;
   return {
     inputMicrosPerMillionTokens: input,
     outputMicrosPerMillionTokens: output,
     // A cache price of 0 in the catalog is an absent one: without it the metering port counts cache tokens at the plain input price, which can only over-count, never hide spend.
-    ...(known(listed.cacheRead) ? { cacheReadMicrosPerMillionTokens: Math.round(listed.cacheRead * MICROS) } : {}),
-    ...(known(listed.cacheWrite) ? { cacheWriteMicrosPerMillionTokens: Math.round(listed.cacheWrite * MICROS) } : {}),
+    ...(known(listed.cacheRead) ? { cacheReadMicrosPerMillionTokens: usdToMicros(listed.cacheRead) } : {}),
+    ...(known(listed.cacheWrite) ? { cacheWriteMicrosPerMillionTokens: usdToMicros(listed.cacheWrite) } : {}),
   };
 }
 
@@ -58,14 +58,15 @@ const FREE_VARIANT_PROVIDER = "openrouter";
 const FREE_VARIANT_ID = /:free$/iu;
 const ZERO_PRICE: ModelPrice = { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 };
 
+/** A price as the shared pricing vocabulary reads it (micro-dollars per million tokens). */
+const ratesOfPrice = (price: ModelPrice) => ({ input: price.inputMicrosPerMillionTokens, output: price.outputMicrosPerMillionTokens, cacheRead: price.cacheReadMicrosPerMillionTokens, cacheWrite: price.cacheWriteMicrosPerMillionTokens });
+
 /** The dearer of two prices, component by component (a cache price a table lacks counts at its input price, as the metering port reads it). */
 function dearerOf(left: ModelPrice, right: ModelPrice): ModelPrice {
-  const input = Math.max(left.inputMicrosPerMillionTokens, right.inputMicrosPerMillionTokens);
+  const rates = dearerRates(ratesOfPrice(left), ratesOfPrice(right));
   return {
-    inputMicrosPerMillionTokens: input,
-    outputMicrosPerMillionTokens: Math.max(left.outputMicrosPerMillionTokens, right.outputMicrosPerMillionTokens),
-    cacheReadMicrosPerMillionTokens: Math.max(left.cacheReadMicrosPerMillionTokens ?? left.inputMicrosPerMillionTokens, right.cacheReadMicrosPerMillionTokens ?? right.inputMicrosPerMillionTokens),
-    cacheWriteMicrosPerMillionTokens: Math.max(left.cacheWriteMicrosPerMillionTokens ?? left.inputMicrosPerMillionTokens, right.cacheWriteMicrosPerMillionTokens ?? right.inputMicrosPerMillionTokens),
+    inputMicrosPerMillionTokens: rates.input, outputMicrosPerMillionTokens: rates.output,
+    cacheReadMicrosPerMillionTokens: rates.cacheRead, cacheWriteMicrosPerMillionTokens: rates.cacheWrite,
   };
 }
 
@@ -107,11 +108,7 @@ export function createModelPrices(options: ModelPricesOptions): ModelPrices {
 
 /** What a usage costs at a price, in millionths of the currency, rounded to the nearest. The cache prices fall back to the plain input price. */
 export function costMicrosOf(price: ModelPrice, tokens: { input: number; output: number; cacheRead: number; cacheWrite: number }): number {
-  const perMillion = tokens.input * price.inputMicrosPerMillionTokens
-    + tokens.output * price.outputMicrosPerMillionTokens
-    + tokens.cacheRead * (price.cacheReadMicrosPerMillionTokens ?? price.inputMicrosPerMillionTokens)
-    + tokens.cacheWrite * (price.cacheWriteMicrosPerMillionTokens ?? price.inputMicrosPerMillionTokens);
-  return Math.round(perMillion / MICROS);
+  return costMicrosNearest(tokens, ratesOfPrice(price));
 }
 
 /** The price per million tokens in dollars, for a place that shows or estimates in dollars (the picker, the second review's cap). Undefined: unpriced, or not in dollars. */
@@ -119,8 +116,8 @@ export function usdPerMillion(found: FoundPrice | undefined): CatalogPrices | un
   if (found === undefined || found.currency !== "USD") return undefined;
   const { price } = found;
   return {
-    input: price.inputMicrosPerMillionTokens / MICROS, output: price.outputMicrosPerMillionTokens / MICROS,
-    cacheRead: (price.cacheReadMicrosPerMillionTokens ?? price.inputMicrosPerMillionTokens) / MICROS,
-    cacheWrite: (price.cacheWriteMicrosPerMillionTokens ?? price.inputMicrosPerMillionTokens) / MICROS,
+    input: microsToUsd(price.inputMicrosPerMillionTokens), output: microsToUsd(price.outputMicrosPerMillionTokens),
+    cacheRead: microsToUsd(price.cacheReadMicrosPerMillionTokens ?? price.inputMicrosPerMillionTokens),
+    cacheWrite: microsToUsd(price.cacheWriteMicrosPerMillionTokens ?? price.inputMicrosPerMillionTokens),
   };
 }

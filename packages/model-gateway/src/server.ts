@@ -29,8 +29,8 @@ import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type Learn
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
 import { usageEstimated } from "./price-tiers.js";
-import { dearerPrice, resolvePrice, UnknownPriceSource, validRate, type PriceKind, type PriceSource } from "./price.js";
-import { FLAT_CEILING_MICROS_PER_MTOK } from "./price-constants.js";
+import { dearerPrice, resolvePrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
+import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
 import { gatewayCostBound } from "./gateway-cost.js";
 import { resolveEndpointPrice, type EndpointPricing } from "./endpoint-prices.js";
 import { AnswerScanner, addressEchoNeedles } from "./answer-scan.js";
@@ -657,7 +657,7 @@ const reportedFloorOf = (route: GatewayRoute): { reportedFloor?: true } => route
 function boundedGatewayCost(route: GatewayRoute, reported: number | undefined, usage: TokenUsage | undefined, reservationMicros: number, ceiling: number | undefined, log: (event: GatewayLogEvent) => void): number | undefined {
   if (route.reportedFloor !== true || reported === undefined) return reported;
   const tokens = validUsage(usage) ? usage.input + usage.output + usage.cacheRead + usage.cacheWrite : 0;
-  const bound = gatewayCostBound(reservationMicros, tokens, validRate(ceiling) ? ceiling : FLAT_CEILING_MICROS_PER_MTOK);
+  const bound = gatewayCostBound(reservationMicros, tokens, unknownModelRate(undefined, ceiling));
   if (reported <= bound) return reported;
   log({ event: "gateway_cost_clamped", reportedMicros: reported, boundMicros: bound });
   return bound;

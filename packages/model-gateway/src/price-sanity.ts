@@ -1,7 +1,8 @@
 import { whole } from "./model-gateway-token.js";
 import { maxPrice, maxEffectivePrice, samePrice as equal, lowerPrice as lower, completePrice, copyRates, uncertainComponents } from "./price-tiers.js";
 export { maxPrice } from "./price-tiers.js";
-import { CAUTION_FACTOR, FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
+import { FETCH_DEADLINE_MS, FLAT_CEILING_MICROS_PER_MTOK, MAX_ENTRIES_PER_SOURCE } from "./price-constants.js";
+import { unknownModelRate } from "@preplabsai/rovara-gateway-client/pricing";
 import { cautiousPrice, validPrice, validRate, type PriceSource, type Price, type PriceKind, type PriceOrigin, type ResolvedPrice } from "./price.js";
 import { identityKey, normalizedModel } from "./price-identity.js";
 import type { EffectiveIdentity, ModelFallback, ModelFloor, PriceEntry, PriceSnapshot } from "./price-snapshot.js";
@@ -205,8 +206,8 @@ export async function resolvePrice(source: PriceSource, provider: string, model:
     const price = await source.cautiousFor?.(provider, kind);
     if (validPrice(price, Number.MAX_SAFE_INTEGER)) return { ...price, estimated: true };
     const legacy = await source.dearestKnown?.(provider);
-    if (validRate(legacy)) { const rate = Math.ceil(legacy * CAUTION_FACTOR); return { inputMicrosPerMTok: rate, outputMicrosPerMTok: rate, estimated: true }; }
+    if (validRate(legacy)) { const rate = unknownModelRate(legacy); return { inputMicrosPerMTok: rate, outputMicrosPerMTok: rate, estimated: true }; }
   } catch { /* Keep the configured R3a fallback. */ }
-  const fallback = validRate(ceiling) ? ceiling : FLAT_CEILING_MICROS_PER_MTOK;
+  const fallback = unknownModelRate(undefined, ceiling);
   return { inputMicrosPerMTok: fallback, outputMicrosPerMTok: fallback, estimated: true };
 }
