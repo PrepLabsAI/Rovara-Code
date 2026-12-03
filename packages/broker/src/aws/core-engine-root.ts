@@ -24,6 +24,7 @@ import { gatewayRateQuoteReaderFromEnvironment } from "../core-host/gateway-quot
 import { startEstimates } from "../core/cost/start-estimates.js";
 import { hostedPreviewContext } from "../core-host/start-estimates.js";
 import { recordClosedRunUsage } from "../core/cost/run-usage.js";
+import { recordEstimateActual } from "../core/cost/estimate-actual.js";
 // Engine host (migration plan v3.2 lane E2, step 6): the core engine's composition root on the deployed BROKER. The dispatcher's half is aws/worker-machines/dispatcher-core.ts.
 //
 // One object per function container, built at module load, over the core host app (core-host/app.ts). The core engine has no switch (#1275). It wires:
@@ -1000,6 +1001,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         log({ component: "cost", event: "cost.run_recorded", outcome });
         try { await recordClosedRunUsage({ store }, task, closedAt); }
         catch (error) { log({ component: "cost", event: "cost.run_usage_not_recorded", error: error instanceof Error ? error.name : "unknown" }); throw error; }
+        // PRICING PR8: what the task was told versus what it cost, for the weekly accuracy report. Measurement only: a failure here never changes the close.
+        try { log({ component: "cost", event: "cost.estimate_actual", outcome: await recordEstimateActual({ store }, { companyId, taskId: task.taskId, endedAt: closedAt }) }); }
+        catch (error) { log({ component: "cost", event: "cost.estimate_actual_not_recorded", error: error instanceof Error ? error.name : "unknown" }); }
       },
       // L6a: a task started from Linear keeps the session binding available to merge tracking, within this company's store partition.
       sessionBindings: { read: (_orgId, sessionId) => sessionBindingsOf(registry.require("storage"), companyId, sessionId) },
