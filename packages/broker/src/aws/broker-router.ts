@@ -31,7 +31,7 @@ import { issueRuntimeInstallChallenge, registerRuntimeInstallation, type Runtime
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { isSlackChatGptCommandEvent, isSlackChatGptFinishEvent } from "./slack-chatgpt.js";
 import { handleSlackWorkspaceRemoved } from "./slack-company-install.js";
-import { answerSlackLinkNotice, isSlackLinkNoticeEvent } from "./slack-company-wiring.js";
+import { answerSlackLinkNotice, answerSlackOutsiderNotice, isSlackLinkNoticeEvent, isSlackOutsiderNoticeEvent } from "./slack-company-wiring.js";
 import { answerSlackTaskAction, isSlackTaskActionEvent } from "./slack-core-task-action.js";
 import { handleSlackRovara, isSlackRovaraEvent, SlackRovaraEventSchema, slackSignInUrlOf } from "./slack-rovara-command.js";
 import { createSlackWorkspaceBindings, isSlackWorkspaceOperatorEvent, SlackWorkspaceOperatorEventSchema } from "./slack-workspace-binding.js";
@@ -199,6 +199,7 @@ export async function dispatchCoreAndOperatorEvent(
 ): Promise<BrokerHttpResponse | undefined> {
   if (core !== undefined && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined)) return handleCoreEngineEvent(core, event, context, hooks.logStderr);
   if (dependencies.workspaces !== undefined && isSlackLinkNoticeEvent(event)) return json(await answerSlackLinkNotice(dependencies, event), "slack-link-notice");
+  if (dependencies.workspaces !== undefined && isSlackOutsiderNoticeEvent(event)) return json(await answerSlackOutsiderNotice(dependencies, event), "slack-outsider-notice");
   if (isAdminChangePressEvent(event)) return handleAdminChangePress();
   if (isSlackWorkspaceOperatorEvent(event)) return handleSlackWorkspaceOperator(dependencies, event);
   if (isSlackWorkspaceRemovedEvent(event)) return handleSlackWorkspaceRemovedEvent(dependencies, event);

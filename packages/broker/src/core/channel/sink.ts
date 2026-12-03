@@ -1,7 +1,8 @@
 // What an in-process channel adapter may hand the core (`ChannelInboundSink`, owner decision 58). The adapter is trusted by the config that named it to say what it heard, and NOT for who is speaking or what they may do: this sink
 // applies the same checks the channel API applies to a signed webhook adapter (spec 062 FR-021, FR-024, FR-030), so an adapter that runs in the process gets no shortcut.
 //
-//   message   the chat account and the conversation are of one tenant (an account of another workspace, such as a guest from a shared channel, gets nothing, not even a code); the space is bound to one of the adapter's projects; the
+//   message   the chat account and the conversation are of one tenant (an account of another workspace, such as a guest from a shared channel, gets no code and runs nothing; a typed message in a bound space is answered once
+//             per thread, for everyone to see, "Only <company> members can start work here."); the space is bound to one of the adapter's projects; the
 //             account is linked to a person (an unlinked one is told PRIVATELY, once an hour, how to link, and nothing runs); the adapter's own event id is used once; only then is the message given to the work seam, and acknowledged.
 //   decision  the same first four checks, then: the request is a card Rovara posted (`cards.ts`), in this conversation, still open, for this exact revision and content digest; the kind may be decided through this adapter (the kinds
 //             that ask for a sign-in never are: the answer points to the task page); only then is the decision given to the `decide` seam, which asks the approval gate. A click is a request, never an approval.
@@ -21,6 +22,9 @@ import { channelLinkFence, issueChannelLinkCode, linkedPerson } from "./links.js
 import { personIsServed, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 
 type Log = (entry: Record<string, unknown>) => void;
+
+/** How long an outsider's reply claim holds: one reply per thread. */
+const OUTSIDER_NOTICE_SECONDS = 30 * 24 * 3_600;
 
 /** How long an adapter's own event id is remembered, so a resend runs once. */
 const EVENT_DEDUPE_SECONDS = 24 * 3_600;
@@ -62,6 +66,8 @@ export interface ChannelSinkDeps {
    * runs nothing and says nothing, and no event claim is written. Absent: every linked person is served (Code's one company).
    */
   isMember?: ChannelMemberRule | undefined;
+  /** The company's name for the outsider's reply ("Only <name> members can start work here."); absent or undefined: "company". */
+  companyName?: ((orgId: OrgId) => Promise<string | undefined>) | undefined;
   now: () => number;
   work: ChannelWork;
   /** The words that tell a person how to finish linking their account, given the code (the surface that redeems it is the work seam's owner). */
@@ -126,6 +132,15 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
     }
   }
 
+  /** An outsider's message in a bound space: the fixed words, once per thread (a claim for 30 days). When the send fails the claim is freed, so the next mention is answered. */
+  async function tellOutsider(orgId: OrgId, conversation: ConversationRef, scope: DocumentKey[]): Promise<void> {
+    if (!(await claim(orgId, `OUTSIDER_NOTICE#${conversation.space}/${conversation.thread}`, OUTSIDER_NOTICE_SECONDS, scope))) return;
+    const name = await deps.companyName?.(orgId).catch(() => undefined);
+    const sent = await say(conversation, "progress", `Only ${name === undefined || name === "" ? "company" : name} members can start work here.`);
+    if (!sent) await deps.store.delete({ key: claimKey(orgId, `OUTSIDER_NOTICE#${conversation.space}/${conversation.thread}`) }).catch(() => undefined);
+    else scope.length = 0;
+  }
+
   /** Queued already: a failed acknowledgement must not fail the call, or the adapter's retry would run the message twice. */
   async function acknowledge(conversation: ConversationRef, inReplyTo: string): Promise<void> {
     const event = { version: 1 as const, id: channelEventId(), channel: deps.channel, conversation, createdAt: new Date(deps.now()).toISOString(), type: "ack", data: { inReplyTo } } as ChannelEvent;
@@ -136,15 +151,28 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
     }
   }
 
+  /**
+   * The company and the project of the space an item was said in; undefined when it must run nothing. An account of another workspace than the conversation's (a guest from a shared channel) gets no code and runs nothing:
+   * a decision of its is dropped without a word, and a message of its in a bound space is answered once per thread (`tellOutsider`).
+   */
+  async function place(kind: "message" | "decision", item: { conversation: ConversationRef; actor: ActorRef }, scope: DocumentKey[]): Promise<{ orgId: OrgId; projectName: string } | undefined> {
+    const outsider = item.actor.tenant !== item.conversation.tenant;
+    if (outsider) log({ event: "channel.refused", reason: "actor_tenant_mismatch" });
+    if (outsider && kind === "decision") return undefined;
+    const orgId = deps.companyOf === undefined ? deps.orgId : await deps.companyOf({ channel: deps.channel, tenant: item.conversation.tenant });
+    if (orgId === undefined) { if (!outsider) log({ event: "channel.refused", reason: "company_unknown" }); return undefined; }
+    const binding = await readChannelBinding({ store: deps.store, orgId }, { channel: item.conversation.channel, tenant: item.conversation.tenant, space: item.conversation.space }).catch(() => undefined);
+    if (binding === undefined || !deps.adapter.projects.includes(binding.projectName)) { if (!outsider) log({ event: "channel.refused", reason: "space_not_bound" }); return undefined; }
+    if (outsider) { await tellOutsider(orgId, item.conversation, scope); return undefined; }
+    return { orgId, projectName: binding.projectName };
+  }
+
   /** The checks both kinds share. Answers the company, the person and the project, or undefined when the item must run nothing. */
   async function admit(kind: "message" | "decision", item: { channel: string; eventId: string; conversation: ConversationRef; actor: ActorRef }, scope: DocumentKey[]): Promise<{ orgId: OrgId; personId: string; projectName: string; fence: readonly TransactItem[] } | undefined> {
     if (item.channel !== deps.channel || item.conversation.channel !== deps.channel || item.actor.channel !== deps.channel) { log({ event: "channel.refused", reason: "channel_mismatch" }); return undefined; }
-    // An account of another workspace than the conversation's (a guest from a shared channel) is told nothing and given no code.
-    if (item.actor.tenant !== item.conversation.tenant) { log({ event: "channel.refused", reason: "actor_tenant_mismatch" }); return undefined; }
-    const orgId = deps.companyOf === undefined ? deps.orgId : await deps.companyOf({ channel: deps.channel, tenant: item.conversation.tenant });
-    if (orgId === undefined) { log({ event: "channel.refused", reason: "company_unknown" }); return undefined; }
-    const binding = await readChannelBinding({ store: deps.store, orgId }, { channel: item.conversation.channel, tenant: item.conversation.tenant, space: item.conversation.space }).catch(() => undefined);
-    if (binding === undefined || !deps.adapter.projects.includes(binding.projectName)) { log({ event: "channel.refused", reason: "space_not_bound" }); return undefined; }
+    const placed = await place(kind, item, scope);
+    if (placed === undefined) return undefined;
+    const { orgId, projectName } = placed;
     const personId = await (deps.personOf?.(orgId, item.actor) ?? linkedPerson({ store: deps.store, orgId, now: deps.now }, item.actor));
     if (personId === undefined) {
       // One notice per person an hour. The code goes to that person alone: a code others can read is a code they can ask the owner to confirm. When the private send fails (the chat refused it, or could not show it to one person),
@@ -162,7 +190,7 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
     if (!(await claim(orgId, `EVENT#${kind}/${item.eventId}`, EVENT_DEDUPE_SECONDS, scope))) { log({ event: "channel.duplicate", kind }); return undefined; }
     // The person was read once, here: whatever is written for them carries this check, so an unlink that commits before the write wins.
     const fence = deps.personOf === undefined ? [channelLinkFence(orgId, item.actor, personId)] : [...(deps.fenceOf?.(orgId, item.actor, personId) ?? [])];
-    return { orgId, personId, projectName: binding.projectName, fence };
+    return { orgId, personId, projectName, fence };
   }
 
   const release = async (scope: DocumentKey[]): Promise<void> => {

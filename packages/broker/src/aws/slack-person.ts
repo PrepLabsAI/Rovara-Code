@@ -3,13 +3,26 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
 import { recordInCompany } from "./company-check.js";
 import { namedCompany } from "./company-layout.js";
-import { LINK_REQUIRED_INTERVAL_SECONDS, orgScoped, when, ChannelLinkSchema, OrgIdSchema, SlackUserIdSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { LINK_REQUIRED_INTERVAL_SECONDS, orgScoped, when, ChannelLinkSchema, OrgIdSchema, SlackChannelIdSchema, SlackUserIdSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
 import { linkedPerson, issueChannelLinkCode, previewChannelLinkCode, redeemChannelLinkCode } from "../core/channel/links.js";
 import { developerIdForSlackUser } from "./admin-actions.js";
 import type { CompanyMembershipReader } from "./company-check.js";
 import { SlackWorkspaceRefused, slackWorkspaceTeam, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
 
-export type SlackPerson = { kind: "linked"; companyId: string; personId: string; via: "signin" | "link" } | { kind: "unlinked"; companyId: string };
+/**
+ * `outsider`: the account belongs to another Slack workspace than the company's own (a person from the other side of a shared channel). Nothing is looked up for it: not a link, not a membership, not a link code. A caller
+ * that is not `linked` runs nothing; only `unlinked` is told how to link, an outsider is told nothing but the fixed "Only <company> members can start work here" (once per thread, slackOutsiderNotice).
+ */
+export type SlackPerson = { kind: "linked"; companyId: string; personId: string; via: "signin" | "link" } | { kind: "unlinked"; companyId: string } | { kind: "outsider"; companyId: string };
+
+/**
+ * The one outsider rule: an account is the company's own only when Slack names ITS workspace (`user_team` of an event, `user.team_id` of a press) and that is the conversation's workspace. A workspace that is not named is not
+ * the company's (fail closed), as one that differs from it is not. The channel's own team never stands in for the person's.
+ */
+export function isSlackOutsider(userTeamId: unknown, workspaceTeamId: unknown): boolean {
+  return typeof userTeamId !== "string" || typeof workspaceTeamId !== "string" || userTeamId === "" || userTeamId !== workspaceTeamId;
+}
 export interface SlackPersonDependencies {
   workspaces: Pick<SlackWorkspaceBindings, "requireCompany">;
   companies?: CompanyMembershipReader | undefined;
@@ -17,7 +30,14 @@ export interface SlackPersonDependencies {
   now?: () => number;
 }
 
-export function createSlackPersonResolver(deps: SlackPersonDependencies): (input: { teamId: string; userId: string }) => Promise<SlackPerson> {
+/** `userTeamId`: the person's own Slack workspace, where the caller has it (an event's `user_team`, a press's `user.team_id`); one that is not `teamId` makes the account an outsider before anything is read. */
+/** Who an account is when it is nobody the company knows: an outsider when Slack names another workspace as the speaker's own, else an account not linked yet. */
+const nobodyOf = (companyId: string, input: { teamId: string; userTeamId?: string }): SlackPerson =>
+  ({ kind: input.userTeamId !== undefined && isSlackOutsider(input.userTeamId, input.teamId) ? "outsider" : "unlinked", companyId });
+/** The membership reader for an account, or none: nothing is read for an outsider (no link, no membership and no code is looked up for one) nor when the host has no reader. */
+const readerFor = (deps: Pick<SlackPersonDependencies, "companies">, nobody: SlackPerson): CompanyMembershipReader | undefined => (nobody.kind === "outsider" ? undefined : deps.companies);
+
+export function createSlackPersonResolver(deps: SlackPersonDependencies): (input: { teamId: string; userId: string; userTeamId?: string }) => Promise<SlackPerson> {
   const now = deps.now ?? Date.now;
   return async function resolveSlackPerson(input): Promise<SlackPerson> {
     const started = now();
@@ -25,8 +45,9 @@ export function createSlackPersonResolver(deps: SlackPersonDependencies): (input
     let company: string;
     try { company = await deps.workspaces.requireCompany(input.teamId); } catch { throw new SlackWorkspaceRefused(); }
     if (!OrgIdSchema.safeParse(company).success || now() - started > 10_000) throw new SlackWorkspaceRefused();
-    const unlinked: SlackPerson = { kind: "unlinked", companyId: company };
-    if (deps.companies === undefined) return unlinked;
+    const unlinked = nobodyOf(company, input);
+    const companies = readerFor(deps, unlinked);
+    if (companies === undefined) return unlinked;
     try {
       const actor = { channel: "slack", tenant: input.teamId, userId: input.userId };
       // The core reader sees the exact validated row, once. Invalid existing links must not
@@ -42,14 +63,14 @@ export function createSlackPersonResolver(deps: SlackPersonDependencies): (input
       } } }, actor);
       if (now() - started > 10_000) return unlinked;
       const native = developerIdForSlackUser(input.userId);
-      const nativeCompany = await deps.companies.companyOf(native);
+      const nativeCompany = await companies.companyOf(native);
       if (now() - started > 10_000) return unlinked;
       // An absent native membership is normal for someone linked from web sign-in. A
       // present foreign/malformed membership is never silently replaced by a link.
       if (nativeCompany !== undefined && (!OrgIdSchema.safeParse(nativeCompany).success || nativeCompany !== company)) return unlinked;
       if (link !== undefined) {
         if (nativeCompany !== undefined && link !== native) return unlinked;
-        const member = link === native ? nativeCompany : await deps.companies.companyOf(link);
+        const member = link === native ? nativeCompany : await companies.companyOf(link);
         if (!OrgIdSchema.safeParse(member).success || member !== company || now() - started > 10_000) return unlinked;
         return { kind: "linked", companyId: company, personId: link, via: "link" };
       }
@@ -129,6 +150,8 @@ export interface SlackWorkspaceAccess extends SlackWorkspaceDelivery {
   linkUrl(code: string): string;
   /** L2-2 PR 18c: a consumer without State writes (the Slack Lambda, #126) asks the broker for the notice; the broker runs slackLinkNotice with its own store. */
   linkNotice?(teamId: string, userId: string): Promise<string | undefined>;
+  /** Shared channels: the same, for the once-per-thread "Only <company> members can start work here" an outsider's mention gets (`slackOutsiderNotice`). */
+  outsiderNotice?(teamId: string, channelId: string, threadTs: string): Promise<string | undefined>;
 }
 export interface SlackCompanyDependencies {
   workspaces?: SlackWorkspaceAccess;
@@ -142,9 +165,9 @@ export const SLACK_LINK_NOTICE = "link your account: Open in Rovara";
 export const slackRequestWorkspace = new AsyncLocalStorage<{ teamId: string; companyId: string; token: string }>();
 
 /** No caller identity is cached: queued work re-resolves links and membership on execution. */
-export async function slackCompanyPerson(deps: SlackCompanyDependencies, teamId: string, userId: string): Promise<SlackPerson> {
+export async function slackCompanyPerson(deps: SlackCompanyDependencies, teamId: string, userId: string, userTeamId?: string): Promise<SlackPerson> {
   if (deps.workspaces === undefined) throw new SlackWorkspaceRefused();
-  return createSlackPersonResolver({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, ...(deps.now === undefined ? {} : { now: deps.now }) })({ teamId, userId });
+  return createSlackPersonResolver({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, ...(deps.now === undefined ? {} : { now: deps.now }) })({ teamId, userId, ...(userTeamId === undefined ? {} : { userTeamId }) });
 }
 
 /** #1650: whether the team's company holds this project. With no Slack company wiring there is no company, so no project is anyone's. */
@@ -197,4 +220,32 @@ export async function slackLinkNotice(deps: SlackCompanyDependencies, teamId: st
   const codes = createSlackLinkCodes({ workspaces: deps.workspaces, store, now });
   const { code } = await codes.issue({ teamId, userId });
   return `${SLACK_LINK_NOTICE}: ${deps.workspaces.linkUrl(code)}`;
+}
+
+/** An outsider's mention in a thread is answered once; the claim lasts this long (a thread is quiet by then). */
+export const SLACK_OUTSIDER_NOTICE_SECONDS = 30 * 24 * 3_600;
+/** The fixed sentence an outsider is told: the workspace's name when the install recorded one, else "company". */
+export const slackOutsiderWords = (name: string | undefined): string => `Only ${name === undefined ? "company" : name} members can start work here.`;
+const THREAD_TS = /^[0-9]{6,12}\.[0-9]{3,8}$/u;
+
+/**
+ * A bounded, company-scoped claim for the outsider's reply: the words, once per thread, only in a channel this company has linked. Nothing but this one claim row is written (no event, queue, counter or
+ * task), and an unlinked channel, an unknown workspace or anything unreadable answers nothing.
+ */
+export async function slackOutsiderNotice(deps: SlackCompanyDependencies, teamId: string, channelId: string, threadTs: string): Promise<string | undefined> {
+  if (deps.workspaces === undefined || !slackWorkspaceTeam(teamId) || !SlackChannelIdSchema.safeParse(channelId).success || !THREAD_TS.test(threadTs)) throw new SlackWorkspaceRefused();
+  if (deps.workspaces.outsiderNotice !== undefined) return deps.workspaces.outsiderNotice(teamId, channelId, threadTs);
+  const now = deps.now ?? Date.now;
+  const company = await deps.workspaces.requireCompany(teamId);
+  if (!OrgIdSchema.safeParse(company).success) throw new SlackWorkspaceRefused();
+  const bindingKey = slackChannelBindingKeyFor(company, teamId, channelId);
+  const binding = await deps.workspaces.store.get(bindingKey);
+  if (binding === undefined || binding["teamId"] !== teamId || binding["channelId"] !== channelId) return undefined;
+  const seconds = Math.floor(now() / 1000);
+  const key = { pk: orgScoped(company, `CHANNEL_CLAIM#slack/OUTSIDER_NOTICE#${teamId}/${channelId}/${threadTs}`), sk: "CLAIM" };
+  const claim = await deps.workspaces.store.put({ item: { ...key, expiresAt: seconds + SLACK_OUTSIDER_NOTICE_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", seconds)) });
+  if (!claim.applied) return undefined;
+  const install = await deps.workspaces.store.get({ pk: `ORG#${company}#SLACK_INSTALL`, sk: "WORKSPACE" }).catch(() => undefined);
+  const name = install?.["teamName"];
+  return slackOutsiderWords(typeof name === "string" && name.length > 0 && name.length <= 80 ? name : undefined);
 }

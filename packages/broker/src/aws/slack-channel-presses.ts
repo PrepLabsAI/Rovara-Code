@@ -152,7 +152,8 @@ export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: 
     try {
       const team = action.actor.tenant;
       if (action.conversation !== undefined && action.conversation.tenant !== team) throw new SlackWorkspaceRefused();
-      const person = await slackCompanyPerson(deps, team, action.actor.userId);
+      const person = await slackCompanyPerson(deps, action.conversation?.tenant ?? team, action.actor.userId, team);
+      if (person.kind === "outsider") throw new SlackWorkspaceRefused();
       if (person.kind !== "linked") return refuse(SLACK_LINK_NOTICE);
       if (slackActionClass(action.actionId) !== "member") return refuse(SLACK_WEB_SIGNIN_NOTICE);
       if (context.projectName === undefined || !await slackCompanyProject(deps, team, context.projectName)) throw new SlackWorkspaceRefused();

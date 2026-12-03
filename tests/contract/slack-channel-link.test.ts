@@ -9,10 +9,10 @@ import { companyMembershipFromDynamo, membershipKey } from "../../packages/broke
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
 import { handleSlackInstallRequest, slackInstallSecretsFromSecretsManager, slackInstallThroughLambda } from "../../packages/broker/src/aws/slack-install-identity.js";
 import {
-  CHANNEL_ARCHIVED, CHANNEL_INVITE, CHANNEL_LINK_NOT_ALLOWED, CHANNEL_NO_TOKEN, CHANNEL_NOT_CONNECTED, CHANNEL_SHARED, CHANNEL_TAKEN, type SlackChannelWiring,
+  CHANNEL_ARCHIVED, CHANNEL_INVITE, CHANNEL_LINK_NOT_ALLOWED, CHANNEL_NO_TOKEN, CHANNEL_NOT_CONNECTED, CHANNEL_SHARED_ADMIN_ONLY, CHANNEL_SHARED_CONFIRM, CHANNEL_TAKEN, type SlackChannelWiring,
 } from "../../packages/broker/src/aws/slack-channel-link.js";
 import {
-  handleSlackRovara, ROVARA_CHANGED, ROVARA_EXPIRED, ROVARA_INVITE, ROVARA_NO_PROJECTS, ROVARA_NOT_ALLOWED, ROVARA_PROJECT_NOT_FOUND, ROVARA_SIGN_IN_FIRST, rovaraActionKey,
+  handleSlackRovara, ROVARA_CHANGED, ROVARA_EXPIRED, ROVARA_INVITE, ROVARA_NO_PROJECTS, ROVARA_NOT_ALLOWED, ROVARA_PROJECT_NOT_FOUND, ROVARA_SHARED_IN_WEB, ROVARA_SIGN_IN_FIRST, rovaraActionKey,
   slackSignInPerson, slackSignInUrlOf, SlackRovaraEventSchema, type SlackRovaraContext,
 } from "../../packages/broker/src/aws/slack-rovara-command.js";
 import { createRovaraFront, isSlackResponseUrl, ROVARA_LINK_ACTION, ROVARA_UNLINK_ACTION, rovaraRequestOf, runRovaraHandOff, type RovaraHandOff } from "../../packages/broker/src/aws/slack-rovara-front.js";
@@ -75,7 +75,9 @@ function fakeSlack() {
     return json({ ok: false, error: "unknown_method" });
   });
   const invite = (channelId: string) => { for (const channel of workspaces[tokenOf("acme")]!) if (channel.id === channelId) channel.is_member = true; };
-  return { fetch, calls, control, invite };
+  /** Slack Connect: the channel now has another company's people in it. */
+  const share = (channelId: string) => { for (const channel of workspaces[tokenOf("acme")]!) if (channel.id === channelId) channel.is_ext_shared = true; };
+  return { fetch, calls, control, invite, share };
 }
 
 function fakeSecrets(initial: Record<string, string>) {
@@ -278,9 +280,8 @@ describe("web: link a project's channel", () => {
     expect(w.linkRow(ACME, "C0BOTIN")).toBeUndefined();
   });
 
-  it("refuses shared and archived channels, and a company with no connected workspace or no token", async () => {
+  it("refuses archived channels, and a company with no connected workspace or no token (a shared channel needs the confirm, below)", async () => {
     const w = world();
-    expect(await w.link(w.adminA, "web", "C0SHARED")).toMatchObject({ status: 409, body: { error: { code: "SLACK_CHANNEL_REFUSED", message: CHANNEL_SHARED } } });
     expect(await w.link(w.adminA, "web", "C0OLD")).toMatchObject({ status: 409, body: { error: { message: CHANNEL_ARCHIVED } } });
     expect(await w.link(w.adminC, "cee-app", "C0GENERAL")).toMatchObject({ status: 409, body: { error: { code: "SLACK_NOT_CONNECTED", message: CHANNEL_NOT_CONNECTED } } });
     w.db.set({ ...companyInstallKey(A), entityType: "SLACK_COMPANY_WORKSPACE", companyId: A, teamId: ACME, status: "disconnected", connectedAt: TIME, connectedBy: "a".repeat(64) });
@@ -351,6 +352,9 @@ describe("web: read, unlink and the picker", () => {
       { id: "C0GENERAL", name: "general", isPrivate: false },
       { id: "C0BOTIN", name: "builds", isPrivate: false, linked: true, linkedProject: "api" },
       { id: "G0BOTPRIV", name: "core-team", isPrivate: true },
+      // Shared channels are offered too, marked (an old client ignores the member).
+      { id: "C0SHARED", name: "with-partner", isPrivate: false, shared: true },
+      { id: "C0CTX", name: "partner-context", isPrivate: false, shared: true },
     ] });
     expect(w.slack.calls).toEqual(["conversations.list acme"]);
     await w.call(w.adminA, "GET", "/v1/dev/company/slack/channels?project=web&cursor=dGVhbTpDMEJPVElO");
@@ -568,5 +572,102 @@ describe("/rovara in Slack", () => {
     expect(posted).toEqual([{ response_type: "ephemeral", replace_original: false, text: "Rovara couldn't take that just now; try again." }]);
     await runRovaraHandOff({ invokeBroker: async () => ({ statusCode: 200, body: "{}" }), post: async () => { throw new Error("x"); } },
       { source: "agentx.slack-rovara-handoff", responseUrl: "https://evil.test/", event: { source: "agentx.slack-rovara", kind: "command", teamId: ACME, userId: "U0ADA", channelId: "C0GENERAL", text: "link" } });
+  });
+});
+
+describe("shared channels: linked only with a company owner or admin's confirm", () => {
+  const confirm = (w: ReturnType<typeof world>, who: { personId: string }, project: string, channelId: string, extra: Record<string, unknown> = { confirmShared: true }) =>
+    w.call(who, "PUT", `/v1/dev/company/slack/projects/${project}/channel`, { channelId, ...extra });
+  const noRows = (w: ReturnType<typeof world>) => expect(w.db.find((item) => String(item.pk).includes("SLACK_BINDING#"))).toEqual([]);
+
+  it("the picker marks a shared channel; a private shared one is listed only while the bot is in it", async () => {
+    const w = world();
+    w.slack.share("G0PRIV"); w.slack.share("G0BOTPRIV");
+    const channels = (await w.call(w.adminA, "GET", "/v1/dev/company/slack/channels?project=web")).body.channels;
+    expect(channels.filter((channel) => channel.shared === true).map((channel) => channel.id).sort()).toEqual(["C0CTX", "C0SHARED", "G0BOTPRIV"]);
+    expect(channels.map((channel) => channel.id)).not.toContain("G0PRIV");
+    expect(channels.find((channel) => channel.id === "C0GENERAL")).not.toHaveProperty("shared");
+  });
+
+  it("without confirmShared it is refused with the new code and its words; nothing is joined or written", async () => {
+    const w = world();
+    const answer = await w.link(w.adminA, "web", "C0SHARED");
+    expect(answer).toMatchObject({ status: 409, body: { error: { code: "SLACK_CHANNEL_SHARED_CONFIRM", message: CHANNEL_SHARED_CONFIRM } } });
+    expect(CHANNEL_SHARED_CONFIRM).toBe("This channel is shared with people outside your company. They can read Rovara's replies here. Confirm to link it.");
+    expect(await confirm(w, w.adminA, "web", "C0SHARED", { confirmShared: false })).toMatchObject({ status: 409, body: { error: { code: "SLACK_CHANNEL_SHARED_CONFIRM" } } });
+    // A public shared channel the bot isn't in is not joined before the confirm either.
+    w.slack.share("C0GENERAL");
+    expect((await w.link(w.adminA, "web", "C0GENERAL")).body.error.code).toBe("SLACK_CHANNEL_SHARED_CONFIRM");
+    expect(w.slack.calls.filter((line) => line.startsWith("conversations.join"))).toEqual([]);
+    noRows(w);
+    expect(w.audits(A)).toEqual([]);
+    // The check route is the same.
+    expect((await w.call(w.adminA, "POST", "/v1/dev/company/slack/projects/web/channel/check", { channelId: "C0SHARED" })).body.error.code).toBe("SLACK_CHANNEL_SHARED_CONFIRM");
+  });
+
+  it("an owner or admin who confirms links it: the row and the audit event say who confirmed, and the answer says shared", async () => {
+    const w = world();
+    const answer = await confirm(w, w.adminA, "web", "C0SHARED");
+    expect(answer.body).toMatchObject({ status: "linked", workspace: { teamId: ACME }, channel: { id: "C0SHARED", name: "with-partner" }, alreadyLinked: false, shared: true });
+    expect(w.linkRow(ACME, "C0SHARED")).toMatchObject({ projectName: "web", shared: true, confirmedBy: w.adminA.personId, confirmedAt: TIME, updatedBy: w.adminA.personId });
+    const [event] = w.audits(A);
+    expect(event).toMatchObject({ action: "slack.channel_linked", actor: { id: w.adminA.personId, type: "person" } });
+    expect(event).toMatchObject({ scope: { project: "web" } });
+    expect(event!.changes).toEqual(expect.arrayContaining([{ key: "channel_id", after: "C0SHARED" }, { key: "shared", after: true }, { key: "confirmed_by", after: w.adminA.personId }]));
+    // The check route takes the same body.
+    const other = world();
+    expect((await other.call(other.adminA, "POST", "/v1/dev/company/slack/projects/api/channel/check", { channelId: "C0CTX", confirmShared: true })).body).toMatchObject({ status: "linked", shared: true });
+    // An unlinked ordinary channel keeps no shared marks, whatever the body says.
+    const plain = world();
+    expect((await confirm(plain, plain.adminA, "web", "C0BOTIN")).body).not.toHaveProperty("shared");
+    expect(plain.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("shared");
+    expect(plain.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("confirmedBy");
+    expect(plain.audits(A)[0]!.changes).not.toEqual(expect.arrayContaining([{ key: "shared", after: true }]));
+  });
+
+  it("a project admin alone may not link a shared channel, with or without the confirm; a member is refused as always", async () => {
+    const w = world();
+    expect(await confirm(w, w.apiAdminA, "api", "C0SHARED")).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: CHANNEL_SHARED_ADMIN_ONLY } } });
+    expect(await w.link(w.apiAdminA, "api", "C0SHARED")).toMatchObject({ status: 403, body: { error: { message: CHANNEL_SHARED_ADMIN_ONLY } } });
+    expect(await confirm(w, w.memberA, "web", "C0SHARED")).toMatchObject({ status: 403, body: { error: { message: CHANNEL_LINK_NOT_ALLOWED } } });
+    noRows(w);
+    // The same project admin links an ordinary channel of their project as before.
+    expect((await w.link(w.apiAdminA, "api", "C0BOTIN")).body).toMatchObject({ status: "linked" });
+  });
+
+  it("the linked view says shared, who confirmed and when; unlink works as today", async () => {
+    const w = world();
+    await confirm(w, w.adminA, "web", "C0SHARED");
+    expect((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body).toMatchObject({ channels: [{ channelId: "C0SHARED", shared: true, confirmedAt: TIME, confirmedByName: "U0ADA" }] });
+    expect((await w.call(w.adminA, "GET", "/v1/dev/company/slack/channels?project=web")).body.channels.find((channel) => channel.id === "C0SHARED")).toMatchObject({ shared: true, linked: true, linkedProject: "web" });
+    expect((await w.call(w.adminA, "DELETE", "/v1/dev/company/slack/projects/web/channel")).body).toMatchObject({ status: "unlinked", channels: ["C0SHARED"] });
+    expect(w.linkRow(ACME, "C0SHARED")).toBeUndefined();
+    // An ordinary link reads exactly as before.
+    await w.link(w.adminA, "web", "C0BOTIN");
+    expect((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body.channels).toEqual([{ channelId: "C0BOTIN" }]);
+  });
+
+  it("/rovara link in a shared channel says to link it in Rovara and mints nothing; status and unlink work as today", async () => {
+    const w = world();
+    for (const text of ["link", "link web"]) {
+      const reply = await w.slash(w.adminA, text, "C0SHARED");
+      expect(reply.text).toBe(ROVARA_SHARED_IN_WEB);
+      expect(ROVARA_SHARED_IN_WEB).toBe("Link shared channels in Rovara: Project settings, Slack channel");
+      expect(w.buttons(reply)).toEqual([]);
+    }
+    expect(w.db.find((item) => item.entityType === "SLACK_ROVARA_ACTION")).toEqual([]);
+    await confirm(w, w.adminA, "web", "C0SHARED");
+    expect((await w.slash(w.memberA, "status", "C0SHARED")).text).toBe("<#C0SHARED> is linked to *web*.");
+    const [button] = w.buttons(await w.slash(w.adminA, "unlink", "C0SHARED"));
+    expect((await w.press(w.adminA, ROVARA_UNLINK_ACTION, button!.value, "C0SHARED"))!.text).toContain("Unlinked <#C0SHARED> from *web*");
+    expect(w.linkRow(ACME, "C0SHARED")).toBeUndefined();
+  });
+
+  it("a Link button minted before the channel became shared links nothing (the press has no confirm)", async () => {
+    const w = world();
+    const value = w.buttons(await w.slash(w.adminA, "link web", "C0BOTIN"))[0]!.value;
+    w.slack.share("C0BOTIN");
+    expect((await w.press(w.adminA, ROVARA_LINK_ACTION, value, "C0BOTIN"))!.text).toBe(ROVARA_SHARED_IN_WEB);
+    expect(w.linkRow(ACME, "C0BOTIN")).toBeUndefined();
   });
 });
