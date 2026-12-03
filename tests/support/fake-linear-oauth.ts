@@ -18,7 +18,7 @@ export const WORKSPACE_C: FakeWorkspace = { id: "cccc3333-0000-4000-8000-0000000
 
 const WINDOW_MS = 30 * 60_000;
 
-export type FakeLinearHistoryEntry = { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string };
+export type FakeLinearHistoryEntry = { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string; toDelegateId?: string; fromDelegateId?: string };
 export interface FakeLinearUser { id: string; name: string }
 interface Grant { workspace: FakeWorkspace; user: FakeLinearUser; current: string; previous?: { token: string; until: number }; access: Set<string>; revoked: boolean }
 
@@ -37,10 +37,13 @@ export function fakeLinear(now: () => number) {
   let refreshCalls = 0;
   const apiKeys = new Map<string, FakeWorkspace>();
   /** One change in an issue's history, as Linear's `IssueHistory` has it (R1 + L1 6.2b: who changed the labels or the assignee, and when). */
-  interface FakeHistoryEntry { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string }
-  const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; history?: FakeHistoryEntry[] }>();
+  interface FakeHistoryEntry { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string; toDelegateId?: string; fromDelegateId?: string }
+  const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; delegateId?: string; history?: FakeHistoryEntry[] }>();
   const askedReads: string[] = [];
   const comments: Array<{ workspace: string; authorization: string; id: string; issueId: string; body: string }> = [];
+  /** Linear agent sessions: every `agentActivityCreate` as sent (a repeat of an activity id is refused, as Linear does), and what the next ones answer. */
+  const agentActivities: Array<{ workspace: string; authorization: string; id: string; sessionId: string; type: string; body: string }> = [];
+  const agentAnswer: { next: "ok" | "error" | "forbidden" } = { next: "ok" };
   let refreshGate: Promise<void> | undefined;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const issue = (grant: Grant) => {
@@ -99,6 +102,14 @@ export function fakeLinear(now: () => number) {
       if (keyWorkspace === undefined && (grant === undefined || grant.revoked)) return json({ errors: [{ message: "Authentication required" }] }, 401);
       const workspace = keyWorkspace ?? grant!.workspace;
       const { query, variables } = JSON.parse(body) as { query: string; variables: Record<string, unknown> };
+      // Linear agents: one activity in an agent session, posted by the app's own token (a personal key is refused, as Linear does).
+      if (query.includes("agentActivityCreate")) {
+        if (keyWorkspace !== undefined || agentAnswer.next === "forbidden") return json({ errors: [{ message: "forbidden", extensions: { code: "FORBIDDEN" } }] });
+        const input = variables["input"] as { id: string; agentSessionId: string; content: { type: string; body: string } };
+        if (agentAnswer.next === "error" || agentActivities.some((entry) => entry.id === input.id)) return json({ errors: [{ message: "Invalid input" }] });
+        agentActivities.push({ workspace: workspace.id, authorization, id: input.id, sessionId: input.agentSessionId, type: input.content.type, body: input.content.body });
+        return json({ data: { agentActivityCreate: { success: true } } });
+      }
       // R1 + L1 6.2b: the doorbell's one read: the issue by id with its team, labels, assignee and the history of who changed them (the viewer is the token's own account).
       if (query.includes("issue(id: $id)") && query.includes("history(first: 25)")) {
         const found = issues.get(`${workspace.id}:${String(variables["id"])}`);
@@ -106,10 +117,11 @@ export function fakeLinear(now: () => number) {
         const viewerId = grant?.user.id ?? "api-key-user";
         if (found === undefined) return json({ errors: [{ message: "Entity not found: Issue", extensions: { code: "NOT_FOUND" } }] });
         return json({ data: { viewer: { id: viewerId }, issue: { id: found.id, identifier: found.identifier, title: found.title, description: found.description, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x`,
-          team: { id: found.teamId ?? "team-a-eng" }, project: null, parent: null, creator: { displayName: "Dana" }, assignee: found.assigneeId === undefined ? null : { id: found.assigneeId },
+          team: { id: found.teamId ?? "team-a-eng" }, project: null, parent: null, creator: { displayName: "Dana" }, assignee: found.assigneeId === undefined ? null : { id: found.assigneeId }, delegate: found.delegateId === undefined ? null : { id: found.delegateId },
           labels: { nodes: found.labels.map((name) => ({ id: `lbl-${name}`, name })) },
           history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: (found.history ?? []).map((entry) => ({ id: entry.id, createdAt: entry.createdAt, actor: entry.actorId === undefined ? null : { id: entry.actorId }, botActor: entry.botId === undefined ? null : { id: entry.botId },
-            addedLabelIds: entry.addedLabelIds ?? [], removedLabelIds: entry.removedLabelIds ?? [], toAssigneeId: entry.toAssigneeId ?? null, fromAssigneeId: entry.fromAssigneeId ?? null })) } } } });
+            addedLabelIds: entry.addedLabelIds ?? [], removedLabelIds: entry.removedLabelIds ?? [], toAssigneeId: entry.toAssigneeId ?? null, fromAssigneeId: entry.fromAssigneeId ?? null,
+            toDelegate: entry.toDelegateId === undefined ? null : { id: entry.toDelegateId }, fromDelegate: entry.fromDelegateId === undefined ? null : { id: entry.fromDelegateId } })) } } } });
       }
       // PR 20: the tracker's reads and comment writes, each only within the caller's own workspace.
       if (query.includes("issue(id: $id)")) {
@@ -133,14 +145,14 @@ export function fakeLinear(now: () => number) {
     return json({ error: "not linear" }, 404);
   });
   return {
-    fetch, requests, revoked, revokeCalls, grants, comments, askedReads,
+    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer,
     /** The issue as stored (a test changes its labels, assignee or history as a person in Linear would). */
     issueOf(workspace: FakeWorkspace, id: string) { return issues.get(`${workspace.id}:${id}`); },
     answerRevokeWith(value: number | "down") { revokeAnswer = value; },
     /** A per-project Linear API key for `workspace` (the path PR 20's goldens compare with). */
     apiKeyFor(workspace: FakeWorkspace): string { const key = ["lin", "api", String(++counter), randomBytes(6).toString("hex")].join("_"); apiKeys.set(key, workspace); return key; },
     /** An issue in `workspace`, readable by its key (`ENG-1`) or its id. */
-    addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; history?: FakeHistoryEntry[] }) {
+    addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; delegateId?: string; history?: FakeHistoryEntry[] }) {
       const full = { description: "", labels: [], ...issue };
       issues.set(`${workspace.id}:${issue.identifier}`, full); issues.set(`${workspace.id}:${issue.id}`, full);
     },

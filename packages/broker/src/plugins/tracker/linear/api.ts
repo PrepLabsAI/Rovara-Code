@@ -84,32 +84,51 @@ const COMMENTS_QUERY = `query($id: String!, $first: Int!, $after: String, $filte
 const STATE_TYPES: readonly string[] = ["triage", "backlog", "unstarted", "started", "completed", "canceled"];
 const ASKED_QUERY = `query($filter: IssueFilter!, $first: Int!) { viewer { id } issues(first: $first, filter: $filter) { nodes { id identifier title description url project { id name url } parent { id identifier title url }
 creator { displayName } labels { nodes { id name } } history(first: 25) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId } } } } }`;
-const HISTORY_PAGE_QUERY = `query($id: String!, $after: String) { issue(id: $id) { history(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId } } } }`;
+const HISTORY_PAGE_QUERY = `query($id: String!, $after: String) { issue(id: $id) { history(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId toDelegate { id } fromDelegate { id } } } } }`;
+/** Linear's agent activity: one entry in an agent session (`agentActivityCreate`, input `AgentActivityCreateInput`; verified against Linear's schema 2026-12-03). */
+const AGENT_ACTIVITY_MUTATION = "mutation($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }";
 /** One issue by id, with who made each change to its labels and assignee (R1 + L1 6.2b: the hosted doorbell reads exactly the issue a delivery names). */
 const ISSUE_ASKED_QUERY = `query($id: String!) { viewer { id } issue(id: $id) { id identifier title description url team { id } project { id name url } parent { id identifier title url }
-creator { displayName } assignee { id } labels { nodes { id name } } history(first: 25) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId } } } }`;
+creator { displayName } assignee { id } delegate { id } labels { nodes { id name } } history(first: 25) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId toDelegate { id } fromDelegate { id } } } } }`;
 /** The most further pages of one issue's history read to see all of it (100 entries each). An issue with more is not read to the end, so nobody is credited for it. */
 export const LINEAR_HISTORY_PAGES_MAX = 5;
+/** The most characters one agent activity holds (Linear takes up to 250,000; Rovara's are a sentence or two). */
+export const LINEAR_AGENT_ACTIVITY_MAX_CHARS = 2_000;
+const AGENT_ID = /^[A-Za-z0-9-]{1,100}$/;
+/** Posts one activity into a Linear agent session; true when Linear took it, false when it did not (an id already used, or a refusal that is not about the token). */
+export type LinearAgentActivityPort = (input: { sessionId: string; activityId: string; type: "thought" | "response" | "elicitation"; body: string; signal?: AbortSignal | undefined }) => Promise<boolean>;
+
+/** What one history entry did to the things asked about (the label, the assignee, the delegate): nothing (undefined), or whether it ADDED one (and took none away) or only took one away. */
+function touchOf(entry: Record<string, unknown>, act: { labelIds: ReadonlySet<string>; assignedTo?: string | undefined; delegatedTo?: string | undefined }): { add: boolean } | undefined {
+  const labelIn = (key: string): boolean => arr(entry[key]).some((id) => act.labelIds.has(str(id) ?? ""));
+  const [added, removed] = [labelIn("addedLabelIds"), labelIn("removedLabelIds")];
+  const to = { assignee: entry["toAssigneeId"], delegate: str(rec(entry["toDelegate"])["id"]) };
+  const from = { assignee: entry["fromAssigneeId"], delegate: str(rec(entry["fromDelegate"])["id"]) };
+  const assigned = act.assignedTo !== undefined && to.assignee === act.assignedTo;
+  const delegated = act.delegatedTo !== undefined && to.delegate === act.delegatedTo;
+  // Taken away: it was the one before this change and is not the one after it.
+  const unassigned = act.assignedTo !== undefined && from.assignee === act.assignedTo && to.assignee !== act.assignedTo;
+  const undelegated = act.delegatedTo !== undefined && from.delegate === act.delegatedTo && to.delegate !== act.delegatedTo;
+  if (!added && !removed && !assigned && !unassigned && !delegated && !undelegated) return undefined;
+  return { add: (added || assigned || delegated) && !removed && !unassigned && !undelegated };
+}
 
 /**
  * Who made the act that asks, from an issue's WHOLE history: the entry that last changed the label (or the assignee), whatever order the answer came in (entries are ordered by their own `createdAt`).
- * It is credited only when that last change is an ADD of the label (or the assignment to the key's account): a later removal, a tie, or an entry whose time cannot be read means the label that is on the
+ * It is credited only when that last change is an ADD of the label (or the assignment, or the delegation, to the key's account): a later removal, a tie, or an entry whose time cannot be read means the label that is on the
  * issue now was put there by something not seen, so nobody is credited and the ticket waits for the owner. `hasMore` (the history was not read to its end) is the same.
  */
-export function linearActOf(entries: readonly unknown[], hasMore: boolean, act: { labelIds: ReadonlySet<string>; assignedTo?: string | undefined }): { kind: "bot" | "account"; accountId?: string; at: string; /** Linear's id of the history entry (the change), when it gave one. */ entryId?: string } | undefined {
+export function linearActOf(entries: readonly unknown[], hasMore: boolean, act: { labelIds: ReadonlySet<string>; assignedTo?: string | undefined; /** The app user an issue is delegated to (Linear agents: `Issue.delegate`, history `toDelegate` / `fromDelegate`). */ delegatedTo?: string | undefined }): { kind: "bot" | "account"; accountId?: string; at: string; /** Linear's id of the history entry (the change), when it gave one. */ entryId?: string } | undefined {
   if (hasMore) return undefined;
   const touches: Array<{ at: number; add: boolean; entry: Record<string, unknown> }> = [];
   for (const raw of entries) {
     const entry = rec(raw);
-    const added = arr(entry["addedLabelIds"]).some((id) => act.labelIds.has(str(id) ?? ""));
-    const removed = arr(entry["removedLabelIds"]).some((id) => act.labelIds.has(str(id) ?? ""));
-    const assigned = act.assignedTo !== undefined && entry["toAssigneeId"] === act.assignedTo;
-    const unassigned = act.assignedTo !== undefined && entry["fromAssigneeId"] === act.assignedTo && entry["toAssigneeId"] !== act.assignedTo;
-    if (!added && !removed && !assigned && !unassigned) continue;
+    const touch = touchOf(entry, act);
+    if (touch === undefined) continue;
     const at = Date.parse(str(entry["createdAt"]) ?? "");
     // A change whose time cannot be read cannot be put in order: nothing is proved.
     if (!Number.isFinite(at)) return undefined;
-    touches.push({ at, add: (added || assigned) && !removed && !unassigned, entry });
+    touches.push({ at, add: touch.add, entry });
   }
   if (touches.length === 0) return undefined;
   const latest = Math.max(...touches.map((touch) => touch.at));
@@ -123,6 +142,21 @@ export function linearActOf(entries: readonly unknown[], hasMore: boolean, act: 
   if (str(rec(entry["botActor"])["id"]) !== undefined) return { kind: "bot", at, ...withId };
   const accountId = str(rec(entry["actor"])["id"]);
   return accountId === undefined ? undefined : { kind: "account", accountId, at, ...withId };
+}
+
+/**
+ * Each kind of act on its own (a later removal of one does not hide the other), then the latest of those that still stand. A delegation is told to the engine as an assignment to Rovara (the one act kind for
+ * "this ticket is Rovara's"); its change id is the history entry's, so the delegation is claimed once.
+ */
+function latestActOf(entries: readonly unknown[], more: boolean, input: { label: string; labelIds: ReadonlySet<string>; viewer: string | undefined; assigned: boolean; delegated: boolean }) {
+  const { viewer, labelIds } = input;
+  const own = { kind: "assignee" as const, value: "rovara" };
+  const found = [
+    labelIds.size === 0 ? undefined : { found: linearActOf(entries, more, { labelIds }), act: { kind: "label" as const, value: input.label } },
+    !input.assigned ? undefined : { found: linearActOf(entries, more, { labelIds: new Set(), assignedTo: viewer }), act: own },
+    !input.delegated ? undefined : { found: linearActOf(entries, more, { labelIds: new Set(), delegatedTo: viewer }), act: own },
+  ];
+  return found.flatMap((entry) => (entry?.found === undefined ? [] : [{ found: entry.found, act: entry.act }])).sort((x, y) => Date.parse(y.found.at) - Date.parse(x.found.at))[0];
 }
 
 /** One workflow status of a Linear team: its type (the broad stage) and its position among the team's statuses. */
@@ -149,7 +183,7 @@ export function isForward(from: LinearWorkflowState | undefined, to: LinearWorkf
 }
 
 /** What Rovara asks Linear, over the owner's API key: the shape `linearTracker` takes as access. */
-export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> {
+export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> & { agentActivity: LinearAgentActivityPort } {
   const fetchImpl = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const ownIsRovara = options.ownAccountIsRovara === true;
@@ -412,7 +446,7 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
   };
 
   /**
-   * One issue by id for the hosted doorbell (R1 + L1 6.2b): its team as LINEAR says (never a delivery body's word), and, when it asks for work NOW (it carries `label`, or it is assigned to this token's own account), the item with who
+   * One issue by id for the hosted doorbell (R1 + L1 6.2b): its team as LINEAR says (never a delivery body's word), and, when it asks for work NOW (it carries `label`, or it is assigned or delegated to this token's own account), the item with who
    * made the latest such act, when, and the history entry (the change) that was. An act whose history was not read to its end, or was undone, credits nobody and carries no change. `workspace` is the connected workspace's id, stamped on the
    * actor's account (the link rows are per workspace). Undefined: no such issue.
    */
@@ -434,13 +468,11 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     const viewer = str(rec(answer.data["viewer"])["id"]);
     const labelIds = new Set(arr(rec(issue["labels"])["nodes"]).filter((node) => str(rec(node)["name"])?.toLowerCase() === label.toLowerCase()).flatMap((node) => str(rec(node)["id"]) ?? []));
     const assigned = viewer !== undefined && str(rec(issue["assignee"])["id"]) === viewer;
-    if (labelIds.size === 0 && !assigned) return { teamId, item: undefined };
+    // Linear agents: assigning an issue to an agent sets its DELEGATE (the human stays the assignee), so delegation to this token's own app user is asked for like an assignment.
+    const delegated = viewer !== undefined && str(rec(issue["delegate"])["id"]) === viewer;
+    if (labelIds.size === 0 && !assigned && !delegated) return { teamId, item: undefined };
     const { entries, more } = await historyOf(issue, identifier, signal);
-    // Each kind of act on its own (a later removal of one does not hide the other), then the latest of the two that still stand.
-    const byLabel = labelIds.size === 0 ? undefined : linearActOf(entries, more, { labelIds });
-    const byAssignment = !assigned ? undefined : linearActOf(entries, more, { labelIds: new Set(), assignedTo: viewer });
-    const chosen = [byLabel === undefined ? undefined : { found: byLabel, act: { kind: "label" as const, value: label } }, byAssignment === undefined ? undefined : { found: byAssignment, act: { kind: "assignee" as const, value: "rovara" } }]
-      .flatMap((entry) => (entry === undefined ? [] : [entry])).sort((a, b) => Date.parse(b.found.at) - Date.parse(a.found.at))[0];
+    const chosen = latestActOf(entries, more, { label, labelIds, viewer, assigned, delegated });
     const actor = actorOf(chosen?.found, viewer, workspace);
     const reporter = str(rec(issue["creator"])["displayName"]);
     return { teamId, item: {
@@ -468,5 +500,17 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     throw unavailable();
   };
 
-  return { reply: { reply, edit }, readIssue, asked, askedIssue, moveIssue, listComments };
+  /**
+   * One activity in a Linear agent session (`agentActivityCreate`): `thought` (progress), `response` (an answer; completes the turn) or `elicitation` (waits for the person). `activityId` is the caller's UUID, so the same
+   * post again is the same activity (Linear refuses a repeat of an id: read as "not posted again", false). Only an app token may post (Linear refuses a personal key); a refusal for the token is a `TrackerWriteRefusedError`.
+   */
+  const agentActivity: LinearAgentActivityPort = async ({ sessionId, activityId, type, body, signal }) => {
+    if (!AGENT_ID.test(sessionId) || !AGENT_ID.test(activityId)) throw agentXError("CONFIG_INVALID", "An agent activity needs a session and an activity id.");
+    const written = await call(AGENT_ACTIVITY_MUTATION, { input: { agentSessionId: sessionId, id: activityId, content: { type, body: cut(body, LINEAR_AGENT_ACTIVITY_MAX_CHARS) } } }, signal);
+    if (!("errors" in written)) return rec(written.data["agentActivityCreate"])["success"] === true;
+    if (isPermissionAnswer(written.errors)) throw new TrackerWriteRefusedError("needs_write_access");
+    return false;
+  };
+
+  return { reply: { reply, edit }, readIssue, asked, askedIssue, moveIssue, listComments, agentActivity };
 }

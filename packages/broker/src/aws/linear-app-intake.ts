@@ -2,15 +2,20 @@
 // company, then the project's picked team), RINGS A DOORBELL. The delivery's body is never believed about who did what: it names one issue by id, and the company's own token then reads THAT issue from Linear
 // (its team, its labels, its assignee, and the history of who changed them), and the answer, not the body, is what the intake engine is given.
 //
-//   - The rule (core/intake/trigger.ts): the issue is assigned to Rovara's own app user, or carries the label `rovara`, whether set at creation or added later; the issue's team, as Linear says, is the project's STORED pick.
+//   - The rule (core/intake/trigger.ts): the issue is assigned or DELEGATED to Rovara's own app user (Linear agents: assigning an issue to an agent sets its delegate and keeps the person as assignee), or carries the label `rovara`, whether
+//     set at creation or added later; the issue's team, as Linear says, is the project's STORED pick.
 //   - Standing: the act's author is the history entry's actor (a Linear account id; Rovara's own writes are Rovara's and start nothing). A linked member (a link made BEFORE the act) starts; anyone else waits.
 //   - Freshness: an act older than the project's team pick is skipped (connecting a team does not fill the waiting list); an act older than the member's link is not their consent and waits (a late link starts nothing).
 //   - Once: the history entry is the change (`eventId` `linear:<issue id>:<entry id>`): claimed once per company, and a NEW entry after the task ended starts the next generation. Comment events do not ring it.
 //   - Bounded: a person's tracker starts are capped per hour (`TRACKER_STARTS_PER_PERSON_HOUR`); the rest wait, saying why.
+// Linear agent sessions (AgentSessionEvent): `created` (someone delegated an issue to Rovara or @mentioned it) rings the same doorbell for the session's issue (the session in the body is only a name; the issue is read, never
+// believed), and Rovara says so in the session within Linear's 10 second window (a `thought`), then what came of it (started, or why it waits). A mention alone is not an ask: with no delegation or label the session is told how to
+// ask. `prompted` (a follow-up in the session) is answered once: follow-ups are read in the task thread, not here. Activities are posted with the same company token; each has an id made from the session, so a redelivery posts nothing twice.
 // The issue is read, and replies are written, with the COMPANY's own OAuth access token (actor=app, `linearCompanyApiAccess`), never an API key, never another company's token. A company whose connection is not
 // `connected` starts nothing and is logged with its status (the notice is Cloud's, PR 13).
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AgentXError, OrgIdSchema, TrackerSearchError, TrackerWriteRefusedError, agentXError, type OrgId, type Tracker } from "@agentx/contracts";
+import { AgentXError, INTAKE_WAIT_REASON_WORDS, OrgIdSchema, TrackerSearchError, TrackerWriteRefusedError, agentXError, type IntakeWaitReason, type OrgId, type Tracker } from "@agentx/contracts";
 import { ingestIntake, type IntakeActor, type IntakeCandidate, type IntakePorts } from "../core/intake/engine.js";
 import { ROVARA_TRIGGER_LABEL, admitTrackerStart } from "../core/intake/trigger.js";
 import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
@@ -127,32 +132,116 @@ function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick:
   return { ...item, occurredAt: item.occurredAt, change: item.change };
 }
 
+/** What the doorbell's one ring came to (the log's words; a Linear session is told them). */
+type Ring = { kind: "started" } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string } | { kind: "none"; why: "not_asked" | "other" };
+const NOTHING: Ring = { kind: "none", why: "other" };
+
 /**
- * The webhook's `deliver`: one routed Issue event rings the bell for the company's project. A failure that may pass throws, so the webhook gives the delivery back (503) and Linear retries it; the history entry's
- * event key keeps the retry from starting a second task.
+ * One issue's ring: the issue is read from Linear by id through the company's token, and the engine is given what Linear says. A failure that may pass throws, so the webhook gives the delivery back (503) and Linear
+ * retries it; the history entry's event key keeps the retry from starting a second task.
+ */
+async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: TeamPick; connectedWorkspace: string }, issueId: string): Promise<Ring> {
+  const { companyId } = ids;
+  // A company with no intake here spends no Linear read: asked before anything is read (the ports are rebuilt below for the act's own time).
+  if (await wiring.intakeFor?.(companyId) === undefined) {
+    if (wiring.rootBuilt?.() === false) throw agentXError("RUNTIME_UNAVAILABLE", "the core is not built yet");
+    wiring.log({ event: "linear.intake_not_wired", ...ids });
+    return NOTHING;
+  }
+  const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace });
+  if (asked === undefined) return NOTHING;
+  const item = provenItem(wiring, ids, asked, heard.pick);
+  if (item === undefined) return asked.item === undefined ? { kind: "none", why: "not_asked" } : NOTHING;
+  const ports = await wiring.intakeFor?.(companyId, { actAt: item.occurredAt });
+  if (ports === undefined) return NOTHING;
+  return ingestAsked(wiring, ports, ids, { item, issueId });
+}
+
+const Named = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
+/** What an AgentSessionEvent names: the session, its issue, and (for a follow-up) the prompt's id and signal. Names only: nothing here says who did what. */
+const SessionRef = z.object({
+  agentSession: z.object({ id: Named, issueId: Named.optional(), issue: z.object({ id: Named }).passthrough().optional() }).passthrough(),
+  agentActivity: z.object({ id: Named.optional(), signal: z.string().max(32).optional() }).passthrough().optional(),
+}).passthrough();
+const ACTIVITY_TIMEOUT_MS = 5_000;
+
+/** A UUID (version 4 in shape) made from names, so the same activity again has the same id and Linear takes it once. */
+export function agentActivityIdOf(...parts: string[]): string {
+  const bytes = createHash("sha256").update(["rovara-agent-activity", ...parts].join("\0"), "utf8").digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** One activity into the session, best effort: a failure is logged by its code and never stops the intake (the session may show Rovara as unresponsive, the ticket is not lost). */
+async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionId: string; id: string; type: "thought" | "response" | "elicitation"; body: string }): Promise<void> {
+  try {
+    const posted = await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity({ sessionId: activity.sessionId, activityId: activity.id, type: activity.type, body: activity.body, signal: AbortSignal.timeout(ACTIVITY_TIMEOUT_MS) });
+    wiring.log({ event: "linear.agent_activity", ...ids, activity: activity.type, posted });
+  } catch (error) {
+    wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown" });
+  }
+}
+
+export const AGENT_LOOKING = "Rovara is looking at this.";
+export const AGENT_STARTED = "Rovara started a task for this issue. Follow it, and answer its questions, in the Rovara task thread on this issue.";
+export const AGENT_ALREADY = "Rovara already has a task for this issue. Follow it in the Rovara task thread on this issue.";
+export const AGENT_NOT_ASKED = "To start work, delegate this issue to Rovara or add the `rovara` label.";
+export const AGENT_COULD_NOT = "Rovara could not start work from this request.";
+export const AGENT_FOLLOW_UPS = "Rovara does not read follow-up messages sent in this session. Reply in the Rovara task thread on this issue.";
+const AGENT_WAITING = "Rovara has not started work yet. ";
+const AGENT_WAITING_DUPLICATE = "Rovara has not started work yet. A member of your company can press Start on this ticket in Rovara.";
+
+/** What to tell the session once the ring is over: a response ends the turn, an elicitation says the ticket is waiting for a person. */
+function outcomeSaid(result: Ring): { type: "response" | "elicitation"; body: string } {
+  if (result.kind === "started") return { type: "response", body: AGENT_STARTED };
+  if (result.kind === "waiting") return { type: "elicitation", body: AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason] };
+  if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: AGENT_ALREADY };
+  return { type: "response", body: result.why === "not_asked" ? AGENT_NOT_ASKED : AGENT_COULD_NOT };
+}
+
+/**
+ * One AgentSessionEvent for the company's project. `created`: acknowledge the session at once (Linear wants an activity within 10 seconds), ring the doorbell for the session's issue, then say what came of it. `prompted`:
+ * answer once that follow-ups are read in the task thread (a stop is only logged). The body names the session and the issue and nothing more is believed from it.
+ */
+async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: LinearProjectEvent, heard: { pick: TeamPick; connectedWorkspace: string }): Promise<void> {
+  const named = SessionRef.safeParse(event.body);
+  if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_session" }); return; }
+  const sessionId = named.data.agentSession.id;
+  if (event.action === "prompted") {
+    // A follow-up has no reading path from Linear comments (Comment events are not routed): it is said once, by the prompt's own id, and a stop is not answered.
+    wiring.log({ event: "linear.agent_prompted", ...ids, stop: named.data.agentActivity?.signal === "stop" });
+    if (named.data.agentActivity?.signal === "stop") return;
+    await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "prompted", named.data.agentActivity?.id ?? ""), type: "response", body: AGENT_FOLLOW_UPS });
+    return;
+  }
+  // The acknowledgement goes first, before any read of the issue (a read may take longer than Linear's window).
+  await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "looking"), type: "thought", body: AGENT_LOOKING });
+  const issueId = named.data.agentSession.issueId ?? named.data.agentSession.issue?.id;
+  if (issueId === undefined) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue" }); return; }
+  const result = await ring(wiring, ids, heard, issueId);
+  const said = outcomeSaid(result);
+  await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: said.type, body: said.body });
+}
+
+/**
+ * The webhook's `deliver`: one routed Issue or AgentSessionEvent event rings the bell for the company's project. A failure that may pass throws, so the webhook gives the delivery back (503) and Linear retries it; the
+ * history entry's event key keeps the retry from starting a second task.
  */
 export function linearAppIntakeDeliver(wiring: LinearAppIntakeWiring): (event: LinearProjectEvent) => Promise<void> {
   return async (event) => {
     const companyId = OrgIdSchema.parse(event.companyId);
     const ids: Ids = { companyId, project: event.project, type: event.type, action: event.action };
-    if (event.type !== "Issue" || (event.action !== "create" && event.action !== "update")) return;
+    const issueEvent = event.type === "Issue" && (event.action === "create" || event.action === "update");
+    const sessionEvent = event.type === "AgentSessionEvent" && (event.action === "created" || event.action === "prompted");
+    if (!issueEvent && !sessionEvent) return;
     const heard = await heardBy(wiring, ids, event.organizationId);
     if (heard === undefined) return;
+    if (sessionEvent) { await deliverSession(wiring, ids, event, heard); return; }
     const named = IssueRef.safeParse(event.body);
     if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue" }); return; }
-    const issueId = named.data.data.id;
-    // A company with no intake here spends no Linear read: asked before anything is read (the ports are rebuilt below for the act's own time).
-    if (await wiring.intakeFor?.(companyId) === undefined) {
-      if (wiring.rootBuilt?.() === false) throw agentXError("RUNTIME_UNAVAILABLE", "the core is not built yet");
-      wiring.log({ event: "linear.intake_not_wired", ...ids });
-      return;
-    }
-    const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace });
-    const item = asked === undefined ? undefined : provenItem(wiring, ids, asked, heard.pick);
-    if (item === undefined) return;
-    const ports = await wiring.intakeFor?.(companyId, { actAt: item.occurredAt });
-    if (ports === undefined) return;
-    await ingestAsked(wiring, ports, ids, { item, issueId });
+    await ring(wiring, ids, heard, named.data.data.id);
   };
 }
 
@@ -162,8 +251,15 @@ function actorOf(item: ProvenItem): IntakeActor {
   return actor === undefined ? { kind: "unknown" } : actor.account === undefined ? { kind: actor.kind } : { kind: actor.kind, account: actor.account };
 }
 
+/** What the engine's answer comes to, for the log's and the session's words. */
+function ringOf(outcome: Awaited<ReturnType<typeof ingestIntake>>): Ring {
+  if (outcome.outcome === "started") return { kind: "started" };
+  if (outcome.outcome === "waiting") return { kind: "waiting", reason: outcome.reason };
+  return outcome.outcome === "duplicate" ? { kind: "duplicate", state: outcome.state } : NOTHING;
+}
+
 /** The proven act as the engine's candidate: the history entry is the change (`eventId`), the act's author is the actor, and a person's starts per hour are bounded. */
-async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, ids: Ids, input: { item: ProvenItem; issueId: string }): Promise<void> {
+async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, ids: Ids, input: { item: ProvenItem; issueId: string }): Promise<Ring> {
   const { item } = input;
   const actor = actorOf(item);
   const candidate: IntakeCandidate = {
@@ -181,11 +277,13 @@ async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, id
       ...(developerId === undefined ? {} : { admit: () => admitTrackerStart({ store: ports.table.store, now }, ids.companyId, developerId) }),
     });
     wiring.log({ event: "linear.intake_delivered", ...ids, outcome: outcome.outcome === "waiting" || outcome.outcome === "skipped" ? `${outcome.outcome}:${outcome.reason}` : outcome.outcome });
+    return ringOf(outcome);
   } catch (error) {
     // A refusal that will never pass is said once and answered 200, so Linear does not retry it; anything else may pass and is thrown for a 503 and Linear's retry. The error's code only, never its words.
     const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
     wiring.log({ event: "linear.intake_failed", ...ids, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", retry: !permanent });
     if (!permanent) throw error;
+    return NOTHING;
   }
 }
 
