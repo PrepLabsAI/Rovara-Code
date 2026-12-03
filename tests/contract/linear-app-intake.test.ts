@@ -661,6 +661,19 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(delivered(w)).toEqual(["waiting:unlinked", "skipped:caused_by_rovara"]);
   });
 
+  it("M-8 a session begun by a DELEGATION that was taken off again before the read is not a mention: the session's creator is not credited, nothing starts", async () => {
+    const w = await world();
+    // The member delegated and took it back (or an automation delegated, naming the assignee as the session's creator, and someone removed it): the issue no longer asks.
+    const undone = w.issue("ENG-62", { assigneeId: "user-maya", history: [delegated("d1", "user-maya", 60_000), undelegated("d2", "user-maya", 120_000)] });
+    mentioned(w, undone, { creator: "user-maya", offsetMs: 60_000 });
+    await w.appHook(sessionBody(undone));
+    const automated = w.issue("ENG-63", { assigneeId: "user-maya", history: [{ id: "d1", createdAt: iso(60_000), botId: "app-triage", toDelegateId: ROVARA }, undelegated("d2", "user-dana", 120_000)] });
+    const second = "5e5e5e5e-0000-4000-8000-000000000005";
+    mentioned(w, automated, { creator: "user-maya", offsetMs: 60_000, session: second });
+    await w.appHook({ ...sessionBody(automated), webhookId: "wh-5", agentSession: { ...sessionBody(automated).agentSession, id: second } });
+    expect(w.intake.started).toEqual([]);
+  });
+
   it("agentLinksOf: the web origin of the configured redirect address and fixed paths; an unreadable or unsafe address gives no links", () => {
     expect(agentLinksOf({ redirectUri: LINEAR_REDIRECT })).toMatchObject({ account: "https://app.rovara.example/app/account" });
     expect(agentLinksOf({ redirectUri: LINEAR_REDIRECT })!.task("ses_abc")).toBe("https://app.rovara.example/s/ses_abc");
