@@ -793,7 +793,7 @@
     "packages/model-gateway/src/guard.ts": 82,
     "packages/model-gateway/src/inline-image.ts": 19,
     "packages/model-gateway/src/learning-openai.ts": 38,
-    "packages/model-gateway/src/learning-route.ts": 11,
+    "packages/model-gateway/src/learning-route.ts": 5,
     "packages/model-gateway/src/meter.ts": 198,
     "packages/model-gateway/src/offered-models.ts": 25,
     "packages/model-gateway/src/openrouter-policy.ts": 13,

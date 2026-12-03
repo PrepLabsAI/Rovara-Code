@@ -400,6 +400,30 @@ async function ask(deps: GatewayDependencies, purpose: "answers" | "learning", c
   return sink;
 }
 
+describe("learning: the OpenAI path serves only a company that SELECTED its own OpenAI key", () => {
+  const askOpenAi = async (g: ReturnType<typeof purposeGateway>) => {
+    const sink = new MemorySink();
+    const runPrice = ownRunPrice();
+    await handleGateway(g.deps, { method: "POST", url: "/v1/learning/openai/chat/completions", headers: { "content-type": "application/json", "x-api-key": mint({ stp: LEARNING_STEP, runPrice }) }, body: (async function* () { yield Buffer.from(JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }], max_completion_tokens: 10 })); })() }, sink);
+    return sink;
+  };
+  it.each([[undefined], ["rovara"], ["anthropic_key"], ["bedrock_byo"], ["openrouter_key"], ["custom_endpoint"]] as const)("a connected OpenAI key does not move a company whose saved source is %s onto it: paused, nothing sent", async (saved) => {
+    const g = purposeGateway("learning"); g.customer.connectedTo.add(cidA);
+    if (saved !== undefined) g.choices.saved.set(cidA, saved);
+    const sink = await askOpenAi(g);
+    expect(sink.headers["x-rovara-lessons-pause"]).toBe("no_provider");
+    expect(g.ownSent).toEqual([]); expect(g.rovaraSent).toEqual([]); expect(g.customer.reads).toEqual([]);
+  });
+  it("a company that selected its own OpenAI key (and has it connected) is not paused", async () => {
+    const g = purposeGateway("learning"); g.customer.connectedTo.add(cidA); g.choices.saved.set(cidA, "openai_key");
+    const sink = await askOpenAi(g);
+    // Admitted past the source check (this fixture's connection is an Anthropic one, so the signed price check refuses after it; the provider call is not what is under test here).
+    expect(sink.headers["x-rovara-lessons-pause"]).toBeUndefined();
+    expect(sink.status).toBe(409);
+    expect(g.rovaraSent).toEqual([]);
+  });
+});
+
 for (const purpose of ["answers", "learning"] as const) {
   describe(`${purpose}: the same default (exempt company, no own account)`, () => {
     it("an exempt company with no connected account is served by Rovara's AI, billed exempt, under its own month and the company cap", async () => {

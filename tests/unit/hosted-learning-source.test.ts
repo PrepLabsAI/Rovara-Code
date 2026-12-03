@@ -9,6 +9,8 @@ import { hostedLessonsLearning } from "../../packages/broker/src/core-host/hoste
 import { OPENAI_LEARNING_MODELS, companyLearningProvider, learningProviderOfChoice } from "../../packages/broker/src/core-host/company-learning-source.js";
 import { LEARNING_CALL_FAILED, LEARNING_NOT_AVAILABLE, LEARNING_PAUSE_HEADER } from "../../packages/broker/src/lessons/gateway-learning.js";
 import { isLearningRefusal } from "../../packages/broker/src/lessons/pause.js";
+import { companyRecordsGateway } from "../../packages/broker/src/core-host/company-records-gateway.js";
+import { aiView, learningView } from "../../packages/model-gateway/src/company-records-route.js";
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 
 const ORG = "org_lsource00000000a0000" as OrgId;
@@ -57,10 +59,13 @@ const refusedWith = async (action: Promise<unknown>) => {
 
 describe("which provider a saved AI choice learns on", () => {
   it.each([
-    [choice("openai_key"), "openai"], [choice("anthropic_key"), "anthropic"], [choice("rovara"), "anthropic"], [{ source: "rovara", state: "none" }, "anthropic"],
+    [choice("openai_key"), "openai"], [choice("anthropic_key"), "anthropic"], [choice("rovara"), "anthropic"], [{ state: "none", version: 0 }, "anthropic"],
     [choice("bedrock_byo"), undefined], [choice("openrouter_key"), undefined], [choice("custom_endpoint"), undefined], [choice("gemini_key"), undefined], [choice(undefined), undefined], [choice(7), undefined],
-    [choice("openai_key", "unreadable"), undefined], [choice("openai_key", "unknown-state"), undefined], [{ source: "openai_key" }, undefined], [{}, undefined],
   ])("%j -> %s", (ai, provider) => { expect(learningProviderOfChoice(ai)).toBe(provider); });
+
+  it.each([[{ state: "unreadable", version: 3 }], [choice("openai_key", "unreadable")], [choice("openai_key", "unknown-state")], [{ source: "openai_key" }], [{}]])("%j does not read: a fault, never a provider", (ai) => {
+    expect(() => learningProviderOfChoice(ai)).toThrow();
+  });
 
   it("one OpenAI model per purpose: gpt-5 writes the lessons, gpt-5-mini judges", () => {
     expect(OPENAI_LEARNING_MODELS).toEqual({ reflect: "gpt-5", distill: "gpt-5", judge: "gpt-5-mini", outcome: "gpt-5-mini" });
@@ -90,7 +95,7 @@ describe("provider routing per source", () => {
     }
   });
 
-  it.each([[choice("anthropic_key")], [choice("rovara")], [{ source: "rovara", state: "none" }]])("%j: the Anthropic path on the company's Claude learning model, as before", async (ai) => {
+  it.each([[choice("anthropic_key")], [choice("rovara")], [{ state: "none", version: 0 }]])("%j: the Anthropic path on the company's Claude learning model, as before", async (ai) => {
     const r = recording();
     const port = portFor(r.fetchImpl, ai);
     expect((await port.model.complete(call("judge"))).text).toBe("from claude");
@@ -119,7 +124,7 @@ describe("provider routing per source", () => {
 });
 
 describe("fail closed: a source with no learning path, an unreadable record or no connected provider is a pause or a fault, never another provider", () => {
-  it.each([[choice("bedrock_byo")], [choice("openrouter_key")], [choice("custom_endpoint")], [choice("something-new")], [choice("openai_key", "unreadable")]])("%j: no_provider with the fixed words, quote and complete both, and nothing is sent", async (ai) => {
+  it.each([[choice("bedrock_byo")], [choice("openrouter_key")], [choice("custom_endpoint")], [choice("something-new")]])("%j: no_provider with the fixed words, quote and complete both, and nothing is sent", async (ai) => {
     const r = recording();
     const port = portFor(r.fetchImpl, ai);
     expect(await port.model.quote!(call())).toEqual({ ok: false, code: "no_provider" });
@@ -174,5 +179,64 @@ describe("fail closed: a source with no learning path, an unreadable record or n
     expect((await refusedWith(port.model.complete(call("reflect", { user: "x".repeat(200_000), maxHoldUsd: 0.15 })))).code).toBe("cost_too_high");
     expect(await port.model.quote!(call("judge", { maxHoldUsd: 0.000001 }))).toEqual({ ok: false, code: "cost_too_high" });
     expect(r.seen).toEqual([]);
+  });
+});
+
+// The gateway's OWN record answers (company-records-route.ts aiView, learningView) through the real records client and the real reader: `{state:"none"}` and `{state:"unreadable"}` carry no `source`.
+describe("the real gateway's company records, end to end", () => {
+  const item = (over: Record<string, string> = {}) => ({ companyId: ORG, source: "rovara", version: 2, updatedAt: "2026-12-03T10:00:00.000Z", updatedBy: "person-1", ...over });
+  const run = (record: Parameters<typeof aiView>[0]) => {
+    const r = recording();
+    const posted: unknown[] = [];
+    const fetchImpl = vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url) === `${GATEWAY}/v1/service/company-records`) {
+        posted.push(JSON.parse(init?.body as string));
+        return Response.json({ company: ORG, limits: [], unreadable: [], ai: aiView(record, ORG), learning: learningView(undefined, ORG) });
+      }
+      return r.fetchImpl(url as string, init);
+    }) as unknown as typeof fetch;
+    const records = companyRecordsGateway({ gatewayUrl: GATEWAY, signing: tokens, fetch: fetchImpl, now: () => NOW });
+    const port = hostedLessonsLearning(ENV, tokens, { fetch: fetchImpl, now: () => NOW, timeoutMs: 500 })(ORG, { source: companyLearningProvider(records) })!;
+    return { port, seen: r.seen, posted };
+  };
+
+  it("the gateway's output for a company with NO saved choice has no source: it reads, and learns on the Anthropic path as it always did", () => {
+    expect(aiView(undefined, ORG)).toEqual({ state: "none", version: 0 });
+    return run(undefined).port.model.complete(call()).then((answer) => { expect(answer.text).toBe("from claude"); });
+  });
+
+  it("no saved choice: the Anthropic path on the Claude learning model, and the records read named this company", async () => {
+    const w = run(undefined);
+    await w.port.model.complete(call("judge"));
+    expect(w.seen.map((s) => s.url)).toEqual([`${GATEWAY}/v1/learning/messages`]);
+    expect(claimsOf(w.seen[0]!).mdl).toEqual(["claude-sonnet-5-5"]);
+    expect(w.posted).toEqual([{ company: ORG, op: "records.read" }]);
+  });
+
+  it("a stored record the gateway cannot read (another company's row, an unknown source) has no source either: a fault in fixed words, nothing sent, never a pause and never another provider", async () => {
+    for (const record of [item({ companyId: OTHER }), item({ source: "not-a-source" })]) {
+      expect(aiView(record, ORG).state).toBe("unreadable");
+      expect("source" in aiView(record, ORG)).toBe(false);
+      const w = run(record);
+      for (const action of [w.port.model.quote!(call()), w.port.model.complete(call())]) {
+        const error = await action.then(() => undefined, (caught: unknown) => caught);
+        expect(isLearningRefusal(error)).toBe(false);
+        expect((error as Error).message).toBe("The learning model could not be chosen.");
+      }
+      expect(w.seen).toEqual([]);
+    }
+  });
+
+  it("a saved choice: openai_key learns on the OpenAI path; rovara and anthropic_key on the Anthropic path; own Bedrock, OpenRouter and an own endpoint pause with nothing sent", async () => {
+    for (const [source, url] of [["openai_key", "/v1/learning/openai/chat/completions"], ["rovara", "/v1/learning/messages"], ["anthropic_key", "/v1/learning/messages"]] as const) {
+      const w = run(item({ source }));
+      await w.port.model.complete(call());
+      expect(w.seen.map((s) => s.url.slice(GATEWAY.length)), source).toEqual([url]);
+    }
+    for (const source of ["bedrock_byo", "openrouter_key", "custom_endpoint"]) {
+      const w = run(item({ source }));
+      expect((await refusedWith(w.port.model.complete(call()))).code, source).toBe("no_provider");
+      expect(w.seen, source).toEqual([]);
+    }
   });
 });
