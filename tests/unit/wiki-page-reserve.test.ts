@@ -154,3 +154,33 @@ describe("a page that was out when its run ended: Continue charges what it meter
     }
   });
 });
+
+describe("the $3 reserve at the cap's end (review)", () => {
+  it("a page starts only when spent + $3 fits under the cap: at $22.00 it starts, at $22.01 the run ends budget_used", async () => {
+    for (const [spent, fits] of [[2_200, true], [2_201, false]] as const) {
+      const w = world();
+      const scope = scopeOf(w, await started(w));
+      const job = await nextWikiPage(w.loop, scope, { spentCents: spent });
+      if (fits) expect(job).toMatchObject({ kind: "page", spendCeilingCents: 2_500 });
+      else expect(job).toMatchObject({ kind: "end", word: "budget_used" });
+    }
+  });
+
+  it("a SECOND hit whose ceiling the build cap bound is budget_used: the page is not skipped, and nothing runs past the cap", async () => {
+    const w = world();
+    const first = scopeOf(w, await started(w));
+    await nextWikiPage(w.loop, first, { spentCents: 0 });
+    await submitWikiPage(w.loop, first, { pageId: "overview", spentCents: 280, failure: "page_too_large" });
+    await continueWikiBuild(w.deps, ADMIN, "beacon", { requestId: randomUUID() });
+    const second = (await readWikiBuildPointer(w.store, COMPANY_A, "beacon"))!;
+    const scope = scopeOf(w, second.taskId);
+    await nextWikiPage(w.loop, scope, { spentCents: 0 });
+    // The earlier runs now hold all but $2 of the cap: the build cap, not the page's reserve, is what bound this page.
+    await w.store.update({ key: wikiBuildRunKey(scope), ops: [change.set("spentEarlierCents", 2_300)] });
+    await submitWikiPage(w.loop, scope, { pageId: "overview", spentCents: 190, failure: "page_too_large" });
+    const after = (await readWikiBuildPointer(w.store, COMPANY_A, "beacon"))!;
+    expect(after.end?.word).toBe("budget_used");
+    expect(after.doneIds).toEqual([]);
+    expect(after.notWritten).toBeUndefined();
+  });
+});
