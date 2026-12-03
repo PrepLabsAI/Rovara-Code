@@ -19,6 +19,7 @@ function claimsFor(deps: TaskTokenDeps, operation: TaskTokenOperation, descripti
     ws: operation.workspaceId, op: operation.operationId, stp: description.step,
     ...(description.origin === undefined ? {} : { src: description.origin }), mdl: description.models,
     ...(description.reviewer === undefined ? {} : { reviewer: description.reviewer }),
+    ...(description.taskLimitMicros === undefined ? {} : { tlim: description.taskLimitMicros }),
   });
   if (claims === undefined) throw invalidModelAccess();
   return claims;

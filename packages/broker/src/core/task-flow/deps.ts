@@ -261,6 +261,11 @@ export interface TaskFlowDeps {
    * agree. Absent (a laptop with no priced models): a plan carries no estimate, which is never read as a cheap one.
    */
   estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages">>;
+  /**
+   * The most a task of this project may be limited to, in dollars: the install's per-task maximum lowered to the project's own (what `taskCapUsd` is before the task has a limit of its own). The plan's limit is derived
+   * under it (estimate.ts `runEstimateOf`). Absent or throwing: the limit is derived without it, and `taskCapUsd` still holds the task to the maximum.
+   */
+  taskMaximumUsd?: (task: TaskRecord) => Promise<number | undefined>;
   /** The company this flow serves (a real company, never the placeholder: #1650); every port call carries it. */
   companyId: OrgId;
   store: DocumentStore;

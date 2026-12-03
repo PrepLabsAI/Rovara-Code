@@ -1008,7 +1008,8 @@ async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: W
   try {
     const { stages } = await deps.estimateContext(task.project);
     const path = estimatePathOf({ workflow });
-    return runEstimateOf(estimateTask({ path, stages, options: tickedOptions(task.startComparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) }));
+    const maximumUsd = await deps.taskMaximumUsd?.(task).catch(() => undefined);
+    return runEstimateOf(estimateTask({ path, stages, options: tickedOptions(task.startComparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) }), maximumUsd);
   } catch {
     return undefined;
   }

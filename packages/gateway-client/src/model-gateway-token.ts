@@ -89,6 +89,7 @@ export const TASK_TOKEN_CLAIMS = [
     "required": true
   },
   { name: "runPrice", type: "RunPrice", required: false },
+  { name: "tlim", type: "integer", required: false },
   {
     "name": "reviewer",
     "type": "ReviewerGrant",
@@ -145,6 +146,8 @@ export interface TaskClaims {
   iss: string; aud: typeof TASK_TOKEN_AUDIENCE; jti: string; iat: number; nbf: number; exp: number;
   cid: string; pid: string; per?: string; pay: Payer; tid: string; ws: string; op: string;
   stp: string; src?: typeof WORK_ORIGINS[number]; mdl: string[]; reviewer?: ReviewerGrant; runPrice?: RunPrice;
+  /** The task's own limit in whole micro-dollars; the gateway holds the task row to the lower of this and the company's per-task cap. */
+  tlim?: number;
 }
 export const record = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 export const whole = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -169,9 +172,11 @@ export function parseTaskClaims(value: unknown): TaskClaims | undefined {
   if (!payer(c.pay) || !matches(c.stp, /^[a-z][a-z0-9_-]{0,63}$/u) || (c.src !== undefined && !WORK_ORIGINS.some((s) => s === c.src))) return undefined;
   if (!Array.isArray(c.mdl) || c.mdl.length < 1 || c.mdl.length > 16 || !c.mdl.every((v: unknown) => matches(v, MODEL))) return undefined;
   if (c.runPrice !== undefined) { const p = parseRunPrice(c.runPrice); if (p === undefined || p.companyId !== c.cid || c.mdl.length !== 1 || p.model !== c.mdl[0]) return undefined; }
-  if (c.reviewer !== undefined && !reviewerOk(c)) return undefined;
+  if (!optionalClaimsOk(c)) return undefined;
   return c as unknown as TaskClaims;
 }
+/** The optional claims: the task's own limit (`tlim`, absent or a whole number of micro-dollars of at least one) and the reviewer grant (absent or exactly as Code's schema says). */
+const optionalClaimsOk = (c: Record<string, unknown>): boolean => (c.tlim === undefined || (whole(c.tlim) && c.tlim >= 1)) && (c.reviewer === undefined || reviewerOk(c));
 const REVIEWER_SLOT = /^[a-z][a-z0-9_-]{0,63}$/u;
 /** Code's TaskTokenClaimsSchema `reviewer` rules, exactly: strict members, one model, step = kind, the second review's own slot, the 120 second life. */
 function reviewerOk(c: Record<string, unknown>): boolean {

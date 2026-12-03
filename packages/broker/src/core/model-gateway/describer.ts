@@ -5,7 +5,7 @@ import type { TaskTokenDescriber } from "./token.js";
 import { readTaskTokenRecords, type TaskTokenRecords } from "./records.js";
 
 /** Describes only the current core's ordinary task invocations. No request fields or session payer defaults are read. */
-export function createTaskTokenDescriber(deps: TaskFlowDeps, reviewers?: Pick<TaskTokenDescriber, "describeReviewer" | "reviewerMinted">): TaskTokenDescriber {
+export function createTaskTokenDescriber(deps: TaskFlowDeps, reviewers?: Pick<TaskTokenDescriber, "describeReviewer" | "reviewerMinted">, gateway?: { /** The live gateway enforces a task's own limit from its token (`gateway-capabilities.ts`). Absent: no limit is signed (the broker's own checks hold it). */ taskLimitSupported?: (() => Promise<boolean>) | undefined }): TaskTokenDescriber {
   return {
     ...reviewers,
     async describe(scope, checked) {
@@ -21,7 +21,7 @@ export function createTaskTokenDescriber(deps: TaskFlowDeps, reviewers?: Pick<Ta
       const resolved = await taskPayerOf({ operation, workspace, task });
       if (resolved === undefined) return undefined;
       const { person, origin, payer } = resolved;
-      return { companyId: operation.companyId, project: workspace.projectName, ...(person === undefined ? {} : { person }), payer, taskId: task.taskId, step, ...(origin === undefined ? {} : { origin }), models: [model.data.alias], ...(model.data.identity === undefined ? {} : { identity: model.data.identity }) };
+      return { companyId: operation.companyId, project: workspace.projectName, ...(person === undefined ? {} : { person }), payer, taskId: task.taskId, step, ...(origin === undefined ? {} : { origin }), models: [model.data.alias], ...(model.data.identity === undefined ? {} : { identity: model.data.identity }), ...(await taskLimitForToken(task, gateway)) };
     },
   };
 }
@@ -36,4 +36,14 @@ export async function taskPayerOf({ operation, workspace, task }: TaskTokenRecor
   if (origin.data === UPKEEP_ORIGIN && task.purpose !== "wiki_build") return undefined;
   const payer = resolveTaskPayer({ operation, workspace, task }, person, origin.data);
   return { person, origin: origin.data, payer };
+}
+
+/** The limit to sign into the token: only where the live gateway says it enforces one (an older gateway would refuse the claim). */
+async function taskLimitForToken(task: { taskLimitMicros?: number | undefined }, gateway: { taskLimitSupported?: (() => Promise<boolean>) | undefined } | undefined): Promise<{ taskLimitMicros?: number }> {
+  return gateway?.taskLimitSupported !== undefined && await gateway.taskLimitSupported() ? taskLimitOf(task) : {};
+}
+/** The task's own limit for its token: the limit frozen at plan approval, in whole micro-dollars (the number the header and the plan tab show), or nothing before the task has one. Never a reviewer's (a review session has its own ceiling). */
+function taskLimitOf(task: { taskLimitMicros?: number | undefined }): { taskLimitMicros?: number } {
+  const micros = task.taskLimitMicros;
+  return micros !== undefined && Number.isSafeInteger(micros) && micros > 0 ? { taskLimitMicros: micros } : {};
 }
