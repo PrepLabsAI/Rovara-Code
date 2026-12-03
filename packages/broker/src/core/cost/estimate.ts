@@ -5,7 +5,7 @@ import {
   INDEX_EXPIRY_ATTRIBUTE, MAX_RUN_LIMIT_USD, ROVARA_CODE_AGENT_ID, RUN_LIMIT_MULTIPLIER, TASK_LIMIT_FLOOR_USD, runCostKey, when,
   type AgentId, type DocumentStore, type OrgId, type RunEstimate, type TransactItem,
 } from "@agentx/contracts";
-import type { PreviewV2, PathQuote, RestrictedPathQuote } from "@agentx/contracts";
+import type { PreviewV2, PathQuote, QuoteField, RestrictedPathQuote, StageQuote } from "@agentx/contracts";
 import type { TaskEstimate } from "./estimate-service.js";
 import { calibrationRow, type StageTokens } from "./stage-tokens.js";
 
@@ -31,17 +31,31 @@ export function runEstimateOf(estimate: TaskEstimate, maximumUsd?: number): RunE
 
 /**
  * The plan's estimate taken from the quote the task STARTED with (`task.startComparison`), so the plan card says the figure the start box said and the limit follows it (owner decision 2: the limit follows the estimate,
- * frozen at approval). Undefined when there is no usable quote for this path (none was kept, the path changed after planning, or the quote has no range): the caller then prices the plan afresh and says it was updated.
+ * frozen at approval). Undefined when there is no usable quote for this path (none was kept, the path changed after planning, the quote has no range, or `today`'s pricing of a stage differs from the quote's):
+ * the caller then prices the plan afresh and says it was updated. `today` is the estimate service's stages priced now: a stage whose model or price table (its hash) has changed since Start makes the start figure
+ * stale, so a limit is never frozen from rates that no longer hold. A stage `today` could not read (the rate read failed) does not count as a change: the start figure was priced at real rates.
  */
-export function runEstimateFromStart(comparison: (PreviewV2 & { selectedPath: "QUICK" | "FULL" }) | undefined, path: EstimatePath, maximumUsd?: number): RunEstimate | undefined {
+export function runEstimateFromStart(comparison: (PreviewV2 & { selectedPath: "QUICK" | "FULL" }) | undefined, path: EstimatePath, maximumUsd?: number, today?: ReadonlyArray<Pick<StageQuote, "stage" | "included" | "model" | "price">>): RunEstimate | undefined {
   if (comparison === undefined || comparison.selectedPath !== path) return undefined;
   const option: PathQuote | RestrictedPathQuote | undefined = comparison.options.find((candidate) => candidate.path === path);
   if (option === undefined || option.range.state !== "available") return undefined;
+  if (today !== undefined && !pricedAlike("stages" in option ? option.stages : undefined, today)) return undefined;
   const { lowMicros, highMicros } = option.range.value;
   const highUsd = cleanUsd(highMicros / 1_000_000);
   const runLimitUsd = frozenTaskLimit({ highUsd }, maximumUsd)?.usd ?? 0;
   const basis = "basis" in option ? option.basis : undefined;
   return { lowUsd: cleanUsd(lowMicros / 1_000_000), highUsd, runLimitUsd, stopAtUsd: runLimitUsd, basis: basis?.kind === "default" || basis === undefined ? "default" : "history", samples: basis?.samples ?? 0 };
+}
+
+/** Both sides read and different: a stage's model or price table moved between Start and the plan. */
+const moved = <T>(then: QuoteField<T>, now: QuoteField<T>, key: (value: T) => string): boolean => then.state === "available" && now.state === "available" && key(then.value) !== key(now.value);
+/** The start quote's stages are priced as `today`'s are: the same model and price table for every included stage. A quote with no stages (a member's restricted copy) cannot be compared, so it does not stand. */
+function pricedAlike(started: ReadonlyArray<Pick<StageQuote, "stage" | "included" | "model" | "price">> | undefined, today: ReadonlyArray<Pick<StageQuote, "stage" | "included" | "model" | "price">>): boolean {
+  if (started === undefined) return false;
+  return today.filter((stage) => stage.included).every((now) => {
+    const then = started.find((stage) => stage.stage === now.stage);
+    return then !== undefined && then.included && !moved(then.model, now.model, (model) => `${model.provider}/${model.modelId}`) && !moved(then.price, now.price, (price) => price.hash);
+  });
 }
 
 /**

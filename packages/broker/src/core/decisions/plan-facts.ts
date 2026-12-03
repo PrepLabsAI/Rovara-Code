@@ -49,17 +49,32 @@ const NOT_EDITED = /(?:^|\/)(?:node_modules|\.git|\.venv|__pycache__|dist|covera
 /** The address of a website the plan quotes (`docs.aws.amazon.com/iam/...html`), which the path reader takes for a file. */
 const WEB_ADDRESS = /^(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|aws|gov|edu)(?:\/|$)/iu;
 /** A sentence (or half of one, split at "but") that says a place stays as it is. Words only: a sentence that both changes one file and keeps another is read whole, and `notChanging` is what names the kept file then. */
-const STAYS = /\b(?:unchanged|not\s+(?:be\s+)?(?:change[ds]?|touch(?:ed)?|modif(?:y|ied)|edit(?:ed)?)|no\s+change|without\s+(?:chang|touch|modif|edit)\w*|untouched|leaves?\s+\S+\s+(?:as\s+is|alone)|as\s+is|stays?\s+(?:the\s+same|as)|read[- ]only|only\s+reads?)\b/iu;
+const STAYS = /\b(?:unchanged|not\s+(?:be\s+)?(?:change[ds]?|touch(?:ed)?|modif(?:y|ied)|edit(?:ed)?)|no\s+change|(?:without|never|\w*n['’]t|avoid(?:s|ing)?)\s+(?:chang|touch|modif|edit)\w*|untouched|leaves?\s+\S+\s+(?:as\s+is|alone)|as\s+is|stays?\s+(?:the\s+same|as)|read[- ]only|only\s+reads?)\b/iu;
 /** The workspace folder of a repository: `repo/<name>/`. */
 const REPO_FOLDER = /^repo\/([^/]+)\/(.+)$/u;
 
 const sentences = (text: string): string[] => text.split(/(?<=[.!?;])\s+|\n+|,?\s+but\s+/u);
 /** A word that says a place is changed: the clause that carries it names a file the plan changes. */
 const CHANGES = /\b(?:append|add|insert|creat|writ|edit|updat|chang|modif|replac|renam|delet|remov|extend|rewrit|fix)\w*/iu;
+/** A notChanging entry that keeps only part of a file: the rest of it, everything else in it. */
+const PARTLY = /\b(?:rest\s+of|remainder\s+of|everything\s+else\s+in|otherwise|apart\s+from|other\s+than|except)\b/iu;
 /** The parts of one sentence that can say different things about different files ("append X to README.md and leave package.json unchanged"). */
 const clauses = (sentence: string): string[] => sentence.split(/,\s+|\s+(?:and|while|whereas|then)\s+|:\s+/u);
-/** The paths in the clauses that say a file IS changed (a change word, and no "stays as it is" in the same clause). */
-const changingPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => clauses(sentence).flatMap((clause) => (CHANGES.test(clause) && !STAYS.test(clause) ? clause.match(PATH_TOKEN) ?? [] : [])));
+/** A clause that turns its change word down ("don't edit package.json", "never modify X", "avoid changing Y"): it changes nothing. */
+const NEGATED = /\b(?:not|never|no|nor|without|avoid\w*)\b|n['’]t\b/iu;
+/**
+ * The paths in the clauses that say a file IS changed: a change word, nothing that turns it down, and no "stays as it is" in the same clause. A "stays as it is" clause that names no file of its own ("..., which stays
+ * unchanged") speaks of the file just before it, so that file is not counted from the clause before.
+ */
+const changingPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => {
+  const parts = clauses(sentence);
+  return parts.flatMap((clause, index) => {
+    if (!CHANGES.test(clause) || STAYS.test(clause) || NEGATED.test(clause)) return [];
+    const paths = clause.match(PATH_TOKEN) ?? [];
+    const next = parts[index + 1];
+    return next !== undefined && STAYS.test(next) && next.match(PATH_TOKEN) === null ? paths.slice(0, -1) : paths;
+  });
+});
 /**
  * The paths a piece of the plan's text names in the sentences that do not say the place stays as it is. A sentence that does say so still counts the files its other clauses change ("append the line to README.md and
  * leave package.json unchanged" counts README.md): a file a plan changes is never dropped because the same sentence keeps another file as it is.
@@ -86,7 +101,10 @@ export function planChangedFiles(plan: PlanDocument): string[] {
 }
 
 function derivedChangedFiles(plan: PlanDocument): string[] {
-  const staying = cleaned(plan.notChanging.flatMap((entry) => entry.match(PATH_TOKEN) ?? []));
+  // A notChanging entry that keeps only PART of a file ("the rest of README.md stays as is") gives way to a clause that changes it; any other entry keeps its file off the list whatever a clause says.
+  const partly = (entry: string): boolean => PARTLY.test(entry);
+  const staying = cleaned(plan.notChanging.filter((entry) => !partly(entry)).flatMap((entry) => entry.match(PATH_TOKEN) ?? []));
+  const stayingRest = cleaned(plan.notChanging.filter(partly).flatMap((entry) => entry.match(PATH_TOKEN) ?? []));
   const claimTexts = (claims: readonly PlanClaim[]): string[] => claims.flatMap((claim) => [claim.text, ...claimTexts(claim.children ?? [])]);
   const named = [
     ...claimPaths(plan.claims),
@@ -94,9 +112,9 @@ function derivedChangedFiles(plan: PlanDocument): string[] {
     ...(plan.workBreakdown?.items ?? []).flatMap((item) => changedPathsIn(`${item.title}. ${item.description}`)),
   ];
   const same = (path: string, other: string): boolean => path === other || path.endsWith(`/${other}`) || other.endsWith(`/${path}`);
-  // A file a clause of the plan says it changes stays on the list even when `notChanging` also names it ("the rest of README.md stays as is" beside "append the line to README.md").
+  // A file a clause of the plan says it changes stays on the list when `notChanging` keeps only the rest of it ("the rest of README.md stays as is" beside "append the line to README.md").
   const changing = cleaned([...claimTexts(plan.claims), ...(plan.workBreakdown?.items ?? []).map((item) => `${item.title}. ${item.description}`)].flatMap(changingPathsIn));
-  const stays = (path: string): boolean => staying.some((kept) => same(path, kept)) && !changing.some((now) => same(path, now));
+  const stays = (path: string): boolean => staying.some((kept) => same(path, kept)) || (stayingRest.some((kept) => same(path, kept)) && !changing.some((now) => same(path, now)));
   return tidyFilePaths(cleaned(named).filter((path) => !stays(path)));
 }
 

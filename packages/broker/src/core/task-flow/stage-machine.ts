@@ -42,7 +42,7 @@ import {
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { workflowDocumentType } from "../../developer/workflow-messages.js";
-import { estimatePathOf, runEstimateFromStart, runEstimateOf } from "../cost/estimate.js";
+import { cleanUsd, estimatePathOf, runEstimateFromStart, runEstimateOf } from "../cost/estimate.js";
 import { calibratedProfiles } from "../cost/calibration.js";
 import { estimateTask } from "../cost/estimate-service.js";
 import { tickedOptions } from "../cost/start-estimates.js";
@@ -1014,12 +1014,24 @@ async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: W
   try {
     const path = estimatePathOf({ workflow });
     const maximumUsd = await deps.taskMaximumUsd?.(task).catch(() => undefined);
-    // The figure the task started with stands (the start box and the plan card say the same, and the limit follows it); only a plan that cannot use it is priced afresh, and says so.
-    const started = runEstimateFromStart(task.startComparison, path, maximumUsd);
+    // The figure the task started with stands (the start box and the plan card say the same, and the limit follows it) while its stages are still priced at the same models and price tables; a plan that cannot use
+    // it (another path, or a model or rate changed since Start) is priced afresh, and says so when its figure is not the start box's. A failed read of today's pricing keeps the start figure.
+    const comparison = task.startComparison;
+    let estimate: ReturnType<typeof estimateTask>;
+    try {
+      const { stages } = await deps.estimateContext(task.project);
+      estimate = estimateTask({ path, stages, options: tickedOptions(comparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) });
+    } catch (error) {
+      const started = runEstimateFromStart(comparison, path, maximumUsd);
+      if (started !== undefined) return started;
+      throw error;
+    }
+    const started = runEstimateFromStart(comparison, path, maximumUsd, estimate.stages);
     if (started !== undefined) return started;
-    const { stages } = await deps.estimateContext(task.project);
-    const fresh = runEstimateOf(estimateTask({ path, stages, options: tickedOptions(task.startComparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) }), maximumUsd);
-    return task.startComparison === undefined ? fresh : { ...fresh, updatedAfterPlanning: true };
+    const fresh = runEstimateOf(estimate, maximumUsd);
+    const shown = comparison?.options.find((option) => option.path === comparison.selectedPath)?.range;
+    const same = shown?.state === "available" && cleanUsd(shown.value.lowMicros / 1_000_000) === fresh.lowUsd && cleanUsd(shown.value.highMicros / 1_000_000) === fresh.highUsd;
+    return comparison === undefined || same ? fresh : { ...fresh, updatedAfterPlanning: true };
   } catch {
     return undefined;
   }
