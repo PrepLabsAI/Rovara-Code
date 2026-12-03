@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it, vi } from "vitest";
-import { WORKFLOW_REVIEW_FAILURE_REASONS, taskGraphDigest, workflowFindingFingerprint, type DeveloperTaskView } from "@agentx/contracts";
+import { NOT_IN_PLAN_REFUSAL, WORKFLOW_REVIEW_FAILURE_REASONS, taskGraphDigest, workflowFindingFingerprint, type DeveloperTaskView } from "@agentx/contracts";
 import { NEXT_STEPS, REQUIRED_SERVER_MINOR, ToolError, UNEXPECTED_ANSWER_STEP, UPGRADE_AGENTX_STEP, compatibilityChecker, createAgentXMcpServer, httpControlPlaneClient, type ControlPlaneClient, type ToolContext } from "../../packages/mcp/src/index.js";
 import { toolError as parseToolError } from "../support/mcp-tool-error.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
@@ -162,6 +162,77 @@ describe("ordered work approval digest (Spec059)", () => {
     });
   });
 
+});
+
+describe("SLACK-NOTINPLAN-1202: approving a plan that leaves parts out needs the person's explicit acceptance", () => {
+  const workflow = { stage: "PLAN_REVIEW", state: "WAITING", revision: 5, path: "QUICK", reviewPhase: "PLAN",
+    artifacts: [{ id: "plan-artifact", type: "plan", version: 1, sha256: "d".repeat(64), producer: "agentx", objectKey: "plan.json", createdAt: "2026-10-12T12:00:00.000Z" }] } as never;
+  const approve = { task_id: TASK, request_id: "33333333-3333-4333-8333-333333333338", expected_revision: 5, decision: "APPROVE", reason: "Approved", artifact_digest: "d".repeat(64) };
+  const LEFT = ["Add the dashboard: not asked for in this repository.", "Rename the table: it needs a migration."];
+  /** The gate: refuses an approval of this plan unless the acceptance came, and an acceptance for another digest. */
+  const gate = (current: string) => vi.fn(async (...args: Parameters<ControlPlaneClient["decideWorkflowTask"]>) => {
+    const request = args[1];
+    if (request.decision === "APPROVE" && request.artifactDigest !== current) throw new ToolError("INVALID_REQUEST", "That plan changed: read it again.");
+    if (request.decision === "APPROVE" && request.acknowledgedNotInPlan !== true) throw new ToolError("INVALID_REQUEST", NOT_IN_PLAN_REFUSAL);
+    return view("RUNNING", { workflow });
+  });
+  const plan = (notInPlan: string[] | undefined) => async () => ({ taskId: TASK, document: "plan" as const, version: 1, sha256: "d".repeat(64), approved: false, current: true, versions: [1], content: notInPlan === undefined ? {} : { notInPlan }, summary: { lines: [], decisions: [] } });
+
+  it("an approve without accept_left_out is not made: the answer lists what the plan leaves out, and how to accept", async () => {
+    const decideWorkflowTask = gate("d".repeat(64));
+    const mcp = await connect({ decideWorkflowTask, getTaskPlan: plan(LEFT), getTask: async () => view("RUNNING", { workflow }) });
+    const result = await mcp.callTool({ name: "agentx_decide_workflow", arguments: approve });
+    expect(result.isError, text(result)).not.toBe(true);
+    expect(text(result)).toContain("Nothing was approved. This plan leaves out:");
+    for (const line of LEFT) expect(text(result)).toContain(`- ${line}`);
+    expect(text(result)).toContain("accept_left_out true");
+    expect(result.structuredContent).toMatchObject({ left_out: LEFT });
+    // The one call that reached the gate carried no acceptance.
+    expect(decideWorkflowTask.mock.calls.every((call) => call[1].acknowledgedNotInPlan === undefined)).toBe(true);
+  });
+
+  it("accept_left_out true sends the acceptance with the call's own digest; the approval is then made", async () => {
+    const decideWorkflowTask = gate("d".repeat(64));
+    const mcp = await connect({ decideWorkflowTask, getTaskPlan: plan(LEFT), getTask: async () => view("RUNNING", { workflow }) });
+    const result = await mcp.callTool({ name: "agentx_decide_workflow", arguments: { ...approve, accept_left_out: true } });
+    expect(result.isError, text(result)).not.toBe(true);
+    expect(decideWorkflowTask).toHaveBeenCalledWith(TASK, expect.objectContaining({ decision: "APPROVE", artifactDigest: "d".repeat(64), acknowledgedNotInPlan: true }));
+    expect(result.structuredContent).not.toHaveProperty("left_out");
+  });
+
+  it("an acceptance given for an older plan version is refused by the gate as stale; nothing is approved and no list is shown as if accepted", async () => {
+    const decideWorkflowTask = gate("e".repeat(64));
+    const mcp = await connect({ decideWorkflowTask, getTaskPlan: plan(LEFT), getTask: async () => view("RUNNING", { workflow }) });
+    const result = await mcp.callTool({ name: "agentx_decide_workflow", arguments: { ...approve, accept_left_out: true } });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("That plan changed: read it again.");
+  });
+
+  it("the acceptance goes only with an approval: REQUEST_CHANGES never carries it", async () => {
+    const decideWorkflowTask = gate("d".repeat(64));
+    const mcp = await connect({ decideWorkflowTask });
+    await mcp.callTool({ name: "agentx_decide_workflow", arguments: { ...approve, decision: "REQUEST_CHANGES", accept_left_out: true } });
+    expect(decideWorkflowTask.mock.calls.at(-1)?.[1]).not.toHaveProperty("acknowledgedNotInPlan");
+  });
+
+  it("a plan that leaves nothing out is approved as before: no acceptance asked or sent, no extra reads", async () => {
+    const decideWorkflowTask = vi.fn(async (...args: Parameters<ControlPlaneClient["decideWorkflowTask"]>) => { void args; return view("RUNNING", { workflow }); });
+    const getTaskPlan = vi.fn(plan(undefined));
+    const mcp = await connect({ decideWorkflowTask, getTaskPlan });
+    const result = await mcp.callTool({ name: "agentx_decide_workflow", arguments: approve });
+    expect(result.isError, text(result)).not.toBe(true);
+    expect(decideWorkflowTask.mock.calls.at(-1)?.[1]).not.toHaveProperty("acknowledgedNotInPlan");
+    expect(getTaskPlan).not.toHaveBeenCalled();
+  });
+
+  it("a refusal for any other reason is passed on unchanged, and a plan whose list cannot be read leaves the gate's own refusal as the answer", async () => {
+    const other = vi.fn(async () => { throw new ToolError("INVALID_REQUEST", "That plan changed: read it again."); });
+    const first = await (await connect({ decideWorkflowTask: other, getTaskPlan: plan(LEFT) })).callTool({ name: "agentx_decide_workflow", arguments: approve });
+    expect(first.isError).toBe(true);
+    const unreadable = await (await connect({ decideWorkflowTask: gate("d".repeat(64)), getTaskPlan: async () => { throw new Error("offline"); } })).callTool({ name: "agentx_decide_workflow", arguments: approve });
+    expect(unreadable.isError).toBe(true);
+    expect(text(unreadable)).toContain("leaves out part of the request");
+  });
 });
 
 describe("agentx_start_task (US1, US2)", () => {
