@@ -16,6 +16,7 @@ import { KNOWLEDGE_TOOLS } from "./knowledge-tools.js";
 import { isExpiredNotice } from "./admin-expiry.js";
 import { adminApiFits, type Compatibility } from "./compatibility.js";
 import { ToolError, UPGRADE_AGENTX_STEP, plainText } from "./errors.js";
+import { isLeftOutRefusal, leftOutAnswerText, leftOutLinesOf } from "./left-out.js";
 import type { RequestIdMemory } from "./request-ids.js";
 import { WIKI_TOOLS } from "./wiki-tools.js";
 import { waitForTask } from "./wait.js";
@@ -169,7 +170,7 @@ const TaskShape = {
   wait_failed: z.object({ code: z.string(), message: z.string() }).optional(),
 };
 /** Start and continue also say which request ID reached AgentX, for a retry. */
-const ActionShape = { ...TaskShape, request_id: z.string() };
+const ActionShape = { ...TaskShape, request_id: z.string(), left_out: z.array(z.string()).optional().describe("agentx_decide_workflow only: what the plan leaves out when the approval was not made because the person has not accepted that (model-written data)") };
 const RETRY = "If the call fails or times out, send your own request_id, or repeat the call unchanged: an identical call within 15 minutes is taken as the same request";
 
 /** Slice 5: the task's session and its web link, when the server gave them (a link only when it is a plain https address). */
@@ -317,7 +318,9 @@ function approvalValuesText(workflow: NonNullable<DeveloperTaskClientView["workf
   const breakdown = type === "plan" && workflow.workBreakdownDigest !== undefined ? `, and to approve also work_breakdown_digest ${workflow.workBreakdownDigest}` : "";
   // QA6-12b: a coding plan whose approval raises the run limit says so in the exact words, and an approval must pass that limit back.
   const raise = type === "plan" && runLimit?.raises === true && typeof runLimit.currentUsd === "number" && typeof runLimit.proposedUsd === "number" ? ` ${runLimitRaiseText(runLimit.currentUsd, runLimit.proposedUsd)}. To approve it, also pass acknowledged_run_limit_usd ${String(runLimit.proposedUsd)} (${formatRunLimitUsd(runLimit.proposedUsd)}); an approval without it is refused.` : "";
-  return ` To decide it, pass artifact_digest ${document.sha256} and expected_revision ${String(workflow.revision)}${breakdown}.${raise}`;
+  // A coding plan may leave parts of the request out: the approval then lists them first and is made only once the person accepted that (`accept_left_out`).
+  const leftOut = type === "plan" ? " If the plan leaves parts out, an approval without accept_left_out is not made: the answer lists what is left out, so ask the person first." : "";
+  return ` To decide it, pass artifact_digest ${document.sha256} and expected_revision ${String(workflow.revision)}${breakdown}.${raise}${leftOut}`;
 }
 
 /** What the AI tool can do next with a task in this state. */
@@ -951,7 +954,7 @@ export const DEVELOPER_TOOLS: readonly ToolDefinition[] = [
   {
     name: "agentx_decide_workflow",
     title: "Approve or respond to an AgentX plan",
-    description: "Records your decision on the current approval document. APPROVE advances Quick or Full to its next stage only when the exact document sha256 and workflow revision match. If agentx_get_task shows work_breakdown_digest, copy it into this call when approving; this binds approval to the exact ordered work plan. Omit it for REQUEST_CHANGES. When approving the coding plan would raise the run limit, agentx_get_task shows run_limit_change (\"This raises the run limit from $A to $B\"): approve only with acknowledged_run_limit_usd set to its proposed_usd, the amount the person agreed to; an approval without it, or with an amount that is no longer what approving would set, is refused with the current amounts. Omit it when run_limit_change is absent or does not raise the limit. REQUEST_CHANGES asks AgentX to replace the document without editing files. REJECT closes this workflow. SKIP is refused unless the project explicitly allows it. Use the approval_document digest and revision shown by agentx_get_task.",
+    description: "Records your decision on the current approval document. APPROVE advances Quick or Full to its next stage only when the exact document sha256 and workflow revision match. If agentx_get_task shows work_breakdown_digest, copy it into this call when approving; this binds approval to the exact ordered work plan. Omit it for REQUEST_CHANGES. When approving the coding plan would raise the run limit, agentx_get_task shows run_limit_change (\"This raises the run limit from $A to $B\"): approve only with acknowledged_run_limit_usd set to its proposed_usd, the amount the person agreed to; an approval without it, or with an amount that is no longer what approving would set, is refused with the current amounts. Omit it when run_limit_change is absent or does not raise the limit. When the coding plan lists parts under \"Not in this plan\", an APPROVE without accept_left_out is not made: the answer lists what the plan leaves out (nothing is approved), so ask the person; approve again with accept_left_out true only after they accept that these parts are left out. REQUEST_CHANGES asks AgentX to replace the document without editing files. REJECT closes this workflow. SKIP is refused unless the project explicitly allows it. Use the approval_document digest and revision shown by agentx_get_task.",
     inputSchema: {
       task_id: taskIdInput,
       request_id: z.string().uuid().describe("UUID for safe retry; repeat the same request unchanged if the call times out"),
@@ -961,18 +964,34 @@ export const DEVELOPER_TOOLS: readonly ToolDefinition[] = [
       artifact_digest: z.string().regex(/^[a-f0-9]{64}$/),
       work_breakdown_digest: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("copy work_breakdown_digest from agentx_get_task when approving a coding plan that contains an ordered work breakdown; omit for REQUEST_CHANGES"),
       acknowledged_run_limit_usd: z.number().nonnegative().max(100_000).optional().describe("the run limit in US dollars the person agreed to: copy proposed_usd from run_limit_change in agentx_get_task when approving a coding plan whose text says \"This raises the run limit from $A to $B\"; omit when the approval does not raise it, and for REQUEST_CHANGES"),
+      accept_left_out: z.literal(true).optional().describe("only when the person has said they accept that the plan leaves parts out: approving a plan that lists \"Not in this plan\" without it is not done; the answer lists what is left out so you can ask the person. The acceptance counts for the artifact_digest of this call only; omit it for REQUEST_CHANGES"),
     },
     outputSchema: ActionShape,
     async handler(context, input) {
-      const task = await context.client.decideWorkflowTask(input.task_id as string, {
-        requestId: input.request_id as string,
-        expectedRevision: input.expected_revision as number,
-        decision: input.decision as "APPROVE" | "REQUEST_CHANGES" | "REJECT" | "SKIP",
-        reason: input.reason as string,
-        ...(input.artifact_digest === undefined ? {} : { artifactDigest: input.artifact_digest as string }),
-        ...(input.work_breakdown_digest === undefined ? {} : { workBreakdownDigest: input.work_breakdown_digest as string }),
-        ...(input.decision !== "APPROVE" || input.acknowledged_run_limit_usd === undefined ? {} : { acknowledgedRunLimitUsd: input.acknowledged_run_limit_usd as number }),
-      });
+      const approving = input.decision === "APPROVE";
+      const accepted = approving && input.accept_left_out === true;
+      let task: DeveloperTaskClientView;
+      try {
+        task = await context.client.decideWorkflowTask(input.task_id as string, {
+          requestId: input.request_id as string,
+          expectedRevision: input.expected_revision as number,
+          decision: input.decision as "APPROVE" | "REQUEST_CHANGES" | "REJECT" | "SKIP",
+          reason: input.reason as string,
+          ...(input.artifact_digest === undefined ? {} : { artifactDigest: input.artifact_digest as string }),
+          ...(input.work_breakdown_digest === undefined ? {} : { workBreakdownDigest: input.work_breakdown_digest as string }),
+          ...(!approving || input.acknowledged_run_limit_usd === undefined ? {} : { acknowledgedRunLimitUsd: input.acknowledged_run_limit_usd as number }),
+          // The person's acceptance of what the plan leaves out, bound by the gate to this call's artifact_digest. Only an approval carries it.
+          ...(accepted ? { acknowledgedNotInPlan: true as const } : {}),
+        });
+      } catch (error) {
+        // The gate refused an approval that did not accept what the plan leaves out: say what it leaves out (nothing was approved), so the person can be asked.
+        if (!approving || accepted || !isLeftOutRefusal(error)) throw error;
+        const plan = await context.client.getTaskPlan(input.task_id as string, { document: "plan" }).catch(() => undefined);
+        const lines = plan === undefined ? [] : leftOutLinesOf(plan.content);
+        if (lines.length === 0) throw error;
+        const shown = await context.client.getTask(input.task_id as string, 0);
+        return { structured: { ...taskOutput(shown), request_id: input.request_id, left_out: lines }, text: leftOutAnswerText(lines, input.artifact_digest as string) };
+      }
       return { structured: { ...taskOutput(task), request_id: input.request_id }, text: `${taskText(task)} ${nextFor(task)}` };
     },
   },

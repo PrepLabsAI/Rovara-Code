@@ -25,7 +25,11 @@ const Option = z.object({ value: z.string().min(1).max(200), label: Label, selec
 /** One value a person gives before a move is made. The spec is built by Code from the live task (never from anything the surface sent); untrusted text in it is made inert before it is served. */
 export const InputFieldSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), id: FieldId, label: Label, required: z.boolean(), max: z.number().int().min(1).max(3_000), multiline: z.boolean().optional(), initial: z.string().max(3_000).optional() }).strict(),
-  z.object({ kind: z.literal("choice"), id: FieldId, label: Label, options: z.array(Option).min(1).max(100), required: z.boolean(), initial: z.string().max(200).optional() }).strict(),
+  z.object({
+    kind: z.literal("choice"), id: FieldId, label: Label, options: z.array(Option).min(1).max(100), required: z.boolean(), initial: z.string().max(200).optional(),
+    /** Layout hints, all optional: lines a surface shows above the field under a heading (what the person is about to accept), and a field with one option shown as a tick box rather than a menu. Code decides; a surface only draws. */
+    heading: z.string().min(1).max(120).optional(), lines: z.array(z.string().min(1).max(300)).min(1).max(5).optional(), checkbox: z.literal(true).optional(),
+  }).strict(),
   z.object({ kind: z.literal("pick-many"), id: FieldId, label: Label, options: z.array(Option).min(1).max(100), min: z.number().int().min(0).max(100), max: z.number().int().min(1).max(100) }).strict(),
   /** One answer per item (a review finding): Fix or Accept, with a note that is required to Accept. */
   z.object({ kind: z.literal("per-item"), id: FieldId, label: Label, items: z.array(z.object({ id: z.string().min(1).max(200), text: z.string().max(600), role: z.string().max(40).optional() }).strict()).min(1).max(20), choices: z.array(Option).min(2).max(4), noteRequiredFor: z.string().max(40).optional(), noteMax: z.number().int().min(1).max(3_000) }).strict(),
@@ -84,7 +88,7 @@ export type ActionResult =
 /** What `describeAction` answers: a refusal (never a spec, so a public card leaks no finding text, close preview or money to someone who may not act) or the form and confirm to show. */
 export type ActionDescription =
   | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason }
-  | { status: "ok"; label: string; spec: InputSpec; confirm?: ConfirmLines; confirmDigest?: string; binding: ActionBinding };
+  | { status: "ok"; label: string; /** A dialog's own title when it is not the button's label (a question put to the person). */ title?: string; spec: InputSpec; confirm?: ConfirmLines; confirmDigest?: string; binding: ActionBinding };
 
 // The words of every action (labels, the line a card shows once a move was taken, a retry's label by step) live in `task-words.ts`: the ONE words table of Code.
 

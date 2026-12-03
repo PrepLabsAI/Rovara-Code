@@ -145,7 +145,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
       a: pressed.id, t: pressed.taskId, r: pressed.revision, ...(pressed.digest === undefined ? {} : { d: pressed.digest }), ...(description.confirmDigest === undefined ? {} : { c: description.confirmDigest }),
       s: action.thread.teamId, h: action.thread.channelId, ts: action.thread.threadTs, u: action.userId, w: action.userTeamId, m: action.messageTs, x: action.messageText,
     };
-    await show(taskActionModal({ label: description.label, spec: description.spec, confirm: description.confirm, context }));
+    await show(taskActionModal({ label: description.label, title: description.title, spec: description.spec, confirm: description.confirm, context }));
   }
 
   return {
@@ -176,8 +176,8 @@ type View = Record<string, unknown>;
 const refusedView = (label: string, text: string): View => ({ response_action: "update", view: messageTaskModal(label, text) });
 
 /** The form shown again: with the confirm (and what was typed), and a note above it. */
-function formAgain(sent: Submitted, note: string, shown: { confirmDigest?: string | undefined; confirm?: Parameters<typeof taskActionModal>[0]["confirm"]; spec?: Parameters<typeof taskActionModal>[0]["spec"] }): View {
-  return { response_action: "update", view: taskActionModal({ label: sent.label, spec: shown.spec ?? { fields: [] }, confirm: shown.confirm, context: { ...sent.context, ...(shown.confirmDigest === undefined ? {} : { c: shown.confirmDigest }) }, values: sent.values, note }) };
+function formAgain(sent: Submitted, note: string, shown: { title?: string | undefined; confirmDigest?: string | undefined; confirm?: Parameters<typeof taskActionModal>[0]["confirm"]; spec?: Parameters<typeof taskActionModal>[0]["spec"] }): View {
+  return { response_action: "update", view: taskActionModal({ label: sent.label, title: shown.title, spec: shown.spec ?? { fields: [] }, confirm: shown.confirm, context: { ...sent.context, ...(shown.confirmDigest === undefined ? {} : { c: shown.confirmDigest }) }, values: sent.values, note }) };
 }
 
 /** What the core would show for what was entered (a move that needs its confirm now shows it first), then the move itself when the confirm that was shown is the one carried. */

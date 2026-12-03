@@ -33,7 +33,7 @@ import { inertTicketTitle } from "../ticket-updates/handler.js";
 import { setupBrokenTaskWords, setupEvidenceOf, setupBrokenWarningMessage, setupTrustLineOf } from "../setup-agent/recheck-rows.js";
 import { postApprovalCard } from "./cards.js";
 import type { OfferCapabilities } from "../task-actions/offers.js";
-import { registryPlanCard, sendRegistryNextMessage } from "./thread-task-actions.js";
+import { registryPlanCard, sendRegistryNextMessage, takesTaskActions } from "./thread-task-actions.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 import { readTaskThread, type TaskThread } from "./threads.js";
@@ -51,16 +51,27 @@ const CLAIM_LEASE_MS = 60_000;
 const CLAIM_RENEW_MS = CLAIM_LEASE_MS / 3;
 const PULL_REQUESTS_MAX = 3;
 
-/** What a plan card says when the plan leaves parts of the request out: it has no Approve button, the task page takes the acceptance. */
+/** What a plan card says when the plan leaves parts of the request out. With the registry's buttons Approve opens a box that lists them and asks for the person's OK; with only the older buttons there is no Approve, the task page takes the acceptance. */
 const LEAVES_OUT_WORDS = "This plan leaves out part of the request. Open the task in the Rovara web app to accept that and approve.";
+const LEAVES_OUT_BOX_WORDS = "This plan leaves out part of the request. Approve shows what is left out and asks you to accept that.";
 
 /** Whether the plan waiting leaves parts of the request out; a plan that cannot be read counts as yes (no button for what nobody could check). */
 const planLeavesOut = async (deps: Pick<ThreadNoticeDeps, "leavesOut">, taskId: string, workflow: WorkflowSnapshot): Promise<boolean> =>
   deps.leavesOut === undefined ? false : deps.leavesOut(taskId, workflow).catch(() => true);
-const leavesOutWords = (leavesOut: boolean): string => (leavesOut ? ` ${LEAVES_OUT_WORDS}` : "");
-/** Whether the plan's card offers Approve in the chat: never for a high risk plan, never for one that leaves parts of the request out (the task page takes that acceptance), and only where the approvers take a chat decision. */
-const chatTakesPlan = (input: { risk: string; leavesOut: boolean; methods: readonly string[]; channel: string }): boolean =>
-  input.risk !== "high" && !input.leavesOut && input.methods.includes(`${CHAT_METHOD_PREFIX}${input.channel}`);
+const leavesOutWords = (leavesOut: boolean, box: boolean): string => (leavesOut ? ` ${box ? LEAVES_OUT_BOX_WORDS : LEAVES_OUT_WORDS}` : "");
+/** Whether the approvers take a decision made in this chat on the plan: never a high risk plan. (A plan that leaves parts out is taken only by the registry's Approve, which asks for the person's OK; see the card below.) */
+const chatTakesPlan = (input: { risk: string; methods: readonly string[]; channel: string }): boolean =>
+  input.risk !== "high" && input.methods.includes(`${CHAT_METHOD_PREFIX}${input.channel}`);
+
+/**
+ * Which buttons the plan card gets. `chatTakes`: the card offers Approve (never for a high risk plan, and only where the approvers take a chat decision). A plan that leaves parts out is offered Approve only by the registry's buttons
+ * (`box`: Approve opens a box that lists them and asks for the person's tick); the older buttons cannot ask for it, so for them such a plan stays a pointer to the task page.
+ */
+function planCardButtons(input: { risk: string; leavesOut: boolean; methods: readonly string[]; channel: string; capabilities: Parameters<typeof takesTaskActions>[0]; served: ThreadNoticeDeps["taskActions"] }): { chatTakes: boolean; box: boolean } {
+  const methodsTake = chatTakesPlan(input);
+  const box = methodsTake && input.leavesOut && takesTaskActions(input.capabilities, input.served);
+  return { box, chatTakes: box || (methodsTake && !input.leavesOut) };
+}
 
 export interface ThreadNoticeDeps {
   /** Safe snapshot blocks, loaded only after live thread recipient checks. */
@@ -273,11 +284,11 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         const key = planCardKey(found.revision, found.artifactDigest);
         // Buttons only where the approvers take a decision made in this chat (and never for a high risk plan); otherwise the card is a pointer to the task page.
         const leavesOut = await planLeavesOut(deps, taskId, workflow as WorkflowSnapshot);
-        const chatTakes = chatTakesPlan({ risk, leavesOut, methods: found.requirement.methods, channel: conversation.channel });
+        const { chatTakes, box } = planCardButtons({ risk, leavesOut, methods: found.requirement.methods, channel: conversation.channel, capabilities: adapter.capabilities, served: deps.taskActions });
         const taskUrl = deps.taskUrl?.(taskId, taskWhere);
         // Lead 4 PCF: the task's feature as one line (no cost, no controls here: "Change" is on the task page). A read that fails leaves the line out and never holds the card back.
         const feature = await readPlanFeature({ store: deps.store, companyId: orgId, now: deps.now }, { taskId, project: typeof task["project"] === "string" ? task["project"] : "" }, { mayFile: false, manager: false, admin: false });
-        const words = `The plan for "${title}" is ready for review. Risk: ${risk}.${leavesOutWords(leavesOut)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
+        const words = `The plan for "${title}" is ready for review. Risk: ${risk}.${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
         const extra = chatTakes
@@ -290,7 +301,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
           // S1: where the adapter takes the registry's presses, the plan card is the registry's: Approve, Request changes (and Reject where the approvers take it from the chat), judged again at each press.
           const registryCard = await registryPlanCard({
             capabilities: adapter.capabilities, served: deps.taskActions, chatTakes, requirement: found.requirement, chatMethod: `${CHAT_METHOD_PREFIX}${conversation.channel}`,
-            task: task as unknown as TaskRecord, taskUrl, text: cardWords, nowMs: deps.now(), deliver: (data) => adapter.deliver({ ...base(key), type: "message", data }),
+            task: task as unknown as TaskRecord, taskUrl, text: cardWords, leavesOut, nowMs: deps.now(), deliver: (data) => adapter.deliver({ ...base(key), type: "message", data }),
           });
           if (registryCard !== undefined) return registryCard;
           const posted = await postApprovalCard({ store: deps.store, orgId, now: deps.now, companyOf: deps.companyOf }, {

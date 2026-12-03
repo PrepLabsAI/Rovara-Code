@@ -282,13 +282,43 @@ describe("the plan decision, through the host's gate", () => {
     const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding }));
     const field = described.spec.fields.find((entry) => entry.kind === "choice" && entry.id === "left_out_ack");
     expect(field).toBeDefined();
+    // The question the box asks: its title, what is left out (each ask and why, as the plan wrote it), and one tick box that says what is accepted.
+    expect(described.title).toBe("Approve this plan?");
+    expect(field).toMatchObject({ required: true, checkbox: true, heading: "This plan leaves out:", lines: ["Paste the six network checks into the pull request: the pull request text is Rovara's."], options: [{ value: "yes", label: "I accept that these parts are left out" }] });
     expect(refused(await performRegistryAction(env, ownerCaller(world), press("plan.approve", binding)))).toMatchObject({ reason: "needs_input", writes: "none" });
     expect(leaving.decide).not.toHaveBeenCalled();
     expect(await performRegistryAction(env, ownerCaller(world), press("plan.approve", binding, { values: { left_out_ack: "yes" } }))).toEqual({ status: "started" });
     expect(leaving.decide).toHaveBeenCalledWith(expect.objectContaining({ acknowledgedNotInPlan: true }));
     const covered = host({});
     const plainEnv = envOf(world, { plan: covered.plan });
-    expect(describeOk(await describeAction(plainEnv, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding })).spec.fields.some((entry) => entry.id === "left_out_ack")).toBe(false);
+    const plain = describeOk(await describeAction(plainEnv, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding }));
+    expect(plain.spec.fields.some((entry) => entry.id === "left_out_ack")).toBe(false);
+    expect(plain.title).toBeUndefined();
+  });
+
+  it("review: only the exact tick value 'yes' counts as the acceptance (a forged list, other words or a blank are asked for again, nothing written), and plan text with Slack markup is served inert", async () => {
+    const world = await seed({ workflow: waiting() });
+    const binding = { revision: 4, digest: "a".repeat(64) };
+    const leaving = host({ notInPlan: ["<!channel> ping <https://evil.test|click here> & more"] });
+    const env = envOf(world, { plan: leaving.plan });
+    for (const value of [["yes"], "no", "", "y", "true"] as unknown as string[]) {
+      expect(refused(await performRegistryAction(env, ownerCaller(world), press("plan.approve", binding, { values: { left_out_ack: value } })))).toMatchObject({ reason: "needs_input", writes: "none" });
+    }
+    expect(leaving.decide).not.toHaveBeenCalled();
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding }));
+    const field = described.spec.fields.find((entry) => entry.id === "left_out_ack") as { lines?: string[] } | undefined;
+    expect(field?.lines).toHaveLength(1);
+    expect(field!.lines![0]).not.toMatch(/[<>&]/u);
+  });
+
+  it("a stale digest is refused before the form is shown and again when the acceptance is sent: an acceptance never carries over to a newer plan", async () => {
+    const world = await seed({ workflow: waiting() });
+    const leaving = host({ notInPlan: ["Add the dashboard: not asked for in this repository."] });
+    const env = envOf(world, { plan: leaving.plan });
+    const older = { revision: 4, digest: "b".repeat(64) };
+    expect(await describeAction(env, ownerCaller(world), { actionId: "plan.approve", taskId: TASK_ID, binding: older })).toMatchObject({ status: "refused", reason: "stale" });
+    expect(refused(await performRegistryAction(env, ownerCaller(world), press("plan.approve", older, { values: { left_out_ack: "yes" } })))).toMatchObject({ reason: "stale" });
+    expect(leaving.decide).not.toHaveBeenCalled();
   });
 });
 

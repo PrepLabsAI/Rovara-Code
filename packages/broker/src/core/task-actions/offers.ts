@@ -62,7 +62,7 @@ export async function describeAction(env: ActionEnv, caller: ActionCaller, press
   try {
     const description = entry.describe === undefined ? { spec: { fields: [] } } : await entry.describe(env, caller, task, binding, press.values ?? {});
     const confirmDigest = description.confirm === undefined ? undefined : confirmDigestOf({ action: entry.id, taskId: task.taskId, personId: caller.principal.personId, binding, confirm: description.confirm, bound: description.bound });
-    return { status: "ok", label: entry.label(task), spec: description.spec, ...(description.confirm === undefined ? {} : { confirm: description.confirm }), ...(confirmDigest === undefined ? {} : { confirmDigest }), binding };
+    return { status: "ok", label: entry.label(task), ...(description.title === undefined ? {} : { title: description.title }), spec: description.spec, ...(description.confirm === undefined ? {} : { confirm: description.confirm }), ...(confirmDigest === undefined ? {} : { confirmDigest }), binding };
   } catch (error) {
     const failed = refusalOfError(error);
     return { status: "refused", code: failed.code, reason: failed.reason };
