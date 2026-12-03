@@ -155,7 +155,7 @@ export const BUDGET_EXHAUSTED_FAILURE_MESSAGE = "Stopped: the AI budget for this
  * own day limit. W-STOP adds `upkeep` (nightly upkeep's own monthly limit, the gateway's `Upkeep=` refusal) and `project_task` (the project's per-task limit, which lowers the task cap: the broker's own stop, worded the same
  * when a start is refused and when a run is stopped). Fixed words only, so a customer can tell which limit and what to do, never a figure of ours.
  */
-export const BUDGET_LIMIT_KINDS = ["task", "project", "org", "member", "company_day", "upkeep", "project_task"] as const;
+export const BUDGET_LIMIT_KINDS = ["task", "project", "org", "member", "company_day", "upkeep", "project_task", "planning"] as const;
 export type BudgetLimitKind = typeof BUDGET_LIMIT_KINDS[number];
 /** The project's per-task limit, in one sentence for the start's refusal and the run's stop alike (the words the start's refusal has always had). */
 export const PROJECT_TASK_CAP_WORDS = "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.";
@@ -167,6 +167,8 @@ const BUDGET_LIMIT_WORDS: Readonly<Record<BudgetLimitKind, string>> = {
   company_day: "Stopped: your company reached today's AI spending limit. It starts again tomorrow (UTC); until then, ask whoever runs the install to raise it. Then choose Continue to resume.",
   upkeep: "Stopped: this project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
   project_task: PROJECT_TASK_CAP_WORDS,
+  // A Full or Quick task whose planning used what it was allowed before its plan was approved (`taskLimitMicros` is then the planning allowance): the stop names the decision card, which is where more is allowed. No figure here: a member reads these words too.
+  planning: "Stopped: planning needs more than expected. Open the decision \"Planning needs more than expected\" to allow more, or close the task.",
 };
 const isBudgetLimitKind = (value: unknown): value is BudgetLimitKind => typeof value === "string" && (BUDGET_LIMIT_KINDS as readonly string[]).includes(value);
 /** The words a run stopped at `limit` ends with; any other scope (an agent's, a chain's, a testing allowance) or none: the generic words. */

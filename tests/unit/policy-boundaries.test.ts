@@ -12,7 +12,8 @@ import { resolvePolicy } from "../../packages/contracts/src/policy.js";
 // Moved from 8900876620af844b7248fdf751e426d059e9d095 by MERGE-APPROVAL-NOT-SPENT: one additive optional field, `ApprovalRequest.useRecordedByCaller` (a caller that records the use of a proof itself); nothing existing changed.
 // Moved by NO-FALSE-PROTECTION-CLAIMS (owner DEC 254zzz540): doc comments only (the sign-in rule is a plug-in capability, not a company setting, and not applied to merges); no type, field or export changed. Re-pinned after the Opus review: the three sign-in comments now say the live Merge button (`pressMergeAsPerson`) does not apply the rule while the unwired old press `pressMerge` did, which is the exact wording.
 // Moved from 7ee2b42af52d9b536db90949f0c2e8fae8d7ce27 by OPENROUTER-LIVE (PR3b consumers): one additive optional field, `AdmissionRequest.ownKey` (a model call on the customer's own credential holds one micro); nothing existing changed.
-const BASE_POLICY_PORT_BLOB = "7917a1a293c329da908ad31b7db9000be2e7a5a6";
+// Moved from 7917a1a293c329da908ad31b7db9000be2e7a5a6 by PLAN-PRICING (2026-12-03): one additive optional field, `AdmissionTaskStart.planningAllowanceMicros` (what a task may spend before its plan is approved, priced from its own request, so the host holds exactly the figure Start quoted); nothing existing changed.
+const BASE_POLICY_PORT_BLOB = "f3aa0434caca1b85f65303e75ccc47a689d26756";
 it("keeps the existing policy port byte-identical to the approved base", () => {
   const bytes = readFileSync("packages/contracts/src/ports/policy.ts");
   const blob = createHash("sha1").update(`blob ${String(bytes.length)}\0`).update(bytes).digest("hex");

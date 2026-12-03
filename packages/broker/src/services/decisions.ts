@@ -10,7 +10,7 @@
 import { SubjectRefusal } from "../core/decisions/approval-gate.js";
 import { SPEND_UNKNOWN } from "../core/task-flow/owner-round.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
-import { WorkflowArtifactSchema, type Approvers, type AuditSink, type DocumentStore, type IdentityProvider, type ObjectStorage, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { PLAN_NEEDS_ADMIN_WORDS, WorkflowArtifactSchema, planNeedsAdmin, type Approvers, type AuditSink, type DocumentStore, type IdentityProvider, type ObjectStorage, type Principal, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import { createDecisionGate, type DecisionGate, type DecisionGatePolicy, type DecisionSubject } from "../core/decisions/approval-gate.js";
 import { createDecisionActions } from "../core/decisions/local-actions.js";
@@ -20,6 +20,7 @@ import { loadPlanDocument, planFactsOf } from "../core/plan/document.js";
 import { pressedRowItem } from "../core/task-flow/dispatch-rows.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { planFeedbackKey } from "../core/task-flow/stage-machine.js";
+import { planningAddOps } from "../core/task-flow/planning-allowance.js";
 import { taskLimitFreezeOps } from "../core/task-flow/task-limit.js";
 import { breakdownForApproval } from "../core/work-breakdown/plan-graph.js";
 import { confirmPlanFeature } from "../core/report/confirm-plan-feature.js";
@@ -42,6 +43,11 @@ export interface DecisionServiceOptions {
   policy?: DecisionGatePolicy;
   identity?: Pick<IdentityProvider, "capabilities">;
   now?: () => Date;
+  /**
+   * The approver's company role, read live by the host (a company owner or admin may approve a plan above `PLAN_CONFIRM_ABOVE_USD`; anyone else is refused). Absent: the roles the verified principal carries (Code's local owner has `owner`);
+   * a principal with neither role is refused, so a host that does not wire it fails closed for such a plan.
+   */
+  companyRole?: (approver: Principal) => Promise<string | undefined>;
 }
 
 export interface DecisionService {
@@ -71,6 +77,7 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     if (project === undefined) return own;
     return [...own, ...flowWorkEventItems({ enabled: flow.workEvents, orgId: flow.companyId, project, before, after, room: TRANSACTION_ITEMS_MAX / 2 - own.length })];
   };
+  const freezeOps = taskLimitFreezeOps(flow);
   const workflowSubject = createWorkflowDocumentSubject({
     store,
     ...(flow.applicationE2E === undefined ? {} : { applicationPlanning: flow.applicationE2E.planning }),
@@ -94,10 +101,14 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     breakdown: ({ task, workflow, artifactDigest }) => breakdownForApproval(flow, { taskId: String(task["taskId"]), project: String(task["project"]), startingRevision: Number(task["startingRevision"]) }, workflow, artifactDigest),
     // A design with an open blocker is approved only with a one-line reason.
     // The task's limit is frozen with the approval (pricing review PR 12): from the approved plan's estimate, in the approval's own write.
-    decidedTaskOps: taskLimitFreezeOps(flow),
-    checkDecision: async ({ task, workflow, attempt }) => {
+    // A plan sent back is another planning run, so it adds one planning allowance to the task's limit (owner decision 2026-12-03), in the decision's own write.
+    decidedTaskOps: async (context) => [...await freezeOps(context), ...await planSentBackOps(flow, context)],
+    checkDecision: async ({ task, workflow, attempt, approvers }) => {
       checkDesignApproval(workflow, attempt);
-      if (attempt.outcome === "approve" && currentDocumentType(workflow) === "plan") await checkPlanRunLimit(flow, task as unknown as TaskRecord);
+      if (attempt.outcome === "approve" && currentDocumentType(workflow) === "plan") {
+        await checkPlanRunLimit(flow, task as unknown as TaskRecord);
+        await checkPlanConfirmed(task, approvers, options.companyRole ?? defaultCompanyRole);
+      }
     },
     onDecided: ({ taskId, task, before, after, attempt, at, approver, risk }) => withWorkEvents(task, before, after, decided({ taskId, before, after, attempt, at, approver, risk })),
   });
@@ -135,4 +146,27 @@ export async function checkPlanRunLimit(flow: TaskFlowDeps, task: TaskRecord): P
   if (cap === undefined || !Number.isFinite(cap) || cap < 0) throw new SubjectRefusal("invalid_outcome", SPEND_UNKNOWN);
   if (spent === undefined || !Number.isFinite(spent) || spent < 0) throw new SubjectRefusal("spend_unreadable", SPEND_UNKNOWN);
   if (spent >= cap) throw new SubjectRefusal("invalid_outcome", "This task has used its run limit, so Rovara will not start more work on it. Start a new task.");
+}
+
+/** The company role a verified principal carries, when the host reads none of its own. */
+const defaultCompanyRole = async (approver: Principal): Promise<string | undefined> => (approver.roles.includes("owner") ? "owner" : approver.roles.includes("admin") ? "admin" : undefined);
+
+/**
+ * A plan whose up-to figure is above $25 is approved only by a company owner or admin (owner decision 2026-12-03, "Confirm above $25"): every approver the decision names must be one, read live, else it is refused in words. At $25 or
+ * below nothing changes. The figure is the task's own stored estimate, never a number the approval carried.
+ */
+export async function checkPlanConfirmed(task: Record<string, unknown>, approvers: readonly Principal[], roleOf: (approver: Principal) => Promise<string | undefined>): Promise<void> {
+  const upTo = (task["runEstimate"] as { highUsd?: unknown } | undefined)?.highUsd;
+  if (!planNeedsAdmin(typeof upTo === "number" ? upTo : undefined)) return;
+  for (const approver of approvers) {
+    let role: string | undefined;
+    try { role = await roleOf(approver); } catch { role = undefined; }
+    if (role !== "owner" && role !== "admin") throw new SubjectRefusal("needs_admin", PLAN_NEEDS_ADMIN_WORDS);
+  }
+}
+
+/** The writes of a plan that is sent back (a rejection or a request for changes): one more planning allowance. None for any other decision. */
+async function planSentBackOps(flow: TaskFlowDeps, { task, before, after, attempt }: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: { outcome: string } }) {
+  if (attempt.outcome === "approve" || currentDocumentType(before) !== "plan" || before.stage !== "PLAN_REVIEW" || after.stage !== "PLAN") return [];
+  return planningAddOps(flow, task as unknown as TaskRecord);
 }

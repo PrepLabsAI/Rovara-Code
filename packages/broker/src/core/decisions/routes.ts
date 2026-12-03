@@ -8,7 +8,7 @@
 // decided, needs the confirmation page, or refused. Only a decided answer is recorded and reported as approved; a surface never says "Approved" for anything else.
 // Mounting is one call (routeDecisionCards).
 import {
-  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS, DECISION_KINDS_LATER, DECISION_NOT_IN_PLAN_KINDS, DECISION_RUN_LIMIT_KINDS, NOT_IN_PLAN_REFUSAL, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
+  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS, DECISION_KINDS_LATER, DECISION_NOT_IN_PLAN_KINDS, DECISION_RUN_LIMIT_KINDS, NOT_IN_PLAN_REFUSAL, PLAN_NEEDS_ADMIN_WORDS, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
   type DecisionAnswered, type DecisionCard, type DecisionCardsView, type DecisionEvidenceOpenedAnswer, type DecisionNeedsConfirmation, type DecisionRefusalReason, type DecisionRejectReason, type DecisionTab, type DecisionTabId,
 } from "@agentx/contracts";
 import { StatusReply } from "./status-reply.js";
@@ -119,6 +119,8 @@ export const DECISION_REFUSALS: Record<DecisionRefusalReason, { code: "FORBIDDEN
   unsupported: { code: "CONFIG_INVALID", message: DECISION_FULL_PAGE_MESSAGE },
   // SPEND-UNREPORTED-RUN item 3: the real reason, in the one words table (contracts/task-words.ts). The code stays MERGE_NOT_READY (409): a client that knows no new code reads it as it always read a card that cannot be decided yet.
   spend_unreadable: { code: "MERGE_NOT_READY", message: spendUnreadableWords() },
+  // A plan above $25 is approved only by a company owner or admin: said in words, as a refusal of the person (FORBIDDEN, which every client knows).
+  needs_admin: { code: "FORBIDDEN", message: PLAN_NEEDS_ADMIN_WORDS },
 };
 
 /**

@@ -22,9 +22,9 @@ describe("who starts a paid step", () => {
 
   it("a session's Retry, a session's or the page's Answers and the page's Retry name the presser (the callers of retryBlockedStep and answerUnderstandQuestions are the pressed ones or the named system ones)", () => {
     const calling = (pattern: RegExp): string[] => walk(SRC).filter((file) => pattern.test(readFileSync(file, "utf8"))).map((file) => relative(SRC, file)).sort();
-    // retryBlockedStep: pressed (a person's Retry), or the system's own (the service wrapper a host injects, the laptop's own route). The setup agent's automatic resume (core/setup-agent/auto-resume.ts, a system caller that resumed tasks paused by the old setup check) was deleted by SETUP-AGENT-REMOVAL with the old setup check; nothing else resumes a task that way, so it leaves this list.
-    expect(calling(/\bretryBlockedStep\(/u).filter((file) => !file.endsWith("task-flow/retry.ts"))).toEqual(["core-host/app/host.ts", "core-host/parity-task-actions.ts", "services/session-actions.ts"]);
-    for (const file of ["core-host/parity-task-actions.ts", "core-host/app/host.ts"]) expect(readFileSync(join(SRC, file), "utf8"), file).toMatch(/retryBlockedStep\([^)]*(?:\bby\b|personId)[^)]*\)/u);
+    // retryBlockedStep: pressed (a person's Retry), or the system's own (the service wrapper a host injects, the laptop's own route). The setup agent's automatic resume (core/setup-agent/auto-resume.ts, a system caller that resumed tasks paused by the old setup check) was deleted by SETUP-AGENT-REMOVAL with the old setup check; nothing else resumes a task that way, so it leaves this list. Planning's "Allow more" card (core/task-flow/planning-more.ts) is a pressed one: it reruns the stopped planning step for the person who allowed more.
+    expect(calling(/\bretryBlockedStep\(/u).filter((file) => !file.endsWith("task-flow/retry.ts"))).toEqual(["core-host/app/host.ts", "core-host/parity-task-actions.ts", "core/task-flow/planning-more.ts", "services/session-actions.ts"]);
+    for (const file of ["core-host/parity-task-actions.ts", "core-host/app/host.ts", "core/task-flow/planning-more.ts"]) expect(readFileSync(join(SRC, file), "utf8"), file).toMatch(/retryBlockedStep\([^)]*(?:\bby\b|personId)[^)]*\)/u);
     // The session control hands the principal to the host's retry; the host's retry hands it on.
     expect(readFileSync(join(SRC, "core/sessions/control.ts"), "utf8")).toContain("retryWorkflow(session.subject.taskId, input.requestId, principal.personId)");
     // answerUnderstandQuestions: both callers name the person.

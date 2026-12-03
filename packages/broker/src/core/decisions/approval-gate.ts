@@ -44,7 +44,7 @@ export interface LoadedSubject {
 
 /** A subject refused the decision for a reason of its own (the transition is not allowed, the outcome is not offered). Never carries a secret. */
 export class SubjectRefusal extends Error {
-  constructor(readonly code: "invalid_outcome" | "not_the_approver" | "invalid" | "spend_unreadable", message: string) {
+  constructor(readonly code: "invalid_outcome" | "not_the_approver" | "invalid" | "spend_unreadable" | "needs_admin", message: string) {
     super(message);
     this.name = "SubjectRefusal";
   }
@@ -106,7 +106,9 @@ export type GateRefusalReason =
   | "method_not_allowed" | "not_approved" | "self_approval_not_allowed" | "needs_more_approvers"
   | "proof_already_used" | "request_id_reused" | "not_the_approver" | "invalid_outcome" | "sign_in_not_fresh" | "link_gone"
   /** SPEND-UNREPORTED-RUN item 3: approving would start paid work and the task's spend cannot be read yet. A stable code of its own, so a card says the real reason and not "isn't ready". */
-  | "spend_unreadable";
+  | "spend_unreadable"
+  /** A plan whose up-to figure is above `PLAN_CONFIRM_ABOVE_USD` is approved only by a company owner or admin (owner decision 2026-12-03): its own code, so a card says so in words. */
+  | "needs_admin";
 
 export interface ApprovalRecord {
   requestId: string;

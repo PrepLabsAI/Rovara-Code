@@ -1,7 +1,7 @@
 // The one-screen plan: a pure function of a parsed plan document and the run estimate. No model call, no clock, no storage: the same plan
 // gives the same screen every time. Text that came from a plan is flattened to one line and cut at a word; nothing here is markup.
 import {
-  PLAN_ONE_SCREEN_APPROACH_MAX, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_RISKS_MAX, PLAN_PROOF_WORDS, PlanOneScreenSchema, estimateMoneyWords, formatMinutes,
+  PLAN_ONE_SCREEN_APPROACH_MAX, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_RISKS_MAX, PLAN_PROOF_WORDS, PlanOneScreenSchema, estimateMoneyWords, formatMinutes, planEstimateWords,
   type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type RunEstimate,
 } from "@agentx/contracts";
 
@@ -90,10 +90,10 @@ function proofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScreenProofKind
   return "not_planned";
 }
 
-/** The cost and time line of an estimate, or undefined when there is none. */
-export function costLine(estimate: RunEstimate | undefined): string | undefined {
+/** The cost and time line of an estimate, or undefined when there is none. `fromPlan`: the figures are the plan's own price for the work still to do (the task's `runEstimateFromPlan`, kept outside the estimate so an older build never reads an unknown key in it). */
+export function costLine(estimate: RunEstimate | undefined, fromPlan = false): string | undefined {
   if (estimate === undefined) return undefined;
-  const cost = `${estimate.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(estimate.lowUsd, estimate.highUsd)}`;
+  const cost = fromPlan ? planEstimateWords(estimate.lowUsd, estimate.highUsd) : `${estimate.updatedAfterPlanning === true ? "updated after planning: " : ""}${estimateMoneyWords(estimate.lowUsd, estimate.highUsd)}`;
   return estimate.minutes === undefined ? cost : `${cost}, ${formatMinutes(estimate.minutes.low, estimate.minutes.high)}`;
 }
 
@@ -138,10 +138,10 @@ type Draft = Omit<PlanOneScreen, "characters" | "fullCharacters" | "tooBig">;
 const measure = (draft: Draft): number => lengthOf(planOneScreenText(draft));
 
 /** The plan on one screen, always at most `PLAN_ONE_SCREEN_MAX_CHARS` characters. */
-export function planOneScreen(plan: PlanDocument, estimate?: RunEstimate): PlanOneScreen {
+export function planOneScreen(plan: PlanDocument, estimate?: RunEstimate, fromPlan = false): PlanOneScreen {
   const allFiles = planFiles(plan);
   const top = plan.claims.slice(0, PLAN_ONE_SCREEN_APPROACH_MAX);
-  const cost = costLine(estimate);
+  const cost = costLine(estimate, fromPlan);
   const files = allFiles.slice(0, PLAN_ONE_SCREEN_FILES_MAX).map((path) => cutWords(path, FILE_MAX));
   let draft: Draft = {
     problem: cutWords(`${plan.title}: ${firstSentence(plan.why[0]?.text ?? "")}`, PROBLEM_MAX),

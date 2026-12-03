@@ -56,7 +56,7 @@ export async function world(options: { companyId?: OrgId; price?: boolean; mode?
   const spend = new Map<string, number>();
   // The plan's estimate is the estimate service priced at the install's stages (PRICING PR 10); this world runs every stage on one Sonnet-priced model.
   h.deps.estimateContext = async () => ({ stages: sonnetStages() });
-  if (options.quote === true) h.deps.captureStartComparison = async ({ project, inputText }) => startEstimates({ store: h.store }, { orgId: company, project, request: { quoteVersion: 2, inputText }, asOf: new Date(h.clock.now).toISOString(), context: { policyRevision: "test", stages: sonnetStages(), limits: [] } });
+  if (options.quote === true) h.deps.captureStartComparison = async ({ project, inputText, options }) => startEstimates({ store: h.store }, { orgId: company, project, request: { quoteVersion: 2, inputText, ...(options === undefined ? {} : { options }) }, asOf: new Date(h.clock.now).toISOString(), context: { policyRevision: "test", stages: sonnetStages(), limits: [] } });
   h.deps.artifacts = { get: async (key) => (blobs.has(key) ? new TextEncoder().encode(blobs.get(key)) : undefined) };
   const runtime: DesignReviewRuntime = {
     reader: { get: (key) => h.store.get(key), allowedWhenAbsent: true },

@@ -24,6 +24,9 @@ export const DECISION_LABELS = {
   showEvidence: "Show the evidence",
   moreEvidence: "More evidence",
   notNow: "Not now",
+  /** The planning card (owner decision 2026-12-03): Approve adds one planning allowance and goes on; the reject ends the task. */
+  allowMore: "Allow more",
+  closeTask: "Close task",
   signInAgain: "Sign in again",
 } as const;
 

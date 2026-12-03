@@ -15,6 +15,8 @@ const WORDS = {
   // W-STOP: nightly upkeep's own monthly limit, and the project's per-task limit (the same sentence the start's refusal says).
   upkeep: "Stopped: this project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
   project_task: "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.",
+  // Planning used what was expected before its plan was approved: the words name the decision card (never Spending limits, never a figure).
+  planning: "Stopped: planning needs more than expected. Open the decision \"Planning needs more than expected\" to allow more, or close the task.",
 } as const;
 
 describe("the words a spent limit ends a run with", () => {
