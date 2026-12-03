@@ -40,6 +40,15 @@ describe("task titles", () => {
     expect(taskTitle("\n\n  Fix the flaky retry test  \nThe test is in retry.test.ts")).toBe("Fix the flaky retry test");
     expect(taskTitle(`${"a".repeat(150)}\n`)).toBe("a".repeat(120));
     expect(taskTitle("\u0007\n")).toBe("Untitled task");
+    // A title over the limit is cut at the end of a whole word, with an ellipsis, inside the 120 characters.
+    const words = "Add the retry logic to the payment webhook handler and make it safe to run twice for the same event id, then document how the retries are counted in the runbook";
+    const cutAtWord = taskTitle(words);
+    expect(cutAtWord.length).toBeLessThanOrEqual(120);
+    expect(cutAtWord.endsWith("\u2026")).toBe(true);
+    expect(words.startsWith(cutAtWord.slice(0, -1))).toBe(true);
+    expect(words.charAt(cutAtWord.length - 1)).toBe(" ");
+    // A title that fits is not touched; exactly 120 characters fits.
+    expect(taskTitle("a ".repeat(59) + "a")).toBe("a ".repeat(59) + "a");
   });
 });
 

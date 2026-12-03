@@ -437,13 +437,21 @@ export function cleanClientName(value: string | undefined): string {
 // eslint-disable-next-line no-control-regex
 const TITLE_NOISE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/gu;
 
-/** FR-030: the given title, else the first non-empty line of the instructions, at most 120 characters. */
+/**
+ * FR-030: the given title, else the first non-empty line of the instructions, at most 120 characters. A title that is longer is cut at the end of a whole word and ends in an ellipsis
+ * (the ellipsis is inside the 120); a first word longer than that has no word end to cut at and is cut inside it, without one.
+ */
 export function taskTitle(instructions: string, title?: string): string {
   const firstLine = instructions.split(/\r\n|\r|\n/).find((line) => line.trim() !== "") ?? "";
   const source = title !== undefined && title.trim() !== "" ? title : firstLine;
   const clean = source.replace(TITLE_NOISE, " ").replace(/\s+/g, " ").trim();
-  const cut = Array.from(clean).slice(0, DEVELOPER_TASK_TITLE_MAX).join("").trimEnd();
-  return cut === "" ? "Untitled task" : cut;
+  const letters = Array.from(clean);
+  if (letters.length <= DEVELOPER_TASK_TITLE_MAX) return clean === "" ? "Untitled task" : clean;
+  const room = letters.slice(0, DEVELOPER_TASK_TITLE_MAX - 1).join("");
+  // The cut falls between words when the next character is a space; otherwise it falls inside a word, so go back to the last space.
+  const boundary = /\s/u.test(letters[DEVELOPER_TASK_TITLE_MAX - 1]!) ? room.length : room.search(/\s\S*$/u);
+  const kept = boundary > 0 ? room.slice(0, boundary).replace(/[\s,;:.\-\u2013]+$/u, "") : "";
+  return kept === "" ? letters.slice(0, DEVELOPER_TASK_TITLE_MAX).join("").trimEnd() : kept + "\u2026";
 }
 
 /** The text of the last assistant message among a worker's events (pi's message_end), without thinking blocks. */

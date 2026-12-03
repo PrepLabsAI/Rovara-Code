@@ -787,12 +787,86 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
     expect(text).toBe("Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.\r\n");
   });
 
+  it("a client that speaks HTTP on another port gets a real 403 status line (not bare words, which read as an HTTP/0.9 success), and a client that sends something else gets the words", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
+    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const started = gateway.main() as Array<Started & { refused: Server[] }>;
+    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const send = (bytes: string | Buffer): Promise<string> => new Promise((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: free });
+      let got = "";
+      socket.on("data", (chunk) => { got += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("close", () => { resolve(got); });
+      socket.write(bytes);
+      setTimeout(() => socket.destroy(), 2000).unref();
+    });
+    const httpAnswer = await send("GET / HTTP/1.1\r\nHost: db.internal:" + String(free) + "\r\n\r\n");
+    expect(httpAnswer.startsWith("HTTP/1.1 403 Forbidden\r\n")).toBe(true);
+    expect(httpAnswer).toContain("connection: close");
+    expect(httpAnswer).toContain("Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443");
+    // A real HTTP client reads it as a refusal: the status is 403, never a 200 with the words as the body.
+    const status = await new Promise<number | undefined>((resolve) => {
+      const request = http.get({ host: "127.0.0.1", port: free, path: "/" }, (response) => { response.resume();resolve(response.statusCode); });
+      request.on("error", () => { resolve(undefined); });
+      setTimeout(() => request.destroy(), 2000).unref();
+    });
+    expect(status).toBe(403);
+    // Not HTTP (a TLS hello, a database greeting): the words and a close, as before.
+    expect(await send(Buffer.from([0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01, 0x00]))).toBe("Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.\r\n");
+  });
+
+  it("EGRESS-403 review: the refused-port answer never forwards, leaks no request detail, and non-HTTP clients (silent, SSH banner, TLS hello, early close) still get only the words", async () => {
+    // Static: the refused-port handler opens no outbound connection and pipes nothing anywhere.
+    const handler = EGRESS_GATEWAY_SOURCE.slice(EGRESS_GATEWAY_SOURCE.indexOf("function startRefusedPorts("), EGRESS_GATEWAY_SOURCE.indexOf("function startNetwork("));
+    expect(handler.length).toBeGreaterThan(100);
+    expect(handler).not.toMatch(/\bconnect\(|createConnection|\.pipe\(|tls\.|http\.request|dns\./);
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
+    const gateway = await load(baseConfig(file, { limits: { refusedPeekMs: 50 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const started = gateway.main() as Array<Started & { refused: Server[] }>;
+    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const WORDS = "Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.";
+    const talk = (bytes: string | Buffer | undefined, endAtOnce = false): Promise<string> => new Promise((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: free });
+      let got = "";
+      socket.on("data", (chunk) => { got += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("close", () => { resolve(got); });
+      if (bytes !== undefined) socket.write(bytes);
+      if (endAtOnce) socket.end();
+      setTimeout(() => socket.destroy(), 2000).unref();
+    });
+    // Silent client: the words after the peek window.
+    expect(await talk(undefined)).toBe(WORDS + "\r\n");
+    // SSH client banner and a raw database-style line: words, never an HTTP status.
+    expect(await talk("SSH-2.0-OpenSSH_9.6\r\n")).toBe(WORDS + "\r\n");
+    expect(await talk("PING\r\n")).toBe(WORDS + "\r\n");
+    // TLS ClientHello record header: words.
+    expect(await talk(Buffer.from([0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc, 0x03, 0x03]))).toBe(WORDS + "\r\n");
+    // A client that closes its side straight away (no bytes): the gateway survives and still answers the next client.
+    await talk(undefined, true);
+    // An HTTP request: the 403 body is exactly the words; nothing from the request (host, path, headers) is echoed back.
+    const answer = await talk("POST /secret-path HTTP/1.1\r\nHost: db.internal.example:5432\r\nAuthorization: Bearer abc123\r\n\r\n");
+    const [head, body] = answer.split("\r\n\r\n");
+    expect(head!.split("\r\n")[0]).toBe("HTTP/1.1 403 Forbidden");
+    expect(body).toBe(WORDS + "\n");
+    for (const leak of ["db.internal", "secret-path", "abc123", "127.0.0.1", String(free)]) expect(answer).not.toContain(leak);
+    // Still alive after all of the above.
+    expect(await talk("GET / HTTP/1.0\r\n\r\n")).toContain("HTTP/1.1 403 Forbidden\r\n");
+  });
+
   it("INFRA-BETA-1130: the other-port listeners are bounded: a client that keeps its side open is closed after the idle limit, and past the cap a new connection is closed at once with no words", async () => {
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, OPEN);
     const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
-    const gateway = await load(baseConfig(file, { limits: { refusedMax: 2, refusedIdleMs: 300 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const gateway = await load(baseConfig(file, { limits: { refusedMax: 2, refusedIdleMs: 300, refusedPeekMs: 10 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
     const started = gateway.main() as Array<Started & { refused: Server[] }>;
     cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
     // allowHalfOpen: the client never closes its own side. Its sockets are kept open on the client for the whole test, so only the gateway's own idle limit can free the cap.
