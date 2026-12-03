@@ -910,7 +910,7 @@ describe("TE-H1 browser evidence hook (DEC 241): the CHECKS run hands the broker
     expect(asked[0]).toMatchObject({ recipe, sandboxName: undefined, executorImage: "executor:test", repositories: [{ repositoryId: "app" }, { repositoryId: "lib" }] });
     expect((asked[0]!["runners"] as { kind?: string }).kind).toBe("local");
     expect(uploads).toHaveLength(1);
-    expect(events).toContain("AgentX took no screenshots of the changed pages (see the evidence for why).");
+    expect(events).toContain("Rovara took no screenshots of the changed pages (see the evidence for why).");
   });
   it("gives the capture the broker's sign-in question (slice 3) only as a function of the run, and never asks it itself", async () => {
     const asked: Array<Record<string, unknown>> = [];
@@ -933,7 +933,7 @@ describe("TE-H1 browser evidence hook (DEC 241): the CHECKS run hands the broker
     expect(failing.events.join("\n")).not.toContain("secret");
     const refused = await checksRun({ evidenceCapture: true, browserEvidence: recipe }, { collectBrowserEvidence: async () => ({ isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: "no_changed_page" }), browserEvidenceSink: async () => { throw new Error("HTTP 409"); } });
     expect(refused.result.checks?.checks[0]?.after).toBe("passed");
-    expect(refused.events).toContain("AgentX could not keep the screenshots of the changed pages.");
+    expect(refused.events).toContain("Rovara could not keep the screenshots of the changed pages.");
   });
 });
 
