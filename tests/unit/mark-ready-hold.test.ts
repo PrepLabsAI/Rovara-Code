@@ -1,8 +1,9 @@
 // MARK-READY: a draft Rovara does not take out of draft says why. The tracking pass logs which condition held it (the autonomy, a head that is not Rovara's, GitHub refusing the step) and records it on the item, and the
 // merge refusal says it in plain words. Nothing here changes what the autonomy allows: the same drafts stay drafts as before.
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_AGENT_GUARDRAILS, MERGE_NOT_READY_MESSAGES as M, ReadyHoldSchema, agentGuardrailsKey, agentXError, type JsonValue } from "@agentx/contracts";
-import { NO_CI_GRACE_MS, mergeStateOf, readMergeTracking, refusalDetailOf, registerMergeActionDecider, trackPullRequest } from "../../packages/broker/src/core/merge/index.js";
+import { z } from "zod";
+import { DEFAULT_AGENT_GUARDRAILS, MERGE_NOT_READY_MESSAGES as M, ReadyHoldSchema, agentGuardrailsKey, agentXError, mergeTrackingKey, type JsonValue } from "@agentx/contracts";
+import { NO_CI_GRACE_MS, mergeStateOf, readMergeTracking, refusalDetailOf, registerMergeActionDecider, trackPullRequest, trackingItemOf } from "../../packages/broker/src/core/merge/index.js";
 import { mergeReadiness, type MergePullRequestFacts, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
 import { hostedAutonomy } from "../../packages/broker/src/core-host/reviewer-authority.js";
 import { sweepLogEntryOf } from "../../packages/broker/src/aws/core-job-services.js";
@@ -69,6 +70,21 @@ describe("a no-CI draft held by the autonomy says so (logged, recorded, and in t
     expect(said).toContain("isn't tied to a company");
     expect(said).not.toMatch(/try again\b(?!\s+won't)|couldn't read|\u2014/iu);
     expect(M.readyHeld({ reason: "autonomy_unreadable" })).not.toBe(said);
+  });
+  it("rollback: the no-company hold is STORED in a shape the build before it reads, and a stored hold this build cannot read drops only the hold", async () => {
+    const { w, sweep, item } = await hostedDraft(async () => ({ autonomy: "suggest", noCompany: true }));
+    await sweep(); await sweep();
+    const key = mergeTrackingKey(TASK_ID, w.world.prs[0]!.repositoryId, w.world.prs[0]!.number);
+    const raw = (await w.h.store.get(key))!;
+    // The hold reasons of the first build that stored holds (strict enum): a reason outside them would make that build read no item and then fail to create one (tracking stuck).
+    const olderHold = z.object({ reason: z.enum(["autonomy_suggest", "autonomy_unreadable", "head_not_rovara", "mark_ready_refused"]), detail: z.string().min(1).max(120).optional() }).strict();
+    expect(olderHold.safeParse(raw["readyHold"]).success).toBe(true);
+    expect(raw["readyHold"]).toEqual({ reason: "autonomy_unreadable", detail: "autonomy_no_company" });
+    expect((await item()).readyHold).toEqual({ reason: "autonomy_no_company" });
+    // A hold reason from a later build: this build still reads the item (without the hold), so tracking goes on.
+    await w.h.store.put({ item: { ...raw, readyHold: { reason: "a_later_reason" } } });
+    expect(trackingItemOf(await w.h.store.get(key), ORG, TASK_ID)).toMatchObject({ taskId: TASK_ID, ci: raw["ci"] });
+    expect(trackingItemOf(await w.h.store.get(key), ORG, TASK_ID)!.readyHold).toBeUndefined();
   });
   it("a guardrails read that throws (the hosted reader): the same hold, and nothing from the error's message is logged", async () => {
     const throwing = { get: async () => { throw new Error("private-canary ghs_SECRET"); } } as never;

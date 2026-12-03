@@ -90,7 +90,7 @@ export const NO_CI_GRACE_MS = SWEEP_INTERVAL_MS;
 export const CI_UNREADABLE_AFTER_MS = NO_CI_GRACE_MS;
 /**
  * TE-B5: how long after Rovara's push a required check may stay unreported, with nothing else running, before the state is `required_missing`. Longer than a sweep: a job that `needs` another appears only when the first
- * one is done, and a queued workflow can take a while to start. Measured from Rovara's push of this head; for a head a person pushed, from the first time the head was seen (`ciClockOf`). It is also how long a head that had checks before waits, with none reporting now, before it reads as `none`.
+ * one is done, and a queued workflow can take a while to start. Measured from Rovara's push of this head; for a head a person pushed, from the first time the head was seen (`ciClockOf`).
  */
 export const CI_REQUIRED_MISSING_AFTER_MS = 15 * 60_000;
 /** How many reviewers' permissions one pass looks up; more than this and the approval is not trusted. */
@@ -316,8 +316,8 @@ function ciClockOf(input: { lastRovaraPushAt: number | undefined; now: number; h
 /**
  * What the head's checks say. The checks that count are the base branch's required ones when it has any, else all of them (`ciBasis`). A required check that has not
  * reported is pending, not passing. "No CI" (`none`) is read only when nothing has ever reported on the pull request, Rovara's push is a full sweep interval old and
- * the head holds no workflow files: anything less is `pending`, so a slow start is never read as "nothing to wait for". The clock is Rovara's push, or for a head a person pushed (or no recorded push) the first time the head was seen; a head
- * that had checks before reads `none` after the longer `CI_REQUIRED_MISSING_AFTER_MS`, so no head is `pending` for ever just because nothing reports. Checks that cannot be read (`checksUnavailable`, or checks that exist but none can be
+ * the head holds no workflow files: anything less is `pending`, so a slow start is never read as "nothing to wait for". The clock is Rovara's push, or for a head a person pushed (or no recorded push) the first time the head was seen. A pull
+ * request that had checks before stays `pending` while none report (its CI may only be slow to start: `none` there would let a merge through before they report). Checks that cannot be read (`checksUnavailable`, or checks that exist but none can be
  * counted) are `pending` for `CI_UNREADABLE_AFTER_MS` from `unreadableSince` (the first time they were seen unreadable on this head; `now` when not given), then `unreadable`: never `pending` forever, never `passing`.
  */
 export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boolean; lastRovaraPushAt: number | undefined; now: number; unreadableSince?: number | undefined; headByRovara?: boolean | undefined; missingSince?: number | undefined; marked?: ReadonlyArray<{ name: string; source?: string | undefined }> | undefined }): CiReading {
@@ -339,9 +339,10 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
   const meets = (entry: ChangeRequestStatus["requiredChecks"][number], check: ChangeRequestStatus["checks"][number]): boolean =>
     check.name === entry.name && (entry.source === undefined || check.source === entry.source);
   if (status.checks.length === 0) {
-    // A head with no required or marked checks and no workflow files has nothing to wait for once its clock is a whole wait old; a head that had checks before waits the longer "not reported" time.
-    const nothingToWait = !status.headDefinesChecks && required.length === 0;
-    const settleEnds = missingStart + (input.checksEverSeen ? CI_REQUIRED_MISSING_AFTER_MS : NO_CI_GRACE_MS);
+    // A head with no required or marked checks and no workflow files, on a pull request where nothing ever reported, has nothing to wait for once its clock is a whole wait old. A pull request that had checks
+    // before keeps waiting: its CI exists and may be slow to start, and `none` would let the merge press through before it reports.
+    const nothingToWait = !input.checksEverSeen && !status.headDefinesChecks && required.length === 0;
+    const settleEnds = missingStart + NO_CI_GRACE_MS;
     if (nothingToWait && marked.length === 0 && settleEnds <= input.now) return { ci: "none", ciBasis, failingChecks: [], failingDetails: [] };
     // TE-B5: a required check and nothing reported at all for a whole wait after Rovara's push: a workflow that never started, or a check no app runs.
     if (required.length > 0) {

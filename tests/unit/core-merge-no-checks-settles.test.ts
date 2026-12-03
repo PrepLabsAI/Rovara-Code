@@ -1,6 +1,6 @@
-// A head with no checks always reaches a real answer. Before: a head a person pushed (no Rovara push recorded) and a head whose pull request had checks before read `pending` for ever when none reported, with no recheck.
-// Now each has a clock (Rovara's push, else the first time the head was seen) and settles: `none` after a sweep interval (or the longer "not reported" wait where checks were seen before), `required_missing` where the base
-// requires checks. Required checks stay required, failing stays failing, and Rovara's own push reads exactly as it did.
+// A head with no checks reaches a real answer. Before: a head a person pushed (no Rovara push recorded) read `pending` for ever when none reported, with no recheck.
+// Now each has a clock (Rovara's push, else the first time the head was seen) and settles: `none` after a sweep interval, `required_missing` where the base requires checks. A pull request that had checks before
+// keeps waiting (its CI may be slow; `none` would let a merge through). Required checks stay required, failing stays failing, and Rovara's own push reads exactly as it did.
 import { describe, expect, it } from "vitest";
 import type { ChangeRequestStatus } from "../../packages/contracts/src/index.js";
 import { CI_REQUIRED_MISSING_AFTER_MS, NO_CI_GRACE_MS, readCi, trackPullRequest } from "../../packages/broker/src/core/merge/index.js";
@@ -50,16 +50,15 @@ describe("readCi: a head a person pushed, nothing reported", () => {
 });
 
 describe("readCi: checks were seen on the pull request before, none report now", () => {
-  it("waits the longer not-reported time from Rovara's push, then reads none (it was pending for ever)", () => {
+  // Review fix: the repository has CI, and it may only be slow to start (a queued external CI). `none` there would let the merge press through before the checks report, so it stays pending.
+  it("stays pending from Rovara's push however long nothing reports (never none)", () => {
     const own = { checksEverSeen: true, lastRovaraPushAt: NOW };
-    expect(readCi(status(), { ...own, now: NOW + NO_CI_GRACE_MS })).toMatchObject({ ci: "pending", recheckAt: NOW + CI_REQUIRED_MISSING_AFTER_MS });
-    expect(readCi(status(), { ...own, now: NOW + CI_REQUIRED_MISSING_AFTER_MS - 1 }).ci).toBe("pending");
-    expect(readCi(status(), { ...own, now: NOW + CI_REQUIRED_MISSING_AFTER_MS }).ci).toBe("none");
+    expect(readCi(status(), { ...own, now: NOW + NO_CI_GRACE_MS }).ci).toBe("pending");
+    expect(readCi(status(), { ...own, now: NOW + 10 * CI_REQUIRED_MISSING_AFTER_MS }).ci).toBe("pending");
   });
   it("does the same from the first time a person's head was seen", () => {
     const person = { checksEverSeen: true, lastRovaraPushAt: NOW - 10 * CI_REQUIRED_MISSING_AFTER_MS, headByRovara: false as const, missingSince: NOW };
-    expect(readCi(status(), { ...person, now: NOW + CI_REQUIRED_MISSING_AFTER_MS - 1 }).ci).toBe("pending");
-    expect(readCi(status(), { ...person, now: NOW + CI_REQUIRED_MISSING_AFTER_MS }).ci).toBe("none");
+    expect(readCi(status(), { ...person, now: NOW + 10 * CI_REQUIRED_MISSING_AFTER_MS }).ci).toBe("pending");
   });
   it("keeps required checks required: required_missing, never none", () => {
     const own = { checksEverSeen: true, lastRovaraPushAt: NOW, now: NOW + 10 * CI_REQUIRED_MISSING_AFTER_MS };
@@ -67,6 +66,19 @@ describe("readCi: checks were seen on the pull request before, none report now",
   });
   it("does not settle a head that defines workflow files (they are still expected to report)", () => {
     expect(readCi(status({ headDefinesChecks: true }), { checksEverSeen: true, lastRovaraPushAt: NOW, now: NOW + 10 * CI_REQUIRED_MISSING_AFTER_MS }).ci).toBe("pending");
+  });
+});
+
+describe("readCi: slow CI that reports after none was read", () => {
+  it("flips back to pending, then failing, the moment a check reports (none is never sticky)", () => {
+    const person = { checksEverSeen: false, lastRovaraPushAt: undefined, headByRovara: false as const, missingSince: NOW };
+    expect(readCi(status(), { ...person, now: NOW + NO_CI_GRACE_MS }).ci).toBe("none");
+    // The tracking pass sets checksEverSeen once a check is seen; the press reads the same.
+    const later = { ...person, checksEverSeen: true, now: NOW + 2 * NO_CI_GRACE_MS };
+    expect(readCi(status({ checks: [running] }), later).ci).toBe("pending");
+    expect(readCi(status({ checks: [check("unit", "failure")] }), later).ci).toBe("failing");
+    // And if its checks vanish again, it waits rather than reading none.
+    expect(readCi(status(), { ...later, now: NOW + 100 * NO_CI_GRACE_MS }).ci).toBe("pending");
   });
 });
 
@@ -110,7 +122,7 @@ describe("tracking a head a person pushed with no checks", () => {
 });
 
 describe("tracking Rovara's own head whose checks stopped reporting", () => {
-  it("reads none after the not-reported wait, and does not mark the draft ready on it (the repository has CI)", async () => {
+  it("stays pending after the not-reported wait and does not mark the draft ready (the repository has CI)", async () => {
     const world = await mergeWorld();
     const pr = world.prs[0]!;
     const cr = pr.model.getChangeRequest(String(pr.number));
@@ -122,9 +134,9 @@ describe("tracking Rovara's own head whose checks stopped reporting", () => {
     world.now.value += NO_CI_GRACE_MS + 1;
     await trackPullRequest(world.tracking, TASK_ID);
     expect(await world.trackingOf(pr)).toMatchObject({ ci: "pending", checksEverSeen: true });
-    world.now.value += CI_REQUIRED_MISSING_AFTER_MS;
+    world.now.value += 4 * CI_REQUIRED_MISSING_AFTER_MS;
     await trackPullRequest(world.tracking, TASK_ID);
-    expect(await world.trackingOf(pr)).toMatchObject({ ci: "none", checksEverSeen: true });
+    expect(await world.trackingOf(pr)).toMatchObject({ ci: "pending", checksEverSeen: true });
     expect(cr.draft).toBe(true);
   });
   it("where the base requires checks it reads required_missing instead", async () => {

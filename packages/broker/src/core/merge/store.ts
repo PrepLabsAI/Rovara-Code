@@ -5,8 +5,8 @@
 // change that caused them, as before.
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
 import {
-  INDEX_EXPIRY_ATTRIBUTE, MergeTrackingItemSchema, change, mergeTrackingKey, prHeadKey, queryAll, when,
-  type DocumentStore, type MergeTrackingItem, type OrgId, type StoredDocument, type TransactItem, type WorkflowSnapshot,
+  INDEX_EXPIRY_ATTRIBUTE, MergeTrackingItemSchema, ReadyHoldSchema, change, mergeTrackingKey, prHeadKey, queryAll, when,
+  type DocumentStore, type MergeTrackingItem, type OrgId, type ReadyHold, type StoredDocument, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 
 /** A plain JSON document: no `undefined` member anywhere (the port refuses one). */
@@ -26,6 +26,20 @@ const TRACKING_FIELDS = [
   "branch", "headByRovara", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "nudges", "syncs", "mergeClaim", "decisionDigest", "observedAt", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince",
 ] as const;
 
+/**
+ * Rollback safety for `readyHold` (review of the no-company hold): the stored item is read strictly, so a hold reason an older build does not know would make that build read NO item and then fail to create one
+ * (it exists): tracking stuck. A hold reason added after the first build that stored holds is therefore stored as one that build knows, with a fixed marker in `detail`, and read back here. An older build reads it as
+ * "the autonomy could not be read" (true enough, and its own next pass writes its own hold). And a stored hold this build cannot read is dropped, never the whole item: the hold only picks the words of a refusal.
+ */
+const STORED_AS_UNREADABLE: ReadonlyArray<ReadyHold["reason"]> = ["autonomy_no_company"];
+const storedHold = (hold: ReadyHold): ReadyHold => (STORED_AS_UNREADABLE.includes(hold.reason) ? { reason: "autonomy_unreadable", detail: hold.reason } : hold);
+function readStoredHold(stored: unknown): ReadyHold | undefined {
+  const parsed = ReadyHoldSchema.safeParse(stored);
+  if (!parsed.success) return undefined;
+  const marker = STORED_AS_UNREADABLE.find((reason) => parsed.data.reason === "autonomy_unreadable" && parsed.data.detail === reason);
+  return marker === undefined ? parsed.data : { reason: marker };
+}
+
 /** A stored item as the schema reads it, or undefined (never an item of another org or task). */
 export function trackingItemOf(stored: Record<string, unknown> | undefined, orgId: OrgId, taskId: string): MergeTrackingItem | undefined {
   if (stored === undefined || stored["orgId"] !== orgId || stored["taskId"] !== taskId) return undefined;
@@ -36,6 +50,10 @@ export function trackingItemOf(stored: Record<string, unknown> | undefined, orgI
   if (approval !== null && typeof approval === "object" && !Array.isArray(approval) && "githubUserId" in approval) {
     const { githubUserId, ...rest } = approval as Record<string, unknown>;
     picked["approval"] = "hostUserId" in rest ? rest : { ...rest, hostUserId: githubUserId };
+  }
+  if (picked["readyHold"] !== undefined) {
+    const hold = readStoredHold(picked["readyHold"]);
+    if (hold === undefined) delete picked["readyHold"]; else picked["readyHold"] = hold;
   }
   const parsed = MergeTrackingItemSchema.safeParse(picked);
   return parsed.success ? parsed.data : undefined;
@@ -64,7 +82,8 @@ export function publicTrackingItem(item: MergeTrackingItem): Omit<MergeTrackingI
 const OPTIONAL_FIELDS = ["approval", "lastRovaraPushAt", "readyAt", "readyHold", "reviewersRequestedAt", "ciUnreadableSince", "ciMissingChecks", "ciMissingSince", "ciMarked", "ciMarkedSince", "ciEval", "ciEvalSince"] as const;
 
 /** The write of the next tracking item: a create when there is no readable prior one, else an update conditioned on the version read. It never removes `mergeClaim`. */
-export function trackingWriteItem(prior: MergeTrackingItem | undefined, next: MergeTrackingItem): TransactItem {
+export function trackingWriteItem(prior: MergeTrackingItem | undefined, written: MergeTrackingItem): TransactItem {
+  const next = written.readyHold === undefined ? written : { ...written, readyHold: storedHold(written.readyHold) };
   const key = mergeTrackingKey(next.taskId, next.repositoryId, next.number);
   if (prior === undefined) return { kind: "put", item: plain({ ...key, entityType: "MERGE_TRACKING", ...next }), condition: when.absent() };
   const ops = [];
