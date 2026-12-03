@@ -578,6 +578,19 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
     expect(lint("grep", ["-qF", 'say \\"hi\\"', "README.md"])).toEqual([]);
   });
 
+  it("review: accepts the usual legitimate backslashes (regex escapes, printf newlines, JSON inside a string)", () => {
+    expect(lint("grep", ["-qE", "\\.", "README.md"])).toEqual([]);
+    expect(lint("grep", ["-qE", '\\"version\\": \\"1', "package.json"])).toEqual([]);
+    expect(lint("printf", ["%s\\n", "x"])).toEqual([]);
+    expect(lint("awk", ["/\\./{n++} END{exit n?0:1}", "README.md"])).toEqual([]);
+    expect(lint("awk", ['$0 ~ /\\"/ {f=1} END{exit !f}', "README.md"])).toEqual([]);
+    expect(lint("awk", ['BEGIN{printf "%s\\n", "x"}'])).toEqual([]);
+    expect(lint("python3", ["-c", 'import json,sys; sys.exit(0 if json.loads("{\\"a\\": 1}")["a"] == 1 else 1)'])).toEqual([]);
+    expect(lint("python3", ["-c", 'import re; re.search(r"\\.", "a.b")'])).toEqual([]);
+    expect(lint("python3", ["-c", 'print("""a\\"b""")'])).toEqual([]);
+    expect(lint("node", ["-e", "JSON.parse('{\"a\":\"b\\\\\"c\"}')"])).toEqual([]);
+  });
+
   it("tells the planner what to write and the owner what is wrong", () => {
     const [finding] = lint("awk", [doubleEscaped, "README.md"]);
     expect(finding?.plannerLine).toContain("plain quote");
