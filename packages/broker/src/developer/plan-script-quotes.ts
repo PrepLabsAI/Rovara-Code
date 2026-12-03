@@ -13,8 +13,8 @@ const AWKS = new Set(["awk", "gawk", "mawk"]);
 const PYTHONS = /^python(?:3(?:\.\d+)?)?$/u;
 const NODES = new Set(["node", "nodejs"]);
 const DELIMITERS: Record<Language, string> = { awk: '"', python: "\"'", node: "\"'`" };
-/** The characters after which an awk `/` starts a regular expression (anywhere else it divides). */
-const BEFORE_REGEX = "~(,!&|{;\n";
+/** The characters after which a `/` starts a regular expression in awk and in node (anywhere else it divides). */
+const BEFORE_REGEX: Record<Language, string> = { awk: "~(,!&|{};\n", python: "", node: "(,=:[!&|?{};+-*%<>~^\n" };
 
 interface Step { hit: boolean; open: string | undefined; index: number }
 
@@ -23,6 +23,18 @@ const commentEnd = (text: string, index: number): number => {
   return end < 0 ? text.length : end;
 };
 
+/** A `/` outside a string: a node comment (line or block, skipped), the start of a regular expression, or a division. */
+function readSlash(text: string, index: number, language: Language, previous: string): Step {
+  const next = text[index + 1];
+  if (language === "node" && next === "/") return { hit: false, open: undefined, index: commentEnd(text, index) };
+  if (language === "node" && next === "*") {
+    const end = text.indexOf("*/", index + 2);
+    return { hit: false, open: undefined, index: end < 0 ? text.length : end + 1 };
+  }
+  const regex = (previous === "" || BEFORE_REGEX[language].includes(previous)) && language !== "python";
+  return { hit: false, open: regex ? "/" : undefined, index };
+}
+
 /** One character read outside any string, regular expression or comment. */
 function readOutside(text: string, index: number, language: Language, previous: string): Step {
   const char = text[index]!;
@@ -30,7 +42,7 @@ function readOutside(text: string, index: number, language: Language, previous: 
   if (char === "\\" && (next === '"' || next === "'")) return { hit: true, open: undefined, index };
   if (DELIMITERS[language].includes(char)) return { hit: false, open: char, index };
   if (char === "#" && language !== "node") return { hit: false, open: undefined, index: commentEnd(text, index) };
-  if (char === "/" && language === "awk" && (previous === "" || BEFORE_REGEX.includes(previous))) return { hit: false, open: "/", index };
+  if (char === "/") return readSlash(text, index, language, previous);
   return { hit: false, open: undefined, index };
 }
 

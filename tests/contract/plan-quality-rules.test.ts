@@ -591,6 +591,18 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
     expect(lint("node", ["-e", "JSON.parse('{\"a\":\"b\\\\\"c\"}')"])).toEqual([]);
   });
 
+  it("accepts an awk regular expression after a closing brace, a node regular expression literal and node comments", () => {
+    expect(lint("awk", ['/a/{print} /b\\"/{print}', "README.md"])).toEqual([]);
+    expect(lint("node", ["-e", 'process.exit(/\\"/.test("x")?1:0)'])).toEqual([]);
+    expect(lint("node", ["-e", '"a\\"b".replace(/\\"/g,"")'])).toEqual([]);
+    expect(lint("node", ["-e", "`x ${\"\\\"\"} y`; // it\\\"s"])).toEqual([]);
+    expect(lint("node", ["-e", "/* it\\'s */ console.log(1)"])).toEqual([]);
+    // Still flagged: a stray backslash-quote after a regex literal, a comment or a division.
+    expect(lint("node", ["-e", "/x/.test(1); // ok\nconsole.log(\\'hi\\')"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("awk", ['/a/{print} {print \\"x\\"}', "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("awk", ["{n = a / b; print \\\"x\\\"}", "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+  });
+
   it("tells the planner what to write and the owner what is wrong", () => {
     const [finding] = lint("awk", [doubleEscaped, "README.md"]);
     expect(finding?.plannerLine).toContain("plain quote");
