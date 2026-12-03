@@ -141,7 +141,7 @@ export async function mayLinkProject(ctx: SlackChannelStore, linker: ChannelLink
   return grant !== undefined && roleMay(linker.role, "project.slack_channel", { name: project, role: grant.role });
 }
 
-interface TeamLink { channelId: string; projectName: string; channelName?: string; shared?: true; confirmedBy?: string; confirmedAt?: string; paused?: true; pausedAt?: string }
+interface TeamLink { channelId: string; projectName: string; channelName?: string; channelPrivate?: boolean; shared?: true; confirmedBy?: string; confirmedAt?: string; paused?: true; pausedAt?: string }
 
 /** What a link row says about a shared channel: that it is one, who confirmed it (a person id) and when. A mark that does not read is left out (the link still reads; it just does not claim to be confirmed). */
 function sharedOfRow(item: Record<string, unknown>): Pick<TeamLink, "shared" | "confirmedBy" | "confirmedAt" | "paused" | "pausedAt"> {
@@ -153,10 +153,10 @@ function sharedOfRow(item: Record<string, unknown>): Pick<TeamLink, "shared" | "
   return { shared: true, ...(confirmedBy === undefined ? {} : { confirmedBy }), ...(confirmedAt === undefined ? {} : { confirmedAt }),
     ...(typeof item.pausedAt === "string" ? { paused: true as const } : {}), ...(pausedAt === undefined ? {} : { pausedAt }) };
 }
-/** The channel's name kept on the link row when it was linked; a value that does not read as a name is as good as none. */
-function nameOfRow(item: Record<string, unknown>): Pick<TeamLink, "channelName"> {
+/** The channel's name, and whether it is private, kept on the link row when it was linked; a value that does not read as a name is as good as none. */
+function nameOfRow(item: Record<string, unknown>): Pick<TeamLink, "channelName" | "channelPrivate"> {
   const name = SlackChannelNameSchema.safeParse(item.channelName);
-  return name.success ? { channelName: name.data } : {};
+  return { ...(name.success ? { channelName: name.data } : {}), ...(typeof item.channelPrivate === "boolean" ? { channelPrivate: item.channelPrivate } : {}) };
 }
 /** `{ shared: true }` for a shared channel, else nothing (an old client ignores the member). */
 const sharedFlag = (shared: boolean): { shared?: true } => (shared ? { shared: true } : {});
@@ -310,7 +310,7 @@ export async function linkChannel(ctx: SlackChannelContext, linker: ChannelLinke
   if (existing === project && others.length === 0 && !shared && !paused) return { status: "linked", teamId, channel, alreadyLinked: true, replaced: [] };
   const at = new Date(ctx.now()).toISOString();
   const row = { ...slackChannelBindingKeyFor(linker.companyId, teamId, channelId),
-    ...channelBindingAttributes({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId, projectName: project, updatedAt: at }), updatedBy: linker.personId, channelName: checked.name,
+    ...channelBindingAttributes({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId, projectName: project, updatedAt: at }), updatedBy: linker.personId, channelName: checked.name, channelPrivate: checked.isPrivate,
     ...(shared ? { shared: true, confirmedBy: linker.personId, confirmedAt: at } : {}) };
   const replaced = others.map((link) => link.channelId).sort();
   try {
@@ -542,27 +542,41 @@ async function displayNameOf(ctx: SlackChannelContext, personId: string): Promis
   } catch { return undefined; }
 }
 
+/** What a read knows of a linked channel: its name and whether it is private (each undefined when unknown). */
+interface ChannelFacts { name?: string; isPrivate?: boolean }
+
 /**
- * The linked channel's name for a read: the one kept on the link row, else Slack's (conversations.info over the company's own token), which is then kept on the row (only where
- * the row still has none and is still this project's). Undefined, and nothing thrown, when it cannot be read: the name is never worth failing the read for.
+ * The linked channel's name and privacy for a read: the ones kept on the link row, else Slack's (conversations.info over the company's own token), which are then kept on the row
+ * (only what the row still lacks, and only while it is still this project's). Whatever cannot be read stays unknown, nothing is thrown: the name is never worth failing the read for.
  */
-async function nameOfLink(ctx: SlackChannelContext, companyId: string, teamId: string, link: TeamLink): Promise<string | undefined> {
-  if (link.channelName !== undefined) return link.channelName;
+async function factsOfLink(ctx: SlackChannelContext, companyId: string, teamId: string, link: TeamLink): Promise<ChannelFacts> {
+  const kept: ChannelFacts = { ...(link.channelName === undefined ? {} : { name: link.channelName }), ...(link.channelPrivate === undefined ? {} : { isPrivate: link.channelPrivate }) };
+  if (kept.name !== undefined && kept.isPrivate !== undefined) return kept;
   try {
     const channel = await ctx.wiring.slack.channel(companyId, teamId, link.channelId);
-    if (channel === "not_found" || channel.id !== link.channelId) return undefined;
+    if (channel === "not_found" || channel.id !== link.channelId) return kept;
     const name = SlackChannelNameSchema.safeParse(channel.name);
-    if (!name.success) return undefined;
-    await ctx.documentClient.send(new UpdateCommand({ TableName: ctx.tableName, Key: slackChannelBindingKeyFor(companyId, teamId, link.channelId), UpdateExpression: "SET channelName = :name",
-      ConditionExpression: "projectName = :project AND attribute_not_exists(channelName)", ExpressionAttributeValues: { ":name": name.data, ":project": link.projectName } })).catch(() => undefined);
-    return name.data;
-  } catch { return undefined; }
+    if (!name.success) return kept;
+    await ctx.documentClient.send(new UpdateCommand({ TableName: ctx.tableName, Key: slackChannelBindingKeyFor(companyId, teamId, link.channelId),
+      UpdateExpression: "SET channelName = if_not_exists(channelName, :name), channelPrivate = if_not_exists(channelPrivate, :private)", ConditionExpression: "projectName = :project",
+      ExpressionAttributeValues: { ":name": name.data, ":private": channel.isPrivate, ":project": link.projectName } })).catch(() => undefined);
+    return { name: kept.name ?? name.data, isPrivate: kept.isPrivate ?? channel.isPrivate };
+  } catch { return kept; }
 }
 
-/** One linked channel as a member reads it, with its name when known; a shared one says who confirmed it (their display name, when they have one) and when. */
-async function linkedChannelView(ctx: SlackChannelContext, companyId: string, teamId: string, link: TeamLink): Promise<Record<string, unknown>> {
-  const [channelName, confirmer] = await Promise.all([nameOfLink(ctx, companyId, teamId, link), link.shared === true && link.confirmedBy !== undefined ? displayNameOf(ctx, link.confirmedBy) : undefined]);
-  const named = channelName === undefined ? {} : { name: channelName };
+/** Whether the caller may see the names of the project's private channels: a company owner or admin, or a member of the project. A grant that cannot be read is no. */
+async function mayNamePrivate(ctx: SlackChannelContext, linker: ChannelLinker, project: string): Promise<boolean> {
+  if (linker.role !== "member") return true;
+  try { return await projectGrant({ documentClient: ctx.documentClient, tableName: ctx.tableName }, project, linker.personId, linker.companyId) !== undefined; } catch { return false; }
+}
+
+/**
+ * One linked channel as a member reads it, with its name when known (a private channel's name only when `showPrivate`, and when its privacy is not known it counts as private); a
+ * shared one says who confirmed it (their display name, when they have one) and when.
+ */
+async function linkedChannelView(ctx: SlackChannelContext, companyId: string, teamId: string, link: TeamLink, showPrivate: boolean): Promise<Record<string, unknown>> {
+  const [facts, confirmer] = await Promise.all([factsOfLink(ctx, companyId, teamId, link), link.shared === true && link.confirmedBy !== undefined ? displayNameOf(ctx, link.confirmedBy) : undefined]);
+  const named = facts.name === undefined || (facts.isPrivate !== false && !showPrivate) ? {} : { name: facts.name };
   if (link.shared !== true) return { channelId: link.channelId, ...named };
   // A link paused because its channel became shared after it was linked: nothing is answered there until an owner or admin confirms it again.
   const pause = link.paused === true ? { paused: true, pausedReason: "became_shared", ...(link.pausedAt === undefined ? {} : { pausedAt: link.pausedAt }) } : {};
@@ -576,7 +590,8 @@ async function readProjectChannel(ctx: SlackChannelContext, linker: ChannelLinke
     const teamId = await companyTeam(ctx, linker.companyId);
     if (teamId === undefined) return { workspace: null, channels: [] };
     const links = (await teamLinks(ctx, linker.companyId, teamId)).filter((link) => link.projectName === project).sort((x, y) => x.channelId.localeCompare(y.channelId));
-    return { workspace: { teamId }, channels: await Promise.all(links.map((link) => linkedChannelView(ctx, linker.companyId, teamId, link))) };
+    const showPrivate = await mayNamePrivate(ctx, linker, project);
+    return { workspace: { teamId }, channels: await Promise.all(links.map((link) => linkedChannelView(ctx, linker.companyId, teamId, link, showPrivate))) };
   } catch (error) {
     if (isAgentXError(error)) throw error;
     throw agentXError("RUNTIME_UNAVAILABLE", CHANNEL_UNAVAILABLE);

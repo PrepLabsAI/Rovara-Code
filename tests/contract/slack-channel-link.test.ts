@@ -737,6 +737,40 @@ describe("the linked channel's name", () => {
     expect(noToken.body.channels).toEqual([{ channelId: "C0BOTIN" }]);
   });
 
+  it("a PRIVATE channel's name goes only to company owners and admins and members of the project; others read it as none (the web shows #<id>)", async () => {
+    const w = world();
+    expect((await w.link(w.adminA, "api", "G0BOTPRIV")).body).toMatchObject({ status: "linked" });
+    expect(w.linkRow(ACME, "G0BOTPRIV")).toMatchObject({ channelName: "core-team", channelPrivate: true });
+    const path = "/v1/dev/company/slack/projects/api/channel";
+    expect((await w.call(w.adminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+    expect((await w.call(w.apiAdminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+    const outsider = await w.call(w.memberA, "GET", path);
+    expect(outsider.status).toBe(200);
+    expect(outsider.body.channels).toEqual([{ channelId: "G0BOTPRIV" }]);
+    expect(outsider.raw).not.toContain("core-team");
+  });
+
+  it("a public channel's name stays visible to every member, project member or not", async () => {
+    const w = world();
+    await w.link(w.adminA, "api", "C0BOTIN");
+    expect(w.linkRow(ACME, "C0BOTIN")).toMatchObject({ channelName: "builds", channelPrivate: false });
+    expect((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/api/channel")).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
+  });
+
+  it("a row without the privacy mark is looked up and marked; an outsider still gets no private name, and when it cannot be looked up the channel counts as private", async () => {
+    const w = world();
+    const row = (extra: Record<string, unknown>) => w.db.set({ pk: `ORG#${A}#SLACK_BINDING#${ACME}`, sk: "CHANNEL#G0BOTPRIV", entityType: "SLACK_BINDING", teamId: ACME, channelId: "G0BOTPRIV", projectName: "api", updatedAt: TIME, ...extra });
+    const path = "/v1/dev/company/slack/projects/api/channel";
+    row({ channelName: "core-team" });
+    w.slack.control.fail = true;
+    expect((await w.call(w.memberA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV" }]);
+    expect((await w.call(w.adminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+    w.slack.control.fail = false;
+    expect((await w.call(w.memberA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV" }]);
+    expect(w.linkRow(ACME, "G0BOTPRIV")).toMatchObject({ channelName: "core-team", channelPrivate: true });
+    expect((await w.call(w.apiAdminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+  });
+
   it("a stored name that is not a channel name reads as none", async () => {
     const w = world();
     legacyRow(w, "C0BOTIN");
