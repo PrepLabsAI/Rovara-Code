@@ -214,6 +214,7 @@ export const CODE_AUDIT_ACTIONS = [
   "signin.refused",
   "signin.succeeded",
   "slack.channel_linked",
+  "slack.channel_paused",
   "slack.channel_unlinked",
   "slack.workspace_connected",
   "slack.workspace_disconnected",

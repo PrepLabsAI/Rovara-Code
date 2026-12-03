@@ -16,7 +16,7 @@ import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { createSlackWorkspaceBindings, type SlackWorkspaceOperatorEvent } from "./slack-workspace-binding.js";
 import { type SlackInstallWiring } from "./slack-company-install.js";
 import { slackInstallThroughLambda } from "./slack-install-identity.js";
-import type { SlackChannelWiring } from "./slack-channel-link.js";
+import { sharedStateForBind, type SlackChannelWiring } from "./slack-channel-link.js";
 import { refuseBrowserEvidenceOnCloud } from "./browser-evidence-seam.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 
@@ -174,7 +174,7 @@ function adminReadDependencies(dependencies: AwsBrokerDependencies): AdminReadDe
 function adminChangeHandlers(dependencies: AwsBrokerDependencies): AdminChangeHandlers {
   return {
     requireAdministrator: (identity, project) => requireAdministrator(dependencies, identity, project),
-    readChannelBinding: (teamId, channelId) => getSlackBinding(dependencies, teamId, channelId),
+    readChannelBinding: (teamId, channelId) => getSlackBinding(dependencies, teamId, channelId, { includePaused: true }),
     bindChannel: async (identity, teamId, channelId, project, reviewed) => putSlackBinding(dependencies, identity, teamId, channelId, { projectName: project }, reviewed),
     unbindChannel: async (identity, teamId, channelId, reviewed) => deleteSlackBinding(dependencies, identity, teamId, channelId, reviewed),
     checkRevision: async (identity, definitionValue, runtimeBindingValue, options) => {
@@ -2494,12 +2494,15 @@ async function putSlackBinding(
   let named: OrgId;
   try { named = await slackBindingCompany(dependencies, binding.teamId); } catch { throw agentXError("NOT_FOUND", "Slack channel binding not found"); }
   if (await latestRevisionRowFor(dependencies.documentClient, dependencies.tableName, named, binding.projectName) === undefined) throw agentXError("NOT_FOUND", "Slack channel binding not found");
-  const existing = await getSlackBinding(dependencies, binding.teamId, binding.channelId);
+  const existing = await getSlackBinding(dependencies, binding.teamId, binding.channelId, { includePaused: true });
   if (existing && existing.projectName !== binding.projectName) {
     await requireAdministrator(dependencies, identity, existing.projectName);
   }
   const condition = reviewedBindingCondition(reviewed, existing);
   const latest = await requireLatestProject(dependencies, binding.projectName);
+  // The same check as the web link, for a project administrator who is not (here) a company owner or admin: a shared channel is never bound this way, and a channel whose state cannot be read
+  // from Slack is not bound at all. (Today the name-only admin route and plan are refused before this, #1650; this keeps a re-enabled one from being a way round the confirm.)
+  await sharedStateForBind(dependencies.slackChannels?.slack, named, binding.teamId, binding.channelId, false, false);
   try {
     await dependencies.documentClient.send(new PutCommand({
       TableName: dependencies.tableName,
@@ -2522,7 +2525,7 @@ async function deleteSlackBinding(
 ): Promise<{ deleted: true; binding: SlackChannelBinding }> {
   const teamId = SlackTeamIdSchema.parse(decodeURIComponent(teamIdValue));
   const channelId = SlackChannelIdSchema.parse(decodeURIComponent(channelIdValue));
-  const binding = await getSlackBinding(dependencies, teamId, channelId);
+  const binding = await getSlackBinding(dependencies, teamId, channelId, { includePaused: true });
   const condition = reviewedBindingCondition(reviewed, binding);
   if (!binding) throw agentXError("NOT_FOUND", "Slack channel binding not found");
   await requireAdministrator(dependencies, identity, binding.projectName);

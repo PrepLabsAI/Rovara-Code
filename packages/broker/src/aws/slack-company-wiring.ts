@@ -137,13 +137,13 @@ export function isSlackOutsiderNoticeEvent(event: unknown): event is SlackOutsid
 }
 
 /** The broker's half: the words from its own store and binding (the claim is written here), or `{}` when none is due (or anything is wrong: one answer, no cause). */
-export async function answerSlackOutsiderNotice(deps: { workspaces?: SlackWorkspaceAccess }, event: SlackOutsiderNoticeEvent): Promise<{ text?: string }> {
+export async function answerSlackOutsiderNotice(deps: { workspaces?: SlackWorkspaceAccess; companyName?: (companyId: string) => Promise<string | undefined> }, event: SlackOutsiderNoticeEvent): Promise<{ text?: string }> {
   const keys = Object.keys(event).sort().join(",");
   if (keys !== "channelId,source,teamId,threadTs" || deps.workspaces === undefined) return {};
   try {
     const own: SlackWorkspaceAccess = { ...deps.workspaces };
     delete own.outsiderNotice;
-    const text = await slackOutsiderNotice({ workspaces: own }, event.teamId, event.channelId, event.threadTs);
+    const text = await slackOutsiderNotice({ workspaces: own, ...(deps.companyName === undefined ? {} : { companyName: deps.companyName }) }, event.teamId, event.channelId, event.threadTs);
     return text === undefined ? {} : { text };
   } catch { return {}; }
 }

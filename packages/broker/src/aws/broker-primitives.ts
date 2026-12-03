@@ -177,10 +177,13 @@ export async function getSlackBinding(
   dependencies: AwsBrokerDependencies,
   teamId: string,
   channelId: string,
+  options: { includePaused?: true } = {},
 ): Promise<SlackChannelBinding | undefined> {
   let named: OrgId;
   try { named = await slackBindingCompany(dependencies, teamId); } catch { return undefined; }
   const binding = await namedCompanySlackBinding(dependencies.documentClient, dependencies.tableName, named, teamId, channelId);
+  // A link paused because its channel became shared after it was linked is not bound (nothing starts, continues or posts there) until an owner or admin confirms it again; an unbind may still see it.
+  if (binding?.paused === true && options.includePaused !== true) return undefined;
   // The bound project must be a project of the company's own partition (the core's order; a row naming another company is absent).
   return binding !== undefined && await latestRevisionRowFor(dependencies.documentClient, dependencies.tableName, named, binding.projectName) !== undefined ? binding : undefined;
 }

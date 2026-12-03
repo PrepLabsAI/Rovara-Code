@@ -29,12 +29,15 @@ export function slackChannelBindingKeyFor(companyId: string, teamId: string, cha
   return slackBindingKey(bindingCompany(companyId), teamId, channelId);
 }
 
+/** A binding as its link row reads: the company it was read for, and what the row says about sharing (`shared`: a shared channel's link; `paused`: held until an owner or admin confirms it again). */
+export type SlackBindingRead = SlackChannelBinding & { companyId: OrgId; shared?: true; paused?: true };
+
 /**
  * A Slack channel's binding for a NAMED company, from the company's own partition only: `ORG#<company>#SLACK_BINDING#<team>` / `CHANNEL#<channel>` (slackBindingKey). Absent when
  * there is no row. A row whose key is not exactly that key, that names another team or channel, that names another company, or that does not parse, is absent too (never a guess,
  * never another company's row). The result names the company it was read for, so a caller can tell a company-scoped binding from a legacy one.
  */
-export async function namedCompanySlackBinding(client: Client, tableName: string, company: OrgId, teamId: string, channelId: string): Promise<(SlackChannelBinding & { companyId: OrgId }) | undefined> {
+export async function namedCompanySlackBinding(client: Client, tableName: string, company: OrgId, teamId: string, channelId: string): Promise<SlackBindingRead | undefined> {
   if (namedCompany(company) !== company) return undefined;
   const ref = { channel: SLACK_CHANNEL, tenant: teamId, space: channelId };
   if (!ChannelSpaceRefSchema.safeParse(ref).success) return undefined;
@@ -44,7 +47,8 @@ export async function namedCompanySlackBinding(client: Client, tableName: string
   if (row === undefined || row.pk !== key.pk || row.sk !== key.sk || !ownPartitionRow(row, company)) return undefined;
   try {
     const binding = slackBindingOf(readChannelBindingItem(ref, row)!);
-    return SlackChannelBindingSchema.safeParse(binding).success ? { ...binding, companyId: company } : undefined;
+    // What the link row says about sharing: `shared` for a shared channel's link, `paused` for one held because its channel became shared after it was linked (any `pausedAt` text holds it).
+    return SlackChannelBindingSchema.safeParse(binding).success ? { ...binding, companyId: company, ...(row.shared === true ? { shared: true as const } : {}), ...(typeof row.pausedAt === "string" ? { paused: true as const } : {}) } : undefined;
   } catch { return undefined; }
 }
 
