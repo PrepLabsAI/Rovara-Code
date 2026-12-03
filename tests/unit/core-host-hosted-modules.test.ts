@@ -69,7 +69,7 @@ describe("the staging admission", () => {
 describe("the admission for every company (DEC 229a)", () => {
   it("reads the caps, and lets any company with its own id in, never the laptop's implicit company or a malformed id, still under the caps", async () => {
     const read = readHostedAdmissionSettings({ ROVARA_CORE_COMPANY_DAY_CAP_USD: "1" });
-    expect(read).toEqual({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 1_000_000 } });
+    expect(read).toEqual({ settings: { taskCapMicros: 50_000_000, companyDayCapMicros: 1_000_000 } });
     if (!("settings" in read)) throw new Error("unreachable");
     const store = new MemoryDocumentStore();
     const ledger = createHostedLedger({ store, metering: exactMeter, now: () => NOW });

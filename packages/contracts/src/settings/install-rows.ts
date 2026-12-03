@@ -408,7 +408,7 @@ export const INSTALL_ROWS = [
   }),
   installRow({
     part: "control-plane", parameter: "CoreTaskCapUsd",
-    type: { kind: "text", max: 4, pattern: "^([1-9][0-9]{0,2}|1000)$" }, default: "5",
+    type: { kind: "text", max: 4, pattern: "^([1-9][0-9]{0,2}|1000)$" }, default: "50",
     words: "Core engine per-task cap in whole USD, from 1 to 1000",
     class: "operator", declaredIn: "both", kept: 15,
     packed: { key: "coreTaskCap", code: "ct", variable: "ROVARA_CORE_TASK_CAP_USD", order: 14 },
