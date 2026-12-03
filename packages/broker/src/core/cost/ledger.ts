@@ -223,9 +223,10 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
 }
 
 /** The total as dollars when it is in dollars; undefined for another currency (a surface then shows the currency, not a wrong "$"). */
-export function costUsdOf(cost: Pick<TaskCost, "micros" | "currency">): number | undefined {
+export function costUsdOf(cost: Pick<TaskCost, "micros" | "currency" | "heldUnknownMicros">): number | undefined {
   if (cost.currency !== undefined && cost.currency !== "USD") return undefined;
-  return cost.micros / 1_000_000;
+  // The unpriced calls counted at the unknown-call hold are in it (an estimate: the caller's "N calls not priced" says so), the same figure the admission holds the task's cap to.
+  return (cost.micros + (cost.heldUnknownMicros ?? 0)) / 1_000_000;
 }
 
 /** A cost as a person reads it: "$1.23", or "$1.23 so far, N calls not priced" when some call has no price. */
