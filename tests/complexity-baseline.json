@@ -500,7 +500,7 @@
     "packages/broker/src/plugins/fake/code-host.ts": 9,
     "packages/broker/src/plugins/fake/model.ts": 17,
     "packages/broker/src/plugins/tracker/jira/index.ts": 36,
-    "packages/broker/src/plugins/tracker/linear/api.ts": 85,
+    "packages/broker/src/plugins/tracker/linear/api.ts": 79,
     "packages/broker/src/plugins/tracker/linear/index.ts": 3,
     "packages/broker/src/plugins/tracker/linear/webhook.ts": 4,
     "packages/broker/src/ports/adapter-registry.ts": 15,

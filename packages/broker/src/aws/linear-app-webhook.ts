@@ -7,9 +7,10 @@
 //   3. the same body is taken once (a replay inside the window is a no-op);
 //   4. `organizationId` is routed to the company it is bound to (LINEAR_WORKSPACE#<id>); an unknown workspace is a 200 no-op with the SAME answer as a delivered one (no oracle);
 //   5. "OAuthApp revoked": the company's connection is marked disconnected and its tokens dropped;
-//   6. Issue events (created and updated; R1 + L1 6.2b: Comment events are not routed, they cost a connection read each and started nothing): only then routed to the company's projects whose picked team is the
-//      event's team, each handed to `deliver` (company, project, team, type, action, the parsed body). Nothing in the body names a company or a project; only the binding and the company's own picks do. The
-//      body is only a doorbell: `deliver` (linear-app-intake.ts) reads the one issue it names from Linear and decides from that answer. A company that is not connected gets a log line and nothing else.
+//   6. Issue events (created and updated; R1 + L1 6.2b: Comment events are not routed, they cost a connection read each and started nothing) and AgentSessionEvent events (Linear agents: `created` when someone delegates an
+//      issue to Rovara or @mentions it, `prompted` for a follow-up in the session): only then routed to the company's projects whose picked team is the event's team, each handed to `deliver` (company, project, team,
+//      type, action, the parsed body). Nothing in the body names a company or a project; only the binding and the company's own picks do. The body is only a doorbell: `deliver` (linear-app-intake.ts) reads the one issue
+//      it names from Linear and decides from that answer. A company that is not connected gets a log line and nothing else. Every other type is logged by name (type and action only, never a body) and is a 200.
 // The per-project hook secret path (an API-key project's own Linear webhook, `linearTracker({ hook })`) is untouched: it verifies with the same function and its own secret.
 import { z } from "zod";
 import { verifyLinearSignature } from "../plugins/tracker/linear/webhook.js";
@@ -26,7 +27,7 @@ export interface LinearProjectEvent {
   companyId: string;
   project: string;
   teamId: string;
-  type: "Issue";
+  type: "Issue" | "AgentSessionEvent";
   action: string;
   body: unknown;
   /** The Linear workspace the delivery is from (the company's bound one). */
@@ -53,14 +54,44 @@ const unavailable = (): LinearWebhookAnswer => ({ status: 503, body: errorBody({
 const Id = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
 const Envelope = z.object({ type: z.string().max(64), action: z.string().max(64), organizationId: Id, webhookTimestamp: z.number().int().positive() }).passthrough();
 const IssueTeam = z.object({ data: z.object({ teamId: Id.optional(), team: z.object({ id: Id.optional() }).passthrough().optional() }).passthrough() }).passthrough();
+/** An AgentSessionEvent names its issue inside `agentSession` (Linear's `AgentSessionEventWebhookPayload`), not under `data`. */
+const SessionTeam = z.object({ agentSession: z.object({ issue: z.object({ teamId: Id.optional(), team: z.object({ id: Id.optional() }).passthrough().optional() }).passthrough().optional() }).passthrough() }).passthrough();
+const SessionClient = z.object({ oauthClientId: z.string().max(128).optional() }).passthrough();
 const Revoked = z.object({ oauthClientId: z.string().max(128).optional() }).passthrough();
 
-/** An issue created or updated: the only events that ring the doorbell. */
-const isBell = (type: string, action: string): type is "Issue" => type === "Issue" && (action === "create" || action === "update");
+/** An issue created or updated, or an agent session started or prompted: the only events that ring the doorbell. */
+const isBell = (type: string, action: string): type is LinearProjectEvent["type"] =>
+  (type === "Issue" && (action === "create" || action === "update")) || (type === "AgentSessionEvent" && (action === "created" || action === "prompted"));
 
-function teamOf(body: unknown): string | undefined {
+function teamOf(body: unknown, type: LinearProjectEvent["type"]): string | undefined {
+  if (type === "AgentSessionEvent") {
+    const session = SessionTeam.safeParse(body);
+    return session.success ? session.data.agentSession.issue?.teamId ?? session.data.agentSession.issue?.team?.id : undefined;
+  }
   const parsed = IssueTeam.safeParse(body);
   return parsed.success ? parsed.data.data.teamId ?? parsed.data.data.team?.id : undefined;
+}
+
+/** A webhook type or action is logged only when it has the shape of a name (the body is signed, but nothing else from it should reach a log). */
+const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+const named = (value: string): string => (NAME.test(value) ? value : "other");
+
+/**
+ * The type of a delivery that rings the doorbell, or undefined (logged by name so ops can see what Linear delivers: a category enabled by mistake, or a new one; never a body). An agent event for another app's OAuth
+ * client (one workspace can have several agents) is not Rovara's.
+ */
+function ringingType(wiring: LinearWebhookWiring, input: { companyId: string; type: string; action: string; body: unknown; clientId: string }): LinearProjectEvent["type"] | undefined {
+  const { companyId, type, action } = input;
+  if (!isBell(type, action)) {
+    wiring.log({ companyId, event: "linear.webhook_ignored", type: named(type), action: named(action) });
+    return undefined;
+  }
+  const client = type === "AgentSessionEvent" ? SessionClient.safeParse(input.body) : undefined;
+  if (client?.success === true && client.data.oauthClientId !== undefined && client.data.oauthClientId !== input.clientId) {
+    wiring.log({ companyId, event: "linear.webhook_ignored", type, action, reason: "other_app" });
+    return undefined;
+  }
+  return type;
 }
 
 /**
@@ -110,20 +141,24 @@ export async function handleLinearAppWebhook(wiring: LinearWebhookWiring, input:
       await wiring.connections.markRevoked(envelope.data.organizationId);
       return OK;
     }
-    if (!isBell(type, action)) return OK;
+    const ringing = ringingType(wiring, { companyId, type, action, body: parsedBody, clientId: app.clientId });
+    if (ringing === undefined) return OK;
     // 6. Only a connected company's projects, and only those whose picked team is the event's.
     const connection = await wiring.connections.connection(companyId);
     if (connection === undefined || connection.status !== "connected" || connection.organizationId !== envelope.data.organizationId) {
       // PR 20: no intake for a company whose connection needs reconnecting or is gone; said once per event, ids only (Cloud shows the notice, PR 13).
-      wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type, action });
+      wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type: ringing, action });
       return OK;
     }
-    const teamId = teamOf(parsedBody);
-    if (teamId === undefined) return OK;
+    const teamId = teamOf(parsedBody, ringing);
+    if (teamId === undefined) {
+      wiring.log({ companyId, event: "linear.webhook_ignored", type: ringing, action: named(action), reason: "no_team" });
+      return OK;
+    }
     const projects = (await wiring.connections.teamPicks(companyId)).filter((pick) => pick.teamId.toLowerCase() === teamId.toLowerCase()).map((pick) => pick.project);
     for (const project of projects) {
-      if (wiring.deliver === undefined) wiring.log({ companyId, event: "linear.webhook_routed", project, type, action });
-      else await wiring.deliver({ companyId, project, teamId, type, action, body: parsedBody, organizationId: envelope.data.organizationId });
+      if (wiring.deliver === undefined) wiring.log({ companyId, event: "linear.webhook_routed", project, type: ringing, action });
+      else await wiring.deliver({ companyId, project, teamId, type: ringing, action, body: parsedBody, organizationId: envelope.data.organizationId });
     }
     return OK;
   } catch {
