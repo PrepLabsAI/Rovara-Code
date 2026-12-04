@@ -1,6 +1,7 @@
 import { completePrice, ratesForUsage } from "./price-tiers.js";
 import type { Price, TokenRates } from "./price.js";
 import type { MediaRates } from "./media-price.js";
+import { inputTokensOfSize } from "@preplabsai/rovara-gateway-client/pricing";
 import { hasMediaUsage, type TokenUsage } from "./usage.js";
 export const TOOL_INPUT_ALLOWANCE_TOKENS = 4096;
 function roundedCost(numerator: bigint, denominator = 1_000_000n, saturate = false): number {
@@ -48,6 +49,10 @@ export function mediaPriced(usage: TokenUsage, price: Price): boolean {
   if (!hasMediaUsage(usage)) return true;
   const m = mediaRatesAt({ inputMicrosPerMTok: 1, outputMicrosPerMTok: 1, cacheReadMicrosPerMTok: 1 }, price.media);
   return ((usage.audioInput ?? 0) + (usage.audioCacheRead ?? 0) === 0 || m.audio !== undefined) && ((usage.videoInput ?? 0) + (usage.videoCacheRead ?? 0) === 0 || m.video !== undefined);
+}
+/** A request's text input in the tokens `estimateCall` counts: one per byte (the old, safest count), or, when `sized`, the size-based count the worker's own bound uses (`inputTokensOfSize`). */
+export function estimateInputTokens(bytes: number, sized: boolean): number {
+  return sized ? inputTokensOfSize(bytes) : bytes;
 }
 export function estimateCall(bytes: number, maxTokens: number, price: Price, inputAllowance = 0, plainInput = false, media?: MediaEstimate): number {
   const complete = completePrice(price);

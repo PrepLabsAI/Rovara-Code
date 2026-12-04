@@ -400,6 +400,12 @@ export interface TaskFlowDeps {
    */
   taskCapUsd?: (task: TaskRecord) => Promise<number | undefined>;
   /**
+   * LIMIT-001: the limit this task is held to and what it has spent, in micro-dollars, for the worker's check BEFORE every model call (the model-access answer carries it beside the key): the same cap as `taskCapUsd`
+   * (`project` says it is the project's own per-task limit) and the task's booked spend. Throws or answers undefined when either cannot be read: the answer then carries no limit, and the call is left to the gateway and the
+   * per-run stop. Absent: no limit is stated.
+   */
+  taskLimitFigures?: (task: TaskRecord) => Promise<{ capMicros: number; spentMicros: number; project: boolean } | undefined>;
+  /**
    * Decision 70(c): how far Rovara may act on its own for this task NOW (the stricter of the task's frozen recipe and the company's limit), read again where a merged base's checks would be re-run by themselves and
    * before the reviews that follow. `suggest` asks the owner instead; `unreadable` and `noCompany` say why a `suggest` is not the owner's setting, so the ask is true. Absent: `suggest` (nothing is re-run by
    * itself) and the reviews are never stopped; an install that lets its owner's machine act on its own says so here (`rovara up` answers `prepare`, as merge tracking does).

@@ -1,6 +1,5 @@
 // The one set of words Rovara Code uses for money a person reads (PRICING-REVIEW-1202, PR2): an estimate ("usually about $1.00, up to $3.00") and what a task spent against its limit ("$4.98 spent of $5.00").
 // Surfaces that say money (tools, a stop) import these instead of formatting their own. Words only: no figure here is computed or enforced.
-import { formatUsdMicros } from "./model-egress/cost.js";
 
 /** Dollars as a person reads them in an estimate: two places ("$0.50", "$2.00"). */
 export const usdWords = (usd: number): string => `$${usd.toFixed(2)}`;
@@ -35,9 +34,18 @@ export const planEstimateWords = (typicalUsd: number | undefined, upToUsd: numbe
 /** A believable whole micro-dollar count (the same bound a stop's over-figure has: $1,000,000). */
 export const isMoneyMicros = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;
 
-/** What a task spent against its own limit, as one phrase: "$4.98 spent of $5.00" (both rounded UP to the cent). Undefined when either figure is not a believable whole micro-dollar count, or the limit is $0 (no AI is not a limit that was reached). */
+/** Micro-dollars as dollars to the NEAREST cent ("$0.02" for $0.0228): never rounded up, so a task is not said to have spent more than it did. */
+const nearestCentWords = (micros: number): string => {
+  const cents = Math.round(micros / 10_000);
+  return `$${String(Math.floor(cents / 100))}.${String(cents % 100).padStart(2, "0")}`;
+};
+
+/**
+ * What a task spent against its own limit, as one phrase: "about $4.98 spent of $5.00". Both are to the nearest cent (a task that spent $0.0228 against a $0.01 limit says "about $0.02 spent of $0.01", never $0.03), and
+ * the spend is always "about": the cent is a rounding of the real figure. Undefined when either figure is not a believable whole micro-dollar count, or the limit is $0 (no AI is not a limit that was reached).
+ */
 export const spentOfLimitWords = (spentMicros: unknown, limitMicros: unknown): string | undefined =>
-  isMoneyMicros(spentMicros) && isMoneyMicros(limitMicros) && limitMicros > 0 ? `${formatUsdMicros(spentMicros)} spent of ${formatUsdMicros(limitMicros)}` : undefined;
+  isMoneyMicros(spentMicros) && isMoneyMicros(limitMicros) && limitMicros > 0 ? `about ${nearestCentWords(spentMicros)} spent of ${nearestCentWords(limitMicros)}` : undefined;
 
 /** Puts a phrase in brackets after the first sentence of a stop's words ("Stopped: this task reached its own spending limit ($4.98 spent of $5.00). A project admin..."). Words with no later sentence take it at the end. */
 export const withFigureWords = (words: string, figure: string | undefined): string => {

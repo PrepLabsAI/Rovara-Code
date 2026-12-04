@@ -26,6 +26,9 @@ const fixedRefusals = new Set([
   "CALLBACK_FORBIDDEN: this operation has no model access", `CALLBACK_FORBIDDEN: ${PAYER_UNRESOLVED}`,
   "STALE_FENCE: callback no longer owns the workspace",
 ]);
+/** LIMIT-001: the task's limit figures the answer states beside the key (a run with no task, no wiring, or a read that fails states none). */
+const taskLimitOf = async (flow: TaskFlowDeps, records: TaskTokenRecords | undefined) =>
+  records === undefined || flow.taskLimitFigures === undefined ? undefined : flow.taskLimitFigures(records.task).catch(() => undefined);
 /** The capability is the only request input used. No request claim can reach the signer. */
 export async function handleModelAccess(flow: TaskFlowDeps, capabilities: CallbackCapabilities, gateway: ModelGateway, request: BrokerRequest): Promise<BrokerResponse> {
   try {
@@ -49,6 +52,8 @@ export async function handleModelAccess(flow: TaskFlowDeps, capabilities: Callba
       deadline.check();
       // The quote is read for the one model the token allows; a read that fails is no quote (the worker prices from the run price, or the catalog row for a slot).
       const quote = minted.models.length === 1 && gateway.rateQuote !== undefined ? await gateway.rateQuote(minted.companyId, minted.models[0]!).catch(() => undefined) : undefined;
+      // LIMIT-001: the limit the task is held to and what it has spent, for the worker's check before every call; a read that fails states none.
+      const taskLimit = await taskLimitOf(flow, records);
       deadline.check();
       // #1690: only a worker that says it trusts an address's own authority is told the entrance (an older one would drop the authority and fail every call).
       const entry = request.headers[MODEL_ACCESS_ADDRESS_CA_HEADER] === "1" ? await gateway.workerEntry?.().catch(() => undefined) : undefined;
@@ -56,7 +61,7 @@ export async function handleModelAccess(flow: TaskFlowDeps, capabilities: Callba
       const address = entry === undefined ? { baseUrl: gateway.gatewayUrl } : { baseUrl: entry.baseUrl, caCertificate: entry.caCertificate };
       // Only these three metadata fields may be logged; never the token or a description.
       flow.log?.({ operationId: scope.operationId, iat: minted.expiresAt / 1000 - (scope.reviewerSlot === undefined ? TASK_TOKEN_SECONDS : REVIEWER_GRANT_SECONDS), exp: minted.expiresAt / 1000 });
-      return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ ...address, apiKey: minted.token, expiresAt: minted.expiresAt, ...(runPrice === undefined ? {} : splitRunPriceBaseBand(runPrice)), ...(quote === undefined ? {} : { rateQuote: quote }) }) };
+      return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ ...address, apiKey: minted.token, expiresAt: minted.expiresAt, ...(taskLimit === undefined ? {} : { taskLimit }), ...(runPrice === undefined ? {} : splitRunPriceBaseBand(runPrice)), ...(quote === undefined ? {} : { rateQuote: quote }) }) };
     });
   } catch (error) {
     if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return { statusCode: 503, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "AgentX does not know this model's price, so it did not start the run" })) };

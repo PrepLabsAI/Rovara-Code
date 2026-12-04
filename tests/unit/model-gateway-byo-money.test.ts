@@ -4,7 +4,7 @@ import { denyNetwork } from "./model-gateway-no-network.js";
 import { answer, call, caps, claims, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { UnknownPriceSource, type PriceSource } from "../../packages/model-gateway/src/price.js";
-import { estimateCall } from "../../packages/model-gateway/src/estimate.js";
+import { estimateCall, estimateInputTokens } from "../../packages/model-gateway/src/estimate.js";
 import { guardRequest } from "../../packages/model-gateway/src/guard.js";
 import { fetchAWS } from "../../packages/model-gateway/src/price-sources.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
@@ -87,7 +87,7 @@ for (const durable of [false, true]) {
     const rest = Object.fromEntries(Object.entries(JSON.parse(guarded.bytes.toString()) as Record<string, unknown>).filter(([key]) => !["model", "stream", "metadata"].includes(key)));
     const bytes = Buffer.byteLength(JSON.stringify({ anthropic_version: "bedrock-2023-05-31", ...rest }));
     const resolved = await resolvePrice(w.deps.prices!, "bedrock", id);
-    expect(w.holds[0]?.estimateMicros).toBe(estimateCall(bytes, 10, resolved, 0, true));
+    expect(w.holds[0]?.estimateMicros).toBe(estimateCall(estimateInputTokens(bytes, true), 10, resolved, 0, true));
     expect((await w.meter.read(scope)).every(row => row.spentMicros <= w.holds[0]!.estimateMicros)).toBe(true);
   });
   it(`M1 records true 100002 usage cost above hold, alarms and stops subsequent calls (${durable})`, async () => {

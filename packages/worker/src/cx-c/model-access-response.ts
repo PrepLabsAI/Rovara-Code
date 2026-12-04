@@ -1,5 +1,5 @@
 import { TASK_BUDGET_EXCEEDED_PREFIX, RateQuoteV1Schema, RunPriceSchema, agentXError, runPriceWithBaseBand, safeRefusalWords } from "@agentx/contracts";
-import { ModelBudgetExhaustedError, ModelNotAllowedError, type ModelBudgetScope } from "@agentx/model-runtime";
+import { ModelBudgetExhaustedError, ModelNotAllowedError, type ModelBudgetScope, type TaskCallLimit } from "@agentx/model-runtime";
 import { X509Certificate } from "node:crypto";
 import type { ModelAccess } from "../model-access.js";
 
@@ -31,6 +31,14 @@ function oneCaCertificate(value: unknown): value is string {
   try { return new X509Certificate(value).ca; } catch { return false; }
 }
 
+/** LIMIT-001: the limit the task is held to, as the control plane states it beside the key; anything that is not a believable limit is none (the call is then left to the gateway and the broker's own stop). */
+function taskLimitOf(value: unknown): TaskCallLimit | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { capMicros, spentMicros, project } = value as Record<string, unknown>;
+  const whole = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  return whole(capMicros) && whole(spentMicros) && typeof project === "boolean" ? { capMicros, spentMicros, project } : undefined;
+}
+
 /** The answer from the control plane; anything else is refused without echoing it. */
 export function parseModelAccess(body: unknown, fallbackBaseUrl?: string, allowLocalHttp = false): ModelAccess {
   const value = body !== null && typeof body === "object" ? body as Record<string, unknown> : {};
@@ -48,7 +56,8 @@ export function parseModelAccess(body: unknown, fallbackBaseUrl?: string, allowL
   const quote = RateQuoteV1Schema.safeParse(value.rateQuote);
   const price = parsed.success ? runPriceWithBaseBand(parsed.data, value.runPriceBaseBand) : undefined;
   const usableQuote = quote.success && (price === undefined || price.catalogModel === quote.data.model.modelId) ? quote.data : undefined;
-  return { baseUrl: address, apiKey, expiresAt, ...(caCertificate === undefined ? {} : { caCertificate }), ...(price === undefined ? {} : { runPrice: price }), ...(usableQuote === undefined ? {} : { rateQuote: usableQuote }) };
+  const taskLimit = taskLimitOf(value.taskLimit);
+  return { baseUrl: address, apiKey, expiresAt, ...(taskLimit === undefined ? {} : { taskLimit }), ...(caCertificate === undefined ? {} : { caCertificate }), ...(price === undefined ? {} : { runPrice: price }), ...(usableQuote === undefined ? {} : { rateQuote: usableQuote }) };
 }
 
 /** The budget level each refusal code of the control plane names; BUDGET_EXCEEDED is the member's or, by its message, the task's. */
