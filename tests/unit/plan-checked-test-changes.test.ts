@@ -19,7 +19,7 @@ import {
   decideTestChanges, entryFor, judgeTestChanges, kindCovers, observedTestChanges, readReviewerAnswers, recordOfStep, reviewerQuestion, sameTest, settleReviewFindings, testChangeSectionLines,
   type ObservedTestChange,
 } from "../../packages/broker/src/core/proof/test-change-check.js";
-import { builtTestChanges, judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
+import { applyTestChangeAnswers, builtTestChanges, judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
 import { reviewPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
 import { testChangeSection } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
@@ -496,5 +496,65 @@ describe("a finished build is judged against the approved plan", () => {
     expect(logged).toHaveLength(1);
     const noPlan = await judgeBuiltTestChanges(deps, task, approved(), code.digest, {}, factsOf({ broken: "plan", files: [deleted] }));
     expect(noPlan).toMatchObject({ basis: "request", step: { step: "builder_turn" } });
+  });
+});
+
+// ---- the review step: reading the code review's answers
+
+describe("the code review's report is read for its answers", () => {
+  const record: WorkflowTestChanges = { turnGiven: true, candidateDigest: code.digest, basis: "plan", asked: [{ test: "tests/test_importer.py", change: "remove", stated: "The request removes it." }] };
+  const workflow = (testChanges: WorkflowTestChanges | undefined): WorkflowSnapshot => approved({ stage: "REVIEW", state: "RUNNING", candidate: code, ...(testChanges === undefined ? {} : { testChanges }) });
+  const critic = (status: string, findings: Array<Record<string, unknown>>) => ({ role: "CRITIC", status, findings });
+  const security = { role: "SECURITY", status: "PASS", findings: [] };
+
+  it("a yes keeps a passing review passing, records the acceptance and clears the question", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-YES: tests/test_importer.py :: the request removes the importer", origin: "INTRODUCED", advisory: true }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "PASS" });
+    expect(answered.record).toMatchObject({ turnGiven: true, accepted: [{ test: "tests/test_importer.py", change: "remove", why: "the request removes the importer" }] });
+    expect(answered.record).not.toHaveProperty("asked");
+  });
+
+  it("a yes the reviewer forgot to mark advisory does not turn the review into a block", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("FINDINGS", [{ text: "TEST-CHANGE-YES: tests/test_importer.py :: fine", origin: "INTRODUCED" }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "PASS" });
+  });
+
+  it("a no turns a passing review into one with a blocking finding, which the normal send-back loop returns to coding", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the request does not remove it", origin: "INTRODUCED" }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS" });
+    expect(answered.record?.accepted).toBeUndefined();
+  });
+
+  it("a no the reviewer marked as a note (blocking false, as the review loop allows) or advisory still blocks", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the request does not remove it", origin: "INTRODUCED", advisory: true, blocking: false }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS" });
+    const refused = (answered.reports[0]!["findings"] as Array<Record<string, unknown>>)[0]!;
+    expect(refused).toMatchObject({ origin: "INTRODUCED" });
+    expect(refused).not.toHaveProperty("advisory");
+    expect(refused).not.toHaveProperty("blocking");
+  });
+
+  it("no answer at all is a blocking finding too", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", []), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS", findings: [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the reviewer did not answer", origin: "INTRODUCED" }] });
+  });
+
+  it("leaves everything as it was when the code review did not run, so the question is asked again, and for code the record was not made for", () => {
+    const unchanged = (reports: Array<Record<string, unknown>>, kept: WorkflowSnapshot, digest = code.digest) => {
+      const answered = applyTestChangeAnswers(kept, digest, reports);
+      expect(answered.record).toBeUndefined();
+      expect(answered.reports).toEqual(reports);
+    };
+    unchanged([critic("FAILED", []), security], workflow(record));
+    unchanged([critic("PASS", []), security], workflow(record), "f".repeat(64));
+    unchanged([critic("PASS", []), security], workflow(undefined));
+    unchanged([critic("PASS", []), security], workflow({ turnGiven: true, candidateDigest: code.digest }));
+  });
+
+  it("a change that cannot be accepted blocks even when the reviewer says yes", () => {
+    const unacceptable: WorkflowTestChanges = { turnGiven: true, candidateDigest: code.digest, unacceptable: [{ test: "tests/test_slow.py", change: "skip" }] };
+    const answered = applyTestChangeAnswers(workflow(unacceptable), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-YES: tests/test_slow.py :: fine", origin: "INTRODUCED", advisory: true }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS" });
+    expect(answered.record?.accepted).toBeUndefined();
   });
 });

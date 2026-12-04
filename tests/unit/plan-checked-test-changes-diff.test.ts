@@ -69,6 +69,11 @@ describe("a worker diff Rovara cannot read in full", () => {
     expect(await reportedDiffRead(none.h.deps, none.task.workspaceId)).toEqual({ files: [], complete: false });
   });
 
+  it("a newest coding run whose diff was never saved is not replaced by an older run's readable one", async () => {
+    const { h, task } = await savedDiff("", { skipRow: true, olderSmallDiff: true });
+    expect(await reportedDiffRead(h.deps, task.workspaceId)).toEqual({ files: [], complete: false });
+  });
+
   it("a host with no artifact reader cannot read diffs at all: undefined (the gate logs it)", async () => {
     const { h, task } = await savedDiff("x");
     delete h.deps.artifacts;

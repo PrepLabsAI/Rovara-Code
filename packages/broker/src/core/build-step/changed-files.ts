@@ -93,7 +93,8 @@ export async function reportedDiffRead(deps: Pick<TaskFlowDeps, "store" | "artif
     const location = await workspaceKeys(deps, workspaceId);
     for (const operation of finished) {
       const row = await deps.store.get(artifactRowKey(location.workspaceKey, operation.id, WORKSPACE_DIFF_ARTIFACT));
-      if (row === undefined || typeof row["objectKey"] !== "string" || typeof row["sha256"] !== "string") continue;
+      // A rerun of the checks saves no diff, so it is passed over; a coding run whose diff was not saved stops here (its code is not what an older run's diff shows).
+      if (row === undefined || typeof row["objectKey"] !== "string" || typeof row["sha256"] !== "string") { if (operation.workflowMode === "CHECKS") continue; return unreadable; }
       const bytes = await deps.artifacts.get(row["objectKey"], DIFF_READ_MAX_BYTES);
       if (bytes === undefined || createHash("sha256").update(bytes).digest("hex") !== row["sha256"]) return unreadable;
       return parseChangedFiles(new TextDecoder().decode(bytes));

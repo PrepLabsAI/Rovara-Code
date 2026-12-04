@@ -61,3 +61,11 @@ Same method and test files, plus `tests/unit/plan-checked-test-changes-diff.test
 | M34 | applyRemovedTestNames | a removed test annotation with no name is ignored | "reads the common frameworks' definitions generically" |
 | M35 | test-change-gate.ts | an unreadable plan is trusted as a plan basis | "with no diff reader ... a plan that cannot be read excuses nothing" |
 | M36 | test-change-gate.ts | an incomplete diff is passed as complete | "the gate puts an unreadable diff to the reviewer ..." |
+
+## Senior re-check (on b5f773084)
+
+The review-answer tests (`applyTestChangeAnswers`, incl. M25, M26, R4, R6, R9) had been deleted from `plan-checked-test-changes.test.ts`; restored. R1 to R9 re-run on this head: 9 of 9 killed.
+
+| # | Location | Mutation | Killed by |
+|---|---|---|---|
+| R10 | build-step/changed-files.ts reportedDiffRead | a newest coding run with no saved diff row falls back to an older run's diff | "a newest coding run whose diff was never saved is not replaced ..." (new) |
