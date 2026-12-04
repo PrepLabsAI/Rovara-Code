@@ -6,7 +6,7 @@
 //   revoke { botToken }               -> auth.revoke
 //   store { companyId, teamId, botToken } / revoke-stored { companyId, teamId } / drop { companyId, teamId } -> the token store's writer
 // Guided onboarding PR 5 (slack-channel-link.ts): the company's own stored bot token, for its own workspace only (the broker names the company and team from the binding):
-//   channels { companyId, teamId, cursor? }    -> conversations.list: one page of public channels and the private ones the bot is in; shared channels are listed too, marked
+//   channels { companyId, teamId, cursor? }    -> conversations.list: pages until about 50 channels or the list ends (at most 10 calls); public channels and the private ones the bot is in; shared channels are listed too, marked
 //   channel { companyId, teamId, channelId }   -> conversations.info: found or not (a private channel the bot is not in is "not found" to a bot token)
 //   join { companyId, teamId, channelId }      -> conversations.join (public channels)
 // Nothing here logs an invoke's payload or Slack's answer.
@@ -122,10 +122,20 @@ export function slackInstallSecretsFromSecretsManager(client: { send(command: un
 
 /** One channel as the picker and the link check see it. A shared channel (Slack Connect, org-shared) has another organization's people in it: it is offered marked `isShared`, and linked only with a company owner or admin's confirm (slack-channel-link.ts). */
 export interface SlackChannelView { id: string; name: string; isPrivate: boolean; isMember: boolean; isArchived: boolean; isShared: boolean }
-const ChannelName = z.string().min(1).max(80).regex(/^[\p{L}\p{N}_.-]+$/u);
+/** A channel's name as Slack gives it (lowercase letters, digits, hyphens, underscores, periods; international letters pass), 1 to 80 characters. */
+export const SlackChannelNameSchema = z.string().min(1).max(80).regex(/^[\p{L}\p{N}_.-]+$/u);
+const ChannelName = SlackChannelNameSchema;
 const Cursor = z.string().min(1).max(512).regex(/^[A-Za-z0-9=+/_-]+$/);
 /** The most channels one picker page carries (Slack's own page limit for conversations.list is 1000; it recommends at most 200). */
 export const SLACK_CHANNEL_PAGE_MAX = 200;
+/** The picker asks Slack for pages until it holds at least this many channels (after the filters), or the list ends. */
+export const SLACK_PICKER_TARGET = 50;
+/** The most Slack calls one picker request makes (a retry after a rate limit counts as a call). */
+export const SLACK_PICKER_MAX_CALLS = 10;
+/** The most time one picker request spends on Slack, waits included (the sign-in Lambda's own timeout is 15 s). */
+export const SLACK_PICKER_BUDGET_MS = 11_000;
+/** The most channels one picker answer carries: the last page may bring a full page past the target. */
+export const SLACK_PICKER_ANSWER_MAX = SLACK_PICKER_TARGET - 1 + SLACK_CHANNEL_PAGE_MAX;
 
 /** A conversations.* channel object, checked. Undefined for anything that is not one channel of `teamId` (an IM, a group DM, an unreadable shape). */
 function channelOf(value: unknown, teamId: string): SlackChannelView | undefined {
@@ -142,23 +152,79 @@ function channelOf(value: unknown, teamId: string): SlackChannelView | undefined
   };
 }
 
-async function slackRead(fetchFn: typeof fetch, token: string, method: string, query: Record<string, string>): Promise<Record<string, unknown>> {
-  const response = await slackWebFetch(method, token, { query, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error" }, fetchFn);
+async function slackReadAnswer(fetchFn: typeof fetch, token: string, method: string, query: Record<string, string>, timeoutMs = TIMEOUT_MS): Promise<{ status: number; retryAfter: string | null; answer: Record<string, unknown> | undefined }> {
+  const response = await slackWebFetch(method, token, { query, signal: AbortSignal.timeout(timeoutMs), redirect: "error" }, fetchFn);
+  const retryAfter = response.headers.get("retry-after");
+  // A rate limit (HTTP 429) is judged by its status and Retry-After; its body is not needed.
+  if (response.status === 429) return { status: 429, retryAfter, answer: undefined };
   const text = await response.text();
   if (text.length > 2_000_000) throw new Error("too large");
   const answer = JSON.parse(text) as unknown;
   if (answer === null || typeof answer !== "object" || Array.isArray(answer)) throw new Error("shape");
-  return answer as Record<string, unknown>;
+  return { status: response.status, retryAfter, answer: answer as Record<string, unknown> };
 }
 
-/** conversations.list, one page: the bot sees public channels and the private ones it is in (https://docs.slack.dev/reference/methods/conversations.list). */
-export async function listSlackChannels(fetchFn: typeof fetch, token: string, teamId: string, cursor: string | undefined): Promise<{ channels: SlackChannelView[]; nextCursor?: string }> {
-  const answer = await slackRead(fetchFn, token, "conversations.list", { types: "public_channel,private_channel", exclude_archived: "true", limit: String(SLACK_CHANNEL_PAGE_MAX), ...(cursor === undefined ? {} : { cursor }) });
+async function slackRead(fetchFn: typeof fetch, token: string, method: string, query: Record<string, string>): Promise<Record<string, unknown>> {
+  const { answer } = await slackReadAnswer(fetchFn, token, method, query);
+  if (answer === undefined) throw new Error("rate limited");
+  return answer;
+}
+
+/** Slack's Retry-After (whole seconds) in milliseconds; 1 s when it is missing or not a positive number. */
+function retryAfterMs(value: string | null): number {
+  const seconds = value !== null && /^[0-9]{1,6}$/u.test(value.trim()) ? Number(value.trim()) : 0;
+  return (seconds > 0 ? seconds : 1) * 1000;
+}
+
+/** Test seams of the picker: the clock, and how it waits. */
+export interface SlackListOptions { now?: () => number; sleep?: (ms: number) => Promise<void> }
+
+/** The channels of one conversations.list answer the picker shows: of this team, not archived, and (when private) with the bot in them. Anything but a well-formed answer throws. */
+function visibleChannels(answer: Record<string, unknown>, teamId: string): { channels: SlackChannelView[]; next: string | undefined } {
   if (answer.ok !== true || !Array.isArray(answer.channels) || answer.channels.length > SLACK_CHANNEL_PAGE_MAX) throw new Error("list");
   const channels = answer.channels.map((value) => channelOf(value, teamId)).filter((channel): channel is SlackChannelView => channel !== undefined)
     .filter((channel) => !channel.isArchived && (!channel.isPrivate || channel.isMember));
   const next = Cursor.safeParse((answer.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor);
-  return { channels, ...(next.success ? { nextCursor: next.data } : {}) };
+  return { channels, next: next.success ? next.data : undefined };
+}
+
+interface ListRun { calls: number; deadline: number; now: () => number; sleep: (ms: number) => Promise<void> }
+
+/** One page of conversations.list, filtered; a 429 is waited out as Retry-After says while the budget lasts. Undefined when the budget or the call cap ends first. */
+async function listPage(fetchFn: typeof fetch, token: string, teamId: string, cursor: string | undefined, run: ListRun): Promise<{ channels: SlackChannelView[]; next: string | undefined } | undefined> {
+  while (run.calls < SLACK_PICKER_MAX_CALLS && run.deadline > run.now()) {
+    run.calls += 1;
+    const query = { types: "public_channel,private_channel", exclude_archived: "true", limit: String(SLACK_CHANNEL_PAGE_MAX), ...(cursor === undefined ? {} : { cursor }) };
+    const { retryAfter, answer } = await slackReadAnswer(fetchFn, token, "conversations.list", query, Math.min(TIMEOUT_MS, run.deadline - run.now()));
+    if (answer !== undefined) return visibleChannels(answer, teamId);
+    // Rate limited. Never wait past the budget: the caller returns what it has (or fails when it has nothing).
+    const wait = retryAfterMs(retryAfter);
+    if (run.now() + wait >= run.deadline) return undefined;
+    await run.sleep(wait);
+  }
+  return undefined;
+}
+
+const withCursor = (channels: SlackChannelView[], at: string | undefined) => ({ channels, ...(at === undefined ? {} : { nextCursor: at }) });
+const sleepFor = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * conversations.list for the picker (https://docs.slack.dev/reference/methods/conversations.list): the bot sees public channels and the private ones it is in. Pages are read until
+ * the answer holds SLACK_PICKER_TARGET channels after the filters, or Slack's list ends. `nextCursor` is where "More channels" continues. At most SLACK_PICKER_MAX_CALLS calls and
+ * SLACK_PICKER_BUDGET_MS in all; a rate limit is waited out as Retry-After says, and when that no longer fits, what was read so far is returned (an error when no page was).
+ */
+export async function listSlackChannels(fetchFn: typeof fetch, token: string, teamId: string, cursor: string | undefined, options: SlackListOptions = {}): Promise<{ channels: SlackChannelView[]; nextCursor?: string }> {
+  const now = options.now ?? Date.now;
+  const run: ListRun = { calls: 0, deadline: now() + SLACK_PICKER_BUDGET_MS, now, sleep: options.sleep ?? sleepFor };
+  const channels: SlackChannelView[] = [];
+  let at = cursor; let read = 0;
+  for (;;) {
+    const page = await listPage(fetchFn, token, teamId, at, run);
+    // Out of calls or time: what is held is the answer, continuing from the page not read. Not one page read is a failure.
+    if (page === undefined && read === 0) throw new Error("list");
+    if (page !== undefined) { read += 1; channels.push(...page.channels); at = page.next; }
+    if (page === undefined || at === undefined || channels.length >= SLACK_PICKER_TARGET) return withCursor(channels, at);
+  }
 }
 
 /** conversations.info: the channel as the company's bot sees it, or "not_found" (another workspace's channel, or a private one the bot is not in). Anything else throws. */
@@ -247,7 +313,7 @@ export async function handleSlackInstallRequest(deps: SlackInstallIdentityDepend
 }
 
 const ChannelReply = z.object({ id: SlackChannelIdSchema, name: ChannelName, isPrivate: z.boolean(), isMember: z.boolean(), isArchived: z.boolean(), isShared: z.boolean() }).strict();
-const ChannelsReply = z.object({ ok: z.literal(true), channels: z.array(ChannelReply).max(SLACK_CHANNEL_PAGE_MAX), nextCursor: Cursor.optional() }).strict();
+const ChannelsReply = z.object({ ok: z.literal(true), channels: z.array(ChannelReply).max(SLACK_PICKER_ANSWER_MAX), nextCursor: Cursor.optional() }).strict();
 const ChannelInfoReply = z.union([z.object({ ok: z.literal(true), found: z.literal(false) }).strict(), z.object({ ok: z.literal(true), found: z.literal(true), channel: ChannelReply }).strict()]);
 /** What the broker's channel calls answer when the company has no stored token (operator-bound, uninstalled, or dropped). */
 export class SlackNoToken extends Error { constructor() { super("no token"); this.name = "SlackNoToken"; } }
