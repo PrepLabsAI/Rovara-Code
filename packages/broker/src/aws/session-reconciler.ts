@@ -1,6 +1,7 @@
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
 import { slackCallerToken, type SlackCallerWorkspaces } from "./slack-workspace-tokens.js";
 import { chatPostMessage } from "./slack-web.js";
+import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import {
   CreateTagsCommand,
   DeleteVolumeCommand,
@@ -503,8 +504,8 @@ export async function stuckCancelRetryFor(env: Record<string, string | undefined
 function stuckCancelSweep(workspaces?: SlackCallerWorkspaces): NonNullable<ReconcilerDependencies["sweepStuckCancels"]> {
   // Issue 202: a Slack thread whose workspace a failed cancel held is told it is free again, where
   // the reconciler holds the Slack secret (#173's backstop, named environments).
-  const postNote = backstop.state === "on" ? slackThreadPoster(workspaces) : undefined;
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
+  const postNote = backstop.state === "on" ? slackThreadPoster(log, workspaces) : undefined;
   return async (candidates, now) => {
     const retryCancel = await stuckCancelRetryFor(process.env, { client: documentClient, tableName }, log);
     return sweepStuckCancels({
@@ -521,8 +522,8 @@ function stuckCancelSweep(workspaces?: SlackCallerWorkspaces): NonNullable<Recon
  */
 function unwaitedTaskSweep(workspaces?: SlackCallerWorkspaces): NonNullable<ReconcilerDependencies["sweepUnwaitedTasks"]> {
   const threadsTableName = requiredEnvironment("SLACK_THREADS_TABLE_NAME");
-  const postNote = slackThreadPoster(workspaces);
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
+  const postNote = slackThreadPoster(log, workspaces);
   // The key is read from Secrets Manager when the sweep runs (cached for the container); a failed read fails the sweep, which the reconciler counts for the UnwaitedTaskFailures alarm.
   return async (workspaceIds, now) => sweepUnwaitedTasks({
     client: documentClient,
@@ -538,18 +539,26 @@ function unwaitedTaskSweep(workspaces?: SlackCallerWorkspaces): NonNullable<Reco
 
 /**
  * Posts a note into a Slack thread, shared by the sweeps that tell a thread what they did: with the token of the thread's company for its workspace (the install's own workspace
- * may use the install's token, slack-workspace-tokens.ts). #1650: an unscoped note, or no Slack company wiring, is refused.
+ * may use the install's token, slack-workspace-tokens.ts). #1650: an unscoped note, or no Slack company wiring, is refused. Where `links` is given, a channel whose link is paused (it became shared with another company after it was
+ * linked) or removed is told nothing: the note is dropped with a log line. A link that cannot be read throws, so the sweep counts the note as failed.
  */
-export function createSlackThreadPoster(options: { workspaces?: SlackCallerWorkspaces; fetch?: typeof fetch }): (thread: SlackThreadPlace, text: string) => Promise<void> {
+export function createSlackThreadPoster(options: { workspaces?: SlackCallerWorkspaces; fetch?: typeof fetch; links?: { client: Parameters<typeof namedCompanySlackBinding>[0]; tableName: string }; log?: (entry: Record<string, unknown>) => void }): (thread: SlackThreadPlace, text: string) => Promise<void> {
   return async (thread, text) => {
     if (options.workspaces === undefined) throw new SlackWorkspaceRefused();
     const token = await slackCallerToken(options.workspaces, thread.workspace);
+    if (options.links !== undefined && thread.workspace !== undefined) {
+      const link = await namedCompanySlackBinding(options.links.client, options.links.tableName, thread.workspace.companyId, thread.workspace.teamId, thread.channelId);
+      if (link === undefined || link.paused === true) {
+        options.log?.({ event: "reconciler.note_held", reason: link === undefined ? "unlinked" : "paused", channelId: thread.channelId });
+        return;
+      }
+    }
     await chatPostMessage(token, { channel: thread.channelId, threadTs: thread.threadTs, text }, options.fetch);
   };
 }
 
-function slackThreadPoster(workspaces?: SlackCallerWorkspaces): (thread: SlackThreadPlace, text: string) => Promise<void> {
-  return createSlackThreadPoster({ ...(workspaces === undefined ? {} : { workspaces }) });
+function slackThreadPoster(log: (entry: Record<string, unknown>) => void, workspaces?: SlackCallerWorkspaces): (thread: SlackThreadPlace, text: string) => Promise<void> {
+  return createSlackThreadPoster({ ...(workspaces === undefined ? {} : { workspaces }), links: { client: documentClient, tableName }, log });
 }
 
 // Issue 173: a half-wired environment runs without the backstop; say so once, by the missing names.

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { slackChannelBindingKeyFor } from "../../packages/broker/src/aws/slack-company-layout.js";
 import { standardPicker } from "../support/machine-pick.js";
 import { describe, expect, it, vi } from "vitest";
 import type { Ec2RuntimeBinding } from "../../packages/contracts/src/session.js";
@@ -537,4 +539,31 @@ it("#1650: every thread posts through its team's company (the install's own team
   await expect(createSlackThreadPoster({ fetch: unwired })({ ...place, workspace: { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0INSTALL0" } }, "x")).rejects.toThrow("This Slack workspace is not available.");
   expect(unwired).not.toHaveBeenCalled();
   expect(company).toHaveBeenCalledTimes(2);
+});
+
+it("a note into a thread is held when its channel's link is paused or removed, and posts when the link serves; an unreadable link throws", async () => {
+  const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa", TEAM = "T0AAAAAAA", CHANNEL = "C0SHARED001";
+  const db = new FakeDynamoDb();
+  const calls = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true, ts: "1695500000.000001" })));
+  const logs: Array<Record<string, unknown>> = [];
+  const workspaces = { requireCompany: async () => COMPANY, tokenForCompany: async () => ["xoxb", "a"].join("-") };
+  const post = createSlackThreadPoster({ workspaces, fetch: calls, links: { client: db, tableName: "state" }, log: (entry) => logs.push(entry) });
+  const place = { channelId: CHANNEL, threadTs: "1695500000.000001", workspace: { companyId: COMPANY as never, teamId: TEAM } };
+  const key = slackChannelBindingKeyFor(COMPANY, TEAM, CHANNEL);
+  const link = (extra: Record<string, unknown> = {}) => db.set({ ...key, entityType: "SLACK_BINDING", teamId: TEAM, channelId: CHANNEL, projectName: "payments", updatedAt: "2026-12-03T12:00:00.000Z", updatedBy: "p".repeat(64), companyId: COMPANY, ...extra });
+  await post(place, "unlinked");
+  link({ pausedAt: "2026-12-03T12:00:00.000Z", pausedReason: "became_shared", shared: true });
+  await post(place, "paused");
+  expect(calls).not.toHaveBeenCalled();
+  expect(logs).toEqual([expect.objectContaining({ event: "reconciler.note_held", reason: "unlinked" }), expect.objectContaining({ event: "reconciler.note_held", reason: "paused" })]);
+  link();
+  await post(place, "serves");
+  expect(calls).toHaveBeenCalledTimes(1);
+  const broken = createSlackThreadPoster({ workspaces, fetch: calls, links: { client: { send: async () => { throw new Error("table unavailable"); } }, tableName: "state" } });
+  await expect(broken(place, "x")).rejects.toThrow("table unavailable");
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it("the reconciler's own note poster reads the company's channel links (the pause hold is on in production)", () => {
+  expect(readFileSync(new URL("../../packages/broker/src/aws/session-reconciler.ts", import.meta.url), "utf8")).toContain("links: { client: documentClient, tableName }, log });");
 });

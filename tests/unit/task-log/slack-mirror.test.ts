@@ -1,5 +1,7 @@
 // L4-B5: the task log in the chat thread. An answer or a decision recorded somewhere else (the web page, Linear, ...) is told to the task's thread as one short line; what was said in the thread itself is not said
 // back; each entry is told once (by its key and origin); only this company's thread; no mention, no markup; capped and fresh. The chat adapter is a fake (it drops a repeat of an event id, as a real one must).
+import { orgChannelBindingKey } from "@agentx/contracts";
+import { linkSpace } from "../../support/channel-link-seed.js";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, type ChannelEvent, type ConversationRef, type OrgId, type TaskLogSurface } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
@@ -34,6 +36,8 @@ async function world(options: { companyOf?: ChannelCompanyOf; isMember?: Channel
     await store.put({ item: { ...taskKey(taskId), orgId: options.taskOrg ?? ORG, project: "web", title: "Add a retry", sessionId } });
   }
   if (options.threadFor !== "none") await recordTaskThread({ store, orgId: ORG, now }, { sessionId: SESSION, conversation: CONVERSATION, personId: "p1" });
+  await linkSpace(store, ORG, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space });
+  await linkSpace(store, ORG, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: "C2AB" });
   await recordTaskThread({ store, orgId: ORG, now }, { sessionId: SESSION_2, conversation: { ...CONVERSATION, space: "C2AB", thread: "1700000000.000200" }, personId: "p1" });
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const told = taskLogThreadMirror({
@@ -297,5 +301,23 @@ describe("failure and the hook", () => {
     await w.add(TASK, answer("web"));
     await expect(hooks.changed(TASK)).resolves.toBeUndefined();
     expect(w.lines()).toHaveLength(1);
+  });
+});
+
+describe("a thread whose channel link is paused or removed", () => {
+  it("is told no line, and is told again once the link serves", async () => {
+    const w = await world();
+    const ref = { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space };
+    await linkSpace(w.store, ORG, ref, { pausedAt: AT, pausedReason: "became_shared" });
+    await w.add(TASK, [approval("web", "approved", "p1")]);
+    await w.told(TASK);
+    expect(w.lines()).toEqual([]);
+    expect(w.logs).toContainEqual({ event: "channel_thread.link_held", fields: { channel: "slack", reason: "paused" } });
+    await w.store.delete({ key: orgChannelBindingKey(ORG, ref) });
+    await w.told(TASK);
+    expect(w.lines()).toEqual([]);
+    await linkSpace(w.store, ORG, ref);
+    await w.told(TASK);
+    expect(w.lines()).toEqual([`Nick P. approved the plan on the Rovara page. ${PAGE}`]);
   });
 });

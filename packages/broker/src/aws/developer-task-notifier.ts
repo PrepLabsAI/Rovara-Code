@@ -1,4 +1,5 @@
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
+import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { slackCallerToken, slackRecordScope, type SlackCallerWorkspaces } from "./slack-workspace-tokens.js";
 import type { SlackWorkspaceScope } from "./slack-workspace-tokens.js";
 // Spec 025 FR-032, FR-034, C7 to C9: the DeveloperTaskNotifier, the only new reader of the Slack
@@ -856,7 +857,7 @@ async function feedbackReviewNotification(deps: NotifierDependencies, task: Deve
   return undefined;
 }
 
-type Outcome = "posted" | "recorded" | "not_shared" | "before_share" | "after_close" | "delivered" | "no_thread" | "stale" | "scheduled" | "skipped";
+type Outcome = "posted" | "recorded" | "not_shared" | "before_share" | "after_close" | "delivered" | "no_thread" | "stale" | "scheduled" | "skipped" | "channel_paused" | "channel_unlinked";
 
 /** Another delivery of an admin change's message holds the claim: this one is retried (C9). */
 class DmPending extends Error {
@@ -1201,6 +1202,8 @@ async function deliverChatGptFallback(deps: NotifierDependencies, notice: Notice
     : asker !== undefined && developerIdForSlackUser(asker) === owner ? asker : undefined;
   const scope = deps.workspaces === undefined ? {} : ownThread === undefined ? taskScope(deps, task)
     : taskScope(deps, (await readWorkspaceMeta(deps.documentClient, deps.tableName, notice.workspaceId))?.item, ownThread.teamId);
+  // The thread is held like the task's other posts, whether it is the task's share thread or the operation's own: a paused or removed link is told nothing.
+  if (await linkHold(deps, scope.workspace, thread.channel, ownThread === undefined ? task?.taskId : undefined) !== undefined) return "skipped";
   await deps.post({ ...scope, ...thread, text: chatGptFallbackText(reason, slackUserId) });
   await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...marker, entityType: "NOTICE", deliveredAt: new Date(deps.now()).toISOString(), ...noticeExpiry(deps) } }));
   return "posted";
@@ -1218,13 +1221,51 @@ async function deliverCanvasCloseout(deps: NotifierDependencies, notice: Notice,
   return "recorded";
 }
 
+/** The note a task keeps, once, when its Slack updates stop because its channel's link is paused or gone. */
+export const SLACK_UPDATES_PAUSED_NOTE = "Slack updates paused: this channel became shared";
+const pausedNoteKey = (taskId: string) => ({ pk: `DEVTASK#${taskId}`, sk: "SLACK_UPDATES_PAUSED" });
+
+/**
+ * A task's updates are posted into the channel it was shared into only while that channel is still linked to Rovara and its link is not paused (a channel that became shared with another company after it
+ * was linked, slack-channel-link.ts). Read again before each post, since the share was proved when it was made, not now. Nothing is posted otherwise: the notice is dropped with a log line, and the first
+ * one for the task writes the task's note (a marker row, written once) saying why. Without the company layer (no workspaces) there is no link to read, and nothing changes.
+ */
+async function channelHold(deps: NotifierDependencies, task: DeveloperTaskRecord, share: TaskShare): Promise<"channel_paused" | "channel_unlinked" | undefined> {
+  if (deps.workspaces === undefined) return undefined;
+  let scope: SlackWorkspaceScope | undefined;
+  // A task with no company to scope its post to cannot post at all (the post refuses it): the hold has nothing to read.
+  try { scope = taskScope(deps, task, share.teamId).workspace; } catch (error) { if (error instanceof SlackWorkspaceRefused) return undefined; throw error; }
+  return linkHold(deps, scope, share.channelId, task.taskId);
+}
+
+/** The hold for one channel in one company's workspace: the link read now. `taskId` (a task's own share, not an operation's thread) is the task that is told, once, why its Slack updates stopped. */
+async function linkHold(deps: NotifierDependencies, scope: SlackWorkspaceScope | undefined, channelId: string, taskId?: string): Promise<"channel_paused" | "channel_unlinked" | undefined> {
+  if (scope === undefined) return undefined;
+  const link = await namedCompanySlackBinding(deps.documentClient, deps.tableName, scope.companyId, scope.teamId, channelId);
+  if (link !== undefined && link.paused !== true) return undefined;
+  deps.log({ event: "developer_notifier.channel_held", reason: link === undefined ? "unlinked" : "paused", ...(taskId === undefined ? {} : { taskId }), channelId });
+  if (link?.paused === true && taskId !== undefined) {
+    try {
+      await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...pausedNoteKey(taskId), entityType: "TASK_NOTE", taskId, kind: "slack_updates_paused", text: SLACK_UPDATES_PAUSED_NOTE, at: new Date(deps.now()).toISOString() }, ConditionExpression: "attribute_not_exists(pk)" }));
+      deps.log({ event: "developer_notifier.channel_held_noted", taskId });
+    } catch (error) {
+      if (!isConditional(error)) throw error;
+    }
+  }
+  return link === undefined ? "channel_unlinked" : "channel_paused";
+}
+
 async function deliver(deps: NotifierDependencies, notice: Notice): Promise<Outcome> {
   if (notice.kind === "workflow_refusal") return deliverRefusal(deps, notice);
   const task = await noticeTask(deps, notice);
   if (notice.kind === "chatgpt_fallback") return deliverChatGptFallback(deps, notice, task);
   if (notice.kind === "canvas_closeout") return deliverCanvasCloseout(deps, notice, task);
   if (task?.share === undefined) return "not_shared";
-  const share = task.share;
+  return await channelHold(deps, task, task.share) ?? await deliverToShare(deps, notice, task, task.share);
+}
+
+/** A notice for a task whose share's channel serves: the rest of its delivery. */
+async function deliverToShare(deps: NotifierDependencies, notice: Notice, task: DeveloperTaskRecord, share: TaskShare): Promise<Outcome> {
   // Ruling F7: a notice carries its change's own time to the millisecond, so it compares exactly with the share's.
   if (notice.kind !== "start" && Date.parse(notice.at) < Date.parse(share.sharedAt)) return "before_share";
   // Q3: a close posts "closed", then the thread stops.

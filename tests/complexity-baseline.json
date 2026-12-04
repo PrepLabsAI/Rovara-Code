@@ -34,7 +34,7 @@
     "packages/broker/src/aws/connector-metrics.ts": 9,
     "packages/broker/src/aws/core-code-host.ts": 12,
     "packages/broker/src/aws/developer-task-closeout.ts": 71,
-    "packages/broker/src/aws/developer-task-notifier.ts": 273,
+    "packages/broker/src/aws/developer-task-notifier.ts": 271,
     "packages/broker/src/aws/dispatcher.ts": 52,
     "packages/broker/src/aws/e2e-runtime-readiness.ts": 2,
     "packages/broker/src/aws/ec2-delivery.ts": 79,

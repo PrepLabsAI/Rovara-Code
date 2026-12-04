@@ -1,6 +1,8 @@
 // L4-U5b: the hosted Slack thread. A Slack mention that starts a workflow for a company the core serves starts the task on the core and REMEMBERS the Slack thread, company-scoped; the thread notices the laptop already has
 // (a pause at Build for a broken setup, the pull request with its setup evidence line, the end) then post on a hosted install through the company's own workspace token. Mutants are listed in the PR body with the test that
 // kills each. No real Slack call is made: the web API is a fake fetch that records every call.
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { linkSpace } from "../support/channel-link-seed.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { SLACK_CHANNEL, orgScoped, type ActorRef, type ChannelEvent, type CodeMilestone, type ConversationRef, type DocumentStore, type OrgId, type Principal, type StoredDocument } from "@agentx/contracts";
@@ -91,6 +93,28 @@ describe("the hosted Slack adapter: one company's workspaces, with that company'
     expect(slack.posts).toEqual([]);
   });
 
+  it("posts nothing into a conversation whose channel link is paused (the last check before Slack, for any event), and posts again once it serves; a link that cannot be read throws", async () => {
+    const slack = fakeSlack();
+    const store = new MemoryDocumentStore();
+    const ref = { channel: SLACK_CHANNEL, tenant: TEAM_A, space: CONVERSATION.space };
+    const logs: Array<Record<string, unknown>> = [];
+    const adapter = hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: slack.fetchImpl, links: store, log: (entry) => logs.push(entry) }).adapterFor(COMPANY, SLACK_CHANNEL)!;
+    await linkSpace(store, COMPANY, ref, { pausedAt: "2026-12-03T12:00:00.000Z", pausedReason: "became_shared" });
+    await adapter.deliver(eventOf(CONVERSATION, "held"));
+    await adapter.deliver({ ...eventOf(CONVERSATION), type: "message", data: { text: "held too" } } as ChannelEvent);
+    expect(slack.calls).toEqual([]);
+    expect(logs).toContainEqual(expect.objectContaining({ event: "slack_thread.channel_paused", channelId: CONVERSATION.space }));
+    await linkSpace(store, COMPANY, ref);
+    await adapter.deliver(eventOf(CONVERSATION, "sent"));
+    expect(slack.posts.map((post) => post.text)).toEqual(["sent"]);
+    const broken = hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: slack.fetchImpl, links: { get: async () => { throw new Error("table unavailable"); } } }).adapterFor(COMPANY, SLACK_CHANNEL)!;
+    await expect(broken.deliver(eventOf(CONVERSATION, "no"))).rejects.toThrow("table unavailable");
+  });
+
+  it("the broker wires the company's link rows into the hosted adapter (the pause hold is on in production)", () => {
+    expect(readFileSync(new URL("../../packages/broker/src/aws/broker.ts", import.meta.url), "utf8")).toContain("hostedSlackThreads({ workspaces: slackCompany.workspaces, links: slackCompany.workspaces.store,");
+  });
+
   it("a person-to-person message and another channel's event are refused (only a Slack conversation is this adapter's)", async () => {
     const slack = fakeSlack();
     const adapter = hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: slack.fetchImpl }).adapterFor(COMPANY, SLACK_CHANNEL)!;
@@ -175,6 +199,8 @@ async function hosted(options: { companyId?: OrgId; backend?: NonNullable<Parame
   const h = createHarness({ understandFirst: false, ...(options.companyId === undefined ? {} : { companyId: options.companyId }), ...(options.backend === undefined ? {} : { backend: options.backend }) });
   await h.registerProject();
   const started = (await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a retry", workflow: true, workflowPath: "QUICK" })).task;
+  // The channel is linked to the project, as a task started in it needs (a thread's notices read the link).
+  await linkSpace(h.store, h.deps.companyId, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space });
   const slack = fakeSlack();
   const threads = hostedSlackThreads({ workspaces: workspaces(options.teams ?? { [TEAM_A]: { company: h.deps.companyId, token: TOKEN_A }, [TEAM_B]: { company: COMPANY_B, token: TOKEN_B } }), fetch: slack.fetchImpl });
   const record: Hosted["record"] = (deployed, input = {}) => recordChatThread({ chatThreads: threads, runtimeFor: async () => ({ flow: { deps: h.deps } }), now: () => h.clock.now }, deployed,
