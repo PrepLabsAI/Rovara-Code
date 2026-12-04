@@ -27,3 +27,12 @@ The whole list was run twice: once on the first version of the code, and once mo
 | M19 | `newTestsStep` | a candidate that moved while the original code was shown is not caught | killed (U), after adding a drift test |
 
 M1, M6, M17, M18 and M19 were first run before their tests existed or with a wrong pattern (M1: the pattern did not match, so nothing was applied; M19: no test was targeted) and survived or were not applied. Tests were added or the pattern was fixed, and all five were re-run and killed.
+
+Review round (#1851): four more mutants. M20-M22 survived the tests above and are killed by the new "the comparison's own guards" tests; M23 survives and is accepted (an off-by-one on a reserve of 20 calls out of 200).
+
+| # | Location | Mutation | Result |
+|---|---|---|---|
+| M20 | `newTestsStep` | compares a round checked only by the builder's own commands (`plan.source !== "project"` dropped) | killed (U) |
+| M21 | `newTestsStep` | ignores a stop that came during the comparison | killed (U) |
+| M22 | `newTestsComparison` | swallows a workspace that cannot be trusted (`isWorkspaceUnsafe` rethrow dropped) | killed (U) |
+| M23 | `newTestsOption` | `>= NEW_TESTS_TURN_TOOL_CALL_RESERVE` becomes `>` | survived (accepted) |

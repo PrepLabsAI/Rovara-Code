@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CheckReportSchema, type CheckReport, type ProjectCommand, type TestProof } from "../../packages/contracts/src/index.js";
 import { checksSection } from "../../packages/contracts/src/checks-section.js";
-import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, unprovenTests } from "../../packages/worker/src/verification/build-test-proof.js";
+import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, unprovenTests, type NewTestsComparison } from "../../packages/worker/src/verification/build-test-proof.js";
+import { AgentFilesRestoreError } from "../../packages/worker/src/verification/original-code.js";
 import { isDocumentationOrConfigPath, newTestsComparison } from "../../packages/worker/src/verification/build-test-proof-run.js";
 import { CHECKS_MESSAGE_TYPE, verificationExtension, type VerificationOptions } from "../../packages/worker/src/verification/extension.js";
 import { ToolLoopGuard } from "../../packages/worker/src/tool-loop-guard.js";
@@ -340,5 +341,64 @@ describe("the record is shown plainly", () => {
     expect(CheckReportSchema.safeParse({ ...report(undefined), newTests: { outcome: "did_not_prove", extraTurn: "given", unproven: [], extra: 1 } }).success).toBe(false);
     expect(CheckReportSchema.safeParse({ ...report(undefined), newTests: { outcome: "bad", extraTurn: "given", unproven: [] } }).success).toBe(false);
     expect(CheckReportSchema.safeParse({ ...report(undefined), newTests: { outcome: "proved", extraTurn: "given", unproven: Array.from({ length: 6 }, () => "x") } }).success).toBe(false);
+  });
+});
+
+// ---- review of #1851: guards the tests above did not reach (each killed a surviving mutant)
+
+describe("the comparison's own guards", () => {
+  const quietRecorder = { settled: async () => undefined, observeCall: async () => undefined, observe: () => undefined, observeExecutionEnd: () => undefined, observeTurnEnd: () => undefined } as unknown as VerificationOptions["recorder"];
+  const unproven: NewTestsComparison = { kind: "compared", proof: proof([item("does_not_prove")]) };
+
+  it("compares nothing for a task checked only by the builder's own commands (no project check): no turn and nothing recorded", async () => {
+    let compareCalls = 0;
+    const reports: CheckReport[] = [];
+    const settle = fakePi(verificationExtension({
+      plan: () => ({ source: "agent_commands", agentRuns: [{ order: 0, command: "make test", replay: "make test", exitCode: 0, afterFirstEdit: false, output: "ok" }] }),
+      runners: { runProjectCommand: async () => { throw new Error("no project command here"); }, runAgentCommand: async () => ({ exitCode: 0, timedOut: false, output: "ok" }) },
+      budgetMs: () => 30 * MINUTE, signal: new AbortController().signal, recorder: quietRecorder,
+      onReport: (report) => { reports.push(report); },
+      newTests: { compare: async () => { compareCalls += 1; return unproven; } },
+    }));
+    const result = await settle();
+    expect(result.continue).toBeUndefined();
+    expect(compareCalls).toBe(0);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ status: "verified", source: "agent_commands" });
+    expect(reports[0]!.newTests).toBeUndefined();
+  });
+
+  it("reports a run stopped during the comparison as stopped, gives no turn and records nothing", async () => {
+    const repository = await made(PASSES_ON_OLD.start, PASSES_ON_OLD.candidate);
+    const stop = new AbortController();
+    const reports: CheckReport[] = [];
+    const turns: string[] = [];
+    const settle = fakePi(verificationExtension({
+      plan: () => ({ source: "project", readiness: [FAKE_TEST_COMMAND], projectBefore: ["passed"] }),
+      runners: fakeTestRunner(repository.directory), budgetMs: () => 30 * MINUTE, signal: stop.signal, recorder: quietRecorder,
+      onReport: (report) => { reports.push(report); },
+      newTests: { compare: async () => { stop.abort(); return unproven; }, onTurn: () => { turns.push("turn"); } },
+    }));
+    const result = await settle();
+    expect(result.continue).toBeUndefined();
+    expect(turns).toEqual([]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ status: "not_verified", notVerifiedReason: "stopped" });
+    expect(reports[0]!.newTests).toBeUndefined();
+  });
+
+  it("rethrows a workspace that cannot be trusted, and claims nothing for any other fault", async () => {
+    const repository = await made(PASSES_ON_OLD.start, PASSES_ON_OLD.candidate);
+    const compareWith = (fault: Error) => newTestsComparison({
+      repositories: async () => ({
+        candidateDigest: DIGEST,
+        repositories: [{ repositoryId: "app", directory: repository.directory, startCommit: repository.startCommit, candidateTreeSha: git(repository.directory, "rev-parse", "HEAD^{tree}") }],
+      }),
+      runners: fakeTestRunner(repository.directory), rootPath: repository.directory,
+      runProof: async () => { throw fault; },
+    });
+    const input = { plan: { source: "project" as const, readiness: [FAKE_TEST_COMMAND] }, entries: [], budgetMs: 30 * MINUTE, signal: new AbortController().signal };
+    await expect(compareWith(new AgentFilesRestoreError("the agent's files could not be put back"))(input)).rejects.toBeInstanceOf(AgentFilesRestoreError);
+    await expect(compareWith(new Error("git broke"))(input)).resolves.toBeUndefined();
   });
 });
