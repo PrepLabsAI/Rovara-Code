@@ -91,7 +91,7 @@ export const EvalGatewayOriginSchema = z.string().max(512).refine((raw) => {
   return url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && raw === url.origin;
 }, "the eval gateway address must be an https origin");
 
-export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "maintain.lockfileRegeneration", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, EGRESS_POLICY_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
+export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "maintain.lockfileRegeneration", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewContext.v1", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, EGRESS_POLICY_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
   NIGHTLY_RUN_FEATURE, STANDING_INSTRUCTIONS_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, ROVARA_SKILLS_FEATURE, CANCEL_REASON_FEATURE] as const;
 export type WorkerInvocationFeature = (typeof WORKER_INVOCATION_FEATURES)[number] | "project.setupSmoke";
 /** An agent step's payload (`agentStep`) goes only to a worker that lists this; the agent kind also needs AGENT_RUN_FEATURE. */
@@ -219,6 +219,30 @@ export const WorkflowReviewFeedbackSchema = z.array(z.object({
 }).strict()).min(1).max(WORKFLOW_REVIEW_FEEDBACK_MAX)
   .refine((value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <= WORKFLOW_REVIEW_FEEDBACK_MAX_BYTES, `approved feedback exceeds ${WORKFLOW_REVIEW_FEEDBACK_MAX_BYTES} UTF-8 bytes`);
 export type WorkflowReviewFeedback = z.infer<typeof WorkflowReviewFeedbackSchema>;
+
+/** The invocation fields that only a review operation may carry, each with the sentence a refusal gives. */
+const REVIEW_ONLY_PAYLOAD_FIELDS = [
+  ["workflowReviewContext", "the request and results reviewers are shown require review mode"],
+  ["workflowReviewFeedback", "the approved feedback reviewers are shown requires review mode"],
+  ["workflowReviewNote", "the retry note reviewers are shown requires review mode"],
+  ["workflowReviewSpec", "the spec the review walks requires review mode"],
+] as const;
+
+/** The most characters of the request, and of the summarised check results, a reviewer is shown. */
+export const WORKFLOW_REVIEW_REQUEST_MAX_CHARS = 4_000;
+export const WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS = 6_000;
+
+/**
+ * What a reviewer is given beside the diff so it can judge the change against what was asked and against what ran (research: a judge without the request or the results is the weak setting): the task's own request text, a summary of
+ * the check results and test output (size-capped), and, in a follow-up round, the blocking findings of the round before to check one by one. All of it is shown as untrusted data, never as instructions. Review operations only. Sent only
+ * to a worker whose /ping lists "task.workflowReviewContext.v1"; an older worker is sent the review without it.
+ */
+export const WorkflowReviewContextSchema = z.object({
+  request: z.string().min(1).max(WORKFLOW_REVIEW_REQUEST_MAX_CHARS).optional(),
+  checkOutput: z.string().min(1).max(WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS).optional(),
+  earlier: z.array(z.object({ role: z.enum(["CRITIC", "SECURITY"]), text: z.string().min(1).max(600), file: z.string().max(500).optional(), line: z.number().int().positive().max(10_000_000).optional() }).strict()).min(1).max(20).optional(),
+}).strict().refine((value) => value.request !== undefined || value.checkOutput !== undefined || value.earlier !== undefined, "a review context carries at least one part");
+export type WorkflowReviewContext = z.infer<typeof WorkflowReviewContextSchema>;
 
 /** The owner's review retry note, bounded like the canonical task instruction and shown only as untrusted reviewer context. */
 export const WorkflowReviewNoteSchema = z.string().min(1).refine((value) => new TextEncoder().encode(value).byteLength <= DEVELOPER_INSTRUCTIONS_MAX_BYTES, `review note exceeds ${DEVELOPER_INSTRUCTIONS_MAX_BYTES} UTF-8 bytes`);
@@ -535,6 +559,8 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
          * lists "task.workflowReviewSpec.v1"; never dropped, because an older worker would review without the spec.
          */
         workflowReviewSpec: SpecReviewInputSchema.optional(),
+        /** The request, the summarised check output and, in a follow-up round, the earlier blocking findings, shown to reviewers as untrusted data. Review operations only; a worker without "task.workflowReviewContext.v1" is sent the review without it. */
+        workflowReviewContext: WorkflowReviewContextSchema.optional(),
         /** The exact owner retry note, shown as untrusted context. Older workers omit it and review as before. */
         workflowReviewNote: WorkflowReviewNoteSchema.optional(),
         /**
@@ -757,14 +783,9 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
         if (payload.workflowReviewPlan !== undefined && payload.workflowMode !== "REVIEW") {
           context.addIssue({ code: "custom", path: ["workflowReviewPlan"], message: "the approved plan reviewers are shown requires review mode" });
         }
-        if (payload.workflowReviewFeedback !== undefined && payload.workflowMode !== "REVIEW") {
-          context.addIssue({ code: "custom", path: ["workflowReviewFeedback"], message: "the approved feedback reviewers are shown requires review mode" });
-        }
-        if (payload.workflowReviewNote !== undefined && payload.workflowMode !== "REVIEW") {
-          context.addIssue({ code: "custom", path: ["workflowReviewNote"], message: "the retry note reviewers are shown requires review mode" });
-        }
-        if (payload.workflowReviewSpec !== undefined && payload.workflowMode !== "REVIEW") {
-          context.addIssue({ code: "custom", path: ["workflowReviewSpec"], message: "the spec the review walks requires review mode" });
+        // What reviewers are shown rides only on a review operation.
+        for (const [field, message] of REVIEW_ONLY_PAYLOAD_FIELDS) {
+          if (payload[field] !== undefined && payload.workflowMode !== "REVIEW") context.addIssue({ code: "custom", path: [field], message });
         }
         if (payload.workflowReviewers !== undefined && payload.workflowMode !== "REVIEW") {
           context.addIssue({ code: "custom", path: ["workflowReviewers"], message: "the reviews to run require review mode" });

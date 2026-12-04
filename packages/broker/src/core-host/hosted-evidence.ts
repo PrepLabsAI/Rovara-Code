@@ -45,6 +45,12 @@ export function createHostedEvidence(options: HostedEvidenceOptions): LocalEvide
   });
 }
 
+/** The flow's `reviewEvidence` seam for one company: the pack kept for exactly the code under review, read for the reviewers' summary of what the checks showed. Read only; a fault is no pack. */
+export function hostedReviewEvidence(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["reviewEvidence"]> {
+  const evidence = createHostedEvidence(options);
+  return (task, candidateDigest) => evidence.packOf(task, candidateDigest);
+}
+
 /** The flow's `keepEvidence` seam for one company (the laptop's `keepEvidence: (input) => evidence.keepAfterChecks(input)`). */
 export function hostedKeepEvidence(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["keepEvidence"]> {
   const evidence = createHostedEvidence(options);

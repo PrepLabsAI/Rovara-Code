@@ -50,7 +50,11 @@ export interface CheckRowView {
   failures?: Array<{ test: string; cause?: string }>; failuresNotListed?: number;
   output?: CheckLinkView; screenshots?: CheckLinkView[]; retention?: "kept" | "expired" | "withheld";
 }
-export interface ReviewRowView { role: "code" | "security"; state: ReviewState; findings: Array<{ file?: string; line?: number; severity?: string; text?: string; accepted: boolean }> }
+export interface ReviewRowView {
+  role: "code" | "security"; state: ReviewState; findings: Array<{ file?: string; line?: number; severity?: string; text?: string; accepted: boolean }>;
+  /** What the reviewer marked as not blocking: listed beside the findings, never a reason to send the work back. Absent when there are none. */
+  notes?: Array<{ file?: string; line?: number; severity?: string; text?: string }>;
+}
 export interface ChecksView {
   taskId: string;
   candidateDigest?: string;
@@ -258,7 +262,12 @@ function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", na
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
     accepted: findingAccepted(finding, role, digest, workflow.acceptedFindings),
   }));
-  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings };
+  // The reviewer's notes: findings it marked as not blocking (it called them minor), shown apart so they are read and never counted as problems.
+  const notes = report.findings.filter((finding) => finding.blocking === false && !findingBlocks(finding, role)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
+    ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
+    ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
+  }));
+  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }) };
 }
 
 // ---- the rows

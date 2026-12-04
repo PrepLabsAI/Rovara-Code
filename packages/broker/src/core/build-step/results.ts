@@ -13,7 +13,7 @@ import {
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
-  blockingFindings, change, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
+  blockingFindings, change, findingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
   flakyHoldFactOf, branchConflictStopMessage,
 } from "@agentx/contracts";
 import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict-progress.js";
@@ -430,7 +430,7 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       const findings = Array.isArray(review["findings"]) ? (review["findings"] as Array<Record<string, unknown>>) : [];
       flow = recordCatch(flow, {
         step: review["role"] === "SECURITY" ? "security_review" : "code_review", findings: findings.length,
-        mustFix: findings.filter((finding) => finding["origin"] !== "PRE_EXISTING" && finding["advisory"] !== true).length,
+        mustFix: findings.filter((finding) => findingBlocks(finding as { origin?: string; advisory?: boolean; blocking?: boolean; severity?: string }, review["role"] as string)).length,
       });
     }
     if (flow !== undefined) next = { ...next, flow };

@@ -151,6 +151,21 @@ describe("workflow-mode worker invocation", () => {
     expect(WORKER_INVOCATION_FEATURES).toContain("task.workflowReviewers");
   });
 
+  it("carries the request, the capped check summary and the earlier findings only on review operations, at least one part, each within its cap", () => {
+    const context = (workflowReviewContext: unknown, workflowMode = "REVIEW") => WorkerInvocationSchema.safeParse({ ...base, payload: { ...base.payload, workflowMode, workflowReviewContext } }).success;
+    expect(context({ request: "Add a retry flag" })).toBe(true);
+    expect(context({ checkOutput: "Unit: passed" })).toBe(true);
+    expect(context({ request: "x", checkOutput: "y", earlier: [{ role: "SECURITY", text: "Token logged", file: "a.ts", line: 2 }] })).toBe(true);
+    expect(context({})).toBe(false);
+    expect(context({ request: "x".repeat(4_001) })).toBe(false);
+    expect(context({ checkOutput: "x".repeat(6_001) })).toBe(false);
+    expect(context({ earlier: [] })).toBe(false);
+    expect(context({ request: "x", extra: 1 })).toBe(false);
+    expect(context({ request: "x" }, "IMPLEMENT")).toBe(false);
+    expect(WorkerInvocationSchema.parse(base).payload).not.toHaveProperty("workflowReviewContext");
+    expect(WORKER_INVOCATION_FEATURES).toContain("task.workflowReviewContext.v1");
+  });
+
   it("asks for the code review's risk level only on review operations, as the literal true (Plan 6 Task 13)", () => {
     const risk = (workflowReviewRisk: unknown, workflowMode = "REVIEW") => WorkerInvocationSchema.safeParse({ ...base, payload: { ...base.payload, workflowMode, workflowReviewRisk } }).success;
     expect(risk(true)).toBe(true);

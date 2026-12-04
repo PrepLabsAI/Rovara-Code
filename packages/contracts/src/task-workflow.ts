@@ -238,6 +238,11 @@ export const WorkflowReviewFindingSchema = z.object({
   file: z.string().trim().min(1).max(500).optional(),
   line: z.number().int().positive().optional(),
   advisory: z.boolean().optional(),
+  /**
+   * The reviewer's own call on whether this finding must send the work back: `true` (or absent, as every report stored before this field and every older worker's report) blocks, `false` is a note
+   * listed on the pull request and the task that never costs another round. A HIGH finding is never a note (`findingBlocks`).
+   */
+  blocking: z.boolean().optional(),
   /** The lighter flow (0.5.18 reader): how serious the finding is in three words. Nothing writes it yet; `severity` stays as it is. */
   scale: FindingScaleSchema.optional(),
 }).strict();
@@ -278,6 +283,11 @@ export const WorkflowReviewReportSchema = z.object({
   partialDiff: z.literal(true).optional(),
   /** Rovara Code v2: the code reviewer's own risk level for this change (one of three words; the security review states none). Kept only on a 1.1.0 task. */
   risk: z.enum(["low", "medium", "high"]).optional(),
+  /**
+   * A round-two review only: for each blocking finding of the round before (numbered from 1 in the order it was shown), whether it is fixed, with the reviewer's evidence. A finding not fixed also stands as a blocking
+   * finding of this report. Absent on a first review and on every report stored before this field.
+   */
+  earlier: z.array(z.object({ n: z.number().int().min(1).max(20), status: z.enum(["fixed", "not_fixed"]), evidence: z.string().trim().min(1).max(300) }).strict()).max(20).optional(),
   /** The reviewer's model call failed and the review has no answer: why, as a fixed sentence (see `WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN`). The model that failed is this report's provider and version. Optional, so reports stored before it parse. */
   modelFailure: z.string().max(300).regex(WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN).optional(),
 }).strict().superRefine((report, context) => {
@@ -289,11 +299,13 @@ export const WorkflowReviewReportSchema = z.object({
 
 export type WorkflowReviewReport = z.infer<typeof WorkflowReviewReportSchema>;
 
-export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined } | string, role: string | undefined): boolean {
+export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string, role: string | undefined): boolean {
+  if (typeof finding === "string") return true;
+  // A finding the reviewer marks as a note (blocking false) never sends the work back; a HIGH one is never a note, so a contradictory answer still blocks.
+  if (finding.blocking === false && finding.severity !== "HIGH") return false;
   // A security finding is never advisory: the flag is ignored on it, and only the owner's accept waives one.
-  return typeof finding === "string" || (finding.origin === "INTRODUCED" && (finding.advisory !== true || role === "SECURITY"));
+  return finding.origin === "INTRODUCED" && (finding.advisory !== true || role === "SECURITY");
 }
-
 /**
  * The stable ID of a review finding: the SHA-256 of its review role, text, file and line. The same finding of the same
  * review role always has the same ID, so the owner's answer for it can be matched again later.
@@ -987,6 +999,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
   programStepId: StepIdSchema.optional(),
   /** How many review rounds each review step has finished, so a step that keeps finding problems blocks at its `maxRounds`. */
   programRounds: z.record(StepIdSchema, z.number().int().min(1).max(PROGRAM_ROUNDS_MAX)).optional(),
+  /**
+   * The blocking findings of the review round whose code a new candidate just replaced, for the next review round to check one by one (fixed or not fixed) instead of reviewing from scratch. Written when the new candidate
+   * is recorded (`recordWorkflowVerification`), only when the earlier code's reviews held open blocking findings; dropped by the next candidate that follows a review with none.
+   */
+  earlierReview: z.object({ findings: z.array(z.object({ role: z.enum(["CRITIC", "SECURITY"]), text: z.string().trim().min(1).max(600), file: z.string().max(500).optional(), line: z.number().int().positive().max(10_000_000).optional() }).strict()).min(1).max(20) }).strict().optional(),
   /** Rovara Code v2 (1.1.0 only): what Understand made of the request, the questions asked and the answers. */
   intent: WorkflowIntentSchema.optional(),
   /** Rovara Code v2 (1.1.0 only): the plan critic's points. */

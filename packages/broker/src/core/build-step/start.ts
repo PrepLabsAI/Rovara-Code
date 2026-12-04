@@ -26,6 +26,7 @@ import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, 
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
+import { reviewContextField, reviewContextFor } from "./review-context.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
@@ -456,6 +457,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const plan = await reviewPlanOf(deps.artifacts, workflow);
   const checks = reviewChecksOf(workflow);
   const reviewFeedback = await feedbackForReview(deps, task);
+  const reviewContext = await reviewContextFor(deps, task, workflow, candidate.digest);
   // Second review: does this review carry a second reviewer? It runs INSIDE this operation, so there is no second step, hold or row; with the feature off, or the mode `off`, this is nothing.
   const second = deps.secondReview === undefined ? {} : await deps.secondReview.prepare({ task, reviewers: roles });
   const request = reviewRequest(task, workflow, options);
@@ -463,6 +465,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const payload = jsonOf({
     workflowReviewNote: note, ...baseOf(task, workflow),
     ...(reviewFeedback === undefined ? {} : { workflowReviewFeedback: reviewFeedback }),
+    ...reviewContextField(reviewContext),
     ...(checks === undefined ? {} : { workflowReviewChecks: checks }),
     ...(plan === undefined ? {} : { workflowReviewPlan: plan }),
     ...(workflow.definitionVersion === "1.1.0" ? { workflowReviewRisk: true } : {}),
