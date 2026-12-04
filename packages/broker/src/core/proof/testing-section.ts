@@ -9,7 +9,7 @@
 // The section's shrink order (`testingSectionLines(view, level)`, level 0..4): 0 every row in full; 1 commands cut to 60 characters; 2 and above the passed rows fold into one count line; 3 and above the other
 // commands are cut to 40. NEVER dropped at any level: the result line, and every blocked, failed, not-run, pending and already-failing row with its fixed reason.
 import {
-  E2E_PROJECT_CHECK_ID, TESTING_WHAT_MAX, builtinFileCheckOf, shellCommandText, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary,
+  E2E_PROJECT_CHECK_ID, TESTING_WHAT_MAX, builtinFileCheckOf, shellCommandCodeSpanText, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary,
   workflowCheckResultBroken, workflowSelectedChecks,
   type AutoFixBudget, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingReason, type TestingRow, type TestingView, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -38,7 +38,7 @@ export function plainText(text: string, max: number): string {
 }
 
 /** The command as the row stores it: one plain line, cut at a word boundary (never in the middle of a word or a quoted line). */
-export const commandOf = (command: { executable: string; args: readonly string[] }): string => atWordBoundary(plainText(shellCommandText(command), 10_000), TESTING_COMMAND_MAX) || "command";
+export const commandOf = (command: { executable: string; args: readonly string[] }): string => atWordBoundary(plainText(shellCommandCodeSpanText(command), 10_000), TESTING_COMMAND_MAX) || "command";
 
 /** The longest text of a file check that its plain description quotes. */
 const WHAT_TEXT_MAX = 60;

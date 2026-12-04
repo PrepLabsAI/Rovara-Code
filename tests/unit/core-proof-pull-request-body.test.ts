@@ -864,8 +864,10 @@ describe("a pull request's title names no issue", () => {
     }
   });
 
-  it("a version 1 task's title is as it was", () => {
-    expect(pullRequestTitle("ENG-9 login retry", false)).toBe("AgentX: ENG-9 login retry");
+  it("a version 1 task's title keeps its shape; its prefix says Rovara like every other title (it said the old product name before)", () => {
+    expect(pullRequestTitle("ENG-9 login retry", false)).toBe("Rovara: ENG-9 login retry");
+    expect(pullRequestTitle("ENG-9 login retry", true).startsWith("Rovara: ")).toBe(true);
+    expect(pullRequestTitle("a".repeat(400), false)).toHaveLength(256);
   });
 });
 

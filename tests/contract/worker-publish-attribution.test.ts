@@ -44,7 +44,7 @@ async function publish(title: string, withAttribution: ActingAttribution | undef
 describe("the checked-tree publication's commit", () => {
   it("carries Requested-by and Approved-by trailers git itself reads as trailers", async () => {
     const { message, trailers } = await publish("add a retry flag", attribution);
-    expect(message.startsWith("AgentX: add a retry flag\n\nRequested-by: rovara-ref 0123456789abcdef\nApproved-by: a former member")).toBe(true);
+    expect(message.startsWith("Rovara: add a retry flag\n\nRequested-by: rovara-ref 0123456789abcdef\nApproved-by: a former member")).toBe(true);
     expect(trailers.trim().split("\n")).toEqual(["Requested-by: rovara-ref 0123456789abcdef", "Approved-by: a former member"]);
   });
 

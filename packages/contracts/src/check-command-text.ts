@@ -14,3 +14,12 @@ export function shellQuoteArgument(argument: string): string {
 export function shellCommandText(command: { executable: string; args: readonly string[] }): string {
   return [command.executable, ...command.args].map(shellQuoteArgument).join(" ");
 }
+
+/**
+ * A check's line for a Markdown code span, where a backtick cannot be written: every backtick of the program and its arguments is shown as `'`, and the line is quoted AFTER that, so the quotes stay balanced and the line
+ * still reads back in a shell as one program and its arguments (a backtick turned into a quote after quoting would close the argument early). Only the characters that cannot be shown differ from `shellCommandText`.
+ */
+export function shellCommandCodeSpanText(command: { executable: string; args: readonly string[] }): string {
+  const shown = (text: string): string => text.replaceAll("`", "'");
+  return shellCommandText({ executable: shown(command.executable), args: command.args.map(shown) });
+}

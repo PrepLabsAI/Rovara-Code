@@ -406,7 +406,7 @@ export async function maintainPullRequest(options: {
     commit = (await git(repositoryPath, [
       "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`,
       "commit-tree", workspaceTree, "-p", remoteHead, ...(mergeBase === undefined ? [] : ["-p", mergeBase]),
-      "-m", reviewedTree === undefined ? `AgentX: update PR #${invocation.payload.pullRequestNumber}` : reviewedFixMessage(invocation.payload.workflowFix?.source),
+      "-m", reviewedTree === undefined ? `Rovara: update PR #${invocation.payload.pullRequestNumber}` : reviewedFixMessage(invocation.payload.workflowFix?.source),
     ])).trim();
     await git(repositoryPath, ["checkout", "--force", "-B", invocation.payload.headBranch, commit]);
     const credential = await pushCredential();
@@ -724,5 +724,5 @@ function sanitize(value: string): string {
 
 /** The message of a reviewed fix's commit: what the fix is for, when the broker says (Plan 6 Task 15), else the one PR feedback fixes always had. */
 function reviewedFixMessage(source: "ci" | "conflict" | "feedback" | undefined): string {
-  return source === "ci" ? "Rovara: fix failing CI" : source === "conflict" ? "Rovara: resolve conflict with the base branch" : "AgentX: address PR feedback";
+  return source === "ci" ? "Rovara: fix failing CI" : source === "conflict" ? "Rovara: resolve conflict with the base branch" : "Rovara: address PR feedback";
 }

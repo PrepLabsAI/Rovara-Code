@@ -97,7 +97,7 @@ export function fitPullRequestBody(body: string): string {
 /** The title of the pull request Rovara opens: the task's title made inert, without an email address, and (for Rovara Code) without a Linear issue key. At most 256 characters. */
 export function pullRequestTitle(taskTitle: string, rovaraV2: boolean): string {
   const inert = inertTaskTitle(hideEmailAddresses(taskTitle));
-  return `${rovaraV2 ? "Rovara" : "AgentX"}: ${rovaraV2 ? breakLinearKeys(inert) : inert}`.slice(0, 256);
+  return `Rovara: ${rovaraV2 ? breakLinearKeys(inert) : inert}`.slice(0, 256);
 }
 
 /** The context a version 2 description is built from: the caller's, plus the proof lines and what the task record says (the one place the description and the Check's verdict take it from). */
