@@ -188,7 +188,7 @@ describe("an unreadable plan, after the automatic second try", () => {
   const message = (extra: Record<string, unknown>) => workflowMessage({ taskId: "11111111-1111-4111-8111-111111111111", workflow: workflow(), ...extra })!.text;
 
   it("says that Rovara tried once more and failed again", () => {
-    expect(message({ planUnreadableCategory: "checks-shape", planUnreadableAutoRetried: true })).toContain("the checks it proposed did not match the required format. Rovara tried once more by itself and got the same problem.");
+    expect(message({ planUnreadableCategory: "checks-shape", planUnreadableAutoRetried: true })).toContain("the checks it proposed did not match the required format. It tried once more by itself and got the same problem.");
     expect(message({ planUnreadableCategory: "checks-shape" })).not.toContain("tried once more");
     expect(message({ planUnreadableAutoRetried: true })).toContain("tried once more");
   });

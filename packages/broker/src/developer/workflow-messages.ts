@@ -172,7 +172,7 @@ export function plainBlockReason(blockReason: string | undefined): string {
 function planUnreadableText(context: WorkflowMessageContext): string {
   const name = workflowDocumentName(context.workflow);
   const category = context.planUnreadableCategory;
-  const again = context.planUnreadableAutoRetried === true ? " Rovara tried once more by itself and got the same problem." : "";
+  const again = context.planUnreadableAutoRetried === true ? " It tried once more by itself and got the same problem." : "";
   if (category === undefined) return `Rovara couldn't read the ${name} it wrote.${again}`;
   return `Rovara couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
 }

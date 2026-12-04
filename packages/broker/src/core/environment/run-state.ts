@@ -6,7 +6,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //   `SETUP_DRAFT#<project>` / AGENT   the project's pointer: which task is the current run, who asked, when, and the limits it started with. One item, replaced by a new run once the last ended.
 //   the task (`DEVTASK#<id>`)         `environmentRun*` and `agentRunEnd`, written when the run's operation ends.
 // The status is never stored: `readState` derives it from the pointer and the task on every read. An older task row (the removed setup agent's) still reads: as ready, or as failed.
-import { SETUP_HOST_WAIT_MAX_HOURS, SETUP_RUN_REFUSED_MESSAGES, agentXError, effectiveSetupAgentLimits, oneLineText, when, type DocumentStore, type OrgId, type SetupAgentLimits, type SetupAgentWire, type SetupProposal, type SetupRunEndWord, type SetupRunRefusal, type SetupRunSummary, type SetupVerification, type StandInWriterCard, type StoredDocument, type TransactItem } from "@agentx/contracts";
+import { SETUP_HOST_WAIT_MAX_HOURS, SETUP_RUN_REFUSED_MESSAGES, agentXError, rovaraWords, effectiveSetupAgentLimits, oneLineText, when, type DocumentStore, type OrgId, type SetupAgentLimits, type SetupAgentWire, type SetupProposal, type SetupRunEndWord, type SetupRunRefusal, type SetupRunSummary, type SetupVerification, type StandInWriterCard, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { setupAgentKey } from "./keys.js";
@@ -178,7 +178,9 @@ export function setupRunGone(input: { startedAt: string | undefined; seenAt: unk
 /** L4-T5: which refusal a worker's error is, when it is exactly one of the fixed sentences a worker refuses a setup run with (never a match on part of a text). */
 export function refusalOf(error: string | undefined): SetupRunRefusal | undefined {
   // What the worker reports is the error's own text: the code, then the fixed sentence.
-  return error === undefined ? undefined : (Object.keys(SETUP_RUN_REFUSED_MESSAGES) as SetupRunRefusal[]).find((name) => agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_REFUSED_MESSAGES[name]).message === error);
+  // A worker not yet replaced words it with the old product name.
+  const now = rovaraWords(error);
+  return now === undefined ? undefined : (Object.keys(SETUP_RUN_REFUSED_MESSAGES) as SetupRunRefusal[]).find((name) => agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_REFUSED_MESSAGES[name]).message === now);
 }
 
 /**
