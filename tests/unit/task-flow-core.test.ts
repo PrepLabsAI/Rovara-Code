@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AGENTX_PROTOCOL_VERSION, type WorkerInvocation } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
-import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { change } from "@agentx/contracts";
 import { queryAll } from "@agentx/contracts";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { COMPANY, SIGNING_KEY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
@@ -57,6 +58,53 @@ describe("starting a task", () => {
     await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c" });
   });
 
+});
+
+describe("open-task places held by finished tasks", () => {
+  const ended = (stage: string, outcome: string, state = "COMPLETE") => async (h: Harness, taskId: string) => {
+    const task = (await h.store.get(taskKey(taskId)))!;
+    await h.store.update({ key: taskKey(taskId), ops: [change.set("workflow", { ...(task["workflow"] as object), stage, state, outcome })] });
+  };
+  const memberCount = async (h: Harness) => (await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count;
+
+  it("gives back the place of a task that was answered, so a start at the limit goes through, and never raises the limit", async () => {
+    const h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+    await h.registerProject();
+    const answered = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a question", workflow: true });
+    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "real work", workflow: true });
+    await ended("CLOSED", "ANSWERED")(h, answered.task.taskId);
+    expect(await memberCount(h)).toBe(2);
+    const next = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "next", workflow: true });
+    expect(next.duplicate).toBe(false);
+    expect(await memberCount(h)).toBe(2);
+    expect((await h.flow.get(h.owner, answered.task.taskId)).status).toBe("CLOSED");
+    // The limit is still 2: a third open task is refused.
+    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "one more", workflow: true })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
+  });
+
+  it("gives back the places of plan-rejected and merged tasks too", async () => {
+    const h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+    await h.registerProject();
+    const rejected = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a", workflow: true });
+    const merged = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "b", workflow: true });
+    await ended("CLOSED", "REJECTED")(h, rejected.task.taskId);
+    await ended("MERGED", "MERGED")(h, merged.task.taskId);
+    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true });
+    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "d", workflow: true });
+    expect(await memberCount(h)).toBe(2);
+  });
+
+  it("keeps the place of a task that is still working, waiting, stopped or failed, and refuses the start", async () => {
+    const h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+    await h.registerProject();
+    const running = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a", workflow: true });
+    const failed = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "b", workflow: true });
+    await ended("BUILD", "", "FAILED")(h, failed.task.taskId);
+    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
+    expect((await h.flow.get(h.owner, running.task.taskId)).status).not.toBe("CLOSED");
+    expect((await h.flow.get(h.owner, failed.task.taskId)).status).not.toBe("CLOSED");
+    expect(await memberCount(h)).toBe(2);
+  });
 });
 
 describe("results and the sweep", () => {

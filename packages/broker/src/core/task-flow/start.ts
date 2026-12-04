@@ -39,7 +39,8 @@ import { environmentAtStart } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import type { TaskStartCaller, TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
-import { chargeConflict, chargeItems, limitReached } from "./limits.js";
+import { chargeConflict, chargeItems } from "./limits.js";
+import { limitAfterFinishedTasks } from "./finished-slots.js";
 import { developerCharge, startIdempotencyKey, taskIndexKey, taskKey, taskPointerKey, workspaceKey, conversationKey } from "./keys.js";
 import { loadOwnedTask, taskViewOf, type TaskView } from "./reads.js";
 import { toDocument, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
@@ -222,7 +223,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
 
   const charge = developerCharge({ companyId: deps.companyId, developerId });
   const limits = await limitsOf(deps);
-  const full = await limitReached(deps.store, charge, limits);
+  const full = await limitAfterFinishedTasks(deps, charge, limits);
   if (full !== undefined) return refused(limitError(full, limits));
 
   const receivedAt = iso(deps);
