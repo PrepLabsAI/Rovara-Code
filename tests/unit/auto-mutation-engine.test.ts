@@ -208,6 +208,56 @@ describe("the candidate is never touched", () => {
   });
 });
 
+// Review of #1852 (after the split of runAutoMutation): a copy whose runner did not settle is never removed by the engine (the caller quarantines or sweeps it), and a stop that could not be confirmed reaches the caller unchanged.
+describe("a copy whose runner did not settle is left for the caller", () => {
+  const unconfirmed = () => Object.assign(new Error("the stop could not be confirmed"), { name: "RunnerKillUnconfirmedError" });
+  /** Every file under the scratch folder, as paths relative to it. */
+  const leftIn = async (root: string): Promise<string[]> => (await readdir(root, { recursive: true })).map(String);
+
+  it("an unconfirmed stop on a planted mistake is rethrown unchanged, its copy is kept, and the candidate is untouched", async () => {
+    const f = await repo({ "README.md": "x\n" }, { "src/billing.ts": TS });
+    const before = await snapshotCandidate(f.directory);
+    let calls = 0;
+    const thrown = unconfirmed();
+    await expect(run(f, ["src/billing.ts"], async () => { calls += 1; if (calls === 2) throw thrown; return 0; })).rejects.toBe(thrown);
+    // The control ran and was discarded; the planted mistake's copy is still there for the quarantine.
+    expect((await leftIn(f.scratchRoot)).some((path) => path.endsWith("src/billing.ts"))).toBe(true);
+    expect(await snapshotCandidate(f.directory)).toEqual(before);
+  });
+
+  it("a test run that timed out keeps its copy (its child may still write it), and the run says it ran out of time", async () => {
+    const f = await repo({ "README.md": "x\n" }, { "src/billing.ts": TS });
+    let calls = 0;
+    const seen: string[] = [];
+    const result = await runAutoMutation({
+      repositories: [f.repository], commands: [[npmTest]], scratchRoot: f.scratchRoot, seed: f.repository.candidateTreeSha,
+      runners: (directory): CheckRunners => ({
+        runProjectCommand: async () => { seen.push(directory); calls += 1; return { exitCode: 0, timedOut: calls === 2, stdout: "", stderr: "" }; },
+        runAgentCommand: async () => { throw new Error("none"); },
+      }),
+    });
+    expect(result).toMatchObject({ ran: false, reason: "timedOut" });
+    const kept = await leftIn(f.scratchRoot);
+    // The control's copy was removed; the timed-out one was not.
+    expect(kept.some((path) => path.endsWith("src/billing.ts"))).toBe(true);
+    expect(kept.filter((path) => path.endsWith("src/billing.ts"))).toHaveLength(1);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("a syntax check that timed out keeps its copy too", async () => {
+    const f = await repo({ "README.md": "x\n" }, { "src/billing.py": PY });
+    const result = await runAutoMutation({
+      repositories: [f.repository], commands: [[npmTest]], scratchRoot: f.scratchRoot, seed: f.repository.candidateTreeSha,
+      runners: (): CheckRunners => ({
+        runProjectCommand: async (command) => ({ exitCode: 0, timedOut: command.executable === "python3", stdout: "", stderr: "" }),
+        runAgentCommand: async () => { throw new Error("none"); },
+      }),
+    });
+    expect(result).toMatchObject({ ran: false, reason: "timedOut" });
+    expect((await leftIn(f.scratchRoot)).some((path) => path.endsWith("src/billing.py"))).toBe(true);
+  });
+});
+
 describe("which tests run", () => {
   it("narrows a known runner to the tests that belong to the changed files, and runs the whole command otherwise", async () => {
     const f = await repo({ "tests/other.test.ts": "import { x } from '../src/other';\n" }, { "src/billing.ts": TS, "tests/billing.test.ts": "import { charge } from '../src/billing';\n" });

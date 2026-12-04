@@ -7,7 +7,7 @@ import {
 } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, recordWorkflowVerification } from "../../packages/contracts/src/task-workflow-node.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
-import { mutationCheckPayloadFor, mutationCheckSettingOf, ratedHighRisk, testStrengthFact } from "../../packages/broker/src/core/build-step/mutation-check.js";
+import { mutationCheckPayloadFor, mutationCheckSettingOf, mutationClaimOps, ratedHighRisk, testStrengthFact } from "../../packages/broker/src/core/build-step/mutation-check.js";
 import { startImplementation } from "../../packages/broker/src/core/build-step/start.js";
 import { estimateTask, mutationExtraUpToMicros } from "../../packages/broker/src/core/cost/estimate-service.js";
 import { rovaraStatusLines, type PullRequestBodyContext } from "../../packages/broker/src/core/proof/pull-request-body.js";
@@ -123,6 +123,12 @@ describe("the dispatch of a coding run", () => {
     const fact = testStrengthFact("IMPLEMENT", {}, digest, old.mutationUnsupported === true);
     expect(fact.testStrength).toMatchObject({ candidateDigest: digest, status: "not_run", sentence: "Not run: worker doesn't support it yet", caught: 0, counted: 0, survivors: [] });
     expect(MutationCheckReportSchema.safeParse(fact.testStrength).success).toBe(true);
+  });
+
+  it("a claim by a worker that lists the feature clears an earlier old-worker mark (a stale claim re-handed to a newer worker)", () => {
+    expect(mutationClaimOps(true).map((op) => [op.op, JSON.stringify(op.path), op.op === "set" ? op.value : undefined])).toEqual([["set", JSON.stringify(mutationClaimOps(false)[0]!.path), true]]);
+    expect(mutationClaimOps(false).map((op) => op.op)).toEqual(["remove"]);
+    expect(JSON.stringify(mutationClaimOps(false)[0]!.path)).toContain("mutationUnsupported");
   });
 
   it("a current worker is sent the check and the operation records nothing about it", async () => {

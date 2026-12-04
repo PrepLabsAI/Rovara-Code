@@ -82,8 +82,11 @@ export function withoutUnsupportedMutation(unsupported: boolean, payload: Record
   log({ event: "mutation_check_dropped_unsupported_worker" });
 }
 
-/** The operation's claim also records that the check was left out, so the result can say so. Spread into the claim's update. */
-export const mutationClaimOps = (unsupported: boolean): Array<ReturnType<typeof change.set>> => (unsupported ? [change.set("mutationUnsupported", true)] : []);
+/**
+ * The operation's claim also records whether the check was left out, so the result can say so. Spread into the claim's update. A claim by a worker that lists the feature clears an earlier mark: a stale claim re-handed to a
+ * newer worker must not report "worker doesn't support it yet" over that worker's real report.
+ */
+export const mutationClaimOps = (unsupported: boolean): Array<ReturnType<typeof change.set>> => [unsupported ? change.set("mutationUnsupported", true) : change.remove("mutationUnsupported")];
 
 /**
  * What a built result records as "Test strength": the worker's report, for exactly this code and only when it reads as Rovara's own words. A run the check was left out of (`unsupported`: the worker lacks the feature) records
