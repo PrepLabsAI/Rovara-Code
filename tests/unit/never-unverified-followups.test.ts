@@ -4,11 +4,11 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { rovaraCheckOf, type RovaraCheckInput, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+import { matchTestCommand, rovaraCheckOf, type RovaraCheckInput, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 import { reviewChecksOf } from "../../packages/broker/src/core/build-step/start.js";
 import { syncSummaryCheck } from "../../packages/broker/src/core/merge/index.js";
 import { CommandRecorder } from "../../packages/worker/src/verification/recorder.js";
-import { partRecorder, partRecordingExtension, recordPart } from "../../packages/worker/src/verification/part-recorder.js";
+import { partRecorder, partRecordingExtension, recordPart, rootedReplay } from "../../packages/worker/src/verification/part-recorder.js";
 import { ORG, mergeWorld } from "../support/merge-world.js";
 
 const DIGEST = "d".repeat(64);
@@ -134,6 +134,14 @@ describe("a part of a split run records its commands, so the final rerun covers 
 });
 
 describe("recordPart: the part's commands reach the run's recorder when the part ends, and the run uses it", () => {
+  it("a command the part ran in its copy with no cd of its own is replayed in the repository's folder, never at the workspace root", () => {
+    const where = { rootPath: "/w", repositoryDirectory: "/w/repo/app" };
+    expect(rootedReplay(where, "node --test demo/health.test.js")).toBe("cd repo/app && node --test demo/health.test.js");
+    expect(matchTestCommand(rootedReplay(where, "npm test"))).toBe("cd repo/app && npm test");
+    expect(rootedReplay(where, "cd repo/app/service && npm test")).toBe("cd repo/app/service && npm test");
+    expect(rootedReplay({ rootPath: "/w", repositoryDirectory: "/w" }, "npm test")).toBe("npm test");
+  });
+
   it("finish hands the part's test commands to the run, win or lose, and never throws", async () => {
     const root = await mkdtemp(join(tmpdir(), "rovara-part-rec-"));
     try {
@@ -146,7 +154,7 @@ describe("recordPart: the part's commands reach the run's recorder when the part
       handlers.get("tool_result")?.({ ...call, isError: false, content: [{ type: "text", text: "ok" }], structuredContent: { exit_code: 0 } } as never, {});
       expect(run.firstRuns()).toEqual([]);
       await recording.finish();
-      expect(run.firstRuns().map((entry) => entry.replay)).toEqual(["pytest -q"]);
+      expect(run.firstRuns().map((entry) => entry.replay)).toEqual(["cd r && pytest -q"]);
       await expect(recording.finish()).resolves.toBeUndefined();
     } finally { await rm(root, { recursive: true, force: true }); }
   });

@@ -12,3 +12,7 @@ STATUS: RUN 2026-12-04. Each applied singly, tests run with `--maxWorkers=1` (ne
 | MF | broker merge/merge.ts `ownChecksPassed` | a partly passed rerun counts as Rovara's own checks passed | killed (new test) |
 | MG | broker task-view/checks.ts notes | the "Not verified" headline dropped | killed |
 | MH | broker proof/workflow-pull-request-body.ts | a failed or partly passed rerun printed without the warning | killed (new test) |
+
+## Follow-up review (on 648acfc97), 2026-12-04
+
+All 13 killed: MA-MH again, plus MI (summary-check passes only `failed`), MJ (`rootedReplay` identity), MK (a part's finish adopts nothing), ML (reviewers told review only despite a rerun), MM (broker drops the rerun for reviewers). MJ is killed by the test added with the `rootedReplay` fix.

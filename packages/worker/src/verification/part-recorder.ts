@@ -46,11 +46,20 @@ export function partRecordingExtension(recorder: CommandRecorder): NamedExtensio
   };
 }
 
+/**
+ * A part's session runs in its copy of the repository, but the final rerun runs a replay from the workspace root: a replay with no `cd` of its own (`npm test`, run in the copy) is the same command in the repository's
+ * folder, so it is given that `cd`. A replay that already has a `cd` (mapped by `cdTarget`) is left as it is, and so is every replay when the repository is the workspace root.
+ */
+export function rootedReplay(input: Pick<PartRecorderInput, "repositoryDirectory" | "rootPath">, replay: string): string {
+  const folder = relative(input.rootPath, input.repositoryDirectory).split(sep).filter((part) => part !== "").join("/");
+  return folder === "" || /^cd /u.test(replay) ? replay : `cd ${folder} && ${replay}`;
+}
+
 /** What a part's session needs to record: the extension for its session, and `finish` for when the part ends (win or lose), which hands its commands to the run's recorder. Never throws. */
 export function recordPart(input: PartRecorderInput, run: CommandRecorder): { extension: NamedExtension; finish: () => Promise<void> } {
   const part = partRecorder(input);
   return {
     extension: partRecordingExtension(part),
-    finish: async () => { await part.settled().then(() => run.adopt(part.firstRuns())).catch(() => undefined); },
+    finish: async () => { await part.settled().then(() => run.adopt(part.firstRuns().map((entry) => ({ ...entry, replay: rootedReplay(input, entry.replay) })))).catch(() => undefined); },
   };
 }
