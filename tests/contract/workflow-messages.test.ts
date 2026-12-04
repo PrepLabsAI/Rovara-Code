@@ -375,7 +375,7 @@ describe("workflow Slack messages", () => {
     expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "WAITING") })!.text).toBe("Not verified: no tests ran. Starting the code and security reviews.");
     expect(workflowMessage({ taskId, workflow: reviewOnly("REVIEW", "RUNNING") })!.text).toBe("Not verified: no tests ran. Code and security reviews are running on the current code.");
     expect(workflowMessage({ taskId, workflow: reviewOnly("PULL_REQUEST", "READY") })!.text).toBe("Reviews passed (not verified: no tests ran). Opening a draft pull request.");
-    expect(workflowMessage({ taskId, workflow: { ...reviewOnly("REVIEW", "BLOCKED"), blockReason: WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE } })!.text).toMatch(/^No automated check applied, and the reviews couldn't finish\./u);
+    expect(workflowMessage({ taskId, workflow: { ...reviewOnly("REVIEW", "BLOCKED"), blockReason: WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE } })!.text).toMatch(/^Not verified: no tests ran\. But the reviews couldn't finish\./u);
     const regressed = workflowMessage({ taskId, workflow: snapshot("VERIFY", "BLOCKED", { checkPolicy: { required: [], optional: [], selectedOptionalIds: [] }, verification: undefined, blockReason: WORKFLOW_BLOCK_REASONS.regressionFound }) })!;
     expect(buttonsOf(regressed.blocks).map((button) => button.action_id)).toEqual(["agentx_workflow_send_back", "agentx_workflow_close"]);
     expect(regressed.text).toBe("A test that passed before this change fails now. Send it back to coding, or close the task. Nothing was sent to GitHub.");

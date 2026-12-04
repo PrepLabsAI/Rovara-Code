@@ -1016,9 +1016,16 @@ describe("never finished quietly unverified: what a task with no selected check 
     it(`version ${version}: tests that did not pass lead the description with a warning that names them`, () => {
       const body = workflowPullRequestBody(task, reviewOnlyWith([{ command: "pytest -q", status: "PASS" }, { command: "go test ./...", status: "FAILED" }], version), planOf, SESSION, context());
       const top = body.slice(0, 700);
-      if (version === "1.0.0") expect(top).toContain("Partly verified: Rovara reran the tests it found and ran. Passing: pytest -q. Failing or not run: go test ./....");
+      if (version === "1.0.0") expect(top).toContain("> [!WARNING]\n> **Partly verified: Rovara reran the tests it found and ran. Passing: pytest -q. Failing or not run: go test ./....**");
       else { expect(aboveFold(body)).toContain("Partly verified: Rovara reran the tests it found and ran. Passing: pytest -q. Failing or not run: go test ./...."); expect(aboveFold(body)).toContain("A check failed."); }
       expect(body).not.toContain("Checks passed");
+    });
+
+    it(`version ${version}: a rerun where nothing passed is a warning, never the "Checked by rerunning" line`, () => {
+      const body = workflowPullRequestBody(task, reviewOnlyWith([{ command: "go test ./...", status: "FAILED" }], version), planOf, SESSION, context());
+      if (version === "1.0.0") expect(body.slice(0, 700)).toContain("> [!WARNING]\n> **Not verified: none of the tests Rovara found and ran passed on its rerun (go test ./...).**");
+      else expect(aboveFold(body)).toContain("Not verified: none of the tests Rovara found and ran passed on its rerun");
+      expect(body).not.toContain("Checked by rerunning");
     });
 
     it(`version ${version}: nothing runnable is "Not verified", said at the top and not as one line at the end`, () => {

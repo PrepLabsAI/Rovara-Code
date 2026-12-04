@@ -531,7 +531,7 @@ function reviewBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   const unfinished = reviews.filter((review) => ["UNKNOWN", "FAILED", "INTERRUPTED"].includes(review.status));
   const text = unfinished.length > 0
     ? `A review couldn't finish (${unfinished.map((review) => `${review.role === "SECURITY" ? "security" : "code"} review: ${plainReviewFailure(review.failureReason, review.status)}`).join("; ")}). Nothing was sent to GitHub.`
-    : `${context.workflow.verification?.reviewOnly === true && workflowIsReviewOnly(context.workflow.checkPolicy) ? "No automated check applied, and" : `The checks passed${madeChecksNote(context.workflow)}, but`} the reviews couldn't finish. ${plainBlockReason(context.workflow.blockReason)} Nothing was sent to GitHub.`;
+    : `${context.workflow.verification?.reviewOnly === true && workflowIsReviewOnly(context.workflow.checkPolicy) ? `${reviewOnlyMessages(context.workflow).allPassed} But` : `The checks passed${madeChecksNote(context.workflow)}, but`} the reviews couldn't finish. ${plainBlockReason(context.workflow.blockReason)} Nothing was sent to GitHub.`;
   return { text, buttons: [...exits.retryReviews(), exits.close] };
 }
 

@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { CheckEntrySchema, HowWeWorkStageSchema, VerificationResultsSchema, agentRerunOutcome, agentRerunSentence, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 import { isUnreadCiNote, scanRepository, boundedReader } from "@agentx/environment";
 import { FIND_TESTS_NOTE, implementPrompt, sendBackPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
-import { agentRerunOf } from "../../packages/broker/src/core/build-step/check-results.js";
+import { agentRerunOf, reviewOnlyMarks } from "../../packages/broker/src/core/build-step/check-results.js";
+import { ranNoChecks } from "../../packages/broker/src/core/proof/agent-rerun.js";
 import { checkCoverageOf } from "../../packages/broker/src/core/playbook/check-coverage.js";
 import { planChecks } from "../../packages/worker/src/verification/checks.js";
 import type { RecordedCommand } from "../../packages/worker/src/verification/recorder.js";
@@ -58,6 +59,22 @@ describe("what the broker records of that rerun", () => {
     const base = { candidateDigest: "a".repeat(64), producer: "w", environmentId: "e", recordedAt: "2026-12-03T00:00:00.000Z" };
     expect(VerificationResultsSchema.safeParse({ ...base, results: [], reviewOnly: true, agentRerun: [{ command: "pytest", status: "PASS" }] }).success).toBe(true);
     expect(VerificationResultsSchema.safeParse({ ...base, results: [{ checkId: "a", status: "PASS" }], agentRerun: [{ command: "pytest", status: "PASS" }] }).success).toBe(false);
+  });
+
+  it("records a rerun only from a report whose source is the builder's own commands, and only for a review-only task", () => {
+    const checks = [entry({ label: "pytest -q", after: "passed" })];
+    expect(reviewOnlyMarks(true, { source: "agent_commands", checks })).toEqual({ reviewOnly: true, agentRerun: [{ command: "pytest -q", status: "PASS" }] });
+    expect(reviewOnlyMarks(true, { source: "project", checks })).toEqual({ reviewOnly: true });
+    expect(reviewOnlyMarks(true, { checks })).toEqual({ reviewOnly: true });
+    expect(reviewOnlyMarks(false, { source: "agent_commands", checks })).toEqual({});
+  });
+
+  it("a round counts as having run checks only when every rerun command passed: a failed, partly passed or absent rerun is 'no checks ran'", () => {
+    expect(ranNoChecks({ reviewOnly: true, results: [], agentRerun: [{ command: "pytest", status: "PASS" }] })).toBe(false);
+    expect(ranNoChecks({ reviewOnly: true, results: [], agentRerun: [{ command: "pytest", status: "FAILED" }] })).toBe(true);
+    expect(ranNoChecks({ reviewOnly: true, results: [], agentRerun: [{ command: "pytest", status: "PASS" }, { command: "go test ./...", status: "UNKNOWN" }] })).toBe(true);
+    expect(ranNoChecks({ reviewOnly: true, results: [] })).toBe(true);
+    expect(ranNoChecks({ results: [{}] })).toBe(false);
   });
 });
 
