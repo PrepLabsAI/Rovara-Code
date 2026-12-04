@@ -161,7 +161,7 @@ describe("journey 13b: resilience, the code host, the state table and the owner'
     const failedPlan = await w.runStep("PLAN", [unavailable, unavailable, unavailable, unavailable]);
     expect(failedPlan.operation.status).toBe("FAILED");
     expect(where(w, taskId)).toEqual({ stage: "PLAN", state: "BLOCKED" });
-    expect(workflow(w, taskId).blockReason, "what the owner reads").toBe("The planning step stopped: the AI model call didn't go through. Try the step again.");
+    expect(workflow(w, taskId).blockReason, "what the owner reads").toBe("The planning step stopped: the AI service had a brief error. Try the step again.");
     // LOST-RUN-ACTUAL-SPEND: the failed run reached a machine and reported nothing, so what it spent is not known yet: Retry reads the SAME spend figure Approve does and, within the settle grace (120 s), refuses with the
     // spend words (never reads the task as having spent nothing); once the run is past the grace the read settles it and Retry goes through.
     const early = await w.maya("POST", `/v1/dev/tasks/${taskId}/workflow/retry`, { requestId: randomUUID(), expectedRevision: workflow(w, taskId).revision, instructions: "Try again." });
