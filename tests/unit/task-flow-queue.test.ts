@@ -1,7 +1,7 @@
 // A start made while every one of the person's open-task places is taken waits in line instead of being refused: the task is made queued (quote and limit fixed then, nothing held, nothing spent), starts by itself when a
 // place is given back (oldest first), can be cancelled free at any time, is held to a queue of five a person, and is checked again when it starts (a task that can no longer start is stopped with the reason, never started over a limit).
 import { describe, expect, it } from "vitest";
-import { agentXError, change, taskStatusText, type Admission, type AdmissionRequest, type TransactItem } from "@agentx/contracts";
+import { agentXError, change, taskStatusText, type Admission, type AdmissionRequest, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { SONNET_RATES } from "../support/estimate-stages.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -102,7 +102,7 @@ describe("a start made while every place is taken waits in line", () => {
     const waiting = await start(h, "waiting", true);
     expect(waiting.queued).toBeDefined();
     const task = (await readTask(h.deps, running.task.taskId))!;
-    await h.store.update({ key: taskKey(running.task.taskId), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" })] });
+    await h.store.update({ key: taskKey(running.task.taskId), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" } as unknown as JsonValue)] });
     expect(await releaseFinishedPlace(h.deps, running.task.taskId)).toBe(true);
     expect((await readTask(h.deps, waiting.task.taskId))?.queued).toBeUndefined();
     expect((await readTask(h.deps, running.task.taskId))?.closedAt).toBeUndefined();
@@ -245,7 +245,7 @@ describe("a queued task is checked again when it starts", () => {
     await h.registerProject();
     const running = await start(h, "running");
     const waiting = await start(h, "waiting");
-    h.deps.startModelCheck = async () => agentXError("MODEL_NOT_READY", "no AI model is set up for this company");
+    h.deps.startModelCheck = async () => agentXError("MODEL_PROXY_UNAVAILABLE", "no AI model is set up for this company");
     await h.flow.close(h.owner, running.task.taskId);
     expect((await readTask(h.deps, waiting.task.taskId))?.queueStopped).toBe("no AI model is set up for this company");
     expect(await memberCount(h)).toBe(0);
@@ -426,7 +426,7 @@ describe("the count of waiting tasks stays equal to the line", () => {
     expect(await countRow(h)).toBe(1);
     expect(await queueLength(h)).toBe(1);
     const startedB = (await h.flow.list(h.owner)).tasks.find((row) => row.title === "b" && row.status !== "CLOSED")!;
-    h.deps.startModelCheck = async () => agentXError("MODEL_NOT_READY", "no AI model is set up for this company");
+    h.deps.startModelCheck = async () => agentXError("MODEL_PROXY_UNAVAILABLE", "no AI model is set up for this company");
     await h.flow.close(h.owner, startedB.taskId);
     expect(await queueLength(h)).toBe(0);
     expect(await countRow(h)).toBe(0);

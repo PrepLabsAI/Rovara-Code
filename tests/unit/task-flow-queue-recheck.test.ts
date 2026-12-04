@@ -243,7 +243,7 @@ describe("who may cancel a waiting task", () => {
   it("refuses a project admin of another project, an ordinary member, and a person whose admin check fails (still waiting)", async () => {
     const { h, waiting } = await waitingTask();
     rules(h, async (personId, project) => {
-      if (personId === "broken") throw agentXError("INTERNAL", "grant store unavailable");
+      if (personId === "broken") throw agentXError("RUNTIME_UNAVAILABLE", "grant store unavailable");
       return personId === "other-project-admin" && project === "elsewhere";
     });
     for (const personId of ["other-project-admin", "plain-member", "broken"]) {
