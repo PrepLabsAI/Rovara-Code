@@ -16,6 +16,12 @@ export const DELIMITERS: Record<Language, string> = { awk: '"', python: "\"'", n
 /** The characters after which a `/` starts a regular expression in awk and in node (anywhere else it divides). */
 export const BEFORE_REGEX: Record<Language, string> = { awk: "~(,!&|{};\n", python: "", node: "(,=:[!&|?{};+-*%<>~^\n" };
 
+/**
+ * The character to remember after reading `char` (a significant character) when `previous` came before it. In node `++` and `--` end an operand (`i++ / 2` divides), so after the second
+ * character of either the `/` that follows is a division, not the start of a regular expression; every other character is remembered as it is.
+ */
+export const rememberedAfter = (previous: string, char: string, language: Language): string => (language === "node" && (char === "+" || char === "-") && previous === char ? ")" : char);
+
 interface Step { hit: boolean; open: string | undefined; index: number }
 
 const commentEnd = (text: string, index: number): number => {
@@ -67,7 +73,7 @@ export function hasEscapedQuoteOutsideString(text: string, language: Language): 
     if (step.hit) return true;
     open = step.open;
     index = step.index;
-    if (open === undefined) previous = lastSignificant(previous, text[index] ?? "\n");
+    if (open === undefined) previous = rememberedAfter(previous, lastSignificant(previous, text[index] ?? "\n"), language);
   }
   return false;
 }
