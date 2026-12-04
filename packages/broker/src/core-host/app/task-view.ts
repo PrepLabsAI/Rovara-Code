@@ -51,7 +51,7 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
     ...(view.closing ? { closing: true } : {}),
-    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart, queueStopped: view.queueStopped, // undefined drops out below
+    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart, queueStopped: view.queueStopped, limitLoweredWhileQueued: view.limitLoweredWhileQueued, // undefined drops out below
     createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),
     ...(view.failure === undefined ? {} : { failure: view.failure }),

@@ -21,13 +21,24 @@ export const queueCountKey = (companyId: string, developerId: string): DocumentK
 /** The people of a company who have had a task waiting: one marker each, so a sweep can find every line without scanning (`task-queue.ts` writes and clears them). */
 export const queuePeoplePartition = (companyId: string): string => companyScoped(companyId, "TASK_QUEUE_PEOPLE");
 export const queuePersonKey = (companyId: string, developerId: string): DocumentKey => ({ pk: queuePeoplePartition(companyId), sk: `DEVELOPER#${developerId}` });
-/** The most people one sweep goes through. */
+/** The most people one page of a sweep reads. A sweep follows the cursor page by page until every marker has been read, so no person is left out however many are waiting. */
 export const QUEUE_SWEEP_PEOPLE_MAX = 200;
 
-/** Everyone who may have tasks waiting, as their markers list them (bounded). */
-export async function listQueuedPeople(deps: Pick<TaskFlowDeps, "store" | "companyId">): Promise<string[]> {
-  const page = await deps.store.query({ pk: queuePeoplePartition(deps.companyId), sk: { op: "beginsWith", prefix: "DEVELOPER#" }, limit: QUEUE_SWEEP_PEOPLE_MAX });
-  return page.items.filter((item) => item["companyId"] === deps.companyId && typeof item["developerId"] === "string").map((item) => item["developerId"] as string);
+/** One page of the people who may have tasks waiting, as their markers list them (at most `QUEUE_SWEEP_PEOPLE_MAX`), and the cursor of the next page when there is one. */
+export async function listQueuedPeople(deps: Pick<TaskFlowDeps, "store" | "companyId">, cursor?: string): Promise<{ people: string[]; cursor?: string }> {
+  const page = await deps.store.query({ pk: queuePeoplePartition(deps.companyId), sk: { op: "beginsWith", prefix: "DEVELOPER#" }, limit: QUEUE_SWEEP_PEOPLE_MAX, ...(cursor === undefined ? {} : { cursor }) });
+  const people = page.items.filter((item) => item["companyId"] === deps.companyId && typeof item["developerId"] === "string").map((item) => item["developerId"] as string);
+  return { people, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
+}
+
+/** Everyone who may have tasks waiting, page by page (each page is bounded; the markers are the only thing read, never a scan of the tasks). */
+export async function* queuedPeoplePages(deps: Pick<TaskFlowDeps, "store" | "companyId">): AsyncGenerator<string[]> {
+  let cursor: string | undefined;
+  do {
+    const page = await listQueuedPeople(deps, cursor);
+    if (page.people.length > 0) yield page.people;
+    cursor = page.cursor;
+  } while (cursor !== undefined);
 }
 
 export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue }
@@ -49,3 +60,9 @@ export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId
   return at < 0 ? undefined : { position: at + 1, aheadOf: line.slice(0, at).map((entry) => entry.title) };
 }
 
+
+export const dollars = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
+/** The sentence of a task that started under a limit lowered while it waited: its Activity line and the notice on its page. */
+export const limitLoweredWords = (limitMicros: number): string => `The limit changed to ${dollars(limitMicros)} while it waited; it runs under ${dollars(limitMicros)}.`;
+/** The short line for the task's card. */
+export const limitLoweredCardWords = (limitMicros: number): string => `Limit lowered to ${dollars(limitMicros)} while it waited`;

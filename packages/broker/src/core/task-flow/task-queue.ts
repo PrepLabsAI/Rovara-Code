@@ -7,7 +7,7 @@
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
-import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, listQueuedPeople, queueCountKey, queueEntryKey, queuePersonKey, queuePlaceOf, type QueueEntry } from "./task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeoplePages, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
 import { limitReached } from "./limits.js";
 import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
@@ -284,11 +284,10 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
 
 // ---- the limit, read again when the task starts
 
-const dollars = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
 /** The words a queued task is stopped with when the per-task limit fell below what it was quoted at. */
 export const limitBelowEstimateWords = (limitMicros: number, estimateMicros: number): string => `the project's limit is now ${dollars(limitMicros)} per task, below the ${dollars(estimateMicros)} estimate you queued with`;
-/** The Activity line of a task that started under a limit lowered while it waited. */
-export const limitLoweredWords = (limitMicros: number): string => `The limit changed to ${dollars(limitMicros)} while it waited; it runs under ${dollars(limitMicros)}.`;
+/** The Activity line of a task that started under a limit lowered while it waited (the words live in `task-queue-read.ts`, which the task view reads too). */
+export { limitLoweredWords, limitLoweredCardWords } from "./task-queue-read.js";
 
 /** What the quote said the task would cost at most (the up-to figure of the path it was quoted for; the larger of the paths when none was chosen), or undefined when the quote has none. */
 function quotedEstimateMicros(comparison: TaskRecord["startComparison"]): number | undefined {
@@ -345,17 +344,20 @@ async function clearPersonMarker(deps: TaskFlowDeps, developerId: string): Promi
 }
 
 /**
- * Starts the oldest waiting task of every person who has a line, again while there is room. A place freed anywhere (a task of someone else finishing, stopping or closing, a worker freeing) can make room for a person whose line
+ * Starts the oldest waiting task of every person who has a line, again while there is room, reading the people's markers page by page until the last page (a sweep never stops at the first page). A place freed anywhere (a task of someone else finishing, stopping or closing, a worker freeing) can make room for a person whose line
  * was held by the whole install being full, and nothing else would start it; this is also the one-minute safety net. `except` is a person already pumped. Never throws, and a sweep started inside a sweep does nothing.
  */
 export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, options: { except?: string } = {}): Promise<void> {
   if (sweeping.has(deps)) return;
   sweeping.add(deps);
   try {
-    for (const developerId of await listQueuedPeople(deps)) {
-      if (developerId === options.except) continue;
-      await startNextQueued(deps, developerCharge({ companyId: deps.companyId, developerId }), start);
-      await clearPersonMarker(deps, developerId);
+    // Every page of markers, not only the first: with more people waiting than a page holds, the rest are reached in the same pass.
+    for await (const people of queuedPeoplePages(deps)) {
+      for (const developerId of people) {
+        if (developerId === options.except) continue;
+        await startNextQueued(deps, developerCharge({ companyId: deps.companyId, developerId }), start);
+        await clearPersonMarker(deps, developerId);
+      }
     }
   } catch (error) {
     log(deps, { event: "task_flow.queue_sweep_failed", error: error instanceof Error ? error.name : "unknown" });
