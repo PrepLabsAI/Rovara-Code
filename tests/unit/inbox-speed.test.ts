@@ -49,11 +49,11 @@ function countedMembers() {
   return { members, calls, roles, grants };
 }
 
-async function addSession(store: MemoryDocumentStore, n: number, orgId: OrgId = ORG) {
+async function addSession(store: MemoryDocumentStore, n: number, orgId: OrgId = ORG, project = "web") {
   const taskId = taskIdOf(n);
   const sessionId = taskSessionId(taskId);
-  await store.transact(createTaskSessionItems({ orgId, sessionId, taskId, project: "web", agent: AGENT, title: `Task ${String(n)}`, owner: OWNER, origin: "app", payer: { kind: "member", developerId: developerIdOf(OWNER) } as never, now: T0 }));
-  const facts: { value: SessionTaskFacts } = { value: { companyId: orgId, taskId, project: "web", ownerDeveloperId: developerIdOf(OWNER), runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: T0 } };
+  await store.transact(createTaskSessionItems({ orgId, sessionId, taskId, project, agent: AGENT, title: `Task ${String(n)}`, owner: OWNER, origin: "app", payer: { kind: "member", developerId: developerIdOf(OWNER) } as never, now: T0 }));
+  const facts: { value: SessionTaskFacts } = { value: { companyId: orgId, taskId, project, ownerDeveloperId: developerIdOf(OWNER), runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: T0 } };
   let ms = NOW - 3_600_000;
   const deps: SummaryDependencies = { store, facts: { read: async () => facts.value }, cost: { costUsd: async () => 0 }, now: () => new Date(ms), log: () => undefined };
   for (const [stage, state] of [["IMPLEMENT", "RUNNING"], ["PLAN_REVIEW", "WAITING"]] as const) { facts.value = { ...facts.value, workflow: { stage, state } }; ms += 1000; await refreshSessionSummary(deps, orgId, sessionId); }
@@ -61,11 +61,11 @@ async function addSession(store: MemoryDocumentStore, n: number, orgId: OrgId = 
 }
 
 /** Dana's inbox: `count` rows (row n is n minutes old, so row 1 is newest), each for a session of the owner that Dana reads through her project grant. */
-async function world(count: number, options: { hook?: Parameters<typeof counted>[1] } = {}) {
+async function world(count: number, options: { hook?: Parameters<typeof counted>[1]; projectOf?: (n: number) => string } = {}) {
   const base = new MemoryDocumentStore();
   const sessions: Array<{ sessionId: string; taskId: string }> = [];
   for (let n = 1; n <= count; n += 1) {
-    const made = await addSession(base, n);
+    const made = await addSession(base, n, ORG, options.projectOf?.(n) ?? "web");
     sessions.push(made);
     await base.put({ item: inboxRow({ orgId: ORG, developerId: DANA_ID, sessionId: made.sessionId, kind: "needs_you", at: new Date(NOW - n * 60_000).toISOString(), nowMs: NOW }) });
   }
@@ -150,6 +150,43 @@ describe("the inbox read of a person with many rows", () => {
     const flaky = requestMembers({ companyRole: async () => { attempts += 1; if (attempts === 1) throw new Error("down"); return "member" as const; }, projectGrant: async () => undefined });
     await expect(flaky.companyRole(person(ORG, "a"))).rejects.toThrow("down");
     expect(await flaky.companyRole(person(ORG, "a"))).toBe("member");
+  });
+
+  it("keeps every row's own project grant check when the grant reads are shared: a project the person has no grant on is never listed, even in the middle of a batch and after a grant read that said yes for another project", async () => {
+    // Rows 4, 5, 13 and 14 sit in a project Dana has no grant on (and does not own: the owner of those sessions is someone else), among rows of the project she holds.
+    const hidden = new Set([4, 5, 13, 14]);
+    const w = await world(20, { projectOf: (n) => (hidden.has(n) ? "secret" : "web") });
+    const page = await w.list("?limit=50");
+    expect(page.items.map((item) => item.sessionId)).toEqual(w.sessions.filter((_, index) => !hidden.has(index + 1)).map((one) => one.sessionId));
+    expect(page.unread).toBe(16);
+    // One grant read per project (web and secret), one company role read: shared, but never answered for the wrong project.
+    expect(w.m.calls.projectGrant).toBe(2);
+    expect(w.m.calls.companyRole).toBe(1);
+    expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
+    // A person who lost the grant between two requests sees nothing of it in the second (nothing is kept past a request).
+    w.m.grants.delete(`${ORG}|${DANA_ID}|web`);
+    expect((await w.list("?limit=50")).items).toEqual([]);
+    w.m.roles.delete(`${ORG}|${DANA_ID}`);
+    w.m.grants.set(`${ORG}|${DANA_ID}|web`, "contributor");
+    expect((await w.list("?limit=50")).items).toEqual([]);
+  });
+
+  it("a failed or refused grant read is never turned into a yes: a read that throws fails closed for its row only and is asked again, and a refusal stays a refusal for the rest of the request", async () => {
+    const base = await world(3);
+    let attempts = 0;
+    const flakyMembers: SessionMembers = {
+      ...base.m.members,
+      projectGrant: async (who, project) => { attempts += 1; if (attempts === 1) throw new Error("grant store down"); return base.m.members.projectGrant(who, project); },
+    };
+    const routes = createInboxRoutes({ store: base.reads.store, companyId: ORG, origin: () => "https://app.example", members: flakyMembers, now: () => NOW });
+    const answer = await routes({ method: "GET", path: "/v1/app/inbox?limit=50", headers: {}, body: "" }, { principal: DANA });
+    const page = JSON.parse(answer!.body) as { items: Array<{ sessionId: string }> };
+    // The first row's grant read failed: that row reads as nothing (never as a yes), the next ones asked again and were answered.
+    expect(page.items.map((item) => item.sessionId)).toEqual(base.sessions.slice(1).map((one) => one.sessionId));
+    const none = requestMembers({ companyRole: async () => "member" as const, projectGrant: async () => undefined });
+    const dana = { companyId: ORG, developerId: DANA_ID, principal: DANA };
+    expect(await none.projectGrant(dana, "web")).toBeUndefined();
+    expect(await none.projectGrant(dana, "web")).toBeUndefined();
   });
 
   it("ends the page before a row whose read ran out of budget, with a cursor at the last row checked, and the next page carries on from that row", async () => {

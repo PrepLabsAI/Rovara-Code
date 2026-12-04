@@ -154,6 +154,7 @@ export interface TaskAccess {
   /**
    * The same rule for ONE listing that asks it of many tasks for one person: the person's company membership and their grant on a project are read once and shared by every task asked, instead of once per task. The
    * answers are the live ones of the moment they are first read, never kept past the listing (build one per request and drop it), and a read that failed is not kept. Absent: ask this rule itself, task by task.
+   * A wrapper that changes any rule of this access must drop `forRequest` too (a spread copies it, and it answers for the rule it was made from, not for the wrapper).
    */
   forRequest?(): TaskAccess;
 }
