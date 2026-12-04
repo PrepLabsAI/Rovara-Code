@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   MUTATION_AUTO_MAX_MUTANTS, MUTATION_AUTO_MIN_MS, MUTATION_NEW_LOGIC_MIN_LINES, MUTATION_WORDS, MutationCheckPayloadSchema, MutationCheckReportSchema, decideMutationCheck, isSurvivorSentence,
   mutationBudgetShort, mutationCheckLine, mutationCheckLoosens, mutationCheckOf, mutationFeedbackText, mutationRanSentence, planMutants, survivorSentence, testStrengthLines,
-  type MutationChangeFile,
+  type MutationChangeFile, type MutationLines,
 } from "@agentx/contracts";
 
 const code = (path: string, addedCodeLines = 3, addedText = "const total = a + b;"): MutationChangeFile => ({ path, addedCodeLines, addedAssertions: 0, addedText });
@@ -68,6 +68,29 @@ describe("when Auto runs the check", () => {
   });
 });
 
+// Review of #1852: a code file whose own name is money, sign-in, permissions or deletion is risky even when its changed lines name nothing (a `>` changed in billing.ts). Before the fix each of these was "Not needed: low-risk change".
+describe("a risky file name alone is a risky area", () => {
+  const neutral = "if (amount > limit) return total * 0.9;";
+  it.each([
+    ["src/billing.ts", "money"], ["src/payments.py", "money"], ["src/invoice.go", "money"], ["src/pricing.ts", "money"], ["src/stripe_webhook.ts", "money"], ["src/refund.ts", "money"],
+    ["app/models/subscription.rb", "money"], ["src/checkout/cart.ts", "money"], ["src/login.ts", "sign-in"], ["src/password_reset.py", "sign-in"], ["src/permission.ts", "permissions"], ["src/rbac.go", "permissions"],
+    ["src/delete_account.py", "data deletion"],
+  ] as const)("%s", (path, area) => {
+    const decision = auto([code(path, 3, neutral)]);
+    expect(decision).toMatchObject({ run: true, triggers: ["risky_area"] });
+    expect(decision.run && decision.areas).toContain(area);
+  });
+  it("an admin or role check in the added lines is permissions", () => {
+    expect(auto([code("src/util/x.ts", 1, "if (user.isAdmin) allow();")])).toMatchObject({ run: true, areas: ["permissions"] });
+    expect(auto([code("src/util/x.py", 1, "if user.is_admin or has_role(user, 'owner'):")])).toMatchObject({ run: true, areas: ["permissions"] });
+  });
+  it("still skips: a plain file name, a document named for the area, and a test named for it", () => {
+    expect(auto([code("src/ui/Button.tsx", 3, neutral)])).toMatchObject({ run: false, reason: "low_risk" });
+    expect(auto([{ path: "docs/billing.md", addedCodeLines: 0, addedAssertions: 0, addedText: "Some words." }])).toMatchObject({ run: false, reason: "low_risk" });
+    expect(auto([test("tests/billing.test.ts", 4)])).toMatchObject({ run: false, reason: "low_risk" });
+  });
+});
+
 // The trigger conditions, one boundary at a time: a mutant of any of them (`>=` to `>`, `<` to `<=`, `&&` to `||`, a constant moved by one) changes one of these answers, so each is caught by a test below.
 describe("the trigger conditions at their boundaries", () => {
   const logic = (lines: number) => code("src/util/helpers.ts", lines, "const x = 1;");
@@ -120,7 +143,7 @@ describe("the budget", () => {
 
 describe("what is planted", () => {
   const hunk = (path: string, first = 1, last = 1000) => ({ path, hunks: [[first, last]] as const });
-  const plan = (path: string, text: string, ranges = [hunk(path)]) => planMutants([{ path, text }], ranges, "seed-1", { maxMutants: MUTATION_AUTO_MAX_MUTANTS }, { extended: true });
+  const plan = (path: string, text: string, ranges: readonly MutationLines[] = [hunk(path)]) => planMutants([{ path, text }], ranges, "seed-1", { maxMutants: MUTATION_AUTO_MAX_MUTANTS }, { extended: true });
   const replaced = (text: string, mutant: { start: number; end: number; replacement: string }) => text.slice(0, mutant.start) + mutant.replacement + text.slice(mutant.end);
 
   it("plants at most 8 mistakes however many lines changed, and spreads them across the changed hunks", () => {

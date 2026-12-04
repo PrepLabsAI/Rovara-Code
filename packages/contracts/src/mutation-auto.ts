@@ -103,7 +103,7 @@ export function mutationWordsOf(text: string): string[] {
 const AREA_WORDS: ReadonlyArray<readonly [MutationArea, ReadonlySet<string>]> = [
   ["money", new Set(["payment", "payments", "billing", "invoice", "invoices", "refund", "refunds", "charge", "charges", "checkout", "subscription", "subscriptions", "price", "prices", "pricing", "currency", "tax", "taxes", "ledger", "payout", "payouts", "wallet", "money", "cents", "stripe", "paypal"])],
   ["sign-in", new Set(["auth", "authn", "authenticate", "authenticated", "authentication", "login", "logout", "signin", "signup", "password", "passwords", "passwd", "credential", "credentials", "jwt", "oauth", "saml", "sso", "otp", "mfa", "2fa"])],
-  ["permissions", new Set(["permission", "permissions", "authz", "authorize", "authorized", "authorization", "rbac", "acl", "acls", "privilege", "privileges", "entitlement", "entitlements", "isadmin", "superuser"])],
+  ["permissions", new Set(["permission", "permissions", "authz", "authorize", "authorized", "authorization", "rbac", "acl", "acls", "privilege", "privileges", "entitlement", "entitlements", "isadmin", "admin", "admins", "role", "roles", "superuser"])],
   ["security", new Set(["security", "secret", "secrets", "encrypt", "encrypted", "encryption", "decrypt", "decryption", "crypto", "csrf", "xss", "sanitize", "sanitizer", "hmac"])],
   ["migrations", new Set(["migrate", "migrates", "migration", "migrations"])],
 ];
@@ -176,33 +176,46 @@ export function mutationBudgetShort(budget: MutationDecisionInput["budget"]): bo
   return known(budget.timeLeftMs) && budget.timeLeftMs < MUTATION_AUTO_MIN_MS;
 }
 
+/** The areas a sensitive path names (lower-cased, `/`-separated): its area words, migrations, else security (an infra or secrets path names no narrower area). */
+function sensitivePathAreas(path: string): MutationArea[] {
+  const words = mutationWordsOf(path);
+  const found: MutationArea[] = AREA_WORDS.filter(([, set]) => words.some((word) => set.has(word))).map(([area]) => area);
+  if (/(^|\/)migrations(\/|$)|\.sql$/u.test(path)) found.push("migrations");
+  return found.length === 0 ? ["security"] : found;
+}
+
+/** The risky areas of one changed source file: a sensitive path, a code file whose own name names an area, and the added lines of a code file that name one. */
+function riskyAreasOfFile(file: MutationChangeFile, risky: Set<MutationArea>): void {
+  const path = normalizedPath(file.path);
+  if (isMutationSensitivePath(file.path)) for (const area of sensitivePathAreas(path)) risky.add(area);
+  // Only code names a risky area by its name or its lines (a document that explains the login is not the login).
+  if (!isMutationCodePath(file.path)) return;
+  // A code file whose own name names a risky area (`src/billing.ts`, `login.py`, `delete_account.go`) is that area even when its changed lines name nothing: a `>` changed in billing.ts is money code.
+  for (const area of mutationAreasOfLine(path.replace(/\.[^./]+$/u, ""))) risky.add(area);
+  if (file.addedText !== undefined) for (const line of file.addedText.slice(0, MUTATION_ADDED_TEXT_MAX).split("\n")) for (const area of mutationAreasOfLine(line)) risky.add(area);
+}
+
+/** Whether the change adds new logic with few new test assertions: enough added code lines outside tests, and fewer than one new assertion for every `MUTATION_LINES_PER_ASSERTION` of them. */
+function newLogicFewTests(files: readonly MutationChangeFile[]): boolean {
+  const lines = files.filter((file) => !isMutationTestPath(file.path) && isMutationCodePath(file.path)).reduce((sum, file) => sum + file.addedCodeLines, 0);
+  const assertions = files.filter((file) => isMutationTestPath(file.path)).reduce((sum, file) => sum + file.addedAssertions, 0);
+  return lines >= MUTATION_NEW_LOGIC_MIN_LINES && assertions * MUTATION_LINES_PER_ASSERTION < lines;
+}
+
 /** When the check runs. Pure: the setting, the change's own facts and what budget is left decide it; no model text does. */
 export function decideMutationCheck(input: MutationDecisionInput): MutationDecision {
   if (input.setting === "off") return { run: false, reason: "off", sentence: MUTATION_WORDS.off };
   const triggers: MutationTrigger[] = [];
-  const areas = new Set<MutationArea>();
   if (input.setting === "always") triggers.push("always");
-  const sourceFiles = input.files.filter((file) => !isMutationTestPath(file.path));
-  // A risky area: a sensitive path, or identifiers and added lines that name one. Only code that is not a test counts (a test of billing is not billing code).
+  // A risky area: only code that is not a test counts (a test of billing is not billing code).
   const risky = new Set<MutationArea>();
-  for (const file of sourceFiles) {
-    if (isMutationSensitivePath(file.path)) {
-      const words = mutationWordsOf(normalizedPath(file.path));
-      for (const [area, set] of AREA_WORDS) if (words.some((word) => set.has(word))) risky.add(area);
-      if (/(^|\/)migrations(\/|$)|\.sql$/u.test(normalizedPath(file.path))) risky.add("migrations");
-      if (risky.size === 0) risky.add("security");
-    }
-    // Only the lines of a code file name a risky area (a document that explains the login is not the login).
-    if (file.addedText !== undefined && isMutationCodePath(file.path)) for (const line of file.addedText.slice(0, MUTATION_ADDED_TEXT_MAX).split("\n")) for (const area of mutationAreasOfLine(line)) risky.add(area);
-  }
-  if (risky.size > 0) { triggers.push("risky_area"); for (const area of risky) areas.add(area); }
+  for (const file of input.files) if (!isMutationTestPath(file.path)) riskyAreasOfFile(file, risky);
+  if (risky.size > 0) triggers.push("risky_area");
   if (input.ratedHighRisk === true) triggers.push("rated_high_risk");
-  const lines = sourceFiles.filter((file) => isMutationCodePath(file.path)).reduce((sum, file) => sum + file.addedCodeLines, 0);
-  const assertions = input.files.filter((file) => isMutationTestPath(file.path)).reduce((sum, file) => sum + file.addedAssertions, 0);
-  if (lines >= MUTATION_NEW_LOGIC_MIN_LINES && assertions * MUTATION_LINES_PER_ASSERTION < lines) triggers.push("new_logic_few_tests");
+  if (newLogicFewTests(input.files)) triggers.push("new_logic_few_tests");
   if (triggers.length === 0) return { run: false, reason: "low_risk", sentence: MUTATION_WORDS.lowRisk };
   if (mutationBudgetShort(input.budget)) return { run: false, reason: "no_budget", sentence: MUTATION_WORDS.noBudget };
-  return { run: true, triggers, areas: [...areas] };
+  return { run: true, triggers, areas: [...risky] };
 }
 
 // ---- what the broker sends the worker

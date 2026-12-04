@@ -46,21 +46,25 @@ export function createAutoMutationHook(deps: AutoMutationHookDeps): AutoMutation
     kept = { candidate, body: { status: "ran", sentence: mutationRanSentence(result.caught, result.counted), triggers, caught: result.caught, counted: result.counted, survivors, extraTurn: turnGiven } };
     return survivors;
   };
+  /** Whether this round runs: the first time, the decision; after the extra turn, only whether time is left (the first run's result stands otherwise, with the extra turn noted). */
+  const mayRun = async (candidate: string | undefined, timeLeftMs: number): Promise<boolean> => {
+    if (turnGiven) {
+      if (!mutationBudgetShort({ timeLeftMs })) return true;
+      if (kept !== undefined) kept = { candidate, body: { ...kept.body, extraTurn: true } };
+      return false;
+    }
+    const decision = decideMutationCheck({
+      setting: deps.payload.setting, files: await deps.readFacts(), ratedHighRisk: deps.payload.ratedHighRisk === true,
+      budget: { remainingUsd: deps.payload.remainingUsd, expectedExtraUsd: deps.payload.expectedExtraUsd, timeLeftMs },
+    });
+    if (!decision.run) { skipped(candidate, decision.sentence); return false; }
+    triggers = decision.triggers;
+    return true;
+  };
   return {
     async afterChecks({ candidate, timeLeftMs }) {
       try {
-        if (!turnGiven) {
-          const decision = decideMutationCheck({
-            setting: deps.payload.setting, files: await deps.readFacts(), ratedHighRisk: deps.payload.ratedHighRisk === true,
-            budget: { remainingUsd: deps.payload.remainingUsd, expectedExtraUsd: deps.payload.expectedExtraUsd, timeLeftMs },
-          });
-          if (!decision.run) { skipped(candidate, decision.sentence); return undefined; }
-          triggers = decision.triggers;
-        } else if (mutationBudgetShort({ timeLeftMs })) {
-          // No time for the second run: the first run's result stands, with the extra turn noted.
-          if (kept !== undefined) kept = { candidate, body: { ...kept.body, extraTurn: true } };
-          return undefined;
-        }
+        if (!(await mayRun(candidate, timeLeftMs))) return undefined;
         const result = await deps.run(Math.max(MUTATION_AUTO_MIN_MS, timeLeftMs));
         const survivors = keep(candidate, result);
         if (!turnGiven && survivors.length > 0) {
