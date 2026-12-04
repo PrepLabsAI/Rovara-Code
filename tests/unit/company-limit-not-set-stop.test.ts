@@ -29,7 +29,7 @@ async function runCall(reply: () => Response, options: { api?: "anthropic-messag
     ? await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, { ...counted, environment: { AGENTX_ANTHROPIC_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:123456789012:secret:agentx/test/anthropic-AbCdEf" }, readSecret: async () => `not-a-real-key-${"0".repeat(40)}` })
     : await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, { ...counted, proxy: { baseUrl: "https://gateway.example", apiKey: "one-task-token", route: { alias: MODEL, api: options.api ?? "anthropic-messages", catalog: MODEL },
       // The run is on Rovara AI (an Anthropic model is sent a 5xx again only when the quote says so: a missing quote is one send).
-      gatewayPricing: async () => ({ rateQuote: { source: { kind: "rovara_ai" } } }) as never } });
+      gatewayPricing: async () => ({ rateQuote: { source: { kind: "rovara_ai", id: "rovara-ai", provider: "bedrock" } }, runPrice: { sourceId: "rovara-ai", provider: "bedrock" } }) as never } });
   const model = options.route === false ? runtime.getModel("anthropic", MODEL)! : runtime.getModel("rovara-route", MODEL)!;
   const message = await runtime.completeSimple(model, context, options.providerRetries === undefined ? undefined : { maxRetries: options.providerRetries, maxRetryDelayMs: 0 });
   return { message, calls: () => calls };

@@ -18,14 +18,22 @@ const ok = () => new Response(sse([
 ]), { headers: { "Content-Type": "text/event-stream" } });
 const refused = (status: number) => Response.json({ error: { type: status === 502 ? "provider_error" : "api_error", message: "provider unavailable" } }, { status });
 
-async function call(replies: Array<() => Response>, source: "company_key" | "rovara_ai" | "unknown" = "rovara_ai", abort?: AbortSignal, watchMints?: (count: () => number) => void) {
+/** What the run's model access states: the quote's source and the signed run price beside it (only the fields the retry rule reads; the rest of each is not needed here). */
+type Stated = { rateQuote?: { source: { kind: string; id?: string; provider?: string } }; runPrice?: { sourceId: string; provider: string } };
+const stated = (kind: string, provider: string, grant: { sourceId?: string; provider?: string } | false = {}): Stated => ({
+  rateQuote: { source: { kind, id: "source-1", provider } },
+  ...(grant === false ? {} : { runPrice: { sourceId: grant.sourceId ?? "source-1", provider: grant.provider ?? provider } }),
+});
+const SOURCES: Record<"company_key" | "rovara_ai" | "unknown", Stated> = { rovara_ai: stated("rovara_ai", "bedrock"), company_key: stated("company_key", "anthropic"), unknown: {} };
+
+async function call(replies: Array<() => Response>, source: "company_key" | "rovara_ai" | "unknown" | Stated = "rovara_ai", abort?: AbortSignal, watchMints?: (count: () => number) => void) {
   let calls = 0;
   let mints = 0;
   watchMints?.(() => mints);
   const transport = vi.fn(async () => { const reply = replies[Math.min(calls, replies.length - 1)]!; calls += 1; return reply(); }) as unknown as typeof fetch;
   const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, {
     fetch: transport, onUsage: () => undefined,
-    proxy: { baseUrl: "https://gateway.example", apiKey: async () => { mints += 1; return "one-task-token"; }, route: { alias: MODEL, api: "anthropic-messages", catalog: MODEL }, gatewayPricing: async () => (source === "unknown" ? {} : { rateQuote: { source: { kind: source } } }) as never },
+    proxy: { baseUrl: "https://gateway.example", apiKey: async () => { mints += 1; return "one-task-token"; }, route: { alias: MODEL, api: "anthropic-messages", catalog: MODEL }, gatewayPricing: async () => (typeof source === "string" ? SOURCES[source] : source) as never },
   });
   const message = await runtime.completeSimple(runtime.getModel("rovara-route", MODEL)!, context, abort === undefined ? undefined : { signal: abort });
   return { message, calls: () => calls, mints: () => mints };
@@ -85,6 +93,25 @@ describe("nothing else is sent again", () => {
     const { message, calls } = await call([() => refused(502), ok], "unknown");
     expect(calls()).toBe(1);
     expect(message.stopReason).toBe("error");
+  });
+
+  it.each([
+    ["a company's own OpenAI key", 2, stated("company_key", "openai")],
+    ["a company's own OpenRouter key", 2, stated("company_key", "openrouter")],
+    ["a company's own Bedrock connection", 2, stated("company_key", "bedrock")],
+    // An endpoint is quoted under its catalog model's provider: one quoted "anthropic" cannot be told apart from an own Anthropic key.
+    ["a company key quoted under \"anthropic\" (an own or install Anthropic key, or an endpoint that stands for one)", 1, stated("company_key", "anthropic")],
+    ["a company key of a provider the rule does not know", 1, stated("company_key", "gemini")],
+    // Only a signed run price pins every call to the quoted source; without one a saved fallback could put the call on the company's own Anthropic key.
+    ["Rovara AI with no signed run price", 1, stated("rovara_ai", "bedrock", false)],
+    ["an OpenAI key with no signed run price", 1, stated("company_key", "openai", false)],
+    ["Rovara AI with a run price for another source", 1, stated("rovara_ai", "bedrock", { sourceId: "source-2" })],
+    ["an OpenAI key with a run price for another provider", 1, stated("company_key", "openai", { provider: "anthropic" })],
+    ["a quote with no source id", 1, { rateQuote: { source: { kind: "rovara_ai", provider: "bedrock" } }, runPrice: { sourceId: "source-1", provider: "bedrock" } }],
+  ] as Array<[string, number, Stated]>)("who pays decides, not the model's name: %s gets %i send(s) for a 5xx then an answer", async (_name, sends, pricing) => {
+    const { message, calls } = await call([() => refused(502), ok], pricing);
+    expect(calls()).toBe(sends);
+    expect(message.stopReason).toBe(sends === 2 ? "stop" : "error");
   });
 
   it("an answer that began and then broke is not sent again, and its partial text reaches the caller once", async () => {

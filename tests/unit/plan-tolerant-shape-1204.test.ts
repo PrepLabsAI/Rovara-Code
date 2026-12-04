@@ -127,6 +127,15 @@ describe("the checks part: a spelling of a field never lets in a field the rules
     for (const arg of [1.1, 1e21, Number("12345678901234567890"), 0.5]) expect(refusedBy({ ...BODY, checks: { checks: [{ ...COMMAND_CHECK, args: ["--v", arg] }] } }), String(arg)).toMatchObject({ ok: false });
     expect(refusedBy({ ...BODY, checks: { checks: [{ ...COMMAND_CHECK, args: ["--n", -3, 0] }] } })).toMatchObject({ ok: true });
   });
+
+  it("a whole number written another way (1.0, 1e3, 10E1, -0) is not turned into text: its value is whole, but the text typed was not the number's own text", () => {
+    const written = (arg: string): string => answerOf({ ...BODY, checks: { checks: [{ ...COMMAND_CHECK, args: ["--n", "ARG"] }] } }).replace('"ARG"', arg);
+    for (const arg of ["1.0", "1e3", "10E1", "-0", "3.000"]) expect(parsePlanDocument(written(arg), worker).ok, arg).toBe(false);
+    for (const arg of ["3", "-3", "0", "1000"]) expect(parsePlanDocument(written(arg), worker).ok, arg).toBe(true);
+    // The CI checks are added beside the planner's own, read the same way: a check whose argument was 1e3 is kept as written, never rewritten to "1000".
+    const ci = withCiChecks(written("1e3"), [{ label: "Unit tests", cwd: "repo", executable: "npm", args: ["test"] }]);
+    expect(ci).not.toContain('"1000"');
+  });
 });
 
 describe("the browser and API checks part: harmless shapes are read", () => {

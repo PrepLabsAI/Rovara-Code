@@ -14,7 +14,7 @@ import type { E2EFeaturePlanIntent } from "./e2e-node.js";
 import { NoChangeNeededSchema, type NoChangeNeeded } from "./rovara-code.js";
 import { PlanSetupChangesSchema, SETUP_CHANGE_AGENT_WORDS, SETUP_CHANGE_CARD_WORDS, setupChangeLines, type PlanSetupChanges } from "./plan-setup-changes.js";
 import { ExpectedTestChangeSchema, EXPECTED_TEST_CHANGES_MAX, type ExpectedTestChange } from "./test-changes.js";
-import { tolerantPlanObject } from "./plan-tolerant-shape.js";
+import { parsePlanJson, tolerantPlanObject } from "./plan-tolerant-shape.js";
 
 /** The info string of the fenced block that holds a plan document. */
 export const PLAN_DOCUMENT_INFO_STRING = "agentx-plan";
@@ -537,7 +537,7 @@ export function parsePlanDocument(answer: string, input: PlanReadInput): PlanPar
 function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   let written: unknown;
   try {
-    written = JSON.parse(block);
+    written = parsePlanJson(block);
   } catch {
     return { ok: false, errors: [`The ${PLAN_DOCUMENT_INFO_STRING} block is not valid JSON.`] };
   }
@@ -709,7 +709,7 @@ export function planAnswerProposesChecks(answer: string): boolean {
   const block = lastPlanBlock(answer);
   if (typeof block !== "string") return false;
   try {
-    const json: unknown = JSON.parse(block);
+    const json: unknown = parsePlanJson(block);
     const checks = isRecord(json) ? tolerantPlanObject(json)["checks"] : undefined;
     return isRecord(checks) && Array.isArray(checks["checks"]) && checks["checks"].length > 0;
   } catch {
@@ -731,7 +731,7 @@ export function withCiChecks(answer: string, ci: readonly CiCheckInput[]): strin
   if (typeof block !== "string") return answer;
   let json: unknown;
   try {
-    json = JSON.parse(block);
+    json = parsePlanJson(block);
   } catch {
     return answer;
   }

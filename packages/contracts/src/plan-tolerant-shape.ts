@@ -13,6 +13,25 @@ const E2E_KEYS = ["schemaVersion", "requestedTargetIds", "portableOperationRefs"
 const SCENARIO_KEYS = ["scenarioId", "requirementId", "requestedTargetIds", "required", "accountProfileId", "minimumEvidence", "requiredRealComponentIds", "steps", "assertions"] as const;
 const FILE_CHECK_KINDS = ["file-contains", "file-not-contains"] as const;
 
+/** For each list read by `parsePlanJson`, the places that hold a whole number whose JSON text is exactly that number's own text (`3`, never `3.0`, `3e0` or `-0`). */
+const WHOLE_NUMBERS_AS_WRITTEN = new WeakMap<object, Set<string>>();
+const writtenAsWholeNumber = (list: readonly unknown[], index: number): boolean => WHOLE_NUMBERS_AS_WRITTEN.get(list)?.has(String(index)) === true;
+
+/**
+ * A plan block's JSON, read as `JSON.parse` reads it, and noting which numbers in a list were written as plain whole numbers. Only those become text in a check's arguments (`normalizeCheck`): a number's value alone does not say how it was
+ * written (1.0 and 1 are the same value), and an argument must be the text that was typed. An object not read here has nothing noted, so no number in it becomes text.
+ */
+export function parsePlanJson(block: string): unknown {
+  return JSON.parse(block, function note(this: unknown, key: string, value: unknown, context?: { source?: string }): unknown {
+    if (Array.isArray(this) && typeof value === "number" && Number.isSafeInteger(value) && context?.source === String(value)) {
+      const places = WHOLE_NUMBERS_AS_WRITTEN.get(this) ?? new Set<string>();
+      places.add(key);
+      WHOLE_NUMBERS_AS_WRITTEN.set(this, places);
+    }
+    return value;
+  });
+}
+
 const compact = (key: string): string => key.toLowerCase().replace(/[_\-\s]/gu, "");
 
 /** The object with each key that is a spelling of an allowed key (snake_case, kebab-case, other capitals) under that key, when it is the one spelling and the allowed key is not there already. */
@@ -50,8 +69,8 @@ function normalizeCheck(raw: unknown): unknown {
   if (typeof check["expectOnBase"] === "string" && ["pass", "fail"].includes(check["expectOnBase"].trim().toLowerCase())) check["expectOnBase"] = check["expectOnBase"].trim().toLowerCase();
   // No `kind`: a command check. No arguments written means none; arguments written as one string are NOT split (a script is one argument, and where to cut is a guess).
   if (check["kind"] === undefined && typeof check["executable"] === "string" && check["args"] === undefined) check["args"] = [];
-  // A whole number written as an argument is the text it was written as; one with a fraction or an exponent (1.10 is 1.1 once read, 1e21 is not what was typed) could be several texts, so it stays a number and is refused.
-  if (Array.isArray(check["args"])) check["args"] = (check["args"] as unknown[]).map((arg) => (typeof arg === "number" && Number.isSafeInteger(arg) && !Object.is(arg, -0) ? String(arg) : arg));
+  // A whole number written as an argument is the text it was written as, and only when its text is known to be exactly that (`parsePlanJson`): 1.0, 1e3, 1.10 or -0 read as numbers whose text is not what was typed, so they stay numbers and are refused.
+  if (Array.isArray(check["args"])) { const args = check["args"] as unknown[]; check["args"] = args.map((arg, index) => (typeof arg === "number" && writtenAsWholeNumber(args, index) ? String(arg) : arg)); }
   // A check that names no claim proves none (the same shape the CI checks are added in).
   check["proves"] = check["proves"] === undefined ? [] : idsOf(check["proves"]);
   return defined(check);
