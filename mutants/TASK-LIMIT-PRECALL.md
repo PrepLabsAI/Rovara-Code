@@ -26,4 +26,6 @@ The comparison above runs only when a run starts. The guard that checks before E
 | G5 `check`, the output bound | `Math.min(NEXT_CALL_MAX_OUTPUT_TOKENS, call.maxTokens ?? Infinity)` becomes 0 | "a request that asks for fewer output tokens than the cap is bounded at what it asks" and the boundary test | 12 of 12 pass |
 | G6 `check`, the scope | `limit.project ? "project_task" : "task"` becomes always `"task"` | the project-limit stop (typed figures with `project_task`) and the message test | 12 of 12 pass |
 
-Not covered by a mutant: a limit that cannot be read, or a rate that is not a number, never stops a call (the broker's run-start and post-booking checks stay as the backstop); that is pinned by "a limit that cannot be read" in the same file.
+Not covered by a mutant: a limit that cannot be read never stops a call (the broker's run-start and post-booking checks stay as the backstop); that is pinned by "a limit that cannot be read" in the same file.
+
+Review follow-up (m2): rates that are not known now bound a call at $1 (`UNKNOWN_RATES_CALL_MICROS`) instead of skipping the check; the dearest long-context band, the request's own size and a floor of the first answer plus this runtime's own calls were added. Each was mutated alone (bound back to 0, base rates only, size dropped, floor dropped, cost rounded to nearest) and each mutant fails one test in `tests/unit/task-limit-percall.test.ts`; restored: 17 of 17 pass.

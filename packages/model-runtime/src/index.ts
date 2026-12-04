@@ -575,7 +575,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       // DEC 243c: a routed model may be served through Converse, which refuses tool calls and results without declared tools. Such a call is refused here, before a key is asked for or anything is sent.
       if (route !== undefined && toolBlocksWithoutTools(context)) throw new ToolDeclarationsMissing();
       // LIMIT-001: before a key is asked for or anything is sent, a call that could carry the task past its limit is refused with the limit's own stop (a limit smaller than one call makes no call).
-      await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens });
+      await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens, context });
       if (plan?.fallback?.reason !== undefined) return await fallBack(plan.fallback, plan.fallback.reason);
       // A ChatGPT task's token is asked for each time, so a refreshed one replaces an expiring one. A token the
       // control plane will not give (the connection was revoked) sends the request to the fallback.

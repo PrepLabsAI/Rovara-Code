@@ -10,6 +10,7 @@ import { createHostedLedger, hostedTaskLimitFigures, type HostedAdmissionSetting
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMPANY_A_ID, COMPANY_B_ID } from "../../packages/testing/src/isolation/two-company.js";
 import { CallLimitGuard, budgetExhaustedFromMarker, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { UNKNOWN_RATES_CALL_MICROS, requestTokensOf } from "../../packages/model-runtime/src/call-limit.js";
 import { lazyModelProxy, modelAccessSource } from "../../packages/worker/src/model-access.js";
 import { parseModelAccess } from "../../packages/worker/src/cx-c/model-access-response.js";
 
@@ -159,9 +160,49 @@ describe("the guard's own count", () => {
     await expect(guard(150_000).check({ rates, maxTokens: 100 })).resolves.toBeUndefined();
     await expect(guard(70_000).check({ rates, maxTokens: 100 })).rejects.toThrow();
   });
-  it("a limit that cannot be read, or a rate that is not a number, never stops a call (the backstop holds)", async () => {
+  it("a limit that cannot be read never stops a call (the backstop holds)", async () => {
     await expect(new CallLimitGuard(async () => { throw new Error("down"); }).check({ rates })).resolves.toBeUndefined();
     await expect(new CallLimitGuard(async () => undefined).check({ rates })).resolves.toBeUndefined();
-    await expect(new CallLimitGuard(async () => ({ capMicros: 0, spentMicros: 0, project: true })).check({ rates: { ...rates, output: Number.NaN } })).resolves.toBeUndefined();
+  });
+  it("rates that are not known fail safe: the call is bounded at $1, never at nothing (a limit below that makes no call)", async () => {
+    const guard = (cap: number) => new CallLimitGuard(async () => ({ capMicros: cap, spentMicros: 0, project: true }));
+    for (const unknown of [{ ...rates, output: Number.NaN }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, { ...rates, input: -1 }]) {
+      await expect(guard(10_000).check({ rates: unknown }), JSON.stringify(unknown)).rejects.toThrow();
+      await expect(guard(UNKNOWN_RATES_CALL_MICROS - 1).check({ rates: unknown })).rejects.toThrow();
+      await expect(guard(UNKNOWN_RATES_CALL_MICROS).check({ rates: unknown })).resolves.toBeUndefined();
+    }
+  });
+  it("a long-context band's dearer rates bound the call (the base rates alone would be low)", async () => {
+    // Base: 21,024 x $3.75 + 8,192 x $15 = 20 cents. The band above 200,000 tokens: 21,024 x $7.50 + 8,192 x $22.50 = 35 cents.
+    const banded = { ...rates, tiers: [{ input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5, inputTokensAbove: 200_000 }] };
+    const guard = () => new CallLimitGuard(async () => ({ capMicros: 300_000, spentMicros: 0, project: false }));
+    await expect(guard().check({ rates })).resolves.toBeUndefined();
+    await expect(guard().check({ rates: banded })).rejects.toThrow();
+  });
+  it("the request's own size counts: a first call with a large context is bounded at that context, not at the default 20,000 tokens", async () => {
+    const guard = () => new CallLimitGuard(async () => ({ capMicros: 300_000, spentMicros: 0, project: false }));
+    expect(requestTokensOf({ messages: [{ role: "user", content: "x".repeat(299_990) }] })).toBeGreaterThan(100_000);
+    await expect(guard().check({ rates, context: plain })).resolves.toBeUndefined();
+    // About 100,000 tokens x $3.75 = 37.5 cents of input alone.
+    await expect(guard().check({ rates, context: { messages: [{ role: "user", content: "x".repeat(300_000), timestamp: 1 }] } })).rejects.toThrow();
+    // An image is counted at a fixed size, not at its base64 length.
+    expect(requestTokensOf({ messages: [{ role: "user", content: [{ type: "image", data: "A".repeat(3_000_000), mimeType: "image/png" }] }] })).toBeLessThan(2_000);
+  });
+  it("a fresh answer whose booking lags never forgets this runtime's own calls (the task has spent at least the first answer plus them)", async () => {
+    let limit = { capMicros: 500_000, spentMicros: 0, project: true };
+    const guard = new CallLimitGuard(async () => limit);
+    await guard.check({ rates });
+    guard.observe(usage);
+    // The renewed key's answer says $0 spent: the $0.18 call was not booked yet. Counting from $0 would let 180,000 + 270,000 + ... through; the floor keeps $0.18.
+    limit = { capMicros: 500_000, spentMicros: 0, project: true };
+    guard.observe({ ...usage, cost: { total: 0.06 } });
+    await expect(guard.check({ rates })).rejects.toThrow();
+  });
+  it("a call's cost is counted rounded UP to the micro-dollar, never down", async () => {
+    const guard = new CallLimitGuard(async () => ({ capMicros: 10_000_000, spentMicros: 0, project: false }));
+    await guard.check({ rates });
+    guard.observe({ input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0.0000001 } });
+    await expect(new CallLimitGuard(async () => ({ capMicros: 250_000, spentMicros: 0, project: false })).check({ rates: { ...rates, cacheWrite: 6 } })).resolves.toBeUndefined();
+    expect((guard as unknown as { own: number }).own).toBe(1);
   });
 });
