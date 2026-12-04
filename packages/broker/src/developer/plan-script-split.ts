@@ -19,6 +19,7 @@ const PAIRS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 /** Whether the brackets of script text close and its strings end, reading strings, comments and (in awk and node) regular expressions as text. */
 function closes(text: string, language: Language): boolean {
   const stack: string[] = [];
+  /** The string or regular expression being read: its closing delimiter (three quotes for a python triple-quoted string). */
   let open: string | undefined;
   let inClass = false;
   let previous = "";
@@ -29,9 +30,11 @@ function closes(text: string, language: Language): boolean {
       // In a regular expression a `/` inside a character class (`/[/]/`) does not end it.
       else if (open === "/" && char === "[") inClass = true;
       else if (open === "/" && char === "]") inClass = false;
-      else if (char === open && !(open === "/" && inClass)) { open = undefined; inClass = false; previous = char; }
+      else if (text.startsWith(open, index) && !(open === "/" && inClass)) { index += open.length - 1; open = undefined; inClass = false; previous = char; }
       continue;
     }
+    // A python triple-quoted string ends only at the same three quotes, so a lone quote inside it (`'''it's'''`) is text.
+    if (language === "python" && DELIMITERS.python.includes(char) && text.startsWith(char.repeat(3), index)) { open = char.repeat(3); index += 2; continue; }
     if (DELIMITERS[language].includes(char)) { open = char; continue; }
     if (char === "#" && language !== "node") { const end = text.indexOf("\n", index); index = end < 0 ? text.length : end; continue; }
     if (char === "/" && language !== "python") {

@@ -2,8 +2,8 @@
 // joins the arguments with spaces loses where one argument ends (`python3 -c import os` looks like three arguments, and in a shell it is a syntax error), so every place that shows a check as text writes it this way:
 // an argument made only of safe characters stays as it is and any other is put in single quotes, the form a shell reads back as exactly the same arguments.
 
-/** The characters an argument may hold and need no quotes in a shell. */
-const SAFE_ARGUMENT = /^[A-Za-z0-9_@%+=:,./-]+$/u;
+/** The characters an argument may hold and need no quotes in a shell. A leading `=` is quoted: zsh expands `=word` to the path of the program `word`. */
+const SAFE_ARGUMENT = /^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/u;
 
 /** One argument as a shell reads it back unchanged: as written when it is plain, otherwise in single quotes (a single quote inside becomes `'\''`). An empty argument is `''`. */
 export function shellQuoteArgument(argument: string): string {

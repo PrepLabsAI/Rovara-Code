@@ -30,6 +30,8 @@ describe("a check is shown as one shell line, every argument quoted", () => {
     expect(shellQuoteArgument("import sys; sys.exit(0)")).toBe("'import sys; sys.exit(0)'");
     expect(shellQuoteArgument("END{exit NR==1?0:1}")).toBe("'END{exit NR==1?0:1}'");
     expect(shellQuoteArgument("")).toBe("''");
+    expect(shellQuoteArgument("=ls")).toBe("'=ls'");
+    expect(shellQuoteArgument("x=1")).toBe("x=1");
     expect(shellQuoteArgument("it's")).toBe("'it'\\''s'");
   });
 
