@@ -1,5 +1,6 @@
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { DigestSchema } from "./workflow-dependencies.js";
+import { testStrengthKept } from "./mutation-auto.js";
 import {
   ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
 } from "./rovara-code.js";
@@ -898,10 +899,11 @@ export function recordWorkflowVerification(
   // Every failed check could not run: coding again would not help, so the owner is told that, not "checks failed".
   const allBroken = failedResults.length > 0 && failedResults.every(workflowCheckResultBroken);
   const candidateChanged = current.candidate?.digest !== candidate.digest;
-  const { blockReason: _priorBlockReason, regressedChecks: _priorRegressions, flakyOnChange: _priorFlaky, ...withoutBlockReason } = current;
+  const { blockReason: _priorBlockReason, regressedChecks: _priorRegressions, flakyOnChange: _priorFlaky, testStrength: _priorStrength, ...withoutBlockReason } = current;
   void _priorBlockReason;
   void _priorRegressions;
   void _priorFlaky;
+  void _priorStrength;
   const { qualifiedRound: _priorQualifiedRound, ...unqualifiedE2E } = current.e2e ?? {};
   void _priorQualifiedRound;
   // A program places the workflow: on its check step (or the build's own step) while the checks stand, and past that
@@ -924,6 +926,8 @@ export function recordWorkflowVerification(
     verification: checks.data,
     // TE-C6: the fact only goes with a verification that passed (it is why a check counted as passed), and it names the code it is for.
     ...(!passed || input.flakyOnChange === undefined || input.flakyOnChange.count < 1 ? {} : { flakyOnChange: { candidateDigest: candidate.digest, count: input.flakyOnChange.count, ids: [...input.flakyOnChange.ids] } }),
+    // "Test strength" is a fact about one code: a rerun of the checks on the same code keeps it, other code drops it.
+    ...testStrengthKept(current.testStrength, candidateChanged),
     ...(current.e2e === undefined ? {} : { e2e: { ...unqualifiedE2E, ...(e2eRequired && passed && e2eQualified && e2eQualification !== undefined ? { qualifiedRound: e2eQualification } : {}) } }),
     // A new candidate invalidates every prior review report.
     reviews: candidateChanged ? [] : current.reviews ?? [],

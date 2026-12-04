@@ -16,6 +16,7 @@ import {
   blockingFindings, change, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
   flakyHoldFactOf, branchConflictStopMessage,
 } from "@agentx/contracts";
+import { testStrengthFact } from "./mutation-check.js";
 import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict-progress.js";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { recordCatch, recordCodeChanged } from "../decisions/change-tier.js";
@@ -310,6 +311,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       ...(e2eQualification === undefined ? {} : { e2eQualification }),
       ...(flakyFact === undefined ? {} : { flakyOnChange: flakyFact }),
     });
+    // "Test strength": what the worker's automatic mutation check did for exactly this code (informational: the verdict above never reads it).
+    next = { ...next, ...testStrengthFact(mode, reported, candidate.digest) };
     // The verdict is a recorded pass of this round's browser checks (not merely a round that passed before something else stopped the step).
     passedRound = e2eQualification !== undefined;
     // Other code than the task held before: every review that already ran has seen code change after it (the catch counters' third number).

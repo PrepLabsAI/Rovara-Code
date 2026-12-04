@@ -5,7 +5,7 @@ import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
-import { errorBody, developerTaskPolicy } from "@agentx/contracts";
+import { errorBody, developerTaskPolicy, mutationCheckOf } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
@@ -949,7 +949,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const taskOwner = hostedTaskOwner({ membershipOf, projectGrant, people: taskPeople });
 
   // The read the start box and the plan's estimate both take (PRICING PR 10): what each stage of this company's install runs on right now, with its rates.
-  const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
+  const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (name: string) => mutationCheckOf(await inputs.codeSettings!.read(companyId, name)) }), workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
@@ -1036,6 +1036,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       autonomy: hostedAutonomy({ store: registry.require("storage"), companyId }),
       // PR-SYNC-3b: the files the project lists for regeneration, from its code settings (the company's own record).
       ...(inputs.codeSettings === undefined ? {} : { lockfileRegeneration: async (task: { project: string }) => (await inputs.codeSettings!.read(companyId, task.project)).regenerateLockfiles ?? [] }),
+      // "Test the tests": the project's setting from the same record (absent record or install: the default, Auto).
+      ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (task: { project: string }) => mutationCheckOf(await inputs.codeSettings!.read(companyId, task.project)) }),
       // DEC 254zm: a starting task pins the project's newest usable approved test environment (the company's own records), as on a laptop.
       testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
@@ -1223,7 +1225,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         };
         return {
           origin: inputs.origin,
-          startEstimates: (project) => hostedPreviewContext({ store: runtime.flow.deps.store, companyId: runtime.companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: runtime.flow.deps.store, companyId: runtime.companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } }),
+          startEstimates: (project) => hostedPreviewContext({ store: runtime.flow.deps.store, companyId: runtime.companyId, project, now, rateQuote: previewRates, ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (name: string) => mutationCheckOf(await inputs.codeSettings!.read(runtime.companyId, name)) }), workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: runtime.flow.deps.store, companyId: runtime.companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } }),
           sessionCapSeconds: hostedSessionCapSeconds(),
           scriptTokens: {}, ...(attention === undefined ? {} : { unsubscribeKey: attention.unsubscribeKey }),
           ...(modelChoices.choiceFor(runtime.companyId) === undefined ? {} : { modelChoice: modelChoices.choiceFor(runtime.companyId)! }),

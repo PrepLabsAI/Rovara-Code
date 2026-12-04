@@ -10,6 +10,7 @@ import { NO_CODE_CHANGED_REASON, NoChangeFindingsSchema } from "./no-change-find
 import { CheckKindSchema } from "./evidence.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { TestIdSchema } from "./test-id.js";
+import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
 
@@ -933,6 +934,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
     count: z.number().int().min(1).max(100_000_000),
     ids: z.array(TestIdSchema).max(FLAKY_ON_RERUN_MAX),
   }).strict().refine((fact) => fact.count >= fact.ids.length, "the count is at least the ids listed").optional(),
+  /**
+   * "Test the tests": what the automatic mutation check did for the code in `candidateDigest` (ran, was not needed, was skipped for budget, or could not run), one sentence and the planted mistakes no test noticed. Written with the
+   * verification that recorded the coding run's checks, and replaced by the next one; the pull request and the task page show it under "Test strength". Informational: it never changes a verdict. Absent otherwise.
+   */
+  testStrength: MutationCheckReportSchema.optional(),
   /**
    * A coding run that ended with no code change: the commands the agent ran, what they printed and the agent's own conclusion, redacted and bounded (`NoChangeFindingsSchema`), kept while the step is
    * blocked with `noCodeChanged` and shown with it. Absent from an older worker's result and from every other block.

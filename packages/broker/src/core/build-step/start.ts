@@ -26,6 +26,7 @@ import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, 
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
+import { mutationDispatchPart } from "./mutation-check.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
@@ -248,9 +249,12 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // General fakes (slice 2): the coding run verifies with the same fakes a CHECKS round would, but only when it has checks to run.
   const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : await generalFakesOf(deps, task, workflow);
   const baselineSource = await requestImplementationBaseline(deps, task);
+  // "Test the tests" (mutation on the changed lines): its payload and the feature it needs, or nothing (mutation-check.ts).
+  const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
     ...(readiness === undefined ? {} : { readiness }),
+    ...mutation.payload,
     ...(generalFakes === undefined ? {} : { generalFakes }),
     ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }),
     ...baseOf(task, workflow),
@@ -273,6 +277,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
       ...(testPlan === undefined ? [] : testPlan.requires),
       ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE]),
       ...(baselineSource ? ["task.workflowE2EBaselineSource"] : []),
+      ...mutation.requires,
     ],
     extraActions: ["candidate-export", "candidate-build-source", "baseline-source", ...(feedback === undefined ? [] : ["feedback-approval"])],
     ...(graph === undefined || operationId === undefined ? {} : { workflowDependencies: graph.invocation, operationId }),

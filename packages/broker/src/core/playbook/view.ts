@@ -5,6 +5,7 @@
 //
 // Reviewing stages (the plan check, the review that runs the code and security reviewers, and the pull request feedback review) are not given the file's project-wide rules (`wholeAgentLayers`), so
 // those rules are left out of their instructions here too, and the stage carries a fixed note the page can show.
+import { mutationCheckItem } from "./mutation-check-item.js";
 import {
   HOW_WE_WORK_INSTRUCTION_MAX,
   HOW_WE_WORK_ITEMS_MAX,
@@ -107,6 +108,8 @@ function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
   if (step.kind === "check") {
     for (const check of environmentChecks) checked.push(project(`Required: ${clip(fit(check.label), 80)}`));
     if (definition !== undefined) for (const optional of developerTaskPolicy(definition).optionalWorkflowChecks ?? []) checked.push(project(`Optional: ${line(optional.label)}`));
+    // "Test the tests" (mutation on the changed lines): the project's setting once it has saved the code settings, Rovara's default (Auto) until then.
+    checked.push(mutationCheckItem(codeSettings, { project, rovara }));
     const capture = definition?.e2e?.capture;
     if (capture !== undefined) {
       for (const [name, on] of [["Screenshots", capture.screenshots], ["Traces", capture.traces], ["Video", capture.video], ["Downloads", capture.downloads]] as const) evidence.push(project(`${name}: ${on ? "on" : "off"}`));
