@@ -98,6 +98,7 @@ import { saveEvidenceRaw } from "./verification/evidence-raw.js";
 import { flakyRerunFileFor, flakyRerunFileOf, rerunFlaky, type ReportedFlaky } from "./verification/flaky-rerun.js";
 import { findBaselineAncestor, findBaselineAncestors } from "./verification/baseline-ancestry.js";
 import { CommandRecorder } from "./verification/recorder.js";
+import { recordPart } from "./verification/part-recorder.js";
 import {
   createTaskUsageTelemetry,
   usageForControlPlane, reviewUsageArtifactName, statsSince, createUsageCheckpointer, type UsageCheckpointer,
@@ -1231,12 +1232,14 @@ async function runTask(
           let partOutcome: TaskUsageOutcome = "SUCCEEDED";
           // Each part has its own guard: the call past its tool-call limit is refused before it runs.
           const guard = new ToolLoopGuard();
+          // The part's own recorder: the commands its session runs are the run's too (adopted when the part ends), so the final rerun of the builder's tests covers the parts.
+          const partCommands = recordPart({ partDirectory: copy.directory, repositoryDirectory: input.repositoryDirectory, rootPath: canonicalRoot, repositoryId: input.repositoryId, onDiagnostic }, recorder);
           let stoppedBy: Error | undefined;
           try {
             partSession = await createWorkspacePiSession(
               {
                 rootPath: dependencies.rootPath, workingDirectory: copy.directory, model: dependencies.model, workflowMode: "IMPLEMENT", onDiagnostic,
-                extensionFactories: [toolLoopGuardExtension(guard)],
+                extensionFactories: [toolLoopGuardExtension(guard), partCommands.extension],
                 ...(agentShell === undefined ? {} : { bashOperations: agentShell }),
                 // The part's file tools are rooted at its own folder, so it cannot edit the project repository or another part.
                 ...(fileTools !== undefined ? { fileTools: { ...fileTools, root: copy.directory } } : localShell ? { localFileTools: true } : {}),
@@ -1311,6 +1314,7 @@ async function runTask(
             throw error;
           } finally {
             unsubscribe();
+            await partCommands.finish();
             if (partSession !== undefined) {
               partSessions.delete(partSession);
               // What this part's session spent counts as the task's usage, as the main session's does (billing is by the operation's one key; this is the usage report).

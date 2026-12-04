@@ -401,12 +401,21 @@ async function autonomyLowered(deps: TaskFlowDeps, task: TaskRecord): Promise<bo
   return found.autonomy === "suggest";
 }
 
-function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks | undefined {
+const reviewRerunStatus = (status: string): "PASS" | "FAILED" | "UNKNOWN" => (status === "PASS" ? "PASS" : status === "FAILED" ? "FAILED" : "UNKNOWN");
+
+/** The rerun of the builder's own tests, as the reviewers are told it (data): each command (already redacted and cut) and PASS, FAILED or UNKNOWN. Nothing when none reran. */
+function reviewRerunOf(rerun: ReadonlyArray<{ command: string; status: string }> | undefined): NonNullable<WorkflowReviewChecks["rerun"]> | undefined {
+  const rows = (rerun ?? []).slice(0, 16).map((entry) => ({ command: entry.command.slice(0, 300), status: reviewRerunStatus(entry.status) }));
+  return rows.length === 0 ? undefined : rows;
+}
+
+export function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks | undefined {
   const verification = workflow.verification;
   if (verification === undefined) return undefined;
   if (verification.reviewOnly === true) {
     const noneReason = workflow.checkPolicy?.noneReason;
-    return { reviewOnly: true, checks: [], ...(noneReason === undefined ? {} : { noneReason }) };
+    const rerun = reviewRerunOf(verification.agentRerun);
+    return { reviewOnly: true, checks: [], ...(noneReason === undefined ? {} : { noneReason }), ...(rerun === undefined ? {} : { rerun }) };
   }
   const byId = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check]));
   const checks = verification.results.flatMap((result) => {

@@ -704,7 +704,7 @@
     "packages/contracts/src/redaction.ts": 31,
     "packages/contracts/src/request-intake.ts": 4,
     "packages/contracts/src/review-output.ts": 12,
-    "packages/contracts/src/rovara-check.ts": 11,
+    "packages/contracts/src/rovara-check.ts": 6,
     "packages/contracts/src/rovara-code-intent.ts": 11,
     "packages/contracts/src/rovara-comment.ts": 15,
     "packages/contracts/src/rovara-problem.ts": 15,
