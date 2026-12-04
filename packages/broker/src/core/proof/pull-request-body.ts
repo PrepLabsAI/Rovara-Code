@@ -282,7 +282,7 @@ export function rovaraStatusLines(workflow: WorkflowSnapshot, context: PullReque
   if (requiredReviewDidNotClear(workflow)) return ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."];
   const risk = riskShown(workflow, context);
   const linearKey = normalizeIssueKey(context.linearIssueKey);
-  const parts = proofParts(workflow, context.proof);
+  const parts = proofParts(workflow, context.proof, context.changedFiles);
   const reviewExtra = reviewModelLines(workflow, context.reviewSameModel === true).map((line) => inertLine(line, ITEM_MAX));
   const closeLine = linearKey === undefined ? undefined : linearCloseLine(linearKey);
   let lines: string[] = [];
@@ -310,7 +310,7 @@ export function rovaraStatusLines(workflow: WorkflowSnapshot, context: PullReque
 export function rovaraPullRequestVerdict(workflow: WorkflowSnapshot, context: PullRequestBodyContext, reviewLines: (listed: number) => string[]): PrVerdict {
   const extra = checksExtraLines(workflow, context, 10);
   return verdictOfLayout({
-    workflow, context, risk: riskShown(workflow, context), parts: proofParts(workflow, context.proof), reviewLines, checksExtra: extra.lines, testsAdded: extra.testsAdded,
+    workflow, context, risk: riskShown(workflow, context), parts: proofParts(workflow, context.proof, context.changedFiles), reviewLines, checksExtra: extra.lines, testsAdded: extra.testsAdded,
     reviewExtra: [], linearCloseLine: undefined, asOf: context.asOf ?? workflow.updatedAt,
   });
 }

@@ -20,6 +20,7 @@ const Index = z.object({
   taskId: z.string(), items: z.array(Item).max(PROOF_INDEX_ITEMS_MAX),
   failures: z.array(z.object({ check: z.string(), test: z.string(), cause: z.string().regex(/^(?:likely broken by a change|unknown)/u) }).strict()).min(1).max(PROOF_INDEX_FAILURES_MAX).optional(),
   failuresNotListed: z.number().int().min(1).optional(),
+  requirements: z.object({ total: z.number().int().min(0), proven: z.number().int().min(0), results: z.array(z.object({ id: z.string(), result: z.string(), basis: z.literal("file_content").optional() }).strict()) }).strict().optional(),
 }).strict();
 
 const OTHER = "org_aaaaaaaaaaaaaaaaaaaa";
@@ -84,6 +85,10 @@ describe("proofIndexOf", () => {
     // A claim's check is listed under the claim and its parents, so a criterion that is a child of claim 1 sees it; a project check proves nothing of the plan.
     expect(index.items.map((item) => item.criterionIds)).toEqual([[], [], ["1", "1.1", "1.1.1"], ["nc1"]]);
     // With no pack, the recorded results carry the same ties.
+    // G1204-100/109: the requirement counts the description's table made travel in the same strict shape, and are absent when Code has none.
+    const counted = { total: 2, proven: 1, results: [{ id: "1", result: "proven", basis: "file_content" as const }, { id: "2", result: "passed" }] };
+    expect(Index.parse(proofIndexOf("t", workflow, undefined, PLAN, counted)).requirements).toEqual(counted);
+    expect(Index.parse(proofIndexOf("t", workflow, undefined, PLAN))).not.toHaveProperty("requirements");
     expect(Index.parse(proofIndexOf("t", workflow, undefined, planOf({ "proposed-1": ["1.1.1"] }))).items.map((item) => [item.id, item.criterionIds])).toEqual([["check:0", []], ["check:1", ["1", "1.1", "1.1.1"]], ["check:2", []], ["review:code", []]]);
   });
 

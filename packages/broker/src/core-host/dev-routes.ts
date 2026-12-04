@@ -79,6 +79,7 @@ import { isProjectRulesPath, routeProjectRules } from "./project-rules-routes.js
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
+import { requirementProofOf } from "../core/build-step/requirement-proof.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
 import type { CoreHostApp } from "./app.js";
@@ -759,7 +760,9 @@ async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<Br
   const pack = await loadEvidencePack(hostedEvidenceBlobs({ blobs: ctx.target.blobs, store: ctx.target.runtime.flow.deps.store, companyId: ctx.target.runtime.companyId }), { ownerKey: record.ownerKey, workspaceId: record.workspaceId, taskId: record.taskId }, record.workflow?.candidate?.digest);
   // The APPROVED plan's `proves` ties each check to criteria; a plan that is missing, old, cannot be verified, or is a newer draft that is not approved ties none (the checks then show as "also checked").
   const view = await readTaskPlanDocument(record, textReaderOf(ctx.target.blobs), { document: "plan" }).catch(() => undefined);
-  return json(200, proofIndexOf(record.taskId, record.workflow, pack, view?.approved === true ? view.content : undefined));
+  // G1204-100/109: the requirement counts come from the description's own table, so the task page and the pull request never disagree on "proven".
+  const requirements = await requirementProofOf(ctx.target.runtime.flow.deps, record, record.workflow);
+  return json(200, proofIndexOf(record.taskId, record.workflow, pack, view?.approved === true ? view.content : undefined, requirements));
 }
 
 /**

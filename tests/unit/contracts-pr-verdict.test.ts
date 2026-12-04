@@ -146,7 +146,7 @@ describe("TEST-RESULT-HONESTY: the heading without a Testing view says what the 
     expect(v.heading).not.toContain("Checks passed");
   });
   it("no skips says the old words; a worse result keeps its own words; a Testing view is not overruled", () => {
-    expect(verdict({ testing: undefined, testResult: { skipped: 0, allSkipped: false } }).result).toBe("Checks passed");
+    expect(verdict({ testing: undefined, testResult: { skipped: 0, allSkipped: false } }).result).toBe("Rovara's checks passed");
     expect(verdict({ testing: undefined, checks: [pass("a"), { label: "b", status: "failed" }], testResult: { skipped: 3, allSkipped: true } }).result).toBe("Checks failed");
     expect(verdict({ testing: { result: "verified" }, testResult: { skipped: 3, allSkipped: true } }).result).toBe("Verified");
   });

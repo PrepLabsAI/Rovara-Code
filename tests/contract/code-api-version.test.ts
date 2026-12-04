@@ -52,6 +52,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.22": "3ed385f2242a682a03929e9c42628274b18fb56c6665436208827c909048daa0",
   // 1.23 (LIFECYCLE-NOT-ON-ENGINE; after PER-REPO-RULES' 1.22): the code PROJECT_NOT_ON_ENGINE (503), appended: an archive the company's engine would not honour is refused with it instead of the generic RUNTIME_UNAVAILABLE, so a client says "not set up yet" by the code and never by Code's sentence. No row carries a schema or `webAppOnly` for it, so only the code list changes. Code first: an older client shows its generic refusal.
   "1.23": "0d1f7f5da9eb57b4806839edac4b324447c699f7a346ae104982c35cba057f5f",
+  // 1.24 (PROOF-TRUTH, G1204-100/109): the proof index (`tasks.evidence.list`, GET /v1/dev/tasks/{taskId}/evidence) also names the optional `requirements` ({ total, proven, results: [{ id, result, basis? }] }), the requirement counts of the pull request description's own table, so the task page shows that count and never counts again with a looser rule. Optional and read tolerantly. Code first: an older client ignores it; a client that reads it says nothing more where a Code without it is live.
+  "1.24": "929bcd243b0a669aa451bd0c7e858a7ff1b544bd6dc2273fa244194ef5b52b36",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

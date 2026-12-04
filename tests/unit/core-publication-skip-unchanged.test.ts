@@ -14,14 +14,14 @@ const at = "2026-11-09T10:00:00.000Z";
  * A project of `count` repositories whose task changed the first `changed` of them: the others are exactly the commit the task started from, as the worker reports a repository
  * it left alone. The task is ready to publish.
  */
-async function world(count: number, changed: number) {
+async function world(count: number, changed: number, content?: string) {
   const names = Array.from({ length: count }, (_, index) => `repo${String(index)}`);
   const w = await host({ repositories: names });
   const task = (await readTask(w.h.deps, w.state.facts.taskId))!;
   const repos = names.map((name, index) => {
     const model = w.world.prs[index]!.model;
     const base = model.headOf("main");
-    const commit = index < changed ? model.commit("candidate", { "src/a.ts": `export const a = ${String(index + 2)};\n` }) : base;
+    const commit = index < changed ? model.commit("candidate", { "src/a.ts": content ?? `export const a = ${String(index + 2)};\n` }) : base;
     return { name, model, base, commit, tree: model.revision(commit).tree };
   });
   const candidate = createCandidateManifest(repos.map((repo) => ({ repositoryId: repo.name, commitSha: repo.commit, treeSha: repo.tree, baseCommitSha: repo.base })));
@@ -153,6 +153,16 @@ describe("the risk is judged when the last pull request is registered", () => {
     expect(body).not.toContain("Risk not judged yet");
     expect(body).not.toContain("changed files have not been read yet");
     expect(task.workflow!.risk?.level).toBe("low");
+  });
+
+  it("writes the first description with the tier just read from the diff, not the forecast the snapshot still holds (G1204-100)", async () => {
+    // The tier the diff gives carries `ai_code_touched`; the snapshot the pass started from holds only the forecast. The body is made from the tier the pass recorded, as the task page reads it.
+    const w = await world(1, 1, 'import Anthropic from "@anthropic-ai/sdk";\nexport const client = new Anthropic();\n');
+    expect((await w.publishNext()).repository).toBe("repo0");
+    const task = await w.current();
+    expect(task.workflow!.flow?.tier?.source).toBe("diff");
+    expect(task.workflow!.flow?.tier?.reasons.map((reason) => reason.code)).toContain("ai_code_touched");
+    expect(await bodyOf(w, "repo0", task.workflow!.pullRequests![0]!.number)).toContain("touches AI code");
   });
 
   it("never judges on a file list the host has not filled in yet (an empty list is asked again, not trusted)", async () => {

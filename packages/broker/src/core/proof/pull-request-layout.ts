@@ -126,7 +126,7 @@ const planRecordedOf = (workflow: WorkflowSnapshot): Pick<PrVerdictInput, "planR
 const noSetupWords = (rows: readonly TestingRow[]): string => (rows.length > 0 && rows.every((row) => row.status === "passed") ? "No special test setup was needed." : "No test setup details were recorded for this code.");
 
 /** The requirement table's rows as the verdict counts them; none when there is no table (no plan with claims, a table being updated, or no claim). */
-function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[] | undefined {
+export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[] | undefined {
   if (parts === undefined || parts.stale || parts.table.rows.length === 0) return undefined;
   return parts.table.rows.map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;

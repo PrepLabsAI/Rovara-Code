@@ -34,6 +34,11 @@ export interface ProofIndexResponse {
   failures?: ProofIndexFailure[];
   /** How many failing tests with a cause are not listed. Present with `failures` only when more than the limit exist. */
   failuresNotListed?: number;
+  /**
+   * G1204-100/109: how many of the plan's requirements are proven, counted by the description's own table (`requirementProofOf`), and each requirement's result. A client shows THIS count for "criteria proven", never its own from
+   * the items: an item that passed proves a requirement about a file, but not one about behaviour, and only the table knows which is which. Absent when Code has no table for the task (no approved plan with claims, or it could not be read).
+   */
+  requirements?: { total: number; proven: number; results: Array<{ id: string; result: string; basis?: "file_content" }> };
 }
 
 const RESULT_VERDICT: Record<string, ProofIndexVerdict> = { PASS: "pass", FAILED: "fail" };
@@ -76,7 +81,7 @@ function packResultResolver(kept: EvidencePack | undefined, recorded: ReadonlyAr
  * The proof index of one task. `pack` is the pack kept for the workflow's current candidate (the proof page's `packOf`), or undefined. `plan` is the APPROVED coding plan (or undefined): its `checks.proves` ties each check to
  * criteria.
  */
-export function proofIndexOf(taskId: string, workflow: WorkflowSnapshot | undefined, pack: EvidencePack | undefined, plan?: PlanDocument): ProofIndexResponse {
+export function proofIndexOf(taskId: string, workflow: WorkflowSnapshot | undefined, pack: EvidencePack | undefined, plan?: PlanDocument, requirements?: ProofIndexResponse["requirements"]): ProofIndexResponse {
   const items: ProofIndexItem[] = [];
   const current = workflow?.candidate?.digest;
   const criteriaOf = criteriaResolver(plan);
@@ -108,8 +113,10 @@ export function proofIndexOf(taskId: string, workflow: WorkflowSnapshot | undefi
       kind: check.tests === undefined ? "check_result" : "test_report", verdict: result === undefined ? verdict : worst(verdict, RESULT_VERDICT[result.status] ?? "unknown"), criterionIds: criteriaOf(result?.checkId ?? check.checkId),
     });
   });
-  return { taskId, items: items.slice(0, PROOF_INDEX_ITEMS_MAX), ...failureFieldsOf(kept) };
+  return { taskId, items: items.slice(0, PROOF_INDEX_ITEMS_MAX), ...failureFieldsOf(kept), ...requirementsField(requirements) };
 }
+
+const requirementsField = (requirements: ProofIndexResponse["requirements"]): Pick<ProofIndexResponse, "requirements"> => (requirements === undefined ? {} : { requirements });
 
 /** A pack for other code than the current candidate is never shown (the loader already checks it; this keeps the rule here too). */
 const keptPackOf = (pack: EvidencePack | undefined, current: string | undefined): EvidencePack | undefined => (pack !== undefined && current !== undefined && pack.candidateDigest === current ? pack : undefined);

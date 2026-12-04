@@ -89,6 +89,8 @@ export interface RovaraCheckPayload {
 }
 
 const COULD_NOT_FINISH = "Rovara could not finish";
+/** G1204-100: said above the verdict while the Check is in progress, so a verdict heading such as "Rovara's checks passed" is never read as the gate's final result. */
+export const CHECK_STILL_RUNNING_WORDS = "Still running: this is what Rovara's own checks showed so far. The result is not final.";
 /** Verdict results under which a Ready (success) Check keeps its own title: the heading would read as a failure on a green Check. */
 const VERDICT_BAD_RESULTS: ReadonlySet<string> = new Set(["code_failed", "blocked_by_environment", "checks_failed", "checks_could_not_run"]);
 const RELAXED_WORDS = "More than 10% of this project's recent pull requests were held, so this is a warning, not a hold.";
@@ -179,7 +181,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   const running = (title: string): RovaraCheckPayload => {
     if (input.stopped === true) return done("neutral", `${COULD_NOT_FINISH}: Rovara stopped following this pull request`);
     if (input.nowMs - input.firstSeenAtMs > ROVARA_CHECK_STALE_MS) return done("neutral", `${COULD_NOT_FINISH} in time (it does not block the merge)`);
-    return finish({ status: "in_progress", title, lines: [title], sections, ...(verdictLines === undefined ? {} : { verdictLines }) });
+    return finish({ status: "in_progress", title, lines: [title], sections, ...(verdictLines === undefined ? {} : { verdictLines: [CHECK_STILL_RUNNING_WORDS, ...verdictLines] }) });
   };
 
   if (input.problem !== undefined) return done("neutral", PROBLEM_TITLES[input.problem]);
