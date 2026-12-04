@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 import { scriptSplitArgumentLints } from "../../packages/broker/src/developer/plan-script-split.js";
 import { shellCommandText } from "@agentx/contracts";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+// CI runners have bash but not always zsh: the zsh half runs only where zsh is installed (the bash half always runs).
+const hasZsh = spawnSync("zsh", ["-c", "true"]).status === 0;
 const lint = (executable: string, args: string[]) => scriptSplitArgumentLints([{ executable, args }]);
 describe("script-split-argument false positives and shell round trip", () => {
   const ok: Array<[string, string[]]> = [
@@ -24,6 +26,10 @@ describe("script-split-argument false positives and shell round trip", () => {
     const line = shellCommandText({ executable: "printf", args });
     const out = execFileSync("bash", ["-c", `set -- ${line}; shift; for a; do printf '%s\\0' "$a"; done`], { encoding: "utf8" });
     expect(out.split("\0").slice(0, -1)).toEqual(args);
+  });
+  it.skipIf(!hasZsh)("roundtrip newline unicode in zsh", () => {
+    const args = ["a\nb", "héllo ✓", "'", "''", "a'b'c", "-", "~", "#x", "a=b c", "!x", "{a,b}", "=ls", "x=1"];
+    const line = shellCommandText({ executable: "printf", args });
     const out2 = execFileSync("zsh", ["-c", `set -- ${line}; shift; for a; do printf '%s\\0' "$a"; done`], { encoding: "utf8" });
     expect(out2.split("\0").slice(0, -1)).toEqual(args);
   });
