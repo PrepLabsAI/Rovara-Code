@@ -27,8 +27,8 @@ export const HOW_WE_WORK_NOTE_MAX = 200;
 /** The most unread CI steps the check stage lists. */
 export const HOW_WE_WORK_UNREAD_MAX = 20;
 
-/** What the start box and the check stage say when a project has no tests or checks Rovara can run: results are not verified automatically, and Rovara tries to find tests during the task. */
-export const HOW_WE_WORK_NO_CHECKS_WORDS = "This project has no tests or checks Rovara can run, so results won't be verified automatically. Rovara will try to find and run tests during the task.";
+/** What the start box and the check stage say when no check is set up for a project: results are not verified automatically, and during the task Rovara looks for the repo's tests, runs them, and adds tests for the change if there are none. */
+export const HOW_WE_WORK_NO_CHECKS_WORDS = "No checks are set up for this project, so Rovara can't verify results automatically. During the task it will look for the repo's tests and run them, and add tests for the change if there are none.";
 
 /** What a reviewing stage (plan check, code and security review) says about the project's rules, word for word. */
 export const HOW_WE_WORK_REVIEWER_NOTE = "Project rules apply to Understand, Plan and Build. Reviewers only follow rules written for them.";

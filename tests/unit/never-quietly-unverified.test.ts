@@ -127,7 +127,7 @@ describe("How we work's Check step: can Rovara run any check, and which CI steps
   });
 
   it("lists the CI steps it could not read, with the repository, and only those notes", () => {
-    const notes = ["A CI step in .github/workflows/ci.yml was not read: it uses shell syntax (a pipe, a variable, quotes or a redirect), which Rovara does not run.", "CI file not read: GitLab CI.", "The node reader could not finish."];
+    const notes = ["one step in .github/workflows/ci.yml was not read, because it's a shell script rather than a single command.", ".gitlab-ci.yml was not read. Rovara reads GitHub Actions files only for now.", "The node reader could not finish."];
     const coverage = checkCoverageOf(0, [scan({ notes })]);
     expect(coverage).toEqual({ runnable: false, unread: [`api: ${notes[0]}`, `api: ${notes[1]}`] });
     // Unread steps are listed even when the answer is open.
@@ -137,7 +137,7 @@ describe("How we work's Check step: can Rovara run any check, and which CI steps
   it("the stage's own schema takes the field on the check stage and nothing else is added to the contract", () => {
     const base = { id: "check", name: "Check", kind: "check", who: { model: { value: null, source: "rovara", locked: false }, thinking: { value: null, source: "rovara", locked: false }, differentCompanyFrom: { value: [], source: "rovara", locked: false } },
       knows: { instructions: [] }, may: { tools: { value: null, source: "rovara", locked: false }, readOnly: false }, checked: { items: [] }, evidence: { items: [] }, approves: { items: [] } };
-    expect(HowWeWorkStageSchema.safeParse({ ...base, checkCoverage: { runnable: false, unread: ["api: CI file not read: GitLab CI."] } }).success).toBe(true);
+    expect(HowWeWorkStageSchema.safeParse({ ...base, checkCoverage: { runnable: false, unread: ["api: .gitlab-ci.yml was not read. Rovara reads GitHub Actions files only for now."] } }).success).toBe(true);
     expect(HowWeWorkStageSchema.safeParse({ ...base, checkCoverage: { runnable: false, unread: [], extra: 1 } }).success).toBe(false);
   });
 });
@@ -150,21 +150,29 @@ describe("the free scan names every CI step it could not read", () => {
 
   it("a step that looks like a check but uses shell syntax is named, in fixed words, and a plain one is not", async () => {
     const shell = await scan({ ...manifest, ".github/workflows/ci.yml": workflow("npm test | tee out.txt") });
-    expect(shell.notes.filter(isUnreadCiNote)).toEqual(["A CI step in .github/workflows/ci.yml was not read: it uses shell syntax (a pipe, a variable, quotes or a redirect), which Rovara does not run."]);
+    expect(shell.notes.filter(isUnreadCiNote)).toEqual(["one step in .github/workflows/ci.yml was not read, because it's a shell script rather than a single command."]);
     const plain = await scan({ ...manifest, ".github/workflows/ci.yml": workflow("npm test") });
     expect(plain.notes.filter(isUnreadCiNote)).toEqual([]);
     // A shell line that is not a check (an echo) is not an unread check.
     expect((await scan({ ...manifest, ".github/workflows/ci.yml": workflow('echo "hello $USER"') })).notes.filter(isUnreadCiNote)).toEqual([]);
   });
 
+  it("names the step when its name is plain and safe to print, and leaves a name out that could hold a secret", async () => {
+    const named = (name: string) => `name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: ${name}\n        run: npm test | tee out.txt\n`;
+    expect((await scan({ ...manifest, ".github/workflows/ci.yml": named("Run unit tests") })).notes.filter(isUnreadCiNote)).toEqual(['the step "Run unit tests" in .github/workflows/ci.yml was not read, because it\'s a shell script rather than a single command.']);
+    const hidden = (await scan({ ...manifest, ".github/workflows/ci.yml": named("run with ghp_abcdefghijklmnopqrstuvwxyz0123456789") })).notes.filter(isUnreadCiNote);
+    expect(hidden).toEqual(["one step in .github/workflows/ci.yml was not read, because it's a shell script rather than a single command."]);
+    expect(JSON.stringify(hidden)).not.toContain("ghp_");
+  });
+
   it("a CI system Rovara does not read at all is named too, for each such file", async () => {
     const result = await scan({ ...manifest, ".gitlab-ci.yml": "test:\n  script: [npm test]\n", Jenkinsfile: "pipeline {}" });
-    expect(result.notes.filter(isUnreadCiNote)).toEqual(["CI file not read: GitLab CI.", "CI file not read: Jenkins."]);
+    expect(result.notes.filter(isUnreadCiNote)).toEqual([".gitlab-ci.yml was not read. Rovara reads GitHub Actions files only for now.", "Jenkinsfile was not read. Rovara reads GitHub Actions files only for now."]);
   });
 
   it("is the same for a repository the detectors know nothing about: a notice is not a language rule", async () => {
     const result = await scan({ "README.md": "hello", "main.zig": "pub fn main() void {}", ".circleci/config.yml": "version: 2.1" });
     expect(result.checks).toEqual([]);
-    expect(result.notes.filter(isUnreadCiNote)).toEqual(["CI file not read: CircleCI."]);
+    expect(result.notes.filter(isUnreadCiNote)).toEqual([".circleci/config.yml was not read. Rovara reads GitHub Actions files only for now."]);
   });
 });

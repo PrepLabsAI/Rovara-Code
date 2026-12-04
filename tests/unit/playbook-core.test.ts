@@ -232,7 +232,7 @@ describe("the Check stage says whether Rovara can run any test or check (never q
   const coverageIn = async (service: Awaited<ReturnType<typeof withScans>>) => (await service.state("web")).view.stages.find((stage) => stage.kind === "check")?.checkCoverage;
 
   it("no saved check and a repository read in full with no detector check is 'nothing Rovara can run', with its unread CI steps listed", async () => {
-    const unread = "A CI step in .github/workflows/ci.yml was not read: it uses shell syntax (a pipe, a variable, quotes or a redirect), which Rovara does not run.";
+    const unread = "one step in .github/workflows/ci.yml was not read, because it's a shell script rather than a single command.";
     expect(await coverageIn(await withScans(async () => [scanOf({ notes: [unread, "unrelated note"] })]))).toEqual({ runnable: false, unread: [`app: ${unread}`] });
   });
 
