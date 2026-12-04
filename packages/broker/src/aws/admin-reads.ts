@@ -291,7 +291,7 @@ export function timeWindow(url: URL, now: number, defaultHours: number): { since
   const until = timeParam(url, "until", now);
   const since = timeParam(url, "since", until - defaultHours * HOUR_MS);
   if (since > until) throw agentXError("CONFIG_INVALID", "since must be before until");
-  if (since < now - ADMIN_INDEX_RETENTION_DAYS * DAY_MS) throw agentXError("CONFIG_INVALID", "AgentX keeps these records 30 days; ask for at most the last 30 days");
+  if (since < now - ADMIN_INDEX_RETENTION_DAYS * DAY_MS) throw agentXError("CONFIG_INVALID", "Rovara keeps these records 30 days; ask for at most the last 30 days");
   // A7: the window itself spans at most 30 days, so a far-future `until` never walks thousands of day partitions.
   if (until - since > ADMIN_INDEX_RETENTION_DAYS * DAY_MS) throw agentXError("CONFIG_INVALID", "a window spans at most 30 days; move since or until closer together");
   return { since: new Date(since).toISOString(), until: new Date(until).toISOString() };
@@ -305,7 +305,7 @@ function projectParam(url: URL): string | undefined {
   const value = url.searchParams.get("project");
   if (value === null) return undefined;
   // Never echoed: a name that is not a project name could be long or carry markup.
-  if (!AgentXNameSchema.safeParse(value).success) throw agentXError("CONFIG_INVALID", "project must be an AgentX project name");
+  if (!AgentXNameSchema.safeParse(value).success) throw agentXError("CONFIG_INVALID", "project must be a Rovara project name");
   return value;
 }
 

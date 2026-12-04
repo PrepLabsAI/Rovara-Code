@@ -108,10 +108,10 @@ export type SetupRunEndWord = z.infer<typeof SetupRunEndWordSchema>;
  * (`SETUP_AGENT_FAILURES`); every other failed start stays "Try again". The image variable's name is written out so this module needs nothing from the worker (a worker test holds the two equal).
  */
 export const SETUP_RUN_REFUSED_MESSAGES = {
-  noModelPrice: "AgentX does not know this model's price, so it did not start the setup run",
-  noSandboxImage: "AgentX has no task sandbox image (AGENTX_SANDBOX_IMAGE), so it did not run the setup",
-  noModelProxy: "this install has no model proxy, so AgentX did not run the setup (its spending could not be counted)",
-  isolationUnavailable: "setup isolation unavailable on this worker, so AgentX did not run the setup (nothing was run); other tasks are not affected",
+  noModelPrice: "Rovara does not know this model's price, so it did not start the setup run",
+  noSandboxImage: "Rovara has no task sandbox image (AGENTX_SANDBOX_IMAGE), so it did not run the setup",
+  noModelProxy: "this install has no model proxy, so Rovara did not run the setup (its spending could not be counted)",
+  isolationUnavailable: "setup isolation unavailable on this worker, so Rovara did not run the setup (nothing was run); other tasks are not affected",
 } as const;
 export type SetupRunRefusal = keyof typeof SETUP_RUN_REFUSED_MESSAGES;
 /** Why a run that ended `infrastructure` could not go on when trying again cannot help: a company admin turned setup runs off while it ran (`company_off`, from the broker's own poll answer), or the company has no monthly AI limit (`company_limit_not_set`, `rovara_ai_not_confirmed`: the gateway's fixed stops, DEC 254zzz491; this list is plain literals because this module imports only zod, and a test holds them equal to `GATEWAY_STOPS`). Only the worker sets it. */

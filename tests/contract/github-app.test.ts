@@ -689,7 +689,7 @@ describe("GitHub App repository credentials", () => {
     it("reads at most the start of a refusal body, and reads a larger one as an unrecognised reason", async () => {
       const big = JSON.stringify({ message: "Validation Failed", errors: [{ message: "Draft pull requests are not supported in this repository.", pad: "z".repeat(40_000) }] });
       const { provider, created } = creating([refused(big)]);
-      await expect(provider.reconcilePullRequest({ ...input, draft: true })).rejects.toThrow(/HTTP 422: GitHub rejected the pull request and gave a reason AgentX does not recognise/);
+      await expect(provider.reconcilePullRequest({ ...input, draft: true })).rejects.toThrow(/HTTP 422: GitHub rejected the pull request and gave a reason Rovara does not recognise/);
       expect(created).toHaveLength(1);
     });
 
@@ -705,8 +705,8 @@ describe("GitHub App repository credentials", () => {
     it.each([
       ["a head branch GitHub cannot find", { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }, /HTTP 422: GitHub cannot find the head branch/],
       ["a base branch GitHub cannot find", { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "base", code: "invalid" }] }, /HTTP 422: GitHub cannot find the base branch/],
-      ["a reason AgentX does not know", { message: "sensitive-github-error", errors: [{ message: "sensitive-github-error" }] }, /HTTP 422: GitHub rejected the pull request and gave a reason AgentX does not recognise/],
-      ["an answer that is not JSON", "sensitive-github-error", /HTTP 422: GitHub rejected the pull request and gave a reason AgentX does not recognise/],
+      ["a reason AgentX does not know", { message: "sensitive-github-error", errors: [{ message: "sensitive-github-error" }] }, /HTTP 422: GitHub rejected the pull request and gave a reason Rovara does not recognise/],
+      ["an answer that is not JSON", "sensitive-github-error", /HTTP 422: GitHub rejected the pull request and gave a reason Rovara does not recognise/],
     ])("keeps failing, with a readable reason and no retry, for %s", async (_name, body, reason) => {
       const { provider, created } = creating([refused(body)]);
       const failure = await provider.reconcilePullRequest({ ...input, draft: true }).then(() => undefined, (error: unknown) => error as Error);

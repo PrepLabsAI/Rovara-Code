@@ -335,7 +335,7 @@ export async function maintainPullRequest(options: {
   const pushCredential = () => fetchContainedCredential({ ...options, rootPath, repository });
   const remoteHead = (await git(repositoryPath, ["rev-parse", `refs/remotes/origin/${invocation.payload.headBranch}^{commit}`])).trim();
   if (remoteHead !== invocation.payload.expectedHeadCommit) {
-    throw agentXError("STALE_FENCE", "pull request head changed since AgentX last observed it");
+    throw agentXError("STALE_FENCE", "pull request head changed since Rovara last observed it");
   }
   // A conflict round's fix is pushed from the workspace the conflicting merge left (its tree is the reviewed one, whatever the index says), so only that push may start with unmerged paths.
   const conflicts = await git(repositoryPath, ["diff", "--name-only", "--diff-filter=U", "--ignore-submodules=dirty"]);
@@ -406,7 +406,7 @@ export async function maintainPullRequest(options: {
     commit = (await git(repositoryPath, [
       "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`,
       "commit-tree", workspaceTree, "-p", remoteHead, ...(mergeBase === undefined ? [] : ["-p", mergeBase]),
-      "-m", reviewedTree === undefined ? `AgentX: update PR #${invocation.payload.pullRequestNumber}` : reviewedFixMessage(invocation.payload.workflowFix?.source),
+      "-m", reviewedTree === undefined ? `Rovara: update PR #${invocation.payload.pullRequestNumber}` : reviewedFixMessage(invocation.payload.workflowFix?.source),
     ])).trim();
     await git(repositoryPath, ["checkout", "--force", "-B", invocation.payload.headBranch, commit]);
     const credential = await pushCredential();
@@ -424,7 +424,7 @@ export async function maintainPullRequest(options: {
     // the push, so a branch that moved or was deleted (the pull request merged) meanwhile is never pushed to.
     if (reviewedTree !== undefined
       && await remoteBranchHead(repositoryPath, repository.url, invocation.payload.headBranch, credential) !== remoteHead) {
-      throw agentXError("STALE_FENCE", "pull request head changed since AgentX last observed it");
+      throw agentXError("STALE_FENCE", "pull request head changed since Rovara last observed it");
     }
     await push(repositoryPath, repository.url, invocation.payload.headBranch, credential);
     const callback = await options.pullRequestUpdateSink({
@@ -458,7 +458,7 @@ export async function maintainPullRequest(options: {
   if (workflowSync !== undefined) {
     const present = await git(repositoryPath, ["cat-file", "-e", `${remoteBase}^{commit}`]).then(() => true, () => false);
     if (!present || !(await isAncestor(repositoryPath, remoteBase, baseTip))) {
-      throw agentXError("STALE_FENCE", "the base commit is not part of the base branch as AgentX last observed it");
+      throw agentXError("STALE_FENCE", "the base commit is not part of the base branch as Rovara last observed it");
     }
   }
   if (await isAncestor(repositoryPath, remoteBase, remoteHead)) {
@@ -507,7 +507,7 @@ export async function maintainPullRequest(options: {
     // pushed over. A push GitHub refuses (the App can't push workflow files) leaves the workspace as it was, on the pull request's head.
     try {
       if (await remoteBranchHead(repositoryPath, repository.url, invocation.payload.headBranch, credential) !== remoteHead) {
-        throw agentXError("STALE_FENCE", "pull request head changed since AgentX last observed it");
+        throw agentXError("STALE_FENCE", "pull request head changed since Rovara last observed it");
       }
       await push(repositoryPath, repository.url, invocation.payload.headBranch, credential);
     } catch (error) {
@@ -724,5 +724,5 @@ function sanitize(value: string): string {
 
 /** The message of a reviewed fix's commit: what the fix is for, when the broker says (Plan 6 Task 15), else the one PR feedback fixes always had. */
 function reviewedFixMessage(source: "ci" | "conflict" | "feedback" | undefined): string {
-  return source === "ci" ? "Rovara: fix failing CI" : source === "conflict" ? "Rovara: resolve conflict with the base branch" : "AgentX: address PR feedback";
+  return source === "ci" ? "Rovara: fix failing CI" : source === "conflict" ? "Rovara: resolve conflict with the base branch" : "Rovara: address PR feedback";
 }

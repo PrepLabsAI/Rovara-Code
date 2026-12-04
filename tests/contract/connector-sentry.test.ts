@@ -78,7 +78,7 @@ describe("the Sentry connector type", () => {
     expect(await of(s.registry).configured()).toBe(true);
     // A credential record pinned to a host other than the one the connection's region names is refused, so no token is issued for it.
     const pinnedElsewhere = { ...s.registry, registration: async (ref: string) => ({ ...(await s.registry.registration(ref))!, host: "evil.example" }) };
-    expect(await of(pinnedElsewhere).definition()).toEqual({ notConnected: `credential ${CON} is pinned to evil.example, not us.sentry.io, so AgentX does not send it there` });
+    expect(await of(pinnedElsewhere).definition()).toEqual({ notConnected: `credential ${CON} is pinned to evil.example, not us.sentry.io, so Rovara does not send it there` });
     expect(await of(pinnedElsewhere).configured()).toBe(false);
     // A credential record with no host at all is refused too: the pin is required, not a hint.
     const unpinned = { ...s.registry, registration: async (ref: string) => { const { host: _host, ...rest } = (await s.registry.registration(ref))!; return rest; } }; // eslint-disable-line @typescript-eslint/no-unused-vars -- dropped on purpose
@@ -92,7 +92,7 @@ describe("the Sentry connector type", () => {
     const r = await resolved({ region: "us" });
     // Moving the connection to Germany needs a new token, and the record then names the German host; the definition already built still pins the US one.
     await r.store.put({ orgId: ORG_A, connection: { connectionId: CON, type: "sentry", label: "Sentry", access: "read", region: "de", orgSlug: "acme" }, secret: { authToken: TOKEN }, by: ALICE });
-    await expect(r.definition.credentials.issue(WEB, "read")).rejects.toThrow(`credential ${CON} is pinned to de.sentry.io, not us.sentry.io, so AgentX does not send it there`);
+    await expect(r.definition.credentials.issue(WEB, "read")).rejects.toThrow(`credential ${CON} is pinned to de.sentry.io, not us.sentry.io, so Rovara does not send it there`);
     // A connector resolved afresh follows the connection to its new region instead.
     const [fresh] = resolveConnectors(project([connectorConfig()]), { credentialRegistry: r.registry }, { sentry: sentryConnectorType });
     const definition = await fresh!.definition();

@@ -367,7 +367,7 @@ export function evaluatePolicy(input: {
   // ordinary writes destructive (an edit that overwrites a field), so where AgentX can see the item
   // a call names, its own classes decide; the hint speaks only where AgentX cannot tell (spec 014 D1).
   if (input.facts !== undefined && input.facts.itemArguments === undefined && input.facts.hints?.destructiveHint === true) {
-    return { ...evaluation, settled: { outcome: "ask", source: "default", kind: "hint", reason: "the vendor marks this tool destructive and AgentX cannot tell what it changes" } };
+    return { ...evaluation, settled: { outcome: "ask", source: "default", kind: "hint", reason: "the vendor marks this tool destructive and Rovara cannot tell what it changes" } };
   }
   return evaluation;
 }
@@ -455,7 +455,7 @@ export function describeAction(tool: string, args: Record<string, unknown>): str
   const where = typeof target === "string" ? ` in ${target}` : "";
   const split = tool.indexOf("__");
   // An in-house tool not described above is never named, even in words.
-  const action = split > 0 ? `Use ${tool.slice(0, split)} to ${words(tool.slice(split + 2))}` : tool.startsWith("agentx_") ? "Run an AgentX action" : `Run ${words(tool)}`;
+  const action = split > 0 ? `Use ${tool.slice(0, split)} to ${words(tool.slice(split + 2))}` : tool.startsWith("agentx_") ? "Run a Rovara action" : `Run ${words(tool)}`;
   return slackSafe(`${action}${where}${shown.length > 0 ? `: ${shown.join(", ")}${more}` : ""}`, 300);
 }
 

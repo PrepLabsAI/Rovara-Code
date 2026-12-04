@@ -279,13 +279,13 @@ describe("fail closed", () => {
 
   it("refuses to start a session with file tools and no container on an EC2 worker", async () => {
     await expect(createWorkspacePiSession(await sessionInput(), noAdapter)).rejects.toThrow(FILE_TOOLS_NEED_SANDBOX_MESSAGE);
-    await expect(createWorkspacePiSession({ ...(await sessionInput()), workflowMode: "PLAN" }, noAdapter)).rejects.toThrow("AgentX did not start the agent: its file tools need the task sandbox");
+    await expect(createWorkspacePiSession({ ...(await sessionInput()), workflowMode: "PLAN" }, noAdapter)).rejects.toThrow("Rovara did not start the agent: its file tools need the task sandbox");
     await expect(createWorkspacePiSession({ ...(await sessionInput()), workflowMode: "REVIEW" }, noAdapter)).rejects.toThrow(FILE_TOOLS_NEED_SANDBOX_MESSAGE);
   });
 
   it("refuses the feedback review and the critic and security reviews without fileTools, with the exact message", async () => {
-    await expect(runWorkflowFeedbackReview({} as never)).rejects.toThrow("AgentX did not start the agent: its file tools need the task sandbox");
-    await expect(runWorkflowReviews({} as never)).rejects.toThrow("AgentX did not start the agent: its file tools need the task sandbox");
+    await expect(runWorkflowFeedbackReview({} as never)).rejects.toThrow("Rovara did not start the agent: its file tools need the task sandbox");
+    await expect(runWorkflowReviews({} as never)).rejects.toThrow("Rovara did not start the agent: its file tools need the task sandbox");
   });
 
   it("starts a session on a local run without file tools", async () => {

@@ -168,7 +168,7 @@ describe("archiving and restoring", () => {
       const h = harness(engine === false ? { engine: false } : {}); h.join(ADA, A, "owner"); h.project("alpha", A);
       if (engine === "other-company") h.deps.developer.projectArchiveTakesEffect = (companyId) => companyId === B;
       expect((await h.call("GET", P("archive-preview"))).body).toMatchObject({ status: "active", access: { actions: [] } });
-      expect(await h.call("POST", P("archive"), archiveBody())).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", ARCHIVE_NOT_ON_ENGINE) });
+      expect(await h.call("POST", P("archive"), archiveBody())).toEqual({ status: 503, body: error("PROJECT_NOT_ON_ENGINE", ARCHIVE_NOT_ON_ENGINE) });
       expect(h.meta(A)).toBeUndefined();
       h.db.set({ ...projectMetaKey(A, "alpha"), entityType: "PROJECT_META", status: "archived", lifecycleRevision: 1 });
       expect((await h.call("GET", P("restore-preview"))).body).toMatchObject({ access: { actions: ["restore"] } });

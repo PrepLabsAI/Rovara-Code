@@ -802,7 +802,7 @@ export async function processConversationRequest<Thread>(
       draft.error = errorSummary(error);
       log("task.failed", { eventId: message.eventId, errorName: errorName(error) });
       await finishProgress("stopped");
-      response = `AgentX could not complete the request: ${safeMessage(error)}`;
+      response = `Rovara could not complete the request: ${safeMessage(error)}`;
     }
     // Formatted before anything is posted (spec 014 FR-022): the turn record keeps the formatted
     // text, and post() remembers each formatted chunk as lastPosted. When a confirmation stands as
@@ -911,7 +911,7 @@ export async function processConversationRequest<Thread>(
     log("request.abandoned", { eventId: message.eventId, errorName: errorName(error) });
     // Issue 167: as at a final hand-off, the task this attempt started is stopped before it is forgotten.
     const cancelled = await cancelAbandonedTask();
-    const abandoned = `AgentX could not process this request: ${escapeText(safeMessage(error))}`;
+    const abandoned = `Rovara could not process this request: ${escapeText(safeMessage(error))}`;
     const after = cancelled === undefined
       ? undefined
       : { requested: ABANDONED_TASK_TEXT, finished: ABANDONED_TASK_FINISHED_TEXT, failed: ABANDONED_TASK_CANCEL_FAILED_TEXT }[cancelled];

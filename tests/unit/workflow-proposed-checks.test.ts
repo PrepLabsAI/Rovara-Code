@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { WorkflowCheckPolicySchema, extractProposedChecks, parseProposedChecks, proposedCheckTextIssues, workflowSelectedChecks, type WorkflowCheck } from "@agentx/contracts";
 
-const UNREADABLE = "AgentX could not read the proposed checks";
+const UNREADABLE = "Rovara could not read the proposed checks";
 const repositoryPaths = ["workspace/payments", "workspace/web"];
 const required: WorkflowCheck[] = [
   { id: "required-1", label: "npm test", command: { cwd: "workspace/payments", executable: "npm", args: ["test"], timeoutSeconds: 120 } },

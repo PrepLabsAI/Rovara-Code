@@ -5,7 +5,7 @@ import type { CheckReport } from "./checks.js";
 
 export const AGENT_ACCOUNT_LABEL = "*Agent's account:*";
 /** Ruling Z: the line a turn adds when the pull request it opened is a draft, whatever the turn's own reports said. */
-export const DRAFT_PULL_REQUEST_LINE = "Opened as a draft: AgentX's checks found failures.";
+export const DRAFT_PULL_REQUEST_LINE = "Opened as a draft: Rovara's checks found failures.";
 
 function labels(report: CheckReport, checkClass: CheckReport["checks"][number]["class"]): string[] {
   return report.checks.filter((check) => check.class === checkClass).map((check) => check.label);
@@ -38,7 +38,7 @@ function verifiedLine(report: CheckReport): string {
   // General fakes (DEC 234): checks a Rovara-made fake answered are counted apart, in fixed words, never as plain passes.
   const made = passing.filter((check) => check.madeByRovara === true).length;
   const madeWords = made === 0 ? "" : `${made} ${EVIDENCE_TRUST_CLASS_WORDS.made_by_rovara}, never change proof`;
-  const what = report.source === "agent_commands" ? `${count} of the agent's own test commands, rerun by AgentX` : `${count} project ${count === 1 ? "check" : "checks"}`;
+  const what = report.source === "agent_commands" ? `${count} of the agent's own test commands, rerun by Rovara` : `${count} project ${count === 1 ? "check" : "checks"}`;
   // With nothing passing (only checks that fail with no earlier result), "Checks passed" would mislead.
   if (count === 0) return "No regression found, but no check passes yet.";
   if (ran === 0) return `${TEST_RESULT_WORDS.allSkipped} (${what}${madeWords === "" ? "" : `; ${madeWords}`}).`;
@@ -56,9 +56,9 @@ function reportLines(report: CheckReport): string[] {
     lines.push(verifiedLine(report));
   } else if (report.notVerifiedReason === "no_checks" && report.source === "none") {
     // Only a project with no checks at all gets this advice; a round that could not rerun its checks is "stopped".
-    lines.push("Not verified: no checks ran. Add readiness checks to the project so AgentX can check the agent's work.");
+    lines.push("Not verified: no checks ran. Add readiness checks to the project so Rovara can check the agent's work.");
   } else {
-    lines.push("Not verified: the task stopped before AgentX could check it.");
+    lines.push("Not verified: the task stopped before Rovara could check it.");
   }
   for (const label of labels(report, "already_failing")) lines.push(`Already failing before this change: ${label}.`);
   for (const label of labels(report, "failing_no_before")) lines.push(`Fails now, with no earlier result: ${label}.`);

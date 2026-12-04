@@ -52,7 +52,7 @@ export class ToolLoopGuard {
       this.limitError = agentXError("OPERATION_INTERRUPTED", `the agent used more than ${this.toolCallLimit} tool calls in one task; stopped it. Split the request into smaller tasks.`);
       try { this.onLimit?.(this.limitError); } catch { /* The run's own stop is best effort here: the call is refused either way. */ }
     }
-    return { block: true, reason: `AgentX stopped this task: it used more than ${this.toolCallLimit} tool calls. This call was not run.`, terminate: true };
+    return { block: true, reason: `Rovara stopped this task: it used more than ${this.toolCallLimit} tool calls. This call was not run.`, terminate: true };
   }
 
   private readonly started = new Map<string, string>();

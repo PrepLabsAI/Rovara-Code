@@ -53,9 +53,9 @@ export async function runWikiBuildInvocation(
   const environment = dependencies.environment ?? process.env;
   // Money: a wiki build is metered by the model proxy (the broker's spend ledger) and priced from the catalog; without either it does not start.
   // Routed sessions must match the selected proxy adapter; the legacy laptop path retains its environment gate.
-  if (!modelSpendIsMetered(environment, invocation.payload, dependencies)) throw agentXError("RUNTIME_UNAVAILABLE", "this install has no model proxy, so AgentX did not build the wiki (its spending could not be counted)");
+  if (!modelSpendIsMetered(environment, invocation.payload, dependencies)) throw agentXError("RUNTIME_UNAVAILABLE", "this install has no model proxy, so Rovara did not build the wiki (its spending could not be counted)");
   const price = await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy);
-  if (price === undefined || !Number.isFinite(price.inputPerMTok) || !Number.isFinite(price.outputPerMTok)) throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not know this model's price, so it did not start the wiki build");
+  if (price === undefined || !Number.isFinite(price.inputPerMTok) || !Number.isFinite(price.outputPerMTok)) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not know this model's price, so it did not start the wiki build");
   const callback = dependencies.wikiBuild;
   const events = new EventBatcher(dependencies.eventSink);
   const conversationId = invocation.payload.conversationId;

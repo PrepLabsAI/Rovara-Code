@@ -264,8 +264,8 @@ type ConnectorsOf = { integrations?: { connectors?: Array<{ credentialRef?: unkn
 const planCredential: Planner = async (deps, identity, input) => {
   if (input.kind !== "register_credential") throw new Error("wrong planner");
   // Defence in depth: the route checks the claim too, and registration checks it again at apply.
-  if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required; sign in as an AgentX administrator");
-  if (deps.credentials === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "connector credentials are not configured in this deployment; ask whoever deploys AgentX to set them up");
+  if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required; sign in as a Rovara administrator");
+  if (deps.credentials === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "connector credentials are not configured in this deployment; ask whoever deploys Rovara to set them up");
   const credentials = deps.credentials;
   // FR-030: refuse anything that looks like a secret value before it is read, shown or stored.
   if ([input.ref, input.type, input.secretName, ...[input.host, input.tokenUrl, input.resource].filter((value) => value !== undefined)].some(looksLikeSecret)) throw agentXError("CONFIG_INVALID", `that input looks like a secret value; give the secret's name under ${deps.connectorSecretPrefix}, never its value`);
@@ -295,7 +295,7 @@ const planCredential: Planner = async (deps, identity, input) => {
     reads: `That secret exists and reads as ${registration.type}.`,
     missing: `That secret does not exist yet, so connectors naming ${registration.ref} will fail until it does.`,
     wrong_type: `That secret exists but does not read as ${registration.type}, so registering it will be refused; fix the secret's contents first.`,
-    unavailable: "AgentX could not read that secret just now, so whether it exists is unknown.",
+    unavailable: "Rovara could not read that secret just now, so whether it exists is unknown.",
   }[check];
   const replaces = current === undefined ? "It is a new registration." : `It replaces the registration from ${current.registeredAt}, which read ${current.secretName} as ${current.type}.`;
   return {
@@ -318,7 +318,7 @@ function describeDeveloper(resolved: ResolvedDeveloper): string {
 
 /** The admin claim alone (Q7): org-wide changes name no project. */
 const requireAdminClaim = (identity: AuthenticatedIdentity) => {
-  if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required; sign in as an AgentX administrator");
+  if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required; sign in as a Rovara administrator");
 };
 
 /**
@@ -347,7 +347,7 @@ const planStop: Planner = async (deps, identity, input) => {
   // cancels the running task, through the admin cancel of #126.
   if (workspace.activeOperationId === null) throw agentXError("CONFIG_INVALID", `nothing is running in workspace ${workspace.id}; its compute stops on its own when idle`);
   const operation = await getStateItem(deps.reads, { pk: `WORKSPACE#${workspace.id}`, sk: `OPERATION#${workspace.activeOperationId}` });
-  if (operation?.kind !== "task") throw agentXError("CONFIG_INVALID", `the running operation is a ${typeof operation?.kind === "string" ? operation.kind : "setup"}, which AgentX does not cancel midway; wait for it to end`);
+  if (operation?.kind !== "task") throw agentXError("CONFIG_INVALID", `the running operation is a ${typeof operation?.kind === "string" ? operation.kind : "setup"}, which Rovara does not cancel midway; wait for it to end`);
   const { owner } = await workspaceOwner(deps.reads, workspace);
   const who = owner.threadUrl ?? (owner.developerName === undefined ? "its owner" : `${owner.developerName}'s task`);
   return {
@@ -380,9 +380,9 @@ const planEndSessions: Planner = async (deps, identity, input) => {
   if (input.kind !== "revoke_signin") throw new Error("wrong planner");
   requireAdminClaim(identity);
   const resolved = await resolveDeveloper(deps.actions, input.developer, await resolveAdminCompany(deps.actions.companies, identity.ownerKey));
-  if (resolved.profile === undefined) throw agentXError("NOT_FOUND", `${describeDeveloper(resolved)} has never signed in to AgentX, so there is no sign-in to end`);
+  if (resolved.profile === undefined) throw agentXError("NOT_FOUND", `${describeDeveloper(resolved)} has never signed in to Rovara, so there is no sign-in to end`);
   return {
-    effect: `End every AgentX sign-in session of ${describeDeveloper(resolved)}. Their AI tools stop reaching AgentX at once; they may sign in again with agentx login. Their running tasks keep running.`,
+    effect: `End every Rovara sign-in session of ${describeDeveloper(resolved)}. Their AI tools stop reaching Rovara at once; they may sign in again with agentx login. Their running tasks keep running.`,
     details: { developerId: resolved.developerId, via: resolved.via },
     snapshot: { sessionsEndedAt: resolved.profile.sessionsEndedAt ?? null, profile: { displayName: resolved.profile.displayName, provider: resolved.profile.provider } },
     apply: async () => endSessions(deps.actions, resolved.developerId),
@@ -420,7 +420,7 @@ const planRegisterSignInClient: Planner = async (deps, identity, input) => {
   ].join(" and ");
   const secret = !confidential ? "" : keepSecret === true
     ? " It is confidential, and keeps its current secret."
-    : " It is confidential: it signs in with its own secret, which AgentX keeps only as a hash.";
+    : " It is confidential: it signs in with its own secret, which Rovara keeps only as a hash.";
   const replaced = current === undefined ? "" : " Its people stay signed in until they next refresh, which then follows these settings.";
   // Spec 065: what it may then do as the signed-in person, beyond reading who they are.
   const scopes = registration.scopes ?? [];
@@ -428,10 +428,10 @@ const planRegisterSignInClient: Planner = async (deps, identity, input) => {
   // Spec 066: full access, or what a client's tokens reach.
   const fullAccess = registration.fullAccess === true;
   const reach = fullAccess
-    ? ", which AgentX's developer API accepts as the signed-in person, with all their rights, as it does the AgentX CLI's (full access)"
-    : scopes.length === 0 ? ", which AgentX's own API never accepts"
+    ? ", which Rovara's developer API accepts as the signed-in person, with all their rights, as it does the Rovara CLI's (full access)"
+    : scopes.length === 0 ? ", which Rovara's own API never accepts"
       // Plan v3.2 lane ID: its scopes open the developer API routes that name them, and no others.
-      : ", which AgentX's developer API accepts only on the routes its scopes open";
+      : ", which Rovara's developer API accepts only on the routes its scopes open";
   return {
     effect: `${current === undefined ? "Register" : "Replace"} sign-in client ${input.clientId} (${registration.name}): Rovara users sign in to it from ${where}, and it gets tokens addressed to ${registration.audience}${reach}.${secret}${replaced}${fullAccess ? "" : actions}`,
     details: { clientId: input.clientId, audience: registration.audience, redirectUris: registration.redirectUris, loopback: registration.loopback, confidential, keepsSecret: keepSecret === true, scopes, fullAccess },
@@ -760,6 +760,6 @@ export async function planChange(deps: PlanDependencies, identity: Authenticated
     deps = { ...deps, reads: { ...deps.reads, workspace, slackTeamId: workspace.teamId } };
   }
   const planner = PLANNERS[input.kind];
-  if (planner === undefined) throw agentXError("CONFIG_INVALID", `${input.kind} is not a change this AgentX can plan; update AgentX, or make the change with the agentx admin command`);
+  if (planner === undefined) throw agentXError("CONFIG_INVALID", `${input.kind} is not a change this Rovara can plan; update Rovara, or make the change with the agentx admin command`);
   return planner(deps, identity, input, options);
 }

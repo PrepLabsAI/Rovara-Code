@@ -84,7 +84,7 @@ const PULL_REQUEST_REFUSAL_SENTENCES: Record<PullRequestRefusal, string> = {
   "head-not-found": "GitHub cannot find the head branch",
   "base-not-found": "GitHub cannot find the base branch",
   "already-exists": "a pull request for this branch already exists",
-  unknown: "GitHub rejected the pull request and gave a reason AgentX does not recognise",
+  unknown: "GitHub rejected the pull request and gave a reason Rovara does not recognise",
 };
 const MAX_REFUSAL_BODY_CHARS = 16_384;
 
@@ -235,7 +235,7 @@ export class GitHubAppCredentialProvider {
       `https://api.github.com/repos/${encodeURIComponent(installed.owner)}/${encodeURIComponent(installed.name)}`,
       { headers: githubHeaders(token), signal: AbortSignal.timeout(5_000), redirect: "error" },
     );
-    if (response.status === 404) throw agentXError("NOT_FOUND", `the AgentX GitHub App cannot see ${installed.owner}/${installed.name}; install it on that repository`);
+    if (response.status === 404) throw agentXError("NOT_FOUND", `the Rovara GitHub App cannot see ${installed.owner}/${installed.name}; install it on that repository`);
     if (!response.ok) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub repository lookup failed with HTTP ${response.status}`);
     const body = await response.json() as { default_branch?: unknown };
     if (typeof body.default_branch !== "string" || body.default_branch === "") throw agentXError("RUNTIME_UNAVAILABLE", "GitHub returned no default branch");

@@ -409,7 +409,7 @@ describe("Slack request processing", () => {
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
     expect(harness.turns).toHaveLength(0);
     expect(harness.posts).toEqual([[
-      "You already have 3 AgentX workspaces, the most one person can have, so I can't start a new one. Continue in one of your existing threads instead:",
+      "You already have 3 Rovara workspaces, the most one person can have, so I can't start a new one. Continue in one of your existing threads instead:",
       "• <https://slack.com/archives/C0123456789/p1695500000000001|Thread 1>",
       "• <https://slack.com/archives/C0123456789/p1695500000000002|Thread 2>",
     ].join("\n")]);
@@ -421,7 +421,7 @@ describe("Slack request processing", () => {
       workspace: { outcome: "LIMIT_REACHED", limit: "ORGANIZATION", maximum: 20, starterThreads: [] },
     });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts[0]).toMatch(/^This organization already has 20 AgentX workspaces/);
+    expect(harness.posts[0]).toMatch(/^This organization already has 20 Rovara workspaces/);
   });
 
   it("reports a failed workspace setup and does not run the request", async () => {
@@ -431,14 +431,14 @@ describe("Slack request processing", () => {
     });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
     expect(harness.turns).toHaveLength(0);
-    expect(harness.posts.at(-1)).toBe("AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.");
+    expect(harness.posts.at(-1)).toBe("Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.");
     expect(harness.finished).toHaveLength(1);
   });
 
   it("posts a safe failure when the orchestrator turn fails", async () => {
     const harness = processorHarness({ turn: async () => { throw new Error("RUNTIME_UNAVAILABLE: Bedrock throttled the request"); } });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts.at(-1)).toBe("AgentX could not complete the request: RUNTIME_UNAVAILABLE: Bedrock throttled the request");
+    expect(harness.posts.at(-1)).toBe("Rovara could not complete the request: RUNTIME_UNAVAILABLE: Bedrock throttled the request");
     expect(harness.finished).toHaveLength(1);
   });
 
@@ -450,14 +450,14 @@ describe("Slack request processing", () => {
 
     const final = processorHarness({ ensureError: new Error("control plane unavailable") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
-    expect(final.posts).toEqual(["AgentX could not process this request: control plane unavailable"]);
+    expect(final.posts).toEqual(["Rovara could not process this request: control plane unavailable"]);
     expect(final.finished).toHaveLength(1);
   });
 
   it("escapes Slack control characters in the abandonment notice (M5)", async () => {
     const final = processorHarness({ ensureError: new Error("<!here> control plane unavailable") });
     await processSlackRequest(slackMessage(), final.dependencies, { finalAttempt: true });
-    expect(final.posts).toEqual(["AgentX could not process this request: &lt;!here&gt; control plane unavailable"]);
+    expect(final.posts).toEqual(["Rovara could not process this request: &lt;!here&gt; control plane unavailable"]);
     expect(final.finished).toHaveLength(1);
   });
 
@@ -599,6 +599,6 @@ describe("Slack reply formatting in the processor", () => {
   it("formats a failed turn's message too, so an error cannot notify the channel", async () => {
     const harness = processorHarness({ turn: async () => { throw new Error("vendor said <!channel>"); } });
     await processSlackRequest(slackMessage(), harness.dependencies, { finalAttempt: false });
-    expect(harness.posts.at(-1)).toBe("AgentX could not complete the request: vendor said &lt;!channel&gt;");
+    expect(harness.posts.at(-1)).toBe("Rovara could not complete the request: vendor said &lt;!channel&gt;");
   });
 });

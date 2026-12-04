@@ -212,8 +212,8 @@ describe("the admin client's change calls (E4, FR-052, R1)", () => {
     expect((failed as ToolError).nextStep).not.toBe(CHANGE_PENDING_STEP);
   });
 
-  it("says an apply AgentX met an unexpected error on may or may not have applied (25e re-review)", async () => {
-    const message = "AgentX met an unexpected error on this change request, so it may or may not have taken effect; check the change records before asking again";
+  it("says an apply Rovara met an unexpected error on may or may not have applied (25e re-review)", async () => {
+    const message = "Rovara met an unexpected error on this change request, so it may or may not have taken effect; check the change records before asking again";
     const unknown = await httpAdminClient({ session, fetch: answering(503, { error: { code: "RUNTIME_UNAVAILABLE", message } }) }).applyChange(CHANGE, { method: "elicitation" }, "t").catch((error: unknown) => error);
     expect(unknown).toMatchObject({ code: "CONTROL_PLANE_UNAVAILABLE", message, nextStep: APPLY_UNKNOWN_STEP });
   });

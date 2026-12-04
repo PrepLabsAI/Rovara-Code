@@ -22,7 +22,7 @@ export async function trackedPathsOf(repositories: ReadonlyArray<{ name: string;
     try {
       listed = await runIsolatedGit(repository.directory, ["ls-tree", "-r", "-z", "--name-only", repository.resolvedCommit], { maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
     } catch {
-      throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not read which files the project's commit holds");
+      throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read which files the project's commit holds");
     }
     const paths = listed.split("\0").filter((path) => path !== "");
     if (paths.length > MAX_PATHS) throw agentXError("RUNTIME_UNAVAILABLE", "the project's commit holds too many files to check a citation against");

@@ -43,7 +43,7 @@ describe("adopting a pull request an earlier version opened", () => {
 
   it("refuses a branch that is not a working branch at all, and a publication that did not succeed, or is for another repository, or another base", async () => {
     const w = world([{ id: "op-1", publication: publication(NEW_BRANCH) }]);
-    for (const branch of ["main", "feature/x", "rovara/../x", "rovara/%2e%2e"]) await expect(adoptLegacyPullRequest(w.dependencies, WORKSPACE, "web", URL_, remote(branch))).rejects.toThrow(/not owned by this AgentX workspace/);
+    for (const branch of ["main", "feature/x", "rovara/../x", "rovara/%2e%2e"]) await expect(adoptLegacyPullRequest(w.dependencies, WORKSPACE, "web", URL_, remote(branch))).rejects.toThrow(/not owned by this Rovara workspace/);
     const failed = world([{ id: "op-1", status: "FAILED", publication: publication(NEW_BRANCH) }]);
     await expect(adoptLegacyPullRequest(failed.dependencies, WORKSPACE, "web", URL_, remote(NEW_BRANCH))).rejects.toThrow(/not backed by a successful/);
     await expect(adoptLegacyPullRequest(w.dependencies, WORKSPACE, "api", URL_, remote(NEW_BRANCH))).rejects.toThrow(/not backed by a successful/);

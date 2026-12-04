@@ -24,7 +24,7 @@ describe("the reply to the person", () => {
     expect(checksReplyPrefix([report([entry({ output: JEST_SOME })])])).toBe(`Passed, 4 tests skipped (1 project check).${TAIL}`);
     expect(checksReplyPrefix([report([entry({ output: GO_SOME })])])).toBe(`Passed, 1 test skipped (1 project check).${TAIL}`);
     expect(checksReplyPrefix([report([entry({ output: PYTEST_SOME, source: "agent_commands" })], { source: "agent_commands" })]))
-      .toBe(`Passed, 4 tests skipped (1 of the agent's own test commands, rerun by AgentX).${TAIL}`);
+      .toBe(`Passed, 4 tests skipped (1 of the agent's own test commands, rerun by Rovara).${TAIL}`);
   });
   it("adds the skips of several checks", () => {
     const two = [entry({ output: PYTEST_SOME }), entry({ id: "readiness:1", label: "jest", output: JEST_SOME })];

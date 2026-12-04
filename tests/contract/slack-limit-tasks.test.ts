@@ -8,7 +8,7 @@ import { limitMessage } from "../../packages/slack-service/src/messages.js";
 import { SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
 
 const thread = { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1695500000.000001" };
-const TODAY = "You already have 3 AgentX workspaces, the most one person can have, so I can't start a new one. Continue in one of your existing threads instead:";
+const TODAY = "You already have 3 Rovara workspaces, the most one person can have, so I can't start a new one. Continue in one of your existing threads instead:";
 
 describe("limitMessage (C16)", () => {
 
@@ -20,7 +20,7 @@ describe("limitMessage (C16)", () => {
 
   it("says so plainly when the tasks are all there is", () => {
     expect(limitMessage({ limit: "MEMBER", maximum: 3, starterThreads: [], openTaskCount: 3 }, SLACK_FORMAT)).toBe(
-      "You already have 3 AgentX workspaces, the most one person can have, so I can't start a new one. 3 of them are tasks started from an AI tool; close one there with agentx_close_task to free a workspace.",
+      "You already have 3 Rovara workspaces, the most one person can have, so I can't start a new one. 3 of them are tasks started from an AI tool; close one there with agentx_close_task to free a workspace.",
     );
     expect(limitMessage({ limit: "MEMBER", maximum: 3, starterThreads: [], openTaskCount: 1 }, SLACK_FORMAT)).toContain("One of them is a task started from an AI tool");
   });

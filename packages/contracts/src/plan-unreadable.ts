@@ -61,3 +61,65 @@ export const planAskedAgainLine = (problems: PlanTryProblems): string => `The pl
 
 /** The line the activity feed says when that one more try failed too: the reason, and that Rovara stops asking the agent in this step. */
 export const planGaveUpLine = (problems: PlanTryProblems): string => `The plan still could not be used: ${planTryReasons(problems).join(", and ")}. The agent is not asked again in this step.`;
+
+/** A minimal valid `claims`, `notChanging`, `risks` and `decisions`, shown to a planner whose claims or decisions did not read (a test reads it back with the plan reader, so it cannot drift from the format). */
+export const PLAN_REPAIR_CLAIMS_EXAMPLE = {
+  why: [{ text: "Append a line to the end of README.md", author: "the person who asked" }],
+  claims: [{ id: "1", text: "README.md ends with the new line", children: [{ id: "1.1", text: "Nothing else in README.md changes" }] }],
+  notChanging: ["Every other line of README.md"],
+  risks: ["None"],
+  decisions: [{
+    id: "d1", claimId: "1", question: "Add a blank line before the new line?",
+    options: [{ id: "no-blank-line", label: "No blank line", consequence: "The new line follows the last line directly" }, { id: "blank-line", label: "A blank line first", consequence: "The new line is set apart from the text above" }],
+    recommended: "no-blank-line",
+  }],
+} as const;
+
+/** A minimal valid `checks` member: a file check, and a program with its arguments (a whole script is ONE argument). */
+export const PLAN_REPAIR_CHECKS_EXAMPLE = {
+  checks: [
+    { label: "README has the new line", kind: "file-contains", cwd: "repo", path: "README.md", text: "<the exact new line>", proves: ["1"], expectOnBase: "fail" },
+    { label: "Line is exactly in README", cwd: "repo", executable: "grep", args: ["-qxF", "<the exact new line>", "README.md"], proves: ["1"], expectOnBase: "fail" },
+  ],
+  none_reason: null,
+} as const;
+
+/** A minimal valid `e2e` intent (version 1); a plan with nothing to run in a browser or against an API leaves `e2e` out altogether. */
+export const PLAN_REPAIR_E2E_EXAMPLE = {
+  schemaVersion: 1, requestedTargetIds: ["web"], accountContextRefs: [], semanticExportDeltas: [],
+  scenarios: [{
+    scenarioId: "s1", requirementId: "1", requestedTargetIds: ["web"], required: true, accountProfileId: "rovara-anonymous", minimumEvidence: "runtime", requiredRealComponentIds: [],
+    steps: [{ kind: "navigate", path: "/" }], assertions: [{ kind: "visible", testId: "home", equals: true }],
+  }],
+} as const;
+
+const fenced = (value: unknown): string => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
+
+const REPAIR_PARTS: Partial<Record<PlanUnreadableCategory, string>> = {
+  "claims-shape": `The part to fix is the claims or decisions: \`why\` (1 to 10 entries, each text and author), \`claims\` (ranked; ids 1, 1.1, 1.1.1; text up to 300 characters), \`notChanging\` and \`risks\` (1 to 10 strings each, ["None"] when empty), and \`decisions\` (up to 20; each with id, claimId of a claim that exists, question, 2 to 4 options of id, label and consequence, and recommended: the id of exactly one option). A minimal valid example of these members:\n${fenced(PLAN_REPAIR_CLAIMS_EXAMPLE)}`,
+  "checks-shape": `The part to fix is the \`checks\` member: each check has a label, a cwd (a repository path), either \`kind\` ("file-contains" or "file-not-contains") with path and text, or an executable (one program name, no spaces) with args (a whole script is ONE argument), and proves (claim IDs of this plan). A minimal valid example of this member:\n${fenced(PLAN_REPAIR_CHECKS_EXAMPLE)}`,
+  "e2e-shape": `The part to fix is the browser and API checks (the \`e2e\` member). When the task has nothing to run in a browser or against an API, leave \`e2e\` out of the plan completely; never write an empty or partial one. When it has, \`e2e\` needs exactly these members: schemaVersion, requestedTargetIds, accountContextRefs, scenarios and semanticExportDeltas, and each scenario has a scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence, requiredRealComponentIds, steps and assertions. A minimal valid example:\n${fenced(PLAN_REPAIR_E2E_EXAMPLE)}`,
+  "wrong-e2e-version": "The part to fix is the `e2e` member: this planning step does not offer the format version you used. Use schemaVersion 1 (the portable intent), or leave `e2e` out of the plan.",
+  "work-breakdown": "The part to fix is the `workBreakdown` member. Leave it out unless the request needs several ordered coding pieces; when it does, follow the exact shape given above.",
+  "too-long": "The plan is over the size limit. Keep the most important claims and decisions, drop the rest, and keep each claim to about 15 words.",
+};
+
+/** The most parts a repair message explains (the first two kinds of problem found, most telling first). */
+const REPAIR_PARTS_MAX = 2;
+
+/**
+ * What the planner is told, beyond the validator's own problem lines, when its answer did not read: which part of the plan was wrong, and a minimal valid example of that part. Fixed words and fixed examples only
+ * (never the model's own text), and empty when the problems say nothing about a known part. It is only ever added to the repair message: the format check itself is not touched.
+ */
+export function planRepairGuidance(errors: readonly string[]): string {
+  const found = new Set<PlanUnreadableCategory>(errors.map((error) => planUnreadableCategory([error])));
+  const order = ["wrong-e2e-version", "e2e-shape", "checks-shape", "work-breakdown", "too-long", "claims-shape"] as const;
+  const parts = order.filter((category) => found.has(category)).slice(0, REPAIR_PARTS_MAX).flatMap((category) => REPAIR_PARTS[category] ?? []);
+  return parts.length === 0 ? "" : parts.join("\n\n");
+}
+
+/** `planRepairGuidance` as the end of a repair message: a blank line and the guidance, or nothing when there is none. */
+export function planRepairSuffix(errors: readonly string[]): string {
+  const guidance = planRepairGuidance(errors);
+  return guidance === "" ? "" : `\n\n${guidance}`;
+}

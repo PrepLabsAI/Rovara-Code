@@ -245,7 +245,7 @@ describe("the approval text says what will happen in plain words (#215)", () => 
     const cut = describeAction("agentx_submit_task", { prompt: "&".repeat(400) });
     expect(cut).not.toMatch(/&(?:a|am|amp)?…/u);
     expect(cut.length).toBeLessThanOrEqual(300);
-    expect(describeAction("agentx_new_thing", { a: 1 })).toBe("Run an AgentX action: a 1");
+    expect(describeAction("agentx_new_thing", { a: 1 })).toBe("Run a Rovara action: a 1");
   });
 
   it("still names the confirmed tool to the model, which must call it again exactly", () => {

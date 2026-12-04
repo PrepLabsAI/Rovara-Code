@@ -19,7 +19,7 @@ const who = (input: Pick<StartMessageInput, "developerName" | "slackUserId">) =>
 
 const MODE_SENTENCE = {
   view: (name: string) => `View only: follow-ups happen in ${name}'s AI tool, and I post each update here.`,
-  continue: () => "Open to the channel: members of this channel may mention AgentX in this thread to steer the task.",
+  continue: () => "Open to the channel: members of this channel may mention Rovara in this thread to steer the task.",
 } as const;
 
 export function startMessage(input: StartMessageInput): string {
@@ -115,7 +115,7 @@ export function pullRequestReply(url: string): string {
 export function modeReply(mode: "view" | "continue"): string {
   return mode === "view"
     ? "This thread is now view only: follow-ups happen in the developer's AI tool."
-    : "This thread is now open to the channel: members of this channel may mention AgentX here to steer the task.";
+    : "This thread is now open to the channel: members of this channel may mention Rovara here to steer the task.";
 }
 
 export const CANCELLED_REPLY = "The task was cancelled before it ran.";

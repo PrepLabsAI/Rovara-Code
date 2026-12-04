@@ -378,7 +378,7 @@ export function coreTaskEntryFrom(
 }
 
 /** The developer routes' own sign-in refusal (developer-routes.ts SIGN_IN_AGAIN). */
-const CORE_SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const CORE_SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 const CORE_ANSWER_UNREADABLE = "The core engine's answer could not be read.";
 
 /** The core's answer as the developer task routes return it: the value for a 200, else the AgentXError it names (a code outside the closed list, or a body that is not one, is a fixed error). */

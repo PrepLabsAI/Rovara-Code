@@ -44,7 +44,7 @@ export interface ResolvedDeveloper {
 const HEX64 = /^[a-f0-9]{64}$/;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
 // Never the email itself: an error can reach a log, a tool result or a Slack post.
-const EMAIL_NOT_SIGNED_IN = "nobody has signed in to AgentX with that email yet; name them by Slack user ID, or ask them to sign in first";
+const EMAIL_NOT_SIGNED_IN = "nobody has signed in to Rovara with that email yet; name them by Slack user ID, or ask them to sign in first";
 const conditional = (error: unknown) => error instanceof Error && error.name === "ConditionalCheckFailedException";
 const normalEmail = (email: string) => email.trim().toLowerCase();
 
@@ -236,5 +236,5 @@ export async function endSessions(deps: AdminActionDependencies, developerId: st
   const answer = await deps.endDeveloperSessions({ kind: "end-developer-sessions", developerId, at: endedAt });
   if (answer.ok) return { endedAt };
   if (answer.error === "not_found") throw agentXError("NOT_FOUND", "that developer has never signed in, so there is no sign-in to end");
-  throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not reach its sign-in service; try again");
+  throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not reach its sign-in service; try again");
 }

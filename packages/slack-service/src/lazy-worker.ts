@@ -20,13 +20,13 @@ const CONTINUE = "Do not retry this tool in this turn; answer any part of the re
 /** The member limit links the member's existing threads, which AgentX has already posted. */
 export const LIMIT_REFUSAL: WorkerRefusal = {
   status: "WORKSPACE_LIMIT_REACHED",
-  message: `No coding work can run in this thread because the workspace limit is reached. AgentX has told the member in the thread and linked their existing threads. ${CONTINUE}`,
+  message: `No coding work can run in this thread because the workspace limit is reached. Rovara has told the member in the thread and linked their existing threads. ${CONTINUE}`,
 };
 
 /** The organization limit links no threads, so its refusal text drops the linked-threads clause. */
 export const ORGANIZATION_LIMIT_REFUSAL: WorkerRefusal = {
   status: "WORKSPACE_LIMIT_REACHED",
-  message: `No coding work can run in this thread because the workspace limit is reached. AgentX has told the member in the thread. ${CONTINUE}`,
+  message: `No coding work can run in this thread because the workspace limit is reached. Rovara has told the member in the thread. ${CONTINUE}`,
 };
 
 function limitRefusal(limit: WorkspaceLimit): WorkerRefusal {

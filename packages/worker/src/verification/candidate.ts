@@ -284,10 +284,10 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     const currentHead = await git.headCommit();
     const currentIndex = await readFileIn(gitDirectory, "index", INDEX_BYTES);
     if (currentHead !== oldHead || !sameOptionalBytes(indexBefore, currentIndex)) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository changed while AgentX was saving the implementation candidate");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository changed while Rovara was saving the implementation candidate");
     }
     if (await snapshotTree(git, oldHead, input.baseCommitSha) !== tree) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository files changed while AgentX was saving the implementation candidate");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository files changed while Rovara was saving the implementation candidate");
     }
     // The commit and trees are in the candidate's object directory before HEAD names the commit.
     await git.exportObjects();
@@ -301,17 +301,17 @@ async function commitRepositoryIn(git: IsolatedGit, gitDirectory: HeldDirectory,
     const newTree = await run(["rev-parse", "--verify", `${newHead}^{tree}`], "none");
     const indexAfter = await readFileIn(gitDirectory, "index", INDEX_BYTES);
     if (!sameOptionalBytes(candidateIndex, indexAfter)) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository index changed while AgentX was saving the implementation candidate");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository index changed while Rovara was saving the implementation candidate");
     }
     const worktreeTreeAfter = await snapshotTree(git, newHead, input.baseCommitSha);
     if (newHead !== commit || newTree !== tree) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository reference changed while AgentX was verifying its implementation snapshot");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository reference changed while Rovara was verifying its implementation snapshot");
     }
     if (!sameOptionalBytes(candidateIndex, indexAfter)) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository index changed while AgentX was verifying its implementation snapshot");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository index changed while Rovara was verifying its implementation snapshot");
     }
     if (worktreeTreeAfter !== tree) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository changed while AgentX was verifying its implementation snapshot");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository changed while Rovara was verifying its implementation snapshot");
     }
     return identityOf(newHead, newTree);
   } catch (error) {

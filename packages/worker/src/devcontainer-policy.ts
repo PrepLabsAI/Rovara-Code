@@ -332,7 +332,7 @@ function namedVolumeRefusal(source: string, context: DevcontainerPolicyContext):
   if (source === "") return undefined;
   const name = substituteVolumeName(source, context);
   if (name.includes("/") || name.includes("${")) return `a volume named ${source}`;
-  if (AGENTX_VOLUME_PREFIX.test(source) || AGENTX_VOLUME_PREFIX.test(name)) return `a volume named ${source} (volumes named agentx… are AgentX's own)`;
+  if (AGENTX_VOLUME_PREFIX.test(source) || AGENTX_VOLUME_PREFIX.test(name)) return `a volume named ${source} (volumes named agentx… are Rovara's own)`;
   if (!VOLUME_NAME_VARIABLES.some((variable) => source.includes(variable))) {
     return `a volume named ${source} (a named volume must have \${devcontainerId} or \${localWorkspaceFolderBasename} in its name, so it is specific to the project folder)`;
   }
@@ -371,7 +371,7 @@ function mountRefusal(mount: unknown, context: DevcontainerPolicyContext, option
       fields[key] = String(value);
     }
   } else {
-    return "a mount AgentX cannot read";
+    return "a mount Rovara cannot read";
   }
   // Docker reads the type without regard to case, so the policy does.
   const type = (fields.type ?? "volume").toLowerCase();

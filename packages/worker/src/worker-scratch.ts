@@ -61,7 +61,7 @@ async function chooseScratch(options: WorkerScratchOptions): Promise<ScratchChoi
     if (device !== undefined && device !== workspaceDevice) return { base, offWorkspaceVolume: true };
   }
   if (ec2WorkerRuntime(environment)) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX has no scratch directory outside the workspace volume, so it did not make one where a task's processes could write");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara has no scratch directory outside the workspace volume, so it did not make one where a task's processes could write");
   }
   return { base: temporary, offWorkspaceVolume: false };
 }
@@ -97,7 +97,7 @@ export function workerBootFailureOf(status: WorkerScratchStatus): string | undef
 /** Refuses a task, with the reason, on a worker whose scratch check failed. */
 export function assertWorkerScratchReady(status: WorkerScratchStatus): void {
   if (status.status === "ready") return;
-  throw agentXError("RUNTIME_UNAVAILABLE", `AgentX did not run the task: this worker cannot make scratch space outside the workspace volume (${status.reason})`);
+  throw agentXError("RUNTIME_UNAVAILABLE", `Rovara did not run the task: this worker cannot make scratch space outside the workspace volume (${status.reason})`);
 }
 
 /** A new private (mode 0700) directory of the worker's, named `prefix` and a random suffix, in {@link workerScratchBase}. The caller removes it. */

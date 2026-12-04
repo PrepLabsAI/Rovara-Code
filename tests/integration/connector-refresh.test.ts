@@ -188,7 +188,7 @@ describe("discovery refresh edge cases", () => {
     };
     await processSlackRequest(base, dependencies, { finalAttempt: false });
     expect(turns[0]?.refreshConnectors).toEqual(["github"]);
-    expect(posts.at(-1)).toBe("AgentX could not complete the request: model unavailable");
+    expect(posts.at(-1)).toBe("Rovara could not complete the request: model unavailable");
     expect(saved).toEqual([]);
   });
 });

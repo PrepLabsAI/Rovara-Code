@@ -52,7 +52,7 @@ async function refuseTeamOfAnotherProject(connections: Pick<LinearConnectWiring[
 export const TEAM_TAKEN = "That Linear team is already used by another project. A team can start work in one project only.";
 export const TEAM_NOT_FOUND = "That Linear team was not found in the company's Linear workspace.";
 export const TEAMS_UNAVAILABLE = "Linear's teams could not be read just now; try again.";
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 
 export interface LinearConnectWiring {
   connections: Pick<LinearConnections, "mintState" | "spendState" | "connection" | "bindAndStore" | "accessToken" | "teamPick" | "teamPicks" | "setTeam" | "clearTeam" | "disconnect">;

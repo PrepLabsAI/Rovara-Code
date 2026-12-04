@@ -21,12 +21,21 @@ export const ActorIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const WORKFLOW_PLAN_MAX_BYTES = 32_768;
 
-/** Shown to the owner when AgentX gave up opening the draft pull request on its own; Retry opening the pull request starts it. */
 /** S2: every reason a step was not started because its owner may no longer have work started for them begins with these words (the broker's messages, and the one place the schema recognises them). */
 export const WORKFLOW_NOT_RUN_PREFIX = "Rovara didn't start";
 export const isStepNotRunReason = (reason: string | undefined): boolean => reason !== undefined && reason.startsWith(WORKFLOW_NOT_RUN_PREFIX);
 
+/**
+ * The block reason STORED when Rovara gave up opening the draft pull request on its own (Retry opening the pull request starts it again). It keeps the old product name on purpose: CLI and MCP builds
+ * from before the rename read the task view with the strict workflow schema, whose pull-request rule matches this exact sentence, so a task stored with the new wording would be unreadable to them.
+ * Nobody is shown this text as it is: every display reads `WORKFLOW_AUTO_PUBLISH_FAILED_WORDS` (or `rovaraWords` of the stored reason), and readers match it with `isAutoPublishFailedReason`.
+ * Store the Rovara wording (and drop this note) once CLI/MCP builds older than the release that carries this comment are no longer supported.
+ */
 export const WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE = "AgentX couldn't open the pull request automatically. Use Retry opening the pull request to try again.";
+/** The auto-publish block as people read it. */
+export const WORKFLOW_AUTO_PUBLISH_FAILED_WORDS = "Rovara couldn't open the pull request automatically. Use Retry opening the pull request to try again.";
+/** Whether a stored block reason is the auto-publish block, in either wording. */
+export const isAutoPublishFailedReason = (reason: string | undefined): boolean => reason !== undefined && reason.replaceAll("AgentX", "Rovara") === WORKFLOW_AUTO_PUBLISH_FAILED_WORDS;
 
 /**
  * Decision 70(c): the reason an automatic re-run of the checks after a merge of the base records. A decision with exactly this reason is a "base-merged" retry: it counts for its candidate (one per
@@ -49,25 +58,25 @@ export const CHECKS_BROKEN_LEGACY_REASON = "the checks couldn't run";
 export const WORKFLOW_BLOCK_REASONS = {
   /** The reviews could not be started (the dispatch of the review step failed on its last attempt: the sweep tries no more). Fixed plain words: the raw cause (a store or machine error) is for the log only and never reaches a person. The standing reads this reason to say so. */
   reviewsCouldNotStart: "Rovara could not start the reviews. Press Retry.",
-  checksUnconfirmed: "AgentX couldn't confirm the selected checks ran on the final code. Choose checks and retry.",
+  checksUnconfirmed: "Rovara couldn't confirm the selected checks ran on the final code. Choose checks and retry.",
   checkRetryStale: "This check run no longer matches the task's current step. Use the latest update in the thread.",
-  checkReportUnreadable: "AgentX couldn't read the check results for the final code. Choose checks and retry.",
+  checkReportUnreadable: "Rovara couldn't read the check results for the final code. Choose checks and retry.",
   /** The task has checks to run (project, proposed or chosen), but the worker reported none ran. */
-  noChecksConfigured: "AgentX ran none of this task's checks on the final code. Choose checks and retry, or close the task.",
+  noChecksConfigured: "Rovara ran none of this task's checks on the final code. Choose checks and retry, or close the task.",
   /** Every failed check could not run: the check itself is broken, so coding again would not help. */
   checksBroken: "The checks couldn't run.",
-  checkRunnerFailed: "AgentX couldn't run the selected checks. Retry once the check runner is working.",
+  checkRunnerFailed: "Rovara couldn't run the selected checks. Retry once the check runner is working.",
   /** Review only: AgentX's rerun of the agent's own tests found one that passed before and fails now. */
   regressionFound: "A test that passed before this change fails now. Send it back to coding, or close the task.",
   /** The finished change touches existing tests the approved plan did not name (deleted, skipped or changed): Rovara sends it back to coding once with the exact tests (plan-checked test changes). */
   unplannedTestChanges: "The change touches existing tests the plan did not mention. Rovara sends it back to coding once to restore them or say why the request needs the change.",
-  repositoriesIncomplete: "AgentX couldn't find every repository in the final code. Retry coding, or close the task.",
+  repositoriesIncomplete: "Rovara couldn't find every repository in the final code. Retry coding, or close the task.",
   /** The coding run finished, but the code is still what the task started from (WORKFLOW_NO_CODE_CHANGE_MESSAGE). */
   noCodeChanged: NO_CODE_CHANGED_REASON,
   /** A review stopped before it started: the base commit's rule files could not be checked against the commit's own ids (WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE). */
-  ruleFilesUnverified: "AgentX couldn't verify the base rule files, so the review did not run. Retry the review, or close the task.",
+  ruleFilesUnverified: "Rovara couldn't verify the base rule files, so the review did not run. Retry the review, or close the task.",
   /** The same stop for Understand and the plan check (Cloud only), which are not reviews. */
-  stepRuleFilesUnverified: "AgentX couldn't verify the base rule files, so this step did not run. Retry it, or close the task.",
+  stepRuleFilesUnverified: "Rovara couldn't verify the base rule files, so this step did not run. Retry it, or close the task.",
   /**
    * Understand or Plan stopped because the owner's live message asked for a change outside what was approved (WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE). Retry plans again with the message, and the
    * new plan is what the owner approves before anything is built.
@@ -84,7 +93,7 @@ export const WORKFLOW_BLOCK_REASONS = {
    */
   liveSteerReapprovalRevise: "A live message from the owner asks for a change outside the approved plan, so coding stopped. What the run changed so far is still in the workspace but was not checked. Choose Revise the plan (in the task's Slack thread or on the task page): Rovara plans again with that change, and you approve the revised plan before coding continues. Or choose Retry coding to continue the approved plan from the current code without that change.",
   /** A step that only reads the code could not first stop the programs earlier work left running (WORKFLOW_LEFTOVER_PROCESSES_MESSAGE). */
-  leftoverProcesses: "AgentX couldn't stop the programs left running from earlier work, so this step did not run.",
+  leftoverProcesses: "Rovara couldn't stop the programs left running from earlier work, so this step did not run.",
   /** The checks' fresh dev container ran its setup commands and they changed the project's files (WORKFLOW_SETUP_CHANGED_FILES_MESSAGE); the files are left as they are. */
   setupChangedFiles: "The dev container's setup changed the project's files, so the checks did not run. Look at what its setup commands change, then retry, or close the task.",
   /** An approved PR feedback fix left every repository's code as its open pull request holds it: nothing was pushed. */
@@ -96,8 +105,8 @@ export const WORKFLOW_BLOCK_REASONS = {
   recheckAutonomyLowered: "Rovara is no longer set to act on its own here, so it stopped before the reviews of the merged code. Choose Retry reviews to run them.",
   /** A rerun of the checks of code a pull request already holds ran on other code than the code the pull request shows. */
   checkedOtherCode: "The checks ran on other code than the code on the pull request. Send the task back to coding, or close it.",
-  startUnrecorded: "AgentX could not record where this change started. Close the task and start a new one.",
-  startUnconfirmed: "AgentX could not confirm the task's starting commit on GitHub.",
+  startUnrecorded: "Rovara could not record where this change started. Close the task and start a new one.",
+  startUnconfirmed: "Rovara could not confirm the task's starting commit on GitHub.",
   startChanged: "The code's starting point changed. Send the task back to coding or close it.",
   noCheckResults: "No required or selected optional checks ran. Configure or select at least one check, then retry.",
   planNotSaved: "The planning run finished without saving a document. Retry planning.",
@@ -137,6 +146,17 @@ const PLAN_UNREADABLE_LEGACY_REASON = "the plan couldn't be read";
 /** Whether a block reason says the plan could not be read, in its present wording or the one stored before. */
 export const isPlanUnreadableBlockReason = (reason: string | undefined): boolean =>
   reason === WORKFLOW_BLOCK_REASONS.planUnreadable || reason === PLAN_UNREADABLE_LEGACY_REASON;
+
+/**
+ * Words stored before the product was renamed, as they read now ("AgentX couldn't capture ..." is "Rovara couldn't capture ..."). A reader that matches a stored block reason, or a stored error text, against one
+ * of the fixed sentences compares this, so a task that was already blocked when the rename was deployed keeps its actions and still passes validation; no data migration. A text that is not one of those sentences
+ * stays different either way, and nothing is shown through this.
+ */
+export function rovaraWords(text: string): string;
+export function rovaraWords(text: string | undefined): string | undefined;
+export function rovaraWords(text: string | undefined): string | undefined {
+  return text?.replaceAll("AgentX", "Rovara");
+}
 
 /**
  * A block reason as a sentence for a person: its first letter a capital and one full stop (or `!` or `?`) at the end. The one formatter every place that shows a reason uses, so a reason stored in
@@ -755,7 +775,7 @@ export const WorkflowDecisionRecordSchema = WorkflowDecisionSchema.superRefine((
     context.addIssue({ code: "custom", path: ["actorRole"], message: "the AGENTX actor makes automatic decisions, and only it does" });
   }
   if (decision.actorRole === "AGENTX" && decision.actorId !== WORKFLOW_AGENTX_ACTOR_ID) {
-    context.addIssue({ code: "custom", path: ["actorId"], message: "an automatic decision is made by the AgentX actor" });
+    context.addIssue({ code: "custom", path: ["actorId"], message: "an automatic decision is made by the Rovara actor" });
   }
   if (automatic) {
     // An automatic decision can only ask for a change: it carries no approval, no document, no choice of checks and no owner answers.
@@ -1211,7 +1231,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
   // Ready, or blocked only because AgentX gave up opening the draft pull request on its own (the owner retries it), or
   // running only while a fix is pushed to the pull requests already open.
   if (workflow.stage === "PULL_REQUEST" && workflow.state !== "READY"
-    && !(workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE || isStepNotRunReason(workflow.blockReason)))
+    && !(workflow.state === "BLOCKED" && (isAutoPublishFailedReason(workflow.blockReason) || isStepNotRunReason(workflow.blockReason)))
     && !(workflow.state === "RUNNING" && (workflow.pullRequests ?? []).length > 0)) {
     context.addIssue({ code: "custom", path: ["state"], message: "pull request stage must be ready" });
   }

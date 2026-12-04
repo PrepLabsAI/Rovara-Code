@@ -7,10 +7,10 @@ import { preparationFailedMessage } from "../../packages/slack-service/src/messa
 describe("the thread's notice for a failed setup (#213)", () => {
   it("says plainly that the workspace was released and that a new message starts fresh", () => {
     expect(preparationFailedMessage("FAILED", undefined, SLACK_FORMAT)).toBe(
-      "AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.",
+      "Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.",
     );
     expect(preparationFailedMessage("FAILED", "setup step 1 (npm ci) exited 1", SLACK_FORMAT)).toBe(
-      "AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Ask an administrator to fix the project's setup commands, then mention me again in this thread to start fresh.\nReason: setup step 1 (npm ci) exited 1",
+      "Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Ask an administrator to fix the project's setup commands, then mention me again in this thread to start fresh.\nReason: setup step 1 (npm ci) exited 1",
     );
   });
 });

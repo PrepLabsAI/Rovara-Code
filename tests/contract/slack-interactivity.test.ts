@@ -489,7 +489,7 @@ describe("Slack native workflow review controls", () => {
 
     it("says tasks are not turned on for the project, not that only the owner can act, when the broker answers PROJECT_TASKS_DISABLED", async () => {
       const said = await pressWith(refused("PROJECT_TASKS_DISABLED"))().then(() => "", (error: unknown) => (error as Error).message);
-      expect(said).toBe("AgentX tasks aren't turned on for this project. Ask an AgentX admin to turn them on.");
+      expect(said).toBe("Rovara tasks aren't turned on for this project. Ask a Rovara admin to turn them on.");
     });
 
     it.each(["INTERNAL_ERROR", "RUNTIME_UNAVAILABLE", undefined])("does not blame the member for a %s failure: it asks them to try again, and logs the code", async (code) => {
@@ -1016,7 +1016,7 @@ describe("Slack native workflow review controls", () => {
       const failing = workflowSlackHandlers({ loadTask: async () => ({ ...task, workflow: blocked }), submit: async () => undefined, openView: async () => { throw new Error("expired_trigger_id"); } });
       const { handler, ephemeral } = harness({ workflow: failing });
       expect((await handler(signed(payload({ actionId: "agentx_workflow_resolve_findings", value: JSON.stringify(valueOf(blocked)) })))).statusCode).toBe(200);
-      expect(ephemeral).toEqual(["I couldn't open the findings form. Use the latest AgentX task update and try again."]);
+      expect(ephemeral).toEqual(["I couldn't open the findings form. Use the latest Rovara task update and try again."]);
     });
   });
 
@@ -1239,13 +1239,13 @@ describe("Slack native workflow review controls", () => {
           value: JSON.stringify({ taskId, revision: 7, candidateDigest: candidate.digest }) }] }] });
       const respondEphemeral = vi.fn<(url: string, text: string) => Promise<void>>(async () => undefined);
       // The broker, later, finds the workspace busy: its refusal reaches the owner privately (the notifier's job).
-      const retryReviews = async () => { slack.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user: requester, text: "AgentX is still working on the previous step. Try again when it posts." }); };
+      const retryReviews = async () => { slack.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user: requester, text: "Rovara is still working on the previous step. Try again when it posts." }); };
       const handlers = workflowSlackHandlers({ loadTask: async () => ({ ...task, workflow: blocked }), openView: async () => undefined, submit: async () => undefined, retryReviews, respondEphemeral });
       await handlers.handleAction({ actionId: "agentx_workflow_retry_reviews", value: JSON.stringify({ taskId, revision: 7, candidateDigest: candidate.digest }),
         userId: requester, userTeamId: thread.teamId, workspaceTeamId: thread.teamId, enterpriseId: "", userEnterpriseId: "", requestStartedAt: nowSeconds * 1_000, thread,
         messageTs: card.ts, messageText: "A review couldn't finish.", responseUrl: "https://hooks.slack.com/actions/T0BSHLLUGBD/1/abc", triggerId: "1.2.3" });
       expect(respondEphemeral).toHaveBeenCalledWith("https://hooks.slack.com/actions/T0BSHLLUGBD/1/abc", "Retrying the reviews on the same checked code.");
-      expect(slack.ephemerals.map((entry) => entry.text)).toEqual(["AgentX is still working on the previous step. Try again when it posts."]);
+      expect(slack.ephemerals.map((entry) => entry.text)).toEqual(["Rovara is still working on the previous step. Try again when it posts."]);
       // The card was never edited: Retry reviews is still there to press again.
       expect(slack.updates).toEqual([]);
       expect(slack.lastPostWithAction("agentx_workflow_retry_reviews").ts).toBe(card.ts);
@@ -1357,7 +1357,7 @@ describe("Slack native workflow review controls", () => {
       await handlers.handleAction(press(snapshot.revision));
       const text = mrkdwnOf(opened);
       expect(text).toContain("Project checks, always run:\n• Unit tests");
-      expect(text).toContain("Proposed by AgentX for this change:\n• Run the greeting tests");
+      expect(text).toContain("Proposed by Rovara for this change:\n• Run the greeting tests");
       expect(text).not.toContain("review only");
       expect((opened?.blocks as Array<Record<string, unknown>>).find((block) => block.block_id === "workflow_checks"))
         .toMatchObject({ optional: true, label: { text: "Optional checks" }, element: { type: "checkboxes", options: [{ value: "coverage" }] } });
@@ -1424,7 +1424,7 @@ describe("Slack native workflow review controls", () => {
         submit: async () => undefined, retryChecks: async (input) => { retried.push(input); } });
       await handlers.handleAction(retryPress(proposedRun.revision));
       expect((opened?.blocks as Array<Record<string, unknown>>).find((block) => block.block_id === "workflow_proposed_checks"))
-        .toMatchObject({ optional: true, label: { text: "Proposed by AgentX" }, element: { type: "checkboxes", options: [{ value: "proposed-1" }], initial_options: [{ value: "proposed-1" }] } });
+        .toMatchObject({ optional: true, label: { text: "Proposed by Rovara" }, element: { type: "checkboxes", options: [{ value: "proposed-1" }], initial_options: [{ value: "proposed-1" }] } });
       expect((opened?.blocks as Array<Record<string, unknown>>).find((block) => block.block_id === "workflow_checks"))
         .toMatchObject({ optional: true, element: { initial_options: [{ value: "lint" }] } });
       const keep = (proposedIds: string[], optionalIds: string[]) => ({
@@ -1556,9 +1556,9 @@ describe("Slack PR feedback review actions", () => {
     expect(opened).toMatchObject({ callback_id: "agentx_feedback_review_changes_submission", title: { text: "Answer the reviewer" },
       submit: { text: "Make the change" } });
     const shown = JSON.stringify((opened as { blocks: unknown[] }).blocks);
-    expect(shown).toContain("What should AgentX do?");
+    expect(shown).toContain("What should Rovara do?");
     // The form says what the answer does.
-    expect(shown).toContain("AgentX makes the change you describe for the question on the card. Recommended fixes are not included; approve them from the card.");
+    expect(shown).toContain("Rovara makes the change you describe for the question on the card. Recommended fixes are not included; approve them from the card.");
     const modal = opened as Record<string, unknown>;
     const metadata = JSON.parse(String(modal.private_metadata)) as Record<string, unknown>;
     expect(metadata.selection).toBe("ANSWER");
@@ -1916,7 +1916,7 @@ describe("Quick or Full buttons (gap 3)", () => {
   it("explains a refused start in plain words", async () => {
     const { handler, ephemeral, updates } = buttons(new SlackWorkflowStartError("WORKSPACE_LIMIT"));
     await handler(press("agentx_workflow_path_quick"));
-    expect(ephemeral).toEqual(["You've reached your limit of open AgentX tasks. Close one of your open tasks, or merge its pull request, then try again."]);
+    expect(ephemeral).toEqual(["You've reached your limit of open Rovara tasks. Close one of your open tasks, or merge its pull request, then try again."]);
     expect(updates).toEqual([]);
     const unknown = buttons(new SlackWorkflowStartError("UNKNOWN"));
     await unknown.handler(press("agentx_workflow_path_quick"));

@@ -107,7 +107,7 @@ function lifecycleIncarnationFence(current: Current) {
 async function readCurrent(ctx: ProjectLifecycleContext, personId: string, rawProject: string): Promise<Current> {
   const membership = await ctx.membershipOf(personId);
   const company = OrgIdSchema.safeParse(membership?.companyId);
-  if (membership === undefined || !company.success) throw agentXError("AUTH_REQUIRED", "your AgentX sign-in has ended; run agentx login <url> again");
+  if (membership === undefined || !company.success) throw agentXError("AUTH_REQUIRED", "your Rovara sign-in has ended; run agentx login <url> again");
   let project: string;
   try { project = decodeURIComponent(rawProject); } catch { throw agentXError("NOT_FOUND", LIFECYCLE_NOT_FOUND); }
   if (!ProjectName.safeParse(project).success) throw agentXError("NOT_FOUND", LIFECYCLE_NOT_FOUND);
@@ -186,7 +186,7 @@ async function change(ctx: ProjectLifecycleContext, personId: string, current: C
   const earlier = await readReceipt();
   if (earlier !== undefined) return { receipt: earlier, replayed: true };
   // An archive the company's engine would not honour is refused rather than promised (restore is always allowed: it only lifts a refusal).
-  if (action === "archive" && !ctx.archiveTakesEffect(current.companyId)) throw agentXError("RUNTIME_UNAVAILABLE", ARCHIVE_NOT_ON_ENGINE);
+  if (action === "archive" && !ctx.archiveTakesEffect(current.companyId)) throw agentXError("PROJECT_NOT_ON_ENGINE", ARCHIVE_NOT_ON_ENGINE);
   const from = action === "archive" ? "active" : "archived";
   const to = action === "archive" ? "archived" : "active";
   if ((body.expectedOrgId !== undefined && body.expectedOrgId !== current.companyId) || body.expectedRevision !== current.lifecycleRevision

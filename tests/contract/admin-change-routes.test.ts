@@ -424,7 +424,7 @@ describe("the final review's fixes (phase 25e)", () => {
 
   it("says AgentX could not check the Slack link, not that none matches, when the lookup failed (M7)", async () => {
     const broker = await createAdminChangeBroker({ elicitation: false, slackLookupDown: true });
-    expect((await broker.propose(LIMITS, ["slack"])).body.error).toEqual({ code: "CONFIRMATION_UNAVAILABLE", message: "no confirmation method is available: AgentX could not check your Slack link just now; try again, or use agentx admin commands instead" });
+    expect((await broker.propose(LIMITS, ["slack"])).body.error).toEqual({ code: "CONFIRMATION_UNAVAILABLE", message: "no confirmation method is available: Rovara could not check your Slack link just now; try again, or use agentx admin commands instead" });
   });
 
   it("reads a pending audit record whose change item is gone, past its 10 minutes, as expired (T7)", async () => {
@@ -481,7 +481,7 @@ describe("the scoped re-review's fixes (phase 25e)", () => {
     const answer = await broker.apply(id);
     broker.db.send = send;
     expect(answer.status).toBe(503);
-    expect(answer.body.error).toEqual({ code: "RUNTIME_UNAVAILABLE", message: "AgentX met an unexpected error on this change request, so it may or may not have taken effect; check the change records before asking again" });
+    expect(answer.body.error).toEqual({ code: "RUNTIME_UNAVAILABLE", message: "Rovara met an unexpected error on this change request, so it may or may not have taken effect; check the change records before asking again" });
     expect(logged("admin_change.route_failed")).toEqual([expect.objectContaining({ traceId: TRACE, error: "InternalServerError" })]);
     expect(JSON.stringify([answer.body, lines])).not.toContain(PLANTED);
     expect(limits(broker.db)).toBeUndefined();

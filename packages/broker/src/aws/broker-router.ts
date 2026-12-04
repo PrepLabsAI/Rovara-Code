@@ -582,5 +582,5 @@ export async function dispatchAdminHttpRoute(
     ?? await dispatchAdminChannelsAndEvals(dependencies, identity, request, url, body, hooks)
     ?? await dispatchAdminWorkspaceAndTaskOps(dependencies, identity, request, url, body, hooks);
   if (handled !== undefined) return handled;
-  throw agentXError("FORBIDDEN", "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only");
+  throw agentXError("FORBIDDEN", "Rovara developer workflows run in the project's Slack channel; this endpoint serves administration only");
 }

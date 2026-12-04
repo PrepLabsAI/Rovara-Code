@@ -21,6 +21,6 @@ describe("Slack text helpers", () => {
     const chunks = splitSlackMessage("word ".repeat(2_000));
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((chunk) => chunk.length <= 3_500)).toBe(true);
-    expect(splitSlackMessage("   ")).toEqual(["AgentX completed the request without returning a textual response."]);
+    expect(splitSlackMessage("   ")).toEqual(["Rovara completed the request without returning a textual response."]);
   });
 });

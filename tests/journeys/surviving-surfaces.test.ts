@@ -82,7 +82,7 @@ describe("A1-12: what journey 15 covered that outlives Code's task page", () => 
     await planUntilCard(w, taskId);
     const read = (who: typeof MAYA) => bearerRequest(w, who, "GET", `/v1/dev/tasks/${taskId}/comments`);
     const signInAgain = (reply: { status: number; json(): Record<string, unknown> }) => ({ status: reply.status, ...(reply.json().error as { code: string; message: string }) });
-    const SIGN_IN_AGAIN = { status: 401, code: "AUTH_REQUIRED", message: "your AgentX sign-in has ended; run agentx login <url> again" };
+    const SIGN_IN_AGAIN = { status: 401, code: "AUTH_REQUIRED", message: "your Rovara sign-in has ended; run agentx login <url> again" };
     // A session row is just data to authenticateSession; its end is `endsAt` (developer-routes.ts:795: `session.endsAt <= now` ends it). The browser sign-in writes 30 days, the CLI's token
     // sign-in DEVELOPER_SESSION_SECONDS (7 days, contracts/developer.ts:18). The bearer token is minted at each request, so a moved clock does not expire the token itself.
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -123,7 +123,7 @@ describe("A1-12: what journey 15 covered that outlives Code's task page", () => 
     // An admin ending the person's sign-ins ends every session that started before it, and says so (developer-routes.ts:814 endedByAdmin).
     w.harness.db.set({ ...registration, sessionsEndedAt: new Date(Date.now() + 1_000).toISOString() });
     const adminEnded = await w.proof.signInRefused(() => read(other));
-    expect({ status: adminEnded.status, message: (adminEnded.json().error as { message: string }).message }, "an admin ended the sign-in").toEqual({ status: 401, message: "an AgentX admin ended your sign-in; run agentx login <url> again" });
+    expect({ status: adminEnded.status, message: (adminEnded.json().error as { message: string }).message }, "an admin ended the sign-in").toEqual({ status: 401, message: "a Rovara admin ended your sign-in; run agentx login <url> again" });
     w.harness.db.set(registration);
     w.proof.assertAllCore();
   }, 240_000);

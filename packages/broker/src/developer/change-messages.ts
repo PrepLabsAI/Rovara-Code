@@ -25,7 +25,7 @@ function minutesLeft(from: number, until: string): string {
 const shownEffect = (change: PendingChange) => safe(change.confirmationEffect ?? change.effect);
 
 export function adminChangeMessage(change: PendingChange, now: number): { text: string; blocks: unknown[] } {
-  const intro = "AgentX needs your confirmation for a change you asked for.";
+  const intro = "Rovara needs your confirmation for a change you asked for.";
   const effect = shownEffect(change);
   const footer = `It expires in ${minutesLeft(now, change.expiresAt)}. Confirm applies it at once; Cancel drops it.`;
   return {

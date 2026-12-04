@@ -11,7 +11,7 @@ import { developerTokenVerifier } from "../../packages/broker/src/developer/veri
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 
 const A = COMPANY_A.orgId, B = COMPANY_B.orgId;
-const SIGN_IN_AGAIN = "AUTH_REQUIRED: your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "AUTH_REQUIRED: your Rovara sign-in has ended; run agentx login <url> again";
 const ACCESS_REFUSED = "AUTH_REQUIRED: this access check needs a signed-in person's token for this service, or a confidential service's own credentials";
 const paths = ["cli", "browser", "client"] as const;
 type Path = typeof paths[number];
@@ -102,8 +102,8 @@ it.each(paths.flatMap((path) => damages.map((damage) => ({ path, damage }))))("$
   // Existing admin-ending wording remains on the CLI/browser path.
   // A read that THROWS (the membership row, the company's sign-in settings, the identity row) is not a refusal: every path (CLI, browser, client) answers the retryable 503, nothing served and nothing ended.
   // A read that answers (missing, revoked, malformed) refuses as before; the session row's own read is not this lane's and still refuses.
-  expect(answer).toEqual(["member-read", "issuer-read", "developer-read"].includes(damage) ? { status: 503, message: "RUNTIME_UNAVAILABLE: AgentX could not reach AWS just now; try again in a moment" }
-    : damage === "developer-ended" && path !== "client" ? { status: 401, message: "AUTH_REQUIRED: an AgentX admin ended your sign-in; run agentx login <url> again" } : h.refused);
+  expect(answer).toEqual(["member-read", "issuer-read", "developer-read"].includes(damage) ? { status: 503, message: "RUNTIME_UNAVAILABLE: Rovara could not reach AWS just now; try again in a moment" }
+    : damage === "developer-ended" && path !== "client" ? { status: 401, message: "AUTH_REQUIRED: a Rovara admin ended your sign-in; run agentx login <url> again" } : h.refused);
   expect(JSON.stringify(answer)).not.toContain("private-canary");
 });
 

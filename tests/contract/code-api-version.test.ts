@@ -50,6 +50,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.21": "5760fd3b24b1e2ebf26f41cab6c5c2d8487d1447cb307fac1dd3fe90c9df82ca",
   // 1.22 (PER-REPO-RULES; after the QUEUE change took 1.21): the rows `project.rules.read` and `project.rules.save` (GET and PUT /v1/app/projects/{project}/rules: a project's own rules, kept in the app: each rule `{ id, text, stage?, repo? }`, `repo` one of the project's repositories; the save is `webAppOnly` and carries `requestId` and `expectedVersion`). The capability row `project.rules.set` and two audit actions (`project.rules_set`, `project.rules_migrated`) join their closed lists, and the project's optional workflow checks and the How we work view's rules and check lines gain an optional `repo`: none of those is in the digest. Code first: an older client never calls the rows and ignores `repo`.
   "1.22": "3ed385f2242a682a03929e9c42628274b18fb56c6665436208827c909048daa0",
+  // 1.23 (LIFECYCLE-NOT-ON-ENGINE; after PER-REPO-RULES' 1.22): the code PROJECT_NOT_ON_ENGINE (503), appended: an archive the company's engine would not honour is refused with it instead of the generic RUNTIME_UNAVAILABLE, so a client says "not set up yet" by the code and never by Code's sentence. No row carries a schema or `webAppOnly` for it, so only the code list changes. Code first: an older client shows its generic refusal.
+  "1.23": "0d1f7f5da9eb57b4806839edac4b324447c699f7a346ae104982c35cba057f5f",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

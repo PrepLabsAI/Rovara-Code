@@ -74,7 +74,7 @@ export function orgCredentialRegistry(deps: OrgConnectionDeps, orgIdValue: strin
           const pinned = hostPinProblem(ref, record.host, options.pin);
           if (pinned !== undefined) throw new CredentialUnavailable(pinned);
           if (access === "write" && connection.access !== "read_write") {
-            throw new CredentialUnavailable(`credential ${ref} is a read-only connection, so AgentX does not use it to write`);
+            throw new CredentialUnavailable(`credential ${ref} is a read-only connection, so Rovara does not use it to write`);
           }
           const version = `${connection.updatedAt}|${connection.type}|${connection.secretVersion ?? ""}`;
           let delegate = delegates.get(ref);

@@ -144,7 +144,7 @@ export async function invocationModelPrice(model: { provider: string; modelId: s
   const parsed = RunPriceSchema.safeParse(await proxy?.runPrice?.());
   if (!parsed.success || parsed.data.model !== route.alias || parsed.data.expiresAt <= Date.now()) {
     console.error(JSON.stringify({ event: "hosted_run_price_unavailable" }));
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not know this model's price, so it did not start the run");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not know this model's price, so it did not start the run");
   }
   const p = parsed.data;
   // Each token class keeps the gateway's own rate (the same figures it settles at). The write rate is the gateway's bound over a 5 minute and a 1 hour write, and its rates are the per-component maxima over its context tiers. A cache read rate of 0 is used as 0.

@@ -11,7 +11,7 @@ import {
   createWorkflowSnapshot, endWorkflowBranchSync, isBranchSyncBlockReason, observeWorkflowPullRequest, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, recordWorkflowSyncConflict,
   recordWorkflowVerification, startWorkflowBranchSync, startWorkflowBranchSyncRun, startWorkflowFix, workflowFollowsOnlyMerge, type WorkflowProgram, type WorkflowSnapshot,
   autoFixDecision, workflowAutomaticRetryDecision, workflowAutoFixCounts, wholeTaskSpendUsd, WORKFLOW_BLOCK_REASONS, BASE_MERGED_RETRY_REASON, BASE_MERGED_RETRIES_PER_DAY, baseMergedRetriesToday,
-  WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_ACTION_LIMIT, workflowAutoActionRequestId, holdWorkflowCandidateOnPullRequests, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE,
+  WORKFLOW_AGENTX_ACTOR_ID, WORKFLOW_AUTO_ACTION_LIMIT, workflowAutoActionRequestId, holdWorkflowCandidateOnPullRequests, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS,
 } from "@agentx/contracts";
 import type { MergeTrackingItem } from "../../packages/contracts/src/rovara-code.js";
 import {
@@ -364,6 +364,14 @@ describe("every open pull request already holds the candidate (a merge of the ba
     expect(blocked.blockReason).toBeUndefined();
     const fixed = holdWorkflowCandidateOnPullRequests(atPullRequest({ fixSource: "ci", fixProblems: ["test"] }), at);
     expect(fixed.fixSource).toBeUndefined();
+  });
+
+  it("takes the owner's retry from a publication block in either wording (stored with the old name, or the Rovara words), and reads the task as valid", () => {
+    expect(WORKFLOW_AUTO_PUBLISH_FAILED_WORDS).not.toBe(WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE);
+    for (const stored of [WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS]) {
+      const blocked = holdWorkflowCandidateOnPullRequests(atPullRequest({ state: "BLOCKED", blockReason: stored }), at);
+      expect(blocked, stored).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    }
   });
 
   it("is refused when any open pull request holds other code, when a merge of the base is marked, when none is open, or when the step is not a publication", () => {

@@ -12,13 +12,13 @@ export interface CompanyImportRegistry {
   undoImport(remove: UndoPlan["remove"], createdBy: string): Promise<{ rows: number; company: boolean }>;
 }
 
-const UNREACHABLE = "AgentX could not reach its sign-in service, so the company import may have stopped part way; preview again to see what is there";
+const UNREACHABLE = "Rovara could not reach its sign-in service, so the company import may have stopped part way; preview again to see what is there";
 const conflict = (rows: number) => `a row changed while this ran, so it stopped after ${rows} people; nothing was overwritten. Preview again to see what is there (an undo removes what an import wrote)`;
 
 export function companyImportThroughLambda(invoke: (payload: Uint8Array) => Promise<ChannelMembersInvokeResult>): CompanyImportRegistry {
   const ask = async (request: CompanyImportEventInput): Promise<{ rows: number; company: boolean }> => {
     const parsed = CompanyImportEvent.safeParse(request);
-    if (!parsed.success) throw agentXError("CONFIG_INVALID", "that company import is not one AgentX can make");
+    if (!parsed.success) throw agentXError("CONFIG_INVALID", "that company import is not one Rovara can make");
     let answer: ChannelMembersInvokeResult;
     try { answer = await invoke(Buffer.from(JSON.stringify(parsed.data))); } catch { throw agentXError("RUNTIME_UNAVAILABLE", UNREACHABLE); }
     if (answer.FunctionError !== undefined || answer.Payload === undefined || answer.Payload.byteLength > 65_536) throw agentXError("RUNTIME_UNAVAILABLE", UNREACHABLE);

@@ -246,7 +246,7 @@ const PATH_WITHOUT_REQUEST_NOTICE = "Add your request after it, for example `qui
  */
 /** DEC 254zzz80 (R2-F1): a NAMED company's typed @mention in a channel no project is connected to. Fixed words: no project, channel or company name. */
 export const SLACK_CHANNEL_NOT_BOUND_NOTICE = "This channel isn't connected to a Rovara project yet, so I can't work on requests here. A project admin can connect it in Rovara.";
-export const SLACK_TASK_THREADS_OFF_NOTICE = "AgentX can't run tasks from Slack threads here yet. Ask an AgentX admin to turn on Slack task threads.";
+export const SLACK_TASK_THREADS_OFF_NOTICE = "Rovara can't run tasks from Slack threads here yet. Ask a Rovara admin to turn on Slack task threads.";
 
 /** NOT_OWNER: a Slack-started task's own thread, where only the task's owner may stop it. */
 export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER";
@@ -615,7 +615,7 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
           const result = await dependencies.captureFeedbackNote({ taskId: shared.taskId, thread, userId: mention.userId,
             eventId: mention.eventId, messageTs: mention.messageTs, text: replyText });
           if (result.captured) {
-            await post(dependencies, log, thread, "Note saved. Use the AgentX review details link above to choose what happens next.", "feedback_note.acknowledgement_failed");
+            await post(dependencies, log, thread, "Note saved. Use the Rovara review details link above to choose what happens next.", "feedback_note.acknowledgement_failed");
             log("feedback_note.captured", { eventId: mention.eventId, taskId: shared.taskId });
             return respond(200, { ok: true });
           }
@@ -676,7 +676,7 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
 
     const text = slackRequestText(mention.text, mention.botUserId);
     if (!text) {
-      await post(dependencies, log, thread, "Please include a request after mentioning AgentX.");
+      await post(dependencies, log, thread, "Please include a request after mentioning Rovara.");
       log("mention.empty", { eventId: mention.eventId });
       return respond(200, { ok: true });
     }
@@ -736,7 +736,7 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
       }
     }
     if (!chatText) {
-      await post(dependencies, log, thread, "Please include a request after mentioning AgentX.");
+      await post(dependencies, log, thread, "Please include a request after mentioning Rovara.");
       log("mention.empty", { eventId: mention.eventId });
       return respond(200, { ok: true });
     }
@@ -1024,7 +1024,7 @@ async function startFromMention(
   const { thread, eventId } = mention;
   if (dependencies.sharedTask === undefined) return threadsOff(dependencies, log, thread, eventId);
   if (!request.instructions) {
-    await post(dependencies, log, thread, "Please include a request after mentioning AgentX.");
+    await post(dependencies, log, thread, "Please include a request after mentioning Rovara.");
     log("mention.empty", { eventId });
     return respond(200, { ok: true });
   }

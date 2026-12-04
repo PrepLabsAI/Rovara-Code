@@ -29,7 +29,7 @@ export function acceptedRunPrice(price: RunPrice | undefined, requiredPriceModel
     const p = price;
     if (p === undefined || (requiredPriceModel !== undefined && p.model !== requiredPriceModel) || p.expiresAt <= now() || aboveCeiling(p, ceiling)) {
       console.error(JSON.stringify({ event: "hosted_run_price_unavailable" }));
-      throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not know this model's price, so it did not start the run");
+      throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not know this model's price, so it did not start the run");
     }
     return ceiling === undefined ? p : keepBaseBandInside(ceiling, p);
   }

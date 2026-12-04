@@ -378,7 +378,7 @@ describe("the core app entry", () => {
       const entry = coreAppEntryFrom({ routes: throwing, personErase: throwing, deployedCallerOf: async () => { throw new Error("secret-detail-2"); }, log: (line) => log.push(line) });
       const answer = await entry.route(request, caller);
       expect(answer?.statusCode).toBe(503);
-      expect(JSON.parse(answer!.body)).toEqual({ error: { code: "RUNTIME_UNAVAILABLE", message: "AgentX could not reach AWS just now; try again in a moment" } });
+      expect(JSON.parse(answer!.body)).toEqual({ error: { code: "RUNTIME_UNAVAILABLE", message: "Rovara could not reach AWS just now; try again in a moment" } });
     }
     const principal = { companyId: FAKE_COMPANY, personId: ADA, displayName: "Ada", roles: ["admin"], provider: "developer" } as never;
     const entry = coreAppEntryFrom({ routes: throwing, personErase: ok, deployedCallerOf: async () => ({ principal }), log: (line) => log.push(line) });

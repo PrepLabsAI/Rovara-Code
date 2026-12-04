@@ -19,7 +19,7 @@ export const INSTALL_NETWORK_SLOTS = 253;
 export const INSTALL_PIDS_LIMIT = "512";
 export const INSTALL_HOME = "/home/rovara-install";
 const TMPFS_OPTIONS = "rw,nosuid,nodev,size=1g,uid=1000,gid=1000,mode=0700";
-const REFUSED = "AgentX refused to start the package install container: its options are not the install container's";
+const REFUSED = "Rovara refused to start the package install container: its options are not the install container's";
 
 const hash = (...parts: string[]): string => createHash("sha256").update(parts.join("\0")).digest("hex");
 /** Names, derived from the operation and the repository by hashing: no id or repository string reaches a docker option. */

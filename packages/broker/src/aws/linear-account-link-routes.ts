@@ -55,7 +55,7 @@ export const LINK_READ_UNAVAILABLE = "Your Linear connection could not be read j
 export const UNLINK_UNAVAILABLE = "Your Linear account could not be disconnected just now; try again.";
 export const PEOPLE_ADMIN_ONLY = "Only a company owner or admin can see or remove Linear links.";
 export const PEOPLE_UNAVAILABLE = "The company's Linear links could not be read just now; try again.";
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 
 export interface LinearLinkWiring {
   connections: Pick<LinearConnections, "connection" | "mintLinkState" | "spendLinkState">;

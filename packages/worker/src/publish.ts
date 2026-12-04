@@ -115,14 +115,14 @@ export async function containWorkspace(
   },
 ): Promise<void> {
   if (steps.otherOperationActive !== undefined && !(await waitForOtherOperations(steps.otherOperationActive, steps.otherOperationWait))) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX found another operation still running in this workspace, so it did not push");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara found another operation still running in this workspace, so it did not push");
   }
   for (let round = 0; round < CONTAINMENT_ROUNDS; round += 1) {
     const { removed } = await steps.sweep(rootPath);
     const stopped = (await steps.stop(rootPath))?.stopped ?? 0;
     if (removed === 0 && stopped === 0 && (await steps.sweep(rootPath)).removed === 0) return;
   }
-  throw agentXError("RUNTIME_UNAVAILABLE", "AgentX kept finding programs or containers started from the workspace, so it did not push");
+  throw agentXError("RUNTIME_UNAVAILABLE", "Rovara kept finding programs or containers started from the workspace, so it did not push");
 }
 
 /** The seams (for tests) and the wait that every step which fetches a push-capable repository credential shares: publication and maintenance. */
@@ -398,7 +398,7 @@ export async function prepareCandidatePublicationCommit(input: {
   if (workspaceTree === preparedTree) throw agentXError("CONFIG_INVALID", "repository has no changes to publish");
   const commit = (await input.git([
     "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`,
-    "commit-tree", workspaceTree, "-p", input.preparationCommit, "-m", withAttributionTrailers(`AgentX: ${commitSubject(input.title)}`, input.attribution),
+    "commit-tree", workspaceTree, "-p", input.preparationCommit, "-m", withAttributionTrailers(`Rovara: ${commitSubject(input.title)}`, input.attribution),
   ])).trim();
   await input.git(["checkout", "--force", "-B", input.headBranch, commit]);
   return commit;
@@ -545,7 +545,7 @@ async function prepareCleanPublicationCommit(input: {
     "-p",
     baseCommit,
     "-m",
-    withAttributionTrailers(`AgentX: ${commitSubject(input.title)}`, input.attribution),
+    withAttributionTrailers(`Rovara: ${commitSubject(input.title)}`, input.attribution),
   ])).trim();
   await input.git(["checkout", "--force", "-B", input.headBranch, commit]);
   return commit;

@@ -56,16 +56,16 @@ export const PRIVATE_CHANNEL_NOT_A_MEMBER = "you are not a member of that privat
 
 export const PRIVATE_CHANNEL_NOT_A_MEMBER_STEP = "join that private channel in Slack, or send channel with one of the project's public channels";
 
-export const CHANNEL_PRIVACY_NOT_SET_UP = "AgentX cannot tell whether that channel is private; ask your AgentX admin to finish the Slack setup, or share to a channel you are a member of";
+export const CHANNEL_PRIVACY_NOT_SET_UP = "Rovara cannot tell whether that channel is private; ask your Rovara admin to finish the Slack setup, or share to a channel you are a member of";
 
-export const CHANNEL_PRIVACY_NOT_SET_UP_STEP = "ask your AgentX admin to finish the Slack setup, or send channel with a channel you are a member of";
+export const CHANNEL_PRIVACY_NOT_SET_UP_STEP = "ask your Rovara admin to finish the Slack setup, or send channel with a channel you are a member of";
 
 /** FR-035 and US3 scenario 4: the fixed notices in a shared thread (Q1, Q3). */
 export const VIEW_ONLY_NOTICE =
-  "You have view-only access to this task from this thread: it follows a task that a developer is driving from their AI tool, so I don't act on messages here. To ask AgentX for something, post a new message in the channel; it starts its own thread workspace.";
+  "You have view-only access to this task from this thread: it follows a task that a developer is driving from their AI tool, so I don't act on messages here. To ask Rovara for something, post a new message in the channel; it starts its own thread workspace.";
 
 export const CLOSED_SHARED_NOTICE =
-  "The task this thread followed is closed, so I don't act on messages here. To ask AgentX for something, post a new message in the channel; it starts its own thread workspace.";
+  "The task this thread followed is closed, so I don't act on messages here. To ask Rovara for something, post a new message in the channel; it starts its own thread workspace.";
 
 /** Which fixed notice a claim is for: the view-only one, or a closed task's (Q3). */
 export type SharedNoticeKind = "view" | "closed";

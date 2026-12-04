@@ -123,7 +123,7 @@ export async function restoreCheckHistory(
     try {
       await rm(path, { recursive: true, force: true });
     } catch (removalError) {
-      throw new Error(`AgentX could neither restore nor remove the workspace's check history (${HISTORY_PATH}): ${message(removalError)}`, { cause: removalError });
+      throw new Error(`Rovara could neither restore nor remove the workspace's check history (${HISTORY_PATH}): ${message(removalError)}`, { cause: removalError });
     }
     return { outcome: "removed", error };
   }

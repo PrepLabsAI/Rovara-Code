@@ -275,7 +275,7 @@ export function workerPiDirectory(rootPath: string, environment: NodeJS.ProcessE
  * flips between a check and the open could read or write the worker's own files. A session that would have file tools and
  * was given no container to run them in does not start. Every session of a task is covered: the main ones and the reviews.
  */
-export const FILE_TOOLS_NEED_SANDBOX_MESSAGE = "AgentX did not start the agent: its file tools need the task sandbox";
+export const FILE_TOOLS_NEED_SANDBOX_MESSAGE = "Rovara did not start the agent: its file tools need the task sandbox";
 export function assertFileToolsContained(input: { fileTools?: FileOpsTarget; localFileTools?: boolean }, environment: NodeJS.ProcessEnv = process.env): void {
   if (input.fileTools === undefined && input.localFileTools !== true && isEc2WorkerRuntime(environment)) {
     throw agentXError("RUNTIME_UNAVAILABLE", FILE_TOOLS_NEED_SANDBOX_MESSAGE);
@@ -676,7 +676,7 @@ async function createDefaultSession(
     const loadErrors = resourceLoader.getExtensions().errors;
     if (loadErrors.length > 0) {
       throw new Error(redactText(
-        `an AgentX Pi extension failed to load (an AgentX fault; retrying will not help): ${loadErrors.map((error) => `${error.path}: ${error.error}`).join("; ")}`,
+        `a Rovara Pi extension failed to load (a Rovara fault; retrying will not help): ${loadErrors.map((error) => `${error.path}: ${error.error}`).join("; ")}`,
       ));
     }
     // An agent step of a non-coding run is a planning session: read-only file tools at most, whatever the caller passed.

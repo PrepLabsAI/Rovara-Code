@@ -13,7 +13,7 @@ export {
 } from "./workflow-check-input.js";
 
 /** The note shown when a plan's `agentx-checks` block is malformed or over a limit. */
-export const WORKFLOW_PROPOSED_CHECKS_UNREADABLE = "AgentX could not read the proposed checks";
+export const WORKFLOW_PROPOSED_CHECKS_UNREADABLE = "Rovara could not read the proposed checks";
 const CHECKS_INFO_STRING = "agentx-checks";
 
 /** The most claims one check may name in `proves`; matches the most claims a plan document holds. */

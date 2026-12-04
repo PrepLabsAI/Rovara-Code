@@ -11,6 +11,8 @@ import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/c
 import { githubAppClient } from "../../packages/broker/src/plugins/code-host/github/app-client.js";
 import { missingGitHubProviderMethods } from "../../packages/broker/src/plugins/code-host/github/provider.js";
 import { FakeHostModel } from "@agentx/broker/fakes";
+import type { AgentXError } from "@agentx/contracts";
+import { refusalDetailOf } from "../../packages/broker/src/core/merge/index.js";
 import { checkRunnerChecks, type CheckRunnerWorld } from "../support/ports/check-runner-conformance.js";
 import { codeHostChecks, type CodeHostWorld } from "../support/ports/code-host-conformance.js";
 import { runContract } from "../support/ports/plugin-contract-kit.js";
@@ -225,11 +227,71 @@ describe("the real GitHub client under the adapters", () => {
     await expect(stub.issueGitCredential(world.repository, "clone", world.scope)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
   });
 
+  it("takes a draft out of draft with a token that holds contents write and pull requests write, for the one repository; GitHub refuses the mutation to a contents-read token", async () => {
+    const model = githubModel();
+    const api = new GitHubFixtureApi(model);
+    const provider = providerOver(api);
+    model.commit(WORKING_BRANCH(1), { "src/a.ts": "export const a = 1;\n" });
+    const { cr } = model.reconcile({ sourceBranch: WORKING_BRANCH(1), targetBranch: "main", title: "Add a", draft: true });
+    expect(model.changeRequests.find((entry) => entry.id === cr.id)?.draft).toBe(true);
+    expect(await provider.markPullRequestReady(GITHUB_REPO_URL, Number(cr.id), GITHUB_ORG_SCOPE)).toBe("ready");
+    expect(model.changeRequests.find((entry) => entry.id === cr.id)?.draft).toBe(false);
+    expect(api.tokens).toEqual([expect.objectContaining({ permissions: { contents: "write", pull_requests: "write" }, repositories: ["app"] })]);
+    expect(await provider.markPullRequestReady(GITHUB_REPO_URL, Number(cr.id), GITHUB_ORG_SCOPE)).toBe("already_ready");
+
+    // The fixture says what GitHub says to the old token (contents read): FORBIDDEN, and the PR stays a draft.
+    model.commit(WORKING_BRANCH(2), { "src/b.ts": "export const b = 1;\n" });
+    const second = model.reconcile({ sourceBranch: WORKING_BRANCH(2), targetBranch: "main", title: "Add b", draft: true }).cr;
+    const refused = await api.fetch("https://api.github.com/graphql", {
+      method: "POST", headers: { authorization: `Bearer ${await mintToken(api, provider, { contents: "read", pull_requests: "write" })}`, "content-type": "application/json" },
+      body: JSON.stringify({ query: "mutation($id:ID!) { markPullRequestReadyForReview(input:{pullRequestId:$id}) { pullRequest { isDraft } } }", variables: { id: `PR_node_${second.id}` } }),
+    });
+    expect(await refused.json()).toMatchObject({ errors: [{ type: "FORBIDDEN" }] });
+    expect(model.changeRequests.find((entry) => entry.id === second.id)?.draft).toBe(true);
+  });
+
+  it("a FORBIDDEN from GitHub on the mutation reaches the hold as plain words, not GitHub's type or text, and the pull request stays a draft", async () => {
+    const model = githubModel();
+    const api = new GitHubFixtureApi(model);
+    model.commit(WORKING_BRANCH(1), { "src/a.ts": "export const a = 1;\n" });
+    const { cr } = model.reconcile({ sourceBranch: WORKING_BRANCH(1), targetBranch: "main", title: "Add a", draft: true });
+    // GitHub still refusing the write-scoped token (an org policy, an App whose grant was narrowed): HTTP 200 with a FORBIDDEN error.
+    const refusing: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (url === "https://api.github.com/graphql" && /markPullRequestReadyForReview/u.test(body)) {
+        return new Response(JSON.stringify({ data: { markPullRequestReadyForReview: null }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return api.fetch(input, init);
+    };
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const provider = new GitHubAppCredentialProvider({
+      credentialRef: "github", appId: "5002502", getPrivateKey: async () => privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      fetchImplementation: refusing, now: () => GITHUB_NOW, requireInstallationBound: async () => undefined,
+    });
+    const error = await provider.markPullRequestReady(GITHUB_REPO_URL, Number(cr.id), GITHUB_ORG_SCOPE).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    const detail = refusalDetailOf(error as AgentXError);
+    expect(detail).toBe("the Rovara GitHub app does not have the access it needs");
+    expect(detail).not.toMatch(/FORBIDDEN|Resource not accessible/u);
+    expect(model.changeRequests.find((entry) => entry.id === cr.id)?.draft).toBe(true);
+  });
+
   it("is built as the narrow provider by githubAppClient", () => {
     const client = githubAppClient({ credentialRef: "github", appId: "5002502", getPrivateKey: async () => "unused" });
     expect(missingGitHubProviderMethods(client)).toEqual([]);
   });
 });
+
+/** An installation token with exactly these permissions, minted through the client's own path (so the fixture has its record of what it holds). */
+async function mintToken(_api: GitHubFixtureApi, provider: GitHubAppCredentialProvider, permissions: Record<string, string>): Promise<string> {
+  // Both methods are private to the client; a test reaches them the way the client's own calls do.
+  const inner = provider as unknown as {
+    installed(repository: { owner: string; name: string }, scope: typeof GITHUB_ORG_SCOPE): Promise<unknown>;
+    createInstallationToken(repository: unknown, permissions: Record<string, string>, scope: typeof GITHUB_ORG_SCOPE): Promise<string>;
+  };
+  return inner.createInstallationToken(await inner.installed({ owner: "acme", name: "app" }, GITHUB_ORG_SCOPE), permissions, GITHUB_ORG_SCOPE);
+}
 
 // ---- the client conformance suite, over a recording wrapper of the fake GitHub
 

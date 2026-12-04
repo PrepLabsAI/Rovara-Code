@@ -395,7 +395,7 @@ describe("request IDs when the AI tool leaves request_id out (Task 15 fix round 
       const failed = { ...unknown, verification: { ...(unknown as unknown as { verification: Record<string, unknown> }).verification, results: [{ checkId: "unit", status: "FAILED" }] } } as unknown as NonNullable<DeveloperTaskView["workflow"]>;
       expect(text(await (await connect({ getTask: async () => view("SUCCEEDED", { workflow: failed }) })).callTool({ name: "agentx_get_task", arguments: { task_id: TASK } }))).toContain("agentx_send_workflow_back");
       const ready = { ...base, stage: "PULL_REQUEST", state: "READY" } as unknown as NonNullable<DeveloperTaskView["workflow"]>;
-      const changed = view("FAILED", { workflow: ready, failure: { category: "publication_failed", message: "the code changed after its checks and reviews; AgentX did not publish it" } });
+      const changed = view("FAILED", { workflow: ready, failure: { category: "publication_failed", message: "the code changed after its checks and reviews; Rovara did not publish it" } });
       const changedText = text(await (await connect({ getTask: async () => changed })).callTool({ name: "agentx_get_task", arguments: { task_id: TASK } }));
       expect(changedText).toContain("agentx_send_workflow_back with expected_revision 9");
       expect(changedText).toContain("agentx_retry_workflow and expected_revision 9");
@@ -412,7 +412,7 @@ describe("request IDs when the AI tool leaves request_id out (Task 15 fix round 
         expect(blockedText).not.toContain("agentx_retry_workflow");
       }
       const ready = { ...base, stage: "PULL_REQUEST", state: "READY" } as unknown as NonNullable<DeveloperTaskView["workflow"]>;
-      const changed = view("FAILED", { workflow: ready, failure: { category: "publication_failed", message: "the code changed after its checks and reviews; AgentX did not publish it" } });
+      const changed = view("FAILED", { workflow: ready, failure: { category: "publication_failed", message: "the code changed after its checks and reviews; Rovara did not publish it" } });
       const changedText = text(await (await connect({ getTask: async () => changed })).callTool({ name: "agentx_get_task", arguments: { task_id: TASK } }));
       expect(changedText).toContain("agentx_send_workflow_back with expected_revision 9");
       expect(changedText).not.toContain("agentx_retry_workflow ");

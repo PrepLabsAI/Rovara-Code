@@ -252,7 +252,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
         } catch (error) {
           options.onCandidateDrift?.();
           try {
-            options.onDiagnostic?.(`AgentX could not check the agent's work: ${error instanceof Error ? error.message : String(error)}`);
+            options.onDiagnostic?.(`Rovara could not check the agent's work: ${error instanceof Error ? error.message : String(error)}`);
           } catch { /* Reporting must not break the settle. */ }
           return report(unverified("error", claim));
         }

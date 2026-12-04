@@ -80,7 +80,7 @@ describe("the reason a snapshot failed, as one plain phrase", () => {
   });
 
   it("says why the ignore check failed, when that is what failed", () => {
-    const wrapped = new Error("AgentX could not tell which hidden paths Git already ignores in the repository", { cause: gitFailure("fatal: bad config") });
+    const wrapped = new Error("Rovara could not tell which hidden paths Git already ignores in the repository", { cause: gitFailure("fatal: bad config") });
     expect(new CandidateSnapshotError("candidate repository api is not a readable Git worktree", wrapped).message).toContain(CANDIDATE_CAPTURE_REASONS["ignore-check-failed"]);
   });
 });
@@ -119,7 +119,7 @@ describe("what the broker puts on the task page", () => {
     for (const phrase of Object.values(CANDIDATE_CAPTURE_REASONS)) {
       const error = `candidate repository api is not a readable Git worktree: ${phrase}`;
       expect(candidateCaptureReasonIn(error)).toBe(phrase);
-      expect(candidateCaptureBlockReasonIn(error)).toBe(`AgentX couldn't capture the changed code because ${phrase}. Retry, or close the task.`);
+      expect(candidateCaptureBlockReasonIn(error)).toBe(`Rovara couldn't capture the changed code because ${phrase}. Retry, or close the task.`);
       expect(blockReasonOfFailedRun("IMPLEMENT", { status: "FAILED", error }, workflow)).toBe(candidateCaptureBlockReason(phrase));
       expect(blockReasonOfFailedRun("CHECKS", { status: "FAILED", error: `${error}` }, workflow)).toBe(candidateCaptureBlockReason(phrase));
     }
@@ -142,7 +142,7 @@ describe("where the reason travels on", () => {
     expect(plainBlockReason("implementation operation ended failed")).toBe("The run stopped unexpectedly.");
   });
   it("M1: free text that only starts like the reason is not passed on", () => {
-    const lookalike = "AgentX couldn't capture the changed code because /srv/customer/secret.py was wrong. Retry, or close the task.";
+    const lookalike = "Rovara couldn't capture the changed code because /srv/customer/secret.py was wrong. Retry, or close the task.";
     expect(isCandidateCaptureBlockReason(lookalike)).toBe(false);
     expect(plainBlockReason(lookalike)).not.toContain("secret.py");
   });
