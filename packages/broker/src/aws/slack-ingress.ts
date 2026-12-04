@@ -129,7 +129,7 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
    * Gap 3: starts a task in this exact thread on a named path (`quick: ...`, `full: ...`). Absent: every mention goes
    * to the chat agent's queue, as before tasks could start in Slack.
    */
-  startWorkflow?: (input: SlackWorkflowStartInput) => Promise<void>;
+  startWorkflow?: (input: SlackWorkflowStartInput) => Promise<{ queued: boolean } | void>;
   /** Holds any other request (a plain @AgentX request, `workflow: ...`) and asks its requester Quick or Full; it never defaults. */
   requestWorkflowChoice?: (input: { thread: SlackThread; userId: string; instructions: string; requestId: string }) => Promise<void>;
   /** Starts the request waiting in the thread on the requester's chosen path. A refused start throws SlackWorkflowStartError. */
@@ -1004,8 +1004,8 @@ async function chooseFromThread(dependencies: SlackRouterDependencies, log: Slac
     return respond(200, { ok: true });
   }
   log("workflow.choice", { eventId, outcome, ...(workflowPath === "ANSWER" ? { chosen: "ANSWER" } : {}) });
-  if (outcome === "started") {
-    if (workflowPath !== "ANSWER") await post(dependencies, log, thread, workflowStartedNotice(workflowPath), "workflow.start_notice_failed");
+  if (outcome === "started" || outcome === "queued") {
+    if (workflowPath !== "ANSWER") await post(dependencies, log, thread, workflowStartedNotice(workflowPath, outcome === "queued"), "workflow.start_notice_failed");
   } else {
     await ephemeral(dependencies, log, thread, mention.userId, workflowChoiceRefusal(outcome));
   }
@@ -1035,6 +1035,7 @@ async function startFromMention(
     return respond(200, { ok: true });
   }
   if (request.path === undefined && route !== undefined) return route();
+  let queued: boolean;
   try {
     if (request.path === undefined) {
       if (dependencies.requestWorkflowChoice === undefined) {
@@ -1045,13 +1046,13 @@ async function startFromMention(
       log("workflow.choice_offered", { eventId });
       return respond(200, { ok: true });
     }
-    await dependencies.startWorkflow!({ thread, userId: mention.userId, instructions: request.instructions, workflowPath: request.path, requestId: eventId });
+    queued = (await dependencies.startWorkflow!({ thread, userId: mention.userId, instructions: request.instructions, workflowPath: request.path, requestId: eventId }))?.queued === true;
   } catch (error) {
     log("workflow.start_failed", { eventId, errorName: errorName(error) });
     await post(dependencies, log, thread, startFailureNotice(error, eventId), "workflow.start_failure_notice_failed");
     return respond(200, { ok: true });
   }
-  await post(dependencies, log, thread, workflowStartedNotice(request.path), "workflow.start_notice_failed");
+  await post(dependencies, log, thread, workflowStartedNotice(request.path, queued), "workflow.start_notice_failed");
   return respond(200, { ok: true });
 }
 
@@ -1404,9 +1405,7 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
     if (response.FunctionError !== undefined || response.Payload === undefined) throw new Error(`broker ${String(event.action)} failed`);
     return JSON.parse(Buffer.from(response.Payload).toString("utf8")) as BrokerReply;
   };
-  const invokeWorkflow = async (input: SlackWorkflowStartInput) => {
-    await startWorkflowThroughBroker(invokeBroker, input);
-  };
+  const invokeWorkflow = (input: SlackWorkflowStartInput) => startWorkflowThroughBroker(invokeBroker, input);
   const choices = createDynamoWorkflowChoiceStore({ documentClient, tableName: threadsTableName });
   const changePending = threadPendingCounter(documentClient, threadsTableName);
   const enqueueAnswer = (answer: Parameters<SlackRouterTransport["enqueueAnswer"]>[0]) => transport.enqueueAnswer(answer);
@@ -1526,7 +1525,7 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
           return captureFeedbackNoteThroughBroker(invokeBroker, input);
         },
         async startWorkflow(input: SlackWorkflowStartInput) {
-          await invokeWorkflow(input);
+          return invokeWorkflow(input);
         },
         async recordThreadNote(input: { taskId: string; thread: SlackThread; userId: string; messageTs: string; eventId: string; text: string; smallTalk?: true; mention?: true }) {
           return recordThreadNoteThroughBroker(invokeBroker, input);

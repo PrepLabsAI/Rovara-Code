@@ -6,6 +6,6 @@
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "types": "./dist/index.d.ts",
-  "dependencies": { "@preplabsai/rovara-gateway-client": "0.5.0" },
+  "dependencies": { "@preplabsai/rovara-gateway-client": "0.5.1" },
   "scripts": { "build": "tsc -b" }
 }

@@ -2,12 +2,12 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, promptLocationsOf, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, PLAN_DOCUMENT_INFO_STRING, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, planAnswerMissingParts, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
+import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, PLAN_DOCUMENT_INFO_STRING, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, planAnswerMissingParts, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
 import { readSetupProposalAnswer, setupProposalInstructions, setupProposalRetryPrompt } from "./setup-draft.js";
 import { testEnvDraftResult } from "./test-env-detect.js";
 import { applyTestEnvironmentPlan } from "./verification/test-env-plan.js";
@@ -45,7 +45,7 @@ import { runNightlyInvocation } from "./nightly-invocation.js";
 import { EventBatcher, redactCredentials, type EventAppendOptions, type EventBatchSink, type WorkerEvent } from "./events.js";
 import {
   CANCEL_FLUSH_MAX_MS, ModelCallMonitor, PLANNING_ABORT_CONFIRM_MS, PLANNING_STALL_MS, expiryNote, logEventsRefused, logModelCallNote,
-  planningDeadlineMs, sanitizeModelCallEvent, type ModelCallExpiryInfo, type ModelCallNote,
+  failureNoteOf, planningDeadlineMs, sanitizeModelCallEvent, type FailureCallNote, type ModelCallExpiryInfo,
 } from "./model-call-monitor.js";
 import { consoleWorkerLog, logUsageNote, type WorkerLogSink } from "./worker-log.js";
 import { ToolLoopGuard, toolLoopGuardExtension } from "./tool-loop-guard.js";
@@ -82,7 +82,8 @@ import { proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
 import { runWorkflowFeedbackReview, runWorkflowReviews } from "./verification/review.js";
 import { ABORT_JOIN_MS, untilAborted, CHECK_ROUND_BUDGET_MS, createCheckRunners, planChecks, runChecks, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { RunFindings, type FindingsRecorder } from "./no-change-findings.js";
-import { assistantText, checksArtifactContent, compactCheckReport, finalCheckReport, notVerifiedReport, verificationExtension } from "./verification/extension.js";
+import { autoMutationParts } from "./verification/auto-mutation-wiring.js";
+import { assistantText, checksArtifactContent, compactCheckReport, finalCheckReport, notVerifiedReport, verificationExtension, type VerificationOptions } from "./verification/extension.js";
 import { currentWorkspaceSafety } from "./workspace-safety.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
@@ -90,6 +91,7 @@ import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { collectBrowserEvidence} from "./browser-evidence-run.js";
 import { saveBrowserEvidence } from "./browser-evidence-run.js";
+import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
 import { hostedFakesLauncherFor } from "./general-fakes-hosted.js";
@@ -98,6 +100,7 @@ import { saveEvidenceRaw } from "./verification/evidence-raw.js";
 import { flakyRerunFileFor, flakyRerunFileOf, rerunFlaky, type ReportedFlaky } from "./verification/flaky-rerun.js";
 import { findBaselineAncestor, findBaselineAncestors } from "./verification/baseline-ancestry.js";
 import { CommandRecorder } from "./verification/recorder.js";
+import { recordPart } from "./verification/part-recorder.js";
 import {
   createTaskUsageTelemetry,
   usageForControlPlane, reviewUsageArtifactName, statsSince, createUsageCheckpointer, type UsageCheckpointer,
@@ -123,6 +126,9 @@ import { createRepositoryCheckSupplier } from "./multi-repo-supplier.js";
 import { startTaskTestServices, withTestServices, type TestServicesConfig } from "./test-services-run.js";
 import { modelHelperPlanFor, modelHelperReplyCollector, withModelHelperRound, type ModelHelperRoundSource, type ScriptedReplyFacts } from "./model-helper-round.js";
 import type { FixtureSetCallback } from "./fixture-delivery.js";
+
+/** Fail before, pass after: the extra turn is only given with at least this many tool calls left (the turn is a normal one: a read, an edit, a test run, and the checks after it). */
+const NEW_TESTS_TURN_TOOL_CALL_RESERVE = 20;
 
 export interface TaskInvocationResult {
   /** The broker-issued conversation ID, which stays the same for every turn of one conversation. */
@@ -152,6 +158,10 @@ export interface TaskInvocationResult {
   workflowBaselineSource?: BaselineSourceExport;
   /** Repository identities captured when the final successful check round ended. */
   workflowCheckCandidateRepositories?: Array<{ repositoryId: string; commitSha: string; treeSha: string }>;
+  /** "Test the tests": the automatic mutation check's report for exactly the code the final checks ran on ("Test strength"). The broker reads it again. */
+  mutationCheck?: MutationCheckReport;
+  /** Plan-checked test changes: the coder's stated reasons for existing test changes (see `statedReasonsOf`); present only when it gave some. */
+  testChangeReasons?: StatedTestChangeReason[];
   workflowReviews?: WorkflowReviewReport[];
   /** SR-1: the second reviewer's outcome, beside `workflowReviews` and never inside it. Present exactly when the invocation asked for a second reviewer. */
   workflowSecondReview?: SecondReviewResult;
@@ -216,6 +226,8 @@ export interface TaskInvocationDependencies {
   originalCode?: OriginalCode;
   /** TESTPROOF: how the original code with the new tests kept is shown for a CHECKS run; tests supply a fake. Default: gitOriginalCode. */
   testProofOriginalCode?: Parameters<typeof runTestProof>[0]["originalCode"];
+  /** The tool-call backstop of one task (default `TOOL_CALL_LIMIT`); tests lower it to show the build step respects it. */
+  toolCallLimit?: number;
   /** How long a review (each role) and a PR feedback review may take; tests supply short ones. Default: the reviews' own (5 minutes). */
   timeouts?: { reviewMs?: number; feedbackReviewMs?: number };
   /** Structured answers (structured-answer.ts): the reviews, the plan check, Understand and a design review answer through a tool Pi checks. Default: on, unless ROVARA_STRUCTURED_ANSWERS=0; tests set it. */
@@ -669,12 +681,14 @@ async function runTask(
     onResult: (result) => { for (const line of result.lines) void events.append("progress", { message: line }).catch(() => undefined); },
   });
   if (invocation.payload.generalFakes !== undefined && codingFakesPlan === undefined) await events.append("progress", { message: GENERAL_FAKES_LOCAL_ONLY_SENTENCE });
-  const checkRunners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(codingFakesPlan, withTestServices(testServices, dependencies.checkRunners ?? createCheckRunners({
-    rootPath: canonicalRoot,
+  const baseRunnersAt = (rootPath: string): CheckRunners => createCheckRunners({
+    rootPath,
     ...(devcontainer === undefined || devcontainerCli === undefined ? {} : { devcontainer: { cli: devcontainerCli, target: devcontainer } }),
     ...(sandbox === undefined ? {} : { sandbox }),
     ...(localShell ? { local: true } : {}),
-  })))));
+  });
+  const baseCheckRunners = dependencies.checkRunners ?? baseRunnersAt(canonicalRoot);
+  const checkRunners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(codingFakesPlan, withTestServices(testServices, baseCheckRunners))));
   const checkBudgetMs = dependencies.checkBudgetMs ?? (() => CHECK_ROUND_BUDGET_MS);
   let checkPlan: CheckPlan | undefined;
   let reportedChecks: CheckReport | undefined;
@@ -684,9 +698,19 @@ async function runTask(
   let firstRoundChecks: CheckReport | undefined;
   // TE-C6: the rerun result that came with a report, and that report (see `flakyRerunFileFor`: the file is saved only next to that very report).
   let flakyOfReport: ReportedFlaky | undefined;
+  // "Test the tests" (owner design 2026-12-03): the hook and the result part of a coding run whose broker sent the payload; nothing otherwise (verification/auto-mutation-wiring.ts).
+  const autoMutation = autoMutationParts({
+    mode: invocation.payload.workflowMode, payload: invocation.payload.mutationCheck, localShell, customRunners: dependencies.checkRunners !== undefined, runnersAt: baseRunnersAt,
+    wiring: {
+      canonicalRoot, readiness, baseRunners: baseCheckRunners, signal: verificationStop.signal, onDiagnostic,
+      inputs: () => candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep),
+      repositoryPaths: manifest.repositories.map((repository) => repository.path),
+    },
+  });
   const verification = verificationExtension({
     // Review Focus 5: a broker that sends no readiness leaves the agent's own commands.
     plan: () => (checkPlan = planChecks(readiness, recorder, checkHistory)),
+    ...autoMutation.extension,
     runners: checkRunners,
     budgetMs: checkBudgetMs,
     signal: verificationStop.signal,
@@ -725,6 +749,13 @@ async function runTask(
       : { originalCode: dependencies.originalCode }),
     // TE-C6: only when the plan says so (the broker sends the flag only to a worker that lists TASK_FLAKY_RERUN_FEATURE): a failing test of a test check that passed before is rerun once before the extra turn is decided.
     ...(invocation.payload.testEnvironment?.flakyRerun === true ? { flakyRerun: { rootPath: canonicalRoot, checks: invocation.payload.testEnvironment.checks } } : {}),
+    // Fail before, pass after, part of Build: only the build step (IMPLEMENT). The project's own checks, run against the code as it was before the change; one extra turn at most.
+    ...newTestsOption(invocation, {
+      manifest, canonicalRoot, candidateSweep, checkRunners, testProofOriginalCode: dependencies.testProofOriginalCode, readiness,
+      toolCallsRemaining: () => loopGuard.callsRemaining,
+      onTurn: () => { reportedChecks = undefined; },
+      onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
+    }),
   });
 
   // The agent's shell: the devcontainer's or the sandbox's, or the local one when it was chosen.
@@ -749,7 +780,7 @@ async function runTask(
     }
   }
   // A model repeating the same failing call is told once, then stopped (#127), and the call past the tool-call limit is refused before it runs: the guard's extension sits in front of every call of this session.
-  const loopGuard = new ToolLoopGuard();
+  const loopGuard = new ToolLoopGuard(dependencies.toolCallLimit);
   // Structured answers: Understand and the plan check deliver their answer through a tool whose schema Pi checks (the design-review form of the plan check opens reviewer sessions of its own, which do the same).
   // The accepted answer takes the place of the model's final text, as the same block the step's own reader reads, so what is saved and what the broker reads are unchanged. Off: no tool, as before.
   const answerSpec = !(dependencies.structuredAnswers ?? structuredAnswersEnabled()) || designReviewBinding !== undefined ? undefined : understanding ? understandAnswerSpec() : critiquing ? planCritiqueAnswerSpec() : undefined;
@@ -933,7 +964,7 @@ async function runTask(
   // The last assistant message's text, for the agent's claim when Pi never reached the check (P-4).
   let finalText: string | undefined;
   // The last model call's failure as a fixed-shape note: the operation's error is built from it, never from the provider's text.
-  let lastModelNote: ModelCallNote | undefined;
+  let lastModelNote: FailureCallNote | undefined;
   const stopForLoop = (error: Error): void => {
     loopStop = error;
     monitor.stop();
@@ -973,7 +1004,7 @@ async function runTask(
     const outcome = assistantOutcome(event);
     if (outcome !== undefined) {
       lastAssistant = outcome;
-      lastModelNote = modelNote?.modelCall;
+      lastModelNote = failureNoteOf(modelNote);
       finalText = assistantText((event as { message?: unknown }).message);
       activeFindings.concludeWith(finalText);
     }
@@ -1231,12 +1262,14 @@ async function runTask(
           let partOutcome: TaskUsageOutcome = "SUCCEEDED";
           // Each part has its own guard: the call past its tool-call limit is refused before it runs.
           const guard = new ToolLoopGuard();
+          // The part's own recorder: the commands its session runs are the run's too (adopted when the part ends), so the final rerun of the builder's tests covers the parts.
+          const partCommands = recordPart({ partDirectory: copy.directory, repositoryDirectory: input.repositoryDirectory, rootPath: canonicalRoot, repositoryId: input.repositoryId, onDiagnostic }, recorder);
           let stoppedBy: Error | undefined;
           try {
             partSession = await createWorkspacePiSession(
               {
                 rootPath: dependencies.rootPath, workingDirectory: copy.directory, model: dependencies.model, workflowMode: "IMPLEMENT", onDiagnostic,
-                extensionFactories: [toolLoopGuardExtension(guard)],
+                extensionFactories: [toolLoopGuardExtension(guard), partCommands.extension],
                 ...(agentShell === undefined ? {} : { bashOperations: agentShell }),
                 // The part's file tools are rooted at its own folder, so it cannot edit the project repository or another part.
                 ...(fileTools !== undefined ? { fileTools: { ...fileTools, root: copy.directory } } : localShell ? { localFileTools: true } : {}),
@@ -1255,7 +1288,7 @@ async function runTask(
             if (context.signal.aborted) onAbort();
             else context.signal.addEventListener("abort", onAbort, { once: true });
             let lastOutcome: AssistantOutcome | undefined;
-            let lastNote: ModelCallNote | undefined;
+            let lastNote: FailureCallNote | undefined;
             let lastText: string | undefined;
             const partFindings = findings.forPart(item.id);
             guard.onLimit = (error) => { if (stoppedBy === undefined) { stoppedBy = error; void open.abort().catch(() => undefined); } };
@@ -1274,7 +1307,7 @@ async function runTask(
               const outcome = assistantOutcome(event);
               if (outcome !== undefined) {
                 lastOutcome = outcome;
-                lastNote = note?.modelCall;
+                lastNote = failureNoteOf(note);
                 lastText = assistantText((event as { message?: unknown }).message);
                 partFindings.concludeWith(lastText);
               }
@@ -1311,6 +1344,7 @@ async function runTask(
             throw error;
           } finally {
             unsubscribe();
+            await partCommands.finish();
             if (partSession !== undefined) {
               partSessions.delete(partSession);
               // What this part's session spent counts as the task's usage, as the main session's does (billing is by the operation's one key; this is the usage report).
@@ -1545,7 +1579,7 @@ async function runTask(
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents,
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText),
       });
       outcome = "SUCCEEDED";
       }
@@ -2195,6 +2229,15 @@ interface FinishReviewContext extends FinishContext {
   partCheckpoints: Map<object, UsageCheckpointer>;
 }
 
+/** What the reviewers are shown besides the diff, the plan and the checks: the owner's approved feedback fixes, the retry note, and the request with the check summary and earlier findings. Each only when the broker sent it. */
+function reviewTextInputs(payload: Pick<TaskRunInvocation["payload"], "workflowReviewFeedback" | "workflowReviewNote" | "workflowReviewContext">) {
+  return {
+    ...(payload.workflowReviewFeedback === undefined ? {} : { reviewFeedback: payload.workflowReviewFeedback }),
+    ...(payload.workflowReviewNote === undefined ? {} : { reviewNote: payload.workflowReviewNote }),
+    ...(payload.workflowReviewContext === undefined ? {} : { reviewContext: payload.workflowReviewContext }),
+  };
+}
+
 /**
  * The end of a review run (REVIEW, #1303: moved out of runTask unchanged). The reviewers read the candidate; a candidate that changed while they did makes every
  * report UNKNOWN. Returns the run's result; runTask records the outcome.
@@ -2221,8 +2264,7 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
     ...(invocation.payload.workflowReviewChecks === undefined ? {} : { reviewChecks: invocation.payload.workflowReviewChecks }),
     ...(invocation.payload.workflowReviewPlan === undefined ? {} : { reviewPlan: invocation.payload.workflowReviewPlan }),
     ...(invocation.payload.workflowReviewSpec === undefined ? {} : { reviewSpec: invocation.payload.workflowReviewSpec, onSpecReview: (result: SpecReviewResult) => { specReviewResult = result; } }),
-    ...(invocation.payload.workflowReviewFeedback === undefined ? {} : { reviewFeedback: invocation.payload.workflowReviewFeedback }),
-    ...(invocation.payload.workflowReviewNote === undefined ? {} : { reviewNote: invocation.payload.workflowReviewNote }),
+    ...reviewTextInputs(invocation.payload),
     ...(memorySection === "" ? {} : { learnedBlock: memorySection }),
     ...(wiki === undefined ? {} : { onWikiEvent: noteWikiRead }),
     ...(invocation.payload.workflowReviewers === undefined ? {} : { reviewers: invocation.payload.workflowReviewers }),
@@ -2276,6 +2318,9 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
   return { conversationId, reopened: registered !== undefined, workflowMode: "REVIEW", workflowCandidateRepositories: beforeReview.repositories, workflowReviews: reports, ...(secondReview === undefined ? {} : { workflowSecondReview: secondReview }), ...(specReviewResult === undefined ? {} : { specReview: specReviewResult }) };
 }
 
+/** The coder's stated test-change reasons as a result field: absent when it gave none. */
+const reasonsField = (reasons: readonly StatedTestChangeReason[]): { testChangeReasons?: StatedTestChangeReason[] } => (reasons.length === 0 ? {} : { testChangeReasons: [...reasons] });
+
 /** #1303: what the IMPLEMENT ending reads from the run around it. The checks' candidate can still change while checks run: `readReportedChecksCandidate`, never a copy. */
 interface FinishImplementContext extends FinishContext {
   readReportedChecksCandidate: () => CandidateRepository[] | undefined;
@@ -2289,6 +2334,10 @@ interface FinishImplementContext extends FinishContext {
   findings: RunFindings;
   workflowDependencies: TaskRunInvocation["payload"]["workflowDependencies"];
   workflowDependencyProgressEvents: readonly WorkItemProgressV1[];
+  /** "Test the tests": the report for the candidate the final checks ran on (absent when the run had no such check). */
+  mutationResult: (candidate: readonly CandidateRepository[] | undefined) => { mutationCheck?: MutationCheckReport };
+  /** Plan-checked test changes: why the coder said each existing test change follows from the request (`Test change reason: <test> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
+  testChangeReasons: readonly StatedTestChangeReason[];
 }
 
 /**
@@ -2299,7 +2348,7 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2391,6 +2440,9 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowCandidateRepositories === undefined ? {} : { workflowCandidateRepositories }),
     ...(workflowDependenciesResult === undefined ? {} : { workflowDependenciesResult }),
     ...(workflowCandidateRepositories === undefined || checksCandidateAtResult === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtResult }),
+    // "Test strength": only the report made for exactly the code the final checks ran on.
+    ...mutationResult(checksCandidateAtResult),
+    ...reasonsField(testChangeReasons),
   });
   const checksCandidateAtReturn = readReportedChecksCandidate();
   return {
@@ -2401,6 +2453,8 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowBaselineSource === undefined ? {} : { workflowBaselineSource }),
     ...(workflowDependenciesResult === undefined ? {} : { workflowDependenciesResult }),
     ...(workflowCandidateRepositories === undefined || checksCandidateAtReturn === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtReturn }),
+    ...mutationResult(checksCandidateAtReturn),
+    ...reasonsField(testChangeReasons),
   };
 }
 
@@ -2559,6 +2613,46 @@ function cleanAssistantMessage(message: unknown): unknown {
   const { errorMessage: _errorMessage, diagnostics: _diagnostics, ...rest } = message as Record<string, unknown>;
   void _errorMessage; void _diagnostics;
   return rest.stopReason === "error" || rest.stopReason === "aborted" ? { ...rest, content: [] } : rest;
+}
+
+/**
+ * Fail before, pass after in the build step (verification/build-test-proof.ts): the extension's `newTests` option, for an IMPLEMENT run only. The extra turn counts against the run's own limits:
+ * the tool-call backstop is asked here, and the dollar stop ends the run itself as it does for any turn.
+ */
+function newTestsOption(
+  invocation: TaskRunInvocation,
+  stage: {
+    manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners;
+    testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
+    toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void;
+  },
+): Pick<VerificationOptions, "newTests"> {
+  // Only a build run, and only when the broker said it reads `newTests` (its check report is strict: a broker that does not know the field refuses the report).
+  if (invocation.payload.workflowMode !== "IMPLEMENT" || invocation.payload.checkReportNewTests !== true) return {};
+  const { manifest, canonicalRoot: root, candidateSweep, checkRunners, readiness } = stage;
+  const base = invocation.payload.workflowBase;
+  return {
+    newTests: {
+      compare: newTestsComparison({
+        repositories: async () => {
+          const inputs = candidateInputs(manifest, root, base, candidateSweep);
+          const candidate = await readCandidateRepositories(inputs);
+          return {
+            candidateDigest: createCandidateManifest(candidate).digest,
+            repositories: inputs.map((repository) => ({
+              repositoryId: repository.repositoryId, directory: repository.directory, startCommit: repository.baseCommitSha ?? "",
+              candidateTreeSha: candidate.find((entry) => entry.repositoryId === repository.repositoryId)?.treeSha ?? "",
+            })),
+          };
+        },
+        runners: checkRunners, rootPath: root,
+        originalCode: beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); }),
+      }),
+      canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
+      onTurn: stage.onTurn,
+      onNote: stage.onNote,
+    },
+  };
 }
 
 /** TESTPROOF: the check round's new or changed tests run on the original code. Never throws, except for AgentFilesRestoreError. */

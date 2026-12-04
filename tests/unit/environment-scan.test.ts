@@ -128,7 +128,7 @@ describe("a repository's CI", () => {
 
   it("does not read another CI system, and says so", async () => {
     const result = await scan({ ".gitlab-ci.yml": "script: [x]", "package.json": "{}" });
-    expect(result.notes).toContain("CI file not read: GitLab CI.");
+    expect(result.notes).toContain(".gitlab-ci.yml was not read. Rovara reads GitHub Actions files only for now.");
   });
 
   it("shows a CI step's name only when it holds no secret", async () => {

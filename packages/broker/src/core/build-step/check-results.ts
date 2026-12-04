@@ -1,6 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
+import { AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -84,4 +84,42 @@ export function verificationResultsOf(selected: readonly { id: string; command: 
     const broken = status === "FAILED" && entry !== undefined && (programNotFound || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output));
     return { checkId: check.id, status, ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}), ...(entry?.madeByRovara === true ? { madeByRovara: true as const } : {}) };
   });
+}
+
+/** One rerun of a command the builder ran itself, as a verification records it. */
+export interface AgentRerunEntry { command: string; status: "PASS" | "FAILED" | "UNKNOWN" }
+
+/**
+ * The tests the builder found and ran, which Rovara reran at the end (the worker's `agent_commands` source) when no check was selected for the task: each command (worker text, so redacted, on one line, cut, without repeats) and
+ * how its rerun ended, from the exit code alone: `passed` is PASS, `failed` and `timed_out` are FAILED, anything not run or unknown is UNKNOWN. Undefined when the worker reran none: the task is then "Not verified".
+ */
+export function agentRerunOf(entries: readonly CheckEntry[]): AgentRerunEntry[] | undefined {
+  const rerun = new Map<string, AgentRerunEntry>();
+  for (const entry of entries) {
+    if (entry.source !== "agent_commands" || rerun.size >= AGENT_RERUN_MAX) continue;
+    const command = rerunCommandOf(entry.label);
+    if (command !== "" && !rerun.has(command)) rerun.set(command, { command, status: rerunStatusOf(entry.after) });
+  }
+  return rerun.size === 0 ? undefined : [...rerun.values()];
+}
+
+/** The worker's label as one redacted line, cut to the limit. */
+function rerunCommandOf(label: string): string {
+  const line = redactText(label).replace(/\s+/gu, " ").trim();
+  return line.length > AGENT_RERUN_COMMAND_MAX ? `${line.slice(0, AGENT_RERUN_COMMAND_MAX - 3).trimEnd()}...` : line;
+}
+
+function rerunStatusOf(after: CheckEntry["after"]): AgentRerunEntry["status"] {
+  if (after === "passed") return "PASS";
+  return after === "failed" || after === "timed_out" ? "FAILED" : "UNKNOWN";
+}
+
+/**
+ * What a verification records of a task with no selected check: that it is review only and, when the worker reran the tests the builder found and ran (its `agent_commands` source), what ran and how it ended. Rovara never
+ * finishes quietly unverified: only when nothing reran is the task "Not verified".
+ */
+export function reviewOnlyMarks(reviewOnly: boolean, report: { source?: string | undefined; checks: readonly CheckEntry[] }): { reviewOnly?: true; agentRerun?: AgentRerunEntry[] } {
+  if (!reviewOnly) return {};
+  const agentRerun = report.source === "agent_commands" ? agentRerunOf(report.checks) : undefined;
+  return agentRerun === undefined ? { reviewOnly: true } : { reviewOnly: true, agentRerun };
 }

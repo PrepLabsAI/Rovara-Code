@@ -10,6 +10,7 @@ import { CommitIdSchema } from "./plugins/common.js";
 import { EVIDENCE_NOT_TESTED_KINDS, ProofDetailSchema } from "./evidence.js";
 import { MODEL_COMPANIES, ModelCompanySchema, ModelIdentifierSchema } from "./models.js";
 import { redactText } from "./redaction.js";
+import { MutationCheckSettingSchema } from "./mutation-auto.js";
 import { CI_EVIDENCE_BLOCK_PREFIXES, CI_EVIDENCE_LIMITS } from "./ci-evidence.js";
 import { SetupApplyBodySchema, SetupProposalSchema, SetupReviewEntrySchema } from "./setup-proposal.js";
 
@@ -634,6 +635,8 @@ export const CodeSettingsSchema = z
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX),
     keepUpToDate: KeepUpToDateSchema.optional(),
     regenerateLockfiles: LockfileRegenerationListSchema.optional(),
+    /** "Test the tests" (mutation on the changed lines): auto (absent), always or off. Stored beside `settings`, like keepUpToDate: only a value that is not the default is stored. */
+    mutationCheck: MutationCheckSettingSchema.optional(),
     revision: CountSchema,
   })
   .strict();
@@ -654,6 +657,7 @@ export const CodeSettingsBodySchema = z
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX).refine((names) => new Set(names.map((name) => name.toLowerCase())).size === names.length, "names the same reviewer twice").optional(),
     keepUpToDate: KeepUpToDateSchema.optional(),
     regenerateLockfiles: LockfileRegenerationListSchema.optional(),
+    mutationCheck: MutationCheckSettingSchema.optional(),
   })
   .strict();
 export type CodeSettingsBody = z.infer<typeof CodeSettingsBodySchema>;

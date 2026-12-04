@@ -58,12 +58,12 @@ export interface PricedPlan { estimate: TaskEstimate; size: PlanSize; requestFil
  */
 export async function priceRestOfTask(deps: { store: Pick<DocumentStore, "query"> }, input: {
   orgId: OrgId; project: string; path: ProfilePath; stages: EstimateStages; plan: PlanDocument | undefined; requestText: string | undefined;
-  options?: Parameters<typeof estimateTask>[0]["options"]; planningTokens?: StageTokens | undefined;
+  options?: Parameters<typeof estimateTask>[0]["options"]; planningTokens?: StageTokens | undefined; /** The project's "test the tests" setting is Auto or Always: the "up to" includes its extra builder turn. */ mutationCheck?: boolean | undefined;
 }): Promise<PricedPlan> {
   const requestFiles = requestFilesNamed(input.requestText);
   const size = planSizeOf(input.plan, requestFiles);
   const profiles = await calibratedProfiles(deps, { orgId: input.orgId, project: input.project, path: input.path, size });
   const scale = profiles === undefined ? planningScale(input.path, requestFiles, input.planningTokens) : undefined;
-  const estimate = estimateTask({ path: input.path, scope: "rest", stages: input.stages, size, options: input.options, profiles, scale });
+  const estimate = estimateTask({ path: input.path, scope: "rest", stages: input.stages, size, options: input.options, profiles, scale, mutationCheck: input.mutationCheck });
   return { estimate, size, requestFiles, scale };
 }

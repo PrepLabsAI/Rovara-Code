@@ -25,10 +25,10 @@ describe("the flow record", () => {
     expect(recordCodeChanged(undefined)).toBeUndefined();
     flow = recordCodeChanged(flow)!;
     flow = recordCodeChanged(flow)!;
-    expect(flow.catchCounters).toEqual([{ step: "code_review", findings: 2, mustFix: 1, changedCode: 2 }, { step: "security_review", findings: 0, mustFix: 0, changedCode: 2 }]);
-    // A step that ran again starts counting from its new run.
+    expect(flow.catchCounters).toEqual([{ step: "code_review", findings: 2, mustFix: 1, changedCode: 2, rounds: 1 }, { step: "security_review", findings: 0, mustFix: 0, changedCode: 2, rounds: 1 }]);
+    // A step that ran again starts counting from its new run, and counts one more round.
     flow = recordCatch(flow, { step: "code_review", findings: 0, mustFix: 0 });
-    expect(flow.catchCounters?.find((counter) => counter.step === "code_review")).toEqual({ step: "code_review", findings: 0, mustFix: 0, changedCode: 0 });
+    expect(flow.catchCounters?.find((counter) => counter.step === "code_review")).toEqual({ step: "code_review", findings: 0, mustFix: 0, changedCode: 0, rounds: 2 });
     expect(WorkflowFlowSchema.safeParse(flow).success).toBe(true);
   });
 

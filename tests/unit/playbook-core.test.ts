@@ -222,3 +222,33 @@ describe("a fixed source", () => {
     expect((await source.read("other")).status).toBe("none");
   });
 });
+
+describe("the Check stage says whether Rovara can run any test or check (never quietly unverified)", () => {
+  const scanOf = (over: Record<string, unknown> = {}) => ({ repo: "app", commit: "a".repeat(40), state: "read", scannerVersion: "1", digest: "d", ecosystems: [], install: [], checks: [], versions: [], browserDownloads: [], registries: [], notes: [], ...over }) as never;
+  const withScans = async (scans: ((project: string) => Promise<never[] | undefined>) | undefined) => {
+    const w = await world();
+    return createPlaybookService({ companyId: COMPANY, store: w.store, audit: { stage: () => [], record: async () => undefined }, projects: w.projects, source: w.source, now: () => new Date(w.clock.now), ...(scans === undefined ? {} : { scans }) });
+  };
+  const coverageIn = async (service: Awaited<ReturnType<typeof withScans>>) => (await service.state("web")).view.stages.find((stage) => stage.kind === "check")?.checkCoverage;
+
+  it("no saved check and a repository read in full with no detector check is 'nothing Rovara can run', with its unread CI steps listed", async () => {
+    const unread = "one step in .github/workflows/ci.yml was not read, because it's a shell script rather than a single command.";
+    expect(await coverageIn(await withScans(async () => [scanOf({ notes: [unread, "unrelated note"] })]))).toEqual({ runnable: false, unread: [`app: ${unread}`] });
+  });
+
+  it("a check a detector found means Rovara can run something; a repository it could not read, or no scan wiring, says nothing about running", async () => {
+    expect(await coverageIn(await withScans(async () => [scanOf({ checks: [{ id: "unit", label: "Tests", text: "make test", kind: "test", source: { kind: "scan" } }] })]))).toEqual({ runnable: true, unread: [] });
+    expect(await coverageIn(await withScans(async () => [scanOf({ state: "unavailable" })]))).toBeUndefined();
+    expect(await coverageIn(await withScans(async () => undefined))).toBeUndefined();
+    expect(await coverageIn(await withScans(undefined))).toBeUndefined();
+    expect(await coverageIn(await withScans(async () => { throw new Error("scan store down"); }))).toBeUndefined();
+  });
+
+  it("only the Check stage carries it, and the preview of a draft carries it too", async () => {
+    const service = await withScans(async () => [scanOf()]);
+    const view = (await service.state("web")).view;
+    expect(view.stages.filter((stage) => stage.checkCoverage !== undefined).map((stage) => stage.id)).toEqual(["check"]);
+    const preview = await service.preview("web", "version: 1\nrules: |\n  DRAFT-RULE\n");
+    expect("view" in preview && preview.view.stages.find((stage) => stage.id === "check")?.checkCoverage).toEqual({ runnable: false, unread: [] });
+  });
+});

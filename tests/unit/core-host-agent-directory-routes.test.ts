@@ -64,9 +64,9 @@ describe("what it lists", () => {
     }
     expect(AGENT_CANT_RUN_ON_HOSTED).toBe("Can't run on hosted yet.");
     for (const row of rows(answer).filter((r) => r.builtin)) expect(row.needsLaterConnectors).toBeUndefined();
-    // A built-in on its default release: Rovara Code stays on release 1 until the company adopts 2, and says an update is available.
+    // A built-in on its default release: Rovara Code stays on release 1 until the company adopts a newer one, and says an update to the newest (3) is available.
     const code = (answer.body["agents"] as Array<Record<string, unknown>>).find((row) => row["agentId"] === "rovara-code")!;
-    expect(code).toMatchObject({ pinnedVersion: 1, currentVersion: 1, latestVersion: 2, updateAvailable: { from: 1, to: 2 }, access: "manage", status: "active" });
+    expect(code).toMatchObject({ pinnedVersion: 1, currentVersion: 1, latestVersion: 3, updateAvailable: { from: 1, to: 3 }, access: "manage", status: "active" });
   });
 
   it("reads legacy member owners and round-trips project owners; mine excludes project-owned agents", async () => {

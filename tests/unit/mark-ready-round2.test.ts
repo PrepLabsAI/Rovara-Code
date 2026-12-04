@@ -186,6 +186,7 @@ describe("3. hosted Merge where the repository has no CI", () => {
     expect(mergeReadiness(input(facts(), evidence()))).toEqual({ ready: true });
     // No check was selected for the task: its reviews are the evidence.
     expect(mergeReadiness(input(facts(), evidence({ verification: { candidateDigest: candidate.digest, results: [], reviewOnly: true } })))).toEqual({ ready: true });
+    expect(mergeReadiness(input(facts(), evidence({ verification: { candidateDigest: candidate.digest, results: [], reviewOnly: true, agentRerun: [{ command: "pytest -q", status: "PASS" }] } })))).toEqual({ ready: true });
     expect(CI_STATE_WORDS.none).toBe("No CI on this repository");
   });
 
@@ -197,6 +198,8 @@ describe("3. hosted Merge where the repository has no CI", () => {
       ["empty results that are not review-only", evidence({ verification: { candidateDigest: candidate.digest, results: [] } })],
       ["the checks were of other code", evidence({ verification: { candidateDigest: "f".repeat(64), results: [{ status: "PASS" }] } })],
       ["no candidate", evidence({ candidate: undefined })],
+      ["a review-only rerun of the builder's own tests failed", evidence({ verification: { candidateDigest: candidate.digest, results: [], reviewOnly: true, agentRerun: [{ command: "pytest -q", status: "FAILED" }] } })],
+      ["a review-only rerun of the builder's own tests partly passed", evidence({ verification: { candidateDigest: candidate.digest, results: [], reviewOnly: true, agentRerun: [{ command: "pytest -q", status: "PASS" }, { command: "go test ./...", status: "UNKNOWN" }] } })],
     ];
     for (const [label, workflow] of refusals) {
       expect(ownChecksPassed(workflow), label).toBe(false);

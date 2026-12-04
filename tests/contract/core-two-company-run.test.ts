@@ -408,8 +408,10 @@ it("applies FR-018 from the company's catalog and reads the broker's live worksp
   await h.w.store.put({ item: plain({ ...revision, definition: project }) });
   await h.w.store.put({ item: { pk: "SETTINGS", sk: "WORKSPACE_LIMITS", perPerson: 1, perOrganization: 2 } });
   expect((await h.start(personA))?.statusCode).toBe(200);
+  // The person's place is taken: the start waits in line and says so (it is not refused).
   const full = await h.start(personA);
-  expect(full?.body).toContain("WORKSPACE_LIMIT");
+  expect(full?.statusCode).toBe(200);
+  expect(full?.body).toContain("\"queued\":true");
   await h.w.store.put({ item: { pk: "SETTINGS", sk: "WORKSPACE_LIMITS", perPerson: 2, perOrganization: 3 } });
   expect((await h.start(personA))?.statusCode).toBe(200);
   // B's identical project name has its own enabled policy and workspace counters.

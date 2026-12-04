@@ -9,6 +9,9 @@
 import { z } from "zod";
 import { CompanyInstructionsSnapshotSchema, PlaybookFileSchema, agentXError, type CompanyInstructionsSnapshot, type PlaybookFile } from "@agentx/contracts";
 import { inertPlaybook } from "../playbook/file.js";
+import { inertRuleText } from "../playbook/inert-rule-text.js";
+import { PROJECT_RULE_LIMITS, type ProjectRule } from "@preplabsai/rovara-code-api";
+import { StoredRuleSchema, rulesFit } from "../playbook/app-rules.js";
 import { checkedCompanyInstructions } from "./company-source.js";
 
 const COMMIT = /^[a-f0-9]{40,128}$/u;
@@ -17,6 +20,8 @@ const COMMIT = /^[a-f0-9]{40,128}$/u;
 export const PinnedStandingSchema = z.object({
   /** The project's How we work as it was at `commit` (the checked, inert file: its project-wide rules and each stage's rules; nothing else is kept). */
   playbook: z.object({ commit: z.string().regex(COMMIT), file: PlaybookFileSchema }).strict().optional(),
+  /** Hosted: the rules kept in the app, as they were when the task started: the item as it was when the task started (its version and every rule, with the repository a rule is for), kept beside `playbook` (the repository's file as it was): a task is given both. */
+  projectRules: z.object({ version: z.number().int().min(1), rules: z.array(StoredRuleSchema).max(PROJECT_RULE_LIMITS.maxRules) }).strict().optional(),
   /** The company's rules as the company-instructions point answered when the task started, and their version. */
   company: CompanyInstructionsSnapshotSchema.optional(),
 }).strict();
@@ -33,15 +38,21 @@ export function pinnedPlaybookFile(file: PlaybookFile): PlaybookFile {
  * The pin as a step may use it, or a refusal (`CONFIG_INVALID`: it does not pass by waiting). The file is checked and made inert again, and the company's rules are held to the same size limits as a live
  * read. `undefined` for a record that holds no pin.
  */
-export function readPinnedStanding(value: unknown): { playbook?: { commit: string; file: PlaybookFile }; company?: CompanyInstructionsSnapshot } | undefined {
+export function readPinnedStanding(value: unknown): { playbook?: { commit: string; file: PlaybookFile }; projectRules?: { version: number; rules: ProjectRule[] }; company?: CompanyInstructionsSnapshot } | undefined {
   if (value === undefined) return undefined;
   const parsed = PinnedStandingSchema.safeParse(value);
   if (!parsed.success) throw agentXError("CONFIG_INVALID", PINNED_STANDING_UNREADABLE);
-  const out: { playbook?: { commit: string; file: PlaybookFile }; company?: CompanyInstructionsSnapshot } = {};
+  const out: { playbook?: { commit: string; file: PlaybookFile }; projectRules?: { version: number; rules: ProjectRule[] }; company?: CompanyInstructionsSnapshot } = {};
   if (parsed.data.playbook !== undefined) {
     const inert = inertPlaybook(parsed.data.playbook.file);
     if (!inert.ok) throw agentXError("CONFIG_INVALID", PINNED_STANDING_UNREADABLE);
     out.playbook = { commit: parsed.data.playbook.commit, file: inert.file };
+  }
+  if (parsed.data.projectRules !== undefined) {
+    // Read back from a store, so checked again: unique ids, texts made inert, and the rules of every stage fit one instruction layer.
+    const rules: ProjectRule[] = parsed.data.projectRules.rules.map((rule) => ({ id: rule.id, text: inertRuleText(rule.text), ...(rule.stage === undefined ? {} : { stage: rule.stage }), ...(rule.repo === undefined ? {} : { repo: rule.repo }) }));
+    if (new Set(rules.map((rule) => rule.id)).size !== rules.length || rules.some((rule) => rule.text === "") || !rulesFit(rules)) throw agentXError("CONFIG_INVALID", PINNED_STANDING_UNREADABLE);
+    out.projectRules = { version: parsed.data.projectRules.version, rules };
   }
   const company = checkedCompanyInstructions(parsed.data.company);
   if (company !== undefined) out.company = company;

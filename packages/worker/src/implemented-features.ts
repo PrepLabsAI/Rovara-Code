@@ -1,4 +1,4 @@
-import { EGRESS_POLICY_FEATURE, CANCEL_REASON_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, DESIGN_REVIEW_WORKER_FEATURE, ROVARA_SKILLS_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, WIKI_AGENT_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, TASK_FLAKY_RERUN_FEATURE, NIGHTLY_RUN_FEATURE, SECOND_REVIEWER_FEATURE, SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, SETUP_RECIPES_FEATURE, STANDING_INSTRUCTIONS_FEATURE, WIKI_BUILD_FEATURE, TEST_ENV_BASELINE_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, type WorkerInvocationFeature } from "@agentx/contracts";
+import { CHECK_REPORT_NEW_TESTS_FEATURE, EGRESS_POLICY_FEATURE, CANCEL_REASON_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, DESIGN_REVIEW_WORKER_FEATURE, MUTATION_CHECK_FEATURE, ROVARA_SKILLS_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, WIKI_AGENT_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, TASK_FLAKY_RERUN_FEATURE, NIGHTLY_RUN_FEATURE, SECOND_REVIEWER_FEATURE, SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, SETUP_RECIPES_FEATURE, STANDING_INSTRUCTIONS_FEATURE, WIKI_BUILD_FEATURE, TEST_ENV_BASELINE_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, type WorkerInvocationFeature } from "@agentx/contracts";
 
 /**
  * The optional invocation fields this worker implements, listed by hand and advertised on /ping. WORKER_INVOCATION_FEATURES
@@ -16,7 +16,7 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview",
   "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode",
   "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate",
-  "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission",
+  "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewContext.v1", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission",
   // M1.2 to M1.4: the application plan, application and baseline rounds, AI navigation steps, replay, and the model-free time limits and model choice (mainline's worker implements each).
   "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource",
   "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1",
@@ -91,6 +91,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.testEnvironment.v1",
   // TE-C6: the plan's `flakyRerun: true` (a failing test of a check that passed before is rerun once; verification/flaky-rerun.ts).
   TASK_FLAKY_RERUN_FEATURE,
+  // Fail before, pass after in Build: the comparison and `newTests` on the check report, only when the broker sent `checkReportNewTests` (verification/build-test-proof.ts).
+  CHECK_REPORT_NEW_TESTS_FEATURE,
   // Evidence (S-2): the plan's `checks[].coveragePath` (the approved report) is read as a named coverage report (verification/evidence-raw.ts).
   "task.testEnvCoveragePath.v1",
   // N9 (INTG2): the prepare invocation's `registries` (a project's private package registries for the setup and readiness commands; registry-config.ts).
@@ -117,6 +119,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   SECOND_REVIEWER_FEATURE,
   // DR5: the design-review form of the plan check (design-review.ts, design-review-sessions.ts).
   DESIGN_REVIEW_WORKER_FEATURE,
+  // "Test the tests": a coding run's `mutationCheck` (the project's setting and the broker's facts); the worker decides from the diff, plants up to 8 mistakes in the changed lines and gives the builder one extra turn for survivors (verification/auto-mutation*.ts).
+  MUTATION_CHECK_FEATURE,
   // NH-1: the nightly run (nightly-run.ts): the Prove sequence over the approved environment, with one rerun of failures and the coverage map, reported through the nightly action.
   NIGHTLY_RUN_FEATURE,
   // Standing instructions: the broker-built block of company rules and "How we work", placed in the system prompt of every session (pi-session.ts, run-agent-step.ts, verification/review.ts).

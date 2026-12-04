@@ -1,6 +1,7 @@
 // The pull request's description as the task flow publishes it (Cloud: `aws/developer-tasks/pull-request-body.ts`, the part that builds the text). A Rovara Code (version 2) task gets `rovaraPullRequestBody`; a
 // version 1 task's description is exactly what it was. Inputs the broker used to read from the task record are context fields now (`secondReviewLines`, `reviewSameModel`): the caller (the task flow, lane L6a,
 // and the second-review module, lane L9) computes them. Selecting the approved plan, reading the proof inputs and publishing stay with the task flow.
+import { testStrengthPlainLines } from "./test-strength-lines.js";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
 import {
   attributionBodyLines,
@@ -10,10 +11,14 @@ import {
   redactText,
   type RovaraCheckVerdict,
   type WorkflowSnapshot,
+  NOT_VERIFIED_WORDS,
+  agentRerunOutcome,
+  agentRerunSentence,
   workflowIsReviewOnly,
   planSummaryLines,
   workflowFindingAccepted,
   reviewCleared,
+  findingBlocks,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
@@ -36,6 +41,9 @@ const WORKFLOW_PULL_REQUEST_BODY_MAX_BYTES = 30_000;
 const RECORD_DRAWER_START = "<details>";
 const RECORD_DRAWER_END = "</details>";
 const WORKFLOW_PLAN_SUMMARY_LINE_MAX = 500;
+/** At most this many reviewer notes (findings marked not blocking) are listed in the pull request description. */
+const WORKFLOW_PULL_REQUEST_NOTES_LISTED = 5;
+
 /** At most this many accepted findings are listed in the pull request description. */
 const WORKFLOW_PULL_REQUEST_ACCEPTED_LISTED = 20;
 
@@ -135,7 +143,7 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
   // Model-written: one line, redacted and made inert like a plan line.
   const noneReason = workflow.checkPolicy?.noneReason === undefined ? "" : inertPlanLine(redactText(workflow.checkPolicy.noneReason).replace(/\s+/gu, " ")).trim();
   const lines = [
-    ...(reviewOnly ? ["Not verified by automated checks (review only).", ...(noneReason === "" ? [] : [`Why: ${noneReason}`]), ""] : []),
+    ...(reviewOnly ? reviewOnlyOpening(workflow, noneReason) : []),
     ...(summary.length > 0 ? summary : [inertTaskTitle(task.title)]),
     "",
     // Between markers, so a pushed PR feedback fix can bring them up to date and leave the rest as the person left it.
@@ -150,6 +158,24 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
       : [`Opened as a draft by Rovara after the owner-approved plan${reviewOnly ? " and reviews" : ", checks and reviews"} passed${!reviewOnly && workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? " (" + GENERAL_FAKE_MADE_NOTE + ")" : ""}. Merge it on GitHub.`]),
   ];
   return fitPullRequestBody(lines.join("\n"));
+}
+
+/** A command the builder ran, as the description prints it: on one line, redacted and made inert for GitHub like a plan line. */
+const inertCommand = (command: string): string => inertPlanLine(redactText(command).replace(/\s+/gu, " ")).trim();
+
+/**
+ * The first lines of a description for a task with no selected check: Rovara never finishes quietly unverified. When it reran the tests the builder found and ran, the first line says so (and, if they did not all pass,
+ * says that plainly); when it could not, a warning leads the description with what was not verified and why.
+ */
+function reviewOnlyOpening(workflow: WorkflowSnapshot, noneReason: string): string[] {
+  const reran = agentRerunSentence(workflow.verification, inertCommand);
+  if (reran !== undefined) return [agentRerunOutcome(workflow.verification) === "verified" ? reran : `> [!WARNING]\n> **${reran}**`, ""];
+  return ["> [!WARNING]", `> **${NOT_VERIFIED_WORDS.headline}.** ${NOT_VERIFIED_WORDS.detail}`, ...(noneReason === "" ? [] : [`> Why: ${noneReason}`]), ""];
+}
+
+/** The status block's checks line for a task with no selected check (rewritten with the rest of the block after a pushed fix). */
+function reviewOnlyStatusLines(workflow: WorkflowSnapshot): string[] {
+  return [agentRerunSentence(workflow.verification, inertCommand) ?? `Checks: none ran. ${NOT_VERIFIED_WORDS.headline}.`];
 }
 
 /**
@@ -171,15 +197,30 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   // S3: also the path the status block is rewritten by after a pushed fix, so no line reaches GitHub with an email address.
   return [
-    ...(reviewOnly ? [] : [`Checks: ${passed.length > 0 ? passed.join(", ") : "none recorded"}`]),
+    ...(reviewOnly ? reviewOnlyStatusLines(workflow) : [`Checks: ${passed.length > 0 ? passed.join(", ") : "none recorded"}`]),
     ...workflowReviewLines(workflow, WORKFLOW_PULL_REQUEST_ACCEPTED_LISTED, context?.acceptedBy),
     ...(context?.secondReviewLines ?? []),
     ...proofLines,
     // TE-H1: the browser evidence lines (text only), under the proof lines, as version 1 lists them.
     ...(context?.browserEvidenceLines ?? []),
+    // "Test strength": what the automatic mutation check showed about the tests of this code (none when it said nothing).
+    ...testStrengthPlainLines(workflow),
     // Approve by exception (DECISIONS 24): version 1 descriptions list the lessons used too (same visibility rule as version 2).
     ...lessonsUsedLines(context?.lessonsUsed, 10),
   ].map((line) => hideEmailAddresses(line));
+}
+
+/** The reviewer notes (findings marked not blocking) of the current code, as description lines: a count, then the first few by their words and place. Nothing when there are none. They never cost a review round. */
+function reviewerNoteLines(workflow: WorkflowSnapshot): string[] {
+  const notes = (workflow.reviews ?? []).filter((review) => review.candidateDigest === workflow.candidate?.digest)
+    .flatMap((review) => review.findings.filter((finding) => finding.blocking === false && !findingBlocks(finding, review.role)).map((finding) => ({ role: review.role, finding })));
+  if (notes.length === 0) return [];
+  const where = (finding: { file?: string | undefined; line?: number | undefined }) => finding.file === undefined ? "" : ` (${inertPlanLine(redactText(finding.file))}${finding.line === undefined ? "" : `:${String(finding.line)}`})`;
+  return [
+    `Reviewer notes (not blocking, no change needed to merge): ${notes.length}`,
+    ...notes.slice(0, WORKFLOW_PULL_REQUEST_NOTES_LISTED).map(({ role, finding }) => `- [${role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(finding.text).replace(/\s+/gu, " "))}${where(finding)}`),
+    ...(notes.length > WORKFLOW_PULL_REQUEST_NOTES_LISTED ? [`- and ${notes.length - WORKFLOW_PULL_REQUEST_NOTES_LISTED} more; see the task page`] : []),
+  ];
 }
 
 /**
@@ -200,6 +241,7 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
   return [
     `Reviews: code review ${reviewWord("CRITIC")}; security review ${reviewWord("SECURITY")}${noted > 0 ? `; ${noted} earlier issue${noted === 1 ? "" : "s"} noted` : ""}`,
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."] : []),
+    ...reviewerNoteLines(workflow),
     ...(accepted.length === 0 ? [] : [
       `Owner accepted ${accepted.length} review finding${accepted.length === 1 ? "" : "s"}:`,
       // Reviewer text and the owner's reason, each on one line, redacted and made inert for GitHub like a plan line.

@@ -21,6 +21,7 @@ import {
   MERGE_VIEW_MESSAGE_MAX,
   MergePressBodySchema,
   WORKFLOW_BLOCK_REASONS,
+  agentRerunOutcome,
   agentXError,
   change,
   isBranchSyncBlockReason,
@@ -105,7 +106,7 @@ export interface ReadinessWorkflow {
   e2e?: { required?: boolean | undefined } | undefined;
   /** What Rovara's own checks and reviews recorded for the code (read where the repository has no CI: with none of CI's, Rovara's own are the only evidence a Merge rests on). */
   candidate?: { digest: string } | undefined;
-  verification?: { candidateDigest: string; results: ReadonlyArray<{ status: string }>; reviewOnly?: boolean | undefined } | undefined;
+  verification?: { candidateDigest: string; results: ReadonlyArray<{ status: string }>; reviewOnly?: boolean | undefined; agentRerun?: ReadonlyArray<{ command: string; status: string }> | undefined } | undefined;
   reviews?: ReadonlyArray<WorkflowReviewReport> | undefined;
   /** The pull requests as Rovara recorded them: the head it pushed and the candidate that head was published from. */
   pullRequests?: ReadonlyArray<{ repositoryId: string; number: number; headSha?: string | undefined; candidateDigest?: string | undefined }> | undefined;
@@ -121,6 +122,9 @@ export function ownChecksPassed(workflow: ReadinessWorkflow): boolean {
   const verification = workflow.verification;
   if (digest === undefined || verification === undefined || verification.candidateDigest !== digest) return false;
   if (verification.results.length === 0 ? verification.reviewOnly !== true : !verification.results.every((result) => result.status === "PASS")) return false;
+  // Never quietly unverified: a review-only task whose rerun of the builder's own tests did not all pass has evidence against it, so it is never "Rovara's own checks passed".
+  const rerun = agentRerunOutcome(verification);
+  if (rerun === "failed" || rerun === "partly") return false;
   return (workflow.reviews ?? []).filter((review) => review.candidateDigest === digest).every((review) => reviewCleared(review, workflow.acceptedFindings));
 }
 

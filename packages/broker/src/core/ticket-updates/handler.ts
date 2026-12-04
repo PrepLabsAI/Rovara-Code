@@ -25,6 +25,8 @@ import { noteWriteAccessMissing, noteWriteAccessOk, readTicketUpdates } from "./
 import { noteStatusAnswer } from "./status-answer.js";
 import { KEPT_SECONDS, claim, scopeCoversCompany, countWithin, giveBack, hourOf, isFinal, refusalOf, release, settle } from "./claims.js";
 import { inertTicketTitle, plainHttpsLink } from "./text.js";
+import { TICKET_QUEUED_WORDS, TICKET_QUEUE_STOPPED_PREFIX, queueStoppedSharedWords } from "./moments.js";
+import { LIMIT_CHANGED_PLAIN } from "../task-flow/task-queue-read.js";
 import { effectiveLevel, refreshThreadOfTask, sendThreadMilestone, type ThreadOutcome } from "./thread.js";
 
 export { inertTicketTitle } from "./text.js";
@@ -96,8 +98,32 @@ export async function originTicketOf(
   return undefined;
 }
 
+/** A `started` milestone that says its task waits in its person's queue, or was stopped at the re-check: its own sentence (the queued line, or the stopped line with Code's reason), one comment, no status move. */
+function queueVariantOf(milestone: CodeMilestone): { kind: "queued" | "stopped"; text: string } | undefined {
+  if (milestone.kind !== "started") return undefined;
+  if (milestone.text === TICKET_QUEUED_WORDS) return { kind: "queued", text: TICKET_QUEUED_WORDS };
+  if (typeof milestone.text === "string" && milestone.text.startsWith(TICKET_QUEUE_STOPPED_PREFIX)) return { kind: "stopped", text: milestone.text };
+  return undefined;
+}
+
+/** The queue lines as the ticket reads them: Rovara's sentence (the reason is cleaned of markup and kept short), the task's title and, for a task that did not start, the link to its page. Everyone on the ticket reads it, so a stopped line never carries an amount. */
+function queueTicketText(queue: { kind: "queued" | "stopped"; text: string }, title: string, link: string | undefined): string {
+  const text = queue.kind === "stopped" && queue.text.includes("$") ? queueStoppedSharedWords(LIMIT_CHANGED_PLAIN) : queue.text;
+  const clean = Array.from(text.replace(/[\p{Cc}\p{Cf}<>@[\]`*_~#|!]/gu, " ").replace(/\s+/gu, " ").trim()).slice(0, 400).join("");
+  const page = queue.kind === "stopped" && link !== undefined ? plainHttpsLink(link) : undefined;
+  return `${clean}\n"${inertTicketTitle(title)}"${page === undefined ? "" : `\n${page}`}`;
+}
+
+/** The comment a milestone leaves on its ticket: a queue line's own sentence, or the moment's ordinary text with the facts the milestone carries. */
+function commentTextOf(milestone: CodeMilestone, input: { moment: TicketUpdateMoment; title: string; status: string | undefined; queue: { kind: "queued" | "stopped"; text: string } | undefined; trustLine: string | undefined; taskUrl: string | undefined }): string {
+  if (input.queue !== undefined) return queueTicketText(input.queue, input.title, input.taskUrl);
+  return ticketUpdateText({ moment: input.moment, title: input.title, status: input.status, ...(milestone.verdict === undefined ? {} : { verdict: milestone.verdict }), ...(milestone.pullRequests === undefined ? {} : { pullRequests: milestone.pullRequests.map((pr) => pr.url) }), ...(milestone.evalLine === undefined ? {} : { evalLine: milestone.evalLine }), ...(input.trustLine === undefined ? {} : { setupLine: input.trustLine }) });
+}
+
 /** The claim's key: one per moment, per pull request for `pr_opened` and per plan for `plan_ready`. */
 function claimKeyOf(milestone: CodeMilestone, moment: TicketUpdateMoment): string {
+  const queue = queueVariantOf(milestone);
+  if (queue !== undefined) return `started#queue_${queue.kind}`;
   if (moment === "pr_opened") return `pr_opened#${createHash("sha256").update((milestone.pullRequests ?? []).map((pr) => `${pr.repository}#${String(pr.number)}`).join(",")).digest("hex").slice(0, 24)}`;
   if (moment === "plan_ready") return `plan_ready#${createHash("sha256").update(milestone.at).digest("hex").slice(0, 24)}`;
   return moment;
@@ -120,14 +146,15 @@ export async function sendTicketUpdate(deps: TicketUpdatesDependencies, mileston
   const ticket = await originTicketOf(deps, { orgId, project, taskId: milestone.taskId, sessionId });
   if (ticket === undefined) return "no_ticket";
   const { settings, at: settingsAt } = await readTicketUpdates(deps, orgId, project);
-  const status = moment === undefined || !settings.changeStatus ? undefined : settings.statuses[moment];
+  const queue = queueVariantOf(milestone);
+  const status = moment === undefined || !settings.changeStatus || queue !== undefined ? undefined : settings.statuses[moment];
   if (!settings.comments && status === undefined) return "off";
   const tracker = deps.trackerFor(ticket.tracker);
   if (tracker === undefined || (tracker.comment === undefined && tracker.setStatusByName === undefined)) return "not_connected";
   // Above `status_only` the ticket gets one thread (a root comment edited in place, and replies) from the task log instead of the five one-shot comments; the level is what this project chose, narrowed to what this tracker and this
   // task allow (`effectiveLevel`). At `status_only` nothing below changes: it is the code that was here before the levels.
   // Batch 17: a setup warning (L4-U5, no moment) is always its own one-shot comment, never a thread message.
-  if (settings.comments && moment !== undefined) {
+  if (settings.comments && moment !== undefined && queue === undefined) {
     let level = await effectiveLevel(deps, { tracker, orgId, taskId: milestone.taskId, level: ticketUpdateLevelOf(settings) });
     const strictTicket = level === "status_only" ? undefined : await originTicketOf(deps, { orgId, project, taskId: milestone.taskId, sessionId }, { strict: true });
     if (strictTicket === undefined) level = "status_only";
@@ -180,7 +207,7 @@ export async function sendTicketUpdate(deps: TicketUpdatesDependencies, mileston
     if (settings.comments) {
       if (tracker.comment === undefined) posted = "not_connected";
       else {
-        const text = setupText ?? ticketUpdateText({ moment: moment!, title: typeof task["title"] === "string" ? task["title"] : "", status: moved, ...(milestone.verdict === undefined ? {} : { verdict: milestone.verdict }), ...(milestone.pullRequests === undefined ? {} : { pullRequests: milestone.pullRequests.map((pr) => pr.url) }), ...(milestone.evalLine === undefined ? {} : { evalLine: milestone.evalLine }), ...(trustLine === undefined ? {} : { setupLine: trustLine }) });
+        const text = setupText ?? commentTextOf(milestone, { moment: moment!, title: typeof task["title"] === "string" ? task["title"] : "", status: moved, queue, trustLine, taskUrl: deps.taskUrl?.(milestone.taskId) });
         // The comment's key is the claim's: the same update again is the same comment, never a second one. A task only its owner can see is written as an internal comment.
         posted = await tracker.comment(ref, text, deps.scope, { key: `ticket_update:${milestone.taskId}:${key}`, requirePrivate: true }).then(() => "posted", (error: unknown) => { if (isFinal(error)) return refusalOf(error); throw error; });
         if (posted === "needs_write_access") missing = true;

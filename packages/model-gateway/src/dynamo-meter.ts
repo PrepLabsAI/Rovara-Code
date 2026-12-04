@@ -10,7 +10,7 @@ import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
 import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
-import { checkRunReceipt, fitMicros, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
+import { checkRunReceipt, fitMicrosFor, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
 import type { BillLine, Fit, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -299,8 +299,8 @@ export class DynamoMeter implements Meter {
   async reserve(input: ReserveInput): Promise<ReserveResult> {
     if (!validReserveShape(input) || !validReserveParts(input)) return { ok: false, reason: "busy" };
     const { scope, caps, estimateMicros } = input;
-    // What the call must still fit under each cap (meter.ts `fitMicros`): the same number in the check below and in the conditional write, or the two disagree and the call answers busy.
-    const fit = fitMicros(input.fit, estimateMicros);
+    // What the call must still fit under each cap (meter.ts `fitMicrosFor`): the same number in the check below and in the conditional write, or the two disagree and the call answers busy.
+    const fitOf = (item: MeterItem): number => fitMicrosFor(item, input.fit, estimateMicros, input.holdTask === true);
     const customerSource = input.customerSource ?? receiptCustomerSource(input.charge?.receipt);
     if (customerSource !== undefined && (!validRouteClass(input.routeClass) || !validCustomerSource(customerSource) || (input.charge !== undefined && receiptCustomerSource(input.charge.receipt) !== customerSource))) return { ok: false, reason: "busy" };
     // Fail closed: a combined meter without the combined company cap holds nothing.
@@ -337,7 +337,7 @@ export class DynamoMeter implements Meter {
         try { row = rowOf(stored[i], target, scope.cid); } catch { return { ok: false, reason: "busy" }; }
         if (row.company !== scope.cid) return { ok: false, reason: "busy" };
         if (row.overrun) return { ok: false, reason: "overrun", item: target.item, held: false };
-        const failed = check(target.item, target.cap, row, fit);
+        const failed = check(target.item, target.cap, row, fitOf(target.item));
         if (failed === "busy") return { ok: false, reason: "busy" };
         if (failed !== undefined) failures.push(failed);
       }
@@ -346,7 +346,7 @@ export class DynamoMeter implements Meter {
       if (blocked !== undefined) return blocked;
       if (expiresSeconds !== undefined) { const refused = await this.#markerGate(pk, scope.pid, clock); if (refused !== undefined) return refused; }
       const actions: TransactAction[] = items.map((target, i): TransactAction => {
-        const limit = Math.min(target.cap === undefined ? MAX : target.cap - fit, MAX - estimateMicros);
+        const limit = Math.min(target.cap === undefined ? MAX : target.cap - fitOf(target.item), MAX - estimateMicros);
         if (stored[i] === undefined) {
           return { kind: "Update", table: this.#table(target), key: { pk, sk: target.sk },
             update: (e) => `SET ${e.name("item")} = ${e.value(target.item)}, ${e.name("company")} = ${e.value(scope.cid)}, ${e.name("spentMicros")} = ${e.value(0)}, ${e.name("estimatedMicros")} = ${e.value(0)}, ${e.name("reservedMicros")} = ${e.value(estimateMicros)}, ${e.name("committed")} = ${e.value(estimateMicros)}, ${e.name("overrun")} = ${e.value(false)}`,

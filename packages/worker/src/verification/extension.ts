@@ -1,7 +1,8 @@
 // Spec 051 (FR-006, FR-007): the inline Pi extension that checks the agent's work. It records the agent's test commands
 // as they run, and when the agent tries to finish (Pi's agent_before_settle) it reruns the checks. On a regression it
 // gives the agent the failing checks and exactly one more turn; after that turn, or when there is no regression, it
-// reports AgentX's result.
+// reports AgentX's result. When the checks pass and the agent added or changed tests, those tests are also run against the
+// code as it was before the change (build-test-proof.ts): one that passes there too earns exactly one more turn, once.
 import {
   AGENTX_PREAMBLE_VERSION,
   agentxPreambleSha256,
@@ -12,9 +13,12 @@ import {
   type CheckOutcome,
   type CheckReport,
 } from "@agentx/contracts";
-import type { CustomMessageEntryDraft, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { BoundaryResult, CustomMessageEntryDraft, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { redactedTail } from "../collected-process.js";
+import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, newTestsTurnLine, unprovenTests, type NewTestsComparison, type NewTestsComparisonInput } from "./build-test-proof.js";
 import { ownBefore, runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
+import type { AutoMutationHook } from "./auto-mutation-hook.js";
+import { mutationTurn, type MutationRound } from "./mutation-turn.js";
 import { isFullyFlaky, rerunFlaky, type FlakyCheckSpec, type FlakyRerunResult } from "./flaky-rerun.js";
 import { isWorkspaceUnsafe, type OriginalCode } from "./original-code.js";
 import type { RecordedCommand } from "./recorder.js";
@@ -65,6 +69,25 @@ export interface VerificationOptions {
    * rerun is flaky: it does not give the agent its extra turn and is left out of what the agent reads. The report is not changed: it keeps the regression. Absent = no rerun, today's behaviour.
    */
   flakyRerun?: { rootPath: string; checks: readonly FlakyCheckSpec[] };
+  /**
+   * Fail before, pass after, part of Build (build-test-proof.ts). When the project's checks pass, the tests the builder added or changed are compared with the code as it was before the
+   * change. A test that passes there too gives the builder ONE extra turn, told by name; after that turn the result is recorded on the report (`newTests`) and the task goes on. Absent = no comparison.
+   */
+  newTests?: {
+    /** Runs the comparison with the project's own checks. `undefined`: it could not be made, so nothing is claimed. A workspace that cannot be trusted is thrown, as for any check. */
+    compare: (input: NewTestsComparisonInput) => Promise<NewTestsComparison | undefined>;
+    /** Whether the run can pay for one more turn (tool-call limit left). The dollar stop needs no question here: it ends the run itself, as it does for any turn. Absent = yes. */
+    canGrantTurn?: () => boolean;
+    /** Called when the builder is given the extra turn: an earlier settle's report is stale from now on. */
+    onTurn?: () => void;
+    /** A plain line for the task's timeline. */
+    onNote?: (message: string) => void;
+  };
+  /**
+   * "Test the tests" (owner design 2026-12-03): after a round whose checks passed, the hook decides whether to plant small mistakes in the changed lines, and when some survive it gives the agent ONE extra turn with them (a
+   * separate turn from the regression one). It never blocks: a hook that fails or runs out of time leaves the report as it was. Absent: today's behaviour.
+   */
+  mutation?: AutoMutationHook;
 }
 
 /** The share of a round's budget the before runs may use, so the after runs always have time left. */
@@ -124,6 +147,9 @@ export function verificationExtension(options: VerificationOptions): InlineExten
     factory: (pi) => {
       const { recorder } = options;
       let extraTry: CheckReport["extraTry"] = "not_needed";
+      // Fail before, pass after: the one extra turn for tests that prove nothing, and what the last comparison found. Independent of the regression turn: each is given at most once.
+      let proofTurn: "not_needed" | "given" = "not_needed";
+      let newTests: CheckReport["newTests"] | undefined;
       // The round that gave the extra try: its regressions stand until a later round reruns them (I-2, M-2).
       let firstRound: { source: CheckReport["source"]; entries: CheckEntry[] } | undefined;
       // Ruling Y: what an end that is not a verdict reports: the regression that stands, or the reason there is no check.
@@ -150,9 +176,11 @@ export function verificationExtension(options: VerificationOptions): InlineExten
       pi.on("agent_before_settle", async (event) => {
         const claim = parseAgentClaim(finalText);
         let roundFlaky: FlakyRerunResult | undefined;
-        const report = async (value: CheckReport): Promise<Record<string, never>> => {
+        // "Test the tests": set by a round that ran the project's checks to their end; the report of that round may be answered with the one extra turn (mutation-turn.ts), every other report with `{}`.
+        let mutationRound: MutationRound | undefined;
+        const report = async (value: CheckReport): Promise<BoundaryResult> => {
           await (roundFlaky === undefined ? options.onReport(value) : options.onReport(value, roundFlaky));
-          return {};
+          return mutationTurn(options.mutation, value, mutationRound, event.entries, options.signal.aborted);
         };
         if (options.shouldRun !== undefined && !options.shouldRun()) return {};
         try {
@@ -176,22 +204,8 @@ export function verificationExtension(options: VerificationOptions): InlineExten
             options.runners,
             { budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal },
           );
-          // TE-C6: only the round that decides the extra turn needs the rerun (the second round reports whatever it finds), and only a stopped-free round with a project regression. The rerun is inside the round's budget and signal.
-          const flaky: FlakyRerunResult | undefined = options.flakyRerun === undefined || extraTry !== "not_needed" || plan.source !== "project" || round.stopped || options.signal.aborted
-            || !round.entries.some((entry) => entry.class === "regression")
-            ? undefined
-            : await rerunFlaky({
-              rootPath: options.flakyRerun.rootPath, commands: plan.readiness ?? [], checks: options.flakyRerun.checks, entries: round.entries, runners: options.runners,
-              roundStartedAtMs: started, budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal,
-            });
-          if (candidateBefore !== undefined && options.candidateIdentity !== undefined) {
-            await options.afterChecks?.().catch(() => undefined);
-            const candidateAfter = await options.candidateIdentity();
-            if (candidateAfter !== candidateBefore) {
-              options.onCandidateDrift?.();
-              return report(unverified("error", claim, { source: plan.source, checks: round.entries }));
-            }
-          }
+          const flaky = await flakyOfRound(options, { plan, round, extraTry, started, budgetMs });
+          if (await candidateMoved(options, candidateBefore)) return report(unverified("error", claim, { source: plan.source, checks: round.entries }));
           if (round.stopped || options.signal.aborted) {
             return report(unverified("stopped", claim, { source: plan.source, checks: round.entries }));
           }
@@ -207,6 +221,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
             checks: entries,
             extraTry,
             agentClaim: claim,
+            ...(newTests === undefined ? {} : { newTests }),
           });
           // A regression whose every failing test passed on the rerun gives the agent nothing to fix: no extra turn. The report below still says regression (a flaky failure is never a pass).
           const flakyChecks = new Set(entries.filter((entry) => isFullyFlaky(flaky?.get(entry.id))).map((entry) => entry.id));
@@ -225,7 +240,15 @@ export function verificationExtension(options: VerificationOptions): InlineExten
             return { entries: [...event.entries, message], continue: true };
           }
           roundFlaky = flaky;
-          return report(roundReport());
+          const step = await newTestsStep(options, { plan, entries, status, candidateBefore, budgetMs, started, proofTurn });
+          if (step.turn !== undefined) {
+            proofTurn = "given";
+            return { entries: [...event.entries, step.turn], continue: true };
+          }
+          newTests = step.newTests;
+          // An unverified step reports a status that is not "verified", which mutationTurn answers with the plain `{}`: no branch is needed here.
+          mutationRound = { candidate: candidateBefore, timeLeftMs: Math.max(0, budgetMs - (Date.now() - started)) };
+          return report(step.unverified === undefined ? roundReport() : unverified(step.unverified, claim, { source: plan.source, checks: entries }));
         } catch (error) {
           options.onCandidateDrift?.();
           try {
@@ -236,6 +259,63 @@ export function verificationExtension(options: VerificationOptions): InlineExten
       });
     },
   };
+}
+
+/**
+ * TE-C6: only the round that decides the extra turn needs the rerun (the second round reports whatever it finds), and only a stopped-free round with a project regression. The rerun is inside the round's
+ * budget and signal.
+ */
+async function flakyOfRound(
+  options: VerificationOptions,
+  input: { plan: CheckPlan; round: { entries: readonly CheckEntry[]; stopped: boolean }; extraTry: CheckReport["extraTry"]; started: number; budgetMs: number },
+): Promise<FlakyRerunResult | undefined> {
+  const { plan, round, extraTry, started, budgetMs } = input;
+  if (options.flakyRerun === undefined || extraTry !== "not_needed" || plan.source !== "project" || round.stopped || options.signal.aborted || !round.entries.some((entry) => entry.class === "regression")) return undefined;
+  return await rerunFlaky({
+    rootPath: options.flakyRerun.rootPath, commands: plan.readiness ?? [], checks: options.flakyRerun.checks, entries: round.entries, runners: options.runners,
+    roundStartedAtMs: started, budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal,
+  });
+}
+
+/** After a round or a comparison the candidate must be exactly what it was before it: true when it moved (the worker is told, and nothing may bind it). */
+async function candidateMoved(options: VerificationOptions, before: string | undefined): Promise<boolean> {
+  if (before === undefined || options.candidateIdentity === undefined) return false;
+  await options.afterChecks?.().catch(() => undefined);
+  if (await options.candidateIdentity() === before) return false;
+  options.onCandidateDrift?.();
+  return true;
+}
+
+/**
+ * Fail before, pass after (build-test-proof.ts), once the project's checks have passed on the candidate. `turn`: the builder's one extra turn, as the message it reads. `unverified`: the candidate moved
+ * while the original code was shown, or the run was stopped. Otherwise `newTests` is what the report records (nothing when nothing was compared).
+ */
+async function newTestsStep(
+  options: VerificationOptions,
+  input: { plan: CheckPlan; entries: CheckEntry[]; status: CheckReport["status"]; candidateBefore: string | undefined; budgetMs: number; started: number; proofTurn: "not_needed" | "given" },
+): Promise<{ turn?: CustomMessageEntryDraft; unverified?: NonNullable<CheckReport["notVerifiedReason"]>; newTests?: CheckReport["newTests"] }> {
+  const compare = options.newTests;
+  const { plan, entries, proofTurn } = input;
+  if (compare === undefined || input.status !== "verified" || plan.source !== "project" || options.signal.aborted) return {};
+  const compared = await compare.compare({ plan, entries, budgetMs: Math.max(0, input.budgetMs - (Date.now() - input.started)), signal: options.signal });
+  // The comparison shows the original code for a while and puts the agent's files back: the candidate must be exactly what the checks ran on.
+  if (await candidateMoved(options, input.candidateBefore)) return { unverified: "error" };
+  if (options.signal.aborted) return { unverified: "stopped" };
+  if (compared?.kind !== "compared") return {};
+  const unproven = unprovenTests(compared.proof);
+  if (unproven.length > 0 && proofTurn === "not_needed" && (compare.canGrantTurn?.() ?? true)) {
+    compare.onTurn?.();
+    note(compare.onNote, newTestsTurnLine(unproven.length));
+    return { turn: { type: "custom_message", customType: CHECKS_MESSAGE_TYPE, content: newTestsFeedback(compared.proof), display: false } };
+  }
+  const record = newTestsRecord(compared.proof, proofTurn);
+  if (record?.outcome === "did_not_prove") note(compare.onNote, NEW_TESTS_STILL_UNPROVEN_LINE);
+  return record === undefined ? {} : { newTests: record };
+}
+
+/** A timeline line is a courtesy: a fault in the sink never breaks the settle. */
+function note(sink: ((message: string) => void) | undefined, message: string): void {
+  try { sink?.(message); } catch { /* Reporting must not break the settle. */ }
 }
 
 /**

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { REASON_WORDS, STATUS_LINES, WORKFLOW_BLOCK_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, openReviewFindings, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+import { FIND_TESTS_NOTE } from "../../packages/broker/src/core/build-step/prompts.js";
 import { createJourneyWorld, type JourneyWorld } from "./harness/hosted-core.js";
 import { findings, reviewerSteps, type ReviewerScript } from "./harness/reviews.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
@@ -403,12 +404,80 @@ describe("journey 14: reviews in depth", () => {
     expect((await w.runStep("REVIEW", reviewerSteps({}))).operation.status).toBe("SUCCEEDED");
     expect(await flowOf(w, taskId), "the retry passed on the same code").toMatchObject({ stage: "PULL_REQUEST", state: "READY", candidate: { digest: blocked.candidate!.digest } });
     const pullRequest = await w.publish();
-    // pull-request-layout.ts:123,157 and risk.ts:205: a review-only change says in its pull request that no automated check applied, why, and that it was checked by review only.
+    // pull-request-layout.ts and risk.ts: a task with nothing run says in its pull request, at the top, that it is not verified, why, and that it was checked by review only.
     const body = pullRequest.draft.body ?? "";
-    expect(body, "the pull request says it is review only").toContain("## Not verified by automated checks (review only)");
-    expect(body).toContain("No automated check applied, so this change was checked by review only.");
-    expect(body).toContain("**No automated check applied.** Why: The change is a data file that no project command exercises.");
+    expect(body, "the pull request says it is review only").toContain("## Not verified: no tests ran");
+    expect(body).toContain("No tests ran on this change, so it was checked by review only.");
+    expect(body).toContain("**Not verified: no tests ran.** Rovara found no tests or checks it could run for this change and the builder ran none");
+    expect(body).toContain("Why: The change is a data file that no project command exercises.");
     expect(operationsOf(w, "IMPLEMENT"), "no code was rewritten").toEqual(["SUCCEEDED"]);
+    w.proof.assertAllCore();
+  }, 180_000);
+
+  /** A coding step whose builder wrote a test file and ran it itself, the one thing Rovara reruns when no check is selected. `passes` picks whether that test ends well. */
+  const codeWithOwnTest = (passes: boolean) => {
+    const body = passes ? "()=>{}" : "()=>{throw new Error('broken')}";
+    // Two calls, one after the other: Rovara only records a test command that is a call of its own (a chain with a write in it is not one).
+    const write = `printf round1 > repo/demo/health.txt && printf "require('node:test')('health',${body})" > repo/demo/health.test.js`;
+    return [fauxAssistantMessage([fauxToolCall("bash", { command: write })], { stopReason: "toolUse" }), fauxAssistantMessage([fauxToolCall("bash", { command: "node --test repo/demo/health.test.js" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("I changed the health file and ran a test for it.")];
+  };
+  const noCheckTask = async (w: JourneyWorld, builder: ReturnType<typeof codeWithOwnTest>) => {
+    const taskId = await startTask(w);
+    await planUntilCard(w, taskId, { plan: planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }), { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } }) });
+    await w.approvePlan(taskId);
+    expect((await w.runStep("IMPLEMENT", builder)).operation.status).toBe("SUCCEEDED");
+    expect((await w.runStep("REVIEW", reviewerSteps({}))).operation.status).toBe("SUCCEEDED");
+    return taskId;
+  };
+
+  it("never quietly unverified: a task with no selected check is checked by rerunning the test the builder found and ran, and its pull request says so", async () => {
+    world = await createJourneyWorld();
+    const w = world;
+    const taskId = await noCheckTask(w, codeWithOwnTest(true));
+    const flow = await flowOf(w, taskId);
+    const verification = flow.verification as { reviewOnly?: boolean; results: unknown[]; agentRerun?: Array<{ command: string; status: string }> } | undefined;
+    expect({ reviewOnly: verification?.reviewOnly, results: verification?.results.length }, "still no selected check").toEqual({ reviewOnly: true, results: 0 });
+    expect(verification?.agentRerun, "Rovara reran the builder's own test commands, and it passed").toEqual([{ command: expect.stringContaining("node --test") as unknown, status: "PASS" }]);
+    expect(flow).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+    const body = (await w.publish()).draft.body ?? "";
+    expect(body).toContain("Checked by rerunning the tests Rovara found and ran: ");
+    expect(body).toContain("node --test");
+    expect(body, "a rerun that passed is not called unverified").not.toContain("Not verified");
+    w.proof.assertAllCore();
+  }, 180_000);
+
+  it("never quietly unverified: the builder of a task with no selected check is told to find and run the repository's tests, and the builder of a task with checks is not", async () => {
+    world = await createJourneyWorld();
+    const w = world;
+    const noCheck = await startTask(w);
+    await planUntilCard(w, noCheck, { plan: planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }), { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } }) });
+    await w.approvePlan(noCheck);
+    const told = String(((await w.dispatchOnly("IMPLEMENT")).invocation.payload as unknown as { prompt: string }).prompt);
+    expect(told).toContain(FIND_TESTS_NOTE);
+    w.proof.assertAllCore();
+  }, 180_000);
+
+  it("never quietly unverified: a task whose plan selects a check gets the coding prompt it always had", async () => {
+    world = await createJourneyWorld();
+    const w = world;
+    const taskId = await startTask(w);
+    await planUntilCard(w, taskId);
+    await w.approvePlan(taskId);
+    const told = String(((await w.dispatchOnly("IMPLEMENT")).invocation.payload as unknown as { prompt: string }).prompt);
+    expect(told).not.toContain(FIND_TESTS_NOTE);
+    w.proof.assertAllCore();
+  }, 180_000);
+
+  it("never quietly unverified: a rerun that fails is on the pull request as a warning and is not called verified", async () => {
+    world = await createJourneyWorld();
+    const w = world;
+    const taskId = await noCheckTask(w, codeWithOwnTest(false));
+    const verification = (await flowOf(w, taskId)).verification as { agentRerun?: Array<{ command: string; status: string }> } | undefined;
+    expect(verification?.agentRerun, "the rerun failed").toEqual([{ command: expect.stringContaining("node --test") as unknown, status: "FAILED" }]);
+    const body = (await w.publish()).draft.body ?? "";
+    expect(body).toContain("Not verified: none of the tests Rovara found and ran passed on its rerun");
+    expect(body).not.toContain("Checked by rerunning the tests Rovara found and ran");
     w.proof.assertAllCore();
   }, 180_000);
 });

@@ -39,7 +39,8 @@ import { environmentAtStart } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import type { TaskStartCaller, TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
-import { chargeConflict, chargeItems, limitReached } from "./limits.js";
+import { chargeConflict, chargeItems } from "./limits.js";
+import { idOr, limitGate, queueOrRefuse, queuedResult, indexCondition, queueStartItems, queuedStartLost, limitLoweredAtStart, loweredRecordFields, loweredStartLimit, type QueueFacts, type QueuedStart } from "./task-queue.js";
 import { developerCharge, startIdempotencyKey, taskIndexKey, taskKey, taskPointerKey, workspaceKey, conversationKey } from "./keys.js";
 import { loadOwnedTask, taskViewOf, type TaskView } from "./reads.js";
 import { toDocument, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
@@ -59,6 +60,8 @@ export interface StartResult {
   task: TaskView;
   /** True when this call returned the task an earlier call with the same request id made. */
   duplicate: boolean;
+  /** Set when the task is waiting in its person's queue (every place was taken): where it stands in line and the titles ahead of it. */
+  queued?: { position: number; aheadOf: string[] };
 }
 
 /** The start's transaction is built again, with a new admission key, when a charge step lost a race; this many tries in all. */
@@ -129,7 +132,7 @@ function setupRunFields(start: SetupAgentStart | undefined, aiOff: boolean): Pic
  */
 export interface WikiBuildStart { wire: WikiBuildWire; itemsFor(taskId: string): TransactItem[] }
 
-export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run?: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart }): Promise<StartResult> {
+export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run?: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart; /** The queued task this start makes real: its ids and quote were fixed when it queued. */ fromQueue?: QueuedStart }): Promise<StartResult> {
   const parsedRequest = parseRequest(value);
   const { principal } = caller;
   if (principal.companyId !== deps.companyId) throw agentXError("FORBIDDEN", "this person belongs to another company");
@@ -153,16 +156,19 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   // R8: a retried call returns the first task, whatever changed since.
   const returning = async (previous: { taskId: string; payloadHash: string }): Promise<StartResult> => {
     if (previous.payloadHash !== payloadHash) throw agentXError("IDEMPOTENCY_CONFLICT", "this request_id was already used for another task; use a new request_id");
-    return { task: await taskViewOf(deps, await loadOwnedTask(deps, caller, previous.taskId)), duplicate: true };
+    const earlierTask = await loadOwnedTask(deps, caller, previous.taskId);
+    return earlierTask.queued === undefined ? { task: await taskViewOf(deps, earlierTask), duplicate: true } : queuedResult(deps, earlierTask, true);
   };
   const earlier = async (): Promise<{ taskId: string; payloadHash: string } | undefined> => {
+    // A start from the queue is the first start of the queued task: the record that answers a repeat is its own.
+    if (run?.fromQueue !== undefined) return undefined;
     const found = await deps.store.get(idempotencyKey);
     return typeof found?.taskId === "string" && typeof found.payloadHash === "string" ? { taskId: found.taskId, payloadHash: found.payloadHash } : undefined;
   };
   const previous = await earlier();
   if (previous !== undefined) return returning(previous);
 
-  const taskId = newId(deps);
+  const taskId = idOr(deps, run?.fromQueue?.taskId);
   const refused = async (error: AgentXError): Promise<never> => {
     // A refusal is recorded and writes nothing else: no task, no charge, no machine time.
     await recordAudit(deps, { eventId: `task.start_refused:${taskId}`, actor: { type: "person", id: developerId }, action: "task.start_refused", subject: { type: "task", id: taskId }, details: { project: request.project, code: error.code } });
@@ -222,17 +228,35 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
 
   const charge = developerCharge({ companyId: deps.companyId, developerId });
   const limits = await limitsOf(deps);
-  const full = await limitReached(deps.store, charge, limits);
-  if (full !== undefined) return refused(limitError(full, limits));
-
-  const receivedAt = iso(deps);
-  const workspaceId = newId(deps);
-  const conversationId = newId(deps);
-  const prepareOperationId = newId(deps);
-  const revision = project.definition.revision;
+  // The quote the task starts with (a task from the queue keeps the one it was given when it queued), and the limit that quote sets. Captured once, here or when the task queues.
+  const quote = async (): Promise<TaskRecord["startComparison"]> => {
+    if (run?.fromQueue !== undefined) return run.fromQueue.startComparison;
+    if (!asWorkflow || run?.setupAgent !== undefined || run?.wikiBuild !== undefined || deps.captureStartComparison === undefined) return undefined;
+    try {
+      // The design review is part of planning, so a task that starts with it (`design first:`, or a project that always runs it) is quoted with it: its planning allowance covers it (owner review 2026-12-03).
+      const quoted = parsePreviewV2(await deps.captureStartComparison({ project: request.project, inputText: request.instructions, ...await tickedAtStart(deps, request.project, designFirst?.designFirst === true) }));
+      const capturedAt = iso(deps);
+      if (quoted !== undefined && quoted.orgId === deps.companyId && quoted.project === request.project && Date.parse(quoted.asOf) <= Date.parse(capturedAt) && Date.parse(quoted.expiresAt) > Date.parse(capturedAt)) return { ...quoted, selectedPath: workflowPath };
+    } catch { /* Unavailable advisory data never authorizes or prevents a start. */ }
+    return undefined;
+  };
+  const limitFor = (comparison: TaskRecord["startComparison"]) => startLimitOf(comparison, { asWorkflow, understandFirst, requested: request.workflowPath, workflowPath });
   const title = redactedTitle(request);
   const ownerKey = taskOwnerKey(developerId, taskId);
   const requestText = storedRequestText(request.instructions);
+  const queueFacts: QueueFacts = { caller, value, taskId, payloadHash, idempotencyKey, project: request.project, title, revision: project.definition.revision, ownerKey, requestText, client, origin: origin.data, share, charge, quote, limitFor: (comparison) => limitFor(comparison).task };
+  const queueGate = { limits, queueable: run?.setupAgent === undefined && run?.wikiBuild === undefined, facts: queueFacts, refuse: refused };
+  // The person's places: a full one waits in line (the task is made, queued, and answered as such); the install being full refuses.
+  const gated = await limitGate(deps, { ...queueGate, charge, fromQueue: run?.fromQueue });
+  if (gated !== undefined) return gated;
+  // A task from the queue starts under the limit it queued with, unless the per-task limit fell meanwhile: it then runs under the new limit when its estimate fits (and says so), and is refused in words when it does not.
+  const lowered = await limitLoweredAtStart(deps, taskId, run?.fromQueue, refused);
+
+  const receivedAt = iso(deps);
+  const workspaceId = idOr(deps, run?.fromQueue?.workspaceId);
+  const conversationId = idOr(deps, run?.fromQueue?.conversationId);
+  const prepareOperationId = newId(deps);
+  const revision = project.definition.revision;
   const extras = deps.startExtras?.({ taskId, workspaceId, project: request.project, title, principal, client, receivedAt, origin: origin.data, ...(run?.setupAgent !== undefined ? { purpose: "setup_agent" as const } : run?.wikiBuild !== undefined ? { purpose: "wiki_build" as const } : {}), ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) });
   // L4-DR (DEC 254z c): the free drift check. No model runs; the base commit's setup files are compared with the snapshot saved at the setup's approval, and a change starts the project's own setup check by itself (once per
   // commit, under the monthly cap on automatic runs). The task is not held here: only its first coding run waits for the result. A setup run (it IS the fix) is never checked; any fault is logged and the start goes on.
@@ -283,22 +307,15 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     },
     requester: { personId: developerId, provider: principal.provider },
   });
-  let startComparison: TaskRecord["startComparison"];
-  if (asWorkflow && run?.setupAgent === undefined && run?.wikiBuild === undefined && deps.captureStartComparison !== undefined) {
-    try {
-      // The design review is part of planning, so a task that starts with it (`design first:`, or a project that always runs it) is quoted with it: its planning allowance covers it (owner review 2026-12-03).
-      const quote = parsePreviewV2(await deps.captureStartComparison({ project: request.project, inputText: request.instructions, ...await tickedAtStart(deps, request.project, designFirst?.designFirst === true) }));
-      const capturedAt = iso(deps);
-      if (quote !== undefined && quote.orgId === deps.companyId && quote.project === request.project && Date.parse(quote.asOf) <= Date.parse(capturedAt) && Date.parse(quote.expiresAt) > Date.parse(capturedAt)) startComparison = { ...quote, selectedPath: workflowPath };
-    } catch { /* Unavailable advisory data never authorizes or prevents a start. */ }
-  }
-  const startLimit = startLimitOf(startComparison, { asWorkflow, understandFirst, requested: request.workflowPath, workflowPath });
+  const startComparison = await quote();
+  const startLimit = loweredStartLimit(lowered, limitFor(startComparison));
   const task: TaskRecord = {
     ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: deps.companyId, taskId, developerId, provider: principal.provider, developerName: principal.displayName,
     ...trustedSlackLink(caller),
     ...(startComparison === undefined ? {} : { startComparison }),
     // The limit the task starts with (owner decision 2026-12-03): a Full task's planning stages, priced from its request, and a Quick task's whole run. Approving a Full plan freezes the limit again from the plan (`task-limit.ts`).
     ...startLimit.task,
+    ...loweredRecordFields(lowered, receivedAt),
     origin: origin.data, client, project: request.project, title, workspaceId, ownerKey, conversationId, startingRevision: revision, environmentPin: environment.pins, charge, shared: share !== undefined, ...(share === undefined ? {} : { share }),
     // A workflow task quotes the request in each plan's "why".
     ...(asWorkflow ? { requestText } : {}),
@@ -310,7 +327,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...setupRunFields(run?.setupAgent, aiOff),
     ...(run?.wikiBuild === undefined ? {} : { purpose: "wiki_build" as const, wikiBuild: run.wikiBuild.wire }),
     ...(asWorkflow ? { workflow: createWorkflowSnapshot({
-      taskId, ownerId: ownerKey, now: receivedAt, path: workflowPath, checkPolicy: taskWorkflowCheckPolicy(project.definition, environment.checks),
+      taskId, ownerId: ownerKey, now: receivedAt, path: workflowPath, checkPolicy: taskWorkflowCheckPolicy(project.definition, environment.checks, environment.pins.map((pin) => pin.repo)),
       // A 1.1.0 workflow alone may hold the Understand stage: it starts at UNDERSTAND/READY, and says whether the request or Understand chose the path.
       ...(understandFirst ? { definitionVersion: "1.1.0" as const, understand: true, pathFrom: request.workflowPath === undefined ? "understand" as const : "request" as const } : {}),
       // Rovara Code's own sequence (plan, plan check, coding, checks, reviews, pull request): the plan check reads each coding plan before a person sees it.
@@ -338,11 +355,11 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     { kind: "put", item: { ...legacyWorkspaceKey(workspaceId), entityType: "WORKSPACE_COMPANY_POINTER", workspaceId, companyId: workspace.companyId }, condition: when.absent() },
     ...prepare.items,
     prepareWatchItem(deps.companyId, receivedAt, workspaceId, prepareOperationId, taskId),
-    { kind: "put", item: toDocument(taskItem), condition: when.absent() },
-    { kind: "put", item: { ...taskIndexKey(developerId, receivedAt, taskId), entityType: "DEVELOPER_TASK_INDEX", taskId, orgId: deps.companyId, project: request.project, title, client, status: "STARTING", shared: share !== undefined, startingRevision: revision, workspaceId, createdAt: receivedAt, updatedAt: receivedAt }, condition: when.absent() },
+    { kind: "put", item: toDocument({ ...taskItem, ...(run?.fromQueue === undefined ? {} : { queuedFrom: { at: run.fromQueue.queuedAt } }) }), condition: run?.fromQueue === undefined ? when.absent() : when.and(when.exists("queued"), when.notExists("closedAt")) },
+    { kind: "put", item: { ...taskIndexKey(developerId, receivedAt, taskId), entityType: "DEVELOPER_TASK_INDEX", taskId, orgId: deps.companyId, project: request.project, title, client, status: "STARTING", shared: share !== undefined, startingRevision: revision, workspaceId, createdAt: receivedAt, updatedAt: receivedAt }, ...indexCondition(run?.fromQueue) },
     { kind: "put", item: toDocument(pointer), condition: when.absent() },
     { kind: "put", item: { ...conversationKey(deps.companyId, workspaceId, conversationId), entityType: "CONVERSATION", id: conversationId, workspaceId, createdAt: receivedAt, updatedAt: receivedAt }, condition: when.absent() },
-    { kind: "put", item: { ...idempotencyKey, entityType: "IDEMPOTENCY", taskId, payloadHash }, condition: when.absent() },
+    ...(run?.fromQueue === undefined ? [{ kind: "put" as const, item: { ...idempotencyKey, entityType: "IDEMPOTENCY", taskId, payloadHash }, condition: when.absent() }] : queueStartItems(deps, developerId, run.fromQueue, receivedAt)),
     // A task that understands first starts by understanding the request, as a dispatch row like every automatic step; it runs once the preparation has ended.
     ...(understandFirst ? [dispatchRowItem(deps, taskId, 1, "UNDERSTAND", receivedAt)] : []),
     ...(extras?.items ?? []),
@@ -392,18 +409,14 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     const conflict = chargeConflict(failed, 0);
     if (conflict !== "already_charged") await releaseAdmission(deps, admitted.reservationId);
     // This task's own charge is there: the transaction committed and only its answer was lost. Or the same request, sent again, committed first.
+    const lost = run?.fromQueue === undefined ? undefined : await queuedStartLost(deps, taskId);
+    if (lost !== undefined) return lost;
     const concurrent = conflict === "already_charged" || failed.includes(idempotencyIndex(items)) ? await earlier() : undefined;
     if (concurrent !== undefined) return returning(concurrent);
-    if (conflict === "member" || conflict === "organization") return refused(limitError(conflict, limits));
+    if (conflict === "member" || conflict === "organization") return queueOrRefuse(deps, queueGate, conflict);
     log(deps, { event: "task_flow.start_retry", attempt, failed: failed.length });
   }
   throw agentXError("WORKSPACE_BUSY", "Rovara could not start the task just now; try again with the same request_id");
-}
-
-function limitError(full: "member" | "organization", limits: { member: number; organization: number }): AgentXError {
-  return full === "member"
-    ? agentXError("WORKSPACE_LIMIT", `you have reached the limit of ${limits.member} open workspaces per person; close a task to start another`)
-    : agentXError("WORKSPACE_LIMIT", `this install has reached its limit of ${limits.organization} open workspaces; close a task, or ask an admin`);
 }
 
 function shareStartError(error: unknown): AgentXError {

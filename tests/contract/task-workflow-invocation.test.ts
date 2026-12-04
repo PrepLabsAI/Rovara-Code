@@ -50,6 +50,12 @@ describe("workflow-mode worker invocation", () => {
     expect(review({ reviewOnly: false, checks: [{ label: "Unit tests", command: "npm test (in repo/demo)" }] })).toBe(true);
     expect(review({ reviewOnly: true, checks: [], noneReason: "Docs only." })).toBe(true);
     expect(review({ reviewOnly: true, checks: [] })).toBe(true);
+    // Never quietly unverified: a rerun belongs to a review-only change, is one to sixteen entries, and each command is cut at 300.
+    expect(review({ reviewOnly: true, checks: [], rerun: [{ command: "npm test", status: "FAILED" }] })).toBe(true);
+    expect(review({ reviewOnly: true, checks: [], rerun: [] })).toBe(false);
+    expect(review({ reviewOnly: true, checks: [], rerun: Array.from({ length: 17 }, (_, index) => ({ command: `t${String(index)}`, status: "PASS" })) })).toBe(false);
+    expect(review({ reviewOnly: true, checks: [], rerun: [{ command: "x".repeat(301), status: "PASS" }] })).toBe(false);
+    expect(review({ reviewOnly: false, checks: [{ label: "Unit", command: "npm test" }], rerun: [{ command: "npm test", status: "PASS" }] })).toBe(false);
     expect(review({ reviewOnly: false, checks: [{ label: "Unit tests", command: "npm test (in repo/demo)" }] }, "IMPLEMENT")).toBe(false);
     expect(review({ reviewOnly: true, checks: [{ label: "Unit tests", command: "npm test" }] })).toBe(false);
     expect(review({ reviewOnly: false, checks: [], noneReason: "Docs only." })).toBe(false);
@@ -149,6 +155,21 @@ describe("workflow-mode worker invocation", () => {
     expect(reviewers(["SECURITY"], "IMPLEMENT")).toBe(false);
     expect(WorkerInvocationSchema.parse(base).payload).not.toHaveProperty("workflowReviewers");
     expect(WORKER_INVOCATION_FEATURES).toContain("task.workflowReviewers");
+  });
+
+  it("carries the request, the capped check summary and the earlier findings only on review operations, at least one part, each within its cap", () => {
+    const context = (workflowReviewContext: unknown, workflowMode = "REVIEW") => WorkerInvocationSchema.safeParse({ ...base, payload: { ...base.payload, workflowMode, workflowReviewContext } }).success;
+    expect(context({ request: "Add a retry flag" })).toBe(true);
+    expect(context({ checkOutput: "Unit: passed" })).toBe(true);
+    expect(context({ request: "x", checkOutput: "y", earlier: [{ role: "SECURITY", text: "Token logged", file: "a.ts", line: 2 }] })).toBe(true);
+    expect(context({})).toBe(false);
+    expect(context({ request: "x".repeat(4_001) })).toBe(false);
+    expect(context({ checkOutput: "x".repeat(6_001) })).toBe(false);
+    expect(context({ earlier: [] })).toBe(false);
+    expect(context({ request: "x", extra: 1 })).toBe(false);
+    expect(context({ request: "x" }, "IMPLEMENT")).toBe(false);
+    expect(WorkerInvocationSchema.parse(base).payload).not.toHaveProperty("workflowReviewContext");
+    expect(WORKER_INVOCATION_FEATURES).toContain("task.workflowReviewContext.v1");
   });
 
   it("asks for the code review's risk level only on review operations, as the literal true (Plan 6 Task 13)", () => {

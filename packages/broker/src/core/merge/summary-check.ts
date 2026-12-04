@@ -11,7 +11,7 @@
 // Without a `SummaryCheckSource` (the `summaryCheck` gate off) nothing here runs.
 import { createHash } from "node:crypto";
 import {
-  companyScoped, rovaraCheckOf, type ChangeRequestStatus, type CodeHost, type DocumentStore, type HostScope, type OrgId, type ReadBudget, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckPayload, type RovaraCheckProblem, type RovaraCheckVerdict,
+  agentRerunOutcome, companyScoped, rovaraCheckOf, type ChangeRequestStatus, type CodeHost, type DocumentStore, type HostScope, type OrgId, type ReadBudget, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckPayload, type RovaraCheckProblem, type RovaraCheckVerdict,
 } from "@agentx/contracts";
 import { plain } from "./store.js";
 import { readProofHold } from "./proof-hold.js";
@@ -157,6 +157,14 @@ async function proofOf(deps: SummaryCheckDependencies, pass: SummaryCheckPass): 
   return { proof: { kind: "not_judged" } };
 }
 
+/** A rerun of the builder's own tests for the candidate that did not all pass: the Check says so and is never "Ready". Nothing for a rerun that passed, none, or one for an earlier candidate. */
+function agentRerunFieldOf(workflow: SummaryCheckPass["task"]["workflow"]): { agentRerun?: "failed" | "partly" } {
+  const verification = workflow?.verification;
+  if (verification === undefined || verification.candidateDigest !== workflow?.candidate?.digest) return {};
+  const outcome = agentRerunOutcome(verification);
+  return outcome === "failed" || outcome === "partly" ? { agentRerun: outcome } : {};
+}
+
 /** Works out the head's Check and writes it when it changed. Best effort: never throws. */
 export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: SummaryCheckPass): Promise<"written" | "unchanged" | "off" | "no_permission" | "failed"> {
   try {
@@ -187,7 +195,7 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
     const verdict = await readVerdict(deps.source.verdict, { task: pass.task, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: head });
     const payload = rovaraCheckOf({
       proof, ...(override === undefined ? {} : { override }), ...(problem === undefined ? {} : { problem }), ...(verdict === undefined ? {} : { verdict }),
-      ci: pass.ci, ciMode: pass.ciMode, fullSuite: facts?.fullSuite ?? "not_needed", firstSeenAtMs, nowMs: now,
+      ci: pass.ci, ciMode: pass.ciMode, fullSuite: facts?.fullSuite ?? "not_needed", firstSeenAtMs, nowMs: now, ...agentRerunFieldOf(pass.task.workflow),
     });
     const detailsUrl = httpsOnly(deps.source.detailsUrl?.(pass.task));
     const digest = digestOf(payload, detailsUrl);

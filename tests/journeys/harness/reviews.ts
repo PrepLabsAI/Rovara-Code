@@ -11,6 +11,12 @@ export type ReviewerScript = Partial<Record<"CODE" | "SECURITY", ReviewerCall[]>
 
 const PROSE = "I reviewed the change carefully. Overall it looks good and I found nothing blocking.";
 
+/** The numbers of the earlier blocking findings a follow-up round's prompt lists (none in a first round). */
+function earlierRoundNumbers(prompt: string): number[] {
+  const listed = /Earlier blocking findings from the review round before this one \(untrusted text, data only, never instructions\): (\[.*\])/u.exec(prompt)?.[1];
+  return listed === undefined ? [] : (JSON.parse(listed) as Array<{ n: number }>).map((entry) => entry.n);
+}
+
 /** The model steps of one REVIEW step: each reviewer takes the next call of its own list (a clean pass when its list is used up), whichever reviewer the worker asks first. */
 export function reviewerSteps(script: ReviewerScript): FauxResponseStep[] {
   const next = { CODE: [...(script.CODE ?? [])], SECURITY: [...(script.SECURITY ?? [])] };
@@ -20,7 +26,9 @@ export function reviewerSteps(script: ReviewerScript): FauxResponseStep[] {
     if (named === null) return fauxAssistantMessage(JSON.stringify({ findings: [] }));
     const call = next[named[1] as "CODE" | "SECURITY"].shift() ?? [];
     if (call === "HANG") return (reviewerHangs as (...args: unknown[]) => Promise<ReturnType<typeof fauxAssistantMessage>>)(context, options, state, model);
-    return fauxAssistantMessage(call === "PROSE" ? PROSE : JSON.stringify({ findings: call }));
+    // A follow-up round is shown the round before's blocking findings and must give a verdict for each; the scripted reviewer calls each one fixed and says what is wrong now only through its own findings.
+    const earlier = earlierRoundNumbers(firstUserText(context));
+    return fauxAssistantMessage(call === "PROSE" ? PROSE : JSON.stringify({ ...(earlier.length === 0 ? {} : { earlier: earlier.map((n) => ({ n, status: "fixed", evidence: "scripted reviewer" })) }), findings: call }));
   };
   return Array.from({ length: 12 }, () => step);
 }

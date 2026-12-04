@@ -9,8 +9,8 @@ import { addressesChangeAllows, type SetupApproverStanding } from "../core/envir
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { issueSetupHostApprovalProof, type SetupHostApprovalProofInput } from "./hosted-approvers.js";
 
-// Cloud exact-matches this sentence (tests/unit/setup-address-copy-sentences.test.ts), so it is NOT reworded for the project administrator (NETWORK-B round 2); change it together with Cloud.
-export const SETUP_HOST_NEEDS_ADMIN = "An address for a setup run changes what the project's code can reach, so only a company owner or admin can allow or refuse it.";
+// Cloud passes this sentence on only when it exact-matches its own list (setup-checklist-routes.ts `SETUP_HOST_CODE_WORDS`); until Cloud lists this wording, Cloud says its generic refusal for it. Change the two together.
+export const SETUP_HOST_NEEDS_ADMIN = "An address for a setup run changes what the project's code can reach, so only a company owner or admin, or the project's administrator, can allow or refuse it.";
 
 /** The card a website ask is decided on, at the digest the person saw (the host and when it was asked): the hosted approvers point checks the proof was issued for it. */
 export const setupHostCardOf = (subjectId: string, artifactDigest: string): { cardId: string; contentVersion: string } => ({ cardId: `setup_host:${subjectId}`, contentVersion: artifactDigest });

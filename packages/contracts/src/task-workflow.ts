@@ -10,6 +10,8 @@ import { NO_CODE_CHANGED_REASON, NoChangeFindingsSchema } from "./no-change-find
 import { CheckKindSchema } from "./evidence.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { TestIdSchema } from "./test-id.js";
+import { MutationCheckReportSchema } from "./mutation-auto.js";
+import { WorkflowTestChangesSchema } from "./test-changes.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
 
@@ -57,6 +59,8 @@ export const WORKFLOW_BLOCK_REASONS = {
   checkRunnerFailed: "AgentX couldn't run the selected checks. Retry once the check runner is working.",
   /** Review only: AgentX's rerun of the agent's own tests found one that passed before and fails now. */
   regressionFound: "A test that passed before this change fails now. Send it back to coding, or close the task.",
+  /** The finished change touches existing tests the approved plan did not name (deleted, skipped or changed): Rovara sends it back to coding once with the exact tests (plan-checked test changes). */
+  unplannedTestChanges: "The change touches existing tests the plan did not mention. Rovara sends it back to coding once to restore them or say why the request needs the change.",
   repositoriesIncomplete: "AgentX couldn't find every repository in the final code. Retry coding, or close the task.",
   /** The coding run finished, but the code is still what the task started from (WORKFLOW_NO_CODE_CHANGE_MESSAGE). */
   noCodeChanged: NO_CODE_CHANGED_REASON,
@@ -191,6 +195,10 @@ export const CandidateManifestSchema = z.object({
   if (digest !== manifest.digest) context.addIssue({ code: "custom", path: ["digest"], message: "candidate digest does not match its canonical repository manifest" });
 });
 
+/** The most test commands one rerun records, and the longest one (the worker's check label is cut the same way). */
+export const AGENT_RERUN_MAX = 16;
+export const AGENT_RERUN_COMMAND_MAX = 300;
+
 export const VerificationResultsSchema = z.object({
   candidateDigest: DigestSchema,
   producer: z.string().trim().min(1).max(120),
@@ -210,9 +218,20 @@ export const VerificationResultsSchema = z.object({
   }).strict()).max(100),
   /** No check was selected for this task: the candidate was validated and goes to review with no check results. */
   reviewOnly: z.boolean().optional(),
+  /**
+   * Review only, and Rovara still reran the tests the builder ran itself (the worker's `agent_commands` source): each command as it was rerun and how it ended. Present only with `reviewOnly`; absent
+   * when the builder ran no test command Rovara recognised, which is the one case a task is "Not verified".
+   */
+  agentRerun: z.array(z.object({
+    command: z.string().trim().min(1).max(AGENT_RERUN_COMMAND_MAX),
+    status: z.enum(["PASS", "FAILED", "UNKNOWN"]),
+  }).strict()).min(1).max(AGENT_RERUN_MAX).optional(),
 }).strict().superRefine((verification, context) => {
   if (verification.reviewOnly === true ? verification.results.length > 0 : verification.results.length === 0) {
     context.addIssue({ code: "custom", path: ["results"], message: "verification has results unless it is review only, and none when it is" });
+  }
+  if (verification.agentRerun !== undefined && verification.reviewOnly !== true) {
+    context.addIssue({ code: "custom", path: ["agentRerun"], message: "a rerun of the builder's own tests is recorded only for a task with no selected checks" });
   }
 });
 
@@ -238,6 +257,11 @@ export const WorkflowReviewFindingSchema = z.object({
   file: z.string().trim().min(1).max(500).optional(),
   line: z.number().int().positive().optional(),
   advisory: z.boolean().optional(),
+  /**
+   * The reviewer's own call on whether this finding must send the work back: `true` (or absent, as every report stored before this field and every older worker's report) blocks, `false` is a note
+   * listed on the pull request and the task that never costs another round. A HIGH finding is never a note (`findingBlocks`).
+   */
+  blocking: z.boolean().optional(),
   /** The lighter flow (0.5.18 reader): how serious the finding is in three words. Nothing writes it yet; `severity` stays as it is. */
   scale: FindingScaleSchema.optional(),
 }).strict();
@@ -278,6 +302,11 @@ export const WorkflowReviewReportSchema = z.object({
   partialDiff: z.literal(true).optional(),
   /** Rovara Code v2: the code reviewer's own risk level for this change (one of three words; the security review states none). Kept only on a 1.1.0 task. */
   risk: z.enum(["low", "medium", "high"]).optional(),
+  /**
+   * A round-two review only: for each blocking finding of the round before (numbered from 1 in the order it was shown), whether it is fixed, with the reviewer's evidence. A finding not fixed also stands as a blocking
+   * finding of this report. Absent on a first review and on every report stored before this field.
+   */
+  earlier: z.array(z.object({ n: z.number().int().min(1).max(20), status: z.enum(["fixed", "not_fixed"]), evidence: z.string().trim().min(1).max(300) }).strict()).max(20).optional(),
   /** The reviewer's model call failed and the review has no answer: why, as a fixed sentence (see `WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN`). The model that failed is this report's provider and version. Optional, so reports stored before it parse. */
   modelFailure: z.string().max(300).regex(WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN).optional(),
 }).strict().superRefine((report, context) => {
@@ -289,11 +318,14 @@ export const WorkflowReviewReportSchema = z.object({
 
 export type WorkflowReviewReport = z.infer<typeof WorkflowReviewReportSchema>;
 
-export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined } | string, role: string | undefined): boolean {
+export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string, role: string | undefined): boolean {
+  if (typeof finding === "string") return true;
+  // A finding the reviewer marks as a note (blocking false) never sends the work back; a HIGH one is never a note, so a contradictory answer still blocks, and neither is any
+  // security reviewer's finding (security never becomes a note; only the owner's accept waives one).
+  if (finding.blocking === false && finding.severity !== "HIGH" && role !== "SECURITY") return false;
   // A security finding is never advisory: the flag is ignored on it, and only the owner's accept waives one.
-  return typeof finding === "string" || (finding.origin === "INTRODUCED" && (finding.advisory !== true || role === "SECURITY"));
+  return finding.origin === "INTRODUCED" && (finding.advisory !== true || role === "SECURITY");
 }
-
 /**
  * The stable ID of a review finding: the SHA-256 of its review role, text, file and line. The same finding of the same
  * review role always has the same ID, so the owner's answer for it can be matched again later.
@@ -806,6 +838,35 @@ export function workflowIsReviewOnly(policy: WorkflowCheckPolicy | undefined): b
   return policy !== undefined && workflowSelectedChecks(policy).length === 0;
 }
 
+/**
+ * How Rovara's own rerun of the tests the builder found and ran ended, for a task that had no selected checks: `verified` (every command passed), `partly` (some did), `failed` (none did) or `none` (the builder ran
+ * no test command Rovara recognised, so the change was reviewed only: the one case a task is "Not verified"). Exit codes only, so it holds for any language.
+ */
+export type AgentRerunOutcome = "verified" | "partly" | "failed" | "none";
+export type AgentRerunVerification = { reviewOnly?: boolean | undefined; agentRerun?: ReadonlyArray<{ command: string; status: string }> | undefined } | undefined;
+export function agentRerunOutcome(verification: AgentRerunVerification): AgentRerunOutcome {
+  const reran = verification?.reviewOnly === true ? verification.agentRerun ?? [] : [];
+  if (reran.length === 0) return "none";
+  const passed = reran.filter((entry) => entry.status === "PASS").length;
+  return passed === reran.length ? "verified" : passed === 0 ? "failed" : "partly";
+}
+
+/**
+ * The one sentence that says what Rovara's rerun of the builder's own tests showed, or undefined when it reran none (`none`: the caller says "Not verified"). `inert` makes each command safe for the surface that prints it.
+ * "Checked by rerunning the tests Rovara found and ran: <commands>" is the wording the owner chose for a full pass.
+ */
+export function agentRerunSentence(verification: AgentRerunVerification, inert: (command: string) => string = (command) => command): string | undefined {
+  const outcome = agentRerunOutcome(verification);
+  if (outcome === "none") return undefined;
+  const reran = verification?.agentRerun ?? [];
+  const named = (status: "PASS" | "FAILED"): string => reran.filter((entry) => (status === "PASS" ? entry.status === "PASS" : entry.status !== "PASS")).map((entry) => inert(entry.command)).join(", ");
+  if (outcome === "verified") return `Checked by rerunning the tests Rovara found and ran: ${named("PASS")}.`;
+  // "Passing:" and not "Did not pass:", which the redactor reads as a password line.
+  if (outcome === "partly") return `Partly verified: Rovara reran the tests it found and ran. Passing: ${named("PASS")}. Failing or not run: ${named("FAILED")}.`;
+  return `Not verified: none of the tests Rovara found and ran passed on its rerun (${named("FAILED")}).`;
+}
+
+
 export const WorkflowPathSchema = z.enum(["QUICK", "FULL"]);
 /** The definition versions a stored snapshot may have: Rovara Code v1 (today's engine) and v2. */
 export const WORKFLOW_DEFINITION_VERSIONS = ["1.0.0", "1.1.0"] as const;
@@ -925,6 +986,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
    */
   regressedChecks: z.array(z.string().trim().min(1).max(WORKFLOW_REGRESSED_CHECK_MAX)).min(1).max(WORKFLOW_REGRESSED_CHECKS_MAX).optional(),
   /**
+   * Plan-checked test changes: what this task kept about the existing tests it changed (the one extra builder turn given, the changes the plan named, the unplanned ones put to the reviewer and the ones a reviewer accepted).
+   * Absent until the build changed an existing test; a task from before this member has none.
+   */
+  testChanges: WorkflowTestChangesSchema.optional(),
+  /**
    * TE-C6: tests that failed once in the checks and passed on the rerun, and that the base was not already flaky on (count, and up to 50 ids, for the code in `candidateDigest`). Written only when the broker's
    * flaky-rerun switch is on, with the verification that recorded the checks as passed because of them; B5's `flaky_on_change` hold reads it (`flakyOnChangeHoldInput`). Absent otherwise.
    */
@@ -933,6 +999,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
     count: z.number().int().min(1).max(100_000_000),
     ids: z.array(TestIdSchema).max(FLAKY_ON_RERUN_MAX),
   }).strict().refine((fact) => fact.count >= fact.ids.length, "the count is at least the ids listed").optional(),
+  /**
+   * "Test the tests": what the automatic mutation check did for the code in `candidateDigest` (ran, was not needed, was skipped for budget, or could not run), one sentence and the planted mistakes no test noticed. Written with the
+   * verification that recorded the coding run's checks, and replaced by the next one; the pull request and the task page show it under "Test strength". Informational: it never changes a verdict. Absent otherwise.
+   */
+  testStrength: MutationCheckReportSchema.optional(),
   /**
    * A coding run that ended with no code change: the commands the agent ran, what they printed and the agent's own conclusion, redacted and bounded (`NoChangeFindingsSchema`), kept while the step is
    * blocked with `noCodeChanged` and shown with it. Absent from an older worker's result and from every other block.
@@ -987,6 +1058,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
   programStepId: StepIdSchema.optional(),
   /** How many review rounds each review step has finished, so a step that keeps finding problems blocks at its `maxRounds`. */
   programRounds: z.record(StepIdSchema, z.number().int().min(1).max(PROGRAM_ROUNDS_MAX)).optional(),
+  /**
+   * The blocking findings of the review round whose code a new candidate just replaced, for the next review round to check one by one (fixed or not fixed) instead of reviewing from scratch. Written when the new candidate
+   * is recorded (`recordWorkflowVerification`), only when the earlier code's reviews held open blocking findings; dropped by the next candidate that follows a review with none.
+   */
+  earlierReview: z.object({ findings: z.array(z.object({ role: z.enum(["CRITIC", "SECURITY"]), text: z.string().trim().min(1).max(600), file: z.string().max(500).optional(), line: z.number().int().positive().max(10_000_000).optional() }).strict()).min(1).max(20) }).strict().optional(),
   /** Rovara Code v2 (1.1.0 only): what Understand made of the request, the questions asked and the answers. */
   intent: WorkflowIntentSchema.optional(),
   /** Rovara Code v2 (1.1.0 only): the plan critic's points. */

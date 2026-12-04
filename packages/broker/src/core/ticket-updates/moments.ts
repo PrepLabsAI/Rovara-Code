@@ -9,6 +9,7 @@ import { taskKey } from "../task-flow/keys.js";
 import type { CodeMilestones } from "../merge/seams.js";
 import { sessionBindingsOf } from "../sessions/bindings.js";
 import type { SessionChange } from "../sessions/summary.js";
+import { LIMIT_CHANGED_PLAIN, queueStoppedWithoutAmounts } from "../task-flow/task-queue-read.js";
 
 export interface MomentTable {
   store: Pick<DocumentStore, "get" | "getMany" | "transact">;
@@ -44,12 +45,48 @@ async function writeMoment(table: MomentTable, input: { kind: "started" | "plan_
 }
 
 /** Intake started a task from a ticket. */
-export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined }): Promise<void> {
+export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined; /** The task waits in its person's queue: the ticket hears that, not that work started. */ queued?: boolean | undefined }): Promise<void> {
   try {
     if (!await followsTicket(table, input.orgId, input.sessionId)) return;
-    await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 1, text: "Rovara started work from the ticket." });
+    await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 1, text: input.queued === true ? TICKET_QUEUED_WORDS : "Rovara started work from the ticket." });
   } catch (error) {
     log(table, "ticket_update.started_not_noted", { taskId: input.taskId, error: errorName(error) });
+  }
+}
+
+/** The words a ticket hears of a task that waits in its person's queue (the update handler writes these exact sentences for a `started` milestone that carries one; any other text is the ordinary started line). */
+export const TICKET_QUEUED_WORDS = "Queued: starts when one of your tasks finishes.";
+export const TICKET_QUEUE_STOPPED_PREFIX = "Didn't start";
+/** The closing words of a "didn't start" post: that nothing was spent (not an amount, so safe for everyone), and where the rest is (the amounts are on the task's page, for the people who may see them). */
+export const QUEUE_STOPPED_OPEN_TASK = "Nothing was spent. Open the task to see details.";
+/** Code's reason a queued task was stopped, as a line may carry it: no control characters or markup, one space between words, at most 300 characters, no closing full stop. Undefined when nothing is left. */
+export function cleanQueueReason(reason: string | undefined): string | undefined {
+  if (reason === undefined) return undefined;
+  const clean = Array.from(reason.replace(/[\p{Cc}\p{Cf}<>@[\]`*_~#|!]/gu, " ").replace(/\s+/gu, " ").trim()).slice(0, 300).join("").replace(/[.\s]+$/u, "");
+  return clean === "" ? undefined : clean;
+}
+
+/**
+ * The words a shared place (a chat thread, a ticket) is told when a queued task did not start. Everyone in that place reads it, including people who may not see money, so it never carries an amount: the known limit
+ * sentence is told without its two amounts, any other reason with an amount says only that a limit changed. The amounts stay on the task's page, for the viewers who may see them.
+ */
+export function queueStoppedSharedWords(reason: string | undefined): string {
+  const plain = reason === undefined ? undefined : cleanQueueReason(queueStoppedWithoutAmounts(reason));
+  const safe = plain !== undefined && /\$/u.test(plain) ? LIMIT_CHANGED_PLAIN : plain;
+  return `${TICKET_QUEUE_STOPPED_PREFIX}${safe === undefined ? "" : `: ${safe}`}. ${QUEUE_STOPPED_OPEN_TASK}`;
+}
+
+/**
+ * A task that waited in its person's queue left it: it started (the ordinary `started` line, and the ticket's status move), or it was stopped at the re-check instead (one comment with the reason, no status move). Each is a
+ * milestone of its own (`started` 2 and 3; the queued line is `started` 1), so a ticket hears each once. Never throws.
+ */
+export async function noteTicketQueueEnded(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined; kind: "started" | "stopped"; reason?: string | undefined }): Promise<void> {
+  try {
+    if (!await followsTicket(table, input.orgId, input.sessionId)) return;
+    if (input.kind === "started") await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 2, text: "Rovara started work from the ticket." });
+    else await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 3, text: queueStoppedSharedWords(input.reason) });
+  } catch (error) {
+    log(table, "ticket_update.queue_end_not_noted", { taskId: input.taskId, kind: input.kind, error: errorName(error) });
   }
 }
 

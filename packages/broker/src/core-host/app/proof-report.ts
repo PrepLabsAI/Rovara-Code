@@ -1,8 +1,9 @@
 // Lane L12, slice 3: the local proof page's report for a task, from what the broker itself recorded about the checked code: the verification results of the approved checks, the reviews, the risk it judged, and the
 // evidence pack kept for this very code (if one was). Every line is the broker's own words; a name from the repository or a worker is made inert (`inertPlanLine`) and redacted, and nothing here repeats a
 // claim the broker could not check (a missing pack says "no evidence was kept", it never fills the gap).
-import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, GENERAL_FAKE_MADE_NOTE, failureCauseWords, redactText, workflowSelectedChecks, type EvidencePack, type WorkflowReviewReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, GENERAL_FAKE_MADE_NOTE, NOT_VERIFIED_WORDS, failureCauseWords, redactText, workflowSelectedChecks, type EvidencePack, type WorkflowReviewReport, type WorkflowSnapshot } from "@agentx/contracts";
 import type { ProofFailuresView, ProofReportView, ProofRowView } from "../../core/page-views.js";
+import { rerunProofRows } from "../../core/proof/agent-rerun.js";
 import { inertPlanLine } from "../../core/proof/inert-text.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 
@@ -63,7 +64,7 @@ export function proofReportOf(task: TaskRecord, workflow: WorkflowSnapshot, pack
   const verification = workflow.verification;
   const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
   if (verification !== undefined && verification.candidateDigest === workflow.candidate?.digest) {
-    if (verification.reviewOnly === true) rows.push({ claim: "No automated check applies to this change", check: "review only", status: "not_run", detail: workflow.checkPolicy?.noneReason === undefined ? "The plan and the project selected no check." : words(workflow.checkPolicy.noneReason) });
+    rows.push(...rerunProofRows(workflow, words, { claim: "No tests ran on this change", check: "not verified", detail: workflow.checkPolicy?.noneReason === undefined ? NOT_VERIFIED_WORDS.short : words(workflow.checkPolicy.noneReason) }));
     for (const result of verification.results) {
       rows.push({
         claim: words(labels.get(result.checkId) ?? result.checkId, 200), check: "recorded by Rovara", status: result.status === "PASS" ? "passed" : result.status === "FAILED" ? "failed" : "not_run",

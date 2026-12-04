@@ -147,6 +147,14 @@ export const DeveloperTaskViewSchema = z.object({
   client: z.string(),
   shared: z.boolean(),
   closing: z.boolean().optional(),
+  /** The task waits in its person's queue (every open-task place was taken): its place in line (1 is next) and the titles of the tasks ahead of it. It holds no workspace and has spent nothing. Absent on every other task. */
+  queue: z.object({ position: z.number().int().positive(), aheadOf: z.array(z.string().max(320)).max(20) }).strict().optional(),
+  /** The task started from the queue (the notice "Your queued task started"): when it queued. Absent on a task that never queued. */
+  queuedStart: z.object({ queuedAt: z.string().max(40) }).strict().optional(),
+  /** A queued task that was stopped instead of started: the reason in plain words (a limit or a setting changed while it waited). */
+  queueStopped: z.string().max(400).optional(),
+  /** The task started from the queue under a per-task limit that was lowered while it waited: when it started, the limit it runs under (micro-dollars), and the two sentences a client shows ("The limit changed to $X while it waited; it runs under $X." for the task page, "Limit lowered to $X while it waited" for its card). Absent on every other task. For a reader who may not see the task's money the amount is left out (no `limitMicros`) and both sentences say it without amounts ("The limit changed while it waited; it runs under the new limit.", "Limit lowered while it waited"). */
+  limitLoweredWhileQueued: z.object({ at: z.string().max(40), limitMicros: z.number().int().nonnegative().optional(), words: z.string().max(400), cardWords: z.string().max(200) }).strict().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   events: z.array(DeveloperTaskEventSchema).max(DEVELOPER_EVENTS_MAX),

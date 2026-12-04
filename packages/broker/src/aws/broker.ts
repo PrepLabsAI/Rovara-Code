@@ -4906,7 +4906,7 @@ async function startSlackWorkflow(dependencies: AwsBrokerDependencies, event: Sl
   // Only where Slack runs in company mode (the thread can then be remembered and told); the single-workspace install keeps the start it always had.
   const onCore = await startSlackWorkflowOnCore(dependencies.developer.coreTasks, { caller, companyId: company, thread, userId, requestId, project: binding.projectName, instructions, workflowPath: event.workflowPath },
     brokerLogLine);
-  if (onCore !== undefined) return { task: { taskId: onCore.taskId } };
+  if (onCore !== undefined) return { task: { taskId: onCore.taskId }, ...(onCore.queued === true ? { queued: true } : {}) };
   // The single-workspace install (no company mode) keeps the start it always had: the developer start route, which starts on the core where this install has one and otherwise refuses with the route's fixed words (the spec 056 workflow no longer starts tasks, #1275).
   const developer = { ...dependencies.developer, slackTeamId: thread.teamId };
   const routeDeps = developerTaskRouteDependencies({ ...slackCallerRouteDependencies(dependencies), documentClient: dependencies.documentClient, tableName: dependencies.tableName, developer, now: Date.now }, caller, thread);

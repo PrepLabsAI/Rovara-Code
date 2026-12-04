@@ -45,6 +45,12 @@ export function createHostedEvidence(options: HostedEvidenceOptions): LocalEvide
   });
 }
 
+/** The flow's `reviewEvidence` seam for one company: the pack kept for exactly the code under review, read for the reviewers' summary of what the checks showed. Read only; a fault is no pack. */
+export function hostedReviewEvidence(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["reviewEvidence"]> {
+  const evidence = createHostedEvidence(options);
+  return (task, candidateDigest) => evidence.packOf(task, candidateDigest);
+}
+
 /** The flow's `keepEvidence` seam for one company (the laptop's `keepEvidence: (input) => evidence.keepAfterChecks(input)`). */
 export function hostedKeepEvidence(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["keepEvidence"]> {
   const evidence = createHostedEvidence(options);
@@ -55,4 +61,10 @@ export function hostedKeepEvidence(options: HostedEvidenceOptions): NonNullable<
     if (pack !== undefined) await createKnownFailing({ store: options.store, now: options.now, env: options.env, mayMaintain: async () => false, evidenceOf: async () => pack }).observe({ companyId: options.companyId, project: input.task.project, taskId: input.task.taskId, workflow: { ...input.workflow, candidate: { ...input.workflow.candidate!, digest: input.candidateDigest } }, evidence: pack });
     return result;
   };
+}
+
+/** Plan-checked test changes: the flow's `evidencePackOf` seam for one company (the pack `hostedKeepEvidence` just kept for a task's code; undefined when there is none). */
+export function hostedEvidencePackOf(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["evidencePackOf"]> {
+  const evidence = createHostedEvidence(options);
+  return (task, candidateDigest) => evidence.packOf(task, candidateDigest);
 }

@@ -1,8 +1,9 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { LockfileRegenerationEntry, PreviewV2 } from "@agentx/contracts";
+import type { LockfileRegenerationEntry, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
+import type { WorkspaceCharge } from "./keys.js";
 import type { TaskSharing } from "./share.js";
 import type { ProjectRegistriesInstall } from "../project-registries/prepare.js";
 import type { MoneyStop } from "./money-stop.js";
@@ -17,6 +18,7 @@ import type {
   AuditSink,
   BrowserEvidenceRecipe,
   CheckEntry,
+  EvidencePack,
   DocumentStore,
   OrgId,
   ObjectStorage,
@@ -128,6 +130,11 @@ export interface TaskAccess {
    */
   canRead?(principal: Principal, task: { taskId: string; developerId: string; project: string }): Promise<boolean>;
   /**
+   * Whether this principal administers the task's project right now (a live member of the task's company who holds the project's administrator grant). Read for Stop only: a project administrator may stop, and cancel a waiting task of,
+   * anyone's task in their project, as a company owner or admin may of any. Absent: nobody is a project administrator here.
+   */
+  projectAdministers?(principal: Principal, project: string): Promise<boolean>;
+  /**
    * Asked before the system starts any step of a task with no one asking (a dispatch row, the first run): the person it runs for must still be allowed. A hosted product answers for the task's CURRENT owner, not its starter
    * (a task handed over or taken over runs for its new owner), and names the owner it rests on in `owner`. `by` is the person whose press made the step due: the step is charged to them, and
    * refused (never charged to someone else) when they are no longer an owner with access; absent: nobody pressed, and the host's fixed choice applies.
@@ -211,7 +218,7 @@ export interface BuildSteps {
  * started after the rules changed carries the newest ones. A rejection with `CONFIG_INVALID` or `PROCESS_UNAVAILABLE` ends the operation with its sentence; any other waits and tries again.
  */
 export interface StandingInstructionsSeam {
-  forOperation(input: { project: string; mode: PlaybookMode | undefined; purpose?: string | undefined; playbookCommit?: string | undefined; pinned?: unknown }): Promise<StandingInstructionsPayload | undefined>;
+  forOperation(input: { project: string; mode: PlaybookMode | undefined; purpose?: string | undefined; playbookCommit?: string | undefined; pinned?: unknown; repos?: readonly string[] | undefined }): Promise<StandingInstructionsPayload | undefined>;
   /** The playbook commit a task starting now is pinned to, kept on its workspace; the task's steps read the file at it. Refuses (as `forOperation`) when the rules cannot be read, so a task does not start under rules it cannot be given. */
   pin(project: string): Promise<string | undefined>;
   /** Hosted: the copy of the rules kept on the task's workspace for the dispatcher (see `createStandingInstructions`). Absent on a laptop. */
@@ -265,7 +272,7 @@ export interface TaskFlowDeps {
    * What each stage of this install runs on right now (its model, key source, price reference and rates): the input of the estimate service, the SAME read the Start quote takes, so the plan's estimate and Start's
    * agree. Absent (a laptop with no priced models): a plan carries no estimate, which is never read as a cheap one.
    */
-  estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages">>;
+  estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages" | "mutationCheck">>;
   /**
    * The most a task of this project may be limited to, in dollars: the install's per-task maximum lowered to the project's own (what `taskCapUsd` is before the task has a limit of its own). The plan's limit is derived
    * under it (estimate.ts `runEstimateOf`). Absent or throwing: the limit is derived without it, and `taskCapUsd` still holds the task to the maximum.
@@ -394,6 +401,12 @@ export interface TaskFlowDeps {
    */
   taskCapUsd?: (task: TaskRecord) => Promise<number | undefined>;
   /**
+   * LIMIT-001: the limit this task is held to and what it has spent, in micro-dollars, for the worker's check BEFORE every model call (the model-access answer carries it beside the key): the same cap as `taskCapUsd`
+   * (`project` says it is the project's own per-task limit) and the task's booked spend. Throws or answers undefined when either cannot be read: the answer then carries no limit, and the call is left to the gateway and the
+   * per-run stop. Absent: no limit is stated.
+   */
+  taskLimitFigures?: (task: TaskRecord) => Promise<{ capMicros: number; spentMicros: number; project: boolean } | undefined>;
+  /**
    * Decision 70(c): how far Rovara may act on its own for this task NOW (the stricter of the task's frozen recipe and the company's limit), read again where a merged base's checks would be re-run by themselves and
    * before the reviews that follow. `suggest` asks the owner instead; `unreadable` and `noCompany` say why a `suggest` is not the owner's setting, so the ask is true. Absent: `suggest` (nothing is re-run by
    * itself) and the reviews are never stopped; an install that lets its owner's machine act on its own says so here (`rovara up` answers `prepare`, as merge tracking does).
@@ -401,6 +414,8 @@ export interface TaskFlowDeps {
   autonomy?: (task: TaskRecord) => Promise<{ autonomy: Autonomy; unreadable?: true; noCompany?: true }>;
   /** PR-SYNC-3b: the files the project lists for regeneration (its code settings, `regenerateLockfiles`). Absent, or a read that fails: none, so a conflict in a lockfile goes to the fix round as before. */
   lockfileRegeneration?: (task: TaskRecord) => Promise<readonly LockfileRegenerationEntry[]>;
+  /** "Test the tests": the project's setting (its code settings' `mutationCheck`). Absent, or a read that fails: Auto, the default (a setting that cannot be read never turns the check off). */
+  mutationCheck?: (task: Pick<TaskRecord, "project">) => Promise<MutationCheckSetting>;
   /** Lane L10: records a milestone ("fixing", "stuck") in the transaction of the change that caused it. Absent: none is recorded (the workflow change still is). */
   milestones?: CodeMilestones;
   /**
@@ -413,6 +428,16 @@ export interface TaskFlowDeps {
    * a fault or a slow store changes nothing about the task. Absent: no evidence is kept.
    */
   keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[] }) => Promise<unknown>;
+  /**
+   * The evidence pack kept for exactly this code of this task (its per-check outcomes, test counts and failing tests), for the review's summary of what the checks showed. Read only, best effort: absent, or no pack, and the review is
+   * told the checks' names and outcomes the workflow recorded instead.
+   */
+  reviewEvidence?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
+  /**
+   * Plan-checked test changes: the evidence pack kept for a task's code (its tests' ids before and after), read right after `keepEvidence`. A test that ran before and is not in the new report is a change to an existing test. Informational:
+   * a fault or an absent pack leaves the judgement to the diff alone. Absent: no pack is read.
+   */
+  evidencePackOf?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
   /**
    * TE-C6 (behind `ROVARA_FLAKY_RERUN`): the failed checks of a run that may be recorded as passed because every test that failed in them passed on the worker's one rerun, with those tests' ids, and the base's flaky set
    * (undefined when it is not known: then no test is flaky on the base). Read BEFORE the verification is recorded; a fault, a missing answer or an empty one changes nothing (the check stays failed). Absent: nothing is excused.
@@ -438,6 +463,15 @@ export interface TaskFlowDeps {
   applicationE2E?: ApplicationE2ESeams;
   /** Lane L10: the steps after the plan is approved. `createTaskFlow` fills it with the build step when absent. */
   buildSteps?: BuildSteps;
+  /**
+   * A person's open-task place was given back (a task ended or was closed): start the oldest task they have queued, when there is room. Set by `createTaskFlow` on the object given, so every holder sees it. Best effort: it never throws, and a
+   * queued task that is not started now is started by the next release or the next start.
+   */
+  afterPlaceFreed?: (charge: WorkspaceCharge) => Promise<void>;
+  /**
+   * The host is told when a person's task is queued, when it started from the queue (the notice "Your queued task started") and when it was stopped instead of started (with the reason). Best effort: a failure here changes nothing.
+   */
+  queueNotice?: (event: { kind: "queued" | "started" | "stopped"; task: TaskRecord; reason?: string }) => void | Promise<void>;
   /**
    * Lane L9a / L9-wire: the model a task step calls, through the install's model proxy (the worker holds no key). The route is what the worker is told (`modelRoute`); the capability it
    * gets lists the `model-access` action. Undefined from `route()`: no provider key is set up, and the step gets neither (the worker then has no model access and fails with its own reason).

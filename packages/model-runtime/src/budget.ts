@@ -8,8 +8,8 @@ import { RUN_PRICE_REFUSED_MESSAGE } from "./provider-failure.js";
  * it in `error.limit` (W-STOP), or by its refusal's words for a gateway that sends none; an eval stage's own held budget (`stage`); the control plane's refusal to mint a key also names the agent's, a chain's (Plan 4) and a
  * member's testing allowance (the budget levels of Plan 3). `other` is a limit this release does not know: the generic stop.
  */
-export type ModelBudgetScope = "org" | "member" | "task" | "project" | "upkeep" | "reviewer" | "stage" | "agent" | "chain" | "test" | "other";
-const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "member", "task", "project", "upkeep", "reviewer", "stage", "agent", "chain", "test", "other"];
+export type ModelBudgetScope = "org" | "member" | "task" | "project_task" | "project" | "upkeep" | "reviewer" | "stage" | "agent" | "chain" | "test" | "other";
+const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "member", "task", "project_task", "project", "upkeep", "reviewer", "stage", "agent", "chain", "test", "other"];
 
 /** The model's budget ran out; a task that hits it ends with the words of the limit it reached (the generic words when the scope is not one a customer sets), and the owner can raise the budget and continue. */
 export class ModelBudgetExhaustedError extends Error {

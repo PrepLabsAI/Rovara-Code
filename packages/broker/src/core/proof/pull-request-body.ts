@@ -2,6 +2,7 @@
 // code is, between markers that Rovara rewrites after every fix or sync, and it ends with the line that says a person approves and a person merges. The description is public to the repository's
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
+import { testStrengthSection } from "./test-strength-lines.js";
 import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { atWordBoundary, inertLine, publicSummaryLine } from "./inert-text.js";
@@ -13,6 +14,7 @@ import { testProofLinesOf, testProofQualifier } from "./proof-table.js";
 import type { EvidenceRiskSignal } from "./evidence-risk.js";
 import { assessRisk } from "./risk.js";
 import { verificationReport, type ChangedFileEntry, type VerificationProject } from "./verification-report.js";
+import { testChangeSectionLines } from "./test-change-check.js";
 
 export { ROVARA_STATUS_START, ROVARA_STATUS_END };
 
@@ -243,6 +245,13 @@ function checksExtraLines(workflow: WorkflowSnapshot, context: PullRequestBodyCo
  * The lines between the markers: What changed, Tests, Reviews and Risk, about the code now on the pull request. `reviewLines(listed)` gives the Reviews section's lines (at most `listed` accepted
  * findings named). The lists shrink until the block fits `budgetBytes`.
  */
+/** The "Tests changed" sections (plan-checked test changes), only for the code the record was made for; each name and reason is made inert. Nothing when no existing test changed. */
+export function testChangeSection(workflow: WorkflowSnapshot): string[] {
+  const record = workflow.testChanges;
+  if (record === undefined || record.candidateDigest === undefined || record.candidateDigest !== workflow.candidate?.digest) return [];
+  return testChangeSectionLines(record, (text) => inertLine(text, ITEM_MAX));
+}
+
 /** The "Setup change" section: the one line per task-only mock, each made inert and cut, so a service name from the plan can add no heading, link or mention. Nothing when there is none. */
 export function setupChangeSection(lines: readonly string[] | undefined): string[] {
   const kept = (lines ?? []).filter((line) => typeof line === "string" && line !== "" && !/[\r\n]/u.test(line)).map((line) => inertLine(line, ITEM_MAX));
@@ -284,10 +293,11 @@ export function rovaraStatusLines(workflow: WorkflowSnapshot, context: PullReque
     const built = layoutBlockLines({
       workflow, context, risk, parts, reviewLines, checksExtra: extra.lines, testsAdded: extra.testsAdded, reviewExtra, linearCloseLine: closeLine, asOf: context.asOf ?? workflow.updatedAt,
       // L4-SC (#916, merged over the PR redesign in batch 14): the plan's "Setup change" lines, after the verdict list and before the drawers.
-      setupChange: [...setupChangeSection(context.setupLines), ...evalSetupSection(context.evalSetupLines)],
+      // Plan-checked test changes: the tests the plan named (with its reasons) and the unplanned ones a reviewer accepted, as their own sections after the setup ones.
+      setupChange: [...setupChangeSection(context.setupLines), ...evalSetupSection(context.evalSetupLines), ...testChangeSection(workflow)],
     }, level);
     // The last guard: whatever a path let through, no line has a Linear magic word before a key but Rovara's own Fixes line. No email address on GitHub; hidden before the size is checked.
-    lines = sealLinearText(built.lines, linearKey).map((line) => hideEmailAddresses(line));
+    lines = [...sealLinearText(built.lines, linearKey), ...testStrengthSection(workflow)].map((line) => hideEmailAddresses(line));
     if (byteLength(lines.join("\n")) <= budgetBytes) return lines;
   }
   return lines;

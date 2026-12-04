@@ -1,6 +1,7 @@
 // Builders for the task log's entries (`@agentx/contracts` `task-log.ts`). Every text is made safe when it is written, once, for every surface that will draw it: credentials redacted, control characters made
 // spaces, one line, cut at the entry's bound (by characters, never in the middle of one). An entry whose text comes out empty is not written. Every builder is pure (no clock, no store), so the same event gives the
 // same entry with the same key, and a repeat of it is the same row.
+import { TICKET_QUEUED_WORDS, TICKET_QUEUE_STOPPED_PREFIX } from "../ticket-updates/moments.js";
 import { createHash } from "node:crypto";
 import { CHAT_METHOD_PREFIX } from "../../ports/policy-defaults.js";
 import {
@@ -40,7 +41,9 @@ export function surfaceOfMethod(method: string | undefined): TaskLogSurface {
 }
 
 /** The entry for a milestone of the task, or undefined when the milestone is not one the log keeps. A moment that repeats (a plan revised, another set of pull requests) has a key of its own. */
-export function statusEntryOf(milestone: Pick<CodeMilestone, "kind" | "at" | "pullRequests">): TaskLogEntry | undefined {
+export function statusEntryOf(milestone: Pick<CodeMilestone, "kind" | "at" | "pullRequests"> & { text?: string | undefined }): TaskLogEntry | undefined {
+  // A task that waits in its person's queue, or was stopped before it started, has not started: its ticket lines are no "Task started" on the timeline.
+  if (milestone.kind === "started" && (milestone.text === TICKET_QUEUED_WORDS || milestone.text?.startsWith(TICKET_QUEUE_STOPPED_PREFIX) === true)) return undefined;
   const moments: Partial<Record<CodeMilestone["kind"], TicketUpdateMoment>> = { started: "started", plan_ready: "plan_ready", pr_ready: "pr_opened", merged: "merged", closed: "closed" };
   const moment = moments[milestone.kind];
   if (moment === undefined) return undefined;

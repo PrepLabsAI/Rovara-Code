@@ -5,7 +5,7 @@ import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
-import { errorBody, developerTaskPolicy } from "@agentx/contracts";
+import { errorBody, developerTaskPolicy, mutationCheckOf } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
@@ -20,6 +20,7 @@ import { readTaskTokenRecords } from "../core/model-gateway/records.js";
 import { withinTaskTokenDeadline } from "../core/model-gateway/deadline.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
 import { previewRateReaderFromEnvironment } from "../core-host/start-estimates-rate-read.js";
+import { nextCallReaderFromEnvironment, type NextCallReader } from "../core-host/next-call-bound.js";
 import { gatewayRateQuoteReaderFromEnvironment } from "../core-host/gateway-quote-http.js";
 import { startEstimates } from "../core/cost/start-estimates.js";
 import { hostedPreviewContext } from "../core-host/start-estimates.js";
@@ -99,7 +100,7 @@ import type { EvalPlanSources } from "../core/proof/eval-plan-delivery.js";
 import { approvalProofKeyOf } from "../core-host/hosted-approvers.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import {
-  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
+  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskLimitFigures, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
@@ -116,7 +117,7 @@ import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
-import { hostedChannelView, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
+import { hostedChannelView, hostedQueueNotice, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
 import { addChatThreadInput } from "../core-host/chat-thread-input.js";
 import { readSetupBrokenNotice } from "../core/setup-agent/repair-view.js";
 import { admissionEnforcesCost } from "../core/automation/run-seam.js";
@@ -134,7 +135,7 @@ import { WORKSPACE_NOT_FOUND, stopWorkspaceAsAdministrator } from "../core/task-
 import type { RegistryTaskFlowOptions, TaskFlow } from "../core/task-flow/flow.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { createCompanyArtifactReader } from "../core-host/company-artifact-reader.js";
-import { hostedKeepEvidence } from "../core-host/hosted-evidence.js";
+import { hostedEvidencePackOf, hostedKeepEvidence, hostedReviewEvidence } from "../core-host/hosted-evidence.js";
 import { hostedPlanEvidence } from "../core-host/hosted-plan-evidence.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { createLocalAfterMerge } from "../core-host/app/after-merge.js";
@@ -204,7 +205,7 @@ import { createTaskLogHooks } from "../core/task-log/hooks.js";
 import { hostedPlanSummaryOf } from "../core-host/plan-summary.js";
 import { companyMilestones, withMilestoneSweep } from "./milestone-home.js";
 import type { DocumentMilestones } from "../core/milestones/milestones.js";
-import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js";
+import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js"; import { noteTicketQueueEnded } from "../core/ticket-updates/moments.js";
 import { linearCommentAuthorResolver } from "./linear-account-links.js";
 import type { LinearConnections } from "./linear-connections.js";
 import { createWikiOnEvents } from "../core/wiki/agent-context.js";
@@ -543,6 +544,8 @@ export function hostedTaskAccess(inputs: {
   setupRunStanding?: (personId: string, companyId: OrgId, project: string) => Promise<SetupRunStanding>;
   /** L4-P1 (owner DEC 254zzl): whether this company's SystemRuns flag is on, read now. With it, a project's SYSTEM OWNER is accepted for the closed list of system purposes (core/system-runs/access.ts) and for nothing else; members' rules are unchanged. Absent: never. */
   systemRunsOn?: () => boolean | Promise<boolean>;
+  /** Whether the person holds the project's administrator grant, read now (membership of the company is proved here, not by this read). With it, `projectAdministers` answers; without it nobody is one. */
+  projectAdmin?: (personId: string, project: string, companyId: OrgId) => Promise<boolean>;
 }): TaskAccess {
   // The gate may read the company's consent (async): it is settled once per decision, and anything but an explicit true is off (a gate that throws is off).
   const settledOn = async (gate: (() => boolean | Promise<boolean>) | undefined): Promise<(() => boolean) | undefined> => {
@@ -618,6 +621,10 @@ export function hostedTaskAccess(inputs: {
     async canRead(principal, task) {
       return await resolve(principal, task, ["owner", "commenter", "viewer"]) !== undefined;
     },
+    async projectAdministers(principal, project) {
+      if (inputs.projectAdmin === undefined || isSystemPrincipal(principal) || principal.companyId !== inputs.companyId || (await liveMember(principal.personId)) === undefined) return false;
+      return inputs.projectAdmin(principal.personId, project, inputs.companyId);
+    },
     async ownerActing(principal, task) {
       const allowed = await owner(principal, task);
       if (allowed === undefined) return undefined;
@@ -682,7 +689,7 @@ export { outboxCompaniesOf };
  * One company's money wiring over the sealed registry: the callback layer's usage booking (the usage the company's workers report is booked into the task's cost ledger before the batch
  * is acknowledged, core-host/usage-booking.ts) and the admission's own hold sweep. The company is the runtime's own, never the operation's word (the callback layer has checked they agree).
  */
-export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; holdSweep: CoreService } {
+export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; holdSweep: CoreService } {
   const store = registry.require("storage");
   const metering = registry.require("metering");
   const booking = createUsageBooking({ store, metering, now });
@@ -696,7 +703,7 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
       const booked = await booking.bookOperationEvents({ id: operation.id, workspaceId: operation.workspaceId, companyId }, events);
       if (settings === undefined || !events.some((event) => event.type === USAGE_EVENT_TYPE)) return booked;
       const taskId = (await store.get((await workspaceKeys({ store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
-      const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap }, companyId, taskId) : { state: "spend_unknown" as const };
+      const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap, nextCallMicros }, companyId, taskId) : { state: "spend_unknown" as const };
       return reading.state === "within" ? booked : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
@@ -949,11 +956,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const taskOwner = hostedTaskOwner({ membershipOf, projectGrant, people: taskPeople });
 
   // The read the start box and the plan's estimate both take (PRICING PR 10): what each stage of this company's install runs on right now, with its rates.
-  const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
+  const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (name: string) => mutationCheckOf(await inputs.codeSettings!.read(companyId, name)) }), workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
-    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, inputs.taskTokens), ...companyInstructionsModules(env, inputs.taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
+    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, inputs.taskTokens, store, now, engineOffered), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, inputs.taskTokens), ...companyInstructionsModules(env, inputs.taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
     context: () => ({ now, env, clients: {}, log }),
     wrapStorage: (store) => hostedAuthorityStore(inputs.wrapStorage?.(store) ?? store, inputs),
     beforeSeal: (registry) => {
@@ -990,6 +997,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-TA6: and the cap it is held to: the task's LIVE cap, the value Admission and the run stop enforce (the install's cap lowered to the project's own limit), never autofix's larger default; unknown throws and asks.
       autofixDayBudgetHasRoom: hostedAutofixDayBudgetHasRoom({ store: registry.require("storage"), companyId, settings: admissionSettings, now }),
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
+      // LIMIT-001: the same cap and the booked spend, stated beside the task's model key so the worker checks every call against them before it is made.
+      taskLimitFigures: (task) => hostedTaskLimitFigures({ store: registry.require("storage"), ledger: createHostedLedger({ store: registry.require("storage"), metering: registry.require("metering"), now }), companyId, settings: admissionSettings, projectTaskCap })(task),
       // PRICING PR 12: the plan derives its one task limit under this maximum (the install's and the project's per-task maximum).
       taskMaximumUsd: hostedTaskMaximumUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
       // L2-4 + core-task-web-routes (#1045): every person's start (web, Slack, API, intake) gets its session in its own start transaction, as on a laptop, so Retry, Close and the log reach it;
@@ -1033,14 +1042,20 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-HW4 (the laptop's `evidence.keepAfterChecks`): when a run's checks are recorded for a candidate, the evidence of that run (per-check output, the failing tests with the change that most likely broke each, the baseline words) is
       // kept for the Proof route, in the company-bound object store (only this company's own workspaces; the same data guard and caps as the laptop). A rerun of the checks also asks the worker to save the raw parts (`evidenceCapture`).
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
+      // The reviewers' summary of what the checks showed reads the same pack back (read only).
+      reviewEvidence: hostedReviewEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
+      // Plan-checked test changes: the pack just kept, read to see which tests ran before and are gone.
+      evidencePackOf: hostedEvidencePackOf({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       autonomy: hostedAutonomy({ store: registry.require("storage"), companyId }),
       // PR-SYNC-3b: the files the project lists for regeneration, from its code settings (the company's own record).
       ...(inputs.codeSettings === undefined ? {} : { lockfileRegeneration: async (task: { project: string }) => (await inputs.codeSettings!.read(companyId, task.project)).regenerateLockfiles ?? [] }),
+      // "Test the tests": the project's setting from the same record (absent record or install: the default, Auto).
+      ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (task: { project: string }) => mutationCheckOf(await inputs.codeSettings!.read(companyId, task.project)) }),
       // DEC 254zm: a starting task pins the project's newest usable approved test environment (the company's own records), as on a laptop.
       testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }) },
-      access: hostedTaskAccess({ membershipOf, projectGrant, companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
+      access: hostedTaskAccess({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
         people: taskPeople }),
       repositoryCredential: inputs.repositoryCredential,
       repositoryGrantKey: inputs.repositoryGrantKey,
@@ -1108,6 +1123,25 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               taskActions: taskActionCapabilities,
               log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }),
             }));
+          }
+          // A task that waited in its person's queue and then started, or was stopped at the re-check instead, tells where it came from: the Slack thread (its own company's adapter) and the Linear ticket. Each is best effort.
+          const queueNotices: Array<NonNullable<typeof flow.deps.queueNotice>> = [];
+          if (inputs.chatThreads !== undefined) {
+            queueNotices.push(hostedQueueNotice({ threads: inputs.chatThreads, registry, companyId, now: () => now().getTime(), origin: originOf, isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }));
+          }
+          if (inputs.linearIntake !== undefined) {
+            queueNotices.push(async (event) => {
+              if (event.kind === "queued") return;
+              await noteTicketQueueEnded({ store: registry.require("storage"), milestones, now: () => now().getTime(), companyId, log: (name, fields) => { log({ component: "ticket_update", event: name, companyId, ...fields }); } },
+                { orgId: companyId, taskId: event.task.taskId, sessionId: event.task.sessionId, kind: event.kind, ...(event.reason === undefined ? {} : { reason: event.reason }) });
+            });
+          }
+          if (queueNotices.length > 0) {
+            flow.deps.queueNotice = async (event) => {
+              const told = await Promise.allSettled(queueNotices.map(async (notice) => notice(event)));
+              const failed = told.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
+              if (failed !== undefined) throw failed.reason;
+            };
           }
           // The flow's milestone slot, filled once every handler is registered (a milestone written with no handler is marked told).
           flow.deps.milestones = milestones;
@@ -1223,7 +1257,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         };
         return {
           origin: inputs.origin,
-          startEstimates: (project) => hostedPreviewContext({ store: runtime.flow.deps.store, companyId: runtime.companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: runtime.flow.deps.store, companyId: runtime.companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } }),
+          startEstimates: (project) => hostedPreviewContext({ store: runtime.flow.deps.store, companyId: runtime.companyId, project, now, rateQuote: previewRates, ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (name: string) => mutationCheckOf(await inputs.codeSettings!.read(runtime.companyId, name)) }), workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: runtime.flow.deps.store, companyId: runtime.companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } }),
           sessionCapSeconds: hostedSessionCapSeconds(),
           scriptTokens: {}, ...(attention === undefined ? {} : { unsubscribeKey: attention.unsubscribeKey }),
           ...(modelChoices.choiceFor(runtime.companyId) === undefined ? {} : { modelChoice: modelChoices.choiceFor(runtime.companyId)! }),
@@ -1362,7 +1396,17 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             },
           },
           auditFor: (caller, sink) => auditSinkForDeployedCaller(sink, { client: caller.client }),
-          ...deployedDevWiringParts({ runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env }),
+          ...deployedDevWiringParts({
+            runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env,
+            // How we work's Check step: the free scan of each of the project's repositories through the scan memo (a repository that cannot be scanned is left out, never guessed).
+            scans: async (project) => {
+              const repositories = sessionRepositories({ companyId: runtime.companyId, projects: runtime.flow.deps.projects, registry });
+              const found = await repositories(runtime.companyId, project);
+              if (found === undefined) return undefined;
+              const scan = sessionScan({ companyId: runtime.companyId, store: runtime.flow.deps.store, now: () => now().getTime(), repositories, log });
+              return (await Promise.all(found.names.map((repo) => scan(project, repo)))).filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+            },
+          }),
         };
       },
     });
@@ -1534,7 +1578,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const runtime = await app.runtimeFor(companyId);
         const registry = await app.registry();
         const lessons = lessonsByCompany.get(companyId);
-        const money = coreMoneyWiring(registry, companyId, now, admissionSettings, projectTaskCap);
+        const money = coreMoneyWiring(registry, companyId, now, admissionSettings, projectTaskCap, nextCallReaderFromEnvironment(env, inputs.taskTokens, registry.require("storage"), now, engineOffered));
         const wikiOnEvents = createWikiOnEvents({ store: registry.require("storage"), companyId, now: () => now().getTime() });
         // L2b: a worker's model-access request gets a task token for the gateway (its own operation, company, task and model only).
         const wiring = modelGateway();

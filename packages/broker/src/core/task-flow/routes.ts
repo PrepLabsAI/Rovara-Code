@@ -35,13 +35,16 @@ function jsonBody(body: string | undefined): unknown {
  * `GET /v1/dev/tasks/<id>` reads one and `POST /v1/dev/tasks/<id>/close` closes one. Undefined for any other path, so a server can try its next router.
  * An error becomes `errorBody(error)` (its code, message and, when it has them, reason and writes) with the error's own status; a fault that is not ours is not described.
  */
+/** The start's answer for a task that waits in the queue: `queued: true`, its place in line, and the titles of the tasks ahead of it. Nothing for a task that started. */
+export const queuedAnswer = (queued: { position: number; aheadOf: string[] } | undefined): Record<string, unknown> => (queued === undefined ? {} : { queued: true, position: queued.position, aheadOf: queued.aheadOf });
+
 export async function handleTaskRoute(flow: TaskFlow, request: TaskRouteRequest): Promise<TaskRouteResponse | undefined> {
   const path = request.path.split("?")[0] ?? request.path;
   if (path !== TASKS && !path.startsWith(`${TASKS}/`)) return undefined;
   try {
     if (path === TASKS && request.method === "POST") {
       const started = await flow.start({ ...request.caller, origin: "app" }, jsonBody(request.body));
-      return { status: started.duplicate ? 200 : 201, body: { task: started.task } };
+      return { status: started.duplicate ? 200 : 201, body: { task: started.task, ...queuedAnswer(started.queued) } };
     }
     // `?involved=1` (exactly): the tasks the caller was added to, every one re-checked against the live task access. Any other query is the ordinary list, unchanged.
     if (path === TASKS && request.method === "GET") {

@@ -16,6 +16,7 @@ import type { TestEnvDeps } from "../test-env/deps.js";
 import { readKnownFailingMarks, knownFailingTaskBranches, verificationResultsEnabled } from "../test-env/known-failing.js";
 import { usableNightlyBaseline } from "../test-env/nightly-usable.js";
 import { isFixedEnvironmentNote } from "./test-result-items.js";
+import { ranNoChecks } from "./agent-rerun.js";
 import {
   autoFixDecision, classifyBlockedWorkflow, isBrowserRunnerBlock, E2E_PROJECT_CHECK_ID, isValidTestId,
   type AutoFixBudget, type AutoFixCode, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingCodeReason, type TestingPartialReason, type TestingReason, type TestingResult,
@@ -78,7 +79,7 @@ const ASK: Rule = { kind: "ask" };
  */
 export const RESULT_RULES: Readonly<Record<AutoFixCode, Rule>> = {
   "build-failed": code("app_failed"), "app-exited": code("app_failed"), "app-unhealthy": code("app_failed"), "seed-failed": code("app_failed"),
-  "e2e-assertion-failed": code("e2e_assertion_failed"), "check-failed": code("check_failed"), "new-failing-test": code("new_failing_test"), "regression-found": code("regression_found"), "round-refused": code("round_refused"),
+  "e2e-assertion-failed": code("e2e_assertion_failed"), "check-failed": code("check_failed"), "new-failing-test": code("new_failing_test"), "regression-found": code("regression_found"), "unplanned-test-change": ASK, "round-refused": code("round_refused"),
   "review-findings": { kind: "review" },
   "deadline-exceeded": env("timed_out"), "executor-failed": env("executor_failed"), "executor-result-mismatch": env("executor_failed"), "mock-unavailable": env("mock_unavailable"),
   "check-runner-failed": env("check_runner_failed"), "check-not-started": env("check_could_not_start"), "provider-outage": env("provider_outage"), "runner-busy": env("runner_busy"),
@@ -266,7 +267,8 @@ export function classifyTestingResult(input: ResultInput): ResultOutcome {
   if (workflow.e2e?.required === true && workflow.e2e.qualifiedRound?.candidateDigest !== current) return { decided: false, waiting: workflow.state === "BLOCKED" ? "needs_a_person" : "not_checked_yet" };
 
   const partial: TestingPartialReason[] = [];
-  if (verification.reviewOnly === true || verification.results.length === 0) partial.push("no_checks_ran");
+  // A review-only task whose rerun of the builder's own tests all passed did run checks (the ones Rovara found and ran); any other empty round did not.
+  if (ranNoChecks(verification)) partial.push("no_checks_ran");
   if (evidence === undefined) partial.push("evidence_missing");
   const needReal = new Set(input.planned?.claimsNeedingRealService ?? []);
   for (const item of evidence?.notTested ?? []) {

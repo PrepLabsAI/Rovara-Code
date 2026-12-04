@@ -1,3 +1,4 @@
+import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner } from "../core/pr-feedback/decide.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
@@ -74,8 +75,9 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { createSessionRoutes } from "./app/session-routes.js"; import { INBOX_PATH, createInboxRoutes, inboxAnswer, inboxOwns } from "./inbox-routes.js";
 import { createLocalPlaybook } from "./app/playbook.js";
 import { isKnownFailingPath, routeKnownFailing } from "./known-failing-routes.js";
+import { isProjectRulesPath, routeProjectRules } from "./project-rules-routes.js";
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
-import { developerTaskView } from "./app/task-view.js";
+import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -347,7 +349,7 @@ const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boo
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
-  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath,
+  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath,
 ];
 
 /** Only the methods the core's handlers serve: anything else under these paths stays the old broker's (a playbook PUT is its editor's). */
@@ -551,10 +553,11 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
 /** The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. */
 async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<Record<string, unknown>> {
   const view = await taskViewOf(target.runtime.flow.deps, record);
+  const ownQueue = readsOwnQueue(record, caller.principal);
   const shown = maySeeTaskMoney(target, record, caller, membership)
-    ? await withDecidedByYou(await developerTaskView(record, view, target.blobs, undefined, await moneyOf(target, record), true), target, record, caller, membership)
+    ? await withDecidedByYou(await developerTaskView(record, view, target.blobs, undefined, await moneyOf(target, record), true, ownQueue), target, record, caller, membership)
     : await (async () => {
-      const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false);
+      const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue);
       return withDecidedByYou(await isLiveCoOwner(target, record, caller, membership) ? { ...base, money: await moneyOf(target, record) } : base, target, record, caller, membership);
     })();
   return { ...shown, ...await standingMembers(target, record, caller, membership) };
@@ -786,7 +789,7 @@ async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutc
     // same request id answers the first task. The answer is the developer task view, as the old start's.
     const started = await ctx.target.runtime.flow.start({ ...ctx.taskCaller, origin: ctx.caller.client === undefined ? "cli" : "app" }, bodyOf(ctx.request));
     const record = await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, started.task.taskId);
-    return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership) });
+    return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership), ...queuedAnswer(started.queued) });
   }
   const task = TASK_READ.exec(ctx.path);
   if (task !== null) return await handleTaskRead(ctx, task[1]!);
@@ -963,6 +966,13 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     return await routeHostedEvalCheck({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.evalCheck),
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log, webApp: ctx.caller.webApp === true,
+    });
+  }
+  if (isProjectRulesPath(ctx.path, ctx.request.method)) {
+    // PER-REPO RULES: the company's own runtime and store; the live company role (membership's) and the project grant are read for this request; the request's audit sink names the caller. Served only where the rules are the app's.
+    return await routeProjectRules({
+      flow: ctx.target.runtime.flow.deps, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, members: ctx.target.wiring.members, webApp: ctx.caller.webApp === true,
+      path: ctx.path, request: ctx.request, playbook: ctx.target.wiring.playbook, audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }
   if (isKnownFailingPath(ctx.path, ctx.request.method)) {

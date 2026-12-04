@@ -40,7 +40,7 @@ import { readPlanFeature } from "../core/report/plan-feature.js";
 import { designApproveItem, designCardFactsOf } from "../core/design-review/card-source.js";
 import { designTouchesOf, isReviewedDesign } from "../core/design-review/decision.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
-import { createPlaybookService, type PlaybookService } from "../core/playbook/service.js";
+import { createPlaybookService, type PlaybookService, type PlaybookServiceDeps } from "../core/playbook/service.js";
 import { createCodeHostPlaybookSource } from "../core/playbook/source.js";
 import type { SessionCompanyRole, SessionMembers, SessionPerson } from "../core/sessions/access.js";
 import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role-may.js";
@@ -560,13 +560,15 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
  * How we work for one company: the repository's file through the company's code host, with the deployment's code settings. Undefined (not served) without a registered code host or without the
  * settings: the answer would otherwise be "no file" or the laptop's fixed settings, which says something untrue about the company.
  */
-export function deployedPlaybook(options: { runtime: CoreRuntime; registry: AdapterRegistry; codeSettings: CodeSettingsReader | undefined }): PlaybookService | undefined {
+export function deployedPlaybook(options: { runtime: CoreRuntime; registry: AdapterRegistry; codeSettings: CodeSettingsReader | undefined; scans?: PlaybookServiceDeps["scans"] }): PlaybookService | undefined {
   const { runtime, registry, codeSettings } = options;
   if (codeSettings === undefined || registry.names("code-host").length === 0) return undefined;
   const deps = runtime.flow.deps;
   const projects = createStoreProjectSource(deps.store, runtime.companyId);
   return createPlaybookService({
-    companyId: runtime.companyId, store: deps.store, audit: deps.audit, projects, codeSettings, now: () => deps.now?.() ?? new Date(),
+    companyId: runtime.companyId, store: deps.store, audit: deps.audit, projects, codeSettings, now: () => deps.now?.() ?? new Date(), scans: options.scans,
+    // The rules kept in the app are shown on How we work beside the repository's file and are what the rules route reads and writes (the file is only read, never written).
+    appRules: true,
     source: createCodeHostPlaybookSource({ companyId: runtime.companyId, projects, codeHosts: registry, now: () => (deps.now?.() ?? new Date()).getTime() }),
   });
 }
@@ -582,12 +584,14 @@ export interface DeployedDevWiringInputs {
   decisionProofs?: DecisionProofIssuer | undefined;
   /** The company's code settings. Absent: no how we work. */
   codeSettings?: CodeSettingsReader | undefined;
+  /** The free scan of each of a project's repositories, for How we work's Check step (the answers' code repositories through the scan memo). Absent: the Check step says nothing from the scan. */
+  scans?: PlaybookServiceDeps["scans"];
   log?: (entry: Record<string, unknown>) => void;
 }
 
 /** Lane L11's part of one company's `CoreDevWiring`: the session levels always, the decision cards with the point's proof issuer, how we work with a code host and the settings. */
 export function deployedDevWiringParts(inputs: DeployedDevWiringInputs): Pick<CoreDevWiring, "members" | "decisions" | "workflowDecision" | "playbook" | "prFeedback"> {
-  const playbook = deployedPlaybook({ runtime: inputs.runtime, registry: inputs.registry, codeSettings: inputs.codeSettings });
+  const playbook = deployedPlaybook({ runtime: inputs.runtime, registry: inputs.registry, codeSettings: inputs.codeSettings, scans: inputs.scans });
   const decisions = inputs.decisionProofs === undefined ? undefined : deployedDecisionCards({ runtime: inputs.runtime, registry: inputs.registry, people: inputs.people, proofs: inputs.decisionProofs, ...(inputs.env === undefined ? {} : { env: inputs.env }), involvedTaskIds: (caller) => involvedTaskIds(inputs.runtime.flow.deps, caller.principal), ...(inputs.log === undefined ? {} : { log: inputs.log }) });
   return {
     prFeedback: hostedPrFeedbackRoutes(inputs.runtime.flow.deps),

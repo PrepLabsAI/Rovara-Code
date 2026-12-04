@@ -1287,10 +1287,11 @@ export function recordTier(flow: WorkflowFlow | undefined, next: ChangeTier): { 
   return { flow: fitFlow({ ...(flow ?? { rulesVersion: TIER_RULES_VERSION }), rulesVersion: TIER_RULES_VERSION, tier, ...(kept.length === 0 ? {} : { tierHistory: kept }) }), tier, grew };
 }
 
-/** The `flow` record with one review step's catch counter written: how many findings it made, how many must be fixed. A step that ran again replaces its own counter. */
+/** The `flow` record with one review step's catch counter written: how many findings it made, how many are blocking (`mustFix`; the rest are notes), and how many times the step has run. A step that ran again replaces its own counter and counts one more round. */
 export function recordCatch(flow: WorkflowFlow | undefined, entry: { step: string; findings: number; mustFix: number }): WorkflowFlow {
   const others = (flow?.catchCounters ?? []).filter((counter) => counter.step !== entry.step);
-  const counters = [...others, { step: entry.step.slice(0, 40), findings: Math.max(0, Math.trunc(entry.findings)), mustFix: Math.max(0, Math.trunc(entry.mustFix)), changedCode: 0 }].slice(-FLOW_CATCH_COUNTERS_MAX);
+  const rounds = ((flow?.catchCounters ?? []).find((counter) => counter.step === entry.step)?.rounds ?? 0) + 1;
+  const counters = [...others, { step: entry.step.slice(0, 40), findings: Math.max(0, Math.trunc(entry.findings)), mustFix: Math.max(0, Math.trunc(entry.mustFix)), changedCode: 0, rounds }].slice(-FLOW_CATCH_COUNTERS_MAX);
   return fitFlow({ ...(flow ?? { rulesVersion: TIER_RULES_VERSION }), rulesVersion: TIER_RULES_VERSION, catchCounters: counters });
 }
 

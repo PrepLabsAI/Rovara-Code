@@ -25,7 +25,7 @@ describe("the reviewer floor", () => {
     const flow = recordReviewerFloor(recordTier(undefined, smallTier()).flow, result, AT)!;
     expect(flow.tier?.level).toBe("risky");
     expect(flow.grewAfterBuild).toMatchObject({ from: "small", to: "risky" });
-    expect(flow.catchCounters).toContainEqual({ step: "tier_questions", findings: 1, mustFix: 1, changedCode: 0 });
+    expect(flow.catchCounters).toContainEqual({ step: "tier_questions", findings: 1, mustFix: 1, changedCode: 0, rounds: 1 });
     const digest = patchDigestOf(PATCH);
     expect(reviewerFloorRecorded(flow, "a".repeat(40), digest)).toBe(true);
     expect(reviewerFloorRecorded(flow, "b".repeat(40), digest)).toBe(false);

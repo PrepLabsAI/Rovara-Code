@@ -24,6 +24,7 @@ import type { CodeSettingsReader } from "../merge/seams.js";
 import { fixedCodeSettings } from "../merge/defaults.js";
 import type { ProjectSource } from "../task-flow/deps.js";
 import { parsePlaybookText, playbookIsEmpty } from "./file.js";
+import { PROJECT_RULES_LAYER_NAME, playbookFileOfRules, readProjectRulesOrEmpty, type StoredProjectRules } from "./app-rules.js";
 import { runningProcessOf } from "./process.js";
 import { stepInstructionLayers, wholeAgentLayers } from "./process-reviewers.js";
 import type { PlaybookReading, PlaybookSource } from "./source.js";
@@ -31,6 +32,8 @@ import { designReviewFileRefusal, readProjectPlaybook, syncProjectPlaybook, type
 import { computeHowWeWork } from "./view.js";
 import { environmentAtStart } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
+import { checkCoverageOf } from "./check-coverage.js";
+import type { ScanRepo } from "@preplabsai/rovara-code-api";
 
 /** The workflow modes a coding operation runs in. */
 export type PlaybookMode = "UNDERSTAND" | "PLAN" | "PLAN_CRITIQUE" | "IMPLEMENT" | "REVIEW" | "CHECKS" | "FEEDBACK_REVIEW" | "SETUP_DRAFT" | "SETUP_AGENT" | "WIKI_BUILD" | "SPEC_WRITE";
@@ -81,8 +84,16 @@ export interface PlaybookService {
   state(project: string): Promise<HowWeWorkState>;
   /** The view a draft of the file would make, and what is wrong with it. Nothing is written: a draft is looked at, never applied. */
   preview(project: string, draft: string): Promise<{ problems: PlaybookProblem[] } | { view: HowWeWorkView }>;
-  /** The instruction layers a step of this mode is given from the file, in order: whole-process rules (not for a reviewing stage), then the stage's own. Empty for no file. `commit`: the task's pinned commit. */
-  layersFor(project: string, mode: PlaybookMode | undefined, commit?: string): Promise<Array<{ agentName: string; text: string }>>;
+  /**
+   * The instruction layers a step of this mode is given, in order: from the file (whole-process rules, not for a reviewing stage, then the stage's own; empty for no file; `commit`: the task's pinned commit), then,
+   * where the project's rules are also kept in the app (`projectRules`), the app's rules after them. `repos`: the repositories the step works in; an app rule for a repository the step is not in is left out.
+   */
+  layersFor(project: string, mode: PlaybookMode | undefined, commit?: string, repos?: readonly string[]): Promise<Array<{ agentName: string; text: string }>>;
+  /**
+   * Present only on the hosted broker: the rules a project keeps in the app (empty before any is saved), given to a task IN ADDITION to the repository's file, never instead of it and never written to it. A task start
+   * keeps a copy of them (`pinContent`); the view and `layersFor` read them. Absent on a laptop, which reads the file only.
+   */
+  projectRules?(project: string): Promise<StoredProjectRules>;
 }
 
 export interface PlaybookServiceDeps {
@@ -98,6 +109,16 @@ export interface PlaybookServiceDeps {
    * task start must not let repository text change it. Default true (the laptop's behaviour).
    */
   syncStored?: boolean;
+  /**
+   * The free scan of each of the project's repositories (SCAN, remembered per commit), for the check stage's "can Rovara run any check" and its list of unread CI steps. Absent, or one that throws: the stage says nothing
+   * about coverage from the scan (never a guess).
+   */
+  scans?: ((project: string) => Promise<readonly ScanRepo[] | undefined>) | undefined;
+  /**
+   * True on the hosted broker only: the project's rules kept in the app (`app-rules.ts`) are given to a task and shown on How we work in addition to the repository's file. Nothing is copied from the file into the app and
+   * nothing is ever written to the repository. Absent or false (a laptop): the file only, exactly as before.
+   */
+  appRules?: boolean;
 }
 
 const stateOf = (reading: PlaybookReading): PlaybookFileState =>
@@ -121,10 +142,20 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
     return { file, playbook: synced.playbook, reading };
   }
 
+  const appRules = deps.appRules === true;
+  /** The rules the project keeps in the app (hosted): the stored item, or none yet. Nothing is made or written here. */
+  const projectRules = (project: string): Promise<StoredProjectRules> => readProjectRulesOrEmpty(deps.store, deps.companyId, project);
+
   const codeSettingsOf = async (project: string): Promise<CodeSettings> => settings.read(deps.companyId, project);
   /** The checks of the project's Environment (ENVREC), for the "Required" rows of the check stage. */
   const environmentChecksOf = async (definition: { name: string; repositories: unknown } | undefined): Promise<Array<{ label: string }>> =>
     definition === undefined ? [] : (await environmentAtStart(deps.store, deps.companyId, definition.name, environmentRepositoriesOf(definition.repositories))).checks;
+  /** Whether Rovara has any check it can run for the project (saved setups, then the scan's detectors) and the CI steps it could not read; undefined when it could not tell. */
+  const coverageOf = async (definition: { name: string } | undefined, saved: number): Promise<HowWeWorkView["stages"][number]["checkCoverage"]> => {
+    if (definition === undefined) return undefined;
+    const scans = deps.scans === undefined ? undefined : await deps.scans(definition.name).catch(() => undefined);
+    return checkCoverageOf(saved, scans);
+  };
 
   return {
     current,
@@ -141,8 +172,9 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
         if (refusal !== undefined) shown = { status: "invalid", problems: [{ path: "designReview", message: refusal }], commit: reading.commit, repository: reading.repository, text: reading.text };
       }
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
+      const environmentChecks = await environmentChecksOf(registered?.definition);
       return {
-        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings }),
+        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), definition: registered?.definition, environmentChecks, checkCoverage: await coverageOf(registered?.definition, environmentChecks.length), codeSettings }),
         file: stateOf(shown),
         playbook: stored,
       };
@@ -153,16 +185,19 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       const registered = await deps.projects.latest(project);
       const file = playbookIsEmpty(parsed.file) ? undefined : parsed.file;
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
-      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings: await codeSettingsOf(project) }) };
+      const environmentChecks = await environmentChecksOf(registered?.definition);
+      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), definition: registered?.definition, environmentChecks, checkCoverage: await coverageOf(registered?.definition, environmentChecks.length), codeSettings: await codeSettingsOf(project) }) };
     },
     async pin(project) {
       const { reading } = await current(project);
       return reading.status === "ok" || reading.status === "none" ? reading.commit : undefined;
     },
-    async layersFor(project, mode, commit) {
+    async layersFor(project, mode, commit, repos) {
       const { file } = await current(project, commit === undefined ? {} : { commit });
-      return playbookLayersOf(file, mode);
+      const fromFile = playbookLayersOf(file, mode);
+      return appRules ? [...fromFile, ...playbookLayersOf(playbookFileOfRules((await projectRules(project)).rules, repos), mode, PROJECT_RULES_LAYER_NAME)] : fromFile;
     },
+    ...(appRules ? { projectRules } : {}),
   };
 }
 
@@ -170,9 +205,9 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
  * The instruction layers a step of this mode is given from a checked file, in order: whole-process rules (not for a reviewing stage), then the stage's own. Pure (no host, no store): the laptop reads the file
  * at the task's pinned commit and a hosted dispatcher is handed the file the broker pinned, and both come here. Empty for no file.
  */
-export function playbookLayersOf(file: PlaybookFile | undefined, mode: PlaybookMode | undefined): Array<{ agentName: string; text: string }> {
+export function playbookLayersOf(file: PlaybookFile | undefined, mode: PlaybookMode | undefined, layerName?: string): Array<{ agentName: string; text: string }> {
   if (file === undefined) return [];
-  const recipe = runningProcessOf(file).recipe;
+  const recipe = (layerName === undefined ? runningProcessOf(file) : runningProcessOf(file, layerName)).recipe;
   const step = stepForMode(recipe, mode);
   const builtin = new Set(recipe.chain.filter((entry) => entry.builtin).map((entry) => entry.name));
   const layers: InstructionLayer[] = [...wholeAgentLayers(recipe, step), ...stepInstructionLayers(recipe, step, mode)];

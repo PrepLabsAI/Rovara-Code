@@ -13,8 +13,12 @@ describe("the shared money words", () => {
   });
 
   it("says spent against a limit, both rounded up to the cent, and nothing for a figure that is not a whole micro-dollar count", () => {
-    expect(spentOfLimitWords(4_980_000, 5_000_000)).toBe("$4.98 spent of $5.00");
-    expect(spentOfLimitWords(4_980_001, 5_000_000)).toBe("$4.99 spent of $5.00");
+    expect(spentOfLimitWords(4_980_000, 5_000_000)).toBe("about $4.98 spent of $5.00");
+    expect(spentOfLimitWords(4_980_001, 5_000_000)).toBe("about $4.98 spent of $5.00");
+    // Never rounded UP: $0.0228 against a $0.01 limit is about $0.02, not $0.03.
+    expect(spentOfLimitWords(22_765, 10_000)).toBe("about $0.02 spent of $0.01");
+    expect(spentOfLimitWords(0, 10_000)).toBe("about $0.00 spent of $0.01");
+    expect(spentOfLimitWords(4_985_000, 5_000_000)).toBe("about $4.99 spent of $5.00");
     expect(spentOfLimitWords(undefined, 5_000_000)).toBeUndefined();
     expect(spentOfLimitWords(-1, 5)).toBeUndefined();
     expect(spentOfLimitWords(1.5, 5)).toBeUndefined();
@@ -40,7 +44,7 @@ describe("a stop's figures", () => {
   });
 
   it("are in the words of the task's own limits, and the other limits' words are what they were", () => {
-    expect(stopWords({ limit: "task", ...figures })).toBe("Stopped: this task reached its own spending limit ($4.98 spent of $5.00). A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.");
+    expect(stopWords({ limit: "task", ...figures })).toBe("Stopped: this task reached its own spending limit (about $4.98 spent of $5.00). A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.");
     expect(stopWords({ limit: "task" })).toBe(budgetExhaustedWords("task"));
     expect(stopWords({ limit: "company_day", ...figures })).toBe(budgetExhaustedWords("company_day"));
   });

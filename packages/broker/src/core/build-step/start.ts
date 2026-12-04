@@ -3,6 +3,7 @@ import { feedbackFixContext, feedbackForReview } from "../pr-feedback/fix-contex
 // accepts the operation in one transaction with the workflow change that makes it RUNNING (the stage machine's `acceptStep`). The request id of each is made from the task, the revision and
 // the candidate, so a recovered or repeated row is the first one's duplicate.
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
+import { testChangeQuestionFor } from "./test-change-gate.js";
 import { createHash } from "node:crypto";
 import {
   AgentXError, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVIDENCE_CAPTURE_FEATURE, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
@@ -26,6 +27,8 @@ import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, 
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
+import { reviewContextField, reviewContextFor } from "./review-context.js";
+import { mutationDispatchPart } from "./mutation-check.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
@@ -146,9 +149,11 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
     approvedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
     // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
     const approved = !planApprovalSkipped(workflow, plan.sha256);
+    // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
+    const findTests = workflowIsReviewOnly(workflow.checkPolicy);
     prompt = found2.length === 0 && !ownerRound
-      ? implementPrompt(plan, approved)
-      : sendBackPrompt({ problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+      ? implementPrompt(plan, approved, findTests)
+      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
   }
   return { prompt, approvedPlan };
 }
@@ -248,9 +253,12 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // General fakes (slice 2): the coding run verifies with the same fakes a CHECKS round would, but only when it has checks to run.
   const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : await generalFakesOf(deps, task, workflow);
   const baselineSource = await requestImplementationBaseline(deps, task);
+  // "Test the tests" (mutation on the changed lines): its payload, or nothing; a worker without the feature is sent it without (mutation-check.ts).
+  const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
     ...(readiness === undefined ? {} : { readiness }),
+    ...mutation.payload,
     ...(generalFakes === undefined ? {} : { generalFakes }),
     ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }),
     ...baseOf(task, workflow),
@@ -399,12 +407,21 @@ async function autonomyLowered(deps: TaskFlowDeps, task: TaskRecord): Promise<bo
   return found.autonomy === "suggest";
 }
 
-function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks | undefined {
+const reviewRerunStatus = (status: string): "PASS" | "FAILED" | "UNKNOWN" => (status === "PASS" ? "PASS" : status === "FAILED" ? "FAILED" : "UNKNOWN");
+
+/** The rerun of the builder's own tests, as the reviewers are told it (data): each command (already redacted and cut) and PASS, FAILED or UNKNOWN. Nothing when none reran. */
+function reviewRerunOf(rerun: ReadonlyArray<{ command: string; status: string }> | undefined): NonNullable<WorkflowReviewChecks["rerun"]> | undefined {
+  const rows = (rerun ?? []).slice(0, 16).map((entry) => ({ command: entry.command.slice(0, 300), status: reviewRerunStatus(entry.status) }));
+  return rows.length === 0 ? undefined : rows;
+}
+
+export function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks | undefined {
   const verification = workflow.verification;
   if (verification === undefined) return undefined;
   if (verification.reviewOnly === true) {
     const noneReason = workflow.checkPolicy?.noneReason;
-    return { reviewOnly: true, checks: [], ...(noneReason === undefined ? {} : { noneReason }) };
+    const rerun = reviewRerunOf(verification.agentRerun);
+    return { reviewOnly: true, checks: [], ...(noneReason === undefined ? {} : { noneReason }), ...(rerun === undefined ? {} : { rerun }) };
   }
   const byId = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check]));
   const checks = verification.results.flatMap((result) => {
@@ -455,7 +472,10 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   };
   const plan = await reviewPlanOf(deps.artifacts, workflow);
   const checks = reviewChecksOf(workflow);
+  // Plan-checked test changes: the existing tests the plan did not name that are still open on this code are put to the code reviewer here (empty for any code with none).
+  const testChangeQuestion = testChangeQuestionFor(task, workflow);
   const reviewFeedback = await feedbackForReview(deps, task);
+  const reviewContext = await reviewContextFor(deps, task, workflow, candidate.digest);
   // Second review: does this review carry a second reviewer? It runs INSIDE this operation, so there is no second step, hold or row; with the feature off, or the mode `off`, this is nothing.
   const second = deps.secondReview === undefined ? {} : await deps.secondReview.prepare({ task, reviewers: roles });
   const request = reviewRequest(task, workflow, options);
@@ -463,6 +483,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const payload = jsonOf({
     workflowReviewNote: note, ...baseOf(task, workflow),
     ...(reviewFeedback === undefined ? {} : { workflowReviewFeedback: reviewFeedback }),
+    ...reviewContextField(reviewContext),
     ...(checks === undefined ? {} : { workflowReviewChecks: checks }),
     ...(plan === undefined ? {} : { workflowReviewPlan: plan }),
     ...(workflow.definitionVersion === "1.1.0" ? { workflowReviewRisk: true } : {}),
@@ -470,7 +491,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
     ...(second.field === undefined ? {} : { workflowSecondReviewer: jsonOf(second.field) }),
   });
   const accepted = await acceptStep(deps, {
-    ...byOf(row), task, workspace, requestId: request.requestId, prompt: reviewPrompt({ candidateDigest: candidate.digest, roles }), workflowMode: "REVIEW",
+    ...byOf(row), task, workspace, requestId: request.requestId, prompt: reviewPrompt({ candidateDigest: candidate.digest, roles, testChangeQuestion }), workflowMode: "REVIEW",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision), ...request.extra], payload, ...(second.record === undefined ? {} : { secondReviewPlan: second.record }), ...(second.firstEvent === undefined ? {} : { firstEvent: second.firstEvent }),
     requires: ["task.workflowMode", "task.workflowReview", ...(checks === undefined ? [] : ["task.workflowReviewChecks"]), ...(plan === undefined ? [] : ["task.workflowReviewPlan"]), ...(payload["workflowReviewRisk"] === undefined ? [] : ["task.workflowReviewRisk"]), ...(roles.length === 2 ? [] : ["task.workflowReviewers"])],
   }).catch(async (error: unknown) => {

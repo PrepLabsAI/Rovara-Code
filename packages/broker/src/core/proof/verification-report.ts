@@ -3,7 +3,7 @@
 // and which tests were added. Every string in it is redacted, on one line and cut to its limit, and the whole report is parsed by `VerificationReportSchema` before
 // it leaves this module. It is plain text for every reader: the task page, Slack and the PR body escape it for their own markup, and nothing here builds HTML.
 import {
-  VerificationReportSchema, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks,
+  NOT_VERIFIED_WORDS, VerificationReportSchema, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks,
   type VerificationReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
@@ -64,6 +64,8 @@ export interface ChangedFileEntry {
   testsRemoved?: true | undefined;
   /** A test file in which a line the change adds skips a test (`.skip(`, `xit(`, `@Disabled`, `t.Skip(`, `pytest.mark.skip`, ...). */
   testsSkipped?: true | undefined;
+  /** Plan-checked test changes: the tests a test file's diff takes out (names read from the removed test definitions, not put back by an added one); at most 20. A removal inside a file that also gains lines shows here, test ids or not. */
+  testNamesRemoved?: string[] | undefined;
   /** package.json: a line of the `test` scripts was added or removed (Plan 6 Task 16): what a fix looks like that makes the tests not run. */
   testCommandChanged?: true | undefined;
   /** TE-B3: package.json: a line of another script CI runs (`pretest`, `posttest`, `ci`, `coverage`, `verify`, `check`) was added or removed. */
@@ -80,6 +82,19 @@ export interface ChangedFileEntry {
   mockUnplanned?: true | undefined;
   /** The diff changes a route declaration or response model, or a schema, serializer, OpenAPI or protobuf file: the public API or the shape of a response may be different for existing callers. */
   apiShapeChanged?: true | undefined;
+}
+
+/** The rows a review-only change gets from Rovara's rerun of the builder's own tests; with no rerun, the one "not checked" row, in the plan's words or the fixed ones. */
+function rerunRows(rerun: ReadonlyArray<{ command: string; status: string }> | undefined, noneReason: string | undefined): Pick<VerificationReport, "passed" | "failed" | "notChecked"> {
+  const rows: Pick<VerificationReport, "passed" | "failed" | "notChecked"> = { passed: [], failed: [], notChecked: [] };
+  for (const entry of rerun ?? []) {
+    const label = oneLine(entry.command, LABEL_MAX, "A check");
+    if (entry.status === "PASS") rows.passed.push({ label });
+    else if (entry.status === "FAILED") rows.failed.push({ label, summary: oneLine("It failed when Rovara reran it.", SUMMARY_MAX, "It failed.") });
+    else rows.notChecked.push({ label, reason: oneLine("Rovara couldn't tell whether it passed.", REASON_MAX, "It was not checked.") });
+  }
+  if ((rerun ?? []).length === 0) rows.notChecked.push({ label: oneLine(AUTOMATED_CHECKS_LABEL, LABEL_MAX, "A check"), reason: oneLine(noneReason ?? NOT_VERIFIED_WORDS.short, REASON_MAX, "It was not checked.") });
+  return rows;
 }
 
 /**
@@ -100,7 +115,11 @@ export function verificationReport(workflow: WorkflowSnapshot, changedFiles: rea
   const missing = (label: string, reason: string) => notChecked.push({ label: labelOf(label), reason: oneLine(reason, REASON_MAX, "It was not checked.") });
 
   if (reviewOnly) {
-    missing(AUTOMATED_CHECKS_LABEL, workflow.checkPolicy?.noneReason ?? "No automated check applied to this change.");
+    // Review only, but Rovara may have reran the tests the builder found and ran: each is a check that passed or failed (exit code). Only when it reran none is the change "not checked".
+    const rows = rerunRows(recorded?.agentRerun, workflow.checkPolicy?.noneReason);
+    passed.push(...rows.passed);
+    failed.push(...rows.failed);
+    notChecked.push(...rows.notChecked);
   } else {
     const results = new Map((recorded?.results ?? []).map((result) => [result.checkId, result]));
     const selected = workflowSelectedChecks(workflow.checkPolicy);

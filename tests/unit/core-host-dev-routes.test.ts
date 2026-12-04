@@ -26,6 +26,10 @@ import { INVOLVED_UNAVAILABLE, NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, SESSI
 import { taskScreenRoute } from "../../packages/broker/src/core-host/task-screen-routes.js";
 import { involvedRowKey, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
+import { projectRulesKey } from "../../packages/broker/src/core/playbook/app-rules.js";
+import { createPlaybookService } from "../../packages/broker/src/core/playbook/service.js";
+import { createStoreProjectSource } from "../../packages/broker/src/core/task-flow/project-source.js";
+import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";
 import type { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 
 const HONEST_CI = { honest: true as const, ciMode: () => "their_ci_fix" as const };
@@ -36,10 +40,10 @@ const PROJECT: ProjectDefinition = {
 };
 const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session-sweep": { pass: async () => ({}) }, "notify-deliver": { pass: async () => ({}) }, "admission-hold-sweep": { pass: async () => ({}) } });
 
-function appOver(world: FakeWorld): CoreHostApp {
+function appOver(world: FakeWorld, limits?: { member: number; organization: number }): CoreHostApp {
   return createCoreHostApp({
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
-    runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI }),
+    runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI, ...(limits === undefined ? {} : { flowOptions: { limits } }) }),
   });
 }
 
@@ -55,11 +59,11 @@ const callerOf = (companyId: string): DeployedCaller => ({ principal: testOwnerP
 const cliOf = (caller: DeployedCaller): DeployedCaller => { const { webApp: _web, ...rest } = caller; void _web; return { ...rest, client: "cli" }; };
 const WIRED: CoreDevWiring = { origin: () => "https://api.example", scriptTokens: { enabled: () => true } };
 
-async function world2() {
+async function world2(limits?: { member: number; organization: number }) {
   const world = createFakeWorld();
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
-  const app = appOver(world);
+  const app = appOver(world, limits);
   const member = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => member.get(caller.principal.personId + caller.principal.companyId));
   const remember = (companyId: string, role: CompanyMembership["role"] = "owner", personId?: string) => {
@@ -835,6 +839,26 @@ describe("a task's start on the deployed API (lane E2 step 6)", () => {
     expect(await routes.route(get("/v1/dev/tasks"), own)).toBeUndefined();
   });
 
+  it("answers a start made while every open-task place is taken with its place in line, and shows the queue on the task (Code API 1.21; the Stop that cancels it is in task-flow-queue.test.ts)", async () => {
+    const { app, companyOf, remember } = await world2({ member: 1, organization: 5 });
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
+    const own = remember(FAKE_COMPANY);
+    const first = JSON.parse((await routes.route(post("/v1/dev/tasks", startBody()), own))!.body) as { task: { taskId: string; title: string }; queued?: unknown };
+    expect(first.queued).toBeUndefined();
+    const secondBody = startBody();
+    const second = await routes.route(post("/v1/dev/tasks", secondBody), own);
+    expect(second?.statusCode).toBe(200);
+    const waiting = JSON.parse(second!.body) as { task: { taskId: string; queue?: unknown }; queued?: unknown; position?: unknown; aheadOf?: unknown };
+    expect(waiting).toMatchObject({ queued: true, position: 1, aheadOf: [] });
+    expect(waiting.task.queue).toEqual({ position: 1, aheadOf: [] });
+    // The same request id answers the same waiting task, still in line.
+    const again = JSON.parse((await routes.route(post("/v1/dev/tasks", secondBody), own))!.body) as { task: { taskId: string }; queued?: unknown };
+    expect(again.task.taskId).toBe(waiting.task.taskId);
+    expect(again.queued).toBe(true);
+    const read = JSON.parse((await routes.route(get("/v1/dev/tasks/" + waiting.task.taskId), own))!.body) as { task: { queue?: unknown; status: string; statusView?: { state: string } } };
+    expect(read.task.queue).toEqual({ position: 1, aheadOf: [] });
+  });
+
   it("leaves the start to the old broker for a person with no member company", async () => {
     const { app, companyOf } = await world2();
     const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
@@ -1265,6 +1289,60 @@ describe("known-failing hosted route ownership", () => {
     expect((await routes.route(post(path, { action: "mark", tests: ["invented"] }), caller))?.statusCode).toBe(404);
     expect(await routes.route({ ...get(path), method: "PUT" }, caller)).toBeUndefined();
     expect(await routes.route(get(`${path}/extra`), caller)).toBeUndefined();
+  });
+});
+
+describe("a project's rules (per-repository scoping) on the deployed API", () => {
+  const PATH = "/v1/app/projects/payments/rules";
+  const put = (body: unknown) => ({ method: "PUT", path: PATH, headers: {}, body: JSON.stringify(body) });
+  async function rulesWorld(options: { appRules?: boolean } = {}) {
+    const { world, app, companyOf, remember } = await world2();
+    const projects = createStoreProjectSource(world.store, FAKE_COMPANY);
+    const audit = (await app.runtimeFor(FAKE_COMPANY)).flow.deps.audit;
+    const playbook = options.appRules === false ? undefined : createPlaybookService({ companyId: FAKE_COMPANY, store: world.store, audit, projects, source: { read: async () => ({ status: "none" as const }) }, appRules: true, now: () => new Date(world.clock.now) });
+    const grants = new Map<string, "maintainer" | "contributor">();
+    const members: SessionMembers = { companyRole: () => "member", projectGrant: (who) => grants.get(who.principal?.personId ?? "") };
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, members, ...(playbook === undefined ? {} : { playbook }) }) });
+    return { world, routes, remember, grants };
+  }
+
+  it("is owned for GET and PUT only; without the hosted playbook it is not on the core; a laptop-shaped caller (a tool) cannot save", async () => {
+    const { routes, remember } = await rulesWorld();
+    const owner = remember(FAKE_COMPANY, "owner", "owner-1");
+    expect(await routes.route({ ...get(PATH), method: "POST" }, owner)).toBeUndefined();
+    expect(await routes.route({ ...get(PATH), method: "DELETE" }, owner)).toBeUndefined();
+    expect(await routes.route(get(`${PATH}/extra`), owner)).toBeUndefined();
+    const read = await routes.route(get(PATH), owner);
+    expect(read?.statusCode).toBe(200);
+    expect(JSON.parse(read!.body)).toEqual({ version: 0, rules: [] });
+    const body = { requestId: "request-0001", expectedVersion: 0, rules: [{ text: "Every change adds a test.", repo: "demo" }] };
+    expect((await routes.route(put(body), cliOf(owner)))?.statusCode).toBe(403);
+    const saved = await routes.route(put(body), owner);
+    expect(saved?.statusCode).toBe(200);
+    expect(JSON.parse(saved!.body)).toMatchObject({ version: 1, rules: [{ text: "Every change adds a test.", repo: "demo" }] });
+    const bare = await rulesWorld({ appRules: false });
+    const bareOwner = bare.remember(FAKE_COMPANY, "owner", "owner-1");
+    for (const request of [get(PATH), put(body)]) { const answer = await bare.routes.route(request, bareOwner); expect(answer?.statusCode).toBe(404); expect(JSON.parse(answer!.body)).toMatchObject({ error: { code: "NOT_FOUND" } }); }
+  });
+
+  it("the company is the membership's and the grant is read live: a member who administers the project saves, a working member only reads, a member of another company sees 'not found'", async () => {
+    const { routes, remember, grants, world } = await rulesWorld();
+    const admin = remember(FAKE_COMPANY, "member", "maintainer-1");
+    const worker = remember(FAKE_COMPANY, "member", "worker-1");
+    const stranger = remember(FAKE_COMPANY, "member", "stranger-1");
+    const foreign = remember(OTHER, "owner", "owner-2");
+    grants.set("maintainer-1", "maintainer");
+    grants.set("worker-1", "contributor");
+    expect((await routes.route(put({ requestId: "request-0001", expectedVersion: 0, rules: [{ text: "One." }] }), admin))?.statusCode).toBe(200);
+    expect((await routes.route(put({ requestId: "request-0002", expectedVersion: 1, rules: [{ text: "Two." }] }), worker))?.statusCode).toBe(403);
+    expect((await routes.route(get(PATH), worker))?.statusCode).toBe(200);
+    expect((await routes.route(get(PATH), stranger))?.statusCode).toBe(404);
+    expect((await routes.route(put({ requestId: "request-0003", expectedVersion: 1, rules: [] }), stranger))?.statusCode).toBe(404);
+    // The other company's owner reaches its OWN runtime (no such project there with these rules): it never reads or writes this company's row.
+    await routes.route(get(PATH), foreign);
+    expect(JSON.stringify(await world.store.get(projectRulesKey(OTHER as never, "payments")) ?? null)).not.toContain("One.");
+    grants.delete("maintainer-1");
+    expect((await routes.route(put({ requestId: "request-0004", expectedVersion: 1, rules: [] }), admin))?.statusCode).toBe(404);
   });
 });
 

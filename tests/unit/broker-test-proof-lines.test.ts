@@ -33,7 +33,7 @@ describe("test proof lines for the pull request", () => {
     // with an identity `inert`, so what is checked is the function's own sanitising (backticks, angle brackets, newlines, the secret), not the caller's
     const lines = testProofPullRequestLines(proof([item("does_not_prove", hostile)]), DIGEST, (line) => line);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("does not prove the change");
+    expect(lines[0]).toContain("New tests did not prove the change");
     // no secret, no markup that could reshape the description, and one line
     for (const forbidden of [secret, "<", ">", "`", "\n"]) expect(lines[0], forbidden).not.toContain(forbidden);
     // the cost of refusing an oversize label does not grow faster than the label, and the 1 MiB label is refused whole (the proof is then ignored)

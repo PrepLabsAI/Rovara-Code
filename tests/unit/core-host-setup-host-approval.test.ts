@@ -4,6 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { TestEnvironmentBodySchema, orgScoped, testEnvDigest, type JsonValue } from "@agentx/contracts";
+import { addressesChangeAllows } from "../../packages/broker/src/core/environment/host-approver.js";
+import { SETUP_RUN_NOT_ALLOWED } from "../../packages/broker/src/core-host/standing.js";
 import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
 import { PROJECT_ADDRESSES_LIMIT, PROJECT_ADDRESSES_WORDS } from "@preplabsai/rovara-code-api";
 import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
@@ -360,5 +362,27 @@ describe("L4-SF (d): the request is strict", () => {
     expect(refused.body).toMatchObject({ error: { code: "CONFIG_INVALID" } });
     expect(refused.raw).not.toContain("p-admin");
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+  });
+});
+
+describe("the words of the refusal say who may decide, exactly as the rule does", () => {
+  it("names a company owner or admin and the project's administrator, and the rule lets exactly those decide", () => {
+    expect(SETUP_HOST_NEEDS_ADMIN).toBe("An address for a setup run changes what the project's code can reach, so only a company owner or admin, or the project's administrator, can allow or refuse it.");
+    const allowed = [["owner", undefined], ["admin", undefined], ["owner", "developer"], ["member", "administrator"], ["admin", "administrator"]] as const;
+    const refused = [["member", undefined], ["member", "developer"]] as const;
+    for (const [companyRole, projectGrant] of allowed) expect([companyRole, projectGrant, addressesChangeAllows({ companyRole, projectGrant })]).toEqual([companyRole, projectGrant, true]);
+    for (const [companyRole, projectGrant] of refused) expect([companyRole, projectGrant, addressesChangeAllows({ companyRole, projectGrant })]).toEqual([companyRole, projectGrant, false]);
+    expect(addressesChangeAllows(undefined)).toBe(false);
+  });
+
+  it("is the sentence a person the rule refuses is given at the route (403, fixed words)", async () => {
+    const { world, person, call } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    const contributor = person("p-dev", FAKE_COMPANY, "member", { payments: "developer" });
+    const refused = await call(post(DECIDE, bodyFor(ask)), contributor);
+    expect(refused.status).toBe(403);
+    const message = (refused.body as { error: { message: string } }).error.message;
+    // Whichever fixed sentence the route gives (the setup's own, or this address one), neither names owners and admins alone.
+    expect([SETUP_HOST_NEEDS_ADMIN, SETUP_RUN_NOT_ALLOWED]).toContain(message);
   });
 });

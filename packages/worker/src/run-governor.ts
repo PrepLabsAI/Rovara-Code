@@ -11,7 +11,7 @@
 // Nothing here reads a command's output for meaning: the exit code, the time and the command's own words are all it looks at.
 import {
   SETUP_AGENT_LIMITS_DEFAULT, SETUP_BLOCKED_HOSTS_MAX, SETUP_JOURNAL_MAX_ENTRIES, SETUP_JOURNAL_TAIL_BYTES, SETUP_HOST_WAIT_MAX_HOURS, SetupAgentLimitsSchema, SetupHostSchema, SetupJournalEntrySchema, SetupRunSummarySchema,
-  oneLineText, setupResultOf, type SetupAgentLimits, type SetupJournalEntry, type SetupProposal, type SetupRunEndWord, type SetupRunSummary,
+  estimateNextTurnCents, oneLineText, setupResultOf, type SetupAgentLimits, type SetupJournalEntry, type SetupProposal, type SetupRunEndWord, type SetupRunSummary,
 } from "@agentx/contracts";
 import type { SetupAgentHooks, SetupCommandDecision, SetupCommandRecord, TrackedFilesVerdict } from "./sandbox-shell.js";
 import { readSetupProposalAnswer, type SetupDraftRepository } from "./setup-draft.js";
@@ -91,15 +91,8 @@ export function isProbeCommand(command: string): boolean {
 /** The most output tokens one model turn may produce in a setup session (the session's model is capped to this). */
 export const SETUP_AGENT_MAX_OUTPUT_TOKENS = 8_192;
 
-/**
- * The most the next model turn can cost, in whole cents, rounded up: the whole transcript sent as input at the model's input price, plus the output cap at its output price. Prices are dollars per
- * million tokens. A figure that is not a finite non-negative number gives NaN, which the governor reads as the whole budget.
- */
-export function estimateNextTurnCents(input: { inputTokens: number; maxOutputTokens: number; inputPerMTok: number; outputPerMTok: number }): number {
-  const values = [input.inputTokens, input.maxOutputTokens, input.inputPerMTok, input.outputPerMTok];
-  if (values.some((value) => !Number.isFinite(value) || value < 0)) return Number.NaN;
-  return Math.max(0, Math.ceil(((input.inputTokens * input.inputPerMTok + input.maxOutputTokens * input.outputPerMTok) / 1_000_000) * 100 - 1e-9));
-}
+// The estimate itself lives in contracts (the broker's pre-call spend check uses the same one); kept here under its old name for the governors.
+export { estimateNextTurnCents };
 
 /**
  * The session listener that keeps the governor looking: every `turn_end` (and every tool event) checks the limits, so a run with a model that only thinks, or one that ends its turns without a

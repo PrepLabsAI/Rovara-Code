@@ -48,6 +48,7 @@ const CODE_SENTENCES: Readonly<Record<AutoFixCode, string>> = Object.freeze({
   "check-failed": "A check failed on this code.",
   "review-findings": "The reviews found problems in this code.",
   "regression-found": "A test that passed before this change fails now.",
+  "unplanned-test-change": "The change touches existing tests the plan did not mention.",
   "round-refused": "The browser and API checks could not be started for this code.",
   "deadline-exceeded": "The checks ran out of time.",
   "executor-failed": "The browser runner stopped before it finished.",

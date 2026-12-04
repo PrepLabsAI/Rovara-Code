@@ -19,7 +19,7 @@
 //   V8  "No flag" is never "no weakening": a "could not compare" line is an item. Nothing is printed as "none".
 //   V9  Free text a repository, a person or a model wrote goes through `inertEvidenceText` (redacted, one line, no tag, link, mention or issue key, `<` and `&` as entities). A line the caller says is already inert (`lines`)
 //       is still made structural-safe here: control characters out, no `<` (so nothing can close a drawer or open a comment), cut. Summary lines of drawers hold fixed words and counts only.
-import { TEST_RESULT_WORDS, skippedResultOf } from "./check-result-notes.js";
+import { NOT_VERIFIED_WORDS, TEST_RESULT_WORDS, skippedResultOf } from "./check-result-notes.js";
 import { inertEvidenceText } from "./evidence-inert.js";
 import type { EvidenceDependency } from "./evidence.js";
 import { EVIDENCE_FALLBACK_REASON_WORDS, EVIDENCE_TIERS } from "./evidence.js";
@@ -86,6 +86,8 @@ export interface PrVerdictInput {
   testResult?: { skipped: number; allSkipped: boolean } | undefined;
   /** No automated check applied, and why (raw text). The task was reviewed only. */
   reviewOnly?: { why?: string | undefined } | undefined;
+  /** Review only, but Rovara reran the tests the builder found and ran: the sentence that says what the rerun showed (its commands are the check rows). The Proven line starts with it. */
+  rerun?: string | undefined;
   /** Absent: the task has no approved plan with requirements. */
   requirements?: readonly VerdictRequirement[] | undefined;
   /** The task has an approved plan, but its requirements are not linked to checks (no requirement table): the Proven line then says that, never "no requirements". */
@@ -142,7 +144,7 @@ export interface PrVerdictItem {
 }
 
 export const VERDICT_RESULT_WORDS = {
-  checks_passed: "Checks passed", checks_not_tested: TEST_RESULT_WORDS.allSkipped, checks_failed: "Checks failed", checks_could_not_run: "Checks could not run", checks_incomplete: "Some checks did not run", no_checks: "No checks recorded", review_only: "Not verified by automated checks (review only)",
+  checks_passed: "Checks passed", checks_not_tested: TEST_RESULT_WORDS.allSkipped, checks_failed: "Checks failed", checks_could_not_run: "Checks could not run", checks_incomplete: "Some checks did not run", no_checks: "No checks recorded", review_only: "Not verified: no tests ran",
 } as const;
 export type VerdictResultKind = TestingResult | keyof typeof VERDICT_RESULT_WORDS;
 
@@ -308,6 +310,11 @@ function serviceClass(dependency: EvidenceDependency, asOf: string): ServiceClas
 
 const ROW_STATUSES: readonly string[] = ["passed", "failed", "blocked", "not_run", "pending", "known_failing"];
 
+/** The rerun sentence as the first part of the Proven line, or nothing. */
+function rerunPart(rerun: string | undefined): string[] {
+  return rerun === undefined ? [] : [raw(rerun, 600)];
+}
+
 export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   // A row whose status this build does not know did not run: it is never a pass (fail closed).
   const input: PrVerdictInput = { ...rawInput, checks: rawInput.checks.map((row) => (ROW_STATUSES.includes(row.status) ? row : { ...row, status: "not_run" as const })) };
@@ -316,7 +323,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   const add = (kind: PrExceptionKind, title: string, detail = "", lines: readonly string[] = []): void => { items.push({ kind, title, detail, lines: bounded(lines) }); };
 
   // Review only: no automated check applied.
-  if (input.reviewOnly !== undefined) add("review_only", "No automated check applied.", input.reviewOnly.why === undefined || input.reviewOnly.why === "" ? "This change was reviewed, not tested." : `Why: ${raw(input.reviewOnly.why, 200)}`);
+  if (input.reviewOnly !== undefined) add("review_only", "Not verified: no tests ran.", input.reviewOnly.why === undefined || input.reviewOnly.why === "" ? NOT_VERIFIED_WORDS.detail : `${NOT_VERIFIED_WORDS.detail} Why: ${raw(input.reviewOnly.why, 200)}`);
 
   // Checks
   const rowsOf = (...statuses: TestingRowStatus[]) => input.checks.filter((row) => statuses.includes(row.status));
@@ -450,6 +457,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   // The six lines
   const proven = ((): string => {
     const parts: string[] = [];
+    parts.push(...rerunPart(input.rerun));
     if (input.requirementsPending === true) parts.push("Requirements are being checked against the latest change.");
     else if (requirements === undefined || counts === undefined) parts.push(noRequirementsWords(input));
     else {

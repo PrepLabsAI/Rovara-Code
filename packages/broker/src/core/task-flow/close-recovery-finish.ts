@@ -65,7 +65,9 @@ export async function finalizeAcceptedClose(deps: TaskFlowDeps, op: AcceptedClos
   const receipt = closeReceiptItem(op, { ...a, phase: "closed", receipts: { ...a.receipts, finish: iso(deps) } }, at);
   if (receipt.kind !== "update") return false;
   items.push({ ...receipt, ops: [...receipt.ops, change.set("status", "SUCCEEDED")] });
-  return (await deps.store.transact(mergeCloseConditions(items))).applied;
+  const applied = (await deps.store.transact(mergeCloseConditions(items))).applied;
+  if (applied && slot) await deps.afterPlaceFreed?.(task.charge);
+  return applied;
 }
 
 export async function projectClosedTask(deps: TaskFlowDeps, op: AcceptedClose): Promise<boolean> {

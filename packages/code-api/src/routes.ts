@@ -16,6 +16,7 @@ import { PROJECT_SECRETS_EXAMPLE, ProjectSecretDeleteRequestSchema, ProjectSecre
 import { SLACK_CHANNEL_PICKER_EXAMPLE, SLACK_PROJECT_CHANNEL_EXAMPLE, SlackChannelPickerViewSchema, SlackProjectChannelViewSchema } from "./slack-channel.js";
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
+import { PROJECT_RULES_EXAMPLE, ProjectRulesSaveRequestSchema, ProjectRulesViewSchema } from "./project-rules.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
 import { TaskListRowStatusSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
@@ -386,6 +387,9 @@ export const ROUTES: readonly Route[] = [
   // How we work (read only): no named scope reads a project's settings, so full access only.
   { method: "GET", path: "/v1/app/projects/{project}/how-we-work", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/playbook", requires: "full" },
+  // PER-REPO RULES: a project's own rules, kept in the app (core-host/project-rules-routes.ts). Read by anyone who may read the project; saved only by the web app's own client, then only by the project's administrator or a company owner or admin (the row `project.rules.set`). Each rule may name one of the project's repositories.
+  { id: "project.rules.read", method: "GET", path: "/v1/app/projects/{project}/rules", requires: "full", response: ProjectRulesViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: PROJECT_RULES_EXAMPLE } },
+  { id: "project.rules.save", method: "PUT", path: "/v1/app/projects/{project}/rules", requires: "full", webAppOnly: true, request: ProjectRulesSaveRequestSchema, response: ProjectRulesViewSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { request: { requestId: "change-0005", expectedVersion: 1, rules: PROJECT_RULES_EXAMPLE.rules }, response: { ...PROJECT_RULES_EXAMPLE, version: 2 } } },
   // DEC 254z-amend3: a project's test environment state (read only: whether test services are on, why they are not available here, the catalog). Like how we work, no named scope reads it: full access only.
   { method: "GET", path: "/v1/app/projects/{project}/test-environment", requires: "full" },
   // L4-B3b (DEC 254zm item 4): approving the proposal that waits (the risk-based approver rule: a company owner or admin, or the project's maintainer for low and medium risk, an owner or admin for high).

@@ -233,6 +233,21 @@ async function forWorker(
   return forWorkerFeatures(withoutLastCheck(invocation), pingUrl, workerFeatures);
 }
 
+/** The review's retry note, then its request, check summary and earlier findings, dropped for a worker that does not parse them (it reviews the change as before); `omitted` names each drop for the log. */
+function withoutReviewText(invocation: WorkerInvocation, features: readonly string[]): { invocation: WorkerInvocation; omitted: string[] } {
+  const noteless = withoutReviewNote(invocation, features);
+  const contextless = withoutReviewContext(noteless, features);
+  return { invocation: contextless, omitted: [...(noteless === invocation ? [] : ["dispatch.review_note_omitted"]), ...(contextless === noteless ? [] : ["dispatch.review_context_omitted"])] };
+}
+
+/** A review without the request, the check summary and the earlier findings, for a worker that does not parse them: it reviews the change as before. */
+function withoutReviewContext(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
+  if (invocation.kind !== "task" || invocation.payload.workflowReviewContext === undefined || features.includes("task.workflowReviewContext.v1")) return invocation;
+  const payload = { ...invocation.payload };
+  delete payload.workflowReviewContext;
+  return { ...invocation, payload };
+}
+
 async function forWorkerFeatures(
   invocation: WorkerInvocation,
   pingUrl: string,
@@ -241,7 +256,7 @@ async function forWorkerFeatures(
   const requestedThinkingLevel = carriedThinkingLevel(invocation);
   const carriesReadiness = invocation.kind === "task" && invocation.payload.readiness !== undefined;
   const carriesReviewChecks = invocation.kind === "task" && (invocation.payload.workflowReviewChecks !== undefined || invocation.payload.workflowReviewPlan !== undefined
-    || invocation.payload.workflowReviewFeedback !== undefined || invocation.payload.workflowReviewNote !== undefined);
+    || invocation.payload.workflowReviewFeedback !== undefined || invocation.payload.workflowReviewNote !== undefined || invocation.payload.workflowReviewContext !== undefined);
   const carriesApprovedPlan = invocation.kind === "task" && invocation.payload.workflowApprovedPlan !== undefined;
   const carriesWorkflowMode = invocation.kind === "task" && invocation.payload.workflowMode !== undefined;
   const carriesFeedbackReview = invocation.kind === "task" && invocation.payload.workflowMode === "FEEDBACK_REVIEW";
@@ -409,18 +424,19 @@ async function forWorkerFeatures(
       workspaceId: invocation.workspaceId,
     }));
   }
-  const withNote = withoutReviewNote(withFeedback, features);
-  if (withNote !== withFeedback) {
+  // The owner's retry note and the request, check summary and earlier findings go only to a worker that parses them; each one dropped is said in the log.
+  const { invocation: withContext, omitted: reviewTextOmitted } = withoutReviewText(withFeedback, features);
+  for (const event of reviewTextOmitted) {
     console.log(JSON.stringify({
       component: "dispatcher",
-      event: "dispatch.review_note_omitted",
+      event,
       reason,
       operationId: invocation.operationId,
       workspaceId: invocation.workspaceId,
     }));
   }
-  const anchored = withoutCodeAnchors(withNote, features);
-  if (anchored !== withNote) {
+  const anchored = withoutCodeAnchors(withContext, features);
+  if (anchored !== withContext) {
     console.log(JSON.stringify({
       component: "dispatcher",
       event: "dispatch.code_anchors_omitted",

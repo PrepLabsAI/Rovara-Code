@@ -32,6 +32,7 @@ import {
 } from "@agentx/contracts";
 import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, type HoldRequest, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
+import type { NextCallReader } from "./next-call-bound.js";
 import { RUN_START_ACTION, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import type { CoreService } from "./core-runtime.js";
@@ -121,6 +122,8 @@ export interface HostedAdmissionOptions {
   runStopWired?: boolean;
   /** L2-5 (b): the project's own per-task limit (see `ProjectTaskCap`). Absent: every task has the install's cap, exactly as before. */
   projectTaskCap?: ProjectTaskCap | undefined;
+  /** LIMIT-001: the most the next model call can cost (`nextCallReaderOver`). With it a run is refused before a call that could carry its task past its limit. Absent: the cap is checked as it was, after each booking. */
+  nextCallMicros?: NextCallReader | undefined;
 }
 
 /**
@@ -175,6 +178,20 @@ export function hostedTaskCapUsd(deps: { store: DocumentStore; companyId: string
     if (deps.settings === undefined || task.companyId !== deps.companyId) throw new Error("the task cap is unavailable");
     const cap = await taskCapOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, task.taskId, task.project);
     return cap.micros / 1_000_000;
+  };
+}
+
+/**
+ * LIMIT-001: the figures the worker checks each model call against: the cap the task is held to (`taskCapOf`, whether it is the project's own limit) and the spend booked on it so far, read fresh for ONE company. A spend or a
+ * cap that cannot be read, or a task of another company: throws (no limit is stated, and the call is left to the gateway and the per-run stop).
+ */
+export function hostedTaskLimitFigures(deps: { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; companyId: string; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<{ capMicros: number; spentMicros: number; project: boolean }> {
+  return async (task) => {
+    if (deps.settings === undefined || task.companyId !== deps.companyId) throw new Error("the task limit is unavailable");
+    const spent = estimatedTaskSpend(await deps.ledger.taskCost(deps.companyId, task.taskId));
+    if (spent.unknown) throw new Error("the task's spend is unavailable");
+    const cap = await taskCapOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, task.taskId, task.project);
+    return { capMicros: cap.micros, spentMicros: spent.micros, project: cap.project };
   };
 }
 
@@ -322,7 +339,7 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
         if (typeof request.companyId !== "string" || !isAllowed(request.companyId)) return refuse("company_not_allowed", COMPANY_NOT_ALLOWED);
         const taskId = request.subject?.type === "task" && typeof request.subject.id === "string" && request.subject.id !== "" ? request.subject.id : undefined;
         if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
-        const reading = await runSpendReading({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName);
+        const reading = await runSpendReading({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap, nextCallMicros: options.nextCallMicros }, request.companyId, taskId, request.projectName);
         if (reading.state === "within") return { allowed: true };
         // The staff emergency stop has its own plain words, not the daily limit's.
         return installStopped(settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
@@ -374,7 +391,7 @@ export async function runSpendState(deps: RunSpendDeps, companyId: string, taskI
   return (await runSpendReading(deps, companyId, taskId, projectName)).state;
 }
 
-type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined };
+type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined; nextCallMicros?: NextCallReader | undefined };
 /** `runSpendState` and, when it is the task's own cap that was reached, what the task had spent and that cap (micro-dollars), so the stop can say them. */
 export interface RunSpendReading { state: RunSpendState; figures?: SpendFigures }
 export async function runSpendReading(deps: RunSpendDeps, companyId: string, taskId: string, projectName?: string): Promise<RunSpendReading> {
@@ -385,7 +402,15 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     if (spent.unknown) return state("spend_unknown");
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
-    if (spent.micros >= taskCap.micros) return { state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } };
+    const reached = (): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
+    // The backstop: the booked spend is already at or past the limit.
+    if (spent.micros >= taskCap.micros) return reached();
+    // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had skips this
+    // check only; the backstop above still holds.
+    // The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply.
+    const project = deps.nextCallMicros === undefined ? undefined : projectName ?? (await readTask({ store: deps.store }, taskId))?.project;
+    const next = project === undefined ? undefined : await deps.nextCallMicros?.(companyId, project).catch(() => undefined);
+    if (next !== undefined && spent.micros + next > taskCap.micros) return reached();
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");
     if (!emergencyStopOn(deps.settings)) return state("within");
@@ -741,6 +766,8 @@ export interface HostedSecurityInputs {
   taskOwner?: (input: { companyId: OrgId; store: DocumentStore; principal: Principal; task: { taskId: string; developerId: string; project: string } }) => Promise<boolean>;
   /** L2-5 (b): the project's own per-task limit (see `HostedAdmissionOptions.projectTaskCap`). */
   projectTaskCap?: ProjectTaskCap | undefined;
+  /** LIMIT-001: the pre-call bound over the registry's store (see `HostedAdmissionOptions.nextCallMicros`). */
+  nextCall?: ((store: DocumentStore, env: NodeJS.ProcessEnv) => NextCallReader | undefined) | undefined;
   /** HW5b: the chat a press may approve a low or medium risk plan in (see `HostedChatApproval`). Absent (the dispatcher): the approvers point takes the page's proof alone. */
   chat?: HostedChatApproval | undefined;
 }
@@ -759,7 +786,8 @@ export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapter
         if ("problem" in read) throw new Error(`the core engine's admission cannot be built: ${read.problem}`);
         const store = registry.require("storage");
         const ledger = createHostedLedger({ store, metering: registry.require("metering"), now: context.now });
-        return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }) });
+        const nextCall = inputs.nextCall?.(store, inputs.env);
+        return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }), ...(nextCall === undefined ? {} : { nextCallMicros: nextCall }) });
       },
     }),
     coreAdapter({ point: "identity", name: HOSTED_IDENTITY_PROVIDER, owner: OWNER, create: (_context, registry) => createHostedIdentity({ ...inputs.identity, githubLinks: githubLinkReaderOver(registry.require("storage")) }) }),

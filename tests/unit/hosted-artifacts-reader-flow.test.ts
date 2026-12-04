@@ -258,6 +258,7 @@ const READERS: Record<string, string> = {
   "core/build-step/plan-input.ts": "ON: the coding step's and reviewers' approved plan (today hosted refuses WORKSPACE_NOT_READY / shows no plan)",
   "core/build-step/publish.ts": "ON: the PR body's plan section and mock lines",
   "core/build-step/start.ts": "ON: general-fakes payload from the approved plan, the coding prompt, the review plan, and the eval request (first pass reads nothing)",
+  "core/build-step/test-change-gate.ts": "ON: the approved plan's expected test changes (and the request) judge the existing tests a build changed; an unreadable plan leaves the change unchecked and logged, never held",
   "core/build-step/tier-checks.ts": "ON: the plan's named files scope the change tier (an outside-plan code file raises it)",
   "core/design-review/design-proof.ts": "DORMANT on hosted: no design review is wired (deps.designReview unset)",
   "core/design-review/outcome.ts": "DORMANT on hosted: no design review is wired",

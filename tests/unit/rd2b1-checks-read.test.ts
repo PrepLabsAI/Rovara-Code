@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ROUTES, routeIdOf } from "@preplabsai/rovara-code-api";
-import { canonicalPlanJson, orgProjectCatalogKey, projectRevisionKey, type EvidencePack, type EvidenceView, type JsonValue, type PlanDocument, type ProjectDefinition, type WorkflowSnapshot } from "@agentx/contracts";
+import { NOT_VERIFIED_WORDS, canonicalPlanJson, orgProjectCatalogKey, projectRevisionKey, type EvidencePack, type EvidenceView, type JsonValue, type PlanDocument, type ProjectDefinition, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -278,9 +278,9 @@ describe("failing tests, links, the scan, reviews and what was not tested", () =
     expect(answer.rows.map((row) => row.id)).toEqual(["unit", "lint", "scan"]);
     expect(view({ workflow: workflowOf({ results: [PASS("unit")] }) }).securityScan).toBeUndefined();
     const reviewOnly = view({ workflow: workflowOf({ required: [], reviewOnly: true }) });
-    expect(reviewOnly.notes).toEqual([REVIEW_ONLY_WORDS]);
+    expect(reviewOnly.notes).toEqual([`Not verified: ${NOT_VERIFIED_WORDS.detail}`, REVIEW_ONLY_WORDS]);
     expect(reviewOnly.notTested).toEqual([]);
-    expect(view({ workflow: workflowOf({ required: [], reviewOnly: true, noneReason: "Docs only" }) }).notes).toEqual(["Docs only"]);
+    expect(view({ workflow: workflowOf({ required: [], reviewOnly: true, noneReason: "Docs only" }) }).notes).toEqual([`Not verified: ${NOT_VERIFIED_WORDS.detail}`, "Docs only"]);
   });
 
   it("every text from a repository, a worker or a model is made plain: redacted, one line, inert, cut; a check recorded but not selected is still a row", () => {

@@ -8,7 +8,7 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, blockingFindings, failureCauseWords, findingAccepted, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
@@ -50,7 +50,11 @@ export interface CheckRowView {
   failures?: Array<{ test: string; cause?: string }>; failuresNotListed?: number;
   output?: CheckLinkView; screenshots?: CheckLinkView[]; retention?: "kept" | "expired" | "withheld";
 }
-export interface ReviewRowView { role: "code" | "security"; state: ReviewState; findings: Array<{ file?: string; line?: number; severity?: string; text?: string; accepted: boolean }> }
+export interface ReviewRowView {
+  role: "code" | "security"; state: ReviewState; findings: Array<{ file?: string; line?: number; severity?: string; text?: string; accepted: boolean }>;
+  /** What the reviewer marked as not blocking: listed beside the findings, never a reason to send the work back. Absent when there are none. */
+  notes?: Array<{ file?: string; line?: number; severity?: string; text?: string }>;
+}
 export interface ChecksView {
   taskId: string;
   candidateDigest?: string;
@@ -63,6 +67,8 @@ export interface ChecksView {
   notTested: string[];
   /** Served as an additive member that the `tasks.checks` row does not declare yet (the schema is tolerant: a client reads unknown members as they are; declaring it in the row is a Code API 1.6 change, 1.5 being on mainline). Notices about this read itself, never untested items: the checks could not be shown, a part could not be used (the plan, the recorded evidence), or no automated check applies (the policy's own words). */
   notes: string[];
+  /** "Test strength": what the automatic mutation check showed about the tests of exactly this code (the sentence, then each planted mistake no test noticed). Additive like `notes`; absent when it said nothing. */
+  testStrength?: string[];
 }
 
 /** Why there is no plan to read claims from: no version is approved yet, the approved one has no structured form (written before structured plans), or it could not be read. A task with no plan document at all has no note. */
@@ -258,7 +264,12 @@ function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", na
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
     accepted: findingAccepted(finding, role, digest, workflow.acceptedFindings),
   }));
-  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings };
+  // The reviewer's notes: findings it marked as not blocking (it called them minor), shown apart so they are read and never counted as problems.
+  const notes = report.findings.filter((finding) => finding.blocking === false && !findingBlocks(finding, role)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
+    ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
+    ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
+  }));
+  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }) };
 }
 
 // ---- the rows
@@ -391,7 +402,10 @@ function notTestedOf(kept: EvidencePack | undefined): string[] {
 function notesOf(input: ChecksViewInput, workflow: WorkflowSnapshot, verified: Verified): string[] {
   const reviewOnly = verified.kind === "current" && workflow.verification?.reviewOnly === true;
   const reviewOnlyWords = workflow.checkPolicy?.noneReason === undefined ? CHECKS_WORDS.reviewOnly : words(workflow.checkPolicy.noneReason, 300);
-  return [...(reviewOnly ? [reviewOnlyWords] : []), ...missingParts(input)].slice(0, CHECKS_VIEW_LIMITS.notes);
+  // Never quietly unverified: nothing ran says so first and plainly; a rerun of the builder's own tests says what it showed.
+  const reran = reviewOnly ? agentRerunSentence(workflow.verification, (command) => words(command, 300)) : undefined;
+  const headline = !reviewOnly ? [] : reran === undefined ? [`${NOT_VERIFIED_WORDS.headline}: ${NOT_VERIFIED_WORDS.detail}`, reviewOnlyWords] : [reran];
+  return [...headline, ...missingParts(input)].slice(0, CHECKS_VIEW_LIMITS.notes);
 }
 
 /** The parts the join could not use, in fixed words (a missing part is said, never silent). */
@@ -399,6 +413,13 @@ const missingParts = (input: ChecksViewInput): string[] => [...(input.planNote =
 
 /** What a surface gets when the join itself could not be made: no rows, one fixed sentence. */
 export const unavailableChecksView = (taskId: string): ChecksView => ({ taskId, acceptance: [], rows: [], reviews: [], notTested: [], notes: [CHECKS_WORDS.viewFailed] });
+
+/** The "Test strength" lines for the current code; nothing when there is no report or it is about other code. The report's sentences are Rovara's own words (the contract accepts no other). */
+function testStrengthViewOf(workflow: WorkflowSnapshot): string[] | undefined {
+  const report = workflow.testStrength;
+  if (report === undefined || report.candidateDigest !== workflow.candidate?.digest) return undefined;
+  return testStrengthLines(report);
+}
 
 export function checksViewOf(input: ChecksViewInput): ChecksView {
   const { taskId, workflow, plan } = input;
@@ -416,5 +437,6 @@ export function checksViewOf(input: ChecksViewInput): ChecksView {
   return {
     taskId, ...opt("candidateDigest", digest), ...opt("ranOn", ranOnOf(verified)), acceptance: acceptanceOf(plan, rows), rows,
     reviews: ROLES.map(([role, name]) => reviewRowOf(workflow, role, name, input.codeDetails)), ...opt("securityScan", scanOf(kept, input.codeDetails)), notTested: notTestedOf(kept), notes: notesOf(input, workflow, verified),
+    ...opt("testStrength", testStrengthViewOf(workflow)),
   };
 }
