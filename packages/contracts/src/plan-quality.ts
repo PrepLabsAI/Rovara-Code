@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BROWSER_RUNNER_WORDS } from "./browser-runner-words.js";
+import { CHECK_BASE_SHA_PLACEHOLDER } from "./check-base-sha.js";
 import { E2E_DISPLAY_ASSERTION_KINDS } from "./e2e-view-node.js";
 import { PLAN_ONE_SCREEN_MAX_CHARS, planTooBigSentence } from "./plan-one-screen.js";
 
@@ -51,6 +52,7 @@ export const PLAN_QUALITY_LINTS = [
   "grep-count",
   "wc-line-count",
   "git-worktree-state",
+  "base-sha-literal",
   "script-escaped-quote",
   "script-split-argument",
   "exit-ignores-match",
@@ -168,7 +170,11 @@ const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }
   },
   "git-worktree-state": {
     owner: "reads the state of the working tree (git status, or git diff with no base commit), but Rovara commits the agent's change before it runs the checks, so the tree always looks clean and the check fails correct work",
-    planner: "reads the working tree with git status, git diff or git ls-files --others and no base commit; Rovara commits the change before the checks run, so the tree is always clean. Compare with the base commit instead (`git diff --name-only <base sha> HEAD`, the sha from `git rev-parse HEAD` in the repository you read) or use a file-contains check",
+    planner: `reads the working tree with git status, git diff or git ls-files --others and no base commit; Rovara commits the change before the checks run, so the tree is always clean. Compare with the base commit instead (\`git diff --name-only ${CHECK_BASE_SHA_PLACEHOLDER} HEAD\`: Rovara replaces ${CHECK_BASE_SHA_PLACEHOLDER} with the task's base commit) or use a file-contains check`,
+  },
+  "base-sha-literal": {
+    owner: "types a 40-character commit id into a git command, but the plan cannot know the commit the task starts from, so a typed id is a guess and the check could fail correct work",
+    planner: `types a 40-character commit id into a git command; you cannot know the task's base commit, so a typed id is a guess (a commit that does not exist makes the check fail). Write the base as ${CHECK_BASE_SHA_PLACEHOLDER} in the arguments instead: Rovara replaces it with the task's base commit when it runs the check, for example executable \`git\`, args \`diff\`, \`--quiet\`, \`${CHECK_BASE_SHA_PLACEHOLDER}\`, \`HEAD\`, \`--\`, \`.\`, \`:(exclude)README.md\``,
   },
   "script-escaped-quote": {
     owner: "has a backslash before a quote in an awk, python or node script, outside a string, so the program cannot read it and the check would stop with a syntax error instead of checking the change",
@@ -285,6 +291,8 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     }
     case "check-command-lint": {
       const lint = LINT_SENTENCES[input.lint ?? "grep-absence"];
+      // A typed commit id is fixed by naming the base with the variable, not by a file check.
+      if (input.lint === "base-sha-literal") return { owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}.`, planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}.` };
       return {
         owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}. A file-contains or file-does-not-contain check says it exactly.`,
         planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}. Use a "file-contains" or "file-not-contains" check (kind, cwd, path, text) instead.`,

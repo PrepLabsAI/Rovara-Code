@@ -105,12 +105,18 @@ describe("a plan that changes one file and keeps the rest as it is", () => {
     expect(planChangedFiles(planDocument({ claims: [{ id: "1", text: "Add the route to src/app.ts." }, { id: "2", text: "server.ts stays as it is, and no edits to package.json." }], notChanging: ["The rest of package.json stays as is."] }))).toEqual(["src/app.ts"]);
   });
 
-  it("a plan that names no file at all is zero, and the design card says so in words", () => {
+  it("a plan that names no file at all is zero, and the design card leaves the row out instead of saying 'No files named yet'", () => {
     expect(planChangedFiles(planDocument({ claims: [{ id: "1", text: "Nothing to do." }], notChanging: [] }))).toEqual([]);
     const design = (files: string[]): DecisionItem => ({ kind: "approve_design", subjectId: "t1", project: "p", title: "Design", createdAt: "2026-11-06T10:00:00.000Z", contentVersion: "v1", openPath: "/app/projects/p", files } as unknown as DecisionItem);
-    const chip = (value: DecisionItem) => cardOfItem(value)!.card.evidence.find((entry) => entry.label === "Files named")!.value;
-    expect(chip(design([]))).toBe("No files named yet");
+    const chip = (value: DecisionItem) => cardOfItem(value)!.card.evidence.find((entry) => entry.label === "Files named")?.value;
+    expect(chip(design([]))).toBeUndefined();
+    expect(cardOfItem(design([]))!.card.evidence.map((entry) => entry.value)).not.toContain("No files named yet");
     expect(chip(design(["README.md"]))).toBe("1 file");
+    expect(chip(design(["README.md", "docs/a.md"]))).toBe("2 files");
+    // The same when the design went through review: the review's own rows stay, the empty files row is not one of them.
+    const reviewed = (files: string[]): DecisionItem => ({ ...design(files), review: { reasons: [], touches: [], reviewers: { planned: 2, verified: 2 }, blockers: [], majors: 0, disagreements: [] } } as unknown as DecisionItem);
+    expect(cardOfItem(reviewed([]))!.card.evidence.map((entry) => entry.label)).toEqual(["Reviewers", "Open blockers", "Disagreements"]);
+    expect(cardOfItem(reviewed(["README.md"]))!.card.evidence.map((entry) => entry.label)).toEqual(["Reviewers", "Open blockers", "Disagreements", "Files named"]);
   });
 });
 

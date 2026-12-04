@@ -1,7 +1,7 @@
 // The plan check of a coding plan (the plan critic): a second step reads each plan before a person sees it. What the critic writes is untrusted advice: it reaches a planner only inside a labelled block, bounded
 // and redacted, and it can never approve a plan. This module holds what the critic is told, what a planner is told of it, how a stored critique names its model and which failures say a model cannot serve the
 // account. Choosing the critic's model is not here: the install's model rule chooses it (`core/model-selection`, with the ranking in `core/second-review/model-ranking.ts`), and a check whose model failed this way is made again on the next model (`core/plan/check-retry.ts`).
-import { PLAN_CRITIC_BLOCK_HEADER, PLAN_CRITIQUE_INFO_STRING, modelCompany, redactText, type ModelIdentifier, type PlanCritique } from "@agentx/contracts";
+import { CHECK_BASE_SHA_PLACEHOLDER, PLAN_CRITIC_BLOCK_HEADER, PLAN_CRITIQUE_INFO_STRING, WORKFLOW_BUILTIN_CHECK_KINDS, modelCompany, redactText, type ModelIdentifier, type PlanCritique } from "@agentx/contracts";
 
 /**
  * Whether a failed plan check's error says its model could not serve this account, whichever provider it ran on (Bedrock's 403 "not available for this account", Anthropic's or OpenAI's
@@ -33,13 +33,18 @@ export function critiqueModelOf(model: ModelIdentifier): PlanCritique["model"] {
 // ---- what the critic is told, what a planner is told of it, and what a person reads
 
 /**
- * How the critic reads the plan's checks. A check is a program and its arguments, run directly with no shell; the plan shows it as one shell line with each argument in single quotes, so quoting is not a thing to report. What is worth
- * a blocking point is a check that cannot work or proves nothing about its claim, and each such point says which check it is about, so the planner's one revision can fix exactly that check. A literal sha of the task's base commit in a
- * "no other file changed" check is how a plan names the base when no variable holds it, so it is not a problem on its own.
+ * How the critic reads the plan's checks. A check takes one of two forms, and both are valid. One is a program and its arguments, run directly with no shell; the plan shows it as one shell line with each argument in
+ * single quotes, so quoting is not a thing to report. The other is a built-in file check (`file-contains` or `file-not-contains`: a file and the exact text), which Rovara turns into its own command; the plan shows it as
+ * "the file X contains Y" (or "does not contain"), and a critic that took that wording for a command, or asked for `grep` or an `executable` in its place, wrongly sent valid plans back (the beta check of 4 December). A check
+ * names the task's base commit with the variable `$ROVARA_BASE_SHA`, which Rovara fills in when it runs the check; a typed commit id is the planner's guess. What is worth a blocking point is a check that cannot work or
+ * proves nothing about its claim, and each such point says which check it is about, so the planner's one revision can fix exactly that check.
  */
+export const CHECK_FORMS_RULE = `A proposed check is in exactly one of two forms, and both are valid. (1) A program and its arguments. (2) A built-in file check, whose kind is ${WORKFLOW_BUILTIN_CHECK_KINDS.map((kind) => `"${kind}"`).join(" or ")}: it names a file and the exact text, and Rovara writes the command for it, so it has no program or arguments. The plan shows a file check as "the file \`<path>\` contains \`<text>\` in \`<folder>\`" or "the file \`<path>\` does not contain \`<text>\`...": "contains" there is not a command, and a file check is not to be replaced with grep or reported for having no executable, no args or a kind field.`;
+
 export const CHECK_READING_RULES = [
-  "Each proposed check is a program and its arguments that Rovara runs directly, with no shell. The plan shows it as one shell line with every argument in single quotes: do not report quoting or shell syntax for a check shown that way.",
-  "Report a check as blocking when it is not a runnable command (a sentence in place of a command), when it cannot work on the code as written (a program that is not there, a script that cannot run), when it does not test the claim it is listed under (for example the project's whole test suite offered as proof of a claim about a documentation file), or when it compares with a commit that is not the task's base commit. A literal 40-character sha of the base commit in a check that no other file changed is expected, because no variable holds it; it is not a problem by itself.",
+  CHECK_FORMS_RULE,
+  "A program-and-arguments check is something Rovara runs directly, with no shell. The plan shows it as one shell line with every argument in single quotes: do not report quoting or shell syntax for a check shown that way.",
+  `Report a check as blocking when it is not a runnable command and not a file check (a sentence in place of a command), when it cannot work on the code as written (a program that is not there, a script that cannot run), when it does not test the claim it is listed under (for example the project's whole test suite offered as proof of a claim about a documentation file), or when it compares with a commit that is not the task's base commit, such as a 40-character commit id typed into it (a typed id is a guess). The task's base commit is named with the variable ${CHECK_BASE_SHA_PLACEHOLDER}, which Rovara replaces with the base commit when it runs the check: a check that uses it is correct and is not a problem.`,
   "Begin the text of each point about a check with \"Check <its label>:\" and then say what to change, so the planner can rewrite exactly that check.",
 ].join(" ");
 
