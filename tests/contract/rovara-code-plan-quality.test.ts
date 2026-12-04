@@ -1,75 +1,90 @@
-// Plan quality for Rovara Code version 2 (graded runs scored plans low for the same four gaps): loose input validation, no test of a new option
-// combined with the existing ones or above the item count, a Checks section that listed lint but not the `npm test` the repository's CI requires, and a pull request that did not name the
-// commit it was tested on. This file pins the guidance the planner, the plan critic and the builder are given (exact text, so a rewording is a deliberate change), and the deterministic
-// part: the checks the repository's CI workflow files require are read, merged into the plan's proposed checks and shown in its Checks section whether they are proposed or already run as
-// project checks. The pull request line is tested in rovara-code-pr-body.test.ts, and the digests in rovara-code-golden.test.ts.
+// Plan quality for Rovara Code: the built-in prose that graded rehearsals produced is no longer shipped as a default (ENGINE-CYCLE-DEEP-REVIEW-1203, section 8 item 2): the plan check judges a plan against the request alone, the
+// planner and the builder are given no extra guidance, and version 3 of the recipe carries no step instructions. Version 2 stays exactly as released (its digest is pinned here), because a released version never changes.
+// This file also holds the deterministic part that stays: the checks the repository's CI workflow files require are read, merged into the plan's proposed checks and shown in its Checks section whether they are proposed or
+// already run as project checks. The pull request line is tested in rovara-code-pr-body.test.ts.
 import { describe, expect, it } from "vitest";
-import { builtinRecipe, ROVARA_CODE_BUILD_GUIDANCE, ROVARA_CODE_PLAN_GUIDANCE } from "../../packages/contracts/src/agent-templates.js";
+import { BUILTIN_AGENTS, builtinRecipe, currentBuiltinVersion } from "../../packages/contracts/src/agent-templates.js";
+import * as agentTemplates from "../../packages/contracts/src/agent-templates.js";
+import * as criticModule from "../../packages/broker/src/rovara-code/critic.js";
 import { PLAN_DOCUMENT_INFO_STRING, parsePlanDocument, planAnswerProposesChecks, planDocumentMarkdown, withCiChecks, type CiCheckInput } from "../../packages/contracts/src/workflow-plan-document.js";
-import { PLAN_CRITIC_QUALITY_CHECKLIST, planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
+import { planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
+import { structuredPlanRules } from "../../packages/broker/src/core/plan/prompts.js";
 import { CI_CHECKS_MAX, ciChecksFromWorkflows, readCiChecks } from "@agentx/environment";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 
-// ---- the guidance, word for word
+// ---- the removed prose
 
-const PLAN_GUIDANCE = [
+/** Words of the removed guidance and checklist: none of them may reach a prompt or the current recipe. */
+const REMOVED_PROSE = [
   "Plan the input rules, the tests and the checks as well as the code.",
-  "- Input: say exactly which values are accepted and which are rejected (empty, padded with spaces, signed, decimal, exponent, hex, below the minimum, above the maximum), and parse strictly. A loose built-in conversion accepts values the rule does not.",
-  "- Tests: for each new option, plan a test alone, one combined with each existing option it can meet (such as filters), and one at each boundary: the minimum, the maximum, one past each, and a value above the number of available items.",
-  "- Checks: list every check the repository's CI requires. Read its workflow files, and do not stop at lint.",
-].join("\n");
+  "Validate input strictly",
+  "loose built-in conversion",
+  "Also hold the plan to this checklist",
+  "validates input strictly, with explicit rejection cases",
+  "Instructions from Rovara Code, Plan step",
+];
 
-const BUILD_GUIDANCE = [
-  "Validate input strictly: accept only the documented form and reject everything else with a clear error before doing any work.",
-  "Do not rely on a loose built-in conversion: it accepts padded, signed, decimal, exponent and hex values that the documented form does not.",
-  "Write tests for each new option alone, combined with the existing options, and at its boundaries (the minimum, the maximum, one past each, and above the number of available items).",
-  "Run the plan's checks and the repository's own test command before you finish.",
-].join("\n");
-
-const CRITIC_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires (when the change only edits documentation or other files that are not code, a CI check the plan leaves out is a note, never blocking: the repository's CI runs on the pull request anyway, and the plan's own checks must still prove each claim of the plan).";
-
-describe("the guidance Rovara Code version 2 is given", () => {
-  it("pins the planner's, the builder's and the plan critic's text", () => {
-    expect(ROVARA_CODE_PLAN_GUIDANCE).toBe(PLAN_GUIDANCE);
-    expect(ROVARA_CODE_BUILD_GUIDANCE).toBe(BUILD_GUIDANCE);
-    expect(PLAN_CRITIC_QUALITY_CHECKLIST).toBe(CRITIC_CHECKLIST);
+describe("the extra plan and build guidance and the plan check's checklist are gone", () => {
+  it("no longer exports the guidance or the checklist", () => {
+    for (const name of ["ROVARA_CODE_PLAN_GUIDANCE", "ROVARA_CODE_BUILD_GUIDANCE"]) expect(Object.keys(agentTemplates), name).not.toContain(name);
+    expect(Object.keys(criticModule)).not.toContain("PLAN_CRITIC_QUALITY_CHECKLIST");
   });
 
-  it("is general: it names no scenario, file or command of a particular project", () => {
-    for (const text of [PLAN_GUIDANCE, BUILD_GUIDANCE, CRITIC_CHECKLIST]) expect(text).not.toMatch(/limit|tasklog|open task|--|\.ts\b|\.json\b/iu);
+  it("does not put the plan check's checklist in its prompt, and keeps the plan check itself", () => {
+    const prompt = planCritiquePrompt({ plan: "THE PLAN BODY", request: "do a thing" });
+    for (const text of REMOVED_PROSE) expect(prompt, text).not.toContain(text);
+    expect(prompt).toContain("Plan check.");
+    expect(prompt).toContain("no way to test it");
+    expect(prompt).toContain("You advise; you do not decide.");
+    expect(prompt.indexOf("no way to test it")).toBeLessThan(prompt.indexOf("THE PLAN BODY"));
   });
 
-  it("is language-neutral: it names no function or API of a particular programming language", () => {
-    for (const text of [PLAN_GUIDANCE, BUILD_GUIDANCE, CRITIC_CHECKLIST, ROVARA_CODE_PLAN_GUIDANCE, ROVARA_CODE_BUILD_GUIDANCE]) expect(text).not.toMatch(/Number\(|parseInt|parseFloat|JavaScript|TypeScript|\w\(\)/u);
+  it("does not put guidance in a coding plan's prompt, for a version 2 task or any other", () => {
+    for (const rovaraV2 of [true, false]) {
+      for (const kind of ["plan", "design", "requirements"] as const) {
+        const rules = structuredPlanRules({ kind, path: "QUICK", rovaraV2 });
+        for (const text of REMOVED_PROSE) expect(rules, `${kind} v2=${String(rovaraV2)}: ${text}`).not.toContain(text);
+      }
+    }
+  });
+});
+
+describe("the recipe versions", () => {
+  // The digests of the versions as they were released: a released version never changes, so a task pinned to one runs what it pinned.
+  const RELEASED_DIGESTS: Record<number, string> = {
+    1: "1f3d988f8f6c4ae406aca2a61c7afbc378a08f14d3ce47e8037228d9195c989b",
+    2: "e407fb707091b792dff42d9ef777c5f17bff0a2c5137da21255c38c32020e9e9",
+  };
+
+  it("keeps versions 1 and 2 byte for byte as released", () => {
+    const versions = BUILTIN_AGENTS["rovara-code"].versions;
+    for (const [version, digest] of Object.entries(RELEASED_DIGESTS)) expect(versions.find((entry) => entry.version === Number(version))?.digest, `version ${version}`).toBe(digest);
   });
 
-  it("is kept short", () => {
-    for (const text of [PLAN_GUIDANCE, BUILD_GUIDANCE, CRITIC_CHECKLIST]) expect(Buffer.byteLength(text, "utf8")).toBeLessThan(700);
-  });
-
-  it("is in version 2's plan and build steps, as the step's own instructions, and nowhere else", () => {
-    const v2 = builtinRecipe("rovara-code", 2);
-    const byId = Object.fromEntries(v2.steps.map((step) => [step.id, (step.settings as { instructions: unknown[] }).instructions]));
-    expect(byId["plan"]).toEqual([{ agentName: "Rovara Code", text: PLAN_GUIDANCE }]);
-    expect(byId["build"]).toEqual([{ agentName: "Rovara Code", text: BUILD_GUIDANCE }]);
-    // The plan check takes its checklist from Rovara's own prompt, so a company overlay on the step cannot lose it; the other steps are as they were.
-    for (const id of ["plan_critic", "check", "review", "pull_request"]) expect(byId[id], id).toEqual([]);
-    expect(v2.instructions).toEqual([]);
-  });
-
-  it("leaves version 1 exactly as it shipped: no instructions anywhere", () => {
+  it("version 1 has no instructions anywhere", () => {
     const v1 = builtinRecipe("rovara-code", 1);
     expect(v1.instructions).toEqual([]);
     for (const step of v1.steps) expect((step.settings as { instructions: unknown[] }).instructions, step.id).toEqual([]);
   });
 
-  it("is on the plan check's checklist, after the problems it already looks for and before the plan it reads", () => {
-    const prompt = planCritiquePrompt({ plan: "THE PLAN BODY", request: "do a thing" });
-    expect(prompt).toContain(CRITIC_CHECKLIST);
-    expect(prompt.indexOf("no way to test it")).toBeLessThan(prompt.indexOf(CRITIC_CHECKLIST));
-    expect(prompt.indexOf(CRITIC_CHECKLIST)).toBeLessThan(prompt.indexOf("THE PLAN BODY"));
-    // The critic still advises and decides nothing.
-    expect(prompt).toContain("You advise; you do not decide.");
+  it("version 2 still carries its released step instructions, which nothing else injects", () => {
+    const v2 = builtinRecipe("rovara-code", 2);
+    const byId = Object.fromEntries(v2.steps.map((step) => [step.id, (step.settings as { instructions: Array<{ text: string }> }).instructions]));
+    expect(byId["plan"]).toHaveLength(1);
+    expect(byId["plan"]![0]!.text).toContain("Plan the input rules, the tests and the checks as well as the code.");
+    expect(byId["build"]).toHaveLength(1);
+    expect(byId["build"]![0]!.text).toContain("Validate input strictly");
+    for (const id of ["plan_critic", "check", "review", "pull_request"]) expect(byId[id], id).toEqual([]);
+  });
+
+  it("version 3 is the newest, has version 2's steps and carries no instructions on any of them", () => {
+    expect(currentBuiltinVersion("rovara-code")).toBe(3);
+    const v2 = builtinRecipe("rovara-code", 2);
+    const v3 = builtinRecipe("rovara-code", 3);
+    expect(v3.steps.map((step) => [step.id, step.kind])).toEqual(v2.steps.map((step) => [step.id, step.kind]));
+    expect(v3.instructions).toEqual([]);
+    for (const step of v3.steps) expect((step.settings as { instructions: unknown[] }).instructions, step.id).toEqual([]);
+    expect(JSON.stringify(v3)).not.toContain("loose built-in conversion");
   });
 });
 

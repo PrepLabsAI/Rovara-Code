@@ -82,7 +82,7 @@ import { proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
 import { runWorkflowFeedbackReview, runWorkflowReviews } from "./verification/review.js";
 import { ABORT_JOIN_MS, untilAborted, CHECK_ROUND_BUDGET_MS, createCheckRunners, planChecks, runChecks, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { RunFindings, type FindingsRecorder } from "./no-change-findings.js";
-import { assistantText, checksArtifactContent, compactCheckReport, finalCheckReport, notVerifiedReport, verificationExtension } from "./verification/extension.js";
+import { assistantText, checksArtifactContent, compactCheckReport, finalCheckReport, notVerifiedReport, verificationExtension, type VerificationOptions } from "./verification/extension.js";
 import { currentWorkspaceSafety } from "./workspace-safety.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
@@ -90,6 +90,7 @@ import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { collectBrowserEvidence} from "./browser-evidence-run.js";
 import { saveBrowserEvidence } from "./browser-evidence-run.js";
+import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
 import { hostedFakesLauncherFor } from "./general-fakes-hosted.js";
@@ -123,6 +124,9 @@ import { createRepositoryCheckSupplier } from "./multi-repo-supplier.js";
 import { startTaskTestServices, withTestServices, type TestServicesConfig } from "./test-services-run.js";
 import { modelHelperPlanFor, modelHelperReplyCollector, withModelHelperRound, type ModelHelperRoundSource, type ScriptedReplyFacts } from "./model-helper-round.js";
 import type { FixtureSetCallback } from "./fixture-delivery.js";
+
+/** Fail before, pass after: the extra turn is only given with at least this many tool calls left (the turn is a normal one: a read, an edit, a test run, and the checks after it). */
+const NEW_TESTS_TURN_TOOL_CALL_RESERVE = 20;
 
 export interface TaskInvocationResult {
   /** The broker-issued conversation ID, which stays the same for every turn of one conversation. */
@@ -216,6 +220,8 @@ export interface TaskInvocationDependencies {
   originalCode?: OriginalCode;
   /** TESTPROOF: how the original code with the new tests kept is shown for a CHECKS run; tests supply a fake. Default: gitOriginalCode. */
   testProofOriginalCode?: Parameters<typeof runTestProof>[0]["originalCode"];
+  /** The tool-call backstop of one task (default `TOOL_CALL_LIMIT`); tests lower it to show the build step respects it. */
+  toolCallLimit?: number;
   /** How long a review (each role) and a PR feedback review may take; tests supply short ones. Default: the reviews' own (5 minutes). */
   timeouts?: { reviewMs?: number; feedbackReviewMs?: number };
   /** Structured answers (structured-answer.ts): the reviews, the plan check, Understand and a design review answer through a tool Pi checks. Default: on, unless ROVARA_STRUCTURED_ANSWERS=0; tests set it. */
@@ -725,6 +731,13 @@ async function runTask(
       : { originalCode: dependencies.originalCode }),
     // TE-C6: only when the plan says so (the broker sends the flag only to a worker that lists TASK_FLAKY_RERUN_FEATURE): a failing test of a test check that passed before is rerun once before the extra turn is decided.
     ...(invocation.payload.testEnvironment?.flakyRerun === true ? { flakyRerun: { rootPath: canonicalRoot, checks: invocation.payload.testEnvironment.checks } } : {}),
+    // Fail before, pass after, part of Build: only the build step (IMPLEMENT). The project's own checks, run against the code as it was before the change; one extra turn at most.
+    ...newTestsOption(invocation, {
+      manifest, canonicalRoot, candidateSweep, checkRunners, testProofOriginalCode: dependencies.testProofOriginalCode, readiness,
+      toolCallsRemaining: () => loopGuard.callsRemaining,
+      onTurn: () => { reportedChecks = undefined; },
+      onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
+    }),
   });
 
   // The agent's shell: the devcontainer's or the sandbox's, or the local one when it was chosen.
@@ -749,7 +762,7 @@ async function runTask(
     }
   }
   // A model repeating the same failing call is told once, then stopped (#127), and the call past the tool-call limit is refused before it runs: the guard's extension sits in front of every call of this session.
-  const loopGuard = new ToolLoopGuard();
+  const loopGuard = new ToolLoopGuard(dependencies.toolCallLimit);
   // Structured answers: Understand and the plan check deliver their answer through a tool whose schema Pi checks (the design-review form of the plan check opens reviewer sessions of its own, which do the same).
   // The accepted answer takes the place of the model's final text, as the same block the step's own reader reads, so what is saved and what the broker reads are unchanged. Off: no tool, as before.
   const answerSpec = !(dependencies.structuredAnswers ?? structuredAnswersEnabled()) || designReviewBinding !== undefined ? undefined : understanding ? understandAnswerSpec() : critiquing ? planCritiqueAnswerSpec() : undefined;
@@ -2559,6 +2572,45 @@ function cleanAssistantMessage(message: unknown): unknown {
   const { errorMessage: _errorMessage, diagnostics: _diagnostics, ...rest } = message as Record<string, unknown>;
   void _errorMessage; void _diagnostics;
   return rest.stopReason === "error" || rest.stopReason === "aborted" ? { ...rest, content: [] } : rest;
+}
+
+/**
+ * Fail before, pass after in the build step (verification/build-test-proof.ts): the extension's `newTests` option, for an IMPLEMENT run only. The extra turn counts against the run's own limits:
+ * the tool-call backstop is asked here, and the dollar stop ends the run itself as it does for any turn.
+ */
+function newTestsOption(
+  invocation: TaskRunInvocation,
+  stage: {
+    manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners;
+    testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
+    toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void;
+  },
+): Pick<VerificationOptions, "newTests"> {
+  if (invocation.payload.workflowMode !== "IMPLEMENT") return {};
+  const { manifest, canonicalRoot: root, candidateSweep, checkRunners, readiness } = stage;
+  const base = invocation.payload.workflowBase;
+  return {
+    newTests: {
+      compare: newTestsComparison({
+        repositories: async () => {
+          const inputs = candidateInputs(manifest, root, base, candidateSweep);
+          const candidate = await readCandidateRepositories(inputs);
+          return {
+            candidateDigest: createCandidateManifest(candidate).digest,
+            repositories: inputs.map((repository) => ({
+              repositoryId: repository.repositoryId, directory: repository.directory, startCommit: repository.baseCommitSha ?? "",
+              candidateTreeSha: candidate.find((entry) => entry.repositoryId === repository.repositoryId)?.treeSha ?? "",
+            })),
+          };
+        },
+        runners: checkRunners, rootPath: root,
+        originalCode: beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); }),
+      }),
+      canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
+      onTurn: stage.onTurn,
+      onNote: stage.onNote,
+    },
+  };
 }
 
 /** TESTPROOF: the check round's new or changed tests run on the original code. Never throws, except for AgentFilesRestoreError. */

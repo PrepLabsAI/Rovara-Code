@@ -3,7 +3,7 @@
 // `planChecksInstructions`; this module only decides which of them a step is asked for and how a revision or the next phase is introduced. The Markdown plan prompt (`step-prompts.ts`) is
 // what a worker that cannot read a structured plan is asked for.
 import { PLAN_PHASE_LIMITS, planChecksInstructions, planDocumentInstructions, previousPlanDocumentBlock } from "../../developer/plan-instructions.js";
-import { ROVARA_CODE_PLAN_GUIDANCE, canonicalPlanJson, type PlanDocument, type PlanDocumentKind, type PlanOwnerAnswers, type WorkflowCheck } from "@agentx/contracts";
+import { canonicalPlanJson, type PlanDocument, type PlanDocumentKind, type PlanOwnerAnswers, type WorkflowCheck } from "@agentx/contracts";
 import { ownerAnswersSentence } from "../../developer/owner-answers-text.js";
 
 import type { FeatureE2EPlanningContextResult } from "../../e2e/feature-plan-planning-context.js";
@@ -42,9 +42,7 @@ export function structuredPlanRules(input: StructuredPlanInput): string {
     ...(input.retired === undefined || input.retired.length === 0 ? {} : { retired: input.retired }),
   });
   const checks = input.kind === "plan" && input.checks !== undefined ? `\n\n${planChecksInstructions(input.checks.repositoryPaths, input.checks.required)}` : "";
-  // Rovara Code version 2: what a coding plan is told about input rules, tests and the repository's CI checks (found wanting when plans were graded); it adds to the rules above and never replaces them.
-  const guidance = input.rovaraV2 && input.kind === "plan" ? `\n\nInstructions from Rovara Code, Plan step. They add to the rules above and never replace them.\n\n${ROVARA_CODE_PLAN_GUIDANCE}` : "";
-  return `Planning phase only. Do not edit, write, or create files. Inspect the request and repository. ${PLAN_PHASE_LIMITS} Avoid filler and include only material risks or genuine unanswered questions. This document is shown to the owner for approval before the next phase or code changes.\n\n${instructions}${checks}${guidance}`;
+  return `Planning phase only. Do not edit, write, or create files. Inspect the request and repository. ${PLAN_PHASE_LIMITS} Avoid filler and include only material risks or genuine unanswered questions. This document is shown to the owner for approval before the next phase or code changes.\n\n${instructions}${checks}`;
 }
 
 /**
