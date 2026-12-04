@@ -59,7 +59,8 @@ export function requestTokensOf(context: unknown): number {
       if (value !== null && typeof value === "object" && (value as { type?: unknown }).type === "image") { images += 1; return undefined; }
       return value;
     });
-    return inputTokensOfSize(text?.length ?? 0) + images * IMAGE_TOKENS;
+    // Counted in UTF-8 bytes, as the gateway counts the body: a character count would read non-Latin text (one character, up to 3 bytes, often a whole token) at a third of its tokens.
+    return inputTokensOfSize(text === undefined ? 0 : Buffer.byteLength(text, "utf8")) + images * IMAGE_TOKENS;
   } catch { return 0; }
 }
 

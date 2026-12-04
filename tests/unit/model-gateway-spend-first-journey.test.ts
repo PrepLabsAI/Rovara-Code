@@ -182,6 +182,14 @@ describe.each([false, true])("Rovara's own account (the install key) is reserved
     expect(errorOf(refused)).not.toHaveProperty("afterSpend");
     expect(w.sent).toHaveLength(0);
   });
+  it("a call Rovara pays for keeps the one-token-per-byte input count in its hold (the size-based count is for own-key agent calls only)", async () => {
+    const w = control(1_000_000_000);
+    const big = { ...BODY(model), messages: [{ role: "user", content: "x".repeat(30_000) }] };
+    const bytes = Buffer.byteLength(JSON.stringify(big));
+    const holds = vi.spyOn(w.meter, "reserve");
+    expect((await call(w.deps, big, mint())).status).toBe(200);
+    expect(holds.mock.calls[0]![0].estimateMicros).toBeGreaterThanOrEqual(bytes);
+  });
   it("a call that fits but then costs more latches the row, and raising the limit does not free it", async () => {
     const w = control(300);
     expect((await call(w.deps, BODY(model), mint())).status).toBe(200);
@@ -201,6 +209,18 @@ describe("the second lock: a Rovara AI source can never be spend-first", () => {
     const refused = await call(w.deps, BODY(w.model), w.token());
     expect(refused.status).toBe(422);
     expect(w.sent).toHaveLength(0);
+  });
+});
+
+describe("the size-based input count is for own-key agent calls only", () => {
+  it("a forged Rovara AI receipt source keeps the byte count", async () => {
+    const w = await world("anthropic_key", false);
+    w.deps.chargeReceipts = { source: () => ({ source: { kind: "rovara_ai" as const, id: "rovara-ai", name: "Rovara AI", provider: "bedrock", connectionRevision: "r1" }, billing: "external_provider" as const }) };
+    w.limits.current.task = 1_000_000_000;
+    const big = { ...BODY(w.model), messages: [{ role: "user", content: "x".repeat(30_000) }] };
+    const holds = vi.spyOn(w.meter, "reserve");
+    await call(w.deps, big, w.token());
+    expect(holds.mock.calls[0]![0].estimateMicros).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify(big)));
   });
 });
 

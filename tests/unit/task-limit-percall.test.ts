@@ -247,6 +247,11 @@ describe("the guard's own count and output cap", () => {
     // With plenty of room nothing is tightened.
     expect(await guardOver(100_000_000).check({ rates, modelMaxTokens: 64_000 })).toEqual({ maxTokens: 64_000, wantedMaxTokens: 64_000, limited: false });
   });
+  it("the request's size is counted in UTF-8 bytes, like the gateway's own-key hold: non-Latin text is not read at a third of its tokens", () => {
+    const latin = requestTokensOf({ messages: [{ role: "user", content: "a".repeat(3_000) }] });
+    const cjk = requestTokensOf({ messages: [{ role: "user", content: "\u6f22".repeat(3_000) }] });
+    expect(cjk - latin).toBeGreaterThanOrEqual(2_000);
+  });
   it("a fractional input cost is rounded UP to the micro-dollar before the room is worked out", async () => {
     // 21,024 tokens x $0.0001 = 2.1024 micro-dollars, counted as 3: a cap of 3 + 1,024 x 1 holds exactly the floor; rounded down (2) it would hold 1,025.
     const fractional = { input: 0.0001, output: 1, cacheRead: 0, cacheWrite: 0 };
