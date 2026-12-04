@@ -25,7 +25,8 @@ import { noteWriteAccessMissing, noteWriteAccessOk, readTicketUpdates } from "./
 import { noteStatusAnswer } from "./status-answer.js";
 import { KEPT_SECONDS, claim, scopeCoversCompany, countWithin, giveBack, hourOf, isFinal, refusalOf, release, settle } from "./claims.js";
 import { inertTicketTitle, plainHttpsLink } from "./text.js";
-import { TICKET_QUEUED_WORDS, TICKET_QUEUE_STOPPED_PREFIX } from "./moments.js";
+import { TICKET_QUEUED_WORDS, TICKET_QUEUE_STOPPED_PREFIX, queueStoppedSharedWords } from "./moments.js";
+import { LIMIT_CHANGED_PLAIN } from "../task-flow/task-queue-read.js";
 import { effectiveLevel, refreshThreadOfTask, sendThreadMilestone, type ThreadOutcome } from "./thread.js";
 
 export { inertTicketTitle } from "./text.js";
@@ -105,15 +106,17 @@ function queueVariantOf(milestone: CodeMilestone): { kind: "queued" | "stopped";
   return undefined;
 }
 
-/** The queue lines as the ticket reads them: Rovara's sentence (the reason is cleaned of markup and kept short) and the task's title. */
-function queueTicketText(text: string, title: string): string {
+/** The queue lines as the ticket reads them: Rovara's sentence (the reason is cleaned of markup and kept short), the task's title and, for a task that did not start, the link to its page. Everyone on the ticket reads it, so a stopped line never carries an amount. */
+function queueTicketText(queue: { kind: "queued" | "stopped"; text: string }, title: string, link: string | undefined): string {
+  const text = queue.kind === "stopped" && queue.text.includes("$") ? queueStoppedSharedWords(LIMIT_CHANGED_PLAIN) : queue.text;
   const clean = Array.from(text.replace(/[\p{Cc}\p{Cf}<>@[\]`*_~#|!]/gu, " ").replace(/\s+/gu, " ").trim()).slice(0, 400).join("");
-  return `${clean}\n"${inertTicketTitle(title)}"`;
+  const page = queue.kind === "stopped" && link !== undefined ? plainHttpsLink(link) : undefined;
+  return `${clean}\n"${inertTicketTitle(title)}"${page === undefined ? "" : `\n${page}`}`;
 }
 
 /** The comment a milestone leaves on its ticket: a queue line's own sentence, or the moment's ordinary text with the facts the milestone carries. */
-function commentTextOf(milestone: CodeMilestone, input: { moment: TicketUpdateMoment; title: string; status: string | undefined; queue: { text: string } | undefined; trustLine: string | undefined }): string {
-  if (input.queue !== undefined) return queueTicketText(input.queue.text, input.title);
+function commentTextOf(milestone: CodeMilestone, input: { moment: TicketUpdateMoment; title: string; status: string | undefined; queue: { kind: "queued" | "stopped"; text: string } | undefined; trustLine: string | undefined; taskUrl: string | undefined }): string {
+  if (input.queue !== undefined) return queueTicketText(input.queue, input.title, input.taskUrl);
   return ticketUpdateText({ moment: input.moment, title: input.title, status: input.status, ...(milestone.verdict === undefined ? {} : { verdict: milestone.verdict }), ...(milestone.pullRequests === undefined ? {} : { pullRequests: milestone.pullRequests.map((pr) => pr.url) }), ...(milestone.evalLine === undefined ? {} : { evalLine: milestone.evalLine }), ...(input.trustLine === undefined ? {} : { setupLine: input.trustLine }) });
 }
 
@@ -204,7 +207,7 @@ export async function sendTicketUpdate(deps: TicketUpdatesDependencies, mileston
     if (settings.comments) {
       if (tracker.comment === undefined) posted = "not_connected";
       else {
-        const text = setupText ?? commentTextOf(milestone, { moment: moment!, title: typeof task["title"] === "string" ? task["title"] : "", status: moved, queue, trustLine });
+        const text = setupText ?? commentTextOf(milestone, { moment: moment!, title: typeof task["title"] === "string" ? task["title"] : "", status: moved, queue, trustLine, taskUrl: deps.taskUrl?.(milestone.taskId) });
         // The comment's key is the claim's: the same update again is the same comment, never a second one. A task only its owner can see is written as an internal comment.
         posted = await tracker.comment(ref, text, deps.scope, { key: `ticket_update:${milestone.taskId}:${key}`, requirePrivate: true }).then(() => "posted", (error: unknown) => { if (isFinal(error)) return refusalOf(error); throw error; });
         if (posted === "needs_write_access") missing = true;

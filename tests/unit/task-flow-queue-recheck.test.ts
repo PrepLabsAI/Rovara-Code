@@ -76,9 +76,14 @@ describe("a limit lowered while a task waited", () => {
     expect(view.limitLoweredWhileQueued?.cardWords).toBe(limitLoweredCardWords(lowered));
     const served = await developerTaskView(record, view, {} as never, undefined, undefined, true);
     expect(served["limitLoweredWhileQueued"]).toEqual(view.limitLoweredWhileQueued);
-    // A reader who may not see the task's money (a viewer of a shared task) is not told the limit.
-    expect(await developerTaskView(record, view, {} as never, undefined, undefined, false, false)).not.toHaveProperty("limitLoweredWhileQueued");
-    expect(await developerTaskView(record, view, {} as never, undefined, undefined, false, true)).not.toHaveProperty("limitLoweredWhileQueued");
+    // A reader who may not see the task's money (a viewer of a shared task) is told it without the limit or any amount.
+    for (const starter of [false, true]) {
+      const plain = (await developerTaskView(record, view, {} as never, undefined, undefined, false, starter))["limitLoweredWhileQueued"] as { at: string; limitMicros?: number; words: string; cardWords: string };
+      expect(plain).toEqual({ at: view.limitLoweredWhileQueued!.at, words: "The limit changed while it waited; it runs under the new limit.", cardWords: "Limit lowered while it waited" });
+      expect(`${plain.words} ${plain.cardWords}`).not.toMatch(/\$|\d/u);
+      expect(plain).not.toHaveProperty("limitMicros");
+      expect(DeveloperTaskViewSchema.parse({ ...served, limitLoweredWhileQueued: plain, shared: false }).limitLoweredWhileQueued?.cardWords).toBe("Limit lowered while it waited");
+    }
     expect(DeveloperTaskViewSchema.parse({ ...served, shared: false }).limitLoweredWhileQueued?.cardWords).toBe(`Limit lowered to ${dollars} while it waited`);
   });
 

@@ -195,7 +195,7 @@ export interface QueueViewFields {
   /** A queued task stopped instead of started, with the reason. */
   queueStopped?: string;
   /** The task started from the queue under a per-task limit lowered while it waited: when it started, the limit it runs under, and the two sentences a client shows (the task page's, and a short line for its card). */
-  limitLoweredWhileQueued?: { at: string; limitMicros: number; words: string; cardWords: string };
+  limitLoweredWhileQueued?: { at: string; limitMicros?: number; words: string; cardWords: string };
 }
 
 /** Where a waiting task stands, that a task started from the queue, or why a queued task was stopped. */
