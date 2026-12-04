@@ -139,6 +139,9 @@ export class CompanyReadItemLimit extends AgentXError {
   constructor() { super("CONFIG_INVALID", "company read limit exceeded", 400); }
 }
 
+/** Whether an error is the company read budget running out (the item signal, or the command / byte / time bounds): a list page ends there with a cursor; it never means "no". */
+export const isCompanyReadLimit = (error: unknown): boolean => error instanceof CompanyReadItemLimit || (error instanceof AgentXError && error.code === "CONFIG_INVALID" && error.message.includes("company read limit exceeded"));
+
 /** One budget for checked SDK reads and task-action results. The host owns the I/O
  * timeout; elapsed time is checked before/after awaits, with no detached timeout race. */
 export function boundedCompanyReads(client: { send(command: unknown): Promise<unknown> }, clock: () => number = Date.now) {

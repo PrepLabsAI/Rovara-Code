@@ -66,8 +66,9 @@ describe("the task list in company mode with old rows newest", () => {
     const db = new FakeDynamoDb();
     const core = Array.from({ length: 8 }, () => randomUUID());
     core.forEach((id, n) => seed(db, id, `2026-11-0${n + 1}T00:00:00.000Z`, true));
+    // The page's rows are read a few at a time: the query, then eight marks, eight tasks and eight People lists. The budget lasts for the first rows' last reads only.
     let sends = 0;
-    const tight = { send: async (command: unknown) => { sends += 1; if (sends > 12) throw agentXError("CONFIG_INVALID", "company read limit exceeded"); return db.send(command as never); } };
+    const tight = { send: async (command: unknown) => { sends += 1; if (sends > 20) throw agentXError("CONFIG_INVALID", "company read limit exceeded"); return db.send(command as never); } };
     const page = await list(tight, "?limit=50");
     expect(page.tasks.length).toBeGreaterThan(0);
     expect(page.tasks.length).toBeLessThan(8);
@@ -98,7 +99,8 @@ describe("the task list in company mode with old rows newest", () => {
     const db = new FakeDynamoDb();
     for (let n = 1; n <= 20; n += 1) seed(db, randomUUID(), `2026-11-${String(n).padStart(2, "0")}T00:00:00.000Z`, true);
     let now = 0;
-    const scope = boundedCompanyReads(db, () => (now += 700));
+    // Eight rows are read at once, so each read costs a row about an eighth of the page's clock.
+    const scope = boundedCompanyReads(db, () => (now += 90));
     const page = await routeLike(scope.client, scope, "?limit=50");
     expect(page.tasks.length).toBeGreaterThan(0);
     expect(page.tasks.length).toBeLessThan(20);
