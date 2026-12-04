@@ -2,6 +2,7 @@
 // control plane through the operation's callback capability. The worker holds no provider secret; the key
 // stays in memory until shortly before it expires, is asked for once at a time, and is never logged.
 import { MODEL_ACCESS_ADDRESS_CA_HEADER, type RateQuoteV1, type RunPrice, agentXError } from "@agentx/contracts";
+import type { TaskCallLimit } from "@agentx/model-runtime";
 import { parseModelAccess, refuseModelAccess } from "./cx-c/model-access-response.js";
 import { acceptedRunPrice } from "./cx-c/run-price-ceiling.js";
 
@@ -14,6 +15,8 @@ export interface ModelAccess {
   rateQuote?: RateQuoteV1;
   /** The run price this run accepted (the first one, kept inside across renewals): what pricing uses when there is no quote. Absent: the answer had none. */
   acceptedRunPrice?: RunPrice;
+  /** LIMIT-001: the limit the task is held to and what it had spent when this answer was given; every call is checked against it before it is made (model-runtime call-limit.ts). Absent: an older broker, or a run with no task. */
+  taskLimit?: TaskCallLimit;
   baseUrl: string;
   /** #1690: the authority that issued `baseUrl`'s certificate, when the install issued it (the gateway's internal entrance): requests to that origin trust it alone. */
   caCertificate?: string;
@@ -41,11 +44,11 @@ export interface ModelAccessSourceInput {
  * the key as often as it is asked for. Nothing is minted until a request actually needs the proxy, so a ChatGPT-plan task whose
  * requests go direct to OpenAI never mints one unless its plan falls back to the proxy's models.
  */
-export function lazyModelProxy(input: { baseUrl: string; source: () => Promise<ModelAccess> }): { baseUrl: string; apiKey: () => Promise<string>; runPrice: () => Promise<RunPrice | undefined>; gatewayPricing: () => Promise<{ rateQuote?: RateQuoteV1 | undefined; runPrice?: RunPrice | undefined }> } {
+export function lazyModelProxy(input: { baseUrl: string; source: () => Promise<ModelAccess> }): { baseUrl: string; apiKey: () => Promise<string>; runPrice: () => Promise<RunPrice | undefined>; taskLimit: () => Promise<TaskCallLimit | undefined>; gatewayPricing: () => Promise<{ rateQuote?: RateQuoteV1 | undefined; runPrice?: RunPrice | undefined }> } {
   let origin: URL | undefined;
   try { origin = new URL(input.baseUrl); } catch { origin = undefined; }
   if (origin === undefined || !/^https?:$/u.test(origin.protocol)) throw agentXError("CONFIG_INVALID", "the worker's model proxy address is not an http or https URL");
-  return { baseUrl: input.baseUrl, runPrice: async () => (await input.source()).runPrice,
+  return { baseUrl: input.baseUrl, runPrice: async () => (await input.source()).runPrice, taskLimit: async () => (await input.source()).taskLimit,
     gatewayPricing: async () => { const answer = await input.source(); return { rateQuote: answer.rateQuote, runPrice: answer.acceptedRunPrice === undefined ? answer.runPrice : { ...answer.acceptedRunPrice, expiresAt: Math.max(answer.acceptedRunPrice.expiresAt, answer.runPrice?.expiresAt ?? 0) } }; }, async apiKey(this: { baseUrl: string; caCertificate?: string }) {
     const answer = await input.source();
     // The runtime binds this method to a fresh request-local proxy object. URL and key are taken from ONE answer,

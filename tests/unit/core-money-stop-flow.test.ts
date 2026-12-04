@@ -264,7 +264,7 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     await requestSpendStop(h.deps, await operationOf(h, run), "task_cap", { spentMicros: 4_980_000, limitMicros: 5_000_000 });
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
     const words = stopWords({ limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 });
-    expect(words).toContain("($4.98 spent of $5.00)");
+    expect(words).toContain("(about $4.98 spent of $5.00)");
     expect(words).toContain("A project admin, or a company owner or admin, can raise it on Spending limits");
     expect(await eventLines(h, run)).toEqual([words]);
     const view = await h.flow.get(h.owner, run.taskId);

@@ -15,10 +15,14 @@ import type { WorkerLogSink } from "./worker-log.js";
 /** A request id as Bedrock and the keyed providers print it. Anything longer or with other characters is not kept. */
 export const MODEL_REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
+/** A model call's note without the output-capped evidence: what a FAILED turn describes (the evidence note is for a call that ended, never for a failure). */
+export type FailureCallNote = Exclude<ModelCallNote, { outcome: "output-capped" }>;
 export type ModelCallNote =
   /** `model` is set only for `ModelNotEnabled`: the name (`claude-opus-5-5`) of the model Rovara asked for (never read from the provider's text), so the owner is told which model to enable. */
   | { outcome: "failed"; class: E2EModelFailureClass; signal: string | null; attempt: number; provider?: ModelProvider; requestId?: string; durationMs?: number; status?: number; chatgpt?: true; model?: string }
   | { outcome: "stopped"; attempt: number; provider?: ModelProvider; durationMs?: number }
+  /** LIMIT-001: the call's answer ended at its output cap, and the task's spending limit (not the model's own maximum) set that cap: `maxTokens` was sent where the call would have had `wantedMaxTokens`. */
+  | { outcome: "output-capped"; attempt: number; maxTokens: number; wantedMaxTokens: number }
   /** Pi scheduled retry `attempt` of `maxAttempts` (both are retries, not model calls) after `delayMs`. */
   | { outcome: "retrying"; attempt: number; maxAttempts: number; delayMs: number }
   /** Pi's retries ended: `success` says whether the retried call worked. `cancelled` is set when a cancel or the planning deadline ended a retry wait (Pi's own "Retry cancelled"). */
@@ -29,6 +33,8 @@ export type ModelCallNote =
 export type ModelCallExpiry = "deadline" | "stall";
 
 export interface ModelCallNotePayload { modelCall: ModelCallNote }
+/** The note a failed turn describes: the payload's, unless it is the output-capped evidence (which a call that ended normally carries, never a failure). */
+export const failureNoteOf = (payload: ModelCallNotePayload | undefined): FailureCallNote | undefined => payload?.modelCall.outcome === "output-capped" ? undefined : payload?.modelCall;
 
 export interface HeartbeatNote {
   phase: "model";
@@ -43,6 +49,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => value !==
 const wholeNumber = (value: unknown, max: number): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max ? Math.round(value) : undefined;
 const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_OUTPUT_TOKENS = 10_000_000;
 const MAX_ATTEMPT = 1_000;
 
 function providerOf(value: unknown): ModelProvider | undefined {
@@ -138,6 +145,14 @@ function fixedSentenceFailure(message: Record<string, unknown>, attempt: number,
   return undefined;
 }
 
+/** LIMIT-001: a call that ended at the output cap the task's limit set (the runtime marks the message), as a note; a call cut at the model's own maximum is no note. */
+function outputCappedNote(message: Record<string, unknown>, attempt: number): ModelCallNotePayload | undefined {
+  if (message.stopReason !== "length") return undefined;
+  const capped = isRecord(message.outputCappedByLimit) ? message.outputCappedByLimit : undefined;
+  const sent = wholeNumber(capped?.maxTokens, MAX_OUTPUT_TOKENS), wanted = wholeNumber(capped?.wantedMaxTokens, MAX_OUTPUT_TOKENS);
+  return sent === undefined || wanted === undefined || sent >= wanted ? undefined : { modelCall: { outcome: "output-capped", attempt, maxTokens: sent, wantedMaxTokens: wanted } };
+}
+
 /**
  * `event` (a Pi session event) as a model-call note, or `undefined` when it is not one. `attempt` is the model call this event belongs to (1 for the first), which the
  * monitor counts. It reads only fixed fields: a `message_end`'s role, stop reason, provider, duration and diagnostic tokens, and a retry event's numbers. It never reads
@@ -154,7 +169,7 @@ export function sanitizeModelCallEvent(event: unknown, attempt = 1): ModelCallNo
     if (message.stopReason === "aborted") {
       return { modelCall: { outcome: "stopped", attempt: at, ...(provider === undefined ? {} : { provider }), ...(durationMs === undefined ? {} : { durationMs }) } };
     }
-    if (message.stopReason !== "error") return undefined;
+    if (message.stopReason !== "error") return outputCappedNote(message, at);
     const facts: { signal?: string; status?: number; requestId?: string; classifyStatus?: number; chatgpt?: true } = failureFacts(message);
     const fixed = fixedSentenceFailure(message, at, provider, durationMs);
     if (fixed !== undefined) return fixed;
@@ -205,6 +220,7 @@ export function sanitizeModelCallEvent(event: unknown, attempt = 1): ModelCallNo
  */
 export function describeModelCallNote(note: ModelCallNote): string {
   switch (note.outcome) {
+    case "output-capped": return `the model's answer was cut at the task's spending limit: ${note.maxTokens} of ${note.wantedMaxTokens} tokens`;
     case "failed":
       return `the model call failed: ${note.class}${note.signal === null ? "" : ` ${note.signal}`}${note.status === undefined ? "" : ` HTTP ${note.status}`}${note.requestId === undefined ? "" : ` request ${note.requestId}`} attempt ${note.attempt}`;
     case "stopped": return `the model call was stopped: attempt ${note.attempt}`;
@@ -406,7 +422,7 @@ const LOG_REFUSED_MAX = 10;
  */
 export function logModelCallNote(sink: WorkerLogSink, operationId: string, note: ModelCallNote): void {
   const event = {
-    failed: "model.attempt_failed", stopped: "model.attempt_stopped", retrying: "model.retry_scheduled", "retry-finished": "model.retry_finished",
+    failed: "model.attempt_failed", stopped: "model.attempt_stopped", "output-capped": "model.output_capped", retrying: "model.retry_scheduled", "retry-finished": "model.retry_finished",
     deadline: "planning.deadline", stalled: "planning.stalled",
   }[note.outcome];
   writeLine(sink, note.outcome === "failed" || note.outcome === "deadline" || note.outcome === "stalled" ? "error" : "info", { event, invocationId: operationId, ...note });
