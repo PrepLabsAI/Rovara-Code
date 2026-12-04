@@ -246,7 +246,8 @@ export function verificationExtension(options: VerificationOptions): InlineExten
             return { entries: [...event.entries, step.turn], continue: true };
           }
           newTests = step.newTests;
-          if (step.unverified === undefined) mutationRound = { candidate: candidateBefore, timeLeftMs: Math.max(0, budgetMs - (Date.now() - started)) };
+          // An unverified step reports a status that is not "verified", which mutationTurn answers with the plain `{}`: no branch is needed here.
+          mutationRound = { candidate: candidateBefore, timeLeftMs: Math.max(0, budgetMs - (Date.now() - started)) };
           return report(step.unverified === undefined ? roundReport() : unverified(step.unverified, claim, { source: plan.source, checks: entries }));
         } catch (error) {
           options.onCandidateDrift?.();
