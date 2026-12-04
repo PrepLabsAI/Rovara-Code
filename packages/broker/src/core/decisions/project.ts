@@ -206,8 +206,11 @@ const SETUP_ASK_NEED_WORDS: Record<SessionAskNeed, string> = { token: "A package
 const OPEN_ONLY_LABEL: Partial<Record<DecisionKind, string>> = { second_review_notice: "Open the settings", setup_host: "Open the setup", setup_ask: "Open the environment" };
 
 const usd = (value: number): string => `$${value.toFixed(2)}`;
-/** "3 files", or "No files named yet" for none: a design that names no file is not read as one that changes none. */
-const filesNamedWords = (count: number): string => (count === 0 ? "No files named yet" : plural(count, "file", "files"));
+/**
+ * The design card's "Files named" row: "3 files" when the design names some, and no row at all when it names none. A design that names no file says nothing about which files change, so a row reading "No files named yet"
+ * (or "0 files") only looks like a gap in the design and tells the person nothing; the coding plan that follows lists the files it changes.
+ */
+const filesNamedChips = (count: number): EvidenceChip[] => (count === 0 ? [] : [chip("other", "Files named", plural(count, "file", "files"), "unknown")]);
 const plural = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
 const chip = (kind: EvidenceChip["kind"], label: string, value: string, state: EvidenceChip["state"]): EvidenceChip => ({ kind, label: plainLine(label, 60), value: plainLine(value, 80), state });
 
@@ -311,7 +314,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
       return { question: "Approve these requirements?", next: "Rovara moves on to the design.", evidence: [chip("other", "Requirements", plural(item.claims, "claim", "claims"), "unknown")], why: "Requirements are the cheapest place to catch a wrong turn." };
     case "approve_design": {
       const review = item.review;
-      if (review === undefined) return { question: "Approve this design?", next: "Rovara writes the coding plan from it.", evidence: [chip("other", "Files named", filesNamedWords(item.files.length), "unknown")], why: "The design fixes the approach before any code is written." };
+      if (review === undefined) return { question: "Approve this design?", next: "Rovara writes the coding plan from it.", evidence: filesNamedChips(item.files.length), why: "The design fixes the approach before any code is written." };
       const coverage = reviewCoverage(review.reviewers);
       return {
         question: "Approve this design?",
@@ -321,7 +324,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
           chip("review", "Open blockers", String(review.blockers.length), review.blockers.length === 0 ? "good" : "bad"),
           chip("review", "Disagreements", String(review.disagreements.length), review.disagreements.length === 0 ? "good" : "warning"),
           ...(item.revealMoney !== true || review.costUsd === undefined ? [] : [chip("cost", "Cost", usd(review.costUsd), "unknown")]),
-          chip("other", "Files named", filesNamedWords(item.files.length), "unknown"),
+          ...filesNamedChips(item.files.length),
         ],
         why: review.blockers.length > 0 ? "A blocker is still open: approving needs a one-line reason." : coverage === "all" ? "Fresh-context reviewers read it and no blocker is open." : "Design review did not fully run: look before you approve.",
       };

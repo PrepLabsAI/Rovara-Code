@@ -261,7 +261,7 @@ describe("a dry run on the unchanged code", () => {
     process.env.AWS_SECRET_ACCESS_KEY = PASSWORD;
     process.env.AGENTX_CALLBACK_TOKEN = PASSWORD;
     try {
-      const { report, observed } = await dryRun([OK()]);
+      const { report, observed, ws } = await dryRun([OK()]);
       expect(classes(report)).toEqual(["passed"]);
       const run = observed.calls.find((call) => call[0] === "run")!;
       const flat = run.join("\n");
@@ -274,13 +274,29 @@ describe("a dry run on the unchanged code", () => {
       expect(run).toEqual(expect.arrayContaining(["--memory", "--pids-limit", "--cpus"]));
       // The only variables set are blanked proxies, HOME and CI.
       const names = run.flatMap((arg, index) => (run[index - 1] === "-e" ? [arg.split("=")[0]!] : []));
-      expect(new Set(names)).toEqual(new Set(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_OPTIONS", "HOME", "CI"]));
+      expect(new Set(names)).toEqual(new Set(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_OPTIONS", "HOME", "CI", "ROVARA_BASE_SHA"]));
+      expect(run).toContain(`ROVARA_BASE_SHA=${ws.baseSha}`);
       expect(run.some((arg) => arg.startsWith("rovara.run=pdr-"))).toBe(true);
       expect(run).toContain("executor:test");
     } finally {
       delete process.env.AWS_SECRET_ACCESS_KEY;
       delete process.env.AGENTX_CALLBACK_TOKEN;
     }
+  });
+
+  it("gives a check that names the task's base commit the base: the variable in its arguments is the commit the task started from (and a check that does not name it is unchanged)", async () => {
+    const { report, observed, ws } = await dryRun([
+      program("test", ["$ROVARA_BASE_SHA", "=", "PLACEHOLDER"]),
+      program("test", ["-f", "keep.txt"]),
+    ]);
+    expect(classes(report)).toEqual(["failed", "passed"]);
+    const runs = observed.calls.filter((call) => call[0] === "run");
+    const tail = (run: string[]) => run.slice(run.indexOf("--entrypoint") + 3);
+    expect(tail(runs[0]!)).toEqual([ws.baseSha, "=", "PLACEHOLDER"]);
+    expect(tail(runs[1]!)).toEqual(["-f", "keep.txt"]);
+    // On the unchanged code the very commit the check is told is the one the sandbox holds.
+    const equal = await dryRun([program("test", ["$ROVARA_BASE_SHA", "=", "$ROVARA_BASE_SHA"])]);
+    expect(classes(equal.report)).toEqual(["passed"]);
   });
 
   it("removes its folder when it is done", async () => {

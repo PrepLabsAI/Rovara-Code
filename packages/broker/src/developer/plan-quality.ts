@@ -1,5 +1,5 @@
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, notChangingReference, planQualityFinding, planQualityTargetReason,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, hasShaLiteral, notChangingReference, planQualityFinding, planQualityTargetReason,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { planFullCharacters } from "./plan-one-screen.js";
@@ -263,6 +263,17 @@ function worktreeStateLints(commands: readonly SimpleCommand[]): PlanQualityLint
   return found ? ["git-worktree-state"] : [];
 }
 
+/**
+ * Whether a check types a 40-character commit id into a git command (as the command's own arguments, in a shell script's `git ...` command, or in the `git ...` text of a script a runner is given). The plan cannot know
+ * the task's base commit, so a typed id is a guess; the check names the base with `$ROVARA_BASE_SHA` instead. A 40-character id in a command that is not git (a pinned dependency checked with grep) is not this.
+ */
+function baseShaLiteralLints(commands: readonly SimpleCommand[]): PlanQualityLint[] {
+  const typed = commands.some((item) =>
+    ((item.executable === "git" || item.executable.startsWith("git ")) && item.args.some(hasShaLiteral))
+    || item.args.some((arg) => [...arg.matchAll(SCRIPT_RUNNERS.has(item.executable) ? GIT_TEXT : GIT_SUBSTITUTION_TEXT)].some((match) => hasShaLiteral(match[1]!))));
+  return typed ? ["base-sha-literal"] : [];
+}
+
 /** A quote in code style: a double quote, a backtick, or a single quote that is not between two letters (so "we'll" and "don't" are prose, `('id')` is code). */
 const hasQuote = (text: string): boolean => /["`]|(?<![\p{L}])'|'(?![\p{L}])/u.test(text);
 
@@ -275,7 +286,7 @@ function lintOf(check: WorkflowCheck, wording: string): PlanQualityLint | undefi
   if (builtinFileCheckOf(check.command) !== undefined) return undefined;
   const commands = simpleCommands(check.command);
   // `wc -l` counts newline characters: on a file a last line without a newline is not counted.
-  const found = new Set<PlanQualityLint>([...lineCountLints(commands), ...worktreeStateLints(commands), ...scriptEscapedQuoteLints(commands), ...scriptSplitArgumentLints(commands)]);
+  const found = new Set<PlanQualityLint>([...lineCountLints(commands), ...worktreeStateLints(commands), ...baseShaLiteralLints(commands), ...scriptEscapedQuoteLints(commands), ...scriptSplitArgumentLints(commands)]);
   const absence = ABSENCE_WORDS.test(wording);
   for (const item of commands.filter((entry) => GREPS.has(entry.executable) || entry.executable === "git grep")) {
     const { letters, patterns } = grepShape(item.args);

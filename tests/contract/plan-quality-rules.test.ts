@@ -479,7 +479,10 @@ describe("fix round 1: a waived check list is shown, and only coding plans are j
   });
 });
 
+/** A made-up commit id, as a planner types one. */
 const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
+/** How a check names the task's base commit: Rovara fills it in when it runs the check. */
+const BASE = "$ROVARA_BASE_SHA";
 
 describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which AgentX has committed before the checks run", () => {
   const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "only README.md changed", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint");
@@ -500,20 +503,49 @@ describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which Agen
   });
 
   it("accepts a diff against a base commit or range, and git read of a committed state", () => {
-    expect(lint("git", ["diff", "--name-only", BASE_SHA, "HEAD"])).toEqual([]);
-    expect(lint("git", ["diff", "--name-only", `${BASE_SHA}..HEAD`])).toEqual([]);
-    expect(lint("git", ["diff", "--name-only", `${BASE_SHA}...HEAD`])).toEqual([]);
-    expect(lint("git", ["diff", "--quiet", BASE_SHA, "--", "src"])).toEqual([]);
-    expect(lint("sh", ["-c", `test "$(git diff --name-only ${BASE_SHA} HEAD)" = README.md`])).toEqual([]);
-    expect(lint("awk", [`BEGIN{c=0; while(("git diff --name-only ${BASE_SHA} HEAD" | getline l)>0) c++; exit c==1?0:1}`])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", BASE, "HEAD"])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", `${BASE}..HEAD`])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", `${BASE}...HEAD`])).toEqual([]);
+    expect(lint("git", ["diff", "--quiet", BASE, "--", "src"])).toEqual([]);
+    expect(lint("sh", ["-c", `test "$(git diff --name-only ${BASE} HEAD)" = README.md`])).toEqual([]);
+    expect(lint("awk", [`BEGIN{c=0; while(("git diff --name-only ${BASE} HEAD" | getline l)>0) c++; exit c==1?0:1}`])).toEqual([]);
     expect(lint("git", ["log", "--oneline"])).toEqual([]);
     expect(lint("grep", ["-q", "git status", "README.md"])).not.toMatchObject([{ lint: "git-worktree-state" }]);
+  });
+
+  it("refuses a 40-character commit id typed into a git check, in every form a check can carry one, and points to the variable", () => {
+    const flagged = [
+      lint("git", ["diff", "--quiet", BASE_SHA, "HEAD", "--", ".", ":(exclude)README.md"]),
+      lint("git", ["diff", "--name-only", `${BASE_SHA}..HEAD`]),
+      lint("git", ["-C", "repo", "diff", "--name-only", BASE_SHA, "HEAD"]),
+      lint("sh", ["-c", `test "$(git diff --name-only ${BASE_SHA} HEAD)" = README.md`]),
+      lint("sh", ["-c", `git diff --name-only ${BASE_SHA} HEAD | wc -l | grep -qx 1`]),
+      lint("awk", [`BEGIN{c=0; while(("git diff --name-only ${BASE_SHA} HEAD" | getline l)>0) c++; exit c==1?0:1}`]),
+    ];
+    for (const findings of flagged) expect(findings).toMatchObject([{ lint: "base-sha-literal" }]);
+    const [finding] = flagged[0]!;
+    expect(finding?.plannerLine).toContain("$ROVARA_BASE_SHA");
+    expect(finding?.plannerLine).toContain("typed id is a guess");
+    expect(finding?.plannerLine).not.toContain("file-contains");
+    expect(finding?.ownerSentence).toContain("40-character commit id");
+    expect(finding?.revisable).toBe(true);
+  });
+
+  it("accepts the variable in every place the literal was refused, and a 40-character id that is not a git argument", () => {
+    expect(lint("git", ["diff", "--quiet", BASE, "HEAD", "--", ".", ":(exclude)README.md"])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", "${ROVARA_BASE_SHA}..HEAD"])).toEqual([]);
+    expect(lint("sh", ["-c", `test "$(git diff --name-only $ROVARA_BASE_SHA HEAD)" = README.md`])).toEqual([]);
+    // A pinned dependency or action is a 40-character id too, and checking for it is not naming the base.
+    expect(lint("grep", ["-q", `uses: actions/checkout@${BASE_SHA}`, ".github/workflows/ci.yml"])).toEqual([]);
+    // Not a commit id: longer or shorter runs of hex digits.
+    expect(lint("git", ["diff", "--name-only", `${BASE_SHA}0`, "HEAD"])).toEqual([]);
+    expect(lint("git", ["diff", "--name-only", BASE_SHA.slice(0, 12), "HEAD"])).toEqual([]);
   });
 
   it("tells the planner and the owner what is wrong and what to use", () => {
     const [finding] = lint("git", ["status", "--porcelain"]);
     expect(finding?.plannerLine).toContain("base commit");
-    expect(finding?.plannerLine).toContain("git diff --name-only <base sha> HEAD");
+    expect(finding?.plannerLine).toContain("git diff --name-only $ROVARA_BASE_SHA HEAD");
     expect(finding?.ownerSentence).toContain("always looks clean");
   });
 
@@ -537,7 +569,9 @@ describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which Agen
     expect(run("awk", [oldWay])).toBe(1);
     expect(run("awk", [newWay])).toBe(0);
     expect(lint("awk", [oldWay])).toMatchObject([{ lint: "git-worktree-state" }]);
-    expect(lint("awk", [newWay])).toEqual([]);
+    // The real commit id runs, but a plan cannot know it: the plan names the base with the variable, which Rovara fills in.
+    expect(lint("awk", [newWay])).toMatchObject([{ lint: "base-sha-literal" }]);
+    expect(lint("awk", [awkOn("git diff --name-only $ROVARA_BASE_SHA HEAD")])).toEqual([]);
     // A second changed file makes the new-way check fail, as the task asks.
     writeFileSync(join(folder, "app.py"), "print(2)\n");
     git("add", "app.py");
@@ -679,7 +713,7 @@ describe("CHECK-AND-WORDING: a line count must not depend on a trailing newline"
   });
 
   it("does not flag counting the lines another command printed, nor the robust awk form", () => {
-    expect(lint("sh", ["-c", `git diff --name-only ${BASE_SHA} HEAD | wc -l | grep -qx 1`])).toEqual([]);
+    expect(lint("sh", ["-c", `git diff --name-only ${BASE} HEAD | wc -l | grep -qx 1`])).toEqual([]);
     expect(lint("awk", ["END{exit NR==1?0:1}", "notes.txt"])).toEqual([]);
     expect(lint("wc", ["-c", "notes.txt"])).toMatchObject([{ lint: "exit-ignores-match" }]);
   });
