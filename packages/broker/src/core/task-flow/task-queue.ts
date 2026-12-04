@@ -207,15 +207,27 @@ const stopReasonOf = (error: unknown): string => {
 
 type QueueStarter = (deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart }) => Promise<unknown>;
 
-/** Starts one waiting task through the flow's own start; one that can no longer start is stopped with the reason (never left in the line, never spending). */
-async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<void> {
+/** A fault that says nothing about whether the task may start (a store or network fault, a lost race after every try): the task keeps its place in line rather than being stopped for it. */
+const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXError) || error.code === "WORKSPACE_BUSY";
+
+/**
+ * Starts one waiting task through the flow's own start; one that can no longer start is stopped with the reason (never left in the line, never spending). A passing fault leaves it waiting, first in line, for the next place given
+ * back or the next start; false then, so the caller stops for now.
+ */
+async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean> {
   try {
     await start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison } });
     const now = await readTask(deps, task.taskId);
     if (now !== undefined && now.queued === undefined && now.closedAt === undefined) await notify(deps, { kind: "started", task: now });
+    return true;
   } catch (error) {
+    if (isPassingFault(error)) {
+      log(deps, { event: "task_flow.queued_start_deferred", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+      return false;
+    }
     log(deps, { event: "task_flow.queued_start_stopped", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     await endQueued(deps, task, { kind: "stopped", actorId: "queue", reason: stopReasonOf(error) });
+    return true;
   }
 }
 
@@ -236,7 +248,7 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
         await deps.store.delete({ key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId) });
         continue;
       }
-      await startOne(deps, entry, task, task.queued.at, start);
+      if (!(await startOne(deps, entry, task, task.queued.at, start))) return;
     }
   } catch (error) {
     log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });

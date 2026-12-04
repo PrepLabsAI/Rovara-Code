@@ -26,7 +26,7 @@ import { followSession, recordPresence, unfollowSession, viewingNow } from "../.
 import { revisePlanWithLiveMessage } from "../../core/sessions/live-steer-revise.js";
 import { createLocalSessionControl } from "./host.js";
 import { answerUnderstandQuestions } from "./answers.js";
-import { developerTaskView } from "./task-view.js";
+import { developerTaskView, readsOwnQueue } from "./task-view.js";
 import { taskOwnerView } from "../../developer/task-owner-view.js";
 import { relationMay } from "../../developer/role-may.js";
 import { currentPress } from "../../core/task-flow/current-press.js";
@@ -178,7 +178,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
         actions: actionsFor(you, snapshot.actions), ...(await ownerLeft(session, you, task, caller) === undefined ? {} : { ownerLeft: OWNER_LEFT_PROJECT_WORDS }), ...(revealMoney && payer !== undefined ? { chargedTo: chargedToWords(payer.name) } : {}), ...(you.mayAsk && deps.ask !== undefined ? { live: { ask: true } } : {}),
       },
       link: `${deps.origin()}/v1/app/sessions/${session.sessionId}`, bindings: await sessionBindingsOf(store, session.orgId, session.sessionId), legs: session.legs, revision: session.revision, createdAt: session.createdAt, updatedAt: session.updatedAt, endedAt: session.endedAt,
-      body: { kind: "task", task: await developerTaskView(task, await taskViewOf(flow.deps, task), deps.blobs, deps.secondReview?.taskView(task, task.workflow?.candidate?.digest), undefined, revealMoney) },
+      body: { kind: "task", task: await developerTaskView(task, await taskViewOf(flow.deps, task), deps.blobs, deps.secondReview?.taskView(task, task.workflow?.candidate?.digest), undefined, revealMoney, readsOwnQueue(task, caller.principal)) },
     })) as Record<string, unknown>;
   };
 

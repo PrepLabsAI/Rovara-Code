@@ -5,8 +5,10 @@ import { agentXError, change, taskStatusText, type Admission, type AdmissionRequ
 import { SONNET_RATES } from "../support/estimate-stages.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { readTask, taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
+import { developerTaskView, readsOwnQueue } from "../../packages/broker/src/core-host/app/task-view.js";
 import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
+import { startTask } from "../../packages/broker/src/core/task-flow/start.js";
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { QUEUE_PER_PERSON_MAX, listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { standingFactsOf } from "../../packages/broker/src/core/task-view/facts.js";
@@ -270,5 +272,139 @@ describe("a queued task is checked again when it starts", () => {
     await start(h, "waiting");
     await h.flow.close(h.owner, running.task.taskId);
     expect(notices).toEqual(["queued:waiting", "started:waiting"]);
+  });
+});
+
+// Review of PR #1846: the claim under concurrency, the access re-check at start, who may cancel, a passing fault, and the titles ahead as another reader sees them.
+describe("the queue under races and re-checks", () => {
+  const pump = async (h: Harness, task: { charge: unknown }) => { await h.deps.afterPlaceFreed!(task.charge as never); };
+
+  it("two places given back at the same moment start the two oldest once each, never more than the limit", async () => {
+    const h = createHarness({ limits: { member: 2, organization: 9 } });
+    await h.registerProject();
+    const one = await start(h, "one");
+    const two = await start(h, "two");
+    const a = await start(h, "a");
+    const b = await start(h, "b");
+    const c = await start(h, "c");
+    const held = (await readTask(h.deps, one.task.taskId))!;
+    await h.store.transact([
+      { kind: "update", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }, ops: [change.add("count", -2)] },
+      { kind: "delete", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${one.task.taskId}` } },
+      { kind: "delete", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${two.task.taskId}` } },
+    ]);
+    await Promise.all([pump(h, held), pump(h, held), pump(h, held)]);
+    expect((await readTask(h.deps, a.task.taskId))?.queued).toBeUndefined();
+    expect((await readTask(h.deps, b.task.taskId))?.queued).toBeUndefined();
+    expect((await readTask(h.deps, c.task.taskId))?.queued).toBeDefined();
+    expect(await memberCount(h)).toBe(2);
+    expect(await queueLength(h)).toBe(1);
+    for (const id of [a.task.taskId, b.task.taskId]) expect(await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${id}` })).toBeDefined();
+    expect(await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${c.task.taskId}` })).toBeUndefined();
+  });
+
+  it("three queued tasks started at the same moment with two places free: the counter's own condition lets two through, the third stays in line", async () => {
+    const h = createHarness({ limits: { member: 2, organization: 9 } });
+    await h.registerProject();
+    const one = await start(h, "one");
+    const two = await start(h, "two");
+    const waiting = [await start(h, "a"), await start(h, "b"), await start(h, "c")];
+    await h.store.transact([
+      { kind: "update", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }, ops: [change.add("count", -2)] },
+      { kind: "delete", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${one.task.taskId}` } },
+      { kind: "delete", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${two.task.taskId}` } },
+    ]);
+    const entries = await listQueue(h.deps, "local-owner", 50);
+    await Promise.all(entries.map(async (entry) => {
+      const task = (await readTask(h.deps, entry.taskId))!;
+      await startTask(h.deps, entry.caller as never, entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt: task.queued!.at, startComparison: task.startComparison } }).catch(() => undefined);
+    }));
+    const still = (await Promise.all(waiting.map(async (w) => readTask(h.deps, w.task.taskId)))).filter((task) => task?.queued !== undefined);
+    expect(still).toHaveLength(1);
+    expect(await memberCount(h)).toBe(2);
+    expect(await queueLength(h)).toBe(1);
+  });
+
+  it("a cancel racing the start of the same queued task: exactly one of them wins, and nothing is held twice", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 9 } });
+    await h.registerProject();
+    const running = await start(h, "running");
+    const waiting = await start(h, "waiting");
+    const record = (await readTask(h.deps, running.task.taskId))!;
+    await h.store.transact([
+      { kind: "update", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }, ops: [change.add("count", -1)] },
+      { kind: "delete", key: { pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${running.task.taskId}` } },
+    ]);
+    await Promise.all([pump(h, record), h.flow.close(h.owner, waiting.task.taskId).catch(() => undefined)]);
+    const after = (await readTask(h.deps, waiting.task.taskId))!;
+    expect(after.queued).toBeUndefined();
+    expect(await queueLength(h)).toBe(0);
+    // Started (it holds its one place) or cancelled before it started (it holds none); never both, never a place for a closed task.
+    const marker = await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${waiting.task.taskId}` });
+    if (after.queuedFrom === undefined) {
+      expect(after.closedAt).toBeDefined();
+      expect(marker).toBeUndefined();
+      expect(await memberCount(h)).toBe(0);
+    } else {
+      expect(await memberCount(h)).toBe(after.closedAt === undefined ? 1 : 0);
+    }
+  });
+
+  it("is stopped, not started, when the person may no longer start tasks in the project", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 5 } });
+    await h.registerProject();
+    const running = await start(h, "running");
+    const waiting = await start(h, "waiting");
+    const access = h.deps.access;
+    h.deps.access = { ...access, checkStart: async () => ({ allowed: false, code: "FORBIDDEN", message: "you no longer have access to this project" }) };
+    await h.flow.close(h.owner, running.task.taskId);
+    expect((await readTask(h.deps, waiting.task.taskId))?.queueStopped).toBe("you no longer have access to this project");
+    expect(await memberCount(h)).toBe(0);
+  });
+
+  it("keeps its place in line when the start meets a passing fault, and starts at the next place given back", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 5 } });
+    await h.registerProject();
+    const running = await start(h, "running");
+    const waiting = await start(h, "waiting");
+    const projects = h.deps.projects;
+    let fail = true;
+    h.deps.projects = { ...projects, latest: async (name: string) => { if (fail) throw new Error("store throttled"); return projects.latest(name); } };
+    await h.flow.close(h.owner, running.task.taskId);
+    const kept = (await readTask(h.deps, waiting.task.taskId))!;
+    expect(kept.queued).toBeDefined();
+    expect(kept.queueStopped).toBeUndefined();
+    expect(await queueLength(h)).toBe(1);
+    fail = false;
+    await pump(h, kept);
+    expect((await readTask(h.deps, waiting.task.taskId))?.queued).toBeUndefined();
+    expect(await memberCount(h)).toBe(1);
+  });
+
+  it("may not be cancelled through Stop by someone who may only read the task (fixed refusal, still waiting)", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 5 } });
+    await h.registerProject();
+    await start(h, "running");
+    const waiting = await start(h, "waiting");
+    const reader = { ...h.owner, principal: { ...h.owner.principal, personId: "someone-else" }, companyRole: "member" as const };
+    h.deps.access = { ...h.deps.access, canAct: async () => true, ownerActing: async (principal: { personId: string }) => (principal.personId === "local-owner" ? { actorId: "owner" } : undefined) };
+    await expect(stopTaskOnRequest(h.deps, reader, waiting.task.taskId, () => ({ requestId: newRequestId() }))).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect((await readTask(h.deps, waiting.task.taskId))?.queued).toBeDefined();
+    expect(await queueLength(h)).toBe(1);
+  });
+
+  it("names the titles ahead only to the person whose line it is", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 5 } });
+    await h.registerProject();
+    await start(h, "running");
+    await start(h, "private elsewhere");
+    const waiting = await start(h, "waiting");
+    const record = (await readTask(h.deps, waiting.task.taskId))!;
+    const view = await taskViewOf(h.deps, record);
+    expect(view.queue).toEqual({ position: 2, aheadOf: ["private elsewhere"] });
+    const blobs = {} as never;
+    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toEqual({ position: 2, aheadOf: ["private elsewhere"] });
   });
 });
