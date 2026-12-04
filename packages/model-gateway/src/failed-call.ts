@@ -34,6 +34,12 @@ export const FAILED_CALL_OUTPUT_BYTES_PER_TOKEN = 2;
 /** Bytes per output token when the answer is counted from the RAW bytes received (a reader that counts no progress): framing and escapes are in the bytes, and a token is at least a byte, so this never under-counts. */
 export const FAILED_CALL_RECEIVED_BYTES_PER_TOKEN = 1;
 
+/**
+ * RETRY-PARITY-1204: an error answer HEAD (a 429, or any 5xx: 500 to 599) means the provider had not started an answer: no stream, no output, no usage, nothing used. Every route that calls a provider (the agent route on every source, the learning
+ * route, the product route) releases the hold of such an answer (`charged: false`), so a second send of the same request is never counted twice. A stream that breaks AFTER the answer began is not this: it is settled in `settleOnce`.
+ */
+export const errorHeadReleasesHold = (status: number): boolean => status === 429 || (status >= 500 && status <= 599);
+
 export type FailedCallPhase = "before_events" | "before_output" | "after_output";
 /** Who stopped the call: the provider's stream (or connection), WE did (abort, deadline, task ended), or something in the gateway (a scan hit, an unreadable whole answer). */
 export type FailedCallCause = "provider" | "aborted" | "gateway";

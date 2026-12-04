@@ -38,7 +38,7 @@ import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BY
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
-import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
+import { cutCallMicros, errorHeadReleasesHold, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { EstimatedSettlement } from "./meter.js";
 import type { TokenUsage } from "./usage.js";
@@ -316,7 +316,7 @@ function installKeyAgentRoute(deps: GatewayDependencies): GatewayRoute {
     // An error answer head (a 429, or any 5xx: 500 to 599, 529 included) means the provider had not started the answer: no output, no usage, nothing used. It uses the not-sent accounting rule for BOTH input and output, like every other source's error
     // answers (`rovaraProviderFailure`, own Bedrock, own OpenAI and OpenRouter keys, an endpoint), so the hold is released and a second send of the same request cannot be counted twice (RETRY-PARITY-1204; before it, only 429 and 529 were free).
     // A 4xx other than 401, 403 and 429 keeps its earlier accounting; a stream that broke AFTER the answer began is settled in `settleOnce`, never here.
-    providerFailure: (status) => ({ charged: !(status === 429 || (status >= 500 && status <= 599)), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } }),
+    providerFailure: (status) => ({ charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } }),
   };
 }
 /**

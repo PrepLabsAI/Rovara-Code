@@ -289,17 +289,17 @@ describe("Bedrock product route: Bedrock's errors", () => {
     const limited = await gateway({ transport: failing(429, "ThrottlingException") });
     expect((await call(limited, url(CLAUDE, "converse"))).headers["retry-after"]).toBe("5");
   });
-  it("a timeout or a server error after the send is charged at the hold, as for every provider; an overload says so", async () => {
-    for (const [status, type] of [[408, "ModelTimeoutException"], [500, "InternalServerException"], [424, "ModelErrorException"]] as const) {
+  it("a timeout (408) or a failed dependency (424) keeps the hold; any 5xx is free (RETRY-PARITY-1204), and an overload says so", async () => {
+    for (const [status, type, charged] of [[408, "ModelTimeoutException", true], [500, "InternalServerException", false], [502, "BadGatewayException", false], [424, "ModelErrorException", true]] as const) {
       const g = await gateway({ transport: failing(status, type) });
       const sink = await call(g, url(CLAUDE, "converse"));
       expect(sink.status, String(status)).toBe(502); expect(err(sink).error.type).toBe("provider_error");
-      expect((await spent(g))[0]).toBeGreaterThan(0);
+      expect(((await spent(g))[0] ?? 0) > 0, String(status)).toBe(charged);
     }
     const g = await gateway({ transport: failing(503, "ServiceUnavailableException") });
     const sink = await call(g, url(CLAUDE, "converse"));
     expect(sink.status).toBe(503); expect(err(sink).error.type).toBe("provider_overloaded");
-    expect((await spent(g))[0]).toBeGreaterThan(0);
+    expect(await spent(g)).toEqual([0, 0, 0]); expect(await held(g)).toEqual([0, 0, 0]);
   });
   it("a role refused by STS or a session outage is free: refused marks Settings, an outage is 503; nothing is sent", async () => {
     const refused = await gateway();

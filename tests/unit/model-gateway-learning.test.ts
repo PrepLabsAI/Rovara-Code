@@ -252,13 +252,18 @@ describe("learning class: the customer's own key", () => {
     }
   });
 
-  it("other provider failures keep the agent route's rule (429/529 free, the rest charged)", async () => {
+  it("other provider failures keep the agent route's rule (RETRY-PARITY-1204: a 429 and any 5xx free, the rest charged)", async () => {
     const g429 = learningGateway({ transport: async () => ({ status: 529, body: (async function* () { /* empty */ })() }) });
     expect(error(await learn(g429.deps)).type).toBe("provider_error");
     expect((await row(g429.learningMeter, "company", learningScope()))!.spentMicros).toBe(0);
-    const g500 = learningGateway({ transport: async () => ({ status: 500, body: (async function* () { /* empty */ })() }) });
-    await learn(g500.deps);
-    expect((await row(g500.learningMeter, "company", learningScope()))!.spentMicros).toBeGreaterThan(0);
+    for (const status of [500, 502, 503, 504]) {
+      const g5xx = learningGateway({ transport: async () => ({ status, body: (async function* () { /* empty */ })() }) });
+      await learn(g5xx.deps);
+      expect(await row(g5xx.learningMeter, "company", learningScope()), String(status)).toMatchObject({ committed: 0, spentMicros: 0, reservedMicros: 0 });
+    }
+    const g408 = learningGateway({ transport: async () => ({ status: 408, body: (async function* () { /* empty */ })() }) });
+    await learn(g408.deps);
+    expect((await row(g408.learningMeter, "company", learningScope()))!.spentMicros).toBeGreaterThan(0);
   });
 });
 

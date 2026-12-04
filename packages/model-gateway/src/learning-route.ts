@@ -33,6 +33,7 @@ import { rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
 import { guardVertex, parseVertexPath, type VertexTarget } from "./product-vertex.js";
+import { errorHeadReleasesHold } from "./failed-call.js";
 import type { GatewayRoute, RouteCall, RouteRefusal } from "./server.js";
 import { randomUUID } from "node:crypto";
 import { UsageCollector } from "./usage.js";
@@ -329,8 +330,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
             // Any other 400, 404 (unknown model) or 422 is rejected before any generation (as on the product route): nothing was spent.
             if (status === 400 || status === 404 || status === 422) return { charged: false, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
           }
-          // Otherwise (this route is never sent again, so nothing is counted twice): 429/529 explicit rejections are free, the rest keep the hold. The agent route also frees every 5xx (RETRY-PARITY-1204); this route keeps its own rule.
-          return { charged: !(status === 429 || status === 529), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
+          // Otherwise the agent route's rule (RETRY-PARITY-1204): a 429 or any 5xx has no output and is free (the hold is released); the rest keep the hold.
+          return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
         },
         ...(provider === "vertex" ? { alsoPricedAs: (model: string) => [{ provider: "vertex", model }, { provider: "vertex", model: `vertex_ai/${model}` }] } : {}),
       };

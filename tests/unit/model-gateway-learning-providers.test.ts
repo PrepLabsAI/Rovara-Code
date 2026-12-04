@@ -151,11 +151,16 @@ describe("learning providers: one route, the company's own key per provider", ()
       }
     });
 
-    it(`${provider}: 429 is free and any other failure keeps the hold`, async () => {
+    it(`${provider}: a 429 and any 5xx are free (RETRY-PARITY-1204); another failure keeps the hold`, async () => {
       const free = gateway({ transports: { [provider]: async () => ({ status: 429, body: (async function* () { /* empty */ })() }) } });
       await learn(free.deps, path, body);
       expect((await row(free.learningMeter, "company"))!.spentMicros).toBe(0);
-      const charged = gateway({ transports: { [provider]: async () => ({ status: 500, body: (async function* () { /* empty */ })() }) } });
+      for (const status of [500, 502, 503, 504, 529]) {
+        const released = gateway({ transports: { [provider]: async () => ({ status, body: (async function* () { /* empty */ })() }) } });
+        await learn(released.deps, path, body);
+        expect(await row(released.learningMeter, "company"), String(status)).toMatchObject({ committed: 0, spentMicros: 0, reservedMicros: 0 });
+      }
+      const charged = gateway({ transports: { [provider]: async () => ({ status: 408, body: (async function* () { /* empty */ })() }) } });
       await learn(charged.deps, path, body);
       expect((await row(charged.learningMeter, "company"))!.spentMicros).toBeGreaterThan(0);
     });
@@ -243,14 +248,14 @@ describe("learning providers: one route, the company's own key per provider", ()
       expect((await learn(g.deps, GEMINI_PATH, geminiBody)).status).toBe(502);
       expect((await row(g.learningMeter, "company"))!.spentMicros).toBe(0);
     });
-    it("golden: Anthropic keeps its rule (a 400 is charged); a 5xx on every provider is charged", async () => {
+    it("golden: Anthropic keeps its rule (a 400 is charged); a 5xx on every provider is free", async () => {
       const a = gateway({ transports: { anthropic: failing(400) } });
       await learn(a.deps, LEARNING_PATH, { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hi" }], max_tokens: 10, stream: true });
       expect((await row(a.learningMeter, "company"))!.spentMicros).toBeGreaterThan(0);
       for (const [provider, path, body] of CASES) {
         const g = gateway({ transports: { [provider]: failing(500) } });
         await learn(g.deps, path, body);
-        expect((await row(g.learningMeter, "company"))!.spentMicros, provider).toBeGreaterThan(0);
+        expect((await row(g.learningMeter, "company"))!.spentMicros, provider).toBe(0);
       }
     });
   });
