@@ -1,5 +1,5 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { LockfileRegenerationEntry, PreviewV2 } from "@agentx/contracts";
+import type { EvidencePack, LockfileRegenerationEntry, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
@@ -413,6 +413,11 @@ export interface TaskFlowDeps {
    * a fault or a slow store changes nothing about the task. Absent: no evidence is kept.
    */
   keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[] }) => Promise<unknown>;
+  /**
+   * Plan-checked test changes: the evidence pack kept for a task's code (its tests' ids before and after), read right after `keepEvidence`. A test that ran before and is not in the new report is a change to an existing test. Informational:
+   * a fault or an absent pack leaves the judgement to the diff alone. Absent: no pack is read.
+   */
+  evidencePackOf?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
   /**
    * TE-C6 (behind `ROVARA_FLAKY_RERUN`): the failed checks of a run that may be recorded as passed because every test that failed in them passed on the worker's one rerun, with those tests' ids, and the base's flaky set
    * (undefined when it is not known: then no test is flaky on the base). Read BEFORE the verification is recorded; a fault, a missing answer or an empty one changes nothing (the check stays failed). Absent: nothing is excused.

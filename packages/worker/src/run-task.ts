@@ -2,7 +2,7 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, promptLocationsOf, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -152,6 +152,8 @@ export interface TaskInvocationResult {
   workflowBaselineSource?: BaselineSourceExport;
   /** Repository identities captured when the final successful check round ended. */
   workflowCheckCandidateRepositories?: Array<{ repositoryId: string; commitSha: string; treeSha: string }>;
+  /** Plan-checked test changes: the coder's stated reasons for existing test changes (see `statedReasonsOf`); present only when it gave some. */
+  testChangeReasons?: StatedTestChangeReason[];
   workflowReviews?: WorkflowReviewReport[];
   /** SR-1: the second reviewer's outcome, beside `workflowReviews` and never inside it. Present exactly when the invocation asked for a second reviewer. */
   workflowSecondReview?: SecondReviewResult;
@@ -1545,7 +1547,7 @@ async function runTask(
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents,
+        workflowDependencyProgressEvents, testChangeReasons: statedReasonsOf(finalText),
       });
       outcome = "SUCCEEDED";
       }
@@ -2276,6 +2278,9 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
   return { conversationId, reopened: registered !== undefined, workflowMode: "REVIEW", workflowCandidateRepositories: beforeReview.repositories, workflowReviews: reports, ...(secondReview === undefined ? {} : { workflowSecondReview: secondReview }), ...(specReviewResult === undefined ? {} : { specReview: specReviewResult }) };
 }
 
+/** The coder's stated test-change reasons as a result field: absent when it gave none. */
+const reasonsField = (reasons: readonly StatedTestChangeReason[]): { testChangeReasons?: StatedTestChangeReason[] } => (reasons.length === 0 ? {} : { testChangeReasons: [...reasons] });
+
 /** #1303: what the IMPLEMENT ending reads from the run around it. The checks' candidate can still change while checks run: `readReportedChecksCandidate`, never a copy. */
 interface FinishImplementContext extends FinishContext {
   readReportedChecksCandidate: () => CandidateRepository[] | undefined;
@@ -2289,6 +2294,8 @@ interface FinishImplementContext extends FinishContext {
   findings: RunFindings;
   workflowDependencies: TaskRunInvocation["payload"]["workflowDependencies"];
   workflowDependencyProgressEvents: readonly WorkItemProgressV1[];
+  /** Plan-checked test changes: why the coder said each existing test change follows from the request (`Test change reason: <test> :: <why>` lines of its final message). Untrusted; the broker reads them again. */
+  testChangeReasons: readonly StatedTestChangeReason[];
 }
 
 /**
@@ -2299,7 +2306,7 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, testChangeReasons,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2391,6 +2398,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowCandidateRepositories === undefined ? {} : { workflowCandidateRepositories }),
     ...(workflowDependenciesResult === undefined ? {} : { workflowDependenciesResult }),
     ...(workflowCandidateRepositories === undefined || checksCandidateAtResult === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtResult }),
+    ...reasonsField(testChangeReasons),
   });
   const checksCandidateAtReturn = readReportedChecksCandidate();
   return {
@@ -2401,6 +2409,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
     ...(workflowBaselineSource === undefined ? {} : { workflowBaselineSource }),
     ...(workflowDependenciesResult === undefined ? {} : { workflowDependenciesResult }),
     ...(workflowCandidateRepositories === undefined || checksCandidateAtReturn === undefined ? {} : { workflowCheckCandidateRepositories: checksCandidateAtReturn }),
+    ...reasonsField(testChangeReasons),
   };
 }
 

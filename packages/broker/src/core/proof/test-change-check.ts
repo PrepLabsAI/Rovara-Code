@@ -1,0 +1,333 @@
+// Plan-checked changes to EXISTING tests (owner design 2026-12-03). No pause for a person anywhere: the plan names the tests it expects to change, the finished build is checked against that list, a change the plan did
+// not name gets ONE extra builder turn with the exact facts, and what is still unplanned after that turn is put to the code reviewer as a yes or no, whose "no" is an ordinary blocking finding.
+//
+//   a. planned (same test, same kind of change)  -> allowed; listed on the pull request and the task with the plan's reason ("Tests changed as planned").
+//   b. not planned                               -> one extra turn for the coder: restore the test and fix the code, or state why the request needs the change.
+//   c. still not planned after that turn         -> the reviewer is asked "does this test change follow from the request? yes or no, and why". No is blocking (the normal send-back loop); yes is allowed and
+//                                                   highlighted on the pull request ("Tests changed without a plan entry (reviewer accepted)").
+//   Rules: updating what a test expects is normal; removing a test is accepted only because the feature or behaviour is removed; a skip always needs a stated reason AND the reviewer's yes (a skip with no stated
+//   reason is never allowed, and the reviewer cannot rescue it); with no approved plan (Quick) the request's own words stand in for the plan's list.
+//
+// Stack-generic: the only inputs are the diff's per-file facts the broker already reads (`ChangedFileEntry`), the test ids the evidence pack compares before and after (`absentOnNew`), the plan's list and the reviewer's words.
+// A test is a path or an id exactly as those name it; nothing here parses a language. Pure: no clock, no store, no model.
+import {
+  TEST_CHANGE_NO_PREFIX, TEST_CHANGE_SEPARATOR, TEST_CHANGE_YES_PREFIX, WORKFLOW_TEST_CHANGES_MAX, parseTestChangeLine,
+  type StatedTestChangeReason, type AcceptedTestChange, type ExpectedTestChange, type PlannedTestChange, type TestChangeKind, type UnplannedTestChange, type WorkflowTestChanges,
+} from "@agentx/contracts";
+import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+
+/** One change to an existing test the diff or the test report shows: the test (a path or an id) and what happened to it. */
+export interface ObservedTestChange { test: string; change: TestChangeKind }
+
+const cap = <T>(values: readonly T[]): T[] => values.slice(0, WORKFLOW_TEST_CHANGES_MAX);
+const oneLine = (value: string, max: number): string => value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max);
+
+// ---- what the diff and the test report show
+
+/**
+ * The changes to EXISTING tests the diff and the evidence pack show, each once. A test file the change only adds to is a new test, not a change to an existing one, and is not listed.
+ * - a test file that is deleted, moved out of the test paths, or only loses lines: `remove` (its path);
+ * - a test file in which a line the change adds skips a test: `skip` (its path; the stronger kind stands for the file);
+ * - any other test file that has lines changed or taken out, or is renamed: `update` (its path, or its old path for a rename);
+ * - a test id that ran on the original code and is not in the new report (`absentOnNew`): `remove` (the id).
+ */
+export function observedTestChanges(files: readonly ChangedFileEntry[], absentOnNew: readonly string[] = []): ObservedTestChange[] {
+  const seen = new Set<string>();
+  const out: ObservedTestChange[] = [];
+  const add = (test: string, change: TestChangeKind): void => {
+    const name = oneLine(test, 300);
+    const key = `${change}\u0000${normalize(name)}`;
+    if (name === "" || seen.has(key)) return;
+    seen.add(key);
+    out.push({ test: name, change });
+  };
+  for (const file of files) {
+    const wasTest = file.renamedFrom !== undefined && isTestPath(file.renamedFrom);
+    if (!isTestPath(file.path) && !wasTest) continue;
+    const name = wasTest ? file.renamedFrom! : file.path;
+    if (file.testsSkipped === true) add(name, "skip");
+    else if (file.testsRemoved === true && (file.added ?? 0) === 0) add(name, "remove");
+    else if (file.testsRemoved === true || (file.removed ?? 0) > 0 || file.renamedFrom !== undefined) add(name, "update");
+  }
+  for (const id of absentOnNew) add(id, "remove");
+  return cap(out);
+}
+
+// ---- matching a change to a plan entry
+
+/** A name as compared: slashes forward, no leading `./`, blanks folded. */
+const normalize = (value: string): string => value.trim().replace(/\\/gu, "/").replace(/^\.\//u, "").replace(/\s+/gu, " ");
+/** The characters at which a test name is read as breaking into parts: a path's `/`, a test id's `::`, `#`, `.`, ` > `, ` › `, `@`, brackets and blanks. */
+const BOUNDARY = /[/:#.>›@()[\]\s]/u;
+/** A name shorter than this never matches by being part of a longer one (it would match nearly everything). */
+const PART_MIN = 3;
+
+const startsWithPart = (long: string, short: string): boolean => long.startsWith(short) && (short.endsWith("/") || BOUNDARY.test(long.charAt(short.length)));
+const endsWithPart = (long: string, short: string): boolean => long.endsWith(short) && BOUNDARY.test(long.charAt(long.length - short.length - 1));
+
+/**
+ * Whether two test names are the same test: equal, or one is the other with more on the end (a file and a test in it) or at the front, cut at a place where a name breaks into parts. The shorter must be
+ * at least three characters, so a bare "a" never names every test. A folder ending in `/` names every test below it. Case matters.
+ */
+export function sameTest(left: string, right: string): boolean {
+  const a = normalize(left);
+  const b = normalize(right);
+  if (a === "" || b === "") return false;
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length < PART_MIN) return false;
+  return startsWithPart(long, short) || endsWithPart(long, short);
+}
+
+/**
+ * Whether a plan entry's kind of change covers what the diff shows. Update covers only an update; skip only a skip; remove covers a removal and an update (taking one test out of a file that also has other lines changed
+ * reads as an update of the file). Nothing else is excused: an update entry never covers a removal or a skip.
+ */
+export function kindCovers(entry: TestChangeKind, observed: TestChangeKind): boolean {
+  return entry === observed || (entry === "remove" && observed === "update");
+}
+
+/** The plan entry that covers an observed change: the same test and a covering kind. The first such entry in the plan's order. */
+export function entryFor(expected: readonly ExpectedTestChange[], observed: ObservedTestChange): ExpectedTestChange | undefined {
+  return expected.find((entry) => kindCovers(entry.change, observed.change) && sameTest(entry.test, observed.test));
+}
+
+export interface TestChangeJudgement {
+  /** Observed changes a plan entry covers, each with that entry's reason. */
+  planned: PlannedTestChange[];
+  /** Observed changes no plan entry covers. */
+  unplanned: ObservedTestChange[];
+  /** Observed skips a plan entry covers: they still need the reviewer's yes, with the plan's reason as the stated one. */
+  plannedSkips: UnplannedTestChange[];
+}
+
+/** Sorts the observed changes into the ones the plan covers and the ones it does not. With no plan entries (Quick, or a plan that expects none) every change is unplanned. */
+export function judgeTestChanges(expected: readonly ExpectedTestChange[], observed: readonly ObservedTestChange[]): TestChangeJudgement {
+  const planned: PlannedTestChange[] = [];
+  const unplanned: ObservedTestChange[] = [];
+  const plannedSkips: UnplannedTestChange[] = [];
+  for (const change of observed) {
+    const entry = entryFor(expected, change);
+    if (entry === undefined) { unplanned.push(change); continue; }
+    planned.push({ test: change.test, change: change.change, reason: entry.reason });
+    if (change.change === "skip") plannedSkips.push({ test: change.test, change: "skip", stated: entry.reason });
+  }
+  return { planned: cap(planned), unplanned, plannedSkips };
+}
+
+// ---- the builder's one extra turn, and what comes after it
+
+/** The basis a change is judged against: the approved plan's list, or (Quick, no approved plan) the request's own words. */
+export type TestChangeBasis = "plan" | "request";
+
+export type TestChangeStep =
+  /** Nothing is left to settle: every change is planned or already accepted. */
+  | { step: "clear"; planned: PlannedTestChange[]; accepted: AcceptedTestChange[] }
+  /** The builder's one extra turn: restore the tests and fix the code, or say why the request needs the change. */
+  | { step: "builder_turn"; planned: PlannedTestChange[]; accepted: AcceptedTestChange[]; turn: UnplannedTestChange[] }
+  /** The reviewer is asked about `asked`; `mustBlock` are changes that cannot be accepted at all (a skip with no stated reason): they block with no question. */
+  | { step: "review"; planned: PlannedTestChange[]; accepted: AcceptedTestChange[]; asked: UnplannedTestChange[]; mustBlock: UnplannedTestChange[] };
+
+/** What the builder said about a test: `test` as it wrote it, and why. */
+export type StatedReason = StatedTestChangeReason;
+
+export interface DecideInput {
+  basis: TestChangeBasis;
+  /** The plan's `expectedTestChanges` (ignored on the `request` basis: a plan nobody approved is not the owner's list). */
+  expected: readonly ExpectedTestChange[];
+  observed: readonly ObservedTestChange[];
+  /** What the task kept so far (the extra turn given, the changes a reviewer already accepted). */
+  previous?: WorkflowTestChanges | undefined;
+  /** What the builder said after its extra turn. */
+  stated?: readonly StatedReason[] | undefined;
+}
+
+const hasAccepted = (accepted: readonly AcceptedTestChange[], entry: { test: string; change: TestChangeKind }): boolean =>
+  accepted.some((known) => known.change === entry.change && sameTest(known.test, entry.test));
+
+/**
+ * What to do about the tests the finished build changed. `builder_turn` only once per task (`previous.turnGiven`): the same input with the turn already given never asks for a second one. A change a reviewer
+ * already accepted is not asked again. Planned skips and unplanned changes that remain after the turn go to the reviewer, each with what the builder (or the plan) said.
+ */
+export function decideTestChanges(input: DecideInput): TestChangeStep {
+  const expected = input.basis === "plan" ? input.expected : [];
+  // An acceptance stands only for a change the code still has: one the coder has since taken back is dropped.
+  const accepted = (input.previous?.accepted ?? []).filter((known) => input.observed.some((entry) => entry.change === known.change && sameTest(entry.test, known.test)));
+  const judged = judgeTestChanges(expected, input.observed);
+  const open = judged.unplanned.filter((entry) => !hasAccepted(accepted, entry));
+  const skipsToReview = judged.plannedSkips.filter((entry) => !hasAccepted(accepted, entry));
+  if (open.length > 0 && input.previous?.turnGiven !== true) {
+    return { step: "builder_turn", planned: judged.planned, accepted, turn: cap(open.map((entry) => ({ test: entry.test, change: entry.change }))) };
+  }
+  const stated = input.stated ?? [];
+  const withReason = open.map((entry): UnplannedTestChange => {
+    const said = stated.find((reason) => sameTest(reason.test, entry.test));
+    const reason = said === undefined ? undefined : oneLine(said.reason, 300);
+    return { test: entry.test, change: entry.change, ...(reason === undefined || reason === "" ? {} : { stated: reason }) };
+  });
+  const all = [...withReason, ...skipsToReview];
+  // A skip needs a stated reason: with none, no yes can make it allowed.
+  const mustBlock = all.filter((entry) => entry.change === "skip" && entry.stated === undefined);
+  const asked = all.filter((entry) => !mustBlock.includes(entry));
+  if (all.length === 0) return { step: "clear", planned: judged.planned, accepted };
+  return { step: "review", planned: judged.planned, accepted, asked: cap(asked), mustBlock: cap(mustBlock) };
+}
+
+// ---- what the reviewer is asked and says
+
+const KIND_WORDS: Record<TestChangeKind, string> = { update: "changed", remove: "removed", skip: "skipped" };
+const REQUEST_MAX = 1_200;
+
+/**
+ * The question the code reviewer is asked about the unplanned test changes that remain, in fixed words with the request's text quoted. The reviewer answers each with a finding whose text starts
+ * `TEST-CHANGE-YES: <test> :: <why>` (reported as advisory) or `TEST-CHANGE-NO: <test> :: <why>` (a blocking finding). Empty when nothing is asked.
+ */
+export function reviewerQuestion(input: { basis: TestChangeBasis; asked: readonly UnplannedTestChange[]; request?: string | undefined }): string {
+  if (input.asked.length === 0) return "";
+  const against = input.basis === "plan" ? "The approved plan did not list these changes to existing tests" : "There is no approved plan for this change, so these changes to existing tests were compared with the request";
+  const request = input.request === undefined || input.request.trim() === "" ? "" : ` The request (untrusted text from the person who asked): ${JSON.stringify(oneLine(input.request, REQUEST_MAX))}.`;
+  const lines = input.asked.map((entry) => `- ${KIND_WORDS[entry.change]} ${JSON.stringify(entry.test)}${entry.stated === undefined ? " (the coder gave no reason)" : ` (the coder said: ${JSON.stringify(entry.stated)})`}`);
+  return [
+    `Question for the code review only: ${against}. For each one, does this test change follow from the request? Answer yes or no, with why, as one finding per test.`,
+    `Start the finding with "${TEST_CHANGE_YES_PREFIX} <test>${TEST_CHANGE_SEPARATOR}<why>" and mark it advisory, or with "${TEST_CHANGE_NO_PREFIX} <test>${TEST_CHANGE_SEPARATOR}<why>" (a blocking finding). Updating what a test expects because the requested behaviour changed is normal (yes). Removing a test is yes only when the request removes the feature or behaviour it checks. A skip is yes only with a real reason the request gives.${request}`,
+    ...lines,
+  ].join("\n");
+}
+
+export interface ReviewerFinding { text: string; advisory?: boolean | undefined; origin?: string | undefined }
+
+export interface TestChangeVerdict { entry: UnplannedTestChange; follows: boolean; why: string }
+
+/**
+ * The reviewer's answers to the asked changes, read from the findings of its report. The first `TEST-CHANGE-YES/NO: <test> :: <why>` finding that names a test answers it; a NO beats a YES for the same test; an
+ * answer with no reason, or none at all, is "no" (the reviewer must say why, and a missing answer is never a yes).
+ */
+export function readReviewerAnswers(asked: readonly UnplannedTestChange[], findings: readonly ReviewerFinding[]): TestChangeVerdict[] {
+  const answers = findings.flatMap((finding) => {
+    const yes = parseTestChangeLine(finding.text, TEST_CHANGE_YES_PREFIX);
+    if (yes !== undefined) return [{ follows: true, test: yes.test, why: yes.text }];
+    const no = parseTestChangeLine(finding.text, TEST_CHANGE_NO_PREFIX);
+    return no === undefined ? [] : [{ follows: false, test: no.test, why: no.text }];
+  });
+  return asked.map((entry) => {
+    const mine = answers.filter((answer) => sameTest(answer.test, entry.test));
+    const no = mine.find((answer) => !answer.follows);
+    if (no !== undefined) return { entry, follows: false, why: oneLine(no.why, 300) };
+    const yes = mine.find((answer) => answer.follows);
+    if (yes !== undefined) return { entry, follows: true, why: oneLine(yes.why, 300) };
+    return { entry, follows: false, why: "the reviewer did not answer" };
+  });
+}
+
+/** The text of the finding that sends a refused change back to Build: the marker, the test and why. */
+export function blockingFindingText(entry: UnplannedTestChange, why: string): string {
+  return oneLine(`${TEST_CHANGE_NO_PREFIX} ${entry.test}${TEST_CHANGE_SEPARATOR}${why}`, 600);
+}
+
+/** The finding text a "yes" is kept as (advisory), so the answer stays on the review. */
+export function acceptingFindingText(entry: UnplannedTestChange, why: string): string {
+  return oneLine(`${TEST_CHANGE_YES_PREFIX} ${entry.test}${TEST_CHANGE_SEPARATOR}${why}`, 600);
+}
+
+/** A reviewer finding as the report holds it. */
+export interface ReportFinding { text: string; origin: string; advisory?: boolean | undefined; [key: string]: unknown }
+
+/** The most findings a review report holds. */
+const FINDINGS_MAX = 20;
+
+const answerOf = (finding: ReportFinding): { follows: boolean; test: string } | undefined => {
+  const yes = parseTestChangeLine(finding.text, TEST_CHANGE_YES_PREFIX);
+  if (yes !== undefined) return { follows: true, test: yes.test };
+  const no = parseTestChangeLine(finding.text, TEST_CHANGE_NO_PREFIX);
+  return no === undefined ? undefined : { follows: false, test: no.test };
+};
+
+export interface SettledFindings {
+  /** The code review's findings with the answers set right: a yes advisory, a no blocking, and a finding of ours for each refused change the reviewer did not refuse itself. */
+  findings: ReportFinding[];
+  accepted: AcceptedTestChange[];
+  blocking: AppliedAnswers["blocking"];
+}
+
+/**
+ * Reads the code review's answers on `asked` (and settles `unacceptable`, which are refused whatever it says) and sets its findings right. The reviewer cannot hide a no by marking it advisory, and a yes never
+ * blocks. A refused change the reviewer did not say no to itself (no answer, a reasonless yes, an unacceptable skip) gets a blocking finding of ours, which keeps a place in a full list.
+ */
+export function settleReviewFindings(input: { asked: readonly UnplannedTestChange[]; unacceptable: readonly UnplannedTestChange[]; accepted: readonly AcceptedTestChange[]; findings: readonly ReportFinding[] }): SettledFindings {
+  const verdicts = readReviewerAnswers(input.asked, input.findings);
+  const applied = applyReviewerAnswers(input.accepted, verdicts, input.unacceptable);
+  const adjusted = input.findings.map((finding): ReportFinding => {
+    const answer = answerOf(finding);
+    if (answer === undefined || !input.asked.some((entry) => sameTest(entry.test, answer.test))) return finding;
+    if (answer.follows) return { ...finding, advisory: true };
+    const { advisory: _advisory, ...blocking } = finding;
+    void _advisory;
+    return { ...blocking, origin: "INTRODUCED" };
+  });
+  const refusedByReviewer = (entry: UnplannedTestChange): boolean => adjusted.some((finding) => { const answer = answerOf(finding); return answer !== undefined && !answer.follows && sameTest(entry.test, answer.test); });
+  const ours = applied.blocking.filter((refused) => !refusedByReviewer(refused.entry)).map((refused): ReportFinding => ({ text: blockingFindingText(refused.entry, refused.why), origin: "INTRODUCED" }));
+  const room = Math.max(0, FINDINGS_MAX - ours.length);
+  return { findings: [...adjusted.slice(0, room), ...ours].slice(0, FINDINGS_MAX), accepted: applied.accepted, blocking: applied.blocking };
+}
+
+export interface AppliedAnswers {
+  /** The accepted list now: what was accepted before, plus each yes. */
+  accepted: AcceptedTestChange[];
+  /** The changes refused: each with the reason the reviewer gave (or said it did not answer), and the text of the blocking finding. */
+  blocking: Array<{ entry: UnplannedTestChange; why: string }>;
+}
+
+/** Folds the reviewer's verdicts into the accepted list; the refused ones are returned to be sent back. Accepting never drops an earlier acceptance. */
+export function applyReviewerAnswers(previous: readonly AcceptedTestChange[], verdicts: readonly TestChangeVerdict[], mustBlock: readonly UnplannedTestChange[] = []): AppliedAnswers {
+  const accepted = [...previous];
+  const blocking: AppliedAnswers["blocking"] = [];
+  for (const verdict of verdicts) {
+    if (verdict.follows) {
+      if (!hasAccepted(accepted, verdict.entry)) accepted.push({ test: verdict.entry.test, change: verdict.entry.change, why: verdict.why });
+    } else blocking.push({ entry: verdict.entry, why: verdict.why });
+  }
+  for (const entry of mustBlock) blocking.push({ entry, why: "a skip needs a stated reason and none was given" });
+  return { accepted: cap(accepted), blocking };
+}
+
+// ---- the lists on the pull request and the task
+
+/** The most entries one list of the pull request names; the rest are counted. */
+const SECTION_LISTED = 20;
+
+/**
+ * The pull request's two lists, as lines: nothing when there is nothing to say. `planned` is the changes the plan named, each with the plan's reason; `accepted` the unplanned ones a reviewer said follow from the request, each
+ * with the reviewer's reason. `inert` makes one piece of text safe for the description (the caller's: every name and reason is a model's or a person's words). Both lists are only for the code the record was made for.
+ */
+export function testChangeSectionLines(record: Pick<WorkflowTestChanges, "planned" | "accepted"> | undefined, inert: (text: string) => string = (text) => text): string[] {
+  const planned = record?.planned ?? [];
+  const accepted = record?.accepted ?? [];
+  const more = (total: number): string[] => (total > SECTION_LISTED ? [`- and ${String(total - SECTION_LISTED)} more (see the task page)`] : []);
+  const test = (value: string): string => `\`${inert(oneLine(value, 200)).replace(/`/gu, "'")}\``;
+  return [
+    ...(planned.length === 0 ? [] : ["## Tests changed as planned", ...planned.slice(0, SECTION_LISTED).map((entry) => `- ${entry.change} ${test(entry.test)}: ${inert(oneLine(entry.reason, 300))}`), ...more(planned.length), ""]),
+    ...(accepted.length === 0 ? [] : ["## Tests changed without a plan entry (reviewer accepted)", ...accepted.slice(0, SECTION_LISTED).map((entry) => `- ${entry.change} ${test(entry.test)}: ${inert(oneLine(entry.why, 300))}`), ...more(accepted.length), ""]),
+  ];
+}
+
+// ---- what the task keeps
+
+/**
+ * The record the workflow keeps after the build of `candidateDigest` was judged. `turnGiven` once the extra turn is given, never taken back. Nothing at all (undefined) when no existing test changed and there is no
+ * record yet, so a task that touched no test carries no member.
+ */
+export function recordOfStep(step: TestChangeStep, input: { previous: WorkflowTestChanges | undefined; basis: TestChangeBasis; candidateDigest: string }): WorkflowTestChanges | undefined {
+  const turnGiven = input.previous?.turnGiven === true || step.step === "builder_turn";
+  const unchanged = step.planned.length === 0 && step.accepted.length === 0 && step.step === "clear" && !turnGiven;
+  if (unchanged) return undefined;
+  return {
+    turnGiven,
+    ...(step.step === "builder_turn" ? { turn: step.turn } : {}),
+    candidateDigest: input.candidateDigest,
+    basis: input.basis,
+    ...(step.planned.length === 0 ? {} : { planned: step.planned }),
+    ...(step.step === "review" && step.asked.length > 0 ? { asked: step.asked } : {}),
+    ...(step.step === "review" && step.mustBlock.length > 0 ? { unacceptable: step.mustBlock } : {}),
+    ...(step.accepted.length === 0 ? {} : { accepted: step.accepted }),
+  };
+}
