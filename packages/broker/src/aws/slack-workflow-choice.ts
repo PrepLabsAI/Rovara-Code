@@ -120,19 +120,23 @@ function firstStep(path: WorkflowPath): string {
  * Task 15/19: the Quick or Full question once `userId` answered it (by button or by reply): the question kept, its
  * buttons gone, and who chose which path beneath it, with the first step.
  */
-export function workflowChoiceAnsweredMessage(userId: string, path: WorkflowChoice, suggestion?: RequestSuggestion, cardText?: string): { text: string; blocks: Array<Record<string, unknown>> } {
-  const chosen = path === "ANSWER" ? `<@${userId}> asked for an answer. I'll reply here.` : workflowChosenNotice(userId, path);
+export function workflowChoiceAnsweredMessage(userId: string, path: WorkflowChoice, suggestion?: RequestSuggestion, cardText?: string, queued = false): { text: string; blocks: Array<Record<string, unknown>> } {
+  const chosen = path === "ANSWER" ? `<@${userId}> asked for an answer. I'll reply here.` : workflowChosenNotice(userId, path, queued);
   return { text: chosen, blocks: answeredWorkflowCard(cardText ?? (suggestion === undefined ? QUESTION_TEXT : suggestionCardText(suggestion)), chosen) };
 }
 
 /** The one-line confirmation that a task started on `path`. */
-export function workflowStartedNotice(path: WorkflowPath): string {
+/** What a thread hears when its task was made but every one of the person's open-task places is taken: it waits in line and starts by itself. */
+export const WORKFLOW_QUEUED_NOTICE = "Queued: starts when one of your tasks finishes.";
+
+export function workflowStartedNotice(path: WorkflowPath, queued = false): string {
+  if (queued) return WORKFLOW_QUEUED_NOTICE;
   return `Started on ${path === "FULL" ? "Full" : "Quick"}. ${firstStep(path)}`;
 }
 
 /** What replaces the Quick or Full question once `userId` chose: their choice and the first step, in one line. */
-export function workflowChosenNotice(userId: string, path: WorkflowPath): string {
-  return `<@${userId}> chose ${path === "FULL" ? "Full" : "Quick"}. ${firstStep(path)}`;
+export function workflowChosenNotice(userId: string, path: WorkflowPath, queued = false): string {
+  return `<@${userId}> chose ${path === "FULL" ? "Full" : "Quick"}. ${queued ? WORKFLOW_QUEUED_NOTICE : firstStep(path)}`;
 }
 
 /** Why a task could not start, in plain words; anything unexpected carries `reference` (the Slack event ID) for an admin. */
@@ -148,7 +152,10 @@ export function workflowStartFailureNotice(code: string, reference: string): str
 export const WORKFLOW_CHOICE_WAITING_NOTICE = "This thread already has a request waiting for Quick or Full. Answer that one, or start a new request in the channel.";
 
 /** What an answer that started nothing hears, by outcome. */
-export function workflowChoiceRefusal(outcome: Exclude<WorkflowChoiceOutcome, "started">): string {
+/** An answer that started nothing (anything but a task that started or was queued). */
+export const isChoiceRefusal = (outcome: WorkflowChoiceOutcome): outcome is Exclude<WorkflowChoiceOutcome, "started" | "queued"> => outcome !== "started" && outcome !== "queued";
+
+export function workflowChoiceRefusal(outcome: Exclude<WorkflowChoiceOutcome, "started" | "queued">): string {
   if (outcome === "not_requester") return "Only the person who asked can choose.";
   if (outcome === "other_path") return "The other choice was already picked for this request, and it didn't start. Pick that one again to retry, or start a new request in the channel.";
   if (outcome === "starting") return "This request is already starting.";
@@ -188,7 +195,7 @@ export function slackWorkflowStartRequestId(requestId: string): string {
  * Start a Slack workflow through the broker's `start-workflow` event, with `invoke` delivering the event and
  * returning the broker's answer. A refusal throws SlackWorkflowStartError with the broker's error code.
  */
-export async function startWorkflowThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, input: SlackWorkflowStartInput): Promise<void> {
+export async function startWorkflowThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, input: SlackWorkflowStartInput): Promise<{ queued: boolean }> {
   const reply = await invoke({ source: "agentx.slack-ingress", action: "start-workflow", ...input, requestId: slackWorkflowStartRequestId(input.requestId) });
   if (reply.statusCode !== 200 && reply.statusCode !== 201) {
     let code = "UNKNOWN";
@@ -199,13 +206,15 @@ export async function startWorkflowThroughBroker(invoke: (event: Record<string, 
     } catch { /* Keep the safe generic failure when the broker response is malformed. */ }
     throw new SlackWorkflowStartError(code);
   }
+  // The task was made but waits in line: the thread is told so, not that it started.
+  try { return { queued: asRecord(JSON.parse(reply.body ?? "{}")).queued === true }; } catch { return { queued: false }; }
 }
 
 /**
  * "none": nothing is waiting (or the answer names an older request). "other_path": the other path was already picked
  * (its start was refused and can be retried). "starting": another answer is starting the request right now.
  */
-export type WorkflowChoiceOutcome = "started" | "none" | "not_requester" | "other_path" | "starting";
+export type WorkflowChoiceOutcome = "started" | "queued" | "none" | "not_requester" | "other_path" | "starting";
 
 /**
  * A waiting request its requester chose a path for: what starts, the question's message when it is known, and (Task 21)
@@ -230,7 +239,7 @@ export interface WorkflowChoiceStore {
    * Fixes the path for the waiting request and holds it while it starts (a short lease), returning it to start. The
    * same path again, once `release`d, returns it again, so a start that failed can be retried.
    */
-  choose(input: { thread: SlackThread; userId: string; workflowPath: WorkflowChoice; choiceId?: string }): Promise<ChosenRequest | Exclude<WorkflowChoiceOutcome, "started">>;
+  choose(input: { thread: SlackThread; userId: string; workflowPath: WorkflowChoice; choiceId?: string }): Promise<ChosenRequest | Exclude<WorkflowChoiceOutcome, "started" | "queued">>;
   /** Task 19: the question's own message, so a typed answer can take its buttons away. */
   attachQuestion(thread: SlackThread, choiceId: string, messageTs: string): Promise<void>;
   /** Task 19: the request `choose` holds for `userId` on `workflowPath`, read again where its start runs; else undefined. */
@@ -291,7 +300,7 @@ export function createDynamoWorkflowChoiceStore(input: { documentClient: Documen
         ...(chosenRequest(item).suggestion === undefined ? {} : { suggested: true as const }) };
     },
     async choose({ thread, userId, workflowPath, choiceId }) {
-      const refusal = (item: Record<string, unknown> | undefined): Exclude<WorkflowChoiceOutcome, "started"> | undefined => {
+      const refusal = (item: Record<string, unknown> | undefined): Exclude<WorkflowChoiceOutcome, "started" | "queued"> | undefined => {
         if (item === undefined || (choiceId !== undefined && item.choiceId !== choiceId)) return "none";
         if (item.userId !== userId) return "not_requester";
         // Lead 4 J2: an answer offers one button, Quick; a typed `full` or `answer` on it is not a choice it has.
@@ -387,7 +396,7 @@ export async function offerWorkflowChoice(
 /** What finishing a chosen request needs: the store, the broker start, and (optionally) the question's edit. */
 export interface ChosenWorkflowDependencies {
   store: WorkflowChoiceStore;
-  startWorkflow(input: SlackWorkflowStartInput): Promise<void>;
+  startWorkflow(input: SlackWorkflowStartInput): Promise<{ queued: boolean } | void>;
   /** Replaces the Quick or Full question once its request started (chat.update); best effort. */
   updateQuestion?(input: { channel: string; ts: string; text: string; blocks: Array<Record<string, unknown>> }): Promise<void>;
 }
@@ -408,9 +417,10 @@ export async function finishChosenWorkflow(
   deps: ChosenWorkflowDependencies,
   input: { thread: SlackThread; userId: string; workflowPath: WorkflowPath },
   chosen: ChosenRequest,
-): Promise<void> {
+): Promise<{ queued: boolean }> {
+  let queued: boolean;
   try {
-    await deps.startWorkflow({ thread: input.thread, userId: input.userId, instructions: chosen.instructions, workflowPath: input.workflowPath, requestId: chosen.requestId });
+    queued = (await deps.startWorkflow({ thread: input.thread, userId: input.userId, instructions: chosen.instructions, workflowPath: input.workflowPath, requestId: chosen.requestId }))?.queued === true;
   } catch (error) {
     const terminal = error instanceof SlackWorkflowStartError && TERMINAL_START_REFUSALS.has(error.code);
     try {
@@ -430,12 +440,13 @@ export async function finishChosenWorkflow(
   logRouteChoice(chosen, input.workflowPath);
   if (chosen.messageTs !== undefined && deps.updateQuestion !== undefined) {
     try {
-      await deps.updateQuestion({ channel: input.thread.channelId, ts: chosen.messageTs, ...workflowChoiceAnsweredMessage(input.userId, input.workflowPath, chosen.suggestion, chosen.cardText) });
+      await deps.updateQuestion({ channel: input.thread.channelId, ts: chosen.messageTs, ...workflowChoiceAnsweredMessage(input.userId, input.workflowPath, chosen.suggestion, chosen.cardText, queued) });
     } catch (error) {
       // The task started; a question left with its buttons only answers "no longer waiting" if pressed again.
       logChoice("workflow.choice_question_update_failed", error);
     }
   }
+  return { queued };
 }
 
 /**
@@ -449,8 +460,8 @@ export async function startChosenWorkflow(
   const chosen = await deps.store.choose(input);
   if (typeof chosen === "string") return chosen;
   // A button press names the question's message itself, in case it was never recorded with the request.
-  await finishChosenWorkflow(deps, input, { ...chosen, ...(chosen.messageTs === undefined && input.messageTs !== undefined ? { messageTs: input.messageTs } : {}) });
-  return "started";
+  const { queued } = await finishChosenWorkflow(deps, input, { ...chosen, ...(chosen.messageTs === undefined && input.messageTs !== undefined ? { messageTs: input.messageTs } : {}) });
+  return queued ? "queued" : "started";
 }
 
 /**

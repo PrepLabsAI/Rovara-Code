@@ -22,6 +22,8 @@ import type { OperationResult } from "./outcome.js";
 import { runDueDispatches } from "./stage-machine.js";
 import { sweepLostRuns } from "./run-watch.js";
 import { startTask } from "./start.js";
+import { startNextQueued, sweepQueues } from "./task-queue.js";
+import { developerOfCharge } from "./task-queue-read.js";
 import { runMachineQueue } from "../machine-queue/pump.js";
 import { WORKSPACE_PROJECT_INDEX } from "@agentx/contracts";
 
@@ -49,6 +51,8 @@ export interface TaskFlow {
   sweepRunsOnce(options?: { limit?: number; graceSeconds?: number }): ReturnType<typeof sweepLostRuns>;
   /** One pass of the task queue: slots whose machine is gone are given back, then the runs waiting for a machine are granted one in fair order (core/machine-queue). A flow with no capacity seam skips. */
   machineQueueOnce(): ReturnType<typeof runMachineQueue>;
+  /** One pass over every person's waiting tasks (the minute's safety net, and a worker freeing): starts the oldest of each line that now has room. Never throws. */
+  queueSweepOnce(): Promise<void>;
   /** Hands pending outbox messages to their queues (call from a timer; a start also relays its own). */
   relayOnce(options?: { limit?: number; eventLimit?: number }): ReturnType<TaskFlowDeps["outbox"]["relay"]>;
 }
@@ -56,6 +60,12 @@ export interface TaskFlow {
 export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
   // The steps after the plan are part of the flow: an install that does not give its own gets the build step. (Set on the object given, so every holder of it sees the same flow.)
   deps.buildSteps ??= createBuildSteps();
+  // A place freed (a task finished, stopped or closed, a preparation failed): the person it belonged to starts their oldest waiting task, and then every other line is looked at too, because a place freed here can be the room a
+  // person held up by the whole install being full was waiting for.
+  deps.afterPlaceFreed ??= async (charge) => {
+    await startNextQueued(deps, charge, startTask);
+    await sweepQueues(deps, startTask, { except: developerOfCharge(charge) });
+  };
   deps.resumeAcceptedClose ??= async (operation) => { await resumeAcceptedClose(deps, operation); };
   for (const index of TASK_FLOW_INDEXES) {
     const kept = deps.store.indexes.find((candidate) => candidate.name === index.name);
@@ -75,7 +85,9 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
     dispatchOnce: (options) => runDispatchOnce(deps, options),
     sweepOnce: (options) => runDueDispatches(deps, options),
     sweepRunsOnce: (options) => sweepLostRuns(deps, options),
-    machineQueueOnce: () => runMachineQueue(deps),
+    // The machine queue grants a freed worker to a run waiting for one; the same pass then looks at every line of waiting tasks, so a task held up for want of a worker is started by the next pass at the latest.
+    machineQueueOnce: async () => { const report = await runMachineQueue(deps); await sweepQueues(deps, startTask); return report; },
+    queueSweepOnce: () => sweepQueues(deps, startTask),
     relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }), ...(options?.eventLimit === undefined ? {} : { eventLimit: options.eventLimit }) }),
   };
 }

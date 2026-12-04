@@ -29,6 +29,8 @@ import { resolveCoreTaskAccess } from "../developer/task-access.js";
 import type { TaskReadDecision, TaskReadSeams, TaskRead } from "../core/task-flow/read-rule.js";
 import type { ArtifactReader } from "../core/task-flow/deps.js";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
+import type { QueueRecordFields } from "../core/task-flow/records.js";
+import { limitLoweredWords } from "../core/task-flow/task-queue.js";
 import { readTaskLog } from "../core/task-log/store.js";
 import { coreTaskRuleOf } from "../core-host/task-rule-paths.js";
 
@@ -134,12 +136,15 @@ function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
 }
 
 /** The core task's timeline: its log and its workflow's decisions, the newest `limit`, oldest first. A log that cannot be read leaves only the decisions (never an error for a read). */
-async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number): Promise<DeveloperTaskEvent[]> {
+export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
   const decisions = (task.workflow?.decisions ?? []).map((decision): DeveloperTaskEvent => ({
     at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" || !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
   }));
-  const events = [...logged.flatMap((entry) => logEvent(entry) ?? []), ...decisions].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
+  // A task that started from the queue under a per-task limit lowered while it waited says so: the limit is never cut without a word.
+  const lowered = (task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued;
+  const limitLine: DeveloperTaskEvent[] = lowered === undefined ? [] : [{ at: lowered.at, kind: "status", text: line(limitLoweredWords(lowered.limitMicros)) }];
+  const events = [...logged.flatMap((entry) => logEvent(entry) ?? []), ...decisions, ...limitLine].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
   // Oldest first; the newest `limit` of them.
   events.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
   return events.slice(-limit);

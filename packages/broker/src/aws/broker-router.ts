@@ -65,7 +65,7 @@ export interface SlackIngressHooks {
   replyNotSavedAnswer: (error: unknown, event: { taskId: string; eventId: string }) => BrokerHttpResponse;
   stopSlackThreadTask: (dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent) => Promise<unknown>;
   authorizeSlackTaskAction: (dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskAuthorizationEvent) => Promise<unknown>;
-  startSlackWorkflow: (dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) => Promise<{ task: { taskId: string } }>;
+  startSlackWorkflow: (dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) => Promise<{ task: { taskId: string }; queued?: true }>;
   recordSlackIntake: (dependencies: AwsBrokerDependencies, event: SlackIntakeRecordEvent) => Promise<unknown>;
   dispatchSlackCorePress: (slackView: AwsBrokerDependencies, event: unknown) => Promise<BrokerHttpResponse | undefined>;
   companySlackCaller: (dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string) => Promise<DeveloperCaller>;
@@ -261,7 +261,7 @@ async function dispatchSlackDirectActions(
     return runSlackIngressAction(async () => { throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE); }, hooks.unexpectedErrorAnswer);
   }
   if (isSlackWorkflowStartEvent(event)) {
-    return runSlackIngressAction(async () => ({ taskId: (await hooks.startSlackWorkflow(slackView, event)).task.taskId }), hooks.unexpectedErrorAnswer);
+    return runSlackIngressAction(async () => { const started = await hooks.startSlackWorkflow(slackView, event); return { taskId: started.task.taskId, ...(started.queued === true ? { queued: true } : {}) }; }, hooks.unexpectedErrorAnswer);
   }
   return undefined;
 }

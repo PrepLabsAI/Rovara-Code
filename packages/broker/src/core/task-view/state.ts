@@ -4,7 +4,7 @@
 // Every word comes from the words table (`@agentx/contracts` `task-words.ts`). "Failed" and "Blocked" are never a pill: a blocked step is a decision (a person may retry) or Stopped (nobody can: the budget or the run limit);
 // any round the facts do not name is `working`, never a guess.
 import {
-  CI_FIX_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, PHASES, REASON_WORDS, STATUS_LINES, STEPS, WORKFLOW_BLOCK_REASONS, isRunLimitBlockReason, roundWords, workflowFixRounds,
+  CI_FIX_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, PHASES, REASON_WORDS, STATUS_LINES, STEPS, queuedReasonWords, WORKFLOW_BLOCK_REASONS, isRunLimitBlockReason, roundWords, workflowFixRounds,
   type PhaseKey, type PillKey, type RoleKey, type StepRow, type StepStateKey, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { GrowthOwed } from "../merge/grown-owed.js";
@@ -46,6 +46,8 @@ export interface StandingFacts {
   stoppedByPerson?: boolean | undefined;
   /** LOST-RUN-ACTUAL-SPEND: the step's last run was lost through no fault of the person (the host knows: its worker machine stopped). The status then says so and offers Retry (`STATUS_LINES.runLost`, code `RUN_LOST_CODE`). */
   runLost?: boolean | undefined;
+  /** The task waits in its person's queue (it holds no workspace and has spent nothing): its place in line, 1 being next. Every other fact is then empty. */
+  queued?: { position: number } | undefined;
 }
 
 export interface StripStep { key: string; title: string; phase: PhaseKey; state: StepStateKey }
@@ -221,6 +223,8 @@ function refinedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "
 }
 
 export function stateOf(facts: StandingFacts): TaskState {
+  // A queued task waits for a place: the status says so with its place in line, and it is a system wait, not a decision.
+  if (facts.queued !== undefined) return { status: { state: "queued", reason: queuedReasonWords(facts.queued.position), next: STATUS_LINES.queued.next, nextOthers: STATUS_LINES.queued.nextOthers }, pill: "waiting", role: "task_owner" };
   const workflow = facts.workflow;
   const spent = blockedOnSpend(workflow);
   const base = statusOfTask({ workflow, ...(facts.failedPrepare ? { failedPrepare: {} } : {}), budgetPaused: facts.budgetPaused }, "running", { ended: isClosed(facts) });

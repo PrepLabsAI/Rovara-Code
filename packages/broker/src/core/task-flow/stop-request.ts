@@ -27,6 +27,7 @@ import { hashJson, iso, newId } from "./support.js";
 import { STOPPED_BY_ADMIN, pendingRowKey } from "../notify/pending-keys.js";
 import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "./keys.js";
+import { cancelWaitingOnStop } from "./task-queue.js";
 import { locateWorkspace, workspaceKeys } from "./workspace-location.js";
 
 /** The task row's mark of a person's Stop (`TaskRecord.personStop`): when, and the workflow revision it was made at (none for a task with no workflow). */
@@ -39,7 +40,7 @@ function personStopItem(deps: TaskFlowDeps, task: TaskRecord): TransactItem {
  * and with no "needs you". The owner's own stop, and a co-owner's, tell nobody. A task with no session has nowhere to tell. The name is the admin's display name; delivery makes it safe.
  */
 function ownerNoticeItems(deps: TaskFlowDeps, task: TaskRecord, caller: StopCaller, authority: StopAuthority): TransactItem[] {
-  if (authority !== "company-admin" || task.sessionId === undefined) return [];
+  if (authority === "owner" || task.sessionId === undefined) return [];
   const developerId = developerIdOf({ provider: task.provider, personId: task.developerId });
   const nowMs = (deps.now?.() ?? new Date()).getTime();
   return [{ kind: "put", item: {
@@ -60,7 +61,7 @@ const CANCEL_PAYLOAD_HASH = hashJson({ action: "cancel" });
 /** The person asking, with the role their membership gives them NOW in the company the host resolved (undefined: none read, so no admin authority). */
 export interface StopCaller extends TaskCaller { companyRole?: OrgRole | undefined }
 
-export type StopAuthority = "owner" | "company-admin";
+export type StopAuthority = "owner" | "company-admin" | "project-admin";
 
 /** What a stop answered: the task as it is after it, whether this request ran the stop (false for a repeat), and the stop's own answer when it ran. */
 export interface StopResult { task: TaskRecord; repeated: boolean; nothingRunning?: boolean; authority: StopAuthority }
@@ -84,6 +85,8 @@ export async function stopStandingOf(deps: TaskFlowDeps, caller: StopCaller, tas
     if (acting !== undefined) return { authority: "owner", fence: acting.items ?? [] };
   }
   if (isCompanyAdmin(caller.companyRole)) return { authority: "company-admin", fence: [] };
+  // The project's administrator, read now (a read that fails is "not an administrator", never more authority).
+  if (await deps.access.projectAdministers?.(caller.principal, task.project).catch(() => false) === true) return { authority: "project-admin", fence: [] };
   return (await deps.access.canAct(caller.principal, task)) ? { authority: "reader", fence: [] } : undefined;
 }
 
@@ -99,6 +102,9 @@ export async function stopTaskOnRequest(deps: TaskFlowDeps, caller: StopCaller, 
   if (standing.authority === "reader") throw agentXError("FORBIDDEN", STOP_NOT_YOURS, { reason: "not_yours", writes: "none" });
   const authority: StopAuthority = standing.authority;
   const request = parseBody(DeveloperTaskActionRequestSchema, body());
+  // A task that waits in its person's line has no step to stop: the stop takes it out of the line, free (`cancelWaitingOnStop`).
+  const leftTheLine = await cancelWaitingOnStop(deps, task, caller.principal.personId);
+  if (leftTheLine !== undefined) return { task: leftTheLine, repeated: false, nothingRunning: true, authority };
   const workspace = await readWorkspace(deps, task.workspaceId);
   const location = await workspaceKeys({ store: deps.store, companyId: task.companyId }, task.workspaceId);
   const requestKey = location.operationRequestKey(workspace?.ownerKey ?? task.ownerKey, request.requestId);

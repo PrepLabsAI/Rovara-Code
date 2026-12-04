@@ -114,7 +114,7 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   environmentRunEnd?: { status: "done" | "stopped" | "failed"; stop?: string; failure?: string; at: string };
   /** The end of a setup run, written once with its result. */
   agentRunEnd?: { state: string; at: string };
-};
+} & QueueRecordFields;
 
 /** Cloud's `WORKSPACE#<id>/DEVELOPER_TASK` pointer: how a worker callback finds the task. The requester names the identity adapter, not a closed sign-in list. */
 export type TaskPointerRecord = Omit<DeveloperTaskPointerRecord, "requester" | "pendingWorkflowMode"> & {
@@ -320,3 +320,21 @@ export function fromDocument<T>(document: StoredDocument | undefined): T | undef
 }
 
 export const keyOf = (document: DocumentKey): DocumentKey => ({ pk: document.pk, sk: document.sk });
+
+/** What the queue adds to a task record (`task-queue.ts`). Kept here, after the record, so the record's own lines stay where they are. */
+export type QueueRecordFields = {
+  /**
+   * Set while the task waits in its person's queue: it holds no workspace and no place and has spent nothing; its quote and limit were fixed when it queued. Gone once it starts (the whole record is then written by the start).
+   */
+  queued?: { at: string };
+  /** Set on a task that started from the queue: when it queued (the record the queued task had is replaced by the started one). */
+  queuedFrom?: { at: string };
+  /** The plain reason a queued task was stopped instead of started (a limit or a setting changed while it waited). Written with its `closedAt`. */
+  queueStopped?: string;
+  /** Set on a task that started from the queue under a per-task limit that was lowered while it waited (and that its estimate still fits): the limit it runs under, and when it started. Its Activity says so. */
+  limitLoweredWhileQueued?: { at: string; limitMicros: number };
+  /**
+   * Set when the task's work ended with nothing left to do (answered, plan rejected, closed, merged) and its open-task place was given back right then (`finished-slots.ts`). The task stays as it is: open, visible, not closed. Written once.
+   */
+  placeFreedAt?: string;
+};

@@ -10,7 +10,7 @@
 //   doneToldInThread  the thread's own "done" line is told by the thread's milestones, only where those run (the company has milestones).
 import type { AdapterRegistry, DocumentStore, OrgId, WorkflowSnapshot } from "@agentx/contracts";
 import type { OfferCapabilities } from "../core/task-actions/index.js";
-import { channelThreadHandler, planCardPosted, setupPausedPosted } from "../core/channel/thread-notices.js";
+import { channelThreadHandler, planCardPosted, queueThreadNotice, setupPausedPosted } from "../core/channel/thread-notices.js";
 import type { CodeMilestoneHandler } from "../core/milestones/milestones.js";
 import { PendingMilestoneDelivery } from "../core/milestones/pending-delivery.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
@@ -150,4 +150,17 @@ export function hostedWorkflowThreadRefresh(input: HostedThreadHandlerInputs) {
     const subject = session?.["subject"] as { kind?: string; taskId?: string } | undefined;
     if (subject?.kind === "task" && typeof subject.taskId === "string") await refreshFor(store)(orgId, sessionId, subject.taskId);
   };
+}
+
+/**
+ * What a hosted company's chat thread is told when its queued task starts or is stopped at the re-check (`core/channel/thread-notices.ts` `queueThreadNotice`): the company's own chat adapter only, the same thread, member and
+ * paused-channel checks as every other thread message.
+ */
+export function hostedQueueNotice(input: Pick<HostedThreadHandlerInputs, "threads" | "registry" | "companyId" | "now" | "origin" | "isMember" | "log">): ReturnType<typeof queueThreadNotice> {
+  const { threads, registry, companyId } = input;
+  return queueThreadNotice({
+    store: registry.require("storage"), registry: { get: ((point: string, name: string) => (point === "channel" ? threads.adapterFor(companyId, name) : undefined)) as never },
+    now: input.now, companyOf: threads.companyOf, isMember: input.isMember, log: input.log,
+    taskUrl: (_taskId, task) => (task?.sessionId === undefined ? projectPageUrl(input.origin(), task?.project) : sessionPageUrl(input.origin(), task.sessionId)),
+  });
 }

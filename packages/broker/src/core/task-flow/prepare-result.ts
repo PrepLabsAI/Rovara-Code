@@ -35,4 +35,6 @@ export async function releasePreparationAdmission(deps: TaskFlowDeps, operation:
   const task = await readTask(deps, pointer["taskId"]);
   if (task?.companyId !== deps.companyId || task.workspaceId !== operation.workspaceId) return;
   await releaseAdmission(deps, task.admissionReservationId);
+  // The failed preparation gave the task's place back in its result's transaction: the oldest task the person has waiting may take it.
+  await deps.afterPlaceFreed?.(task.charge);
 }

@@ -8,6 +8,7 @@ import { agentXError, change, when, type TransactItem } from "@agentx/contracts"
 import { releaseAdmission, stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { releaseItems } from "./limits.js";
+import { cancelQueuedTask } from "./task-queue.js";
 import { chargeMarkerKey, taskIndexKey, taskKey } from "./keys.js";
 import { loadOwnedTask, readTask, taskViewOf, type TaskView } from "./reads.js";
 import { isTerminalStatus, readOperation, syncTaskIndex } from "./results.js";
@@ -32,6 +33,8 @@ export interface CloseParts {
   workspace: WorkspaceRecord | undefined;
   /** The operation that was running, if any: this close ends it (no result will come). */
   active: OperationRecord | undefined;
+  /** The close gives back the task's open-task place (it still held one). */
+  released?: boolean;
 }
 
 export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: string, actor: CloseActor): Promise<CloseParts> {
@@ -41,7 +44,7 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
   // The slot goes back once: the marker of the charge must still be there. A task with none (its slot was released, or it was charged in Cloud's
   // older form) is closed all the same, and has no slot to give back.
   const holdsSlot = task.releasedAt === undefined && await deps.store.get(chargeMarkerKey(task.charge, task.taskId)) !== undefined;
-  if (!holdsSlot && task.releasedAt === undefined) log(deps, { event: "task_flow.close_without_slot", taskId: task.taskId });
+  if (!holdsSlot && task.releasedAt === undefined && task.placeFreedAt === undefined) log(deps, { event: "task_flow.close_without_slot", taskId: task.taskId });
   const items: TransactItem[] = [
     ...(holdsSlot ? releaseItems(task.charge, task.taskId) : []),
     // The machine queue: the workspace's machine slot goes back, and a run still in line leaves it, in the close's own transaction.
@@ -62,11 +65,11 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
       condition: when.and(when.eq("status", active.status), when.eq("fence", active.fence)),
     });
   }
-  return { taskOps: [change.set("closedAt", now), change.set("updatedAt", now), ...(holdsSlot ? [change.set("releasedAt", now)] : [])], items, workspace, active };
+  return { taskOps: [change.set("closedAt", now), change.set("updatedAt", now), ...(holdsSlot ? [change.set("releasedAt", now)] : [])], items, workspace, active, released: holdsSlot };
 }
 
 /** After a close was committed: the task index shows it closed, and the machines and the allowances held for the task are given back. */
-export async function finishClose(deps: TaskFlowDeps, task: TaskRecord, parts: Pick<CloseParts, "workspace" | "active">, now: string): Promise<void> {
+export async function finishClose(deps: TaskFlowDeps, task: TaskRecord, parts: Pick<CloseParts, "workspace" | "active" | "released">, now: string): Promise<void> {
   const { workspace, active } = parts;
   // The operation that was running is ended by this close (no result will come): the allowance held for its second review goes back here.
   if (active !== undefined && !isTerminalStatus(active.status)) await deps.secondReview?.operationEnded(active);
@@ -76,11 +79,16 @@ export async function finishClose(deps: TaskFlowDeps, task: TaskRecord, parts: P
   await stopMachines(deps, [workspace?.machine?.machineId, closed?.machine?.machineId], [workspace?.machineReservationId, closed?.machineReservationId, task.admissionReservationId]);
   // The host is told once: a task a merge already ended is not announced again by its close (`task-end.ts`).
   await announceTaskEnd(deps, task.taskId, "closed");
+  // The place this close gave back goes to the oldest task the person has waiting.
+  if (parts.released === true) await deps.afterPlaceFreed?.(task.charge);
   // What the run cost goes to the estimates of the next runs. Best effort: a cost that cannot be read now is simply not counted, and the close stands.
   try { await deps.onTaskClosed?.(task, now); } catch (error) { log(deps, { event: "task_flow.run_cost_not_recorded", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }); }
 }
 
 export async function closeTask(deps: TaskFlowDeps, caller: TaskCaller, taskId: string, input?: unknown): Promise<TaskView> {
+  // A task still waiting in the queue holds nothing: closing it cancels it, free, with no workspace to close.
+  const waiting = await loadOwnedTask(deps, caller, taskId);
+  if (waiting.queued !== undefined && await cancelQueuedTask(deps, waiting, caller.principal.personId)) return taskViewOf(deps, (await readTask(deps, taskId)) ?? waiting);
   if (closeHasDigest(input)) {
     await acceptTaskClose(deps, caller, taskId, input);
     const task = await readTask(deps, taskId);

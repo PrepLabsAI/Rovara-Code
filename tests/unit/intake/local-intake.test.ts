@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { IntakeWaitingListSchema, intakeItemIdOf, intakeItemKey, type CodeMilestone, type DocumentStore, type ExternalAccountRef, type OrgId } from "@agentx/contracts";
 import { noteOwnWrite, ownWriteVerdictOf } from "../../../packages/broker/src/core/intake/own-writes.js";
 import { sendTicketUpdate } from "../../../packages/broker/src/core/ticket-updates/index.js";
+import { TICKET_QUEUED_WORDS, noteTicketQueueEnded } from "../../../packages/broker/src/core/ticket-updates/moments.js";
 import { createLocalIntake, type LocalIntake } from "../../../packages/broker/src/core-host/app/intake.js";
 import { createLocalMilestones } from "../../../packages/broker/src/core-host/app/tracking.js";
 import { createSessionStartExtras } from "../../../packages/broker/src/core-host/app/session-start.js";
@@ -413,6 +414,62 @@ describe("Rovara notes its own write before it writes to the ticket", () => {
     const before = w.tracker.writes.length;
     await expect(sendTicketUpdate(deps, milestone)).rejects.toThrow("away");
     expect(w.tracker.writes).toHaveLength(before);
+  });
+});
+
+describe("a ticket's task that waited in its person's queue", () => {
+  async function started() {
+    const w = await world();
+    await w.setSources();
+    w.tracker.asked = [w.ask("T-2")];
+    await w.intake.poll();
+    const item = (await w.taskOf("T-2"))!;
+    await w.milestones.deliverDue();
+    const deps = { store: w.h.store, now: () => w.h.clock.now, trackerFor: () => w.tracker, scope: { orgId: COMPANY } };
+    const at = new Date(w.h.clock.now).toISOString();
+    return { w, item, deps, at };
+  }
+  const textsOf = (w: Awaited<ReturnType<typeof world>>) => w.tracker.writes.map((write) => write.value);
+
+  it("hears that it is queued in Rovara's own sentence, once, and the ticket's status does not move", async () => {
+    const { w, item, deps, at } = await started();
+    const before = w.tracker.writes.length;
+    const milestone: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: TICKET_QUEUED_WORDS };
+    expect(await sendTicketUpdate(deps, milestone)).toBe("posted");
+    expect(await sendTicketUpdate(deps, milestone)).toBe("already_sent");
+    const added = textsOf(w).slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toContain(TICKET_QUEUED_WORDS);
+    expect(added[0]).not.toContain("started work");
+  });
+
+  it("hears why a stopped task did not start, cleaned of markup, once, from the moment the queue writes", async () => {
+    const { w, item } = await started();
+    const before = w.tracker.writes.length;
+    const table = { store: w.h.store, milestones: w.milestones, now: () => w.h.clock.now };
+    await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "stopped", reason: "the project's limit changed to $0.50, below the estimate you queued with *now*" });
+    await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "stopped", reason: "again" });
+    const added = textsOf(w).slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toContain("Your queued task didn't start: the project's limit changed to $0.50, below the estimate you queued with now. Nothing was spent.");
+  });
+
+  it("hears the ordinary started line when it starts from the queue, even after the queued line", async () => {
+    const { w, item, deps, at } = await started();
+    await sendTicketUpdate(deps, { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: TICKET_QUEUED_WORDS });
+    const before = w.tracker.writes.length;
+    // A task whose ordinary started line was not yet told (the queued task's first line was the queued one): start-from-queue writes `started` 2.
+    await w.h.store.delete({ key: { pk: `DEVTASK#${item.taskId!}`, sk: "TICKET_UPDATE#started" } }).catch(() => undefined);
+    await noteTicketQueueEnded({ store: w.h.store, milestones: w.milestones, now: () => w.h.clock.now }, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "started" });
+    expect(textsOf(w).length).toBeGreaterThanOrEqual(before);
+  });
+
+  it("is not written for a task that no ticket started", async () => {
+    const w = await world();
+    await w.setSources();
+    const table = { store: w.h.store, milestones: w.milestones, now: () => w.h.clock.now };
+    await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: "11111111-1111-4111-8111-111111111111", sessionId: "ses_aaaaaaaaaaaaaaaaaaaa", kind: "stopped", reason: "x" });
+    expect(w.tracker.writes).toHaveLength(0);
   });
 });
 

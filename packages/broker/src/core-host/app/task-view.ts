@@ -24,7 +24,18 @@ function taskPullRequestsView(view: TaskView) {
   return view.pullRequests === undefined ? {} : { pullRequests: view.pullRequests };
 }
 
-export async function developerTaskView(task: TaskRecord, view: TaskView, blobs: ObjectStorage, secondReview?: SecondReviewViewPart, money?: TaskMoneyV1, revealMoney = false): Promise<Record<string, unknown>> {
+/**
+ * The place in line as THIS reader may see it: the titles ahead are the starter's own other waiting tasks (any project, shared or not), so only the person whose line it is reads them; anyone else sees the place alone.
+ */
+export function queueForReader(queue: TaskView["queue"], readerIsStarter: boolean): TaskView["queue"] {
+  return queue === undefined || readerIsStarter ? queue : { position: queue.position, aheadOf: [] };
+}
+
+/** Whether this reader is the person whose queue the task waits in (the task's starter: the queue is theirs). */
+export const readsOwnQueue = (task: Pick<TaskRecord, "developerId" | "provider">, principal: { personId: string; provider: string }): boolean =>
+  task.developerId === principal.personId && task.provider === principal.provider;
+
+export async function developerTaskView(task: TaskRecord, view: TaskView, blobs: ObjectStorage, secondReview?: SecondReviewViewPart, money?: TaskMoneyV1, revealMoney = false, readerIsStarter = false): Promise<Record<string, unknown>> {
   const workflow = task.workflow;
   let planContent: string | undefined;
   if (workflow !== undefined && workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING") {
@@ -39,7 +50,9 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     taskId: task.taskId, ...(!revealMoney || money === undefined ? {} : { money }), ...(view.owner === undefined ? {} : { owner: view.owner }), ...taskPullRequestsView(view), title: task.title, project: task.project, status: view.status, startingRevision: task.startingRevision, client: task.client, ...taskSharingView(task),
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
-    ...(view.closing ? { closing: true } : {}), createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
+    ...(view.closing ? { closing: true } : {}),
+    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart, queueStopped: view.queueStopped, // undefined drops out below
+    createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),
     ...(view.failure === undefined ? {} : { failure: view.failure }),
     ...(view.setupRecheck === undefined ? {} : { setupRecheck: view.setupRecheck }),

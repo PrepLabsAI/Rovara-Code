@@ -79,8 +79,9 @@ describe("the workspace limit under a race", () => {
     const h = createHarness({ admission, limits: { member: 1, organization: 5 } });
     holder.h = h;
     await h.registerProject();
-    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "late" })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
-    expect((await h.flow.list(h.owner)).tasks).toHaveLength(1);
+    // The place was taken between the check and the charge: the late start waits in line (a queued task holds no place and no allowance).
+    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "late" })).resolves.toMatchObject({ queued: { position: 1 } });
+    expect((await h.flow.list(h.owner)).tasks).toHaveLength(2);
     // Exactly its own reservation (the first one asked about) went back; the start that took the slot keeps its allowance.
     expect(admission.released).toEqual([`res:${admission.asked[0]!}`]);
   });

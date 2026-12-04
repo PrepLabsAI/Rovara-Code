@@ -1,3 +1,4 @@
+import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner } from "../core/pr-feedback/decide.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
@@ -75,7 +76,7 @@ import { createSessionRoutes } from "./app/session-routes.js"; import { INBOX_PA
 import { createLocalPlaybook } from "./app/playbook.js";
 import { isKnownFailingPath, routeKnownFailing } from "./known-failing-routes.js";
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
-import { developerTaskView } from "./app/task-view.js";
+import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -551,10 +552,11 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
 /** The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. */
 async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<Record<string, unknown>> {
   const view = await taskViewOf(target.runtime.flow.deps, record);
+  const ownQueue = readsOwnQueue(record, caller.principal);
   const shown = maySeeTaskMoney(target, record, caller, membership)
-    ? await withDecidedByYou(await developerTaskView(record, view, target.blobs, undefined, await moneyOf(target, record), true), target, record, caller, membership)
+    ? await withDecidedByYou(await developerTaskView(record, view, target.blobs, undefined, await moneyOf(target, record), true, ownQueue), target, record, caller, membership)
     : await (async () => {
-      const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false);
+      const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue);
       return withDecidedByYou(await isLiveCoOwner(target, record, caller, membership) ? { ...base, money: await moneyOf(target, record) } : base, target, record, caller, membership);
     })();
   return { ...shown, ...await standingMembers(target, record, caller, membership) };
@@ -786,7 +788,7 @@ async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutc
     // same request id answers the first task. The answer is the developer task view, as the old start's.
     const started = await ctx.target.runtime.flow.start({ ...ctx.taskCaller, origin: ctx.caller.client === undefined ? "cli" : "app" }, bodyOf(ctx.request));
     const record = await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, started.task.taskId);
-    return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership) });
+    return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership), ...queuedAnswer(started.queued) });
   }
   const task = TASK_READ.exec(ctx.path);
   if (task !== null) return await handleTaskRead(ctx, task[1]!);

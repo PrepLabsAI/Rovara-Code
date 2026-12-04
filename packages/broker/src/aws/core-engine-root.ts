@@ -116,7 +116,7 @@ import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
-import { hostedChannelView, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
+import { hostedChannelView, hostedQueueNotice, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
 import { addChatThreadInput } from "../core-host/chat-thread-input.js";
 import { readSetupBrokenNotice } from "../core/setup-agent/repair-view.js";
 import { admissionEnforcesCost } from "../core/automation/run-seam.js";
@@ -204,7 +204,7 @@ import { createTaskLogHooks } from "../core/task-log/hooks.js";
 import { hostedPlanSummaryOf } from "../core-host/plan-summary.js";
 import { companyMilestones, withMilestoneSweep } from "./milestone-home.js";
 import type { DocumentMilestones } from "../core/milestones/milestones.js";
-import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js";
+import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js"; import { noteTicketQueueEnded } from "../core/ticket-updates/moments.js";
 import { linearCommentAuthorResolver } from "./linear-account-links.js";
 import type { LinearConnections } from "./linear-connections.js";
 import { createWikiOnEvents } from "../core/wiki/agent-context.js";
@@ -543,6 +543,8 @@ export function hostedTaskAccess(inputs: {
   setupRunStanding?: (personId: string, companyId: OrgId, project: string) => Promise<SetupRunStanding>;
   /** L4-P1 (owner DEC 254zzl): whether this company's SystemRuns flag is on, read now. With it, a project's SYSTEM OWNER is accepted for the closed list of system purposes (core/system-runs/access.ts) and for nothing else; members' rules are unchanged. Absent: never. */
   systemRunsOn?: () => boolean | Promise<boolean>;
+  /** Whether the person holds the project's administrator grant, read now (membership of the company is proved here, not by this read). With it, `projectAdministers` answers; without it nobody is one. */
+  projectAdmin?: (personId: string, project: string, companyId: OrgId) => Promise<boolean>;
 }): TaskAccess {
   // The gate may read the company's consent (async): it is settled once per decision, and anything but an explicit true is off (a gate that throws is off).
   const settledOn = async (gate: (() => boolean | Promise<boolean>) | undefined): Promise<(() => boolean) | undefined> => {
@@ -617,6 +619,10 @@ export function hostedTaskAccess(inputs: {
     },
     async canRead(principal, task) {
       return await resolve(principal, task, ["owner", "commenter", "viewer"]) !== undefined;
+    },
+    async projectAdministers(principal, project) {
+      if (inputs.projectAdmin === undefined || isSystemPrincipal(principal) || principal.companyId !== inputs.companyId || (await liveMember(principal.personId)) === undefined) return false;
+      return inputs.projectAdmin(principal.personId, project, inputs.companyId);
     },
     async ownerActing(principal, task) {
       const allowed = await owner(principal, task);
@@ -1040,7 +1046,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }) },
-      access: hostedTaskAccess({ membershipOf, projectGrant, companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
+      access: hostedTaskAccess({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
         people: taskPeople }),
       repositoryCredential: inputs.repositoryCredential,
       repositoryGrantKey: inputs.repositoryGrantKey,
@@ -1108,6 +1114,25 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               taskActions: taskActionCapabilities,
               log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }),
             }));
+          }
+          // A task that waited in its person's queue and then started, or was stopped at the re-check instead, tells where it came from: the Slack thread (its own company's adapter) and the Linear ticket. Each is best effort.
+          const queueNotices: Array<NonNullable<typeof flow.deps.queueNotice>> = [];
+          if (inputs.chatThreads !== undefined) {
+            queueNotices.push(hostedQueueNotice({ threads: inputs.chatThreads, registry, companyId, now: () => now().getTime(), origin: originOf, isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }));
+          }
+          if (inputs.linearIntake !== undefined) {
+            queueNotices.push(async (event) => {
+              if (event.kind === "queued") return;
+              await noteTicketQueueEnded({ store: registry.require("storage"), milestones, now: () => now().getTime(), companyId, log: (name, fields) => { log({ component: "ticket_update", event: name, companyId, ...fields }); } },
+                { orgId: companyId, taskId: event.task.taskId, sessionId: event.task.sessionId, kind: event.kind, ...(event.reason === undefined ? {} : { reason: event.reason }) });
+            });
+          }
+          if (queueNotices.length > 0) {
+            flow.deps.queueNotice = async (event) => {
+              const told = await Promise.allSettled(queueNotices.map(async (notice) => notice(event)));
+              const failed = told.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
+              if (failed !== undefined) throw failed.reason;
+            };
           }
           // The flow's milestone slot, filled once every handler is registered (a milestone written with no handler is marked told).
           flow.deps.milestones = milestones;
