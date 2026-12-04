@@ -1,0 +1,81 @@
+// G1204-87: one Bedrock 500 (the gateway's `provider_error` 502) failed a whole planning step. A gateway 5xx (500, 502, 503, 504) is now sent again, at most twice, after a short wait. A failed call has no output and uses nothing, so the
+// retry adds no spend; a 4xx, a budget stop, a refused key, a rate limit and a company's own Anthropic key (the one source the gateway books a 5xx on) are never sent again.
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { Context } from "@earendil-works/pi-ai";
+import { readFileSync } from "node:fs";
+import { GATEWAY_5XX_RETRY, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+
+const MODEL = "claude-sonnet-5";
+const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] };
+const sse = (events: object[]) => events.map((event) => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+const ok = () => new Response(sse([
+  { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } },
+  { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+  { type: "content_block_stop", index: 0 },
+  { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+  { type: "message_stop" },
+]), { headers: { "Content-Type": "text/event-stream" } });
+const refused = (status: number) => Response.json({ error: { type: status === 502 ? "provider_error" : "api_error", message: "provider unavailable" } }, { status });
+
+async function call(replies: Array<() => Response>, source: "company_key" | "rovara_ai" = "rovara_ai", abort?: AbortSignal) {
+  let calls = 0;
+  const transport = vi.fn(async () => { const reply = replies[Math.min(calls, replies.length - 1)]!; calls += 1; return reply(); }) as unknown as typeof fetch;
+  const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, {
+    fetch: transport, onUsage: () => undefined,
+    proxy: { baseUrl: "https://gateway.example", apiKey: "one-task-token", route: { alias: MODEL, api: "anthropic-messages", catalog: MODEL }, gatewayPricing: async () => ({ rateQuote: { source: { kind: source } } }) as never },
+  });
+  const message = await runtime.completeSimple(runtime.getModel("rovara-route", MODEL)!, context, abort === undefined ? undefined : { signal: abort });
+  return { message, calls: () => calls };
+}
+
+describe("a gateway 5xx is sent again, at most twice", () => {
+  beforeAll(() => { GATEWAY_5XX_RETRY.delaysMs = [0, 0]; });
+
+  it("the shipped rule: two retries, a short wait before each (the tests shorten the waits, so the source is read)", () => {
+    expect(GATEWAY_5XX_RETRY.retriesMax).toBe(2);
+    expect(readFileSync("packages/model-runtime/src/index.ts", "utf8")).toContain("{ retriesMax: 2, delaysMs: [1_000, 2_000] }");
+  });
+
+  it.each([502, 500, 503, 504])("a %s then an answer: the step gets the answer, after two sends", async (status) => {
+    const { message, calls } = await call([() => refused(status), ok]);
+    expect(message.stopReason).toBe("stop");
+    expect(calls()).toBe(2);
+  });
+
+  it("two failures then an answer: still the answer, on the third send", async () => {
+    const { message, calls } = await call([() => refused(502), () => refused(500), ok]);
+    expect(message.stopReason).toBe("stop");
+    expect(calls()).toBe(3);
+  });
+
+  it("a gateway that keeps failing is sent to three times in all (the cap), then the step fails with the ordinary outage words", async () => {
+    const { message, calls } = await call([() => refused(502)]);
+    expect(calls()).toBe(3);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe("Model source request failed; upstream unavailable; check provider status before retrying");
+  });
+
+  it("a call the caller stopped is not sent again", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { calls } = await call([() => refused(502)], "rovara_ai", controller.signal);
+    expect(calls()).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("nothing else is sent again", () => {
+  beforeAll(() => { GATEWAY_5XX_RETRY.delaysMs = [0, 0]; });
+
+  it.each([400, 401, 402, 403, 404, 409, 413, 422, 429, 501, 505, 529])("a %s is one send", async (status) => {
+    const { message, calls } = await call([() => refused(status), ok]);
+    expect(calls()).toBe(1);
+    expect(message.stopReason).toBe("error");
+  });
+
+  it("a company's own Anthropic key is never sent a 5xx again (the gateway books that failure at the call's hold)", async () => {
+    const { message, calls } = await call([() => refused(502), ok], "company_key");
+    expect(calls()).toBe(1);
+    expect(message.stopReason).toBe("error");
+  });
+});

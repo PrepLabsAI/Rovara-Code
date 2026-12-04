@@ -2,7 +2,7 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, planRepairSuffix, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -2164,9 +2164,9 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
       if (plan) {
         const second = await checkCitations(plan);
         plan = second.answer;
-        // The one more try is the last: say plainly that it failed too and that the agent is not asked again here (the broker decides what happens to the plan next).
+        // The one more try is the last: say plainly that it worked, or that it failed too and the agent is not asked again here (the broker decides what happens to the plan next).
         const stillLong = Buffer.byteLength(second.answer, "utf8") > WORKFLOW_PLAN_MAX_BYTES;
-        if (!second.read.ok || second.issues.length > 0 || stillLong) await emit("progress", { message: planGaveUpLine(problemsOf(second, stillLong)) }).catch(() => undefined);
+        await emit("progress", { message: planSecondTryLine(problemsOf(first, tooLong), problemsOf(second, stillLong)) }).catch(() => undefined);
       }
     } else {
       plan = first.answer;

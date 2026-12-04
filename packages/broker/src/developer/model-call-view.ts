@@ -57,6 +57,16 @@ const attemptOf = (attempt: number | undefined, max: number | undefined): string
 
 interface Failure { cls: E2EModelFailureClass; /** The provider said the account is out of credits (HTTP 402), whatever class it was filed under. */ outOfCredits?: boolean | undefined; /** A ChatGPT plan connection was refused: there is no key to check. */ chatgpt?: boolean | undefined; signal?: string | undefined; requestId?: string | undefined; attempt?: string | undefined; durationMs?: number | undefined }
 
+/** The classes that are a brief fault of the AI service: told in plain words, as a step in the feed that may well be retried, never as a red failure of its own (a retry that ends it fails the step in its own line). */
+const BRIEF_FAULT_CLASSES: readonly E2EModelFailureClass[] = ["provider-outage", "unreachable", "unknown"];
+const BRIEF_FAULT_TEXT = "The AI service had a brief error.";
+const isBriefFault = (failure: Failure): boolean => BRIEF_FAULT_CLASSES.includes(failure.cls) && failure.outOfCredits !== true && failure.chatgpt !== true;
+
+/** A failed call as the feed line: a brief fault of the AI service is a plain progress line; every other failure is a red error with its cause and what to do. */
+function failedView(failure: Failure): View {
+  return isBriefFault(failure) ? { kind: "progress", text: BRIEF_FAULT_TEXT } : { kind: "error", text: failureText(failure) };
+}
+
 function failureText(failure: Failure): string {
   const text = failure.outOfCredits === true ? OUT_OF_CREDITS : failure.chatgpt === true && failure.cls === "key-rejected" ? CHATGPT_AGAIN : CLASS_TEXT[failure.cls];
   const { phrase, next } = text;
@@ -95,7 +105,7 @@ function messageEnd(payload: Record<string, unknown>): View | undefined {
   }
   const provider = providerOf(message.provider) ?? (message.provider === undefined && bedrock ? "amazon-bedrock" : undefined);
   const { cls, signal: known } = classify(provider, signal);
-  return { kind: "error", text: failureText({ cls, signal: known, requestId: id, durationMs: millis(message.durationMs, MAX_DURATION_MS) }) };
+  return failedView({ cls, signal: known, requestId: id, durationMs: millis(message.durationMs, MAX_DURATION_MS) });
 }
 
 /** Pi's `auto_retry_start`: attempt, maxAttempts and delayMs are numbers; its errorMessage is not read. */
@@ -112,7 +122,7 @@ function retryEnd(payload: Record<string, unknown>): View {
 
 function retryFinished(success: boolean, attempt: number | undefined): View {
   const suffix = attempt === undefined ? "" : ` (attempt ${attempt})`;
-  if (success) return { kind: "progress", text: `The model call retry succeeded${suffix}.` };
+  if (success) return { kind: "progress", text: `The AI service had a brief error. Rovara retried it and it worked${suffix}.` };
   return { kind: "progress", text: `The model call retries ran out${suffix}. The step will fail; retry it from the task.` };
 }
 
@@ -131,7 +141,7 @@ function failedCall(call: Record<string, unknown>): View {
   const derived = classify(providerOf(call.provider), signalOf(call.signal));
   const cls = classOf(call.class) ?? derived.cls;
   const known = derived.cls === cls ? derived.signal : undefined;
-  return { kind: "error", text: failureText({ cls, signal: known, requestId: requestId(call.requestId), attempt: attemptOf(count(call.attempt), count(call.maxAttempts)), durationMs: millis(call.durationMs, MAX_DURATION_MS), outOfCredits: call.status === 402, chatgpt: call.chatgpt === true }) };
+  return failedView({ cls, signal: known, requestId: requestId(call.requestId), attempt: attemptOf(count(call.attempt), count(call.maxAttempts)), durationMs: millis(call.durationMs, MAX_DURATION_MS), outOfCredits: call.status === 402, chatgpt: call.chatgpt === true });
 }
 
 /** The new worker's sanitized `modelCall` payload. Every field is re-checked here, so a worker (or an old row) cannot put text through it. */

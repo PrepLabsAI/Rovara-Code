@@ -4,7 +4,9 @@
 // DEC 254g: the gateway is the authority on which models it offers; its 400 for one it does not offer ends the call in model-runtime's own fixed words ("model not offered").
 import { describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
-import { GATEWAY_CONVERSE_MAX_OUTPUT_TOKENS, GATEWAY_MODEL_NOT_OFFERED_ANSWERS, MODEL_NOT_OFFERED_DETAIL, createConfiguredModelRuntime, gatewayModelNotOfferedBody } from "../../packages/model-runtime/src/index.js";
+import { GATEWAY_CONVERSE_MAX_OUTPUT_TOKENS, GATEWAY_MODEL_NOT_OFFERED_ANSWERS, MODEL_NOT_OFFERED_DETAIL, createConfiguredModelRuntime, gatewayModelNotOfferedBody, GATEWAY_5XX_RETRY } from "../../packages/model-runtime/src/index.js";
+// G1204-87: a gateway 5xx is sent again after a short wait; these tests do not wait.
+GATEWAY_5XX_RETRY.delaysMs = [0, 0];
 import { GATEWAY_CONVERSE_MODELS } from "../support/offered-models-fake.js";
 import { catalogModelByName } from "../../packages/model-runtime/src/catalog.js";
 

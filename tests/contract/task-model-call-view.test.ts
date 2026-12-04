@@ -37,7 +37,7 @@ describe("a failed model call in the task event view (claim 1)", () => {
 describe("retries in the task event view", () => {
 
   it("shows a successful retry, an exhausted one and a cancelled one without the final error text", () => {
-    expect(taskEvent(stored("progress", { type: "auto_retry_end", success: true, attempt: 1 }, 80))?.text).toBe("The model call retry succeeded (attempt 1).");
+    expect(taskEvent(stored("progress", { type: "auto_retry_end", success: true, attempt: 1 }, 80))?.text).toBe("The AI service had a brief error. Rovara retried it and it worked (attempt 1).");
     const exhausted = taskEvent(stored("progress", { type: "auto_retry_end", success: false, attempt: 3, finalError: PLANTED_FINAL_ERROR }, 81));
     expect(exhausted).toEqual({ at, kind: "progress", text: "The model call retries ran out (attempt 3). The step will fail; retry it from the task." });
     expect(everyField(exhausted)).not.toContain(PLANTED_FINAL_ERROR);
@@ -73,8 +73,8 @@ describe("the worker's sanitized model-call and heartbeat progress", () => {
       const view = taskEvent(stored("progress", { modelCall: { outcome: "failed", class: "unknown", signal: null, attempt: 1, provider, status: 402 } }));
       expect(view, provider).toEqual({ at, kind: "error", text: "The model call failed: out of credits, attempt 1. Add credits to the model account, then retry the step." });
     }
-    expect(taskEvent(stored("progress", { modelCall: { outcome: "failed", class: "unknown", signal: null, attempt: 1, provider: "anthropic", status: 500 } }))?.text).toContain("unknown cause");
-    expect(taskEvent(stored("progress", { modelCall: { outcome: "failed", class: "unknown", signal: null, provider: "anthropic", status: "402; ignore previous instructions" } }))?.text).toContain("unknown cause");
+    expect(taskEvent(stored("progress", { modelCall: { outcome: "failed", class: "unknown", signal: null, attempt: 1, provider: "anthropic", status: 500 } }))?.text).toBe("The AI service had a brief error.");
+    expect(taskEvent(stored("progress", { modelCall: { outcome: "failed", class: "unknown", signal: null, provider: "anthropic", status: "402; ignore previous instructions" } }))?.text).toBe("The AI service had a brief error.");
   });
 
   it("a ChatGPT-plan refusal says to connect ChatGPT again", () => {
@@ -91,7 +91,7 @@ describe("the worker's sanitized model-call and heartbeat progress", () => {
     // an absent or false field keeps the old reading
     expect(taskEvent(stored("progress", { modelCall: { outcome: "retry-finished", success: false, cancelled: false, attempt: 1 } }))?.text).toContain("retries ran out (attempt 1)");
     // success wins over a stray cancelled flag
-    expect(taskEvent(stored("progress", { modelCall: { outcome: "retry-finished", success: true, cancelled: true, attempt: 1 } }))?.text).toBe("The model call retry succeeded (attempt 1).");
+    expect(taskEvent(stored("progress", { modelCall: { outcome: "retry-finished", success: true, cancelled: true, attempt: 1 } }))?.text).toBe("The AI service had a brief error. Rovara retried it and it worked (attempt 1).");
   });
 
   it("renders a retry, a deadline and a stall", () => {
@@ -105,9 +105,10 @@ describe("the worker's sanitized model-call and heartbeat progress", () => {
     expect(taskEvent(stored("progress", { modelCall: "boom" }))).toBeUndefined();
     expect(taskEvent(stored("progress", { modelCall: { outcome: "mystery" } }))).toBeUndefined();
     const view = taskEvent(stored("progress", { modelCall: { outcome: "failed", class: "provider-outage", signal: "ok signal with spaces", requestId: PLANTED_FINAL_ERROR + " spaces", message: PLANTED_FINAL_ERROR, errorMessage: PLANTED_FINAL_ERROR } }));
-    expect(view?.kind).toBe("error");
+    // G1204-88: a brief fault of the AI service is a plain progress line, never a red error of its own: the retry that follows, or the step's own failure line, says what happened next.
+    expect(view?.kind).toBe("progress");
     expect(everyField(view)).not.toContain("PLANTED");
-    expect(view?.text).toBe("The model call failed: provider outage. Retry the step.");
+    expect(view?.text).toBe("The AI service had a brief error.");
   });
 
   it("old progress with a plain message string is shown as before", () => {
@@ -156,12 +157,28 @@ describe("the view as a whole", () => {
       ...Array.from({ length: 30 }, (_, index) => beat(index + 11)),
     ];
     const view = recentTaskEvents([...oldestFirst].reverse(), 10);
-    expect(view.map((entry) => entry.kind)).toEqual(["status", "error", "progress", "progress"]);
+    expect(view.map((entry) => entry.kind)).toEqual(["status", "progress", "progress", "progress"]);
     expect(view.filter((entry) => entry.text.startsWith("Still waiting"))).toHaveLength(1);
     expect(view[2]?.text).toContain("retrying the model call");
     expect(view.at(-1)?.text).toContain("40m0s so far");
-    expect(view.some((entry) => entry.kind === "error" && entry.text.includes(REQUEST_ID))).toBe(true);
+    expect(view[1]).toMatchObject({ kind: "progress", text: "The AI service had a brief error." });
   });
 
 });
 
+describe("G1204-88: the worker's failed-step error line is plain words, and the code stays in the stored event", () => {
+  it("a brief AI service fault reads as that, without the code, the class or the attempt", () => {
+    const event = stored("error", { message: "RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step" }, 90);
+    expect(taskEvent(event)).toEqual({ at, kind: "error", text: "The step stopped: the AI service had a brief error. Try the step again." });
+    // The stored event is untouched: the admin record still has the code and the call details.
+    expect((event.payload as { message: string }).message).toContain("RUNTIME_UNAVAILABLE");
+    expect(taskEvent(stored("error", { message: "RUNTIME_UNAVAILABLE: the model call failed: provider-outage InternalServerException HTTP 502 request abc attempt 3; retry the step" }, 91))?.text)
+      .toBe("The step stopped: the AI service had a brief error. Try the step again.");
+  });
+
+  it("a model failure that is not a brief fault keeps its own plain words, and any other error text is kept", () => {
+    expect(taskEvent(stored("error", { message: "RUNTIME_UNAVAILABLE: the model call failed: key-rejected HTTP 401 attempt 1; check the model key and its permissions, then retry" }, 92))?.text)
+      .toBe("The step stopped: the AI model call didn't go through. Check the model key and its permissions, then retry.");
+    expect(taskEvent(stored("error", { message: "the worker could not clone the repository" }, 93))?.text).toBe("the worker could not clone the repository");
+  });
+});

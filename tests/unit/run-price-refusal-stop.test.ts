@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { createConfiguredModelRuntime, GATEWAY_5XX_RETRY } from "../../packages/model-runtime/src/index.js";
+// G1204-87: a gateway 5xx is sent again after a short wait; these tests do not wait.
+GATEWAY_5XX_RETRY.delaysMs = [0, 0];
 import { modelNotAllowedFromMarker } from "../../packages/model-runtime/src/budget.js";
 import { RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, RUN_PRICE_ROSE_SIGNAL } from "@agentx/contracts";
 import { RUN_PRICE_REFUSED_CODE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, runPriceRefusedBody, runPriceRoseBody } from "../../packages/model-runtime/src/provider-failure.js";

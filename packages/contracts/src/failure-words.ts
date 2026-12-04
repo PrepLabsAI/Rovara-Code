@@ -82,6 +82,9 @@ const EMBEDDED_CODE = /(?<=: )[A-Z][A-Z0-9]*_[A-Z0-9_]+: /gu;
 
 /** The model monitor's failed-call text with its next action (`the model call failed: unknown attempt 1; retry the step`), and its no-answer form (`the model did not finish: ... attempt 1; retry the step`). */
 const MODEL_CALL_FAILED = /^the model call failed\b[\s\S]*?\battempt \d+; ([\s\S]+)$/u;
+/** The classes of a failed model call that are a brief fault of the AI service itself (an outage, nothing reachable, a cause the monitor could not name): a person is told so in plain words, not that "the model call didn't go through". */
+const BRIEF_FAULT_CLASSES: ReadonlySet<string> = new Set(["provider-outage", "unreachable", "unknown"]);
+const MODEL_CALL_CLASS = /^the model call failed: ([a-z-]+)\b/u;
 const MODEL_DID_NOT_FINISH = /^the model did not finish: [\s\S]*?\battempt \d+; ([\s\S]+)$/u;
 
 /** The start of the block reason written when a planning or reading run stopped, with the error after it. */
@@ -105,7 +108,11 @@ export function modelFailureWords(text: string, step?: StepEndStep): string | un
   const withoutCode = withoutLeadingCode(text);
   const subject = step === undefined ? "The step" : `The ${STEP_NAMES[step]} step`;
   const call = MODEL_CALL_FAILED.exec(withoutCode);
-  if (call !== null) return `${subject} stopped: the AI model call didn't go through. ${nextWords(call[1]!)}`;
+  if (call !== null) {
+    // G1204-88: a brief fault of the AI service reads as that, in plain words; the class, status, request id and attempt stay in the stored error (the admin record).
+    const brief = BRIEF_FAULT_CLASSES.has(MODEL_CALL_CLASS.exec(withoutCode)?.[1] ?? "");
+    return `${subject} stopped: ${brief ? "the AI service had a brief error" : "the AI model call didn't go through"}. ${nextWords(call[1]!)}`;
+  }
   const unfinished = MODEL_DID_NOT_FINISH.exec(withoutCode);
   return unfinished === null ? undefined : `${subject} stopped: the AI model took too long to answer. ${nextWords(unfinished[1]!)}`;
 }

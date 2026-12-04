@@ -187,6 +187,8 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
     // UX-PLANNING-BATCH-1202 item 4: the line says why, in one plain line, and that this is the one more try.
     expect(retryProgress(events).map((event) => (event.payload as { message: string }).message)).toEqual(["The plan could not be used: its answer did not match the required format. The agent is asked to write it again, once."]);
     expect(events.filter((event) => event.type === "progress" && String((event.payload as { message?: unknown }).message).startsWith("The plan still could not be used"))).toEqual([]);
+    // G1204-86: the retry worked, and the feed says so once, briefly, as its last word on the plan.
+    expect(events.filter((event) => event.type === "progress" && String((event.payload as { message?: unknown }).message).startsWith("Rovara fixed the plan")).map((event) => (event.payload as { message: string }).message)).toEqual(["Rovara fixed the plan's format and continued."]);
   });
 
   it("names a check whose arguments hold a line break in the retry message, and uploads the corrected answer", async () => {
