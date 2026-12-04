@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AUTO_FIX_CODE_CLASS, EXPECTED_TEST_CHANGES_MAX, ExpectedTestChangeSchema, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTestChangesSchema, autoFixDecision, blockWorkflow, createCandidateManifest,
-  createWorkflowSnapshot, parsePlanDocument, planDocumentMarkdown, sendBackProblems, statedReasonsOf, unplannedTestChangeProblem, workflowSendBackOffered,
+  createWorkflowSnapshot, parsePlanDocument, planDocumentMarkdown, sendBackProblems, statedReasonsOf, unplannedTestChangeProblem, wholeTaskSpendUsd, workflowSendBackOffered,
   type EvidencePack, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
@@ -400,7 +400,7 @@ const blockedAfterBuild = (testChanges: WorkflowTestChanges): WorkflowSnapshot =
   const verifying = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now: NOW, definitionVersion: "1.1.0" }), stage: "VERIFY", state: "RUNNING" });
   return WorkflowSnapshotSchema.parse({ ...blockWorkflow(verifying, WORKFLOW_BLOCK_REASONS.unplannedTestChanges, NOW), testChanges });
 };
-const budget = { enabled: true, spend: { spentUsd: 1, roundEstimateUsd: 3, capUsd: 15 }, dayBudgetHasRoom: true, baselineRequests: 1 };
+const budget = { enabled: true, spend: { spentUsd: wholeTaskSpendUsd(1), roundEstimateUsd: 3, capUsd: 15 }, dayBudgetHasRoom: true, baselineRequests: 1 };
 
 describe("the extra turn is a send-back to coding, in the same limits as any code fault", () => {
   const turn = { turnGiven: true, turn: [{ test: "tests/test_importer.py", change: "remove" as const }] };
@@ -418,7 +418,7 @@ describe("the extra turn is a send-back to coding, in the same limits as any cod
   });
 
   it("counts against the task's existing spend cap and limits: over them Rovara asks instead of sending back", () => {
-    const over = { ...budget, spend: { spentUsd: 14, roundEstimateUsd: 3, capUsd: 15 } };
+    const over = { ...budget, spend: { spentUsd: wholeTaskSpendUsd(14), roundEstimateUsd: 3, capUsd: 15 } };
     expect(autoFixDecision(blockedAfterBuild(turn), {}, over)).toMatchObject({ action: "ASK", reason: "spend-cap" });
     expect(autoFixDecision(blockedAfterBuild(turn), {}, { ...budget, dayBudgetHasRoom: false })).toMatchObject({ action: "ASK", reason: "day-budget" });
   });

@@ -132,7 +132,7 @@ describe("a worker diff Rovara cannot read in full", () => {
     const question = testChangeQuestionFor({ requestText: "Retry timed out payments." }, open);
     expect(question).toContain(JSON.stringify("Retry timed out payments."));
     expect(question).toContain("compared with the request");
-    expect(testChangeQuestionFor({ requestText: undefined }, open)).not.toContain("The request (untrusted");
+    expect(testChangeQuestionFor({ requestText: undefined } as never, open)).not.toContain("The request (untrusted");
     expect(testChangeQuestionFor({ requestText: "x" }, wf())).toBe("");
   });
 });
