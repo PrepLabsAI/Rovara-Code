@@ -835,7 +835,7 @@ describe("a task's start on the deployed API (lane E2 step 6)", () => {
     expect(await routes.route(get("/v1/dev/tasks"), own)).toBeUndefined();
   });
 
-  it("answers a start made while every open-task place is taken with its place in line, and shows the queue on the task (Code API 1.22; the Stop that cancels it is in task-flow-queue.test.ts)", async () => {
+  it("answers a start made while every open-task place is taken with its place in line, and shows the queue on the task (Code API 1.21; the Stop that cancels it is in task-flow-queue.test.ts)", async () => {
     const { app, companyOf, remember } = await world2({ member: 1, organization: 5 });
     const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
     const own = remember(FAKE_COMPANY);

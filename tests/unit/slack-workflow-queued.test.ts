@@ -4,7 +4,7 @@ import {
   type ChosenRequest, type ChosenWorkflowDependencies, type SlackWorkflowStartInput,
 } from "../../packages/broker/src/aws/slack-workflow-choice.js";
 
-// A Slack (or Linear) task made while every one of the person's open-task places is taken waits in line (Code 1.22): the thread is told "Queued: starts when one of your tasks finishes." and never that it started.
+// A Slack (or Linear) task made while every one of the person's open-task places is taken waits in line (Code 1.21): the thread is told "Queued: starts when one of your tasks finishes." and never that it started.
 const THREAD: SlackWorkflowStartInput["thread"] = { teamId: "T1", channelId: "C1", threadTs: "1.1" };
 const INPUT: SlackWorkflowStartInput = { thread: THREAD, userId: "U1", instructions: "fix the typo", workflowPath: "QUICK", requestId: "11111111-1111-4111-8111-111111111111" };
 const reply = (body: unknown, statusCode = 201) => async () => ({ statusCode, body: JSON.stringify(body) });

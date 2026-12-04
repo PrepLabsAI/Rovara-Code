@@ -40,7 +40,7 @@ import { environmentRepositoriesOf } from "../environment/store.js";
 import type { TaskStartCaller, TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
 import { chargeConflict, chargeItems } from "./limits.js";
-import { idOr, limitGate, queueOrRefuse, queuedResult, indexCondition, queueStartItems, queuedStartLost, type QueueFacts, type QueuedStart } from "./task-queue.js";
+import { idOr, limitGate, queueOrRefuse, queuedResult, indexCondition, queueStartItems, queuedStartLost, limitLoweredAtStart, loweredRecordFields, loweredStartLimit, type QueueFacts, type QueuedStart } from "./task-queue.js";
 import { developerCharge, startIdempotencyKey, taskIndexKey, taskKey, taskPointerKey, workspaceKey, conversationKey } from "./keys.js";
 import { loadOwnedTask, taskViewOf, type TaskView } from "./reads.js";
 import { toDocument, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
@@ -249,6 +249,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   // The person's places: a full one waits in line (the task is made, queued, and answered as such); the install being full refuses.
   const gated = await limitGate(deps, { ...queueGate, charge, fromQueue: run?.fromQueue });
   if (gated !== undefined) return gated;
+  // A task from the queue starts under the limit it queued with, unless the per-task limit fell meanwhile: it then runs under the new limit when its estimate fits (and says so), and is refused in words when it does not.
+  const lowered = await limitLoweredAtStart(deps, taskId, run?.fromQueue, refused);
 
   const receivedAt = iso(deps);
   const workspaceId = idOr(deps, run?.fromQueue?.workspaceId);
@@ -306,13 +308,14 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     requester: { personId: developerId, provider: principal.provider },
   });
   const startComparison = await quote();
-  const startLimit = limitFor(startComparison);
+  const startLimit = loweredStartLimit(lowered, limitFor(startComparison));
   const task: TaskRecord = {
     ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: deps.companyId, taskId, developerId, provider: principal.provider, developerName: principal.displayName,
     ...trustedSlackLink(caller),
     ...(startComparison === undefined ? {} : { startComparison }),
     // The limit the task starts with (owner decision 2026-12-03): a Full task's planning stages, priced from its request, and a Quick task's whole run. Approving a Full plan freezes the limit again from the plan (`task-limit.ts`).
     ...startLimit.task,
+    ...loweredRecordFields(lowered, receivedAt),
     origin: origin.data, client, project: request.project, title, workspaceId, ownerKey, conversationId, startingRevision: revision, environmentPin: environment.pins, charge, shared: share !== undefined, ...(share === undefined ? {} : { share }),
     // A workflow task quotes the request in each plan's "why".
     ...(asWorkflow ? { requestText } : {}),

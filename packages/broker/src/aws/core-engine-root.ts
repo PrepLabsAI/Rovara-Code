@@ -543,6 +543,8 @@ export function hostedTaskAccess(inputs: {
   setupRunStanding?: (personId: string, companyId: OrgId, project: string) => Promise<SetupRunStanding>;
   /** L4-P1 (owner DEC 254zzl): whether this company's SystemRuns flag is on, read now. With it, a project's SYSTEM OWNER is accepted for the closed list of system purposes (core/system-runs/access.ts) and for nothing else; members' rules are unchanged. Absent: never. */
   systemRunsOn?: () => boolean | Promise<boolean>;
+  /** Whether the person holds the project's administrator grant, read now (membership of the company is proved here, not by this read). With it, `projectAdministers` answers; without it nobody is one. */
+  projectAdmin?: (personId: string, project: string, companyId: OrgId) => Promise<boolean>;
 }): TaskAccess {
   // The gate may read the company's consent (async): it is settled once per decision, and anything but an explicit true is off (a gate that throws is off).
   const settledOn = async (gate: (() => boolean | Promise<boolean>) | undefined): Promise<(() => boolean) | undefined> => {
@@ -617,6 +619,10 @@ export function hostedTaskAccess(inputs: {
     },
     async canRead(principal, task) {
       return await resolve(principal, task, ["owner", "commenter", "viewer"]) !== undefined;
+    },
+    async projectAdministers(principal, project) {
+      if (inputs.projectAdmin === undefined || isSystemPrincipal(principal) || principal.companyId !== inputs.companyId || (await liveMember(principal.personId)) === undefined) return false;
+      return inputs.projectAdmin(principal.personId, project, inputs.companyId);
     },
     async ownerActing(principal, task) {
       const allowed = await owner(principal, task);
@@ -1040,7 +1046,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }) },
-      access: hostedTaskAccess({ membershipOf, projectGrant, companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
+      access: hostedTaskAccess({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
         people: taskPeople }),
       repositoryCredential: inputs.repositoryCredential,
       repositoryGrantKey: inputs.repositoryGrantKey,

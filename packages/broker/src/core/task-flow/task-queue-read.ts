@@ -13,6 +13,23 @@ export const developerOfCharge = (charge: WorkspaceCharge): string => charge.mem
 export const queuePartition = (companyId: string, developerId: string): string => companyScoped(companyId, `TASK_QUEUE#${developerId}`);
 export const queueEntryKey = (companyId: string, developerId: string, queuedAt: string, taskId: string): DocumentKey => ({ pk: queuePartition(companyId, developerId), sk: `QUEUED#${queuedAt}#${taskId}` });
 
+/**
+ * The count of a person's waiting tasks, kept in step with their entries by the same transactions that add or remove one: adding one is refused by the store itself when the count is at the most (`QUEUE_PER_PERSON_MAX`), so two
+ * starts at once can never leave a person with more than five waiting.
+ */
+export const queueCountKey = (companyId: string, developerId: string): DocumentKey => ({ pk: queuePartition(companyId, developerId), sk: "COUNT" });
+/** The people of a company who have had a task waiting: one marker each, so a sweep can find every line without scanning (`task-queue.ts` writes and clears them). */
+export const queuePeoplePartition = (companyId: string): string => companyScoped(companyId, "TASK_QUEUE_PEOPLE");
+export const queuePersonKey = (companyId: string, developerId: string): DocumentKey => ({ pk: queuePeoplePartition(companyId), sk: `DEVELOPER#${developerId}` });
+/** The most people one sweep goes through. */
+export const QUEUE_SWEEP_PEOPLE_MAX = 200;
+
+/** Everyone who may have tasks waiting, as their markers list them (bounded). */
+export async function listQueuedPeople(deps: Pick<TaskFlowDeps, "store" | "companyId">): Promise<string[]> {
+  const page = await deps.store.query({ pk: queuePeoplePartition(deps.companyId), sk: { op: "beginsWith", prefix: "DEVELOPER#" }, limit: QUEUE_SWEEP_PEOPLE_MAX });
+  return page.items.filter((item) => item["companyId"] === deps.companyId && typeof item["developerId"] === "string").map((item) => item["developerId"] as string);
+}
+
 export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue }
 
 /** The result a start gives for a task that waits (the same shape a started task has, with where it stands in line). */

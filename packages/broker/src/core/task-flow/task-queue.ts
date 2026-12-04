@@ -7,12 +7,12 @@
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
-import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueEntryKey, queuePlaceOf, type QueueEntry } from "./task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, listQueuedPeople, queueCountKey, queueEntryKey, queuePersonKey, queuePlaceOf, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
 import { limitReached } from "./limits.js";
-import { taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
+import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
 import { readTask, taskViewOf } from "./reads.js";
-import { toDocument, type TaskRecord } from "./records.js";
+import { toDocument, type QueueRecordFields, type TaskRecord } from "./records.js";
 import { iso, limitsOf, log, newId } from "./support.js";
 
 export const QUEUE_FULL_WORDS = `you already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start; cancel one, or wait for a task to finish`;
@@ -69,15 +69,29 @@ async function notify(deps: TaskFlowDeps, event: Parameters<NonNullable<TaskFlow
   }
 }
 
-/** Makes the queued task, its index row, its start-request entry and its idempotency record in one transaction. */
+/** One more waiting task on the person's count: the store itself refuses it when the count is already at the most, so two starts at once cannot both take the last place. */
+const countUp = (companyId: string, developerId: string): TransactItem => ({
+  kind: "update", key: queueCountKey(companyId, developerId),
+  ops: [change.add("count", 1), change.set("entityType", "TASK_QUEUE_COUNT"), change.set("companyId", companyId)],
+  condition: when.or(when.notExists("count"), when.lt("count", QUEUE_PER_PERSON_MAX)),
+});
+/** One fewer: in the very transaction that takes an entry out of the line. (A line that began before the count existed has none to lower; it is left as it is.) */
+const countDown = (companyId: string, developerId: string): TransactItem => ({
+  kind: "update", key: queueCountKey(companyId, developerId), ops: [change.add("count", -1)], condition: when.or(when.notExists("count"), when.gte("count", 1)),
+});
+
+/** The start's refusal when the line is full: audited, then the fixed words. */
+async function refuseQueueFull(deps: TaskFlowDeps, facts: QueueFacts): Promise<never> {
+  const developerId = facts.caller.principal.personId;
+  await recordAudit(deps, { eventId: `task.start_refused:${facts.taskId}`, actor: { type: "person", id: developerId }, action: "task.start_refused", subject: { type: "task", id: facts.taskId }, details: { project: facts.project, code: "WORKSPACE_LIMIT", queueFull: true } });
+  throw agentXError("WORKSPACE_LIMIT", QUEUE_FULL_WORDS);
+}
+
+/** Makes the queued task, its index row, its start-request entry and its idempotency record in one transaction. The most a person may have waiting is held by the transaction itself, not by a read before it. */
 async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
   const { caller, taskId } = facts;
   const developerId = caller.principal.personId;
-  const ahead = await listQueue(deps, developerId);
-  if (ahead.length >= QUEUE_PER_PERSON_MAX) {
-    await recordAudit(deps, { eventId: `task.start_refused:${taskId}`, actor: { type: "person", id: developerId }, action: "task.start_refused", subject: { type: "task", id: taskId }, details: { project: facts.project, code: "WORKSPACE_LIMIT", queueFull: true } });
-    throw agentXError("WORKSPACE_LIMIT", QUEUE_FULL_WORDS);
-  }
+  if ((await listQueue(deps, developerId)).length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
   const comparison = await facts.quote();
   const at = iso(deps);
   const task: TaskRecord = {
@@ -92,16 +106,27 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     ...queueEntryKey(deps.companyId, developerId, at, taskId), entityType: "TASK_QUEUE_ENTRY", companyId: deps.companyId, developerId, taskId, title: facts.title, queuedAt: at,
     request: JSON.parse(JSON.stringify(facts.value ?? null)) as JsonValue, caller: callerRecord(caller),
   };
-  const result = await deps.store.transact([
+  const items: TransactItem[] = [
     { kind: "put", item: entry, condition: when.absent() },
+    countUp(deps.companyId, developerId),
+    // The company's list of people with a line, for the sweep that starts what a freed place anywhere makes room for.
+    { kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } },
     { kind: "put", item: toDocument(task), condition: when.absent() },
     { kind: "put", item: { ...taskIndexKey(developerId, at, taskId), entityType: "DEVELOPER_TASK_INDEX", taskId, orgId: deps.companyId, project: facts.project, title: facts.title, client: facts.client, status: "STARTING", shared: task.shared, startingRevision: facts.revision, workspaceId: task.workspaceId, createdAt: at, updatedAt: at }, condition: when.absent() },
     { kind: "put", item: { ...facts.idempotencyKey, entityType: "IDEMPOTENCY", taskId, payloadHash: facts.payloadHash }, condition: when.absent() },
     ...stageAudit(deps, { eventId: `task.queued:${taskId}`, actor: { type: "person", id: developerId }, action: "task.queued", subject: { type: "task", id: taskId }, details: { project: facts.project } }),
-  ]);
-  if (!result.applied) throw agentXError("WORKSPACE_BUSY", "Rovara could not queue the task just now; try again with the same request_id");
-  await notify(deps, { kind: "queued", task });
-  return queuedResult(deps, task, false);
+  ];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if ((await deps.store.transact(items)).applied) {
+      await notify(deps, { kind: "queued", task });
+      return queuedResult(deps, task, false);
+    }
+    // Lost: the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count above the line is put right and the start tried once more.
+    const waiting = await listQueue(deps, developerId);
+    if (waiting.length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
+    await deps.store.transact([{ kind: "update", key: queueCountKey(deps.companyId, developerId), ops: [change.set("count", waiting.length)], condition: when.gte("count", QUEUE_PER_PERSON_MAX) }]);
+  }
+  throw agentXError("WORKSPACE_BUSY", "Rovara could not queue the task just now; try again with the same request_id");
 }
 
 export interface LimitGateInput {
@@ -157,6 +182,7 @@ export async function queuedStartLost(deps: TaskFlowDeps, taskId: string) {
 export function queueStartItems(deps: Pick<TaskFlowDeps, "companyId">, developerId: string, from: QueuedStart, startedAt: string): TransactItem[] {
   return [
     { kind: "delete", key: queueEntryKey(deps.companyId, developerId, from.queuedAt, from.taskId), condition: when.present() },
+    countDown(deps.companyId, developerId),
     // The queued index row is replaced by the started one; started in the very instant it queued, it is the same row, which the start writes over.
     ...(from.queuedAt === startedAt ? [] : [{ kind: "delete" as const, key: taskIndexKey(developerId, from.queuedAt, from.taskId) }]),
   ];
@@ -172,6 +198,7 @@ async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "can
   if (queuedAt === undefined) return false;
   const result = await deps.store.transact([
     { kind: "delete", key: queueEntryKey(deps.companyId, task.developerId, queuedAt, task.taskId), condition: when.present() },
+    countDown(deps.companyId, task.developerId),
     {
       kind: "update", key: taskKey(task.taskId),
       ops: [change.set("closedAt", at), change.set("updatedAt", at), change.remove("queued"), ...(how.reason === undefined ? [] : [change.set("queueStopped", how.reason)])],
@@ -245,12 +272,94 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
       if (entry === undefined) return;
       const task = await readTask(deps, entry.taskId);
       if (task?.queued === undefined || task.closedAt !== undefined) {
-        await deps.store.delete({ key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId) });
+        await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);
         continue;
       }
       if (!(await startOne(deps, entry, task, task.queued.at, start))) return;
     }
   } catch (error) {
     log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+// ---- the limit, read again when the task starts
+
+const dollars = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
+/** The words a queued task is stopped with when the per-task limit fell below what it was quoted at. */
+export const limitBelowEstimateWords = (limitMicros: number, estimateMicros: number): string => `the project's limit is now ${dollars(limitMicros)} per task, below the ${dollars(estimateMicros)} estimate you queued with`;
+/** The Activity line of a task that started under a limit lowered while it waited. */
+export const limitLoweredWords = (limitMicros: number): string => `The limit changed to ${dollars(limitMicros)} while it waited; it runs under ${dollars(limitMicros)}.`;
+
+/** What the quote said the task would cost at most (the up-to figure of the path it was quoted for; the larger of the paths when none was chosen), or undefined when the quote has none. */
+function quotedEstimateMicros(comparison: TaskRecord["startComparison"]): number | undefined {
+  if (comparison === undefined) return undefined;
+  const chosen = comparison.options.filter((option) => option.path === comparison.selectedPath);
+  const highs = (chosen.length > 0 ? chosen : comparison.options).flatMap((option) => (option.range.state === "available" ? [option.range.value.highMicros] : []));
+  return highs.length === 0 ? undefined : Math.max(...highs);
+}
+
+/**
+ * The per-task limit read again when a queued task starts, never cut quietly. The limit it queued with stands unless the most a task of this project may now have is lower: then the task starts under the new limit when its quoted
+ * estimate fits it (the new limit is the one it runs under, and `limitLoweredWords` says so in its Activity), and is refused in words when the estimate no longer fits. A limit that cannot be read is a passing fault: the task keeps its place.
+ */
+export async function recheckQueuedLimit(deps: TaskFlowDeps, taskId: string): Promise<{ limitMicros: number } | undefined> {
+  const task = await readTask(deps, taskId);
+  if (task?.taskLimitMicros === undefined || deps.taskMaximumUsd === undefined) return undefined;
+  const maximumUsd = await deps.taskMaximumUsd(task);
+  if (maximumUsd === undefined) return undefined;
+  const maximumMicros = Math.floor(maximumUsd * 1_000_000);
+  if (maximumMicros >= task.taskLimitMicros) return undefined;
+  const estimate = quotedEstimateMicros(task.startComparison) ?? task.taskLimitMicros;
+  if (estimate > maximumMicros) throw agentXError("BUDGET_EXCEEDED", limitBelowEstimateWords(maximumMicros, estimate));
+  return { limitMicros: maximumMicros };
+}
+
+/** The limit a task from the queue starts under, read again: undefined for any other start, and the refusal (words) thrown through `refuse` when the estimate no longer fits. */
+export async function limitLoweredAtStart(deps: TaskFlowDeps, taskId: string, fromQueue: unknown, refuse: (error: AgentXError) => Promise<never>): Promise<{ limitMicros: number } | undefined> {
+  if (fromQueue === undefined) return undefined;
+  try {
+    return await recheckQueuedLimit(deps, taskId);
+  } catch (error) {
+    if (error instanceof AgentXError) return refuse(error);
+    throw error;
+  }
+}
+
+/** The task's limit fields and the admission's allowance, with the lowered limit in place of the queued one. */
+export function loweredStartLimit<T extends { task: object; admission: object }>(lowered: { limitMicros: number } | undefined, queued: T): T | { task: { taskLimitMicros: number; planningAllowanceMicros: number }; admission: { planningAllowanceMicros: number } } {
+  return lowered === undefined ? queued : { task: { taskLimitMicros: lowered.limitMicros, planningAllowanceMicros: lowered.limitMicros }, admission: { planningAllowanceMicros: lowered.limitMicros } };
+}
+
+/** What the started task records about a lowered limit, for its Activity. */
+export const loweredRecordFields = (lowered: { limitMicros: number } | undefined, at: string): Pick<QueueRecordFields, "limitLoweredWhileQueued"> => (lowered === undefined ? {} : { limitLoweredWhileQueued: { at, limitMicros: lowered.limitMicros } });
+
+// ---- starting what a freed place makes room for, wherever it was freed
+
+const sweeping = new WeakSet<object>();
+
+/** Takes a person's marker away once their line is empty; a line that gained a task in the meantime gets it back, so no waiting task is ever left out of the sweep. */
+async function clearPersonMarker(deps: TaskFlowDeps, developerId: string): Promise<void> {
+  if ((await listQueue(deps, developerId, 1)).length > 0) return;
+  await deps.store.transact([{ kind: "delete", key: queuePersonKey(deps.companyId, developerId) }]);
+  if ((await listQueue(deps, developerId, 1)).length > 0) await deps.store.transact([{ kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } }]);
+}
+
+/**
+ * Starts the oldest waiting task of every person who has a line, again while there is room. A place freed anywhere (a task of someone else finishing, stopping or closing, a worker freeing) can make room for a person whose line
+ * was held by the whole install being full, and nothing else would start it; this is also the one-minute safety net. `except` is a person already pumped. Never throws, and a sweep started inside a sweep does nothing.
+ */
+export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, options: { except?: string } = {}): Promise<void> {
+  if (sweeping.has(deps)) return;
+  sweeping.add(deps);
+  try {
+    for (const developerId of await listQueuedPeople(deps)) {
+      if (developerId === options.except) continue;
+      await startNextQueued(deps, developerCharge({ companyId: deps.companyId, developerId }), start);
+      await clearPersonMarker(deps, developerId);
+    }
+  } catch (error) {
+    log(deps, { event: "task_flow.queue_sweep_failed", error: error instanceof Error ? error.name : "unknown" });
+  } finally {
+    sweeping.delete(deps);
   }
 }

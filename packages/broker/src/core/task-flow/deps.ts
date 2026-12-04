@@ -129,6 +129,11 @@ export interface TaskAccess {
    */
   canRead?(principal: Principal, task: { taskId: string; developerId: string; project: string }): Promise<boolean>;
   /**
+   * Whether this principal administers the task's project right now (a live member of the task's company who holds the project's administrator grant). Read for Stop only: a project administrator may stop, and cancel a waiting task of,
+   * anyone's task in their project, as a company owner or admin may of any. Absent: nobody is a project administrator here.
+   */
+  projectAdministers?(principal: Principal, project: string): Promise<boolean>;
+  /**
    * Asked before the system starts any step of a task with no one asking (a dispatch row, the first run): the person it runs for must still be allowed. A hosted product answers for the task's CURRENT owner, not its starter
    * (a task handed over or taken over runs for its new owner), and names the owner it rests on in `owner`. `by` is the person whose press made the step due: the step is charged to them, and
    * refused (never charged to someone else) when they are no longer an owner with access; absent: nobody pressed, and the host's fixed choice applies.

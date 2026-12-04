@@ -331,6 +331,8 @@ export type QueueRecordFields = {
   queuedFrom?: { at: string };
   /** The plain reason a queued task was stopped instead of started (a limit or a setting changed while it waited). Written with its `closedAt`. */
   queueStopped?: string;
+  /** Set on a task that started from the queue under a per-task limit that was lowered while it waited (and that its estimate still fits): the limit it runs under, and when it started. Its Activity says so. */
+  limitLoweredWhileQueued?: { at: string; limitMicros: number };
   /**
    * Set when the task's work ended with nothing left to do (answered, plan rejected, closed, merged) and its open-task place was given back right then (`finished-slots.ts`). The task stays as it is: open, visible, not closed. Written once.
    */
