@@ -55,7 +55,7 @@ describe("starting a task", () => {
     await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "b" });
     // The third start does not fit: it waits in line (it is not refused), holds no place and starts by itself when a place is given back.
     const waiting = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c" });
-    expect(waiting.queued).toEqual({ position: 1, aheadOf: [] });
+    expect(waiting.queued).toMatchObject({ position: 1, aheadOf: [] });
     expect((await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count).toBe(2);
     const closed = await h.flow.close(h.owner, a.task.taskId);
     expect(closed.status).toBe("CLOSED");

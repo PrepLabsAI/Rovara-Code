@@ -61,7 +61,7 @@ export interface StartResult {
   /** True when this call returned the task an earlier call with the same request id made. */
   duplicate: boolean;
   /** Set when the task is waiting in its person's queue (every place was taken): where it stands in line and the titles ahead of it. */
-  queued?: { position: number; aheadOf: string[] };
+  queued?: { position: number; aheadOf: string[]; holding?: { taskId: string; title: string; needsPerson: boolean }[] };
 }
 
 /** The start's transaction is built again, with a new admission key, when a charge step lost a race; this many tries in all. */

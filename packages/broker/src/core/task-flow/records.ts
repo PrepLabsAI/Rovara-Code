@@ -339,4 +339,6 @@ export type QueueRecordFields = {
    * Set when the task's work ended with nothing left to do (answered, plan rejected, closed, merged) and its open-task place was given back right then (`finished-slots.ts`). The task stays as it is: open, visible, not closed. Written once.
    */
   placeFreedAt?: string;
+  /** Set while the task waits on a person and its open-task place is given back (`parked-places.ts`); removed when it resumes and takes a place again. */
+  placeParkedAt?: string;
 };

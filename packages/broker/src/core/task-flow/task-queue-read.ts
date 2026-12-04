@@ -3,6 +3,7 @@ import { companyScoped, type DocumentKey, type JsonValue, type StoredDocument } 
 import type { TaskFlowDeps } from "./deps.js";
 import type { WorkspaceCharge } from "./keys.js";
 import type { TaskRecord } from "./records.js";
+import { placeHoldersOf, type PlaceHolder } from "./place-holders.js";
 
 /** The most tasks one person has waiting. A start beyond it is refused with `QUEUE_FULL_WORDS`. */
 export const QUEUE_PER_PERSON_MAX = 5;
@@ -70,7 +71,12 @@ export async function writeSweepCursor(deps: Pick<TaskFlowDeps, "store" | "compa
 export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue }
 
 /** The result a start gives for a task that waits (the same shape a started task has, with where it stands in line). */
-export interface QueuedPlace { position: number; aheadOf: string[] }
+export interface QueuedPlace {
+  position: number;
+  aheadOf: string[];
+  /** The tasks that hold the person's open-task places now (id, title, and whether the task waits on a person), so a client can say what the task waits for and offer to open or close one. Absent when none can be read. */
+  holding?: PlaceHolder[];
+}
 
 /** The person's queue, oldest first. */
 export async function listQueue(deps: Pick<TaskFlowDeps, "store" | "companyId">, developerId: string, limit = QUEUE_PER_PERSON_MAX + 1): Promise<QueueEntry[]> {
@@ -79,11 +85,13 @@ export async function listQueue(deps: Pick<TaskFlowDeps, "store" | "companyId">,
 }
 
 /** Where a queued task stands in its person's line (1 is next) and the titles of the tasks ahead of it. Absent when it is not waiting. */
-export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt">): Promise<QueuedPlace | undefined> {
+export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt"> & Partial<Pick<TaskRecord, "charge">>): Promise<QueuedPlace | undefined> {
   if (task.queued === undefined || task.closedAt !== undefined) return undefined;
   const line = await listQueue(deps, task.developerId, QUEUE_PER_PERSON_MAX + 20);
   const at = line.findIndex((entry) => entry.taskId === task.taskId);
-  return at < 0 ? undefined : { position: at + 1, aheadOf: line.slice(0, at).map((entry) => entry.title) };
+  if (at < 0) return undefined;
+  const holding = task.charge === undefined ? [] : await placeHoldersOf(deps, task.charge).catch(() => []);
+  return { position: at + 1, aheadOf: line.slice(0, at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
 }
 
 

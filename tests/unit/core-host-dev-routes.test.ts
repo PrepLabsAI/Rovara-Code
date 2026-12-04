@@ -850,13 +850,13 @@ describe("a task's start on the deployed API (lane E2 step 6)", () => {
     expect(second?.statusCode).toBe(200);
     const waiting = JSON.parse(second!.body) as { task: { taskId: string; queue?: unknown }; queued?: unknown; position?: unknown; aheadOf?: unknown };
     expect(waiting).toMatchObject({ queued: true, position: 1, aheadOf: [] });
-    expect(waiting.task.queue).toEqual({ position: 1, aheadOf: [] });
+    expect(waiting.task.queue).toMatchObject({ position: 1, aheadOf: [] });
     // The same request id answers the same waiting task, still in line.
     const again = JSON.parse((await routes.route(post("/v1/dev/tasks", secondBody), own))!.body) as { task: { taskId: string }; queued?: unknown };
     expect(again.task.taskId).toBe(waiting.task.taskId);
     expect(again.queued).toBe(true);
     const read = JSON.parse((await routes.route(get("/v1/dev/tasks/" + waiting.task.taskId), own))!.body) as { task: { queue?: unknown; status: string; statusView?: { state: string } } };
-    expect(read.task.queue).toEqual({ position: 1, aheadOf: [] });
+    expect(read.task.queue).toMatchObject({ position: 1, aheadOf: [] });
   });
 
   it("leaves the start to the old broker for a person with no member company", async () => {
