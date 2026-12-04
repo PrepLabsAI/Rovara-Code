@@ -3,7 +3,7 @@
 import { MODEL_NOT_ENABLED_CODE, agentXError, type AgentXError, type ModelFailureCode } from "@agentx/contracts";
 import { budgetExhaustedFromMarker, modelNotAllowedFromMarker } from "@agentx/model-runtime";
 import { redactCredentials } from "./events.js";
-import { describeModelCallNote, modelFailureNextAction, sanitizeModelCallEvent, type FailureCallNote, type ModelCallNote } from "./model-call-monitor.js";
+import { describeModelCallNote, modelFailureNextAction, sanitizeModelCallEvent, type ModelCallNote } from "./model-call-monitor.js";
 
 export interface AssistantOutcome {
   stopReason: string;
@@ -30,7 +30,7 @@ export function assistantOutcome(event: unknown): AssistantOutcome | undefined {
  * A run with no monitor (an agent step) gets the error message pi or AgentX's transport gave, which already omits prompts and keys; it is still redacted and bounded.
  * MERGE-DECISION: the budget and not-allowed markers are read first on both paths: they are fixed, and they decide the task's category.
  */
-export function failedTurn(outcome: AssistantOutcome | undefined, monitoring?: { note: FailureCallNote | undefined }): Error | undefined {
+export function failedTurn(outcome: AssistantOutcome | undefined, monitoring?: { note: ModelCallNote | undefined }): Error | undefined {
   if (outcome?.stopReason === "error") {
     // A spent AI budget ends the task with its own category and words, and it can be continued once the budget is raised.
     const exhausted = budgetExhaustedFromMarker(outcome.errorMessage);

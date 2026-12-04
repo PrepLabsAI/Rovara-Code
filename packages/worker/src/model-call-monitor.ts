@@ -218,8 +218,9 @@ export function sanitizeModelCallEvent(event: unknown, attempt = 1): ModelCallNo
  * The fixed sentence for a failed or aborted model call, for the operation's error and the worker log. Same tokens as the note, so it never carries provider text.
  * Example: `the model call failed: provider-outage InternalServerException request 9e7ea41c-... attempt 4`.
  */
-export function describeModelCallNote(note: FailureCallNote): string {
+export function describeModelCallNote(note: ModelCallNote): string {
   switch (note.outcome) {
+    case "output-capped": return `the model's answer was cut at the task's spending limit: ${note.maxTokens} of ${note.wantedMaxTokens} tokens`;
     case "failed":
       return `the model call failed: ${note.class}${note.signal === null ? "" : ` ${note.signal}`}${note.status === undefined ? "" : ` HTTP ${note.status}`}${note.requestId === undefined ? "" : ` request ${note.requestId}`} attempt ${note.attempt}`;
     case "stopped": return `the model call was stopped: attempt ${note.attempt}`;
