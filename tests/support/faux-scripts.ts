@@ -169,7 +169,7 @@ export function workflowModel(script: {
       return fauxAssistantMessage(lastPlan);
     }
     // The worker asks a planner whose answer it could not read to answer again; this planner repeats its answer.
-    if (lastPlan !== undefined && latestUserText.includes("could not be read as an AgentX plan")) {
+    if (lastPlan !== undefined && latestUserText.includes("could not be read as a Rovara plan")) {
       script.turns?.push({ role: "PLAN", userText: latestUserText });
       return fauxAssistantMessage(lastPlan);
     }

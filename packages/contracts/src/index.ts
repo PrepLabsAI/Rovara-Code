@@ -58,6 +58,7 @@ export * from "./workflow-plan-document.js";
 export * from "./plan-quality.js";
 export * from "./plan-one-screen.js";
 export * from "./plan-unreadable.js";
+export * from "./check-command-text.js";
 export * from "./plan-grounding.js";
 export * from "./workflow-dependencies-node.js";
 export * from "./display-name.js";

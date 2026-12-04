@@ -2,7 +2,7 @@
 // `workflow-review.ts`) and the public `sendBackProblemsPromptSection`; nothing here names a provider or a store.
 import { createHash } from "node:crypto";
 import {
-  WORKFLOW_REGRESSION_INSTRUCTION, workflowSelectedChecks,
+  WORKFLOW_REGRESSION_INSTRUCTION, shellCommandText, workflowSelectedChecks,
   type ProjectCommand, type WorkflowCheckPolicy, type WorkflowSendBackProblem, type WorkflowSnapshot, ownerPlanInstructions,
 } from "@agentx/contracts";
 import { inertReplyText } from "../../developer/prompt-text.js";
@@ -100,6 +100,6 @@ export function reviewPrompt(input: { candidateDigest: string; roles: ReadonlyAr
 
 /** A check's command as reviewers read it: the program and its arguments, and the folder it ran in. */
 export function reviewCheckCommand(command: ProjectCommand): string {
-  const text = `${[command.executable, ...command.args].join(" ")} (in ${command.cwd})`;
+  const text = `${shellCommandText(command)} (in ${command.cwd})`;
   return text.length <= 1_024 ? text : `${text.slice(0, 1_023)}…`;
 }

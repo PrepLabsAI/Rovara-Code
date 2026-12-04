@@ -40,7 +40,7 @@ describe("reading the stored self-check record (T5's contract)", () => {
 
   it("reads no object, unparsable text, a record of another document and a not-checked record as 'not checked', never as 'no problems'", () => {
     const notChecked = { checked: false, sentences: [NOT_CHECKED_SENTENCE], tried: {}, notTried: {} };
-    expect(NOT_CHECKED_SENTENCE).toBe("Not checked by AgentX's plan check.");
+    expect(NOT_CHECKED_SENTENCE).toBe("Not checked by Rovara's plan check.");
     expect(readPlanSelfCheck(undefined, SHA)).toEqual(notChecked);
     expect(readPlanSelfCheck("", SHA)).toEqual(notChecked);
     expect(readPlanSelfCheck("undefined", SHA)).toEqual(notChecked);
@@ -123,7 +123,7 @@ describe("what the self-check found, on the card", () => {
     documentLink: { url: "https://agentx.example.test/review/x/task?doc=coding-plan&from=1#coding-plan" }, structured: structured(lines, extra) })!;
   const visible = (text: string) => text.replace(/<[^>]*\|([^>]*)>/g, "$1");
 
-  it("says 'Not checked by AgentX's plan check.' when the plan was not checked", () => {
+  it("says 'Not checked by Rovara's plan check.' when the plan was not checked", () => {
     const text = visible(card([NOT_CHECKED_SENTENCE]).text);
     expect(text).toContain(`• ${NOT_CHECKED_SENTENCE}`);
     expect(text.length).toBeLessThanOrEqual(1_200);
@@ -138,7 +138,7 @@ describe("what the self-check found, on the card", () => {
       const cost = lines.reduce((total, line) => total + line.length + 1, 0);
       // Whatever the room, the plan check is said (a short notice when no finding fits; the claims' reserve makes room for it); with room, nothing exceeds it.
       if (room >= 120) expect(cost, `room ${room}`).toBeLessThanOrEqual(room);
-      expect(lines.some((line) => line.includes("AgentX's plan check") || many.some((sentence) => line.includes(sentence.slice(0, 40)))), `room ${room} names the findings`).toBe(true);
+      expect(lines.some((line) => line.includes("Rovara's plan check") || many.some((sentence) => line.includes(sentence.slice(0, 40)))), `room ${room} names the findings`).toBe(true);
     }
     const text = visible(card(many, { decisions, decisionCount: 6, claims }).text);
     expect(text.length).toBeLessThanOrEqual(1_200);
@@ -187,8 +187,8 @@ describe("an unreadable plan, after the automatic second try", () => {
     revision, stage: "PLAN", state: "BLOCKED", blockReason: WORKFLOW_BLOCK_REASONS.planUnreadable });
   const message = (extra: Record<string, unknown>) => workflowMessage({ taskId: "11111111-1111-4111-8111-111111111111", workflow: workflow(), ...extra })!.text;
 
-  it("says that AgentX tried once more and failed again", () => {
-    expect(message({ planUnreadableCategory: "checks-shape", planUnreadableAutoRetried: true })).toContain("the checks it proposed did not match the required format. AgentX tried once more by itself and got the same problem.");
+  it("says that Rovara tried once more and failed again", () => {
+    expect(message({ planUnreadableCategory: "checks-shape", planUnreadableAutoRetried: true })).toContain("the checks it proposed did not match the required format. Rovara tried once more by itself and got the same problem.");
     expect(message({ planUnreadableCategory: "checks-shape" })).not.toContain("tried once more");
     expect(message({ planUnreadableAutoRetried: true })).toContain("tried once more");
   });

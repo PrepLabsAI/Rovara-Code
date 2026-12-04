@@ -6,15 +6,15 @@ import type { PlanQualityLint } from "@agentx/contracts";
  * Only the program text of an awk, python or node check is read: a file name, an option value or a grep pattern may hold a backslash and a quote on purpose.
  */
 
-type Language = "awk" | "python" | "node";
-interface ScriptCommand { executable: string; args: readonly string[] }
+export type Language = "awk" | "python" | "node";
+export interface ScriptCommand { executable: string; args: readonly string[] }
 
 const AWKS = new Set(["awk", "gawk", "mawk"]);
 const PYTHONS = /^python(?:3(?:\.\d+)?)?$/u;
 const NODES = new Set(["node", "nodejs"]);
-const DELIMITERS: Record<Language, string> = { awk: '"', python: "\"'", node: "\"'`" };
+export const DELIMITERS: Record<Language, string> = { awk: '"', python: "\"'", node: "\"'`" };
 /** The characters after which a `/` starts a regular expression in awk and in node (anywhere else it divides). */
-const BEFORE_REGEX: Record<Language, string> = { awk: "~(,!&|{};\n", python: "", node: "(,=:[!&|?{};+-*%<>~^\n" };
+export const BEFORE_REGEX: Record<Language, string> = { awk: "~(,!&|{};\n", python: "", node: "(,=:[!&|?{};+-*%<>~^\n" };
 
 interface Step { hit: boolean; open: string | undefined; index: number }
 
@@ -84,7 +84,7 @@ function awkProgramOf(args: readonly string[]): string | undefined {
 }
 
 /** The program text of an awk, python or node check: the one argument the interpreter reads as code (`-c`, `-e`, or awk's program operand), and nothing when the code is in a file. */
-function scriptOf(item: ScriptCommand): { text: string; language: Language } | undefined {
+export function scriptOf(item: ScriptCommand): { text: string; language: Language } | undefined {
   if (AWKS.has(item.executable)) {
     const text = awkProgramOf(item.args);
     return text === undefined ? undefined : { text, language: "awk" };

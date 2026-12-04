@@ -184,7 +184,7 @@ describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change 
   it("says git status and a base-less git diff show nothing, and to compare with the base commit", () => {
     const text = planChecksInstructions(["repo"]);
     expect(text).toContain(CHANGED_FILES_GUIDANCE);
-    expect(CHANGED_FILES_GUIDANCE).toContain("after AgentX has committed");
+    expect(CHANGED_FILES_GUIDANCE).toContain("after Rovara has committed");
     expect(CHANGED_FILES_GUIDANCE).toContain("`git status`");
     expect(CHANGED_FILES_GUIDANCE).toContain("git rev-parse HEAD");
     expect(CHANGED_FILES_GUIDANCE).toContain("git diff --name-only <base sha> HEAD");

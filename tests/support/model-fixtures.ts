@@ -9,7 +9,7 @@ import { planAnswer, planDocument } from "./plan-documents.js";
 // ---------------------------------------------------------------------------------------------------------------------
 // Planners
 
-/** Prose with no agentx-plan block. The worker asks once more ("could not be read as an AgentX plan"); a second prose answer blocks planning. */
+/** Prose with no agentx-plan block. The worker asks once more ("could not be read as a Rovara plan"); a second prose answer blocks planning. */
 export const planProse = "I looked at the code. I would retry failed payments three times with a growing wait, and leave refunds alone.";
 
 /** A fenced plan cut off mid-JSON with no closing fence (a truncated answer). Unreadable: the block "is not closed". */

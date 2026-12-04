@@ -170,7 +170,7 @@ export function plainBlockReason(blockReason: string | undefined): string {
 function planUnreadableText(context: WorkflowMessageContext): string {
   const name = workflowDocumentName(context.workflow);
   const category = context.planUnreadableCategory;
-  const again = context.planUnreadableAutoRetried === true ? " AgentX tried once more by itself and got the same problem." : "";
+  const again = context.planUnreadableAutoRetried === true ? " Rovara tried once more by itself and got the same problem." : "";
   if (category === undefined) return `AgentX couldn't read the ${name} it wrote.${again}`;
   return `AgentX couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
 }
@@ -430,7 +430,7 @@ export function structuredExtraLines(structured: NonNullable<WorkflowMessageCont
   const selfCheck = structured.selfCheckLines ?? [];
   const selfCheckLines = selfCheck.slice(0, CARD_SELF_CHECK_SHOWN).map((line) => `• ${cleanLine(line, CARD_SELF_CHECK_LINE_MAX)}`);
   const selfCheckMore = (taken: number) => (selfCheck.length > taken ? [`And ${plural(selfCheck.length - taken, "more plan check note")} on the task page.`] : []);
-  const selfCheckNotice = selfCheck.length === 0 ? [] : ["AgentX's plan check: read its result on the task page."];
+  const selfCheckNotice = selfCheck.length === 0 ? [] : ["Rovara's plan check: read its result on the task page."];
   // The decisions go first, but leave room for the first plan-check line (or its notice) and the first check line (or the notice).
   const firstSelfCheck = selfCheck.length === 0 ? 0 : cost([selfCheckLines[0]!, ...selfCheckMore(1)]);
   const reserveSelfCheck = selfCheck.length === 0 ? 0 : firstSelfCheck <= room ? firstSelfCheck : cost(selfCheckNotice);

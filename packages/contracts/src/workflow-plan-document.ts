@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RelativeWorkspacePathSchema } from "./project.js";
 import { canonicalJson, sortKeys } from "./canonical-json.js";
 import { redactText } from "./redaction.js";
+import { shellCommandText } from "./check-command-text.js";
 import { WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck } from "./task-workflow.js";
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import { builtinFileCheckOf } from "./workflow-check-input.js";
@@ -760,7 +761,7 @@ export function plainCheckCommand(command: { cwd: string; executable: string; ar
   if (builtin !== undefined) {
     return `the file ${inlineCode(line(builtin.path))} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} ${inlineCode(line(builtin.text))} in ${inlineCode(line(command.cwd))}`;
   }
-  return `${inlineCode(line([command.executable, ...command.args].join(" ")))} in ${inlineCode(line(command.cwd))}`;
+  return `${inlineCode(line(shellCommandText(command)))} in ${inlineCode(line(command.cwd))}`;
 }
 
 /** The words that describe a flow, schema or state machine: the Markdown copy's evidence line, and the text next to its diagram. */

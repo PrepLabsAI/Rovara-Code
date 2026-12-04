@@ -79,7 +79,7 @@ describe("the words a structured planning run is given", () => {
   });
   it("tells the planner what was unreadable, five problems at most", () => {
     const prompt = planUnreadablePrompt(["a.", "b.", "c.", "d.", "e.", "f."]);
-    expect(prompt).toContain("could not be read as an AgentX plan");
+    expect(prompt).toContain("could not be read as a Rovara plan");
     expect(prompt).not.toContain("\nf");
   });
 });

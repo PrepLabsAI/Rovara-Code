@@ -625,6 +625,44 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
   });
 });
 
+describe("PLAN-CHECK-QUALITY-1204: a program typed as a shell line is one argument too many", () => {
+  const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "README ends with the line", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint" && finding.lint === "script-split-argument");
+
+  it("flags the forms the beta plans stored: python3 -c import ... and awk END{...} with no quotes, each program split over several arguments", () => {
+    expect(lint("python3", ["-c", "import", "sys;", "sys.exit(0)", "README.md"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("python3", ["-c", "from", "pathlib", "import", "Path"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("awk", ["END{exit", "NR==1?0:1}", "README.md"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("awk", ["-F", ",", "END{exit", "$0==\"x\"?0:1}", "README.md"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("node", ["-e", "const", "fs=require('fs')"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("python3", ["-c", "print('x'"])).toMatchObject([{ lint: "script-split-argument" }]);
+  });
+
+  it("accepts a whole program in one argument, with quotes, regular expressions, comments and brackets inside it", () => {
+    expect(lint("python3", ["-c", "import sys; sys.exit(0 if open('README.md').read().splitlines()[-1] == 'x' else 1)", "README.md"])).toEqual([]);
+    expect(lint("python3", ["-c", "print(\"it's {fine} (really)\")  # a ) in a comment"])).toEqual([]);
+    expect(lint("awk", ["END{exit NR==1?0:1}", "README.md"])).toEqual([]);
+    expect(lint("awk", ["/\\{/{n++} END{exit n?0:1}", "README.md"])).toEqual([]);
+    expect(lint("awk", ["NR==2", "README.md"])).toEqual([]);
+    expect(lint("awk", ["-f", "check.awk", "README.md"])).toEqual([]);
+    expect(lint("node", ["-e", "const fs = require('fs'); process.exit(fs.readFileSync('README.md', 'utf8').endsWith('x\\n') ? 0 : 1)"])).toEqual([]);
+    expect(lint("node", ["-e", "console.log(`${1 + 1}`) // ) in a comment"])).toEqual([]);
+    expect(lint("grep", ["-qxF", "import", "README.md"])).toEqual([]);
+  });
+
+  it("tells the planner to write the program as one argument, and the owner what is wrong", () => {
+    const [finding] = lint("python3", ["-c", "import", "sys;"]);
+    expect(finding?.plannerLine).toContain("ONE argument");
+    expect(finding?.plannerLine).toContain("no shell");
+    expect(finding?.ownerSentence).toContain("several arguments");
+    expect(finding?.revisable).toBe(true);
+  });
+
+  it("the finding is one the planner is sent back for once, before any person is asked", () => {
+    const findings = quality(withChecks([check("proposed-1", "README ends with the line", "python3", ["-c", "import", "sys;"])], { "proposed-1": ["1.1"] }));
+    expect(autoRevisableFindings(findings, true).map((finding) => finding.lint)).toContain("script-split-argument");
+  });
+});
+
 describe("CHECK-AND-WORDING: a line count must not depend on a trailing newline", () => {
   const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "notes.txt has one line", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint");
 
