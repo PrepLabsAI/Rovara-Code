@@ -8,6 +8,7 @@ import {
 import { attentionOf } from "../../packages/broker/src/core-host/app/attention.js";
 import { runEndedReason } from "../../packages/broker/src/core/build-step/results.js";
 import { deriveTaskStatus, failureCategory } from "../../packages/broker/src/developer/task-records.js";
+import { endedReply } from "../../packages/broker/src/developer/share-messages.js";
 import { isFeedbackReviewFailure, plainBlockReason } from "../../packages/broker/src/developer/workflow-messages.js";
 import { ORG, mergeWorld } from "../support/merge-world.js";
 
@@ -129,5 +130,33 @@ describe("what the engine writes now", () => {
     expect(deriveTaskStatus({ workspaceStatus: "READY", operations: [run(undefined)] }).failure).toEqual({ category: "task_failed", message: "The task failed." });
     expect(deriveTaskStatus({ workspaceStatus: "READY", operations: [{ ...run(undefined), status: "INTERRUPTED" }] }).failure).toEqual({ category: "interrupted", message: "The task was stopped." });
     expect(deriveTaskStatus({ workspaceStatus: "READY", operations: [run("RUNTIME_UNAVAILABLE: workspace compute was lost")] }).failure?.message).toBe("Workspace compute was lost.");
+  });
+});
+
+describe("the shared thread's last message", () => {
+  const failure = (message: string, category = "task_failed") => ({ category, message });
+
+  it("says a failed task in plain sentences: no status in capitals, no category in parentheses", () => {
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("tests failed") })).toBe("The task failed: tests failed.");
+    expect(endedReply({ kind: "task", status: "INTERRUPTED", failure: failure("the worker went away", "interrupted") })).toBe("The task was stopped: the worker went away.");
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("The build step failed.") })).toBe("The build step failed.");
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("The task failed.") })).toBe("The task failed.");
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("The build step stopped: the AI model call didn't go through. Try the step again.", "worker_unavailable") }))
+      .toBe("The build step stopped: the AI model call didn't go through. Try the step again.");
+    expect(endedReply({ kind: "task", status: "SUCCEEDED" })).toBe("The task finished.");
+    expect(endedReply({ kind: "task", status: "CANCELLED" })).toBe("The task was cancelled.");
+    expect(endedReply({ kind: "publish", status: "FAILED", failure: failure("push rejected", "publication_failed") })).toBe("The pull request could not be opened: push rejected.");
+    for (const text of [
+      endedReply({ status: "FAILED", failure: failure("tests failed") }), endedReply({ status: "INTERRUPTED" }), endedReply({ status: "SUCCEEDED", summary: "Done." }),
+      endedReply({ kind: "publish", status: "INTERRUPTED", failure: failure("stopped", "interrupted") }),
+    ]) expect(text).not.toMatch(/\b(?:FAILED|INTERRUPTED|CANCELLED|SUCCEEDED)\b|\((?:[a-z_]+,\s*)?[a-z]+_[a-z]+\)|task_failed|worker_unavailable|publication_failed/u);
+  });
+
+  it("reads old stored text as the new words: an engine phrase and a leading code", () => {
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("implementation operation ended failed") })).toBe("The build step failed.");
+    expect(endedReply({ kind: "task", status: "INTERRUPTED", failure: failure("independent review operation ended interrupted", "interrupted") })).toBe("The review step was stopped.");
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step", "worker_unavailable") }))
+      .toBe("The step stopped: the AI model call didn't go through. Try the step again.");
+    expect(endedReply({ kind: "task", status: "FAILED", failure: failure("RUNTIME_UNAVAILABLE: workspace compute was lost", "worker_unavailable") })).toBe("The task failed: Workspace compute was lost.");
   });
 });

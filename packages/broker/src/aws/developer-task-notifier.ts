@@ -836,7 +836,7 @@ async function replyText(deps: NotifierDependencies, task: DeveloperTaskRecord &
         })) as { Items?: Array<{ entityType?: string; payload: unknown }> };
         summary = lastAssistantResponse((events.Items ?? []).filter((item) => item.entityType === "EVENT").reverse());
       }
-      // The status and the category are fixed values, placed unescaped; the message and summary are redacted and escaped there.
+      // The reply says the status in plain sentences (no status word in capitals, no category code); the message and summary are redacted and escaped there.
       return said(endedReply({
         kind: ended.kind,
         status: ended.status,
