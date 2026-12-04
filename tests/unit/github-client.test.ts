@@ -11,6 +11,8 @@ import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/c
 import { githubAppClient } from "../../packages/broker/src/plugins/code-host/github/app-client.js";
 import { missingGitHubProviderMethods } from "../../packages/broker/src/plugins/code-host/github/provider.js";
 import { FakeHostModel } from "@agentx/broker/fakes";
+import type { AgentXError } from "@agentx/contracts";
+import { refusalDetailOf } from "../../packages/broker/src/core/merge/index.js";
 import { checkRunnerChecks, type CheckRunnerWorld } from "../support/ports/check-runner-conformance.js";
 import { codeHostChecks, type CodeHostWorld } from "../support/ports/code-host-conformance.js";
 import { runContract } from "../support/ports/plugin-contract-kit.js";
@@ -246,6 +248,31 @@ describe("the real GitHub client under the adapters", () => {
     });
     expect(await refused.json()).toMatchObject({ errors: [{ type: "FORBIDDEN" }] });
     expect(model.changeRequests.find((entry) => entry.id === second.id)?.draft).toBe(true);
+  });
+
+  it("a FORBIDDEN from GitHub on the mutation reaches the hold as plain words, not GitHub's type or text, and the pull request stays a draft", async () => {
+    const model = githubModel();
+    const api = new GitHubFixtureApi(model);
+    model.commit(WORKING_BRANCH(1), { "src/a.ts": "export const a = 1;\n" });
+    const { cr } = model.reconcile({ sourceBranch: WORKING_BRANCH(1), targetBranch: "main", title: "Add a", draft: true });
+    // GitHub still refusing the write-scoped token (an org policy, an App whose grant was narrowed): HTTP 200 with a FORBIDDEN error.
+    const refusing: typeof fetch = async (input, init) => {
+      if (String(input) === "https://api.github.com/graphql" && /markPullRequestReadyForReview/u.test(String(init?.body))) {
+        return new Response(JSON.stringify({ data: { markPullRequestReadyForReview: null }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return api.fetch(input, init);
+    };
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const provider = new GitHubAppCredentialProvider({
+      credentialRef: "github", appId: "5002502", getPrivateKey: async () => privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      fetchImplementation: refusing, now: () => GITHUB_NOW, requireInstallationBound: async () => undefined,
+    });
+    const error = await provider.markPullRequestReady(GITHUB_REPO_URL, Number(cr.id), GITHUB_ORG_SCOPE).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    const detail = refusalDetailOf(error as AgentXError);
+    expect(detail).toBe("the Rovara GitHub app does not have the access it needs");
+    expect(detail).not.toMatch(/FORBIDDEN|Resource not accessible/u);
+    expect(model.changeRequests.find((entry) => entry.id === cr.id)?.draft).toBe(true);
   });
 
   it("is built as the narrow provider by githubAppClient", () => {
