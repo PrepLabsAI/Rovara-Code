@@ -53,6 +53,8 @@ async function world(route: Route, stream: boolean, writePrice: "missing" | "kno
   return { ...f, prices, grant, body, model, catalogModel, provider, source, sent };
 }
 
+// The hold of one call (64 output tokens at $2, the tool allowance, and the input): OpenRouter keeps its policy hold ($12 a token over the byte ceiling); an own-key call counts its body at the size-based rate (3 bytes a token, rounded up) the worker's own bound uses.
+const held = (bodyBytes: number, route: string): number => (route === "openrouter" ? (bodyBytes + 4096) * 12 : Math.ceil(bodyBytes / 3) + 4096) + 64 * 2;
 for (const route of ["openai", "openrouter", "endpoint"] as const) it.each([false, true])(`${route}: priced cache-marked Messages translate, hold and settle at the real tariff (stream=%s)`, async stream => {
   const f = await world(route, stream);
   const reserve = vi.spyOn(f.meter, "reserve"); const settle = vi.spyOn(f.meter, "settleV2");
@@ -65,7 +67,7 @@ for (const route of ["openai", "openrouter", "endpoint"] as const) it.each([fals
   expect(forwarded.body.toString()).not.toMatch(/cache_control|prompt_cache/u);
   // OpenRouter retains its policy hold ($3 reads + $9 writes); other chat routes hold plain input at $1.
   expect(reserve.mock.calls).toHaveLength(1);
-  expect(reserve.mock.calls[0]![0]).toMatchObject({ estimateMicros: (forwarded.body.length + 4096) * (route === "openrouter" ? 12 : 1) + 64 * 2 });
+  expect(reserve.mock.calls[0]![0]).toMatchObject({ estimateMicros: held(forwarded.body.length, route) });
   expect(settle.mock.calls).toHaveLength(1);
   // 2 uncached * $1 + 3 cached * $3 + 5 output * $2 = 21 microdollars, independently of the hold.
   expect(settle.mock.calls[0]![0].receipt).toMatchObject({ status: "final", source: f.source, billing: "external_provider", model: { provider: f.provider, modelId: f.catalogModel },
@@ -77,7 +79,7 @@ for (const route of ["openai", "openrouter", "endpoint"] as const) it.each([fals
 for (const route of ["openai", "endpoint"] as const) it(`${route}: stripped markers do not inflate the hold even with a known expensive write tariff`, async () => {
   const f = await world(route, false, "known"); const reserve = vi.spyOn(f.meter, "reserve");
   expect((await call(f.deps, f.body, mint({ mdl: [f.model], runPrice: f.grant }))).status).toBe(200);
-  expect(reserve.mock.calls[0]![0].estimateMicros).toBe(f.sent[0]!.body.length + 4096 + 64 * 2);
+  expect(reserve.mock.calls[0]![0].estimateMicros).toBe(held(f.sent[0]!.body.length, "openai"));
 });
 
 it("openrouter: stripped markers do not demand a write component from the PriceSource port", async () => {
@@ -113,7 +115,7 @@ for (const route of ["openai", "openrouter", "endpoint"] as const) for (const [t
   expect(upstream).not.toContain("eager_input_streaming");
   expect((JSON.parse(upstream) as { tools: unknown }).tools).toEqual([{ type: "function", function: { name: "read", description: "Read a file.", parameters: pi.tools[0]!.input_schema } }]);
   // The hold is taken on exactly the translated body: dropping a streaming hint changes no price, only a few bytes of the estimate.
-  expect(reserve.mock.calls[0]![0].estimateMicros).toBe((f.sent[0]!.body.length + 4096) * (route === "openrouter" ? 12 : 1) + 64 * 2);
+  expect(reserve.mock.calls[0]![0].estimateMicros).toBe(held(f.sent[0]!.body.length, route));
 });
 
 for (const route of ["openai", "openrouter", "endpoint"] as const) it(`${route}: an unknown OTHER tool key is still refused 400 beside eager_input_streaming, before any hold or send`, async () => {

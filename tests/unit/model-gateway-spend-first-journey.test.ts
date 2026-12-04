@@ -103,6 +103,29 @@ describe.each(SOURCES.flatMap((source) => [false, true].map((durable) => ({ sour
     expect(row.reservedMicros).toBe(0);
   });
 
+  // LIMIT-001 follow-up: the hold counted input at one token per byte, about 3x the worker's own bound, so an own-key task with a big context was refused far below its limit. It now counts the size at the worker's rate (3 per token, rounded up).
+  // (An OpenRouter key keeps its own hold, which is priced from the run's signed price and the byte ceiling: that rule is unchanged.)
+  it.skipIf(source === "openrouter_key")("holds a big context at the size-based count, not one token per byte: a task with room for that is not stopped early, and one without is still refused up front", async () => {
+    const w = await world(source, durable);
+    const big = { ...BODY(w.model), messages: [{ role: "user", content: "x".repeat(30_000) }] };
+    const bytes = Buffer.byteLength(JSON.stringify(big));
+    const holds = vi.spyOn(w.meter, "reserve");
+    w.limits.current.task = 1_000_000;
+    expect((await call(w.deps, big, w.token())).status).toBe(200);
+    const hold = holds.mock.calls[0]![0].estimateMicros;
+    expect(hold).toBeGreaterThanOrEqual(Math.ceil(bytes / 3));
+    expect(hold).toBeLessThan(Math.ceil(bytes / 2));
+    const fresh = await world(source, durable);
+    fresh.limits.current.task = hold;
+    const fits = await call(fresh.deps, big, fresh.token());
+    expect(fits.status, fits.text()).toBe(200);
+    const tight = await world(source, durable);
+    tight.limits.current.task = hold - 1;
+    const refused = await call(tight.deps, big, tight.token());
+    expect(refused.status).toBe(422);
+    expect(tight.sent).toHaveLength(0);
+  });
+
   it("refuses the NEXT call when what was spent plus its worst case would pass the limit, with the task's own figures; raising the limit lets it through at once", async () => {
     const w = await world(source, durable);
     const holds = vi.spyOn(w.meter, "reserve");

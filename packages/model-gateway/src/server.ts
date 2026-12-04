@@ -20,7 +20,7 @@ import { invokeCall, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProv
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
 import type { EndedTasks } from "./ended.js";
-import { estimateCall, TOOL_INPUT_ALLOWANCE_TOKENS, type MediaEstimate } from "./estimate.js";
+import { estimateCall, estimateInputTokens, TOOL_INPUT_ALLOWANCE_TOKENS, type MediaEstimate } from "./estimate.js";
 import type { MediaRates } from "./media-price.js";
 import type { InlineImageBound } from "./inline-image.js";
 import { guardRequest, MAX_BODY_BYTES, tooLarge, type GuardFailure, type ModelLimitsSource } from "./guard.js";
@@ -710,6 +710,11 @@ function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route
   log({ event: "customer_source_over_reservation", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held });
 }
 /** LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key; the product routes (the app-test limit) do not. */
+/** An own-key agent call (not a product route, not a review) holds its input at the size-based count (`estimateInputTokens`). */
+const sizedHold = (route: GatewayRoute, fit: Fit, claims: TaskClaims): boolean => !route.product && fit === "spend-first" && claims.reviewer === undefined;
+/** The input tokens a call's hold counts: its text (the body less inline images and media) per `estimateInputTokens`, plus the images' own fixed count (inline media is added by `estimateCall`). */
+const holdInputTokens = (guarded: { bytes: Buffer; images?: { dataBytes: number; tokens: number } | undefined; media?: { dataBytes: number } | undefined }, sized: boolean): number =>
+  estimateInputTokens(guarded.bytes.length - (guarded.images?.dataBytes ?? 0) - (guarded.media?.dataBytes ?? 0), sized) + (guarded.images?.tokens ?? 0);
 const taskHold = (route: GatewayRoute): { holdTask?: true } => route.product ? {} : { holdTask: true };
 /** What a refused hold answers: the status, words and fields (the refusal log's cap and reason, and whether the company's overrun busy line is counted). */
 interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; figures?: TaskFigures | undefined; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
@@ -1005,8 +1010,12 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if ("ok" in withCap) { await respond(withCap.status, withCap.code, withCap.message, withCap.headers, withCap.limit); return; }
       caps = withCap;
     }
+    const paidSource = paidSourceOf(deps, route, customerBedrock, claims, guarded.model);
+    fit = fitOf(route, paidSource);
+    // An agent call on the customer's own key (the one the task row holds whole) counts its text input at the size-based rate the worker's own bound uses, not one token per byte; Rovara-paid and product calls keep the bytes count.
+    const sized = sizedHold(route, fit, claims);
     let estimate: number;
-    try { estimate = estimateCall(inputBytes - (guarded.media?.dataBytes ?? 0), guarded.maxTokens, price, guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, guarded.inputBounded && !guarded.usesPromptCache, guarded.media); } catch { await respond(400, "invalid_request", "request not allowed"); return; }
+    try { estimate = estimateCall(holdInputTokens(guarded, sized), guarded.maxTokens, price, guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, guarded.inputBounded && !guarded.usesPromptCache, guarded.media); } catch { await respond(400, "invalid_request", "request not allowed"); return; }
     if (route.provider === "openrouter") {
       const held = openRouterHoldOf(orPolicy, deps.openRouter?.unpricedAdmitted, price, estimate, inputCeiling, guarded.maxTokens);
       if ("refuse" in held) { await respond(held.refuse, "invalid_request", "request not allowed"); return; }
@@ -1025,8 +1034,6 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const grant = claims.reviewer;
     // ONE flow (owner 2026-11-29): a review on ANY customer-owned credential (own Bedrock, own Anthropic/OpenAI key, own endpoint) is per call and spend-first like every other own-key call; only a Rovara-billed review holds
     // the grant's whole ceiling for its session (reserve-first).
-    const paidSource = paidSourceOf(deps, route, customerBedrock, claims, guarded.model);
-    fit = fitOf(route, paidSource);
     customerReview = grant !== undefined && fit === "spend-first";
     // Bedrock reviews retain session authorization/debits, but meter each call with its own receipt and source slot.
     // REVIEW-1 M1: nothing may settle a review above its hold: no estimated price, no tier the request can reach whose rates are derived or uncertain (usageEstimated, at the most tokens the request's bytes can be), no unbounded input, and no source

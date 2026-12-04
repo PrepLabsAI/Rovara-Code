@@ -4,6 +4,7 @@
 // What the task spent is the answer's figure plus what this runtime's calls have cost since that answer. Rates that are not known bound the call at $1 (never at nothing). A limit that was not stated leaves the call to the
 // gateway (which holds the call's worst case against the task's limit) and to the broker's post-booking stop (the backstop).
 import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS } from "@agentx/contracts";
+import { inputTokensOfSize } from "@preplabsai/rovara-gateway-client/pricing";
 import { ModelBudgetExhaustedError } from "./budget.js";
 
 /** What the control plane says of the task's limit when it is asked for the task's model access: the cap the task is held to (micro-dollars), what it had spent then, and whether the cap is its project's own per-task limit. */
@@ -42,8 +43,6 @@ export function thinkingBudgetOf(reasoning: unknown, custom?: Partial<Record<Bud
  * unpriced call is still held to the limit, conservatively.
  */
 export const UNKNOWN_RATES_CALL_MICROS = 1_000_000;
-/** Characters per token the request's own size is counted at: low (most text and code run 3.5 to 4), so the count is high, never low. */
-const CHARS_PER_TOKEN = 3;
 /** What one image in the request is counted at (a large image's tokens, roughly). */
 const IMAGE_TOKENS = 1_600;
 /** A model's rates, in dollars per million tokens (Pi's `Model.cost`), with any long-context bands (the gateway's `tiers`). */
@@ -60,7 +59,7 @@ export function requestTokensOf(context: unknown): number {
       if (value !== null && typeof value === "object" && (value as { type?: unknown }).type === "image") { images += 1; return undefined; }
       return value;
     });
-    return Math.ceil((text?.length ?? 0) / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;
+    return inputTokensOfSize(text?.length ?? 0) + images * IMAGE_TOKENS;
   } catch { return 0; }
 }
 
@@ -72,6 +71,20 @@ function dearestRates(rates: Rates): { input: number; output: number } | undefin
   const output = Math.max(...rows.map((row) => row.output));
   if (input === 0 && output === 0) return undefined;
   return { input, output };
+}
+
+/** A thinking budget the call can use: a positive finite number. */
+function usableThinking(budget: number | undefined): number | undefined {
+  return budget !== undefined && Number.isFinite(budget) && budget > 0 ? budget : undefined;
+}
+/**
+ * The output tokens a call asks for. Budget-based thinking: Pi sends maxTokens plus the budget (never above the model's maximum), so that is what the call asks for. No maxTokens: Pi sends the model's maximum, the budget inside it.
+ * Nothing usable: the contract's own ceiling.
+ */
+function wantedOutputTokens(call: { maxTokens?: number | undefined; modelMaxTokens?: number | undefined }, thinking: number | undefined): number {
+  const model = typeof call.modelMaxTokens === "number" && Number.isFinite(call.modelMaxTokens) && call.modelMaxTokens >= 1 ? call.modelMaxTokens : Number.POSITIVE_INFINITY;
+  const asked = thinking !== undefined && call.maxTokens !== undefined ? Math.min(call.maxTokens + thinking, model) : call.maxTokens ?? call.modelMaxTokens;
+  return typeof asked === "number" && Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : NEXT_CALL_MAX_OUTPUT_TOKENS;
 }
 
 export class CallLimitGuard {
@@ -103,11 +116,8 @@ export class CallLimitGuard {
     this.first ??= limit.spentMicros;
     const spent = Math.max(limit.spentMicros + this.since, this.first + this.own);
     const stop = (): never => { throw new ModelBudgetExhaustedError(limit.project ? "project_task" : "task", undefined, { spentMicros: spent, limitMicros: limit.capMicros }); };
-    // Budget-based thinking: Pi sends maxTokens plus the budget (never above the model's maximum), so that is what the call asks for. No maxTokens: Pi sends the model's maximum, the budget inside it.
-    const thinking = call.thinkingBudget !== undefined && Number.isFinite(call.thinkingBudget) && call.thinkingBudget > 0 ? call.thinkingBudget : undefined;
-    const model = typeof call.modelMaxTokens === "number" && Number.isFinite(call.modelMaxTokens) && call.modelMaxTokens >= 1 ? call.modelMaxTokens : Number.POSITIVE_INFINITY;
-    const asked = thinking !== undefined && call.maxTokens !== undefined ? Math.min(call.maxTokens + thinking, model) : call.maxTokens ?? call.modelMaxTokens;
-    const wanted = typeof asked === "number" && Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : NEXT_CALL_MAX_OUTPUT_TOKENS;
+    const thinking = usableThinking(call.thinkingBudget);
+    const wanted = wantedOutputTokens(call, thinking);
     const rates = dearestRates(call.rates);
     if (rates === undefined) {
       if (spent + UNKNOWN_RATES_CALL_MICROS > limit.capMicros) stop();

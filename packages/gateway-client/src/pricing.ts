@@ -7,6 +7,15 @@
 import { normalizedModel } from "./price-identity.js";
 import { validRate } from "./price-limits.js";
 
+/**
+ * The size of request text counted as one input token: low (most text and code runs 3.5 to 4 per token), so a count made at it is high, never low.
+ * The worker's pre-call bound and the gateway's own-key hold both count a request's size at this one rate, rounded up.
+ */
+export const REQUEST_SIZE_PER_TOKEN = 3;
+/** The input tokens a request of this size (characters, or UTF-8 bytes) is counted at: its size over `REQUEST_SIZE_PER_TOKEN`, rounded UP. */
+export function inputTokensOfSize(size: number): number {
+  return Math.ceil(size / REQUEST_SIZE_PER_TOKEN);
+}
 /** Micro-dollars in one US dollar. */
 export const MICROS_PER_USD = 1_000_000;
 const MILLION = 1_000_000;

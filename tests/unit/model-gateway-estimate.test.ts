@@ -27,3 +27,20 @@ it("every truncated stream and a stream with no final usage frame remains awaiti
 it("authoritative provider money without tokens can finalize external value", () => {
   expect(settleChargeAmount({ price, reservationMicros: 87, reportedCostMicros: 30 })).toMatchObject({ actualMicros: 30, status: "final", reason: "reported_cost", estimated: false });
 });
+
+import { estimateInputTokens } from "../../packages/model-gateway/src/estimate.js";
+import { requestTokensOf } from "../../packages/model-runtime/src/call-limit.js";
+import { inputTokensOfSize } from "../../packages/gateway-client/src/pricing.js";
+it("the gateway's own-key input count and the worker's request count are the same function of size, rounded up; other calls keep one token per byte", () => {
+  for (const length of [1, 2, 3, 4, 100, 99_999, 3_000_000]) {
+    // A context that serializes to exactly `length` characters: {"a":"…"} is 8 characters of JSON around the string.
+    const context = { a: "x".repeat(Math.max(0, length - 8)) };
+    const serialized = JSON.stringify(context).length;
+    expect(requestTokensOf(context), String(length)).toBe(estimateInputTokens(serialized, true));
+    expect(estimateInputTokens(serialized, true)).toBe(inputTokensOfSize(serialized));
+    expect(estimateInputTokens(serialized, true)).toBe(Math.ceil(serialized / 3));
+    expect(estimateInputTokens(serialized, false)).toBe(serialized);
+  }
+  expect(estimateCall(estimateInputTokens(3_000_000, true), 1, price)).toBe(estimateCall(1_000_000, 1, price));
+  expect(estimateCall(estimateInputTokens(3_000_000, false), 1, price)).toBe(estimateCall(3_000_000, 1, price));
+});

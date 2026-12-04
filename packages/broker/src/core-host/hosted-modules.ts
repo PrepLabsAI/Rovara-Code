@@ -767,7 +767,7 @@ export interface HostedSecurityInputs {
   /** L2-5 (b): the project's own per-task limit (see `HostedAdmissionOptions.projectTaskCap`). */
   projectTaskCap?: ProjectTaskCap | undefined;
   /** LIMIT-001: the pre-call bound over the registry's store (see `HostedAdmissionOptions.nextCallMicros`). */
-  nextCall?: ((store: DocumentStore) => NextCallReader | undefined) | undefined;
+  nextCall?: ((store: DocumentStore, env: NodeJS.ProcessEnv) => NextCallReader | undefined) | undefined;
   /** HW5b: the chat a press may approve a low or medium risk plan in (see `HostedChatApproval`). Absent (the dispatcher): the approvers point takes the page's proof alone. */
   chat?: HostedChatApproval | undefined;
 }
@@ -786,7 +786,7 @@ export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapter
         if ("problem" in read) throw new Error(`the core engine's admission cannot be built: ${read.problem}`);
         const store = registry.require("storage");
         const ledger = createHostedLedger({ store, metering: registry.require("metering"), now: context.now });
-        const nextCall = inputs.nextCall?.(store);
+        const nextCall = inputs.nextCall?.(store, inputs.env);
         return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }), ...(nextCall === undefined ? {} : { nextCallMicros: nextCall }) });
       },
     }),
