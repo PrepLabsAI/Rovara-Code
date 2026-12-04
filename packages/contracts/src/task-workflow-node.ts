@@ -861,6 +861,29 @@ function validatedCandidate(input: unknown): CandidateManifest {
   return recomputed;
 }
 
+/** The blocking findings (not accepted by the owner) of the reviews of the code the workflow holds, as the next review round is shown them; undefined when there are none. */
+export function earlierReviewOf(workflow: Pick<WorkflowSnapshot, "candidate" | "reviews" | "acceptedFindings">): WorkflowSnapshot["earlierReview"] {
+  const digest = workflow.candidate?.digest;
+  if (digest === undefined) return undefined;
+  const findings = (workflow.reviews ?? []).filter((review) => review.candidateDigest === digest).flatMap((review) => blockingFindings(review, workflow.acceptedFindings)
+    .map((finding) => ({ role: review.role, text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) })));
+  return findings.length === 0 ? undefined : { findings: findings.slice(0, 20) };
+}
+
+/** What the snapshot keeps as `earlierReview` after a verification: the earlier code's open blocking findings when new code replaced it, what it had when the code is the same, as the member to spread (nothing when there are none). */
+function earlierReviewAfter(current: WorkflowSnapshot, candidateChanged: boolean): { earlierReview?: NonNullable<WorkflowSnapshot["earlierReview"]> } {
+  // Per review role: a role that finished a review of the replaced code hands on that review's open blocking findings; a role whose review of it never finished (its checks failed and it went back to
+  // coding, or the review had no answer) never answered its earlier findings, so they are carried to the next code instead of being dropped.
+  let earlier = current.earlierReview;
+  if (candidateChanged) {
+    const digest = current.candidate?.digest;
+    const answered = new Set((current.reviews ?? []).filter((review) => review.candidateDigest === digest && review.failureReason === undefined && (review.status === "PASS" || review.status === "FINDINGS")).map((review) => review.role));
+    const findings = [...(earlierReviewOf(current)?.findings ?? []).filter((finding) => answered.has(finding.role)), ...(current.earlierReview?.findings ?? []).filter((finding) => !answered.has(finding.role))].slice(0, 20);
+    earlier = findings.length === 0 ? undefined : { findings };
+  }
+  return earlier === undefined ? {} : { earlierReview: earlier };
+}
+
 export function recordWorkflowVerification(
   currentInput: unknown,
   input: { candidate: CandidateManifest; checks: WorkflowVerificationResults; now: string; e2eQualification?: unknown; flakyOnChange?: { count: number; ids: readonly string[] } | undefined },
@@ -898,10 +921,13 @@ export function recordWorkflowVerification(
   // Every failed check could not run: coding again would not help, so the owner is told that, not "checks failed".
   const allBroken = failedResults.length > 0 && failedResults.every(workflowCheckResultBroken);
   const candidateChanged = current.candidate?.digest !== candidate.digest;
-  const { blockReason: _priorBlockReason, regressedChecks: _priorRegressions, flakyOnChange: _priorFlaky, ...withoutBlockReason } = current;
+  const { blockReason: _priorBlockReason, regressedChecks: _priorRegressions, flakyOnChange: _priorFlaky, earlierReview: _priorEarlier, ...withoutBlockReason } = current;
   void _priorBlockReason;
   void _priorRegressions;
   void _priorFlaky;
+  void _priorEarlier;
+  // New code after a review round with open blocking findings: the next review checks those findings, one by one, instead of starting over. The same code again keeps what it had.
+  const earlierReview = earlierReviewAfter(current, candidateChanged);
   const { qualifiedRound: _priorQualifiedRound, ...unqualifiedE2E } = current.e2e ?? {};
   void _priorQualifiedRound;
   // A program places the workflow: on its check step (or the build's own step) while the checks stand, and past that
@@ -927,6 +953,7 @@ export function recordWorkflowVerification(
     ...(current.e2e === undefined ? {} : { e2e: { ...unqualifiedE2E, ...(e2eRequired && passed && e2eQualified && e2eQualification !== undefined ? { qualifiedRound: e2eQualification } : {}) } }),
     // A new candidate invalidates every prior review report.
     reviews: candidateChanged ? [] : current.reviews ?? [],
+    ...earlierReview,
     updatedAt: input.now,
     ...placed,
   });
@@ -2347,7 +2374,7 @@ export function workflowSendBackOffered(workflow: {
   stage: string; state: string; blockReason?: string | undefined; pullRequests?: readonly unknown[] | undefined;
   checkPolicy?: WorkflowCheckPolicy | undefined;
   candidate?: { digest?: string } | undefined;
-  reviews?: ReadonlyArray<{ candidateDigest?: string; role?: string; findings?: ReadonlyArray<{ text?: string; file?: string | undefined; line?: number | undefined; origin?: string; advisory?: boolean | undefined } | string> | undefined }> | undefined;
+  reviews?: ReadonlyArray<{ candidateDigest?: string; role?: string; findings?: ReadonlyArray<{ text?: string; file?: string | undefined; line?: number | undefined; origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string> | undefined }> | undefined;
   acceptedFindings?: ReadonlyArray<{ candidateDigest: string; role: string; fingerprint: string }> | undefined;
   verification?: { candidateDigest?: string; results?: ReadonlyArray<{ status: string; broken?: boolean | undefined; programNotFound?: boolean | undefined }> | undefined } | undefined;
   e2e?: { required?: boolean | undefined; currentRoundId?: string | undefined; currentGroupRunIds?: readonly string[] | undefined;

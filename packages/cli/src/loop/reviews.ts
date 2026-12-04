@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseWorkflowReviewerResponse, redactText, reviewerFocus, reviewJsonShape, unfence, type WorkflowReviewFinding } from "@agentx/contracts";
+import { findingBlocks, parseWorkflowReviewerResponse, redactText, reviewerFocus, reviewJsonShape, unfence, type WorkflowReviewFinding } from "@agentx/contracts";
 import { z } from "zod";
 import type { LoopRepoConfig } from "./config.js";
 import type { Exec } from "./exec.js";
@@ -85,7 +85,7 @@ export interface RoleResult {
 }
 
 export function blocking(result: RoleResult): WorkflowReviewFinding[] {
-  return result.findings.filter((finding) => finding.origin === "INTRODUCED" && (finding.advisory !== true || result.role === "SECURITY"));
+  return result.findings.filter((finding) => findingBlocks(finding, result.role));
 }
 
 /** #393: something a collaborator asked for while the change was being made, after the plan was approved. */

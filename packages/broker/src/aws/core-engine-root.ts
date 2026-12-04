@@ -135,7 +135,7 @@ import { WORKSPACE_NOT_FOUND, stopWorkspaceAsAdministrator } from "../core/task-
 import type { RegistryTaskFlowOptions, TaskFlow } from "../core/task-flow/flow.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { createCompanyArtifactReader } from "../core-host/company-artifact-reader.js";
-import { hostedKeepEvidence } from "../core-host/hosted-evidence.js";
+import { hostedKeepEvidence, hostedReviewEvidence } from "../core-host/hosted-evidence.js";
 import { hostedPlanEvidence } from "../core-host/hosted-plan-evidence.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { createLocalAfterMerge } from "../core-host/app/after-merge.js";
@@ -1042,6 +1042,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-HW4 (the laptop's `evidence.keepAfterChecks`): when a run's checks are recorded for a candidate, the evidence of that run (per-check output, the failing tests with the change that most likely broke each, the baseline words) is
       // kept for the Proof route, in the company-bound object store (only this company's own workspaces; the same data guard and caps as the laptop). A rerun of the checks also asks the worker to save the raw parts (`evidenceCapture`).
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
+      // The reviewers' summary of what the checks showed reads the same pack back (read only).
+      reviewEvidence: hostedReviewEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       autonomy: hostedAutonomy({ store: registry.require("storage"), companyId }),
       // PR-SYNC-3b: the files the project lists for regeneration, from its code settings (the company's own record).
       ...(inputs.codeSettings === undefined ? {} : { lockfileRegeneration: async (task: { project: string }) => (await inputs.codeSettings!.read(companyId, task.project)).regenerateLockfiles ?? [] }),

@@ -18,6 +18,7 @@ import type {
   AuditSink,
   BrowserEvidenceRecipe,
   CheckEntry,
+  EvidencePack,
   DocumentStore,
   OrgId,
   ObjectStorage,
@@ -425,6 +426,11 @@ export interface TaskFlowDeps {
    * a fault or a slow store changes nothing about the task. Absent: no evidence is kept.
    */
   keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[] }) => Promise<unknown>;
+  /**
+   * The evidence pack kept for exactly this code of this task (its per-check outcomes, test counts and failing tests), for the review's summary of what the checks showed. Read only, best effort: absent, or no pack, and the review is
+   * told the checks' names and outcomes the workflow recorded instead.
+   */
+  reviewEvidence?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
   /**
    * TE-C6 (behind `ROVARA_FLAKY_RERUN`): the failed checks of a run that may be recorded as passed because every test that failed in them passed on the worker's one rerun, with those tests' ids, and the base's flaky set
    * (undefined when it is not known: then no test is flaky on the base). Read BEFORE the verification is recorded; a fault, a missing answer or an empty one changes nothing (the check stays failed). Absent: nothing is excused.

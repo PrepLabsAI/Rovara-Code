@@ -14,6 +14,7 @@ import {
   planSummaryLines,
   workflowFindingAccepted,
   reviewCleared,
+  findingBlocks,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
@@ -36,6 +37,9 @@ const WORKFLOW_PULL_REQUEST_BODY_MAX_BYTES = 30_000;
 const RECORD_DRAWER_START = "<details>";
 const RECORD_DRAWER_END = "</details>";
 const WORKFLOW_PLAN_SUMMARY_LINE_MAX = 500;
+/** At most this many reviewer notes (findings marked not blocking) are listed in the pull request description. */
+const WORKFLOW_PULL_REQUEST_NOTES_LISTED = 5;
+
 /** At most this many accepted findings are listed in the pull request description. */
 const WORKFLOW_PULL_REQUEST_ACCEPTED_LISTED = 20;
 
@@ -182,6 +186,19 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
   ].map((line) => hideEmailAddresses(line));
 }
 
+/** The reviewer notes (findings marked not blocking) of the current code, as description lines: a count, then the first few by their words and place. Nothing when there are none. They never cost a review round. */
+function reviewerNoteLines(workflow: WorkflowSnapshot): string[] {
+  const notes = (workflow.reviews ?? []).filter((review) => review.candidateDigest === workflow.candidate?.digest)
+    .flatMap((review) => review.findings.filter((finding) => finding.blocking === false && !findingBlocks(finding, review.role)).map((finding) => ({ role: review.role, finding })));
+  if (notes.length === 0) return [];
+  const where = (finding: { file?: string | undefined; line?: number | undefined }) => finding.file === undefined ? "" : ` (${inertPlanLine(redactText(finding.file))}${finding.line === undefined ? "" : `:${String(finding.line)}`})`;
+  return [
+    `Reviewer notes (not blocking, no change needed to merge): ${notes.length}`,
+    ...notes.slice(0, WORKFLOW_PULL_REQUEST_NOTES_LISTED).map(({ role, finding }) => `- [${role === "SECURITY" ? "security" : "code"}] ${inertPlanLine(redactText(finding.text).replace(/\s+/gu, " "))}${where(finding)}`),
+    ...(notes.length > WORKFLOW_PULL_REQUEST_NOTES_LISTED ? [`- and ${notes.length - WORKFLOW_PULL_REQUEST_NOTES_LISTED} more; see the task page`] : []),
+  ];
+}
+
 /**
  * The lines about the reviews of the current code: how they went, the findings the owner accepted (at most `listed` of them named) and whether the reviewers saw only part of the change. Each line is one line,
  * redacted and made inert for GitHub.
@@ -200,6 +217,7 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
   return [
     `Reviews: code review ${reviewWord("CRITIC")}; security review ${reviewWord("SECURITY")}${noted > 0 ? `; ${noted} earlier issue${noted === 1 ? "" : "s"} noted` : ""}`,
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."] : []),
+    ...reviewerNoteLines(workflow),
     ...(accepted.length === 0 ? [] : [
       `Owner accepted ${accepted.length} review finding${accepted.length === 1 ? "" : "s"}:`,
       // Reviewer text and the owner's reason, each on one line, redacted and made inert for GitHub like a plan line.

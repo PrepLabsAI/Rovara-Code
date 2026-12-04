@@ -2195,6 +2195,15 @@ interface FinishReviewContext extends FinishContext {
   partCheckpoints: Map<object, UsageCheckpointer>;
 }
 
+/** What the reviewers are shown besides the diff, the plan and the checks: the owner's approved feedback fixes, the retry note, and the request with the check summary and earlier findings. Each only when the broker sent it. */
+function reviewTextInputs(payload: Pick<TaskRunInvocation["payload"], "workflowReviewFeedback" | "workflowReviewNote" | "workflowReviewContext">) {
+  return {
+    ...(payload.workflowReviewFeedback === undefined ? {} : { reviewFeedback: payload.workflowReviewFeedback }),
+    ...(payload.workflowReviewNote === undefined ? {} : { reviewNote: payload.workflowReviewNote }),
+    ...(payload.workflowReviewContext === undefined ? {} : { reviewContext: payload.workflowReviewContext }),
+  };
+}
+
 /**
  * The end of a review run (REVIEW, #1303: moved out of runTask unchanged). The reviewers read the candidate; a candidate that changed while they did makes every
  * report UNKNOWN. Returns the run's result; runTask records the outcome.
@@ -2221,8 +2230,7 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
     ...(invocation.payload.workflowReviewChecks === undefined ? {} : { reviewChecks: invocation.payload.workflowReviewChecks }),
     ...(invocation.payload.workflowReviewPlan === undefined ? {} : { reviewPlan: invocation.payload.workflowReviewPlan }),
     ...(invocation.payload.workflowReviewSpec === undefined ? {} : { reviewSpec: invocation.payload.workflowReviewSpec, onSpecReview: (result: SpecReviewResult) => { specReviewResult = result; } }),
-    ...(invocation.payload.workflowReviewFeedback === undefined ? {} : { reviewFeedback: invocation.payload.workflowReviewFeedback }),
-    ...(invocation.payload.workflowReviewNote === undefined ? {} : { reviewNote: invocation.payload.workflowReviewNote }),
+    ...reviewTextInputs(invocation.payload),
     ...(memorySection === "" ? {} : { learnedBlock: memorySection }),
     ...(wiki === undefined ? {} : { onWikiEvent: noteWikiRead }),
     ...(invocation.payload.workflowReviewers === undefined ? {} : { reviewers: invocation.payload.workflowReviewers }),

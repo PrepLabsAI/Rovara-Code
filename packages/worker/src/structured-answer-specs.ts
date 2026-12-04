@@ -3,7 +3,7 @@
 // spec walk's rows), the schema here lists exactly the fields that reader takes, and the reader still runs on every accepted answer.
 import {
   INTENT_BLOCK_INFO_STRING, IntentAssessmentSchema, PLAN_CRITIC_POINTS_MAX, PLAN_CRITIQUE_INFO_STRING, PLAN_CRITIQUE_POINT_MAX_CHARS, SPEC_VERDICTS, WorkflowReviewFindingSchema,
-  parseWorkflowReviewerResponse, readIntentBlock, readPlanCritique, reviewJsonShape,
+  parseWorkflowReviewerResponse, readIntentBlock, readPlanCritique, reviewJsonShape, type WorkflowEarlierFinding,
 } from "@agentx/contracts";
 import { z } from "zod";
 import { PLAN_CRITIQUE_ANSWER_MAX_BYTES } from "./plan-critic.js";
@@ -19,20 +19,24 @@ const REVIEW_PROBLEMS = {
 } as const;
 
 /** The code or security review's answer: `{"findings":[...]}`, and for a version 2 code review a `risk` beside it. The findings are the contract's own finding schema. */
-export function reviewAnswerSpec(role: "CRITIC" | "SECURITY", options: { risk?: boolean } = {}): AnswerChannelSpec {
+export function reviewAnswerSpec(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: readonly WorkflowEarlierFinding[]; notes?: boolean } = {}): AnswerChannelSpec {
+  const notes = options.notes !== false;
   const risk = options.risk === true && role === "CRITIC";
+  const earlier = options.earlier ?? [];
+  const asksEarlier = earlier.length > 0;
   const shape = z.object({
+    ...(asksEarlier ? { earlier: z.array(z.object({ n: z.number().int().min(1).max(earlier.length), status: z.enum(["fixed", "not_fixed"]), evidence: z.string() }).strict()).max(earlier.length) } : {}),
     findings: z.array(WorkflowReviewFindingSchema).max(REVIEW_ENTRIES_MAX),
     ...(risk ? { risk: z.enum(["low", "medium", "high"]).optional() } : {}),
   }).strict();
   return {
     name: "submit_review",
-    description: `Submit the ${role === "CRITIC" ? "code" : "security"} review. Call it once, with every finding in "findings" (an empty list when you found nothing). ${reviewJsonShape(role, { risk })}`,
+    description: `Submit the ${role === "CRITIC" ? "code" : "security"} review. Call it once, with every finding in "findings" (an empty list when you found nothing). ${reviewJsonShape(role, { risk, earlier: asksEarlier, notes })}`,
     parameters: answerSchemaOf(shape),
     render: (args) => JSON.stringify(args),
     check: (text) => {
-      const read = parseWorkflowReviewerResponse(text, { role, risk });
-      return read.failureReason === undefined ? undefined : `${REVIEW_PROBLEMS[read.failureReason]} ${reviewJsonShape(role, { risk })}`;
+      const read = parseWorkflowReviewerResponse(text, { role, risk, earlier, notes });
+      return read.failureReason === undefined ? undefined : `${REVIEW_PROBLEMS[read.failureReason]} ${reviewJsonShape(role, { risk, earlier: asksEarlier, notes })}`;
     },
   };
 }
