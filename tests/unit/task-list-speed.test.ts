@@ -1,0 +1,224 @@
+// The detailed task list (`GET /v1/dev/tasks?detail=1`) must stay fast for a person with many closed tasks: closed and cancelled rows carry no detail (and so cost no detail reads), the rows of a page are read a few at a time,
+// and the project grant is read once per project. None of this changes who may see a row: the same company, owner and project-grant checks decide it, and the page still ends with a cursor when the read budget runs out.
+import { randomUUID } from "node:crypto";
+import { GetCommand } from "@aws-sdk/lib-dynamodb";
+import { describe, expect, it } from "vitest";
+import { agentXError } from "@agentx/contracts";
+import { boundedCompanyReads } from "../../packages/broker/src/aws/company-check.js";
+import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
+import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
+import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
+const OTHER_COMPANY = "org_bbbbbbbbbbbbbbbbbbbb";
+const DEV = "d".repeat(64);
+const OTHER_DEV = "e".repeat(64);
+const caller = { developerId: DEV, sessionId: "s", name: "Maya" } as never;
+
+type Client = { send(command: unknown): Promise<unknown> };
+type Row = { taskId: string; at: string; status: string; project?: string; company?: string; developerId?: string };
+
+/** The oldest row has the lowest number; `at` makes the index sort newest first. */
+const stamp = (n: number) => `2026-11-${String(1 + Math.floor(n / 24)).padStart(2, "0")}T${String(n % 24).padStart(2, "0")}:00:00.000Z`;
+
+function seed(db: FakeDynamoDb, row: Row) {
+  const meta = { pk: `DEVTASK#${row.taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId: row.taskId, developerId: row.developerId ?? DEV, companyId: row.company ?? COMPANY, title: "T", project: row.project ?? "payments", createdAt: row.at, updatedAt: row.at, shared: false };
+  db.set(meta);
+  db.set({ ...meta, pk: `DEVELOPER#${DEV}`, sk: `TASK#${row.at}#${row.taskId}`, entityType: "DEVELOPER_TASK_INDEX", status: row.status });
+  db.set({ ...coreTaskMarkKey(row.taskId), entityType: "TASK_ENGINE", coreEngine: { engine: "core", areas: { merge: "core", build: "core", flow: "core" }, flags: "cc=on", stampedAt: row.at } });
+}
+
+/** 50 rows, newest first at the highest number: the open ones are spread through the list. */
+function fiftyRows(open = 6): Row[] {
+  const openAt = new Set(Array.from({ length: open }, (_, index) => 3 + index * 8));
+  return Array.from({ length: 50 }, (_, n) => ({ taskId: randomUUID(), at: stamp(n), status: openAt.has(n) ? "RUNNING" : n % 11 === 0 ? "CANCELLED" : "CLOSED" }));
+}
+
+/** Counts every store read, and how many were in flight at once. Each read yields once, so reads started together overlap. */
+function counted(db: FakeDynamoDb) {
+  const stats = { reads: 0, inFlight: 0, maxInFlight: 0 };
+  const client: Client = {
+    send: async (command) => {
+      stats.reads += 1; stats.inFlight += 1; stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
+      try { await new Promise((resolve) => setImmediate(resolve)); return await db.send(command as never); } finally { stats.inFlight -= 1; }
+    },
+  };
+  return { client, stats };
+}
+
+/** The core's detail reads, as a deployment answers them: each is a few reads of the task's own records (through the same client, so they draw on the same budget). */
+function coreReads(client: Client) {
+  const calls = { money: [] as string[], readable: [] as string[], standing: [] as string[] };
+  const read = (taskId: string, times: number) => Promise.all(Array.from({ length: times }, () => client.send(new GetCommand({ TableName: "state", Key: { pk: `DEVTASK#${taskId}`, sk: "META" }, ConsistentRead: true }))));
+  const coreTasks = {
+    route: async () => ({ statusCode: 404, headers: {}, body: "{}" }),
+    taskMoney: async (_caller: unknown, taskId: string) => { calls.money.push(taskId); await read(taskId, 6); return { costUsd: 1, runLimitUsd: 5 }; },
+    taskReadable: async (_caller: unknown, taskId: string) => { calls.readable.push(taskId); await read(taskId, 1); return true; },
+    taskStanding: async (_caller: unknown, taskId: string) => { calls.standing.push(taskId); await read(taskId, 10); return undefined; },
+  };
+  return { coreTasks, calls };
+}
+
+function listWith(client: Client, coreTasks: unknown, options: { grants?: (project: string) => boolean; onGrant?: (project: string) => void } = {}) {
+  const taskReaderPerson = async (_developerId: string, project: string) => { options.onGrant?.(project); return { name: "Maya", projectMember: options.grants?.(project) ?? true }; };
+  return (query: string) => routeDeveloperTaskRequest({ documentClient: client, tableName: "state", companyId: COMPANY, developer: {}, taskReaderPerson, coreTasks } as never, caller,
+    { method: "GET", path: `/v1/dev/tasks${query}`, headers: {} } as never, new URL(`/v1/dev/tasks${query}`, "https://agentx.invalid")) as Promise<{ tasks: Array<Record<string, unknown> & { taskId: string; status: string }>; nextCursor?: string }>;
+}
+
+describe("the detailed task list of a person with many closed tasks", () => {
+  it("lists 50 rows, 44 of them closed or cancelled, within the company read budget as one complete page", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows();
+    rows.forEach((row) => seed(db, row));
+    const scope = boundedCompanyReads(db);
+    const core = coreReads(scope.client);
+    const page = await listWith(scope.client, core.coreTasks)("?limit=50&detail=1");
+    scope.check(page.nextCursor !== undefined);
+    expect(page.nextCursor).toBeUndefined();
+    expect(page.tasks).toHaveLength(50);
+    // newest first, nothing dropped
+    expect(page.tasks.map((task) => task.taskId)).toEqual([...rows].reverse().map((row) => row.taskId));
+  });
+
+  it("reads detail for the open rows only: a closed or cancelled row has none, and the core's detail reads are never asked for it", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows();
+    rows.forEach((row) => seed(db, row));
+    const core = coreReads(db);
+    const page = await listWith(db, core.coreTasks)("?limit=50&detail=1");
+    const open = rows.filter((row) => row.status === "RUNNING").map((row) => row.taskId).sort();
+    expect([...core.calls.money].sort()).toEqual(open);
+    expect([...core.calls.standing].sort()).toEqual(open);
+    for (const task of page.tasks) {
+      if (task.status === "RUNNING") expect(task).toMatchObject({ costUsd: 1, runLimitUsd: 5 });
+      else expect(Object.keys(task).sort()).toEqual(["createdAt", "project", "shared", "status", "taskId", "title", "updatedAt"]);
+    }
+  });
+
+  it("reads far fewer store records than one detailed read per row (read count, 50 rows)", async () => {
+    const db = new FakeDynamoDb();
+    fiftyRows().forEach((row) => seed(db, row));
+    const { client, stats } = counted(db);
+    const core = coreReads(client);
+    await listWith(client, core.coreTasks)("?limit=50&detail=1");
+    // 50 marks + 50 tasks + 50 People lists + the Query + 6 open rows x (6 + 1 + 10) detail reads. Before this change every row cost its detail too: 50 x (3 + 17) + 1.
+    expect(stats.reads).toBeLessThanOrEqual(50 * 3 + 1 + 6 * 17);
+  });
+
+  it("reads the rows of a page a few at a time, never more than eight at once", async () => {
+    const db = new FakeDynamoDb();
+    fiftyRows().forEach((row) => seed(db, row));
+    const { client, stats } = counted(db);
+    const core = coreReads(client);
+    // With no detail, a row has one read in flight at a time, so this counts rows.
+    await listWith(client, core.coreTasks)("?limit=50");
+    expect(stats.maxInFlight).toBeGreaterThan(1);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+  });
+
+  it("asks for the project grant once per project even though the rows are read together", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().map((row, n) => ({ ...row, project: n % 2 === 0 ? "payments" : "billing" }));
+    rows.forEach((row) => seed(db, row));
+    const asked: string[] = [];
+    const page = await listWith(db, coreReads(db).coreTasks, { onGrant: (project) => asked.push(project) })("?limit=50&detail=1");
+    expect(page.tasks).toHaveLength(50);
+    expect(asked.filter((project) => project === "payments")).toHaveLength(1);
+    expect(asked.filter((project) => project === "billing")).toHaveLength(1);
+  });
+});
+
+describe("the detailed task list still shows a person only what they may see", () => {
+  it("never returns a row whose canonical task is in another company, or another person's, or whose project grant is gone, wherever it sits among the rows read together", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().slice(0, 24).map((row, n): Row => n === 3 ? { ...row, company: OTHER_COMPANY } : n === 4 ? { ...row, developerId: OTHER_DEV } : n === 5 ? { ...row, project: "secret" } : n === 6 ? { ...row, status: "RUNNING", company: OTHER_COMPANY } : row);
+    rows.forEach((row) => seed(db, row));
+    const page = await listWith(db, coreReads(db).coreTasks, { grants: (project) => project !== "secret" })("?limit=50&detail=1");
+    const hidden = new Set([3, 4, 5, 6].map((n) => rows[n]!.taskId));
+    expect(page.tasks.some((task) => hidden.has(task.taskId))).toBe(false);
+    expect(page.tasks).toHaveLength(24 - 4);
+    expect(page.nextCursor).toBeUndefined();
+  });
+
+  it("a person whose project grant is gone sees none of that project's rows, closed ones included, and the core's detail reads are not asked for them", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().map((row, n) => ({ ...row, project: n < 25 ? "secret" : "payments" }));
+    rows.forEach((row) => seed(db, row));
+    const core = coreReads(db);
+    const page = await listWith(db, core.coreTasks, { grants: (project) => project !== "secret" })("?limit=50&detail=1");
+    expect(page.tasks).toHaveLength(25);
+    expect(page.tasks.every((task) => task.project === "payments")).toBe(true);
+    const secret = new Set(rows.filter((row) => row.project === "secret").map((row) => row.taskId));
+    for (const taskId of [...core.calls.money, ...core.calls.standing, ...core.calls.readable]) expect(secret.has(taskId)).toBe(false);
+  });
+
+  it("a row with no canonical task in a company is never listed from its index row alone", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().slice(0, 10);
+    rows.forEach((row) => seed(db, row));
+    db.delete(`DEVTASK#${rows[2]!.taskId}`, "META");
+    const page = await listWith(db, coreReads(db).coreTasks)("?limit=50&detail=1");
+    expect(page.tasks.map((task) => task.taskId)).not.toContain(rows[2]!.taskId);
+    expect(page.tasks).toHaveLength(9);
+  });
+
+  it("an ordinary list (no detail) and the status and project filters answer as before", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().map((row, n) => ({ ...row, project: n % 5 === 0 ? "billing" : "payments" }));
+    rows.forEach((row) => seed(db, row));
+    const core = coreReads(db);
+    const list = listWith(db, core.coreTasks);
+    const plain = await list("?limit=50");
+    expect(plain.tasks).toHaveLength(50);
+    expect(core.calls.money).toEqual([]);
+    expect((await list("?limit=50&project=billing")).tasks.every((task) => task.project === "billing")).toBe(true);
+    expect((await list("?limit=50&status=RUNNING&detail=1")).tasks.map((task) => task.status)).toEqual(Array(6).fill("RUNNING"));
+  });
+});
+
+describe("the detailed task list when the read budget really runs out", () => {
+  /** Lists until there is no cursor, each call with a fresh budget that runs out after `allowed` reads. Returns every page. */
+  async function listAll(db: FakeDynamoDb, allowed: number, query = "?limit=50&detail=1") {
+    const pages: Array<{ tasks: Array<{ taskId: string }>; nextCursor?: string }> = [];
+    let cursor: string | undefined;
+    for (let round = 0; round < 40; round += 1) {
+      let sends = 0;
+      const tight: Client = { send: async (command) => { sends += 1; if (sends > allowed) throw agentXError("CONFIG_INVALID", "company read limit exceeded"); return db.send(command as never); } };
+      const core = coreReads(tight);
+      const page = await listWith(tight, core.coreTasks)(`${query}${cursor === undefined ? "" : `&cursor=${cursor}`}`);
+      pages.push(page);
+      cursor = page.nextCursor;
+      if (cursor === undefined) return pages;
+    }
+    throw new Error("the list never finished");
+  }
+
+  it("ends the page with a cursor and the next page carries on: together the pages hold every row once, in order", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows();
+    rows.forEach((row) => seed(db, row));
+    const pages = await listAll(db, 40);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.slice(0, -1).every((page) => page.nextCursor !== undefined)).toBe(true);
+    expect(pages.flatMap((page) => page.tasks.map((task) => task.taskId))).toEqual([...rows].reverse().map((row) => row.taskId));
+  });
+
+  it("still refuses when the budget runs out before the first row is done (nothing to resume from)", async () => {
+    const db = new FakeDynamoDb();
+    fiftyRows().forEach((row) => seed(db, row));
+    const dead: Client = { send: async (command) => { if ((command as { constructor: { name: string } }).constructor.name === "QueryCommand") return db.send(command as never); throw agentXError("CONFIG_INVALID", "company read limit exceeded"); } };
+    await expect(listWith(dead, coreReads(dead).coreTasks)("?limit=50&detail=1")).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+
+  it("ends with a cursor when the TIME bound runs out, and the whole-call check accepts the page", async () => {
+    const db = new FakeDynamoDb();
+    fiftyRows().forEach((row) => seed(db, row));
+    let now = 0;
+    const scope = boundedCompanyReads(db, () => (now += 200));
+    const page = await listWith(scope.client, coreReads(scope.client).coreTasks)("?limit=50&detail=1");
+    scope.check(page.nextCursor !== undefined);
+    expect(page.tasks.length).toBeGreaterThan(0);
+    expect(page.tasks.length).toBeLessThan(50);
+    expect(page.nextCursor).toBeDefined();
+  });
+});

@@ -16,7 +16,7 @@ import {
   type TaskReadersResponse,
 } from "@agentx/contracts";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
-import { recordInCompany } from "./company-check.js";
+import { isCompanyReadLimit, recordInCompany } from "./company-check.js";
 import { taskCompanyId } from "../developer/task-person-identity.js";
 import { taskOwnerDevelopers } from "../developer/task-people.js";
 
@@ -168,7 +168,12 @@ export async function listsAsOwn(deps: Pick<TaskReaderDependencies, "taskReaderP
     const hold = await ownTaskHold(deps, task, developerId);
     if (hold === "grant") held.set(task.project, true);
     return owners === undefined ? hold !== false : hold === "grant";
-  } catch (error) { rethrowMembershipReadFailure(error); return false; }
+  } catch (error) {
+    rethrowMembershipReadFailure(error);
+    // The read budget running out says nothing about the person: the page ends before this row (its cursor stays at the last row fully examined), never a row quietly left out.
+    if (isCompanyReadLimit(error)) throw error;
+    return false;
+  }
 }
 
 /** `GET …/readers`: the owner's list. The caller is the owner. */

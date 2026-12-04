@@ -3,7 +3,7 @@ import type { TransactItem } from "@agentx/contracts";
 import { devRouteOf } from "./dev-route-scopes.js";
 import { withoutDesignReviewMoney } from "../core/task-flow/money-view.js";
 import type { SlackWorkspaceScope } from "@agentx/contracts";
-import { CompanyReadItemLimit, recordInCompany } from "./company-check.js";
+import { isCompanyReadLimit, recordInCompany } from "./company-check.js";
 import { latestRevisionRowFor, namedCompany, requireNamedCompany } from "./company-layout.js";
 // Spec 025 FR-016 to FR-021: the developer task routes. Every task has its own workspace, reached
 // through the existing handlers (DeveloperTaskActions) with the task's owner key. Nothing here
@@ -597,7 +597,6 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
 /** A task's mark could not be read because the read failed (not because the mark is garbage). */
 class MarkReadFailed extends Error {}
 
-const isCompanyReadLimit = (error: unknown): boolean => error instanceof CompanyReadItemLimit || (error instanceof AgentXError && error.code === "CONFIG_INVALID" && error.message.includes("company read limit exceeded"));
 
 type ListTasksResult = { tasks: Array<DeveloperTaskListItem & DeveloperTaskListDetail>; nextCursor?: string };
 
@@ -616,7 +615,18 @@ interface ListTasksState {
   scanMax: number;
   completed: string | undefined;
   onProjectNow: Map<string, boolean>;
+  /** The first row's own project-grant check, per project, so rows read at the same time wait for one answer instead of each asking it. */
+  grantProbes: Map<string, Promise<boolean>>;
 }
+
+/** How many index rows one page examines at the same time. Their reads still draw on the one company read budget (every read goes through the scoped client). */
+const LIST_ROW_CONCURRENCY = 8;
+
+/**
+ * Statuses whose list rows carry no detail: the web app shows these rows from the index row alone (it never reads their detail), so the canonical task's money, standing and round reads are skipped for them. The
+ * canonical task is still read in a company (its company, owner and project grant decide whether the row is listed at all).
+ */
+const LIST_ROWS_WITHOUT_DETAIL: ReadonlySet<DeveloperTaskStatus> = new Set<DeveloperTaskStatus>(["CLOSED", "CANCELLED"]);
 
 const listPageResult = (tasks: ListTasksResult["tasks"], more: boolean, sk: string): ListTasksResult =>
   more ? { tasks, nextCursor: encodeCursor(sk) } : { tasks };
@@ -662,6 +672,19 @@ async function isListedCoreTask(deps: DeveloperTaskRouteDependencies, taskId: st
   });
 }
 
+/**
+ * The caller's own project-grant check for one row (`listsAsOwn`), with the grant read once per project even when rows run at the same time: while the first row of a project is still asking, the others of that
+ * project wait for its answer (a grant it found is kept in `onProjectNow`, which they then use; anything else, they ask for themselves, exactly as when rows ran one after another).
+ */
+async function rowIsVisible(deps: DeveloperTaskRouteDependencies, task: DeveloperTaskRecord | undefined, developerId: string, state: ListTasksState): Promise<boolean> {
+  const project = task?.project;
+  const probe = project === undefined ? undefined : state.grantProbes.get(project);
+  if (probe !== undefined && state.onProjectNow.get(project as string) !== true) await probe.catch(() => undefined);
+  const visible = listsAsOwn(deps, task, developerId, state.onProjectNow);
+  if (project !== undefined && probe === undefined) state.grantProbes.set(project, visible);
+  return visible;
+}
+
 async function examineListedCoreRow(
   deps: DeveloperTaskRouteDependencies,
   caller: DeveloperCaller,
@@ -673,18 +696,31 @@ async function examineListedCoreRow(
   // At most the requested page size is loaded; a filtered page retains its continuation.
   const task = row.status !== "CLOSED" || deps.companyId !== undefined ? await get<DeveloperTaskRecord>(deps, taskKey(row.taskId)) : undefined;
   // In a company a person lists their own task only while they still hold the project grant there (read now, once per project for this page).
-  const visible = await listsAsOwn(deps, task, caller.developerId, state.onProjectNow);
+  const visible = await rowIsVisible(deps, task, caller.developerId, state);
   // Lane E2: a core task's row is listed as its index row says; nothing works out (or rewrites) its status here.
   const current: DeveloperTaskStatus = row.status;
-  state.completed = row.sk;
   const data = deps.companyId === undefined ? row : task;
   if (!visible || data === undefined) return undefined;
   if (query.project !== null && data.project !== query.project) return undefined;
   if (query.status !== undefined && current !== query.status) return undefined;
-  // The detail only from the task record itself (the caller's own, in their company), never from an index row alone.
-  const detail = query.detailed && task !== undefined && task.developerId === caller.developerId
+  // The detail only from the task record itself (the caller's own, in their company), never from an index row alone. A closed or cancelled row carries none (the app never reads it).
+  const detail = query.detailed && task !== undefined && task.developerId === caller.developerId && !LIST_ROWS_WITHOUT_DETAIL.has(current)
     ? await listRowDetail(deps, caller, task, current) : {};
   return { taskId: data.taskId, title: data.title, project: data.project, status: current, shared: data.shared, createdAt: data.createdAt, updatedAt: row.updatedAt, ...detail };
+}
+
+/** One index row's own reads (its mark, then its task, grant and detail), with no effect on the page: the page applies the outcomes in index order. */
+type RowOutcome = { old: true } | { old: false; item: (DeveloperTaskListItem & DeveloperTaskListDetail) | undefined };
+
+async function examineRow(
+  deps: DeveloperTaskRouteDependencies,
+  caller: DeveloperCaller,
+  row: DeveloperTaskIndexRecord,
+  query: ListTasksQuery,
+  state: ListTasksState,
+): Promise<RowOutcome> {
+  if (!await isListedCoreTask(deps, row.taskId)) return { old: true };
+  return { old: false, item: await examineListedCoreRow(deps, caller, row, query, state) };
 }
 
 async function processListTaskPage(
@@ -695,27 +731,39 @@ async function processListTaskPage(
   query: ListTasksQuery,
   state: ListTasksState,
 ): Promise<ListTasksResult | undefined> {
-  for (const [position, row] of rows.entries()) {
-    const more = position < rows.length - 1 || hasMorePages;
-    const core = await isListedCoreTask(deps, row.taskId);
-    if (!core) {
-      // An old row is skipped without using up the page (in company mode a page counts its own rows against `limit`, so a person whose newest rows are all old would get an empty page with a cursor);
-      // old rows are bounded on their own, and the cursor carries on from the last one examined.
-      state.skippedOld += 1;
+  let next = 0;
+  while (next < rows.length) {
+    // A group of rows is read at the same time, never more than the page can still use (so a page ends after the same rows as when they were read one by one), and its outcomes are applied in index order below:
+    // the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed ends the page exactly where reading the rows one by one would have.
+    const size = Math.max(1, Math.min(LIST_ROW_CONCURRENCY, query.limit - state.tasks.length, state.scanMax - state.scanned, rows.length - next));
+    const group = rows.slice(next, next + size);
+    const settled = await Promise.allSettled(group.map((row) => examineRow(deps, caller, row, query, state)));
+    for (const [offset, result] of settled.entries()) {
+      const position = next + offset;
+      const row = rows[position] as DeveloperTaskIndexRecord;
+      const more = position < rows.length - 1 || hasMorePages;
+      if (result.status === "rejected") throw result.reason;
+      if (result.value.old) {
+        // An old row is skipped without using up the page (in company mode a page counts its own rows against `limit`, so a person whose newest rows are all old would get an empty page with a cursor);
+        // old rows are bounded on their own, and the cursor carries on from the last one examined.
+        state.skippedOld += 1;
+        state.completed = row.sk;
+        if (state.skippedOld >= LIST_SCAN_MAX) return listPageResult(state.tasks, more, row.sk);
+        continue;
+      }
+      state.scanned += 1;
       state.completed = row.sk;
-      if (state.skippedOld >= LIST_SCAN_MAX) return listPageResult(state.tasks, more, row.sk);
-      continue;
+      if (result.value.item !== undefined) state.tasks.push(result.value.item);
+      // One page of the list reads at most LIST_SCAN_MAX index rows; the cursor carries on from there.
+      if (state.tasks.length >= query.limit || state.scanned >= state.scanMax) return listPageResult(state.tasks, more, row.sk);
     }
-    state.scanned += 1;
-    const item = await examineListedCoreRow(deps, caller, row, query, state);
-    if (item !== undefined) state.tasks.push(item);
-    // One page of the list reads at most LIST_SCAN_MAX index rows; the cursor carries on from there.
-    if (state.tasks.length >= query.limit || state.scanned >= state.scanMax) return listPageResult(state.tasks, more, row.sk);
+    next += group.length;
   }
   return undefined;
 }
 
 function handleListTasksError(
+  deps: DeveloperTaskRouteDependencies,
   error: unknown,
   tasks: ListTasksResult["tasks"],
   completed: string | undefined,
@@ -726,7 +774,11 @@ function handleListTasksError(
   // Running out of the company read budget (the item limit, or the 512-command / byte / time bounds that old rows' mark reads draw on) ends the page with a cursor at the last row fully examined,
   // never an error, as long as the page made progress (DEC 254zzz502, D1-2 test review S2).
   const hasProgress = completed !== after && completed !== undefined;
-  if (isCompanyReadLimit(error) && hasProgress) return { tasks, nextCursor: encodeCursor(completed) };
+  if (isCompanyReadLimit(error) && hasProgress) {
+    // The page was cut short by the read budget, not finished: said in the log (counts only), so a slow list can be seen.
+    log(deps, { event: "developer.task_list_budget_reached", rows: tasks.length });
+    return { tasks, nextCursor: encodeCursor(completed) };
+  }
   // A failed mark read ends the page before its row, the cursor staying at the last row fully examined, so the row is read again by the next call and never skipped; with no progress yet it is a retryable error.
   if (error instanceof MarkReadFailed) {
     if (hasProgress) return { tasks, nextCursor: encodeCursor(completed) };
@@ -747,6 +799,7 @@ async function listTasks(deps: DeveloperTaskRouteDependencies, caller: Developer
     scanMax: deps.companyId === undefined ? LIST_SCAN_MAX : query.limit,
     completed: after,
     onProjectNow: new Map<string, boolean>(),
+    grantProbes: new Map<string, Promise<boolean>>(),
   };
   try {
     do {
@@ -756,7 +809,7 @@ async function listTasks(deps: DeveloperTaskRouteDependencies, caller: Developer
       start = lastEvaluatedKey;
     } while (start !== undefined);
   } catch (error) {
-    return handleListTasksError(error, state.tasks, state.completed, after);
+    return handleListTasksError(deps, error, state.tasks, state.completed, after);
   }
   return { tasks: state.tasks };
 }
