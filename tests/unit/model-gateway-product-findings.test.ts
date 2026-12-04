@@ -235,7 +235,7 @@ describe("Price M1/M2/L4/L5 under DEC 216: one resolver, never refused, never $0
     const holds: number[] = [];
     for (const prices of [{ priceFor: () => ({ inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 }) }, { priceFor: () => undefined }]) {
       let seen = 0;
-      const g = await productGateway({ overrides: { prices }, transport: async () => { seen = 1; return { status: 500, body: (async function* () { /* */ })() }; } });
+      const g = await productGateway({ overrides: { prices }, transport: async () => { seen = 1; return { status: 408, body: (async function* () { /* */ })() }; } });
       await productCall(g.deps); expect(seen).toBe(1);
       holds.push((await g.productMeter.read(productScope))[0]!.spentMicros);
     }

@@ -6,16 +6,16 @@ import { denyNetwork } from "./model-gateway-no-network.js";
 beforeAll(denyNetwork);
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
-import type { ProviderRequest } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
-import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
+import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
+import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, RELEASED_FAULT_HEADER, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
 const cidA = claims.cid;
@@ -141,16 +141,155 @@ describe("agent route, company-key mode (DEC 236)", () => {
     }
   });
 
-  it("other provider failures keep the install-key route's accounting (500 charged, 429 free)", async () => {
-    const g500 = companyGateway({ transport: async () => ({ status: 500, body: (async function* () { yield Buffer.from("{}"); })() }) });
-    const s500 = await call(g500.deps);
-    expect(s500.status).toBe(502);
-    expect(await committed(g500.meter)).toBeGreaterThan(0);
-    const g429 = companyGateway({ transport: async () => ({ status: 429, body: (async function* () { yield Buffer.from("{}"); })() }) });
-    expect((await call(g429.deps)).status).toBe(502);
-    expect(await committed(g429.meter)).toBe(0);
+  it("a 429 and every 5xx are free: no output, nothing used, the hold is released (RETRY-PARITY-1204); a 400 keeps its earlier accounting", async () => {
+    for (const status of [429, 500, 502, 503, 504, 529, 599]) {
+      const g = companyGateway({ transport: async () => ({ status, body: (async function* () { yield Buffer.from("{}"); })() }) });
+      const sink = await call(g.deps);
+      expect(sink.status, String(status)).toBe(502);
+      expect(await committed(g.meter), String(status)).toBe(0);
+      expect((await g.meter.read(scope)).map((row) => [row.reservedMicros, row.spentMicros, row.estimatedMicros]), String(status)).toEqual((await g.meter.read(scope)).map(() => [0, 0, 0]));
+    }
+    const g400 = companyGateway({ transport: async () => ({ status: 400, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    expect((await call(g400.deps)).status).toBe(502);
+    expect(await committed(g400.meter)).toBeGreaterThan(0);
   });
 
+  it("the install's own Anthropic key (no company key) releases a 5xx hold too, the same rule", async () => {
+    const g = setup({ transport: async () => ({ status: 502, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    expect((await call(g.deps)).status).toBe(502);
+    expect(await committed(g.meter)).toBe(0);
+    expect((await g.meter.read(scope)).every((row) => row.spentMicros === 0 && row.estimatedMicros === 0)).toBe(true);
+  });
+});
+
+// RETRY-PARITY-1204: the runtime sends a gateway 5xx again on every source. On an own Anthropic key the first send's hold must be GONE when the second arrives, so the run is charged for the one send that answered.
+describe("own Anthropic key: a 5xx, a retry, and the money", () => {
+  const reply = (usage: { input: number; output: number }) => async function* () {
+    yield sse("message_start", { message: { usage: { input_tokens: usage.input, output_tokens: 0 } } });
+    yield sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+    yield sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "ok" } });
+    yield sse("content_block_stop", { index: 0 });
+    yield sse("message_delta", { usage: { output_tokens: usage.output } });
+    yield sse("message_stop");
+  };
+  const BODY = { ...requestBody, max_tokens: 4_096 };
+  const spentOf = async (meter: InMemoryMeter) => (await meter.read(scope)).map((row) => row.spentMicros);
+  /** What one answered call costs on its own: 1000 input tokens at $1 and 20 output tokens at $2 a million. */
+  const ONE_ANSWER = 1_000 + 20 * 2;
+
+  it("a 502 with no output, then the retry that answers: both sent, the first holds nothing after it, the run is charged once", async () => {
+    let sends = 0;
+    const g = companyGateway({ transport: async () => { sends += 1; return sends === 1 ? { status: 502, body: (async function* () { yield Buffer.from("{}"); })() } : { status: 200, body: reply({ input: 1_000, output: 20 })() }; } });
+    const first = await call(g.deps, BODY);
+    expect(first.status).toBe(502);
+    // The failed send is gone from the ledger the moment it answers: nothing held, nothing spent.
+    expect(await committed(g.meter)).toBe(0);
+    expect(await spentOf(g.meter)).toEqual((await g.meter.read(scope)).map(() => 0));
+    const second = await call(g.deps, BODY);
+    expect(second.status).toBe(200);
+    expect(sends).toBe(2);
+    // Every row: committed is exactly what was spent (one answer), and nothing is still reserved.
+    expect((await g.meter.read(scope)).map((row) => [row.committed, row.reservedMicros, row.spentMicros])).toEqual((await g.meter.read(scope)).map(() => [ONE_ANSWER, 0, ONE_ANSWER]));
+  });
+
+  it("an error AFTER the provider's final usage: that reported usage is charged once, exactly (not the hold), whether the provider said so with an error event or the connection broke", async () => {
+    for (const how of ["error event", "connection broke"]) {
+      const broken = companyGateway({ transport: async () => ({ status: 200, body: (async function* () {
+        yield sse("message_start", { message: { usage: { input_tokens: 1_000, output_tokens: 0 } } });
+        yield sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+        yield sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "partial" } });
+        yield sse("message_delta", { usage: { output_tokens: 20 } });
+        if (how === "error event") yield sse("error", { error: { type: "overloaded_error", message: "Overloaded" } });
+        else throw new Error("socket hang up");
+      })() }) });
+      const reserve = vi.spyOn(broken.meter, "reserve");
+      const sink = await call(broken.deps, BODY);
+      expect(sink.destroyed, how).toBe(true);
+      const held = reserve.mock.calls[0]![0].estimateMicros;
+      expect(held, how).toBeGreaterThan(ONE_ANSWER * 5);
+      expect(await spentOf(broken.meter), how).toEqual((await broken.meter.read(scope)).map(() => ONE_ANSWER));
+      expect((await broken.meter.read(scope)).map((row) => [row.committed, row.reservedMicros]), how).toEqual((await broken.meter.read(scope)).map(() => [ONE_ANSWER, 0]));
+      expect(broken.logs.filter((l) => (l as { event?: string }).event === "settled"), how).toHaveLength(1);
+    }
+  });
+
+  it("an error BEFORE the provider's final usage reports nothing exact (the output is unknown): the hold stands, as before", async () => {
+    const g = companyGateway({ transport: async () => ({ status: 200, body: (async function* () {
+      yield sse("message_start", { message: { usage: { input_tokens: 1_000, output_tokens: 0 } } });
+      yield sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+      yield sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "partial" } });
+      yield sse("error", { error: { type: "overloaded_error", message: "Overloaded" } });
+    })() }) });
+    const reserve = vi.spyOn(g.meter, "reserve");
+    await call(g.deps, BODY);
+    const held = reserve.mock.calls[0]![0].estimateMicros;
+    expect(await spentOf(g.meter)).toEqual((await g.meter.read(scope)).map(() => held));
+  });
+
+  it("a connection that broke AFTER the send but BEFORE any head is charged at the hold and is marked, so a 5xx retry never sends it twice (not an error head)", async () => {
+    const g = companyGateway({ transport: async () => { throw new Error("socket hang up"); } });
+    const sink = await call(g.deps, BODY);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[CHARGED_FAULT_HEADER]).toBe("1");
+    expect(await committed(g.meter)).toBeGreaterThan(0);
+    // A provider's own 5xx head is released and is NOT marked: the retry is safe there.
+    const head = companyGateway({ transport: async () => ({ status: 500, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    const released = await call(head.deps, BODY);
+    expect(released.headers[CHARGED_FAULT_HEADER]).toBeUndefined();
+    // A call that never left the process (a key that cannot be read) is free and not marked.
+    const unsent = companyGateway({ transport: async () => { throw new NotSentError(); } });
+    const free = await call(unsent.deps, BODY);
+    expect(free.headers[CHARGED_FAULT_HEADER]).toBeUndefined();
+    expect(await committed(unsent.meter)).toBe(0);
+  });
+
+  it("only a 5xx that left nothing charged says so (released): a charged error head (an own Anthropic 400, kept at the hold) and a 502 after the send do not, so the runtime never sends them again", async () => {
+    // The provider's own 5xx head: released, and it says so. The runtime retries ONLY an answer with this mark, so a 5xx from anything between it and the gateway (a load balancer) is one send.
+    const head = companyGateway({ transport: async () => ({ status: 503, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    const released = await call(head.deps, BODY);
+    expect(released.status).toBe(502);
+    expect(released.headers[RELEASED_FAULT_HEADER]).toBe("1");
+    expect(await committed(head.meter)).toBe(0);
+    // An own Anthropic 400 head keeps the hold, but the gateway answers it as the same 502: it must not be marked released, or each retry would book another hold.
+    const kept = companyGateway({ transport: async () => ({ status: 400, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    const charged = await call(kept.deps, BODY);
+    expect(charged.status).toBe(502);
+    expect(await committed(kept.meter)).toBeGreaterThan(0);
+    expect(charged.headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+    // A connection that broke after the send: charged, never released.
+    const broke = companyGateway({ transport: async () => { throw new Error("socket hang up"); } });
+    expect((await call(broke.deps, BODY)).headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+    // A call that never left the process: released.
+    const unsent = companyGateway({ transport: async () => { throw new NotSentError(); } });
+    const free = await call(unsent.deps, BODY);
+    if (free.status >= 500) expect(free.headers[RELEASED_FAULT_HEADER]).toBe("1");
+  });
+
+  it("spend limits still hold: failed sends add nothing to the cap, an answered send adds its usage, and the next send past the cap is refused before anything is sent", async () => {
+    const probe = companyGateway();
+    const probeReserve = vi.spyOn(probe.meter, "reserve");
+    await call(probe.deps, BODY);
+    const hold = probeReserve.mock.calls[0]![0].estimateMicros;
+    // Room for exactly one hold on the company's month.
+    let mode: "fail" | "answer" = "fail";
+    let sends = 0;
+    const g = companyGateway({ caps: new FixedCapsSource({ ...caps, companyMonth: hold + 1 }), transport: async () => { sends += 1; return mode === "fail" ? { status: 503, body: (async function* () { yield Buffer.from("{}"); })() } : { status: 200, body: reply({ input: 1_000, output: 20 })() }; } });
+    // Three 5xx in a row (a runtime's first send and its two retries): none of them uses any of the cap.
+    for (let i = 0; i < 3; i++) expect((await call(g.deps, BODY)).status).toBe(502);
+    expect(await spentOf(g.meter)).toEqual((await g.meter.read(scope)).map(() => 0));
+    mode = "answer";
+    expect((await call(g.deps, BODY)).status).toBe(200);
+    expect(await spentOf(g.meter)).toEqual((await g.meter.read(scope)).map(() => ONE_ANSWER));
+    // The cap now has less than a hold left: refused (422 budget_exceeded) and never sent.
+    const sendsBefore = sends;
+    const refused = await call(g.deps, BODY);
+    expect(refused.status).toBe(422);
+    expect(error(refused).type).toBe("budget_exceeded");
+    expect(sends).toBe(sendsBefore);
+  });
+});
+
+describe("agent route, company-key mode (DEC 236), continued", () => {
   it("the combined company cap still applies on the company's own key", async () => {
     const g = companyGateway({ caps: new FixedCapsSource({ ...caps, companyMonth: 1 }) });
     const sink = await call(g.deps);

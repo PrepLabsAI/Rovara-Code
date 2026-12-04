@@ -152,8 +152,8 @@ describe("Vertex product route: credentials and tokens", () => {
 
 describe("Vertex product route: the same money rules as Gemini", () => {
   const rejects = (status: number, text: string): ProviderTransport => async () => ({ status, body: (async function* () { yield Buffer.from(text); })() });
-  it("outcome classes: 400 refused free, 429 per minute / quota / overloaded free, 503 charged", async () => {
-    const cases: Array<[number, string, number, string, boolean]> = [[400, "{}", 400, "provider_refused", false], [429, "Quota exceeded for requests per minute", 429, "provider_limited", false], [429, "quota exceeded for quota metric generate per day", 429, "provider_quota", false], [429, "The model is overloaded", 429, "provider_overloaded", false], [503, "{}", 503, "provider_overloaded", true]];
+  it("outcome classes: 400 refused free, 429 per minute / quota / overloaded free, 503 free (RETRY-PARITY-1204)", async () => {
+    const cases: Array<[number, string, number, string, boolean]> = [[400, "{}", 400, "provider_refused", false], [429, "Quota exceeded for requests per minute", 429, "provider_limited", false], [429, "quota exceeded for quota metric generate per day", 429, "provider_quota", false], [429, "The model is overloaded", 429, "provider_overloaded", false], [503, "{}", 503, "provider_overloaded", false], [408, "{}", 502, "provider_error", true]];
     for (const [status, text, answer, type, charged] of cases) {
       const g = await vertexGateway({ transport: rejects(status, text) });
       const sink = await productCall(g.deps, vxPath());

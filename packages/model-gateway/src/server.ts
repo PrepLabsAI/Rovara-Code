@@ -38,7 +38,7 @@ import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BY
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
-import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
+import { cutCallMicros, errorHeadReleasesHold, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { EstimatedSettlement } from "./meter.js";
 import type { TokenUsage } from "./usage.js";
@@ -147,7 +147,21 @@ async function callPrice(deps: GatewayDependencies, provider: string, guarded: R
   if (guarded.priced !== undefined) return (await resolveEndpointPrice(deps.prices, deps.cautiousCeiling, guarded.priced, signal)).price;
   return resolvePrice(deps.prices ?? UnknownPriceSource, provider, guarded.model, deps.cautiousCeiling, signal, guarded.priceKind ?? "chat");
 }
-export interface UsageReader { actualInputTokens?(): number | undefined; /** How far a stream got (failed-call.ts). */ progress?(): StreamProgress; push(bytes: Uint8Array): void; whole(value: unknown): void; finish(): TokenUsage | undefined }
+export interface UsageReader { actualInputTokens?(): number | undefined; /** The usage the provider reported as FINAL (its last usage event), whether or not the answer then ended cleanly; undefined before it. Only a reader that can tell has one (usage.ts). */ reported?(): TokenUsage | undefined; /** How far a stream got (failed-call.ts). */ progress?(): StreamProgress; push(bytes: Uint8Array): void; whole(value: unknown): void; finish(): TokenUsage | undefined }
+/**
+ * RETRY-PARITY-1204: a 502 the gateway answers BEFORE a response head came, after the call was sent (the connection broke, or the answer could not be read), is not an error head: the provider may have run the call, and it is settled at the
+ * hold (or an estimate of use). It carries this header so a caller that sends 5xx answers again (the task runtime) never sends it twice. A provider's own 5xx head is released and carries no header. The runtime reads the same name.
+ */
+export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
+/**
+ * The positive mark the runtime needs before it sends a 5xx again: a 5xx answer of the gateway that left NOTHING charged (nothing was sent, or the provider answered an error head whose hold is released: `errorHeadReleasesHold`). It is
+ * fail-safe: a 5xx without it (a load balancer's 502/503/504 in front of the gateway, a charged error head such as an own Anthropic 400 answered as 502, a call that broke after the send) may have been sent and charged, and is one send.
+ */
+export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
+/** The released mark for a gateway answer: only a 5xx whose call was never sent, or was released (`notSentState`). */
+function releasedMark(status: number, sent: boolean, released: boolean): Readonly<Record<string, string>> {
+  return status >= 500 && (!sent || released) ? { [RELEASED_FAULT_HEADER]: "1" } : {};
+}
 /** A fixed refusal a route answers before any money moves. */
 export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** W-STOP: the limit this refusal names (`task|person|project|upkeep|company|reviewer|stage`), sent as `error.limit` beside the unchanged words. A refusal that is not a spending limit has none. */ limit?: string; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
 /** Everything that differs between the agent route and the product route. The money core (hold, settle, deadline, scan) is shared. */
@@ -313,8 +327,10 @@ function installKeyAgentRoute(deps: GatewayDependencies): GatewayRoute {
     key: (claims, signal) => deps.keys.keyFor(claims, "anthropic", signal),
     transport: deps.transport,
     usage: () => new UsageCollector(),
-    // An explicit rejection before any output uses the not-sent accounting rule for BOTH input and output.
-    providerFailure: (status) => ({ charged: !(status === 429 || status === 529), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } }),
+    // An error answer head (a 429, or any 5xx: 500 to 599, 529 included) means the provider had not started the answer: no output, no usage, nothing used. It uses the not-sent accounting rule for BOTH input and output, like every other source's error
+    // answers (`rovaraProviderFailure`, own Bedrock, own OpenAI and OpenRouter keys, an endpoint), so the hold is released and a second send of the same request cannot be counted twice (RETRY-PARITY-1204; before it, only 429 and 529 were free).
+    // A 4xx other than 401, 403 and 429 keeps its earlier accounting; a stream that broke AFTER the answer began is settled in `settleOnce`, never here.
+    providerFailure: (status) => ({ charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } }),
   };
 }
 /**
@@ -783,6 +799,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   let unpriced: "free" | "unknown" | undefined;
   // The call never left the process, or the provider refused it before generating: a receipt may say "was not sent" only for this (never from an amount of 0: a free call that ran also costs 0).
   let notSentState = false;
+  // The call was handed to the provider transport (it may have reached the provider): a 5xx after it is released only when `notSentState` says so (RELEASED_FAULT_HEADER).
+  let sent = false;
   const unexpectedRouterWrite = (value: TokenUsage | undefined): boolean => cacheWritesForbidden && (value?.cacheWrite ?? 0) > 0;
   // How the call ended, for an events route's settle: the refusal word last answered, or a complete answer.
   let refusedCode: string | undefined; let completed = false;
@@ -812,14 +830,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (readsReportedCost(charge, route) && settlementReported === undefined) {
         try { const reported = provider?.reportedCostMicros?.(); if (typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0) settlementReported = reported; } catch { /* Missing evidence remains provisional. */ }
       }
-      // A call WE cut (client left, deadline, task ended: cause "aborted") on the company's own key that had ALREADY read the provider's complete usage
-      // (the stream's last usage event, or a whole answer read in full before the client left) settles at that ACTUAL usage (DEC 254zzz521), never an estimate.
-      // OpenRouter only with its complete reported cost (tokens alone cannot release its fees: that call is an estimate of use below). Rovara's own Bedrock is unchanged.
-      if (failure?.cause === "aborted" && route.settlesFailedCalls !== true && !completed && settlementUsage === undefined && usage !== undefined) {
-        let routerCostKnown = route.provider !== "openrouter";
-        if (!routerCostKnown) { try { routerCostKnown = settlementReported !== undefined && provider?.reportedCostComplete?.() !== false; } catch { routerCostKnown = false; } }
-        if (routerCostKnown) { try { const known = usage.finish(); if (known !== undefined && validUsage(known) && hasUsage(known)) settlementUsage = known; } catch { /* Unreadable usage is no usage: the estimate of use below. */ } }
-      }
+      if (settlementUsage === undefined && !completed) settlementUsage = usageReportedBeforeFailure({ failure, usage, route, provider, reportedCost: settlementReported });
       settlementReported = boundedGatewayCost(route, settlementReported, settlementUsage, reservedMicros, deps.cautiousCeiling, log);
       // Tokens cannot release OpenRouter request/cache fees, but remain evidence of an above-hold debit.
       let retainMissingUsage = keepsHoldWithoutUsage(callClaims, route, settlementUsage);
@@ -892,7 +903,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string, after?: AfterSpend, figures?: TaskFigures) => {
     refusedCode = type;
     if (head) { sink.destroy(); return; }
-    head = true; sink.head(status, { ...JSON_HEADERS, ...extra });
+    head = true; sink.head(status, { ...JSON_HEADERS, ...releasedMark(status, sent, notSentState), ...extra });
     await wait(sink.write(Buffer.from(JSON.stringify(withPriceRose(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures), priceRoseBody))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
@@ -1158,7 +1169,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const key = await wait(route.key(claims, controller.signal));
     if (typeof key !== "string" || key.length < 6 || key.length > 8192 || /[\r\n]/u.test(key)) throw new NotSentError();
     if (controller.signal.aborted) throw new NotSentError();
-    cost = estimate; estimated = true;
+    cost = estimate; estimated = true; sent = true;
     try { provider = await wait(route.transport({ body: guarded.bytes, headers: guarded.headers, key, signal: controller.signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) })); }
     catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
     if (provider.status < 200 || provider.status >= 300) {
@@ -1236,7 +1247,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (cause !== "not_sent") failure = { cause, phase };
     log({ event: "provider_error", reason: providerErrorReason(cause, phase) });
     const notSent = !head && error instanceof NotSentError ? route?.notSent?.() : undefined;
-    try { if (head) sink.destroy(); else if (notSent !== undefined) await respond(notSent.status, notSent.code, notSent.message, notSent.headers); else await respond(502, "provider_error", "provider unavailable"); } catch { sink.destroy(); }
+    try { if (head) sink.destroy(); else if (notSent !== undefined) await respond(notSent.status, notSent.code, notSent.message, notSent.headers); else await respond(502, "provider_error", "provider unavailable", cost > 0 ? { [CHARGED_FAULT_HEADER]: "1" } : {}); } catch { sink.destroy(); }
   } finally {
     controller.abort(); clearTimeout(timer); clearTimeout(endedTimer); request.signal?.removeEventListener("abort", abort);
     controller.signal.removeEventListener("abort", onAbort);
@@ -1249,6 +1260,27 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // Exactly one settle event, after the call settled.
     if (events !== undefined) { try { await events.finish({ completed, ...(refusedCode === undefined ? {} : { code: refusedCode }) }); } catch { /* The sink ends or destroys itself. */ } }
   }
+}
+/**
+ * A call that failed after the provider had ALREADY reported its final usage settles at that REPORTED usage, once, never an estimate or the hold, on every source alike (RETRY-PARITY-1204). Two cases:
+ *  - a reader that can say so (`reported`: the Anthropic-shaped answer every agent source is read through): the provider's own failure or a call WE cut (cause "aborted"), on any source including Rovara AI, once its final usage event
+ *    (`message_delta`) was read; a trailing `error` event or a broken connection after it does not matter. Before that event nothing exact is known, so the hold or the estimate of use stands.
+ *  - any other reader: a call WE cut on the company's own key that had read the provider's complete usage (the stream's last usage event, or a whole answer read in full before the client left) (DEC 254zzz521). Rovara's own Bedrock is unchanged there.
+ * OpenRouter only with its complete reported cost (tokens alone cannot release its fees: that call is an estimate of use). Unreadable usage is no usage. Undefined: this rule does not settle the call.
+ */
+function usageReportedBeforeFailure(input: { failure: { cause: FailedCallCause; phase: FailedCallPhase } | undefined; usage: UsageReader | undefined; route: GatewayRoute; provider: ProviderResponse | undefined; reportedCost: number | undefined }): TokenUsage | undefined {
+  const { failure, usage, route } = input;
+  if (usage === undefined || (failure?.cause !== "aborted" && failure?.cause !== "provider")) return undefined;
+  if (usage.reported === undefined && (failure.cause !== "aborted" || route.settlesFailedCalls === true)) return undefined;
+  if (route.provider === "openrouter") {
+    let known: boolean;
+    try { known = input.reportedCost !== undefined && input.provider?.reportedCostComplete?.() !== false; } catch { known = false; }
+    if (!known) return undefined;
+  }
+  try {
+    const found = usage.reported !== undefined ? usage.reported() : usage.finish();
+    return found !== undefined && validUsage(found) && hasUsage(found) ? found : undefined;
+  } catch { return undefined; }
 }
 /** What the provider reported it cost (OpenRouter), or undefined when it reported nothing or the reader fails. Never throws. */
 function reportedCostOf(provider: { reportedCostMicros?: () => number | undefined }): number | undefined {

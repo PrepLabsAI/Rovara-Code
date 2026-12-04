@@ -155,6 +155,13 @@ describe("a call that failed after it was sent settles at what was used (streami
     expect(reasons(g.logs)).toEqual([]);
   });
 
+  it("RETRY-PARITY-1204: the provider's final usage came and THEN it failed: exactly the reported usage, once, as for every source (not the estimate of use)", async () => {
+    const done = Buffer.concat([start, text("hi"), converseEvent("contentBlockStop", { contentBlockIndex: 0 }), converseEvent("messageStop", { stopReason: "end_turn" }), converseEvent("metadata", { usage: { inputTokens: 1_000, outputTokens: 20 } })]);
+    const g = gateway([Buffer.concat([done, exception("internalServerException")])]);
+    await call(g.deps, { ...BODY, stream: true }, token);
+    expect(settled(g)).toEqual([[1_000 + 80, false]]);
+  });
+
   it("the estimate is never above the hold, and a failed call settles once and leaves nothing held for the sweep", async () => {
     const g = gateway([Buffer.concat([start, text("a".repeat(100_000)), exception("modelStreamErrorException")])]);
     await call(g.deps, { ...BODY, max_tokens: 100, stream: true }, token);

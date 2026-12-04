@@ -80,8 +80,8 @@ describe("product route: the Gemini journey", () => {
       expect((await g.kit.store.view(iss, cid, pid)).sources[0]!.warning?.status).toBe(status);
     }
   });
-  it("400/404/429 are not charged; a 5xx after send is charged in full", async () => {
-    for (const [status, charged] of [[400, false], [404, false], [429, false], [500, true], [503, true]] as const) {
+  it("400/404/429 are not charged, and neither is a 5xx (RETRY-PARITY-1204); a 408 keeps the hold", async () => {
+    for (const [status, charged] of [[400, false], [404, false], [429, false], [500, false], [502, false], [503, false], [504, false], [529, false], [408, true]] as const) {
       const g = await productGateway({ transport: async () => ({ status, body: (async function* () { /* empty */ })() }) });
       await productCall(g.deps);
       const spent = (await g.productMeter.read(productScope))[0]!.spentMicros;

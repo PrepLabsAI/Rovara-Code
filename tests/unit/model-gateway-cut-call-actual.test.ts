@@ -54,8 +54,14 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
   const reached = { done: false };
   const forwarded: ProviderRequest[] = [];
   let frames: Buffer[] = [];
+  // RETRY-PARITY-1204: when set, the provider answers with this error status and no output at all.
+  let failStatus: number | undefined;
   const transport: ProviderTransport = async (request) => {
     forwarded.push(request);
+    if (failStatus !== undefined) {
+      const empty = (async function* () { /* an error answer: no output */ })();
+      return family === "openrouter" || family === "endpoint" ? translatedAnswer(family === "endpoint" ? "endpoint" : "openrouter", { model: MODEL[family], streaming: true }, failStatus, empty, () => undefined) : { status: failStatus, body: empty };
+    }
     const body = (async function* () { for (const f of frames) yield f; reached.done = true; await hang(); })();
     if (family === "openrouter" || family === "endpoint") return translatedAnswer(family === "endpoint" ? "endpoint" : "openrouter", { model: MODEL[family], streaming: true }, 200, body, () => undefined);
     return { status: 200, body };
@@ -113,7 +119,14 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
     const receipt = settleV2.mock.calls.at(-1)?.[0].receipt;
     return { sink, held, receipt, bytes: forwarded.at(-1)!.body.length, rows: await meter.read(scope), reasons: (w.logs as Array<{ event: string; reason?: string }>).filter((l) => l.event === "provider_error").map((l) => l.reason) };
   }
-  return { ...w, meter, cut, reserve, settle, settleV2, forwarded };
+  /** RETRY-PARITY-1204: the provider answers `status` with no output; the call settles. */
+  async function fail(status: number) {
+    failStatus = status;
+    const sink = await call(w.deps, { ...requestBody, model, max_tokens: 4_096, stream: true, messages: [{ role: "user", content: "Please read a.ts and tell me what it exports. ".repeat(20) }] }, token);
+    failStatus = undefined;
+    return { sink, rows: await meter.read(scope), receipt: settleV2.mock.calls.at(-1)?.[0].receipt };
+  }
+  return { ...w, meter, cut, fail, reserve, settle, settleV2, forwarded };
 }
 const spent = (rows: readonly { spentMicros: number }[]) => rows.map((r) => r.spentMicros);
 const estimatedOf = (rows: readonly { estimatedMicros: number }[]) => rows.map((r) => r.estimatedMicros);
@@ -208,6 +221,46 @@ describe("the same rules on a durable meter (anthropic key)", () => {
     await w.meter.settle(reservation, out.held, undefined).catch(() => undefined);
     expect(spent(await w.meter.read(scope))[0]).toBe(micros);
     expect(await (w.meter as DynamoMeter).sweepOpenHolds(now + 48 * 3_600_000, 10)).toEqual({ swept: 0, already: 0, failed: 0, more: false });
+  });
+});
+
+// RETRY-PARITY-1204: a 5xx answer carries no output, so on EVERY source the hold is released and nothing is counted as spend (the runtime then sends the request again on all of them alike).
+// Rovara AI on Bedrock already released a 5xx (`rovaraProviderFailure`, below); the other four sources are tested through the gateway here.
+describe("a 5xx with no output is free on every source (the retry parity)", () => {
+  const STATUSES = [500, 502, 503, 504];
+  for (const family of FAMILIES) {
+    it.each(STATUSES)(`${family}: a %i releases the hold: nothing held, nothing spent, nothing estimated, and the call is logged settled at zero`, async (status) => {
+      const w = await world(family);
+      const out = await w.fail(status);
+      expect(out.sink.status).toBe(502);
+      expect(out.rows.every((r) => r.reservedMicros === 0 && r.spentMicros === 0 && r.estimatedMicros === 0 && r.committed === 0)).toBe(true);
+      expect((w.logs as Array<{ event: string; costMicros?: number; estimated?: boolean }>).filter((l) => l.event === "settled").map((l) => [l.costMicros, l.estimated])).toEqual([[0, false]]);
+    });
+  }
+
+  it("every source on one table: the same five statuses, the same zero", async () => {
+    const spentBy: Record<string, number[]> = {};
+    for (const family of FAMILIES) {
+      const w = await world(family);
+      for (const status of [429, 500, 502, 503, 504, 529]) spentBy[`${family} ${status}`] = (await w.fail(status)).rows.map((r) => r.spentMicros + r.reservedMicros);
+    }
+    for (const [name, rows] of Object.entries(spentBy)) expect(rows.every((n) => n === 0), name).toBe(true);
+  });
+
+  it("Rovara AI's own Bedrock rule is the one the others now follow: any 5xx is never charged", async () => {
+    const { rovaraProviderFailure } = await import("../../packages/model-gateway/src/rovara-ai-call.js");
+    for (const status of [500, 502, 503, 504, 529]) expect(rovaraProviderFailure(status).charged, String(status)).toBe(false);
+  });
+
+  it("the call that answered after a 5xx is the one that is charged: the hold of the failed send is gone before the next arrives", async () => {
+    const w = await world("anthropic_key");
+    await w.fail(502);
+    const reserved = w.reserve.mock.calls.length;
+    const out = await w.cut({ kind: "complete", text: TEXT });
+    expect(w.reserve.mock.calls.length).toBe(reserved + 1);
+    // Charged once: the one answered call's usage (1000 input at $1 and 20 output at $2 a million), nothing carried over from the 5xx.
+    expect(spent(out.rows)[0]).toBe(1_000 + 20 * 2);
+    expect(out.rows.every((r) => r.reservedMicros === 0)).toBe(true);
   });
 });
 

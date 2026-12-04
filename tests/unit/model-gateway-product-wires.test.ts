@@ -160,7 +160,7 @@ describe("openai Chat Completions entry", () => {
     expect((await productCall(g.deps, OPENAI_CHAT + "?x=1", chat)).status).toBe(404);
     expect(reserve).not.toHaveBeenCalled(); expect(w.calls).toHaveLength(0);
   });
-  it("answers the provider's failures in fixed words: a refused key (and records the warning), a bad request, used-up quota, a charged server error", async () => {
+  it("answers the provider's failures in fixed words: a refused key (and records the warning), a bad request, used-up quota, a free server error (a 5xx), a kept hold (a 408)", async () => {
     const warnings: Array<{ provider: ProductProvider; status: number }> = [];
     let status = 401; let body = "{}";
     const w = world(() => ({ status, body: (async function* () { yield Buffer.from(body); })() }));
@@ -172,9 +172,10 @@ describe("openai Chat Completions entry", () => {
     status = 400; expect((await run()).text).toContain(PRODUCT_PROVIDER_REFUSED);
     status = 429; body = JSON.stringify({ error: { code: "insufficient_quota" } });
     const quota = await run(); expect(quota.status).toBe(429); expect(quota.text).toContain(PRODUCT_PROVIDER_QUOTA);
-    // Free ones left nothing held or spent; a 500 after the send is charged in full (the hold).
+    // Free ones left nothing held or spent; a 5xx is free too (RETRY-PARITY-1204); a 408 keeps the hold.
     expect((await rowsOf(g.productMeter))[0]!.spentMicros).toBe(0);
-    status = 500; const failed = await run(); expect(failed.status).toBe(502);
+    for (status of [500, 502, 503, 504]) { const failed = await run(); expect(failed.status === 502 || failed.status === 503).toBe(true); expect((await rowsOf(g.productMeter))[0]!.spentMicros, String(status)).toBe(0); }
+    status = 408; const failed = await run(); expect(failed.status).toBe(502);
     expect((await rowsOf(g.productMeter))[0]!.spentMicros).toBeGreaterThan(0);
   });
 });

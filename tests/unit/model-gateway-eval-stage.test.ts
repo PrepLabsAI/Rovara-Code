@@ -305,9 +305,10 @@ describe("eval stage: outcome classes", () => {
     ["a per-minute 429 is rate_limit", () => ({ ...body(JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for metric generate_content requests per minute" } })), status: 429 }), "rate_limit", false],
     ["a daily-quota 429 is quota", () => ({ ...body(JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for quota metric requests per day" } })), status: 429 }), "quota", false],
     ["an overloaded 429 is overloaded", () => ({ ...body(JSON.stringify({ error: { message: "The model is overloaded." } })), status: 429 }), "overloaded", false],
-    ["a 503 is overloaded", () => ({ ...body("{}"), status: 503 }), "overloaded", true],
+    // RETRY-PARITY-1204: a 5xx head has no output: free on every route (the hold is released), though still named for what it is.
+    ["a 503 is overloaded", () => ({ ...body("{}"), status: 503 }), "overloaded", false],
     ["a 401 is key_refused", () => ({ ...body("{}"), status: 401 }), "key_refused", false],
-    ["a 500 is provider_error", () => ({ ...body("{}"), status: 500 }), "provider_error", true],
+    ["a 500 is provider_error", () => ({ ...body("{}"), status: 500 }), "provider_error", false],
   ];
   for (const [name, answer, cls, charged] of cases) {
     it(name, async () => {

@@ -10,6 +10,7 @@ import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
 import type { ProductProvider, ProductSourceResolution } from "./product-keys.js";
 import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_SPENT_PATH, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
+import { errorHeadReleasesHold } from "./failed-call.js";
 import { ENDPOINT_BUSY, ENDPOINT_REFUSED, type GatewayRoute, type GatewaySink, type ProductControl, type ProductRouteResolver, type RouteCall, type RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
 import { EVAL_VERTEX_PLACEHOLDER, guardVertex, parseVertexPath, type VertexPath, type VertexTarget } from "./product-vertex.js";
@@ -138,7 +139,7 @@ function chargeSourceOf(wire: ProductWire | undefined, resolution: ProductSource
 }
 /** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and this project's own (the store's `resolve` returns nothing else since S4; this is the second lock). */
 const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || resolution.owner !== project;
-/** A provider's non-2xx answer other than a refused key (401/403) and Bedrock's own: nothing generated costs nothing; an overload or an unknown failure after the send is charged as for every provider. */
+/** A provider's non-2xx answer other than a refused key (401/403) and Bedrock's own: nothing generated costs nothing, and a 5xx head is free too (RETRY-PARITY-1204); any other unknown failure keeps the hold. */
 function plainFailure(provider: ProductProvider, status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } {
   const free = (refusal: RouteRefusal) => ({ charged: false, refusal });
   if (status === 400 || status === 404 || status === 413 || status === 422) return free({ ok: false, status: 400, code: "provider_refused", message: PRODUCT_PROVIDER_REFUSED });
@@ -150,9 +151,9 @@ function plainFailure(provider: ProductProvider, status: number, body: Uint8Arra
     if (kind === "overloaded") return free({ ok: false, status: 429, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } });
     return free({ ok: false, status: 429, code: "provider_limited", message: PRODUCT_PROVIDER_LIMITED, headers: { "retry-after": "5" } });
   }
-  // Overloaded (503, 529): charged as any other failure after the send, but named for what it is.
-  if (status === 503 || status === 529) return { charged: true, refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
-  return { charged: true, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
+  // A 5xx is an error head with no output: free (RETRY-PARITY-1204), as on every route; an overload (503, 529) is named for what it is.
+  if (status === 503 || status === 529) return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
+  return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
 }
 /** The one meter shape the product route runs on: shares the overrun marker and source stops with the agent meter, takes none of its company row. */
 const separateCap = (meter: Meter): boolean => meter.combinedCompany === true && meter.combinedCompanyRow === false;
@@ -282,7 +283,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
       let bedrockNotSent: RouteRefusal | undefined;
       /**
        * Bedrock's error answers (class read from the error type and words, never echoed). A refusal of the role or a model, a throttle,
-       * a quota and a validation error carry no output: free. A timeout or a server error after the send is charged, as for every provider.
+       * a quota and a validation error carry no output: free, and so is any 5xx (RETRY-PARITY-1204). A 408 or 424 (a model timeout or a failed dependency: Bedrock may have run the model) keeps the hold.
        */
       const bedrockFailure = (status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } => {
         const kind = bedrockFailureKind(status, body, BEDROCK_MODEL_ACCESS_WORDS);
@@ -296,8 +297,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         if (kind === "quota") return { charged: false, refusal: { ok: false, status: 429, code: "provider_quota", message: PRODUCT_BEDROCK_QUOTA } };
         if (kind === "throttled") return { charged: false, refusal: { ok: false, status: 429, code: "provider_limited", message: PRODUCT_BEDROCK_THROTTLED, headers: { "retry-after": "5" } } };
         if (kind === "invalid") return { charged: false, refusal: { ok: false, status: 400, code: "provider_refused", message: PRODUCT_PROVIDER_REFUSED } };
-        if (status === 503) return { charged: true, refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
-        return { charged: true, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
+        if (status === 503) return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
+        return { charged: !errorHeadReleasesHold(status), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
       };
       const route: GatewayRoute = {
         // Vertex calls are logged and corrected on the Gemini rows, priced at the dearer of those and the Vertex rows (alsoPricedAs).
