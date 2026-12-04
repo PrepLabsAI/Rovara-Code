@@ -94,7 +94,7 @@ describe("turn records from the Slack processor", () => {
     const { dependencies, stored } = harness({ runTurn: async () => { throw agentXError("RUNTIME_UNAVAILABLE", "model down"); } });
     await processSlackRequest(message, dependencies, { finalAttempt: false });
     expect(stored()[0]).toMatchObject({ disposition: "failed", error: { name: "AgentXError", code: "RUNTIME_UNAVAILABLE" } });
-    expect(String(stored()[0]?.responseText)).toContain("AgentX could not complete the request");
+    expect(String(stored()[0]?.responseText)).toContain("Rovara could not complete the request");
   });
 
   it("records a workspace-close command that never reached the orchestrator", async () => {
@@ -172,19 +172,19 @@ describe("turn record failures and pass-through", () => {
     };
     await processSlackRequest(message, dependencies, { finalAttempt: true });
     expect(stored()[0]).toMatchObject({ disposition: "abandoned", error: { name: "SlackPostError" } });
-    expect(String(stored()[0]?.responseText)).toContain("AgentX could not process this request");
+    expect(String(stored()[0]?.responseText)).toContain("Rovara could not process this request");
   });
 
   it("records only a notice that was posted when the abandonment notice also fails to post", async () => {
     const { dependencies, stored } = harness();
     const post = dependencies.post;
     dependencies.post = async (thread, text) => {
-      if (text === "No open issues." || text.startsWith("AgentX could not process")) throw Object.assign(new Error("slack down"), { name: "SlackPostError" });
+      if (text === "No open issues." || text.startsWith("Rovara could not process")) throw Object.assign(new Error("slack down"), { name: "SlackPostError" });
       await post(thread, text);
     };
     await processSlackRequest(message, dependencies, { finalAttempt: true });
     expect(stored()[0]).toMatchObject({ disposition: "abandoned" });
-    expect(String(stored()[0]?.responseText)).not.toContain("AgentX could not process");
+    expect(String(stored()[0]?.responseText)).not.toContain("Rovara could not process");
     expect(stored()[0]?.responseText).toBe("Working on it now. I'll post the result in this thread when it's done.");
   });
 
@@ -389,7 +389,7 @@ describe("turn records keep the reply as posted in Slack formatting (spec 014 FR
     let replies = 0;
     dependencies.post = async (thread, text) => {
       if (text.startsWith("*Step*") && ++replies > 1) throw Object.assign(new Error("slack down"), { name: "SlackPostError" });
-      if (text.startsWith("AgentX could not process")) throw Object.assign(new Error("slack down"), { name: "SlackPostError" });
+      if (text.startsWith("Rovara could not process")) throw Object.assign(new Error("slack down"), { name: "SlackPostError" });
       await post(thread, text);
     };
     await processSlackRequest(message, dependencies, { finalAttempt: true });

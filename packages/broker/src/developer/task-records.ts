@@ -91,7 +91,7 @@ closedAt?: string;
   /** The meta repository commit the task's stages read: the one the broker pinned when the task started, kept when the worker reports it back (`knowledgeCommitToStore`). Absent: no meta repository. */
   knowledgeCommit?: string;
   /** Spec 061: why the planner's last answer could not be read, kept for Retry planning; `workflowRevision` is the blocked step's revision. */
-  planUnreadable?: { workflowRevision: number; errors: string[]; /** The fixed category of the problem (never the validator's words), for the owner's message. */ category?: PlanUnreadableCategory; /** Whether AgentX already asked the planner once more by itself. */ autoRetried?: true };
+  planUnreadable?: { workflowRevision: number; errors: string[]; /** The fixed category of the problem (never the validator's words), for the owner's message. */ category?: PlanUnreadableCategory; /** Whether Rovara already asked the planner once more by itself. */ autoRetried?: true };
   /** AUTOFIX: why Rovara asked the owner instead of fixing a blocked step by itself, for the blocked revision `workflowRevision` (see autofix-messages.ts). */
   autofixAsk?: AutoFixAsk;
   /** Plan self-check: which document version the automatic revision budget is for, and how much is spent (see plan-self-check.ts). */
@@ -502,6 +502,6 @@ export function developerFooter(name: string, client: string): string {
   const label = taskOwnerLabel(name);
   const owner = label === TASK_OWNER_LABEL ? label : inertName(label);
   const slack = client === SLACK_CLIENT_NAME || (client === UNKNOWN_CLIENT_NAME && SLACK_FALLBACK_NAME.test(name.trim()));
-  return `Requested by ${owner} via AgentX, started from ${slack ? SLACK_CLIENT_NAME : client}`;
+  return `Requested by ${owner} via Rovara, started from ${slack ? SLACK_CLIENT_NAME : client}`;
 }
 

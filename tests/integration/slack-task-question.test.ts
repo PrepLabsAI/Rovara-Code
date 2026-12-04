@@ -72,7 +72,7 @@ describe("a task-thread mention the router calls a question", () => {
       [thread.threadTs, `<@${message.userId}> The plan covers the greeting change.`],
       [thread.threadTs, TASK_ANSWER_FOOTER],
     ]);
-    expect(TASK_ANSWER_FOOTER).toBe("_This was answered as a question, so it won't be passed to the next step. To give an instruction instead, reply without @mentioning AgentX._");
+    expect(TASK_ANSWER_FOOTER).toBe("_This was answered as a question, so it won't be passed to the next step. To give an instruction instead, reply without @mentioning Rovara._");
     expect(t.slack.ephemerals).toEqual([]);
     expect(t.marked).toEqual([{ taskId, messageTs: noteTs, thread }]);
     expect(t.finished).toEqual([t.subject]);

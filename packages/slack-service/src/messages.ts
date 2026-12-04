@@ -14,7 +14,7 @@ export const stillPreparingMessage = (format: ConversationFormat) => `${sentence
 export const preparationSlowMessage = (format: ConversationFormat) => `${sentence(its(format))} workspace is taking longer than expected to set up. ` +
   `It continues in the background; ${format.askAgain} in ${format.here} in a few minutes.`;
 export const workspaceUnconfirmedMessage = (format: ConversationFormat) =>
-  `AgentX could not confirm ${its(format)} workspace setup. ${sentence(format.askAgain)} in ${format.here} in a few minutes.`;
+  `Rovara could not confirm ${its(format)} workspace setup. ${sentence(format.askAgain)} in ${format.here} in a few minutes.`;
 
 
 /** #154: how much of the setup error the thread is shown. */
@@ -30,7 +30,7 @@ const COMMAND_FAILURE = /^(?:setup step|readiness check) \d+ \(/;
 export function preparationFailedMessage(status: string, error: string | undefined, format: ConversationFormat): string {
   const escapeText = format.escape;
   const again = `${sentence(format.askAgain)} in ${format.here} to start fresh.`;
-  const head = `AgentX could not set up ${its(format)} workspace (${escapeText(status)}). The workspace was released, so it no longer counts toward the workspace limit.`;
+  const head = `Rovara could not set up ${its(format)} workspace (${escapeText(status)}). The workspace was released, so it no longer counts toward the workspace limit.`;
   // Redacted before its lines are joined, since some redaction rules work line by line; the
   // redaction reads a bounded amount (redactAndCap), far more than the notice shows.
   const redacted = redactAndCap(error ?? "", PREPARATION_FAILURE_REASON_MAX * 4);
@@ -55,10 +55,10 @@ function fitEscapedReason(escaped: string, alreadyCut: boolean): string {
 
 export function limitMessage(result: { limit: WorkspaceLimit; maximum: number; starterThreads: readonly unknown[]; openTaskCount?: number | undefined }, format: ConversationFormat): string {
   if (result.limit === "ORGANIZATION") {
-    return `This organization already has ${result.maximum} AgentX workspaces, the most allowed, so I can't start a new one. ` +
+    return `This organization already has ${result.maximum} Rovara workspaces, the most allowed, so I can't start a new one. ` +
       `Continue in an existing ${format.kind === "slack" ? "thread" : "conversation"}, or ask an administrator to raise the limit.`;
   }
-  const head = `You already have ${result.maximum} AgentX workspaces, the most one person can have, so I can't start a new one.`;
+  const head = `You already have ${result.maximum} Rovara workspaces, the most one person can have, so I can't start a new one.`;
   // C16: the member's AI-tool tasks count against the same limit. Only their number is said here:
   // a task's title stays with its developer, never in the channel (D22).
   const tasks = result.openTaskCount ?? 0;

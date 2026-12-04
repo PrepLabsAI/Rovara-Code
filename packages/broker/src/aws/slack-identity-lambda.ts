@@ -291,7 +291,7 @@ export function createSignInClientsForwarder(
   ): Promise<T> => {
     const answer = await invokeIdentityLambda(invoke, request, (reply) => (reply.ok === true ? read(reply) : undefined), "developer.sign_in_clients", log);
     if (typeof answer === "object" && answer !== null && "ok" in answer && (answer as { ok: unknown }).ok === false) {
-      throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not reach its sign-in service; try again");
+      throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not reach its sign-in service; try again");
     }
     return answer as T;
   };

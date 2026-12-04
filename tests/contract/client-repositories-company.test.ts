@@ -47,7 +47,7 @@ it("fails closed on missing, malformed or throwing membership before provider re
     for (const [path, body] of [["/v1/dev/client/repositories", undefined], ["/v1/dev/client/projects", { repository: "example/demo" }]] as const) {
       const response = await h.call(path, body);
       expect(response.statusCode).toBe(401);
-      expect(response.body).toContain('"message":"your AgentX sign-in has ended; run agentx login <url> again"');
+      expect(response.body).toContain('"message":"your Rovara sign-in has ended; run agentx login <url> again"');
       expect(response.body).not.toContain("private-canary");
     }
   }
@@ -174,7 +174,7 @@ it("the operator claim binds an installation to a company, and never to the buil
 it("#1673: the legacy administrator registration route is gone: no admin route serves it with bindings enabled, and it asks for no company", async () => {
   const h = await world();
   const answer = await call(h.handler, { method: "POST", path: "/v1/admin/projects", user: { subject: "admin-subject", admin: true }, body: { definition: { name: "payments", revision: 1 } } });
-  expect(answer).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only" } } });
+  expect(answer).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: "Rovara developer workflows run in the project's Slack channel; this endpoint serves administration only" } } });
   expect(h.companyOf).not.toHaveBeenCalled();
   expect(h.db.get("PROJECT#payments", "REV#000000000001")).toBeUndefined();
 });

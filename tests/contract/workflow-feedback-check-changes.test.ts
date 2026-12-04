@@ -118,9 +118,9 @@ describe("check changes of an approved PR feedback fix", () => {
   });
 
   it("shows a command for the owner to approve in full up to its limit, cutting only its arguments", () => {
-    expect(workflowCheckCommandText({ executable: "grep", args: ["-q", "Be respectful and kind.", "README.md"] })).toBe('grep -q "Be respectful and kind." README.md');
+    expect(workflowCheckCommandText({ executable: "grep", args: ["-q", "Be respectful and kind.", "README.md"] })).toBe("grep -q 'Be respectful and kind.' README.md");
     const long = workflowCheckCommandText({ executable: "sh", args: ["-c", `echo ${"x".repeat(400)}`] }, 160);
-    expect(long.startsWith('sh -c "echo xxx')).toBe(true);
+    expect(long.startsWith("sh -c 'echo xxx")).toBe(true);
     expect(long.endsWith("…")).toBe(true);
     expect(long.length).toBeLessThanOrEqual(160);
     const longProgram = `./${"p".repeat(200)}`;

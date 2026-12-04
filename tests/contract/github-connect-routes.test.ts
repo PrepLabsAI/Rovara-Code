@@ -449,7 +449,7 @@ describe("the session at rest", () => {
 });
 
 describe("a caller with no sign-in session (a registered service's own token)", () => {
-  const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+  const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
   const direct = (w: ReturnType<typeof world>, path: string, body: unknown, sessionId: string | undefined) => {
     const ctx = { documentClient: w.db, tableName: "State", signInTableName: "SignIn", now: w.deps.now, wiring: w.deps.developer.githubConnect! };
     const caller = { developerId: PERSON, sessionId, amr: "slack", name: "Ada" } as unknown as Parameters<typeof routeGithubConnect>[1];

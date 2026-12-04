@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RelativeWorkspacePathSchema } from "./project.js";
 import { canonicalJson, sortKeys } from "./canonical-json.js";
 import { redactText } from "./redaction.js";
+import { shellCommandText } from "./check-command-text.js";
 import { WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck } from "./task-workflow.js";
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import { builtinFileCheckOf } from "./workflow-check-input.js";
@@ -440,7 +441,7 @@ function zodIssueMessages(raw: unknown, error: z.ZodError): string[] {
         message = value === undefined ? "is missing" : `should be ${expectedType(issue.expected)}`;
         break;
       case "invalid_union":
-        message = "has a kind AgentX does not know";
+        message = "has a kind Rovara does not know";
         break;
       case "invalid_value":
         message = "has a value that is not allowed";
@@ -760,7 +761,7 @@ export function plainCheckCommand(command: { cwd: string; executable: string; ar
   if (builtin !== undefined) {
     return `the file ${inlineCode(line(builtin.path))} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} ${inlineCode(line(builtin.text))} in ${inlineCode(line(command.cwd))}`;
   }
-  return `${inlineCode(line([command.executable, ...command.args].join(" ")))} in ${inlineCode(line(command.cwd))}`;
+  return `${inlineCode(line(shellCommandText(command)))} in ${inlineCode(line(command.cwd))}`;
 }
 
 /** The words that describe a flow, schema or state machine: the Markdown copy's evidence line, and the text next to its diagram. */
@@ -896,8 +897,8 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
     .map((decision) => {
       const picked = chosen.get(decision.id) ?? decision.recommended;
       return picked === decision.recommended
-        ? `${indent}- Owner chose: ${optionLabel(decision, picked)} (AgentX's recommendation)`
-        : `${indent}- Owner chose: ${optionLabel(decision, picked)} (AgentX recommended: ${optionLabel(decision, decision.recommended)})`;
+        ? `${indent}- Owner chose: ${optionLabel(decision, picked)} (Rovara's recommendation)`
+        : `${indent}- Owner chose: ${optionLabel(decision, picked)} (Rovara recommended: ${optionLabel(decision, decision.recommended)})`;
     });
   const out: string[] = [
     `# ${KIND_TITLES[input.kind]} v${input.version} (sha256 ${input.sha256.slice(0, 12)}): ${line(plan.title)}`,
@@ -952,14 +953,14 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
   }
   if (plan.decisions.length > 0) {
     out.push("## Decisions");
-    if (input.answers === "recommended") out.push("The owner approved AgentX's recommended answer to every decision; treat each as decided.");
+    if (input.answers === "recommended") out.push("The owner approved Rovara's recommended answer to every decision; treat each as decided.");
     if (owner !== undefined) out.push("The owner's answers are binding and override the plan text where they differ.");
     for (const decision of plan.decisions) {
       out.push(`- **${line(decision.id)}** (on claim ${line(decision.claimId)}) ${line(decision.question)}`);
       const picked = chosen.get(decision.id) ?? decision.recommended;
       for (const option of decision.options) {
         const marks = [
-          ...(option.id === decision.recommended ? ["AgentX recommends this"] : []),
+          ...(option.id === decision.recommended ? ["Rovara recommends this"] : []),
           ...(owner !== undefined && option.id === picked ? ["the owner chose this"] : []),
         ];
         out.push(`  - ${line(option.label)}: ${line(option.consequence)}${marks.length === 0 ? "" : ` (${marks.join("; ")})`}`);

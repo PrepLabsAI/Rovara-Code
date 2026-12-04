@@ -180,7 +180,7 @@ const PULL_REQUEST_REFUSAL_SENTENCES: Record<PullRequestRefusal, string> = {
   "head-not-found": "GitHub cannot find the head branch",
   "base-not-found": "GitHub cannot find the base branch",
   "already-exists": "a pull request for this branch already exists",
-  unknown: "GitHub rejected the pull request and gave a reason AgentX does not recognise",
+  unknown: "GitHub rejected the pull request and gave a reason Rovara does not recognise",
 };
 const MAX_REFUSAL_BODY_CHARS = 16_384;
 

@@ -127,7 +127,7 @@ describe("the Details button on replies (spec 014 FR-024)", () => {
   it("adds the button to a failed turn's reply after a tool call, so the member can see what went wrong", async () => {
     const { dependencies, posts } = harness(turnWithCall(new Error("model down")));
     await processSlackRequest(message, dependencies, { finalAttempt: false });
-    expect(posts.at(-1)?.text).toBe("AgentX could not complete the request: model down");
+    expect(posts.at(-1)?.text).toBe("Rovara could not complete the request: model down");
     expect(button(posts.at(-1))?.value).toBe(value);
   });
 
@@ -163,7 +163,7 @@ describe("the Details button on replies (spec 014 FR-024)", () => {
       postWithBlocks: async () => { throw new TypeError("fetch failed"); },
     });
     await processSlackRequest(message, dependencies, { finalAttempt: true, queuedBehind: 0 });
-    expect(posts.map((post) => post.text)).toEqual(["AgentX could not process this request: fetch failed"]);
+    expect(posts.map((post) => post.text)).toEqual(["Rovara could not process this request: fetch failed"]);
   });
 });
 

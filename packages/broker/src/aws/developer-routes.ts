@@ -323,7 +323,7 @@ async function setMyName(deps: DeveloperRouteDependencies, caller: DeveloperCall
   }
   if (answer.error === "not_found") throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   if (answer.error === "invalid_request") throw agentXError("CONFIG_INVALID", "name: give a name of 1 to 80 characters, with no email address");
-  throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not reach its sign-in service; try again");
+  throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not reach its sign-in service; try again");
 }
 
 /** Spec 063: the sign-in clients' registry, through the sign-in Lambda that owns it. Throws when it cannot be reached. */
@@ -388,10 +388,10 @@ const CompanyInviteInvoke = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("company-self-serve-set"), open: z.boolean(), createdBy: Person }).strict(),
 ]);
 export function companyInvitesThroughLambda(invoke: (payload: Uint8Array) => Promise<ChannelMembersInvokeResult>): CompanyInviteRegistry {
-  const unreachable = () => agentXError("RUNTIME_UNAVAILABLE", "AgentX could not reach its sign-in service; try again");
+  const unreachable = () => agentXError("RUNTIME_UNAVAILABLE", "Rovara could not reach its sign-in service; try again");
   const ask = async <T>(request: CompanyInviteRequest, read: (reply: Record<string, unknown>) => T | undefined, notFound?: T): Promise<T> => {
     const parsed = CompanyInviteInvoke.safeParse(request);
-    if (!parsed.success) throw agentXError("CONFIG_INVALID", "that invite code change is not one AgentX can make");
+    if (!parsed.success) throw agentXError("CONFIG_INVALID", "that invite code change is not one Rovara can make");
     const answer = await invokeIdentityLambda(invoke, parsed.data, (reply) => reply.ok === true ? read(reply) : reply.ok === false && reply.error === "not_found" && notFound !== undefined ? notFound : undefined, "developer.company_invites", logDeveloperEvent);
     if (typeof answer === "object" && answer !== null && "ok" in answer && (answer as { ok: unknown }).ok === false) throw unreachable();
     return answer as T;
@@ -433,11 +433,11 @@ export function developerKeysThroughLambda(invoke: (payload: Uint8Array, options
   return createDeveloperKeysForwarder(invoke, logDeveloperEvent);
 }
 
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 
 export function developerClaims(claims: Record<string, unknown> | undefined, config: DeveloperApiConfiguration): { developerId: string; sessionId: string; amr: DeveloperSignInMethod } {
   if (claims === undefined || claims.iss !== config.issuer || claims.aud !== DEVELOPER_TOKEN_AUDIENCE || claims.env !== config.env) {
-    throw agentXError("AUTH_REQUIRED", "this route needs an AgentX developer sign-in; run agentx login <url>");
+    throw agentXError("AUTH_REQUIRED", "this route needs a Rovara developer sign-in; run agentx login <url>");
   }
   if (typeof claims.sub !== "string" || !/^[a-f0-9]{64}$/.test(claims.sub) || typeof claims.sid !== "string" || claims.sid === "") {
     throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -619,7 +619,7 @@ async function authenticateSession(deps: DeveloperRouteDependencies, token: { de
   if (developer === undefined || developer.revoked) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   if (endedByAdmin(session.startedAt, developer.sessionsEndedAt)) {
     // E9: D16's per-request check ends the session at once; the token endpoint revokes it at its next refresh.
-    throw agentXError("AUTH_REQUIRED", "an AgentX admin ended your sign-in; run agentx login <url> again");
+    throw agentXError("AUTH_REQUIRED", "a Rovara admin ended your sign-in; run agentx login <url> again");
   }
   return {
     ...token,
@@ -2025,10 +2025,10 @@ export async function checkProjectAccess(
   membership?: { freshMemberOf: readonly string[] },
 ): Promise<{ revision: number; policy: DeveloperTaskPolicy; access: "granted" | "channel"; channelIds: string[]; companyId?: string }> {
   // A name that is not a project name is never echoed back: it could be long or carry markup.
-  if (!AgentXNameSchema.safeParse(project).success) throw agentXError("PROJECT_NOT_FOUND", "that is not a valid AgentX project name");
+  if (!AgentXNameSchema.safeParse(project).success) throw agentXError("PROJECT_NOT_FOUND", "that is not a valid Rovara project name");
   const companyId = companySlackMode(deps) ? await resolveCompany(deps.companies ?? deps.developer.companies, caller.developerId) : undefined;
   const known = (await projectsWithPolicy(deps, [project], companyId)).get(project);
-  if (known === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this AgentX`);
+  if (known === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this Rovara`);
   const grants = (await grantsOf(deps, caller, companyId)).filter((name) => name === project);
   const { bindings, workspace } = await resolveProjectAccessWorkspaceAndBindings(deps, caller, project, companyId);
   const projectMemberships = grants.map((projectName) => ({ projectName, role: "developer" }));
@@ -2046,7 +2046,7 @@ export async function checkProjectAccess(
     result = evaluate(await fetchFreshChannelMembership(deps, caller.slackUserId!, result.channelIds, workspace));
   }
   if (result.kind === "unavailable" || result.kind === "needs-membership") throw agentXError("SLACK_UNAVAILABLE", "Slack could not be reached to check your channel membership; try again, or ask an admin for access");
-  if (result.kind === "not-found") throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this AgentX`);
+  if (result.kind === "not-found") throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this Rovara`);
   if (result.kind === "denied") return await throwProjectAccessDenied(deps, caller, project, known.policy.channelMembersMayUse, result, workspace);
   // DEC 254zzz98 (re-review H): the caller's company as resolved here, so the start can check the project row it actually loads (developer-tasks.ts startTask).
   return { revision: result.revision, policy: result.policy, access: result.access, channelIds: result.channelIds, ...(companyId === undefined ? {} : { companyId }) };
@@ -2316,7 +2316,7 @@ export function developerTaskRouteDependencies(
       projectChannelIds: (project) => projectChannelIds(project, workspace),
       targetProjectAccess: async (subject, project, freshMemberOf) => {
         const revision = await latestDefinition(deps, project, workspace?.companyId);
-        if (revision === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this AgentX`);
+        if (revision === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this Rovara`);
         const [memberships, allBindings] = await Promise.all([
           grantRowsOf<{ projectName: string; role?: string }>(markedReads(deps), subject.developerId, workspace?.companyId),
           servingBindingsOf(deps, workspace),
@@ -2334,7 +2334,7 @@ export function developerTaskRouteDependencies(
         if (result.kind === "unavailable" || result.kind === "needs-membership") {
           throw agentXError("SLACK_UNAVAILABLE", "task person identity proof is unavailable");
         }
-        if (result.kind === "not-found") throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this AgentX`);
+        if (result.kind === "not-found") throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist in this Rovara`);
         if (result.kind === "denied" && result.reason === "tasks-disabled") {
           throw agentXError("PROJECT_TASKS_DISABLED", `tasks from AI tools are turned off for \`${project}\`; use the project's Slack channel, or ask an admin`);
         }
@@ -2523,7 +2523,7 @@ async function companySelfCreateRoute(deps: DeveloperRouteDependencies, request:
   if (answer.error === "refused") throw agentXError("FORBIDDEN", COMPANY_SELF_CREATE_TEXT.refused);
   if (answer.error === "already_member") throw agentXError("ALREADY_IN_ORG", COMPANY_SELF_CREATE_TEXT.alreadyMember);
   if (answer.error === "rate_limited") throw agentXError("TOO_MANY_REQUESTS", COMPANY_SELF_CREATE_TEXT.rateLimited);
-  throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not reach its sign-in service; try again");
+  throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not reach its sign-in service; try again");
 }
 
 /** Lane LM8: the lessons API's paths (`core-host/lessons-api.ts` parses the same paths; a test holds the two equal). */

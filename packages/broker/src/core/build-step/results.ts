@@ -9,7 +9,7 @@
 // design review. A workflow that carries any of them is not one this install starts. The second review by another company is here (`core/second-review`): the review step asks the service
 // at its start and at its end, and without one the review is exactly what it was.
 import {
-  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
@@ -94,7 +94,8 @@ export function blockReasonOfFailedRun(mode: "IMPLEMENT" | "CHECKS", ended: Ende
   const error = ended.error;
   // The owner's live message asked for a change outside the approved plan, so coding stopped: the owner decides (Revise the plan when the plan can take it in, else Retry coding or a new task).
   if (mode === "IMPLEMENT" && isReapprovalStop(error)) return liveSteerCodingStop(workflow, error);
-  if (error?.includes(WORKFLOW_HISTORY_REWRITTEN_MESSAGE) === true) return WORKFLOW_HISTORY_REWRITTEN_MESSAGE;
+  // A worker that has not been replaced yet words it with the old name.
+  if (rovaraWords(error)?.includes(WORKFLOW_HISTORY_REWRITTEN_MESSAGE) === true) return WORKFLOW_HISTORY_REWRITTEN_MESSAGE;
   if (error?.includes(WORKFLOW_NO_CODE_CHANGE_MESSAGE) === true) return WORKFLOW_BLOCK_REASONS.noCodeChanged;
   // The checks' rerun could not first stop the programs earlier work left running, so no check ran: a person decides (nothing sends it back or retries it by itself).
   if (error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return WORKFLOW_BLOCK_REASONS.leftoverProcesses;

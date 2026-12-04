@@ -113,7 +113,7 @@ describe("built-in file checks have fixed meanings", () => {
     const base = { label: "L", kind: "file-contains", cwd: FOLDER, path: "a.ts", text: "x", proves: ["1"] };
     for (const bad of [{ text: "a\nb" }, { text: "x".repeat(301) }, { text: "" }, { kind: "file-matches" }, { expectOnBase: "maybe" }, { path: "../outside" }, { executable: "grep" }, { cwd: "elsewhere" }]) {
       const result = parsePlanDocument(planAnswer(planDocument(), { checks: { checks: [{ ...base, ...bad }] } as never }), codingInput);
-      expect(result.ok && result.proposal, JSON.stringify(bad)).toEqual({ proposed: [], proposalNote: "AgentX could not read the proposed checks" });
+      expect(result.ok && result.proposal, JSON.stringify(bad)).toEqual({ proposed: [], proposalNote: "Rovara could not read the proposed checks" });
     }
   });
 
@@ -452,7 +452,7 @@ describe("fix round 1: built-in file checks stay inside the repository", () => {
 
   it.each(["a\nb.js", "\u001b[31m.js", "a\tb.js", ".git/config", "sub/.git/hooks/x", ".env", "app/.env.production", "keys/server.pem", "id_rsa", ".npmrc", ".ssh/known_hosts"])("refuses the path %j", (path) => {
     const result = parse({ path });
-    expect(result.ok && result.proposal).toEqual({ proposed: [], proposalNote: "AgentX could not read the proposed checks" });
+    expect(result.ok && result.proposal).toEqual({ proposed: [], proposalNote: "Rovara could not read the proposed checks" });
   });
 
   it("fails both kinds on a symbolic link and on a directory", () => {
@@ -601,6 +601,10 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
     expect(lint("node", ["-e", "/x/.test(1); // ok\nconsole.log(\\'hi\\')"])).toMatchObject([{ lint: "script-escaped-quote" }]);
     expect(lint("awk", ['/a/{print} {print \\"x\\"}', "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
     expect(lint("awk", ["{n = a / b; print \\\"x\\\"}", "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    // `++` and `--` end an operand, so the slash after them divides; a blank after `+` or `-` keeps the operator, so the slash after it still starts a regular expression.
+    expect(lint("node", ["-e", "let i=1; i++ / 2; console.log(\\'hi\\')"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("node", ["-e", 'console.log(1 + /\\"/.test("x"))'])).toEqual([]);
+    expect(lint("node", ["-e", 'console.log(1 - /"/.test("x"), \\\'hi\\\')'])).toMatchObject([{ lint: "script-escaped-quote" }]);
   });
 
   it("tells the planner what to write and the owner what is wrong", () => {
@@ -622,6 +626,44 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
     expect(lint("awk", [stored, "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
     // The correct JSON gives plain quotes.
     expect((JSON.parse('["END{exit $0==\\"x\\"?0:1}"]') as string[])[0]).toBe('END{exit $0=="x"?0:1}');
+  });
+});
+
+describe("PLAN-CHECK-QUALITY-1204: a program typed as a shell line is one argument too many", () => {
+  const lint = (executable: string, args: string[]) => quality(withChecks([check("proposed-1", "README ends with the line", executable, args)], { "proposed-1": ["1.1"] })).filter((finding) => finding.code === "check-command-lint" && finding.lint === "script-split-argument");
+
+  it("flags the forms the beta plans stored: python3 -c import ... and awk END{...} with no quotes, each program split over several arguments", () => {
+    expect(lint("python3", ["-c", "import", "sys;", "sys.exit(0)", "README.md"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("python3", ["-c", "from", "pathlib", "import", "Path"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("awk", ["END{exit", "NR==1?0:1}", "README.md"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("awk", ["-F", ",", "END{exit", "$0==\"x\"?0:1}", "README.md"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("node", ["-e", "const", "fs=require('fs')"])).toMatchObject([{ lint: "script-split-argument" }]);
+    expect(lint("python3", ["-c", "print('x'"])).toMatchObject([{ lint: "script-split-argument" }]);
+  });
+
+  it("accepts a whole program in one argument, with quotes, regular expressions, comments and brackets inside it", () => {
+    expect(lint("python3", ["-c", "import sys; sys.exit(0 if open('README.md').read().splitlines()[-1] == 'x' else 1)", "README.md"])).toEqual([]);
+    expect(lint("python3", ["-c", "print(\"it's {fine} (really)\")  # a ) in a comment"])).toEqual([]);
+    expect(lint("awk", ["END{exit NR==1?0:1}", "README.md"])).toEqual([]);
+    expect(lint("awk", ["/\\{/{n++} END{exit n?0:1}", "README.md"])).toEqual([]);
+    expect(lint("awk", ["NR==2", "README.md"])).toEqual([]);
+    expect(lint("awk", ["-f", "check.awk", "README.md"])).toEqual([]);
+    expect(lint("node", ["-e", "const fs = require('fs'); process.exit(fs.readFileSync('README.md', 'utf8').endsWith('x\\n') ? 0 : 1)"])).toEqual([]);
+    expect(lint("node", ["-e", "console.log(`${1 + 1}`) // ) in a comment"])).toEqual([]);
+    expect(lint("grep", ["-qxF", "import", "README.md"])).toEqual([]);
+  });
+
+  it("tells the planner to write the program as one argument, and the owner what is wrong", () => {
+    const [finding] = lint("python3", ["-c", "import", "sys;"]);
+    expect(finding?.plannerLine).toContain("ONE argument");
+    expect(finding?.plannerLine).toContain("no shell");
+    expect(finding?.ownerSentence).toContain("several arguments");
+    expect(finding?.revisable).toBe(true);
+  });
+
+  it("the finding is one the planner is sent back for once, before any person is asked", () => {
+    const findings = quality(withChecks([check("proposed-1", "README ends with the line", "python3", ["-c", "import", "sys;"])], { "proposed-1": ["1.1"] }));
+    expect(autoRevisableFindings(findings, true).map((finding) => finding.lint)).toContain("script-split-argument");
   });
 });
 

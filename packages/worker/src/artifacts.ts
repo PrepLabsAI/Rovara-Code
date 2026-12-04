@@ -11,7 +11,7 @@ const MAX_GIT_OUTPUT_BYTES = 67_108_864;
 export const MAX_WORKSPACE_DIFF_BYTES = 4_500_000;
 export const MISSING_BASE_NOTE =
   "[the commit this workspace was prepared at is not in this repository: the diff shows uncommitted changes only, not commits]";
-const TRUNCATION_NOTICE = "\n\n[workspace diff truncated to fit the AgentX artifact limit]\n";
+const TRUNCATION_NOTICE = "\n\n[workspace diff truncated to fit the Rovara artifact limit]\n";
 
 export interface WorkerArtifact {
   name: string;

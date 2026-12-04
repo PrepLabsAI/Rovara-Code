@@ -31,7 +31,7 @@ export class RunnerKillUnconfirmedError extends Error {
    * unset. Rethrow the one you caught. Construct it where the stop is found to be unconfirmed, inside the scope of the task that started the command.
    */
   constructor(stop: UnconfirmedStop) {
-    super("AgentX could not confirm that the command stopped, so it did not touch the workspace afterwards");
+    super("Rovara could not confirm that the command stopped, so it did not touch the workspace afterwards");
     this.name = "RunnerKillUnconfirmedError";
     markWorkspaceUnsafe(stop, this);
   }

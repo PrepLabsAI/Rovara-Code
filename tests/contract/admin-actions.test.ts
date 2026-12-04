@@ -17,7 +17,7 @@ function deps(extra: AdminActionFixtureOverrides = {}): AdminActionDependencies 
   // The local fixture keeps an own signInTableName key when the setup is explicitly absent.
   return { db, documentClient: db, tableName: "state", signInTableName: "signin", slackTeamId: "T0BSHLLUGBD", limitDefaults: { member: 3, organization: 20 }, now: () => Date.parse("2026-10-02T09:00:00.000Z"), ...extra } as AdminActionDependencies & { db: FakeDynamoDb };
 }
-const NOT_SIGNED_IN = "NOT_FOUND: nobody has signed in to AgentX with that email yet; name them by Slack user ID, or ask them to sign in first";
+const NOT_SIGNED_IN = "NOT_FOUND: nobody has signed in to Rovara with that email yet; name them by Slack user ID, or ask them to sign in first";
 
 describe("who a developer is (E8, Q4)", () => {
 

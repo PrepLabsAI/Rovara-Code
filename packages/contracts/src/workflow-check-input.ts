@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { shellQuoteArgument } from "./check-command-text.js";
 import { RelativeWorkspacePathSchema } from "./project.js";
 import { redactText } from "./redaction.js";
 
@@ -125,11 +126,11 @@ export function proposedCheckProblem(value: unknown, repositoryPaths?: readonly 
 }
 
 /**
- * A check's command as the owner reads it before approving it: the program, then each argument (quoted when it holds
- * anything but plain characters). Past `max` characters only the arguments are cut, ending in "…": the program always shows.
+ * A check's command as the owner reads it before approving it: the program, then each argument (in single quotes when it holds
+ * anything but plain characters, as `shellCommandText` writes it, so the text is the line that runs). Past `max` characters only the arguments are cut, ending in "…": the program always shows.
  */
 export function workflowCheckCommandText(command: { executable: string; args: readonly string[] }, max = 160): string {
-  const args = command.args.map((arg) => /^[A-Za-z0-9._/=:@+,-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ");
+  const args = command.args.map(shellQuoteArgument).join(" ");
   const full = args.length === 0 ? command.executable : `${command.executable} ${args}`;
   if (full.length <= max) return full;
   const room = Math.max(0, max - command.executable.length - 2);

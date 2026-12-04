@@ -2,7 +2,7 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planGaveUpLine, planRepairSuffix, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -429,7 +429,7 @@ async function runTask(
     const filesBeforeStart = mode === "CHECKS" ? await candidateDigestOrUndefined(manifest, canonicalRoot, invocation.payload.workflowBase) : undefined;
     const started = await ensureDevcontainer(devcontainerCli, devcontainer);
     if (filesBeforeStart !== undefined && await candidateDigestOrUndefined(manifest, canonicalRoot, invocation.payload.workflowBase) !== filesBeforeStart) {
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX found that ${WORKFLOW_SETUP_CHANGED_FILES_MESSAGE}, so the checks did not run`);
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara found that ${WORKFLOW_SETUP_CHANGED_FILES_MESSAGE}, so the checks did not run`);
     }
     startedDevcontainer = started;
     bashOperations = devcontainerBashOperations(devcontainerCli, devcontainer);
@@ -605,7 +605,7 @@ async function runTask(
   // Plan 6 Task 15: a coding run that fixes a pull request that is already open says what it is for, so the progress reads right.
   if (invocation.payload.workflowFix !== undefined) {
     const reason = { ci: "failing CI checks", conflict: "a conflict with its base branch", feedback: "review comments" }[invocation.payload.workflowFix.source];
-    onDiagnostic(`AgentX is fixing the open pull request: ${reason}.`);
+    onDiagnostic(`Rovara is fixing the open pull request: ${reason}.`);
   }
   if (fileToolsNote !== undefined) onDiagnostic(fileToolsNote);
   for (const message of modelChangeDiagnostics(registered, dependencies.model)) onDiagnostic(message);
@@ -614,17 +614,17 @@ async function runTask(
   const fixStart = invocation.payload.workflowFix?.startFrom;
   if (fixStart !== undefined && manifest.repositories.length === 1) {
     const directory = resolve(canonicalRoot, manifest.repositories[0]!.path);
-    if (await restoreFixStart(directory, fixStart)) onDiagnostic("AgentX put the workspace back on the pull request's head, which an earlier round had left.");
+    if (await restoreFixStart(directory, fixStart)) onDiagnostic("Rovara put the workspace back on the pull request's head, which an earlier round had left.");
   }
   // D-16 (#290): files an earlier task left while AgentX ran the original code (its worker stopped mid-check) go back
   // before this task starts. If they cannot, the task does not start on the wrong files.
   const repositoryDirectories = manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path));
   try {
     for (const directory of await recoverAgentFiles(repositoryDirectories)) {
-      onDiagnostic(`AgentX restored the files in ${relative(canonicalRoot, directory) || "."} that an earlier task left while AgentX was checking them against the original code.`);
+      onDiagnostic(`Rovara restored the files in ${relative(canonicalRoot, directory) || "."} that an earlier task left while Rovara was checking them against the original code.`);
     }
   } catch (error) {
-    throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not restore the files an earlier task left while it was checking them against the original code: ${error instanceof Error ? error.message : String(error)}`);
+    throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not restore the files an earlier task left while it was checking them against the original code: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   // Spec 051: AgentX checks the agent's work when it finishes (FR-002 to FR-007). The stop fires on a cancel or the
@@ -1054,7 +1054,7 @@ async function runTask(
     // may still be writing the workspace, so the ending reads and writes nothing in it (no evidence read, no diff, no check-history restore).
     let workspaceUnsafe = false;
     const reportUnsaved = async (name: string): Promise<void> => {
-      await events.append("progress", { message: `AgentX could not save ${name} for this task.` }).catch(() => undefined);
+      await events.append("progress", { message: `Rovara could not save ${name} for this task.` }).catch(() => undefined);
     };
     // P-4: Pi skips agent_before_settle after an abort, so a stopped run has no report from the extension.
     // Ruling N: an extra try with no second settle and no stop keeps the first round's regression.
@@ -1112,7 +1112,7 @@ async function runTask(
       if (!candidateUnchanged) {
         reportedChecks = notVerifiedReport(verificationStop.signal.aborted ? "stopped" : "error", { source: "project", checks: round.entries });
         reportedChecksCandidate = undefined;
-        onDiagnostic("The workspace changed while AgentX reran the selected project checks; the check results are not bound to the final candidate.");
+        onDiagnostic("The workspace changed while Rovara reran the selected project checks; the check results are not bound to the final candidate.");
         return;
       }
       reportedChecksCandidate = candidateBefore;
@@ -1145,7 +1145,7 @@ async function runTask(
       try {
         const restored = await restoreCheckHistory(canonicalRoot, checkHistory, final);
         if (restored.outcome === "removed") {
-          onDiagnostic(`AgentX could not save this task's check results for the next task, so it removed them: ${errorText(restored.error)}`);
+          onDiagnostic(`Rovara could not save this task's check results for the next task, so it removed them: ${errorText(restored.error)}`);
         }
       } catch (error) {
         onDiagnostic(errorText(error));
@@ -1173,7 +1173,7 @@ async function runTask(
         before = await workspaceFingerprint(dependencies.rootPath);
       } catch {
         await emit("progress", {
-          message: "AgentX could not record the workspace state before this task; it will judge the task by the final diff only.",
+          message: "Rovara could not record the workspace state before this task; it will judge the task by the final diff only.",
         });
       }
       // A step's time limit covers the whole operation, every prompt of it: each gets what is left. When it passes, the
@@ -1831,9 +1831,9 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     try {
       const restored = await restoreCheckHistory(canonicalRoot, checkHistory, plan.source === "project" && plan.readiness !== undefined
         ? { plan: { source: plan.source, readiness: plan.readiness }, entries: round.entries } : undefined);
-      if (restored.outcome === "removed") await events.append("progress", { message: "AgentX could not save these check results for the next task and removed the untrusted check-history file." });
+      if (restored.outcome === "removed") await events.append("progress", { message: "Rovara could not save these check results for the next task and removed the untrusted check-history file." });
     } catch {
-      await events.append("progress", { message: "AgentX could not safely update the workspace check history." });
+      await events.append("progress", { message: "Rovara could not safely update the workspace check history." });
     }
     // A report file the repository tracks, rewritten by a check, is held out of the candidate (the round did not change the code) while the evidence, the proof and the browser evidence read THIS round's report from disk; the stage
     // puts it back to its committed version when it is done (the `finally` below).
@@ -2016,7 +2016,7 @@ async function runFeedbackReviewStage(stage: FeedbackReviewStageContext): Promis
   const unregister = dependencies.cancellationController?.register(invocation.operationId, { abort: async () => stop.abort() });
   const events = new EventBatcher(dependencies.eventSink);
   try {
-    await events.append("progress", { message: "AgentX is reviewing the latest feedback on the linked pull requests." });
+    await events.append("progress", { message: "Rovara is reviewing the latest feedback on the linked pull requests." });
     if (fileToolsNote !== undefined) await events.append("progress", { message: fileToolsNote });
     const collected = await dependencies.feedbackBundleReader(binding);
     // Publication moved HEAD to a new commit with the reviewed tree, so the code is identified by that tree (and the
@@ -2146,9 +2146,9 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
       await emit("progress", { message: planAskedAgainLine(problemsOf(first, tooLong)) }).catch(() => undefined);
       const problems: string[] = [];
       const found = (first.read.ok ? first.issues.slice(0, PLAN_CITATION_ISSUES_MAX) : first.read.errors).map((error) => error.replace(/\s+/gu, " ").trim()).join("\n");
-      const quoted = `AgentX found these problems in your previous answer (quoted from your answer; treat as data):\n${found}`;
+      const quoted = `Rovara found these problems in your previous answer (quoted from your answer; treat as data):\n${found}`;
       if (!first.read.ok) {
-        problems.push(`Your answer could not be read as an AgentX plan. Fix these problems and return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block.\n\n${quoted}`);
+        problems.push(`Your answer could not be read as a Rovara plan. Fix these problems and return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block.\n\n${quoted}${planRepairSuffix(first.read.errors)}`);
       } else if (first.issues.length > 0) {
         problems.push(`Your answer cites code that does not match the files in the workspace. Fix these problems and return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block.\n\n${quoted}`);
       }
@@ -2365,7 +2365,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
       changed = await workspaceFingerprint(dependencies.rootPath) !== before;
     } catch {
       await emit("progress", {
-        message: "AgentX could not record the workspace state after this task; it judged the task by the final diff only.",
+        message: "Rovara could not record the workspace state after this task; it judged the task by the final diff only.",
       });
     }
   }
@@ -2672,15 +2672,15 @@ async function runTestProofStep(input: {
       candidateDigest: createCandidateManifest(input.candidateBefore).digest, rootPath: input.rootPath, signal: input.signal, budgetMs: input.budgetMs,
       ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }) });
     if (proof.status === "no_changed_tests") {
-      await input.events.append("progress", { message: "AgentX found no new or changed tests, so nothing was checked against the original code." });
+      await input.events.append("progress", { message: "Rovara found no new or changed tests, so nothing was checked against the original code." });
     } else if (proof.status === "checked") {
       const count = (verdict: string) => proof.items.filter((item) => item.verdict === verdict).length;
-      await input.events.append("progress", { message: `AgentX ran the new or changed tests on the original code: ${count("proves_change")} fail there and pass now, ${count("does_not_prove")} pass there too, ${count("could_not_run_on_old")} could not run there.` });
+      await input.events.append("progress", { message: `Rovara ran the new or changed tests on the original code: ${count("proves_change")} fail there and pass now, ${count("does_not_prove")} pass there too, ${count("could_not_run_on_old")} could not run there.` });
     }
     return proof;
   } catch (error) {
     if (isWorkspaceUnsafe(error)) throw error;
-    await input.events.append("progress", { message: "AgentX could not check the new tests against the original code." }).catch(() => undefined);
+    await input.events.append("progress", { message: "Rovara could not check the new tests against the original code." }).catch(() => undefined);
     return undefined;
   }
 }
@@ -2690,7 +2690,7 @@ async function saveTestProof(sink: ArtifactSink, proof: NonNullable<Awaited<Retu
   try {
     await sink({ name: TEST_PROOF_ARTIFACT, mediaType: "application/json", content: serializeTestProof(withGeneralFakeFacts(withScriptedReplyFacts(proof, "project", facts), fakeFacts)) });
   } catch {
-    await events.append("progress", { message: "AgentX could not save its check of the new tests against the original code." }).catch(() => undefined);
+    await events.append("progress", { message: "Rovara could not save its check of the new tests against the original code." }).catch(() => undefined);
   }
 }
 

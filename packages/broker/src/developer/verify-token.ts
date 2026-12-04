@@ -25,8 +25,8 @@ const FAILURE_PAUSE_MS = 10_000;
 const COMPACT_JWT = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)$/;
 const STRING_CLAIMS = ["sub", "sid", "amr", "env"] as const;
 
-const refused = () => agentXError("AUTH_REQUIRED", "this route needs an AgentX developer sign-in; run agentx login <url>");
-const unavailable = () => agentXError("RUNTIME_UNAVAILABLE", "AgentX could not check your sign-in just now; try again in a moment");
+const refused = () => agentXError("AUTH_REQUIRED", "this route needs a Rovara developer sign-in; run agentx login <url>");
+const unavailable = () => agentXError("RUNTIME_UNAVAILABLE", "Rovara could not check your sign-in just now; try again in a moment");
 
 async function importKeys(jwks: unknown[]): Promise<Map<string, VerifyKey>> {
   const keys = new Map<string, VerifyKey>();

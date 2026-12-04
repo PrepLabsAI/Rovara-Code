@@ -1,5 +1,5 @@
 // Spec 025 FR-049: every tool error has a stable code, a plain message and a next step.
-import { CLI_PACKAGE_NAME, TASK_BUDGET_EXCEEDED_PREFIX, CHANNEL_PRIVACY_NOT_SET_UP, CHANNEL_PRIVACY_NOT_SET_UP_STEP, PRIVATE_CHANNEL_NOT_A_MEMBER, PRIVATE_CHANNEL_NOT_A_MEMBER_STEP, redactText } from "@agentx/contracts";
+import { CLI_PACKAGE_NAME, TASK_BUDGET_EXCEEDED_PREFIX, CHANNEL_PRIVACY_NOT_SET_UP, CHANNEL_PRIVACY_NOT_SET_UP_STEP, PRIVATE_CHANNEL_NOT_A_MEMBER, PRIVATE_CHANNEL_NOT_A_MEMBER_STEP, redactText, rovaraWords } from "@agentx/contracts";
 
 export const TOOL_ERROR_CODES = [
   "SIGN_IN_REQUIRED", "SIGN_IN_REJECTED", "ADMIN_REQUIRED", "PROJECT_NOT_FOUND", "PROJECT_ACCESS_DENIED",
@@ -149,7 +149,7 @@ export function toolErrorFromResponse(status: number, value: unknown, signInComm
   if (code === "NOT_AVAILABLE_HERE") return new ToolError("NOT_ON_THIS_INSTALL", message);
   if (code !== undefined && SESSION_REFUSALS.has(code)) return new ToolError("SESSION_REFUSED", message);
   if (status === 404 && code === "NOT_FOUND" && error?.message === SESSION_NOT_FOUND_TEXT) return new ToolError("SESSION_NOT_FOUND", message);
-  if (code !== undefined && PASSED_THROUGH.has(code)) return new ToolError(code as ToolErrorCode, message, OWN_STEPS.get(`${code}:${message}`));
+  if (code !== undefined && PASSED_THROUGH.has(code)) return new ToolError(code as ToolErrorCode, message, OWN_STEPS.get(`${code}:${rovaraWords(message)}`));
   // A Rovara Code task that waits for answers is not busy running: the only way on is the answer tool, so waiting is not the next step.
   if (code !== undefined && BUSY.has(code) && message.includes("agentx_answer_task_questions")) return new ToolError("TASK_BUSY", message, "answer the questions with agentx_answer_task_questions");
   if (code !== undefined && BUSY.has(code)) return new ToolError("TASK_BUSY", message, busyStep);

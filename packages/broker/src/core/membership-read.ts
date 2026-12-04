@@ -7,7 +7,7 @@
 import { agentXError, type AgentXError } from "@agentx/contracts";
 
 /** The existing runtime-unavailable words (aws/broker-shared.ts AWS_TEMPORARY_MESSAGE), the words every retryable AWS failure already answers. */
-export const MEMBERSHIP_READ_FAILED_WORDS = "AgentX could not reach AWS just now; try again in a moment";
+export const MEMBERSHIP_READ_FAILED_WORDS = "Rovara could not reach AWS just now; try again in a moment";
 
 const failures = new WeakSet<object>();
 

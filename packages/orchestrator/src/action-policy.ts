@@ -305,7 +305,7 @@ export function evaluatePolicy(input: {
   // ordinary writes destructive (an edit that overwrites a field), so where AgentX can see the item
   // a call names, its own classes decide; the hint speaks only where AgentX cannot tell (spec 014 D1).
   if (input.facts !== undefined && input.facts.itemArguments === undefined && input.facts.hints?.destructiveHint === true) {
-    return { ...evaluation, settled: { outcome: "ask", source: "default", kind: "hint", reason: "the vendor marks this tool destructive and AgentX cannot tell what it changes" } };
+    return { ...evaluation, settled: { outcome: "ask", source: "default", kind: "hint", reason: "the vendor marks this tool destructive and Rovara cannot tell what it changes" } };
   }
   return evaluation;
 }

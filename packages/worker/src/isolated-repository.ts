@@ -105,12 +105,12 @@ async function applyOne(layout: CandidateLayout, name: string, expected: string 
   try {
     const directory = name === "HEAD" ? git : parent?.directory;
     const leaf = name === "HEAD" ? "HEAD" : parent?.leaf ?? "";
-    if (directory === undefined) throw agentXError("OPERATION_INTERRUPTED", `the repository's ${name} changed while AgentX was working on it`);
+    if (directory === undefined) throw agentXError("OPERATION_INTERRUPTED", `the repository's ${name} changed while Rovara was working on it`);
     lock = await lockIn(directory, leaf);
     const now = name === "HEAD"
       ? (await readFileIn(git, "HEAD", REF_FILE_BYTES))?.toString("utf8").replace(/\n$/u, "")
       : await currentValue(git, directory, leaf, name);
-    if (now !== expected) throw agentXError("OPERATION_INTERRUPTED", `the repository's ${name} changed while AgentX was working on it`);
+    if (now !== expected) throw agentXError("OPERATION_INTERRUPTED", `the repository's ${name} changed while Rovara was working on it`);
     await commitLock(lock, `${next}\n`);
   } finally {
     if (lock !== undefined) await releaseLock(lock);
@@ -147,7 +147,7 @@ async function deleteRef(layout: CandidateLayout, name: string, expected: string
     locks.push(packedLock);
     if (parent !== undefined) locks.push(await lockIn(parent.directory, parent.leaf));
     if ((await currentValue(git, parent?.directory, parent?.leaf ?? "", name)) !== expected) {
-      throw agentXError("OPERATION_INTERRUPTED", `the repository's ${name} changed while AgentX was working on it`);
+      throw agentXError("OPERATION_INTERRUPTED", `the repository's ${name} changed while Rovara was working on it`);
     }
     const packed = (await readFileIn(git, "packed-refs", PACKED_REFS_BYTES))?.toString("utf8");
     if (packed !== undefined) {
@@ -201,7 +201,7 @@ async function persistIndex(git: IsolatedGit, original: Buffer | undefined): Pro
     lock = await lockIn(directory, "index");
     const now = await readFileIn(directory, "index", INDEX_BYTES);
     if ((now === undefined) !== (original === undefined) || (now !== undefined && original !== undefined && !now.equals(original))) {
-      throw agentXError("OPERATION_INTERRUPTED", "the repository's index changed while AgentX was working on it");
+      throw agentXError("OPERATION_INTERRUPTED", "the repository's index changed while Rovara was working on it");
     }
     // Stamped as the worker's copy is, for the same reason: the entries were checked against that time.
     const stamp = await stat(git.workIndex);

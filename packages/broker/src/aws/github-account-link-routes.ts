@@ -44,7 +44,7 @@ export const LINK_TAKEN = "This GitHub account is already connected to another m
 export const LINK_HAS_ANOTHER = "You already have a GitHub account connected. Disconnect it first.";
 export const LINK_READ_UNAVAILABLE = "Your GitHub connection could not be read just now; try again.";
 export const UNLINK_UNAVAILABLE = "Your GitHub account could not be disconnected just now; try again.";
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 
 /** How long a state lives. */
 export const GITHUB_LINK_TTL_SECONDS = 600;

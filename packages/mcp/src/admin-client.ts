@@ -4,7 +4,7 @@
 import { CLI_PACKAGE_NAME } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import {
-  ADMIN_CHANGE_FAILED_PATTERN, ADMIN_CHANGE_UNEXPECTED_MESSAGE, AdminBindingsResponseSchema, AdminFailuresResponseSchema, AdminHealthResponseSchema, AdminMeResponseSchema, AdminProjectsResponseSchema,
+  ADMIN_CHANGE_FAILED_PATTERN, ADMIN_CHANGE_UNEXPECTED_MESSAGE, rovaraWords, AdminBindingsResponseSchema, AdminFailuresResponseSchema, AdminHealthResponseSchema, AdminMeResponseSchema, AdminProjectsResponseSchema,
   AdminChangeResponseWireSchema, AdminChangesResponseWireSchema, AdminUsageResponseSchema, AdminWorkspacesResponseSchema,
   type AdminBindingsResponse, type AdminChangeOutcome, type AdminChangeViewWire, type AdminChangesResponseWire,
   type ApplyAdminChangeRequest, type DeclineAdminChangeRequest, type ProposeAdminChangeRequest, type AdminFailuresResponse, type AdminHealthResponse, type AdminMeResponse, type AdminProjectsResponse,
@@ -100,7 +100,8 @@ function refusal(status: number, value: unknown, secret: string, pending?: Pendi
   if (code === "CONFIG_INVALID") return new ToolError("INVALID_REQUEST", message);
   if (pending === "apply" && code === "RUNTIME_UNAVAILABLE") {
     // 25e re-review: an unexpected error may have let the apply commit, and a failed handler ended the change.
-    if (message === ADMIN_CHANGE_UNEXPECTED_MESSAGE) return new ToolError("CONTROL_PLANE_UNAVAILABLE", message, APPLY_UNKNOWN_STEP);
+    // An older broker words it with the old product name.
+    if (rovaraWords(message) === ADMIN_CHANGE_UNEXPECTED_MESSAGE) return new ToolError("CONTROL_PLANE_UNAVAILABLE", message, APPLY_UNKNOWN_STEP);
     if (ADMIN_CHANGE_FAILED_PATTERN.test(message)) return new ToolError("CONTROL_PLANE_UNAVAILABLE", message, CHANGE_FAILED_STEP);
   }
   // Otherwise the broker answers RUNTIME_UNAVAILABLE only when nothing applied and the change is still pending.

@@ -170,7 +170,7 @@ describe("helpers", () => {
     expect(plain).not.toMatch(/<@|@AgentX|Slack/);
     expect(confirmationMessage(confirmation, SLACK_FORMAT)).toBe(confirmationMessage(confirmation, SLACK_FORMAT));
     expect(confirmationMessage(confirmation, SLACK_FORMAT)).toMatch(/^<@\+919876544821>, before I go ahead/);
-    expect(preparationFailedMessage("FAILED", undefined, PLAIN_FORMAT)).toBe("AgentX could not set up this conversation's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Message me again in this conversation to start fresh.");
-    expect(limitMessage({ limit: "MEMBER", maximum: 3, starterThreads: [] }, PLAIN_FORMAT)).toBe("You already have 3 AgentX workspaces, the most one person can have, so I can't start a new one. Send `close this workspace` in a conversation you no longer need, or ask an administrator to raise the limit.");
+    expect(preparationFailedMessage("FAILED", undefined, PLAIN_FORMAT)).toBe("Rovara could not set up this conversation's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Message me again in this conversation to start fresh.");
+    expect(limitMessage({ limit: "MEMBER", maximum: 3, starterThreads: [] }, PLAIN_FORMAT)).toBe("You already have 3 Rovara workspaces, the most one person can have, so I can't start a new one. Send `close this workspace` in a conversation you no longer need, or ask an administrator to raise the limit.");
   });
 });

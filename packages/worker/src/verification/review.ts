@@ -228,7 +228,7 @@ export async function runWorkflowFeedbackReview(input: {
       blockReason = "review was cancelled before it started";
     }
     if (status === "COMPLETE") {
-      input.onProgress?.("AgentX is independently reviewing the current PR feedback.");
+      input.onProgress?.("Rovara is independently reviewing the current PR feedback.");
       const inputs = bundles.map(({ ref, bundle }) => ({ ref, bundle }));
       const check = (answer: string | undefined): WorkflowFeedbackFinding[] | FeedbackReviewerOutputError => {
         try {

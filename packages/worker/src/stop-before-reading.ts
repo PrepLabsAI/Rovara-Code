@@ -52,6 +52,6 @@ export async function stopProgramsBeforeReading(rootPath: string, options: StopB
     });
   } catch (error) {
     log({ event: "read-step.stop-programs.failed", reason: redactText(error instanceof Error ? error.message : String(error)).slice(0, 300) });
-    throw agentXError("RUNTIME_UNAVAILABLE", `AgentX ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not ${step}`);
+    throw agentXError("RUNTIME_UNAVAILABLE", `Rovara ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not ${step}`);
   }
 }

@@ -52,7 +52,7 @@ it("membership adapters sanitize read failures before exposing them to a caller"
   const fail = async (): Promise<never> => { throw new Error(COMPANY_A.canary); };
   for (const reader of [companyMembershipFromStore({ get: fail }), companyMembershipFromDynamo({ send: fail }, "State")]) {
     // MEMBERSHIP-READ-FAILS-SAFE: a failed read is the retryable 503 with the existing words, never "no membership" and never the store's own words.
-    await expect(reader.companyOf(PERSON)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: "RUNTIME_UNAVAILABLE: AgentX could not reach AWS just now; try again in a moment" });
+    await expect(reader.companyOf(PERSON)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: "RUNTIME_UNAVAILABLE: Rovara could not reach AWS just now; try again in a moment" });
   }
 });
 

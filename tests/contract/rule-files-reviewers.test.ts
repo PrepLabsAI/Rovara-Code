@@ -346,7 +346,7 @@ describe("a base whose rule file cannot be verified stops the review with one fi
 
   it("the worker's reason and the owner's block reason are the fixed sentences", () => {
     expect(`CONFIG_INVALID: ${WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE}`).toBe(UNVERIFIED);
-    expect(WORKFLOW_BLOCK_REASONS.ruleFilesUnverified).toBe("AgentX couldn't verify the base rule files, so the review did not run. Retry the review, or close the task.");
+    expect(WORKFLOW_BLOCK_REASONS.ruleFilesUnverified).toBe("Rovara couldn't verify the base rule files, so the review did not run. Retry the review, or close the task.");
   });
 
   it("control: the same workspace with its base object left alone is reviewed", async () => {

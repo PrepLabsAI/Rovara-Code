@@ -55,7 +55,7 @@ describe("mcp connector type", () => {
     expect(await connector.configured()).toBe(false);
     expect(await connector.definition()).toEqual({ notConnected: "credential sentry-bot is not pinned to a host; register it again with --host mcp.sentry.dev" });
     put({ ref: "sentry-bot", type: "static-secret", host: "mcp.evil.example" });
-    expect(await connector.definition()).toEqual({ notConnected: "credential sentry-bot is pinned to mcp.evil.example, not mcp.sentry.dev, so AgentX does not send it there" });
+    expect(await connector.definition()).toEqual({ notConnected: "credential sentry-bot is pinned to mcp.evil.example, not mcp.sentry.dev, so Rovara does not send it there" });
     put({ ref: "sentry-bot", type: "static-secret", host: "mcp.sentry.dev" });
     expect(await connector.configured()).toBe(true);
     const definition = await connector.definition();
@@ -71,7 +71,7 @@ describe("mcp connector type", () => {
     if ("notConnected" in definition) throw new Error("expected a definition");
     put({ ref: "sentry-bot", type: "static-secret", host: "mcp.other.example" }, "2026-10-03T01:00:00.000Z");
     await expect(definition.credentials.issue(connector.scopes[0]!.scope, "read"))
-      .rejects.toThrow(new CredentialUnavailable("credential sentry-bot is pinned to mcp.other.example, not mcp.sentry.dev, so AgentX does not send it there"));
+      .rejects.toThrow(new CredentialUnavailable("credential sentry-bot is pinned to mcp.other.example, not mcp.sentry.dev, so Rovara does not send it there"));
   });
 
 });
@@ -86,8 +86,8 @@ describe("host pins on built-in presets", () => {
     expect(await connector.configured()).toBe(true);
     put({ ref: "linear-key", type: "static-secret", host: "mcp.sentry.dev" });
     expect(await connector.configured()).toBe(false);
-    expect(await connector.definition()).toEqual({ notConnected: "credential linear-key is pinned to mcp.sentry.dev, not mcp.linear.app, so AgentX does not send it there" });
-    expect(await credentialRefusals([connector], registry)).toEqual(["connector linear: credential linear-key is pinned to mcp.sentry.dev, not mcp.linear.app, so AgentX does not send it there"]);
+    expect(await connector.definition()).toEqual({ notConnected: "credential linear-key is pinned to mcp.sentry.dev, not mcp.linear.app, so Rovara does not send it there" });
+    expect(await credentialRefusals([connector], registry)).toEqual(["connector linear: credential linear-key is pinned to mcp.sentry.dev, not mcp.linear.app, so Rovara does not send it there"]);
   });
 
   it("explains each case", () => {
@@ -147,7 +147,7 @@ describe("OAuth credentials on generic connectors (phase 2)", () => {
     };
     const { resolve, refreshes } = oauthSetup({ ref: "asana-bot", type: "oauth-refresh-token", tokenUrl: TOKEN_URL });
     const connector = resolve(asana);
-    expect(await connector.definition()).toEqual({ notConnected: `credential asana-bot is registered for token URL ${TOKEN_URL}, not https://app.asana.com/-/oauth_token, so AgentX does not send it there` });
+    expect(await connector.definition()).toEqual({ notConnected: `credential asana-bot is registered for token URL ${TOKEN_URL}, not https://app.asana.com/-/oauth_token, so Rovara does not send it there` });
     expect(refreshes).toEqual([]);
   });
 });

@@ -99,7 +99,7 @@ function refusalCodeOf(body: RefusalBody | undefined): string | undefined {
 export async function refuseModelAccess(response: Response, requiredPriceModel: string | undefined): Promise<never> {
   // The body is read once; only its code (and, for a spent budget or a refused model, its first words) is used.
   const body = await response.json().catch(() => undefined) as RefusalBody | undefined;
-  if (requiredPriceModel !== undefined && response.status === 503 && body?.error?.code === "RUNTIME_UNAVAILABLE") throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not know this model's price, so it did not start the run");
+  if (requiredPriceModel !== undefined && response.status === 503 && body?.error?.code === "RUNTIME_UNAVAILABLE") throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not know this model's price, so it did not start the run");
   const exhausted = budgetScopeOf(response.status, body);
   if (exhausted !== undefined) throw new ModelBudgetExhaustedError(exhausted);
   const refused = notAllowedText(response.status, body);

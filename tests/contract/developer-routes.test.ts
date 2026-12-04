@@ -399,7 +399,7 @@ describe("checkProjectAccess, FR-018's first three checks (FR-013, FR-014, FR-04
   });
 
   it("answers PROJECT_NOT_FOUND for a project with no revision or an invalid name, without asking Slack", async () => {
-    expect(await refusal("nope")).toEqual({ code: "PROJECT_NOT_FOUND", message: "project `nope` doesn't exist in this AgentX" });
+    expect(await refusal("nope")).toEqual({ code: "PROJECT_NOT_FOUND", message: "project `nope` doesn't exist in this Rovara" });
     expect((await refusal("../PROJECT#solo")).code).toBe("PROJECT_NOT_FOUND");
     expect(channelMembers).not.toHaveBeenCalled();
   });

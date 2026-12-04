@@ -39,7 +39,7 @@ export const GENERAL_FAKES_IMAGE_ENVIRONMENT = "AGENTX_WORKER_IMAGE";
 /** Where the worker image keeps the helper's program (environments/base/Dockerfile builds the worker's dist). */
 export const GENERAL_FAKES_HELPER_ENTRY = "/opt/agentx/packages/worker/dist/general-fakes-helper.js";
 /** The one sentence every start failure gives: Docker's own words are never repeated. */
-export const GENERAL_FAKES_HOSTED_FAILURE_SENTENCE = "AgentX could not start the fake helper for this check round";
+export const GENERAL_FAKES_HOSTED_FAILURE_SENTENCE = "Rovara could not start the fake helper for this check round";
 /** How long past the round's budget the helper container lives on its own before it stops itself (shorter than the run network's 15 minute stale margin, so it is gone before the sweep would remove it). */
 export const GENERAL_FAKES_HELPER_GRACE_MS = 5 * 60_000;
 const NODE = "/usr/local/bin/node";

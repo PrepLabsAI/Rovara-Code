@@ -135,7 +135,7 @@ function boundedPayload(payload: unknown): unknown {
   const cut = cutLongStrings(payload);
   if (payloadBytes(cut) <= WORKER_EVENT_PAYLOAD_MAX_BYTES) return cut;
   const type = payload !== null && typeof payload === "object" && typeof (payload as { type?: unknown }).type === "string" ? (payload as { type: string }).type.slice(0, 80) : undefined;
-  return { ...(type === undefined ? {} : { type }), truncated: true, note: "This event was too large to keep, so AgentX dropped its details." };
+  return { ...(type === undefined ? {} : { type }), truncated: true, note: "This event was too large to keep, so Rovara dropped its details." };
 }
 
 function cutLongStrings(value: unknown): unknown {
@@ -143,7 +143,7 @@ function cutLongStrings(value: unknown): unknown {
     if (value.length <= EVENT_STRING_MAX_CHARS) return value;
     // Never split a surrogate pair.
     const end = /[\uD800-\uDBFF]/.test(value.charAt(EVENT_STRING_MAX_CHARS - 1)) ? EVENT_STRING_MAX_CHARS - 1 : EVENT_STRING_MAX_CHARS;
-    return `${value.slice(0, end)}… [AgentX cut ${value.length - end} more characters]`;
+    return `${value.slice(0, end)}… [Rovara cut ${value.length - end} more characters]`;
   }
   if (Array.isArray(value)) return value.map(cutLongStrings);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, cutLongStrings(child)]));

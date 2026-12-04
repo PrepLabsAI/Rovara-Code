@@ -2,7 +2,7 @@
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
-  CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, type PlanUnreadableCategory } from "@agentx/contracts";
@@ -78,7 +78,7 @@ const FINDINGS_SHOWN = 3;
 const REGRESSED_TEST_MAX = 100;
 /** Said after a failed feedback review or push: the pull request's merge is still tracked. */
 const STILL_WATCHING = "I'm still watching the pull request and will finish this task when it's merged.";
-const GENERIC_REASON = "Something went wrong on AgentX's side.";
+const GENERIC_REASON = "Something went wrong on Rovara's side.";
 /** Said once per reopening of a closed required pull request (D3) when which one is not known. */
 export const PULL_REQUEST_REOPENED = "The pull request was reopened, so I'm following it again.";
 
@@ -116,7 +116,7 @@ export function workflowModalCopy(workflow: Pick<WorkflowSnapshot, "path" | "rev
 
 /** Block reasons written for people, shown word for word; matched exactly, never by prefix. */
 const PLAIN_REASONS: ReadonlySet<string> = new Set([
-  WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_HISTORY_REWRITTEN_MESSAGE,
+  WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE,
   ...Object.values(WORKFLOW_BLOCK_REASONS),
 ]);
 
@@ -153,7 +153,7 @@ export function plainBlockReason(blockReason: string | undefined): string {
   const browserRunner = browserRunnerSentenceOf(blockReason);
   if (browserRunner !== undefined) return browserRunner;
   // The worker could not take a snapshot of the changed code: the reason is one of its fixed sentences (a phrase table, no Git text or path), so it is shown as it is.
-  if (isCandidateCaptureBlockReason(blockReason)) return slackText(blockReason);
+  if (isCandidateCaptureBlockReason(blockReason)) return slackText(rovaraWords(blockReason));
   const visible = visibleBlockReason(blockReason);
   if (visible !== undefined) return slackText(blockReasonSentence(visible));
   const reworded = REWORDED_REASONS.get(blockReason);
@@ -163,28 +163,30 @@ export function plainBlockReason(blockReason: string | undefined): string {
   if (stopped !== null) return `${STOPPED_STEP_NAME[stopped[1]!]!} was stopped before it finished. Choose Retry to run it again.`;
   if (/operation ended (failed|interrupted|cancelled)$/.test(blockReason)) return "The run stopped unexpectedly.";
   if (/ was invalid, incomplete, or stale$/.test(blockReason)) return "The result couldn't be trusted, so nothing moved forward.";
-  return PLAIN_REASONS.has(blockReason) ? slackText(blockReasonSentence(blockReason)) : GENERIC_REASON;
+  // A fixed sentence stored before "AgentX" became "Rovara" in it reads as it does now.
+  const now = rovaraWords(blockReason);
+  return PLAIN_REASONS.has(now) ? slackText(blockReasonSentence(now)) : GENERIC_REASON;
 }
 
 /** PLANREADMSG: an unreadable plan says why in a fixed category sentence (never the validator's words) and what to do. */
 function planUnreadableText(context: WorkflowMessageContext): string {
   const name = workflowDocumentName(context.workflow);
   const category = context.planUnreadableCategory;
-  const again = context.planUnreadableAutoRetried === true ? " AgentX tried once more by itself and got the same problem." : "";
-  if (category === undefined) return `AgentX couldn't read the ${name} it wrote.${again}`;
-  return `AgentX couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
+  const again = context.planUnreadableAutoRetried === true ? " It tried once more by itself and got the same problem." : "";
+  if (category === undefined) return `Rovara couldn't read the ${name} it wrote.${again}`;
+  return `Rovara couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
 }
 
 /** A review-only task's blocked verification, without advice to rerun checks it does not have. */
 const REVIEW_ONLY_VERIFY_REASONS: Record<string, string> = {
-  [WORKFLOW_BLOCK_REASONS.checksUnconfirmed]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.checkReportUnreadable]: "AgentX couldn't read its report on the final code.",
-  [WORKFLOW_BLOCK_REASONS.checkRunnerFailed]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.noChecksConfigured]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.noCheckResults]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.repositoriesIncomplete]: "AgentX couldn't find every repository in the final code.",
-  [WORKFLOW_BLOCK_REASONS.codeChangedAfterChecks]: "The code changed while AgentX was checking it.",
-  [WORKFLOW_BLOCK_REASONS.startUnrecorded]: "AgentX could not record where this change started.",
+  [WORKFLOW_BLOCK_REASONS.checksUnconfirmed]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.checkReportUnreadable]: "Rovara couldn't read its report on the final code.",
+  [WORKFLOW_BLOCK_REASONS.checkRunnerFailed]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.noChecksConfigured]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.noCheckResults]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.repositoriesIncomplete]: "Rovara couldn't find every repository in the final code.",
+  [WORKFLOW_BLOCK_REASONS.codeChangedAfterChecks]: "The code changed while Rovara was checking it.",
+  [WORKFLOW_BLOCK_REASONS.startUnrecorded]: "Rovara could not record where this change started.",
   [WORKFLOW_BLOCK_REASONS.startChanged]: "The code's starting point changed.",
 };
 
@@ -212,7 +214,7 @@ const PUBLISH_FAILURES: Record<string, string> = {
   worker_unavailable: "no worker was free to open it",
   timed_out: "it ran out of time",
 };
-const plainPublishFailure = (category: string) => PUBLISH_FAILURES[category] ?? "something went wrong on AgentX's side";
+const plainPublishFailure = (category: string) => PUBLISH_FAILURES[category] ?? "something went wrong on Rovara's side";
 
 /**
  * One line of free text from a reviewer or the model: on one line, redacted, cut short, escaped, and never a link: a
@@ -290,7 +292,7 @@ function planChecksLine(workflow: WorkflowSnapshot): string | undefined {
   const tail = project === "" ? "." : `; plus ${project}.`;
   // Room for ", and 8 more" when not every label fits.
   const reserve = ", and 8 more".length + tail.length;
-  let line = "Checks proposed by AgentX: ";
+  let line = "Checks proposed by Rovara: ";
   let listed = 0;
   for (const check of proposed) {
     const label = `${listed === 0 ? "" : ", "}${cleanLine(check.label, 80)}`;
@@ -430,7 +432,7 @@ export function structuredExtraLines(structured: NonNullable<WorkflowMessageCont
   const selfCheck = structured.selfCheckLines ?? [];
   const selfCheckLines = selfCheck.slice(0, CARD_SELF_CHECK_SHOWN).map((line) => `• ${cleanLine(line, CARD_SELF_CHECK_LINE_MAX)}`);
   const selfCheckMore = (taken: number) => (selfCheck.length > taken ? [`And ${plural(selfCheck.length - taken, "more plan check note")} on the task page.`] : []);
-  const selfCheckNotice = selfCheck.length === 0 ? [] : ["AgentX's plan check: read its result on the task page."];
+  const selfCheckNotice = selfCheck.length === 0 ? [] : ["Rovara's plan check: read its result on the task page."];
   // The decisions go first, but leave room for the first plan-check line (or its notice) and the first check line (or the notice).
   const firstSelfCheck = selfCheck.length === 0 ? 0 : cost([selfCheckLines[0]!, ...selfCheckMore(1)]);
   const reserveSelfCheck = selfCheck.length === 0 ? 0 : firstSelfCheck <= room ? firstSelfCheck : cost(selfCheckNotice);
@@ -476,14 +478,14 @@ function planReview(context: WorkflowMessageContext, exits: ReturnType<typeof ex
     if (answered.answered > 0) {
       const { document: approved, commentId, allOwners } = answered.approvedOn;
       const comments = `${allOwners ? "your " : ""}${plural(answered.total, "comment")}`;
-      const line = `AgentX replied to ${answered.answered === answered.total ? "" : `${answered.answered} of `}${comments} on the ${approved}.`;
+      const line = `Rovara replied to ${answered.answered === answered.total ? "" : `${answered.answered} of `}${comments} on the ${approved}.`;
       tail.push(context.taskPageUrl === undefined || commentId === undefined ? line : link(`${context.taskPageUrl}?doc=${approved.replace(" ", "-")}#comment-${commentId}`, line));
     }
-  } else if (answered !== undefined && answered.total > 0) tail.push(`AgentX answered ${answered.answered} of ${plural(answered.total, "comment")} from v${answered.fromVersion}.`);
+  } else if (answered !== undefined && answered.total > 0) tail.push(`Rovara answered ${answered.answered} of ${plural(answered.total, "comment")} from v${answered.fromVersion}.`);
   // The owner can always reach the plan: when the document could not be shown or linked, the task page is, and an
   // administrator is named only when no task page exists at all.
   const unlinked = context.taskPageUrl === undefined
-    ? `I couldn't link the full ${name}; ask an AgentX admin to check the task page.`
+    ? `I couldn't link the full ${name}; ask a Rovara admin to check the task page.`
     : `I couldn't show the plan summary here. ${link(context.taskPageUrl, "Open the task page to read the plan")}`;
   if (structured === undefined) {
     // A Markdown document: its first lines, and where the whole text reads.
@@ -494,7 +496,7 @@ function planReview(context: WorkflowMessageContext, exits: ReturnType<typeof ex
   }
   // FR-036: what Approve in Slack takes. A tiny plan (FR-037) is approved in Slack as it is, so its card is unchanged.
   const lead = structured.decisionCount > 0
-    ? [`Approve here uses AgentX's answers for ${plural(structured.decisionCount, "decision")} and includes the open comments (up to 25) from the task page.`]
+    ? [`Approve here uses Rovara's answers for ${plural(structured.decisionCount, "decision")} and includes the open comments (up to 25) from the task page.`]
     : structured.tiny ? [] : ["Approve here includes the open comments (up to 25) from the task page."];
   tail.unshift(...lead);
   tail.push(context.documentLink === undefined ? unlinked : link(context.documentLink.url, structured.tiny ? `Open the ${name}` : `Open the full ${name}`));
@@ -560,14 +562,14 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
     const requiredIds = new Set((workflow.checkPolicy?.required ?? []).map((check) => check.id));
     const notInstalledFor = (group: typeof broken) => [...new Set(group.filter((result) => result.programNotFound === true)
       .flatMap((result) => checks.filter((check) => check.id === result.checkId).map((check) => cleanLine(check.command.executable, 80))))]
-      .map((program) => ` ${program} is not installed on the AgentX worker.`).join("");
+      .map((program) => ` ${program} is not installed on the Rovara worker.`).join("");
     const brokenRequired = broken.filter((result) => requiredIds.has(result.checkId));
     const brokenOther = broken.filter((result) => !requiredIds.has(result.checkId));
     const requiredNote = brokenRequired.length === 0 ? ""
       : `${brokenRequired.map((result) => `${labelOf(result)} is a project check and couldn't run; ask a project admin to fix it, or close the task.`).join(" ")}${notInstalledFor(brokenRequired)}`;
     const brokenLabels = brokenOther.map(labelOf).join(", ");
     const unstartedNote = unstarted.length === 0 ? ""
-      : `${unstarted.map(labelOf).join(", ")} couldn't start on the AgentX worker this time. Choose checks and retry to run ${unstarted.length === 1 ? "it" : "them"} again, or close the task.`;
+      : `${unstarted.map(labelOf).join(", ")} couldn't start on the Rovara worker this time. Choose checks and retry to run ${unstarted.length === 1 ? "it" : "them"} again, or close the task.`;
     if (real.length === 0) {
       const optional = brokenOther.length === 0 ? ""
         : `These checks couldn't run because the check itself is broken: ${brokenLabels}.${notInstalledFor(brokenOther)} Untick them with Choose checks and retry, or close the task.`;
@@ -584,7 +586,7 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
     return { text: `${what} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
   }
   // Rewritten history can't be checked again: a new task is the way on.
-  if (workflow.blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {
+  if (rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {
     return { text: `The code is written, but I couldn't run the checks. ${plainBlockReason(workflow.blockReason)}`, buttons: [exits.close] };
   }
   if (workflow.e2e?.required === true && workflow.e2e.currentRoundId !== undefined
@@ -607,7 +609,7 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   }
   // Review only: no check runs, so the way on is coding again, or a check the owner chooses when the project has one.
   if (workflowIsReviewOnly(workflow.checkPolicy)) {
-    const reason = REVIEW_ONLY_VERIFY_REASONS[workflow.blockReason ?? ""] ?? plainBlockReason(workflow.blockReason);
+    const reason = REVIEW_ONLY_VERIFY_REASONS[rovaraWords(workflow.blockReason) ?? ""] ?? plainBlockReason(workflow.blockReason);
     return { text: `The code is written, but I couldn't pass it to review. ${reason} Send it back to coding, or close the task.`,
       buttons: [...exits.sendBack(), ...exits.retryChecks(), exits.close] };
   }
@@ -702,7 +704,7 @@ const PULL_REQUEST_UPDATE_CAUSES: Record<string, { cause: string; then: string }
 /** The approved fix could not be pushed to the pull requests: which, and why, when AgentX knows. */
 function pullRequestUpdateFailed(workflow: WorkflowSnapshot): string {
   const failure = workflow.pullRequestUpdateFailure;
-  if (failure?.cause === "WORKER_OUTDATED") return `I couldn't push the fix because this AgentX worker is out of date. Ask an admin to run agentx upgrade. ${STILL_WATCHING}`;
+  if (failure?.cause === "WORKER_OUTDATED") return `I couldn't push the fix because this Rovara worker is out of date. Ask an admin to run agentx upgrade. ${STILL_WATCHING}`;
   const failed = (workflow.pullRequests ?? []).filter((pullRequest) => failure?.numbers.includes(pullRequest.number) === true);
   if (failed.length === 0) return `${plainBlockReason(workflow.blockReason)} ${STILL_WATCHING}`;
   const cause = failure?.cause === undefined ? undefined : PULL_REQUEST_UPDATE_CAUSES[failure.cause];
@@ -838,7 +840,7 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
       : stoppedByOwner(workflow.blockReason) ? plainBlockReason(workflow.blockReason)
       : `Coding stopped before it finished. ${plainBlockReason(workflow.blockReason)}`,
       // Rewritten history can't be coded on again: a new task is the way on.
-      buttons: workflow.blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE ? [exits.close] : [exits.button("agentx_workflow_retry_implementation", "Retry coding"), exits.close] };
+      buttons: rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE ? [exits.close] : [exits.button("agentx_workflow_retry_implementation", "Retry coding"), exits.close] };
     case "VERIFY/RUNNING": return plain(`Running the selected checks${checksRunBefore(workflow) ? " again" : ""} on the current code. No code is being changed.`);
     case "VERIFY/BLOCKED": return withAutoFix(context, verifyBlocked(context, exits));
     case "REVIEW/WAITING": return plain(`${allPassed} Starting the code and security reviews.`);

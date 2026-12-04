@@ -1,6 +1,8 @@
 // Setup and test health SH18: the Testing view (rows from the task's selected checks, the classifier's result) and the `## Testing` section of a pull request: fixed words, redacted and inert text, the shrink
 // levels that never drop the result or a blocked, failed, not-run or already-failing row, and the description with the view absent being exactly what it was.
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { shellCommandCodeSpanText, shellCommandText } from "@agentx/contracts";
 import {
   EvidencePackSchema, TESTING_REASON_TEXT, TestingViewSchema, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, wholeTaskSpendUsd,
   type AutoFixBudget, type TestingView, type WorkflowSnapshot,
@@ -164,7 +166,7 @@ describe("the whole description with the view", () => {
 describe("a check's command in the table is shown as written, once escaped", () => {
   const AWKWARD = policy(["lint", "Lint & types", "sh", ["-c", "npm run lint && npm test < in.txt | tee out `id`"]]);
   const cellsOf = (text: string): string[] => text.split("\n").filter((line) => line.startsWith("| Lint")).map((line) => line.trim());
-  const expectedRow = "| Lint &amp; types | `sh -c npm run lint && npm test < in.txt ¦ tee out 'id'` | ✅ passed |";
+  const expectedRow = "| Lint &amp; types | `sh -c 'npm run lint && npm test < in.txt ¦ tee out '\\''id'\\'''` | ✅ passed |";
 
   it("without a Testing view (the rows come from the selected checks): && stays &&, the label's & is one entity, and nothing is escaped twice", () => {
     const text = rovaraStatusLines(workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), {}, () => [], 22_000).join("\n");
@@ -176,6 +178,16 @@ describe("a check's command in the table is shown as written, once escaped", () 
   it("with a Testing view the same row is printed, so the two routes read alike", () => {
     const text = testingTableLines(view({ workflow: workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), evidence: pack([{ checkId: "lint", kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
     expect(cellsOf(text)).toEqual([expectedRow]);
+  });
+
+  it("a backtick in a shown command is written before the quoting, so the line still reads back in a shell as the same program and arguments", () => {
+    const text = rovaraStatusLines(workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), {}, () => [], 22_000).join("\n");
+    const shown = /`([^`]*)`/u.exec(cellsOf(text)[0]!)![1]!;
+    // The pipe is shown as a broken bar in a table cell and the backtick as an apostrophe; the line itself is valid shell, with balanced quotes.
+    const read = (line: string): string[] => execFileSync("bash", ["-c", `set -- ${line}; for a; do printf '%s\\0' "$a"; done`], { encoding: "utf8" }).split("\0").slice(0, -1);
+    expect(read(shown)).toEqual(["sh", "-c", "npm run lint && npm test < in.txt ¦ tee out 'id'"]);
+    expect(shellCommandCodeSpanText({ executable: "echo", args: ["`x`", "a b"] })).toBe("echo ''\\''x'\\''' 'a b'");
+    expect(shellCommandCodeSpanText({ executable: "echo", args: ["plain", "it's"] })).toBe(shellCommandText({ executable: "echo", args: ["plain", "it's"] }));
   });
 
   it("a command cannot break out of its code span or the table, or write a comment or tag of its own", () => {

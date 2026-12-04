@@ -81,7 +81,7 @@ async function candidateConfigValues(layout: CandidateLayout, scratch: string, g
     const key = newline < 0 ? record : record.slice(0, newline);
     // Files this setting ignores would be staged into the candidate's tree and published, and the worker does not read the file it names.
     if (key === "core.excludesfile" && (newline < 0 || record.slice(newline + 1) !== "")) {
-      throw agentXError("CONFIG_INVALID", "the repository's Git config sets core.excludesFile, which AgentX does not honour when it captures your files, so files it ignores would be included. " +
+      throw agentXError("CONFIG_INVALID", "the repository's Git config sets core.excludesFile, which Rovara does not honour when it captures your files, so files it ignores would be included. " +
         "Unset it (git config --unset core.excludesFile) and put the patterns in .gitignore or .git/info/exclude.");
     }
     if (!KEPT_CONFIG_KEYS.has(key)) continue;
@@ -300,7 +300,7 @@ async function ignoredAmong(git: IsolatedGit, index: IndexKind, paths: readonly 
   const asked = (path: string): string => (path.startsWith(":") ? `./${path}` : path);
   const stdout = await git.text(["check-ignore", ...extra, "--stdin", "-z"], { index, maxBuffer: 1024 * 1024, input: paths.map((path) => `${asked(path)}\0`).join("") }).catch((error: unknown) => {
     if ((error as { code?: unknown }).code === 1) return "";
-    throw new Error("AgentX could not tell which hidden paths Git already ignores in the repository", { cause: error });
+    throw new Error("Rovara could not tell which hidden paths Git already ignores in the repository", { cause: error });
   });
   const answered = new Set(stdout.split("\0").filter((path) => path !== ""));
   return new Set(paths.filter((path) => answered.has(asked(path))));
@@ -412,7 +412,7 @@ export async function addWorkTree(git: IsolatedGit, index: IndexKind, gitlinks: 
   for (const path of gitlinks) {
     const stat = await lstat(join(git.layout.workTree, path)).catch(() => undefined);
     if (stat === undefined || !stat.isDirectory()) {
-      throw agentXError("CONFIG_INVALID", `the repository has a submodule at ${path} that is no longer a directory. AgentX tasks do not yet support changes to a project's submodules.`);
+      throw agentXError("CONFIG_INVALID", `the repository has a submodule at ${path} that is no longer a directory. Rovara tasks do not yet support changes to a project's submodules.`);
     }
   }
   const { pathspecs: hidden, restore } = await hiddenPlan(git, index);

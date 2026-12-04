@@ -70,7 +70,7 @@ export const PlanSelfCheckRecordSchema = z.object({
 export type PlanSelfCheckRecord = z.infer<typeof PlanSelfCheckRecordSchema>;
 
 /** What a reader says when a document has no usable record: never "no problems". */
-export const NOT_CHECKED_SENTENCE = "Not checked by AgentX's plan check.";
+export const NOT_CHECKED_SENTENCE = "Not checked by Rovara's plan check.";
 
 /** What the owner sees of a stored record: whether the rules ran, the fixed sentences to show (most serious first), and what the dry run found per check. */
 export interface PlanSelfCheckView {
@@ -165,7 +165,7 @@ export function planRevisionPrompt(findings: readonly PlanQualityFinding[]): str
   const lines = findings.slice(0, PROMPT_FINDINGS_MAX).map((finding) => `- ${finding.plannerLine}`);
   const more = findings.length > PROMPT_FINDINGS_MAX ? [`- and ${findings.length - PROMPT_FINDINGS_MAX} more problems of the same kinds`] : [];
   return [
-    "Your last coding plan could be read, but AgentX checked it before showing it to the owner and found problems. The IDs below are from your plan:",
+    "Your last coding plan could be read, but Rovara checked it before showing it to the owner and found problems. The IDs below are from your plan:",
     ...lines, ...more,
     "Fix each problem and return the complete coding plan again, ending with the same fenced block as before. Do not edit files.",
   ].join("\n");

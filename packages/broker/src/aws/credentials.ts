@@ -70,7 +70,7 @@ export function secretsManagerSource(
         const errorName = error instanceof Error ? error.name : undefined;
         if (errorName === "ResourceNotFoundException") return undefined;
         if (errorName === "AccessDeniedException") {
-          throw new CredentialUnavailable(`AgentX cannot read secret ${name}; connector secrets must be named ${connectorSecretPrefix}<name> in this account and region, or its KMS key does not allow the AgentX broker`);
+          throw new CredentialUnavailable(`Rovara cannot read secret ${name}; connector secrets must be named ${connectorSecretPrefix}<name> in this account and region, or its KMS key does not allow the Rovara broker`);
         }
         // These name a permanent problem with the secret itself (its ciphertext, its KMS key or
         // its deletion state), never a transient AWS fault, so a retry would never help.
@@ -207,7 +207,7 @@ export function hostPinProblem(ref: string, recordHost: string | undefined, pin:
   if (recordHost === undefined) {
     return pin.required ? `credential ${ref} is not pinned to a host; register it again with --host ${pin.host}` : undefined;
   }
-  return recordHost === pin.host ? undefined : `credential ${ref} is pinned to ${recordHost}, not ${pin.host}, so AgentX does not send it there`;
+  return recordHost === pin.host ? undefined : `credential ${ref} is pinned to ${recordHost}, not ${pin.host}, so Rovara does not send it there`;
 }
 
 /**
@@ -216,7 +216,7 @@ export function hostPinProblem(ref: string, recordHost: string | undefined, pin:
  */
 export function tokenUrlProblem(ref: string, recordTokenUrl: string | undefined, typeEndpoint: URL | undefined): string | undefined {
   if (recordTokenUrl === undefined || typeEndpoint === undefined) return undefined;
-  return new URL(recordTokenUrl).href === typeEndpoint.href ? undefined : `credential ${ref} is registered for token URL ${recordTokenUrl}, not ${typeEndpoint.href}, so AgentX does not send it there`;
+  return new URL(recordTokenUrl).href === typeEndpoint.href ? undefined : `credential ${ref} is registered for token URL ${recordTokenUrl}, not ${typeEndpoint.href}, so Rovara does not send it there`;
 }
 
 /**

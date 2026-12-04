@@ -48,7 +48,7 @@ async function ensurePrivateDirectory(path: string, uid: number | undefined): Pr
     await rm(path, { force: true });
   } else if (found !== undefined) {
     if (uid !== undefined && found.uid !== uid) {
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX did not start the task container: ${path} in the workspace is not owned by the worker, so it cannot be kept from the task`);
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara did not start the task container: ${path} in the workspace is not owned by the worker, so it cannot be kept from the task`);
     }
     if ((found.mode & 0o777) !== 0o700) await chmod(path, 0o700);
     return;

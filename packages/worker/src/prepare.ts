@@ -708,12 +708,12 @@ async function resetCheckHistory(rootPath: string, readiness: readonly ProjectCo
       await rm(resolve(rootPath, CHECK_HISTORY_PATH), { recursive: true, force: true });
     } catch (removalError) {
       throw new Error(redactText(
-        `AgentX could neither write nor remove the workspace's check history (${CHECK_HISTORY_PATH}): ${errorMessage(removalError)}`,
+        `Rovara could neither write nor remove the workspace's check history (${CHECK_HISTORY_PATH}): ${errorMessage(removalError)}`,
       ), { cause: removalError });
     }
     try {
       onDiagnostic(redactText(
-        `AgentX could not write the workspace's check history, so it removed it; the next task's checks start without earlier results: ${errorMessage(error)}`,
+        `Rovara could not write the workspace's check history, so it removed it; the next task's checks start without earlier results: ${errorMessage(error)}`,
       ));
     } catch { /* Reporting must not fail preparation. */ }
   }

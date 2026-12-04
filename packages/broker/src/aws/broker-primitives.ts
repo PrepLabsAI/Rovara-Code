@@ -404,7 +404,7 @@ export async function requirePullRequest(
   number: number,
 ): Promise<PullRequestRecord> {
   const record = await getItem<PullRequestRecord>(dependencies, pullRequestKey(workspaceId, repository, number));
-  if (!record) throw agentXError("NOT_FOUND", "AgentX pull request record not found");
+  if (!record) throw agentXError("NOT_FOUND", "Rovara pull request record not found");
   return record;
 }
 
@@ -422,7 +422,7 @@ export async function adoptLegacyPullRequest(
   repositoryUrl: string,
   remote: Awaited<ReturnType<GitHubAppCredentialProvider["getPullRequest"]>>,
 ): Promise<PullRequestRecord> {
-  if (!WORKING_BRANCH_PATTERN.test(remote.headBranch)) throw agentXError("NOT_FOUND", "pull request is not owned by this AgentX workspace");
+  if (!WORKING_BRANCH_PATTERN.test(remote.headBranch)) throw agentXError("NOT_FOUND", "pull request is not owned by this Rovara workspace");
   // W-BRANCH: the branch no longer holds the operation's id, so the operation is found by the branch it STORED (`publication.headBranch`), among this workspace's own operations.
   const operation = await publicationOperationOfBranch(dependencies, workspaceId, remote.headBranch);
   if (
@@ -430,7 +430,7 @@ export async function adoptLegacyPullRequest(
     operation.publication.repository !== repository || operation.publication.repositoryUrl !== repositoryUrl ||
     operation.publication.headBranch !== remote.headBranch || operation.publication.baseBranch !== remote.baseBranch
   ) {
-    throw agentXError("NOT_FOUND", "pull request is not backed by a successful AgentX publication");
+    throw agentXError("NOT_FOUND", "pull request is not backed by a successful Rovara publication");
   }
   const record: PullRequestRecord = {
     ...pullRequestKey(workspaceId, repository, remote.number),

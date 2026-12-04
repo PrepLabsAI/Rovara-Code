@@ -262,7 +262,7 @@ describe("the reply of a turn that posted a confirmation", () => {
     expect(confirmationsPosted).toHaveLength(1);
     expect(posts[0]).toBe("Working on it now. I'll post the result in this thread when it's done.");
     expect(posts).toHaveLength(2);
-    expect(posts[1]).toContain("AgentX could not complete the request");
+    expect(posts[1]).toContain("Rovara could not complete the request");
   });
 });
 

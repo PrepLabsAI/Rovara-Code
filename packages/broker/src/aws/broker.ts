@@ -205,7 +205,7 @@ function adminChangeHandlers(dependencies: AwsBrokerDependencies): AdminChangeHa
       return registerProject(dependencies, identity, { definition, runtimeBinding, preflight: false });
     },
     registerCredential: async (identity, registration) => {
-      if (!dependencies.credentialRegistry) throw agentXError("RUNTIME_UNAVAILABLE", "connector credentials are not configured in this deployment; ask whoever deploys AgentX to set them up");
+      if (!dependencies.credentialRegistry) throw agentXError("RUNTIME_UNAVAILABLE", "connector credentials are not configured in this deployment; ask whoever deploys Rovara to set them up");
       return dependencies.credentialRegistry.register(identity, registration);
     },
     cancelWorkspaceTask: async (identity, workspaceId) => cancelWorkspaceTask(dependencies, identity, workspaceId),
@@ -874,7 +874,7 @@ function corePressRefusalMessage(error: AgentXError): string | undefined {
   if (error.code === "FORBIDDEN") return SLACK_STOP_NOT_OWNER_WORDS;
   if (error.code === "TASK_NOT_FOUND") return "This task can't be changed from Slack. Continue it where it was started, or start a new request.";
   if (error.code === "NOT_FOUND" && error.message.includes(NOT_ON_THE_CORE_YET)) return "This action is not available on this install yet.";
-  if (error.code === "WORKSPACE_BUSY" || error.code === "TASK_BUSY") return "AgentX is still working on the previous step. Try again when it posts.";
+  if (error.code === "WORKSPACE_BUSY" || error.code === "TASK_BUSY") return "Rovara is still working on the previous step. Try again when it posts.";
   if (error.code === "CONFIG_INVALID" || error.code === "IDEMPOTENCY_CONFLICT") return WORKFLOW_BUTTON_OUT_OF_DATE;
   return undefined;
 }
@@ -1201,11 +1201,11 @@ function withoutDeploymentAttribution(dependencies: GitHubMcpDependencies): Omit
 }
 
 function attributionText(identity: AuthenticatedIdentity, connector: Pick<ResolvedConnector, "attribution">): string | undefined {
-  if (connector.attribution && identity.channel) return `Requested by ${inertName(identity.channel.developer.name)} via AgentX · ${identity.channel.ref.channel}`;
+  if (connector.attribution && identity.channel) return `Requested by ${inertName(identity.channel.developer.name)} via Rovara · ${identity.channel.ref.channel}`;
   if (!connector.attribution || !identity.slack) return undefined;
   const name = identity.slack.requesterName;
   const who = inertName(name ?? `Slack member ${identity.slack.requester.userId}`);
-  return `Requested by ${who} via AgentX · ${slackThreadUrl(identity.slack.thread)}`;
+  return `Requested by ${who} via Rovara · ${slackThreadUrl(identity.slack.thread)}`;
 }
 
 function gitHubContext(identity: AuthenticatedIdentity, workspace: WorkspaceInstance, project: RegisteredProjectRecord, github: GitHubConnector, repository: GitHubRepository) {
@@ -1251,7 +1251,7 @@ const TAKEOVER_REASON_MAX = 500;
 
 /** #1650: the caller's company, from their live membership. No membership reader, or no named company, is refused: there is no layout without a company to fall back to. */
 async function githubCallerCompany(dependencies: AwsBrokerDependencies, personId: string, budget: ReturnType<typeof boundedCompanyReads>): Promise<OrgId> {
-  if (personId === "") throw agentXError("AUTH_REQUIRED", "your AgentX sign-in has ended; run agentx login <url> again");
+  if (personId === "") throw agentXError("AUTH_REQUIRED", "your Rovara sign-in has ended; run agentx login <url> again");
   if (dependencies.companies === undefined) throw noCompanyRefusal();
   return requireNamedCompany(await budget.read(() => resolveCompany(dependencies.companies, personId)));
 }
@@ -4503,10 +4503,10 @@ async function loadVerifiedLifecyclePullRequest(
   );
   if (record.repositoryUrl !== repository.url) throw agentXError("FORBIDDEN", "pull request repository is outside this project revision");
   if (remote.headBranch !== record.headBranch || remote.baseBranch !== record.baseBranch) {
-    throw agentXError("STALE_FENCE", "pull request branch identity changed outside AgentX");
+    throw agentXError("STALE_FENCE", "pull request branch identity changed outside Rovara");
   }
   if (remote.headCommit !== record.expectedHeadCommit) {
-    throw agentXError("STALE_FENCE", "pull request head changed outside AgentX; reconcile it before retrying");
+    throw agentXError("STALE_FENCE", "pull request head changed outside Rovara; reconcile it before retrying");
   }
   return { project, settingsRevision, repository, remote, record };
 }
@@ -4522,7 +4522,7 @@ async function executeMetadataPullRequestLifecycle(
   extra: ExtraItems,
 ): Promise<{ operation: Operation; duplicate: false }> {
   if (request.action === "edit" && remote.state === "merged") {
-    throw agentXError("CONFIG_INVALID", "merged pull request metadata is immutable through AgentX");
+    throw agentXError("CONFIG_INVALID", "merged pull request metadata is immutable through Rovara");
   }
   if (request.action === "close" && remote.state !== "open") {
     throw agentXError("CONFIG_INVALID", "only an open pull request can be closed");

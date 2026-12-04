@@ -70,7 +70,7 @@ export const HANDOVER_UNFINISHED = "the person was removed but the hand-over did
 export const LIST_QUERY = "the list takes an optional cursor this list gave and a limit from 1 to 100";
 export const TOO_MUCH_WORK = "This person has too much work to show in one preview. Hand some of it over first.";
 export const MEMBERS_UNAVAILABLE = "the company's members could not be read or changed just now; try again";
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 const REQUEST_INVALID = "the request is not valid";
 
 /** Total bounds for one preview: rows read per index, open tasks looked at, and the members one page names. */

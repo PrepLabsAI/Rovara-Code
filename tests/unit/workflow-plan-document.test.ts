@@ -8,7 +8,7 @@ import {
 } from "@agentx/contracts";
 import { planAnswer, planDocument, type RawChecksInput } from "../support/plan-documents.js";
 
-const UNREADABLE = "AgentX could not read the proposed checks";
+const UNREADABLE = "Rovara could not read the proposed checks";
 const required: WorkflowCheck[] = [
   { id: "required-1", label: "npm test", command: { cwd: "workspace/payments", executable: "npm", args: ["test"], timeoutSeconds: 120 } },
 ];
@@ -469,7 +469,7 @@ describe("planDocumentMarkdown", () => {
       - **2** A payment is never charged twice.
       ## Decisions
       - **d1** (on claim 1) How many times should a payment be retried?
-        - Three times: Most timeouts clear by the third try. (AgentX recommends this)
+        - Three times: Most timeouts clear by the third try. (Rovara recommends this)
         - Five times: Customers wait longer before seeing a failure.
       ## Not changing
       - The refund flow stays as it is.
@@ -482,7 +482,7 @@ describe("planDocumentMarkdown", () => {
   it("names the kind and adds the answered sentence only when asked", () => {
     expect(markdown(planDocument(), { kind: "requirements" }).split("\n")[0]).toBe("# Requirements v2 (sha256 abcdef012345): Retry failed payments");
     expect(markdown(planDocument(), { kind: "plan" }).split("\n")[0]).toMatch(/^# Coding plan v2 /);
-    const sentence = "The owner approved AgentX's recommended answer to every decision; treat each as decided.";
+    const sentence = "The owner approved Rovara's recommended answer to every decision; treat each as decided.";
     expect(markdown(planDocument())).not.toContain(sentence);
     expect(markdown(planDocument(), { answers: "recommended" })).toContain(`## Decisions\n${sentence}\n- **d1**`);
   });
@@ -593,10 +593,10 @@ describe("planDocumentMarkdown with the owner's answers and comments", () => {
   const markdown = (owner: "recommended" | PlanOwnerAnswers | undefined) =>
     planDocumentMarkdown(plan, { kind: "plan", version: 2, sha256, ...(owner === undefined ? {} : { answers: owner }) });
 
-  it("Owner chose: Above (AgentX recommended: Below) sits under its claim", () => {
+  it("Owner chose: Above (Rovara recommended: Below) sits under its claim", () => {
     const text = markdown(answers());
-    expect(text).toContain("  - **2.1** It is placed near the button.\n    - Owner chose: Above (AgentX recommended: Below)\n");
-    expect(text).toContain("- **1** Payments that fail with a timeout are retried.\n  - Owner chose: Three times (AgentX's recommendation)\n");
+    expect(text).toContain("  - **2.1** It is placed near the button.\n    - Owner chose: Above (Rovara recommended: Below)\n");
+    expect(text).toContain("- **1** Payments that fail with a timeout are retried.\n  - Owner chose: Three times (Rovara's recommendation)\n");
     expect(text).toContain("## Decisions\nThe owner's answers are binding and override the plan text where they differ.\n");
     expect(text).not.toContain("## Comments the owner included");
   });
@@ -635,8 +635,8 @@ describe("planDocumentMarkdown with the owner's answers and comments", () => {
 
   it("recommended answers are unchanged byte for byte", () => {
     // Pinned from the output before owner answers existed.
-    expect(markdown("recommended")).toBe("# Coding plan v2 (sha256 abcdef012345): Retry failed payments\n## Why\n> Failed payments are dropped without a retry. (from Priya)\n## Claims\n- **1** Payments that fail with a timeout are retried.\n- **2** The retry banner sits on the page.\n  - **2.1** It is placed near the button.\n## Decisions\nThe owner approved AgentX's recommended answer to every decision; treat each as decided.\n- **d1** (on claim 2.1) Where does the banner go?\n  - Above: Seen first.\n  - Below: Less in the way. (AgentX recommends this)\n- **d2** (on claim 1) Retry how often?\n  - Three times: Most clear. (AgentX recommends this)\n  - Five times: Slower.\n## Not changing\n- The refund flow stays as it is.\n## Risks\n- A slow gateway could keep a retry open for a long time.\n");
-    expect(markdown("recommended")).toContain("## Decisions\nThe owner approved AgentX's recommended answer to every decision; treat each as decided.\n- **d1**");
+    expect(markdown("recommended")).toBe("# Coding plan v2 (sha256 abcdef012345): Retry failed payments\n## Why\n> Failed payments are dropped without a retry. (from Priya)\n## Claims\n- **1** Payments that fail with a timeout are retried.\n- **2** The retry banner sits on the page.\n  - **2.1** It is placed near the button.\n## Decisions\nThe owner approved Rovara's recommended answer to every decision; treat each as decided.\n- **d1** (on claim 2.1) Where does the banner go?\n  - Above: Seen first.\n  - Below: Less in the way. (Rovara recommends this)\n- **d2** (on claim 1) Retry how often?\n  - Three times: Most clear. (Rovara recommends this)\n  - Five times: Slower.\n## Not changing\n- The refund flow stays as it is.\n## Risks\n- A slow gateway could keep a retry open for a long time.\n");
+    expect(markdown("recommended")).toContain("## Decisions\nThe owner approved Rovara's recommended answer to every decision; treat each as decided.\n- **d1**");
     expect(markdown("recommended")).not.toContain("Owner chose");
     expect(markdown(undefined)).not.toContain("Owner chose");
   });
@@ -724,8 +724,8 @@ describe("the plan's e2e intent versions", () => {
   it("keeps the v1 portable intent's markdown and canonical bytes exactly as before", () => {
     const plan = { ...planDocument(), e2e: v1 };
     expect(parsePlanDocument(planAnswer(plan), { kind: "plan" })).toEqual({ ok: true, plan });
-    // Hashes computed from the code before the v2 intent existed; a v1 plan must keep its approval digest.
-    expect(sha(render(v1))).toBe("65a2f6091da61b4e9e96545f9a4c6c740c2b438d5d3bb6f09cd731d67e881962");
+    // Hashes computed from the code before the v2 intent existed; a v1 plan must keep its approval digest (the canonical-bytes hash below). The markdown hash was recomputed when the recommended-answer lines began saying Rovara instead of the old product name.
+    expect(sha(render(v1))).toBe("143e449f8723d301048f3061b1c47e24e934ced0861c5ff578051e7762180765");
     expect(sha(canonicalPlanJson(plan))).toBe("2297ad85d703e5d3a1987bffe3eae3346e62d06634fd8c6744d5e1fe07f2df2c");
     expect(render(v1)).not.toContain("Application runtime references");
   });

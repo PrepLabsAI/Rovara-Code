@@ -46,7 +46,7 @@ describe("retries in the task event view", () => {
 
   it("drops hostile or out-of-range numbers", () => {
     const view = taskEvent(stored("progress", { type: "auto_retry_start", attempt: "1; rm -rf /", maxAttempts: 1e9, delayMs: -5 }, 76));
-    expect(view).toEqual({ at, kind: "progress", text: "AgentX is retrying the model call." });
+    expect(view).toEqual({ at, kind: "progress", text: "Rovara is retrying the model call." });
   });
 
 });
@@ -95,7 +95,7 @@ describe("the worker's sanitized model-call and heartbeat progress", () => {
   });
 
   it("renders a retry, a deadline and a stall", () => {
-    expect(taskEvent(stored("progress", { modelCall: { outcome: "retrying", attempt: 1, maxAttempts: 3, delayMs: 4000 } }))?.text).toBe("AgentX is retrying the model call (attempt 1 of 3) in 4 s.");
+    expect(taskEvent(stored("progress", { modelCall: { outcome: "retrying", attempt: 1, maxAttempts: 3, delayMs: 4000 } }))?.text).toBe("Rovara is retrying the model call (attempt 1 of 3) in 4 s.");
     const deadline = taskEvent(stored("progress", { modelCall: { outcome: "deadline", attempt: 2, maxAttempts: 3, durationMs: 1_500_000 } }));
     expect(deadline).toEqual({ at, kind: "error", text: "Planning stopped: the model did not finish in time (attempt 2 of 3), after 25m0s. Retry planning." });
     expect(taskEvent(stored("progress", { modelCall: { outcome: "stalled", attempt: 1, durationMs: 240_000 } }))?.text).toBe("Planning stopped: the model sent nothing for too long (attempt 1), after 4m0s. Retry planning.");

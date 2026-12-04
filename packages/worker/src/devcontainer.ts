@@ -53,7 +53,7 @@ const KILL_EXEC_TIMEOUT_MS = 10_000;
 const CLIENT_TIMEOUT_MARGIN_MS = 10_000;
 /** What a container without bash says when an exec asks for it (Docker, then Podman/crun) (#174). */
 const NO_BASH = /exec: "bash": executable file not found|executable file `bash` not found/;
-const NO_BASH_MESSAGE = "the container has no bash, which AgentX needs to run commands in it; add bash to its image";
+const NO_BASH_MESSAGE = "the container has no bash, which Rovara needs to run commands in it; add bash to its image";
 /**
  * Sends SIGTERM to the command's process group. It waits up to 5 s for the group file, which the
  * wrapper writes only once the command has started, and keeps the group ID in "$1.stop": the wrapper
@@ -309,7 +309,7 @@ export async function ensureDevcontainer(cli: DevcontainerCli, target: Devcontai
   }
   if (problems.length > 0) {
     await removeStartedContainer(cli.checks, current.containerId, volumes);
-    throw agentXError("CONFIG_INVALID", `The dev container for ${relative(target.rootPath, target.workspaceFolder) || "."} was started with ${problems.join(", ")}, which AgentX does not allow, so AgentX removed it. A dev container feature or the image's devcontainer.metadata label can ask for these; see "Dev container" in docs/project-configuration.md.`.slice(0, 1_000));
+    throw agentXError("CONFIG_INVALID", `The dev container for ${relative(target.rootPath, target.workspaceFolder) || "."} was started with ${problems.join(", ")}, which Rovara does not allow, so Rovara removed it. A dev container feature or the image's devcontainer.metadata label can ask for these; see "Dev container" in docs/project-configuration.md.`.slice(0, 1_000));
   }
   return current;
 }
@@ -323,19 +323,19 @@ async function assertDevcontainerConfigAllowed(target: DevcontainerTarget, local
   } catch (error) {
     // No config: `devcontainer up` says so.
     if ((error as { code?: unknown }).code === "ENOENT") return undefined;
-    throw agentXError("CONFIG_INVALID", `AgentX could not read the dev container config ${shown}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512));
+    throw agentXError("CONFIG_INVALID", `Rovara could not read the dev container config ${shown}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512));
   }
   let config: unknown;
   try {
     config = parseJsonc(text);
   } catch {
-    throw agentXError("CONFIG_INVALID", `AgentX could not read the dev container config ${shown} as JSON with comments, so it did not start it`);
+    throw agentXError("CONFIG_INVALID", `Rovara could not read the dev container config ${shown} as JSON with comments, so it did not start it`);
   }
   const buildReason = local ? localDevcontainerRefusal(config) : undefined;
   if (buildReason !== undefined) throw agentXError("CONFIG_INVALID", localBuildMessage(shown, buildReason));
   const reason = devcontainerConfigRefusal(config, policyContext(target, walledNetwork));
   if (reason !== undefined) {
-    throw agentXError("CONFIG_INVALID", `The dev container config ${shown} uses ${reason}, which AgentX does not allow: it would give code in the container the worker host. Remove it; see "Dev container" in docs/project-configuration.md for what is allowed.`.slice(0, 1_000));
+    throw agentXError("CONFIG_INVALID", `The dev container config ${shown} uses ${reason}, which Rovara does not allow: it would give code in the container the worker host. Remove it; see "Dev container" in docs/project-configuration.md for what is allowed.`.slice(0, 1_000));
   }
   return config !== null && typeof config === "object" && !Array.isArray(config) ? config as Record<string, unknown> : undefined;
 }
@@ -374,7 +374,7 @@ async function assertFullConfigurationAllowed(checks: DevcontainerChecks, target
   try {
     full = await checks.fullConfiguration(target);
   } catch (error) {
-    throw new Error(`AgentX could not read the dev container's full configuration (with its features and image), so it did not start it: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512), { cause: error });
+    throw new Error(`Rovara could not read the dev container's full configuration (with its features and image), so it did not start it: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512), { cause: error });
   }
   const context = policyContext(target, walledNetwork);
   const buildReason = local ? (localDevcontainerRefusal(full.configuration) ?? localDevcontainerRefusal(full.mergedConfiguration)) : undefined;
@@ -383,11 +383,11 @@ async function assertFullConfigurationAllowed(checks: DevcontainerChecks, target
     ?? devcontainerConfigRefusal(full.mergedConfiguration, context)
     ?? (full.workspaceMount === undefined ? undefined : devcontainerConfigRefusal({ workspaceMount: full.workspaceMount }, context));
   if (reason !== undefined) {
-    throw agentXError("CONFIG_INVALID", `The dev container config ${relative(target.rootPath, target.configPath)}, with its features and image, uses ${reason}, which AgentX does not allow: it would give code in the container the worker host. AgentX did not start it; see "Dev container" in docs/project-configuration.md for what is allowed.`.slice(0, 1_000));
+    throw agentXError("CONFIG_INVALID", `The dev container config ${relative(target.rootPath, target.configPath)}, with its features and image, uses ${reason}, which Rovara does not allow: it would give code in the container the worker host. Rovara did not start it; see "Dev container" in docs/project-configuration.md for what is allowed.`.slice(0, 1_000));
   }
   const localFeature = localFeatureOutsideConfigFolder(full.featuresConfiguration, target);
   if (localFeature !== undefined) {
-    throw agentXError("CONFIG_INVALID", `The dev container config ${relative(target.rootPath, target.configPath)} uses the local feature ${localFeature}, which is not inside ${relative(target.rootPath, dirname(target.configPath)) || "."}, so AgentX did not start the dev container. A local feature must be a folder inside the dev container config's own folder, reached through no link that leaves it.`.slice(0, 1_000));
+    throw agentXError("CONFIG_INVALID", `The dev container config ${relative(target.rootPath, target.configPath)} uses the local feature ${localFeature}, which is not inside ${relative(target.rootPath, dirname(target.configPath)) || "."}, so Rovara did not start the dev container. A local feature must be a folder inside the dev container config's own folder, reached through no link that leaves it.`.slice(0, 1_000));
   }
   return featureLockfile(full.featuresConfiguration, relative(target.rootPath, target.configPath));
 }
@@ -441,7 +441,7 @@ export function featureLockfile(featuresConfiguration: unknown, shownConfigPath:
       resolved = source.tarballUri;
     }
     if (resolved === undefined || typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(digest)) {
-      throw agentXError("CONFIG_INVALID", `The dev container config ${shownConfigPath} uses the feature ${id}, which AgentX cannot pin to the content it checked. Use a feature published to an OCI registry, a tarball URL, or a local feature in .devcontainer.`.slice(0, 1_000));
+      throw agentXError("CONFIG_INVALID", `The dev container config ${shownConfigPath} uses the feature ${id}, which Rovara cannot pin to the content it checked. Use a feature published to an OCI registry, a tarball URL, or a local feature in .devcontainer.`.slice(0, 1_000));
     }
     const feature = featureSet.features?.[0];
     const dependsOn = feature?.dependsOn !== null && typeof feature?.dependsOn === "object" ? Object.keys(feature.dependsOn) : [];
@@ -469,7 +469,7 @@ async function withFeatureLockfile<T>(target: DevcontainerTarget, lockfile: Feat
     throw error;
   });
   if (hostPathResolver(target.rootPath)(path) !== path || (existing !== undefined && !existing.isFile())) {
-    throw agentXError("CONFIG_INVALID", `The dev container lockfile ${shown} is not a plain file in the workspace, so AgentX did not start the dev container`);
+    throw agentXError("CONFIG_INVALID", `The dev container lockfile ${shown} is not a plain file in the workspace, so Rovara did not start the dev container`);
   }
   const previous = existing === undefined ? undefined : await readFile(path);
   await writeFile(path, `${JSON.stringify(lockfile, null, 2)}\n`, "utf8");
@@ -493,7 +493,7 @@ async function startedContainerProblems(
     inspection = await containers.inspect(containerId);
   } catch (error) {
     await removeStartedContainer(containers, containerId);
-    throw new Error(`AgentX could not check the dev container it started, so it removed it: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512), { cause: error });
+    throw new Error(`Rovara could not check the dev container it started, so it removed it: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512), { cause: error });
   }
   const dockerDataPath = hidden.find((path) => basename(path) === DOCKER_DATA_DIRECTORY);
   const maskedPaths = hidden.filter((path) => path !== dockerDataPath);
@@ -514,7 +514,7 @@ async function removeStartedContainer(containers: DevcontainerChecks, containerI
     await containers.remove(containerId);
   } catch (error) {
     // Publication removes every leftover container before it pushes, and fails when it cannot.
-    throw new Error(`AgentX could not remove a dev container it does not allow: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512), { cause: error });
+    throw new Error(`Rovara could not remove a dev container it does not allow: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512), { cause: error });
   }
   // The volumes are only the container's; one that cannot be removed now is swept later (removeLeftoverMaskVolumes).
   if (volumes.length > 0) await containers.removeVolumes?.(volumes).catch(() => undefined);
@@ -653,7 +653,7 @@ function groupLimitResult(session: ShellSession | undefined): CommandResult {
   return {
     exitCode: -1,
     stdout: "",
-    stderr: `AgentX did not start this line: the time for its group of commands (${String(session?.limitSeconds ?? 0)} s) had run out.`,
+    stderr: `Rovara did not start this line: the time for its group of commands (${String(session?.limitSeconds ?? 0)} s) had run out.`,
     timedOut: true,
     stoppedBy: "group_limit",
   };
@@ -849,7 +849,7 @@ async function runInContainerGroup(
       }),
     ]);
     clearTimeout(timer);
-    if (failure !== undefined) stopFailures.push(`AgentX could not stop the command in the container (${step}): ${failure}`);
+    if (failure !== undefined) stopFailures.push(`Rovara could not stop the command in the container (${step}): ${failure}`);
   };
   let stopping: Promise<void> | undefined;
   let stopStarted: () => void = () => undefined;
@@ -924,13 +924,13 @@ async function runInContainerGroup(
     // A timeout or an abort waits for the stop sequence, so the result says whether it worked.
     if (stopping !== undefined) await stopping;
     // No process group to signal, and the command's own exec had not come back on its own: the command may not have started yet, and may start after this.
-    if (noProcessGroup && !leaderReturnedOnItsOwn) stopFailures.push("AgentX could not stop the command in the container: it found no process group to stop");
+    if (noProcessGroup && !leaderReturnedOnItsOwn) stopFailures.push("Rovara could not stop the command in the container: it found no process group to stop");
     if (clientRejected) {
       // Not a stop (or a stop that was confirmed): the client's own error, as before.
       if (!((wasAborted || timedOut) && stopFailures.length > 0)) throw clientError;
     } else if (outcome === undefined) {
       clientNeverEnded = true;
-      stopFailures.push("AgentX could not stop the command in the container: its exec client did not end");
+      stopFailures.push("Rovara could not stop the command in the container: its exec client did not end");
     }
     const result: DevcontainerProcess = outcome ?? { exitCode: null, stdout: "", stderr: "" };
     // bash never started when the container has none, so there is no output.
@@ -975,7 +975,7 @@ export const DEVCONTAINER_GATEWAY_DOCKER = "/opt/agentx/packages/worker/ec2/devc
 /** The network a gateway-mode devcontainer must be on: it exists, is a bridge and is internal (no route out). Refuses (RUNTIME_UNAVAILABLE) and never starts a container on anything else. */
 export async function ensureGatewayNetwork(name: string, run: (args: readonly string[]) => Promise<string> = async (args) => (await execFile("docker", [...args], { encoding: "utf8", timeout: DOCKER_CALL_TIMEOUT_MS })).stdout): Promise<void> {
   const answer = await run(["network", "inspect", "--format", "{{.Driver}}|{{.Internal}}", name]).then((text) => text.trim(), () => "");
-  if (answer !== "bridge|true") throw agentXError("RUNTIME_UNAVAILABLE", "this worker's dev containers must go through the egress gateway, but its internal network is missing or not internal, so AgentX did not start the dev container");
+  if (answer !== "bridge|true") throw agentXError("RUNTIME_UNAVAILABLE", "this worker's dev containers must go through the egress gateway, but its internal network is missing or not internal, so Rovara did not start the dev container");
 }
 
 export function createDevcontainerCli(options: { dockerPath?: string; environment?: NodeJS.ProcessEnv } = {}): DevcontainerCli {

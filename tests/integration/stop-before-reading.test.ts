@@ -203,7 +203,7 @@ describe.each(MODES)("%s stops what the coding session started before it begins"
     world.killsDoNothing = true;
     const { outcome, events } = await run(root, world, mode);
 
-    expect(outcome?.message).toBe(`RUNTIME_UNAVAILABLE: AgentX ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not read the workspace`);
+    expect(outcome?.message).toBe(`RUNTIME_UNAVAILABLE: Rovara ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not read the workspace`);
     expect(world.sessionsOpened).toBe(0);
     expect(world.timeline.some((entry) => entry.startsWith("session:open"))).toBe(false);
     expect(world.timeline.filter((entry) => entry.startsWith("docker:run"))).toEqual([]);
@@ -222,7 +222,7 @@ describe.each(MODES)("%s stops what the coding session started before it begins"
     world.removeFails = true;
     const { outcome } = await run(root, world, mode);
 
-    expect(outcome?.message).toBe(`RUNTIME_UNAVAILABLE: AgentX ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not read the workspace`);
+    expect(outcome?.message).toBe(`RUNTIME_UNAVAILABLE: Rovara ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not read the workspace`);
     expect(outcome?.message).not.toContain("agentx-secret-customer-container");
     expect(world.sessionsOpened).toBe(0);
     expect(world.timeline.filter((entry) => entry.startsWith("docker:run"))).toEqual([]);
@@ -230,7 +230,7 @@ describe.each(MODES)("%s stops what the coding session started before it begins"
 });
 
 describe.each(MODES)("%s and another operation still running in the worker", (mode) => {
-  const FIXED = `RUNTIME_UNAVAILABLE: AgentX ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not read the workspace`;
+  const FIXED = `RUNTIME_UNAVAILABLE: Rovara ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not read the workspace`;
 
   it("stops with the fixed reason and reads nothing: its children being killed would not stop code still writing the workspace", async () => {
     const root = await workspace();
@@ -343,7 +343,7 @@ describe("CHECKS when the dev container's setup changes the project's files", ()
     // postCreate: `npm install` rewrites a tracked lockfile.
     world.onUp = async () => { await writeFile(join(root, "app/package-lock.json"), "{\"lockfileVersion\":3,\"rewritten\":true}\n"); };
     const { outcome } = await run(root, world, "CHECKS");
-    expect(outcome?.message).toBe(`RUNTIME_UNAVAILABLE: AgentX found that ${WORKFLOW_SETUP_CHANGED_FILES_MESSAGE}, so the checks did not run`);
+    expect(outcome?.message).toBe(`RUNTIME_UNAVAILABLE: Rovara found that ${WORKFLOW_SETUP_CHANGED_FILES_MESSAGE}, so the checks did not run`);
     expect(world.upCalls).toBe(1);
     expect(world.timeline.some((entry) => entry.startsWith("checks:run"))).toBe(false);
     expect(await readFile(join(root, "app/package-lock.json"), "utf8")).toContain("rewritten");
@@ -359,7 +359,7 @@ describe("CHECKS when the dev container's setup changes the project's files", ()
 });
 
 describe("CHECKS starts from a clean workspace", () => {
-  const FIXED = `RUNTIME_UNAVAILABLE: AgentX ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not run the checks`;
+  const FIXED = `RUNTIME_UNAVAILABLE: Rovara ${WORKFLOW_LEFTOVER_PROCESSES_MESSAGE}, so it did not run the checks`;
   const CHECK_RUN = (entry: string) => entry.startsWith("checks:run");
 
   it("does not run the checks while a program the coding session left is alive, and runs them in a dev container started fresh after the old one was removed", async () => {

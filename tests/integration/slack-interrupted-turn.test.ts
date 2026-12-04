@@ -168,7 +168,7 @@ describe("handing a turn off when the service stops", () => {
     const { posts, logs, turns, meta, finish, dependencies } = harness(blockedTurn(() => handoff.abort()));
     const attempt = processSlackRequest(slackMessage("EvWORK000011", "fix the bug"), dependencies, { finalAttempt: false, handoff: handoff.signal });
     await expect(attempt).rejects.toBeInstanceOf(TurnHandedOffError);
-    expect(posts.at(-1)).toBe("AgentX restarted while working on this. The task is still running; I'll post its result here.");
+    expect(posts.at(-1)).toBe("Rovara restarted while working on this. The task is still running; I'll post its result here.");
     expect(HANDOFF_TASK_TEXT).toBe(posts.at(-1));
     expect(logs).toContainEqual({ event: "turn.interrupted", fields: { eventId: "EvWORK000011", workspaceId, operationId: OPERATION } });
     expect(turns[0]!.signal!.aborted).toBe(true);
@@ -258,7 +258,7 @@ describe("resuming a redelivered turn", () => {
     expect(taskResult).toHaveBeenCalledOnce();
     expect(taskResult.mock.calls[0]!.slice(0, 2)).toEqual([workspaceId, OPERATION]);
     expect(posts).toEqual([
-      "The task that was running when AgentX restarted has finished:\nPushed the fix to the branch.\n\nAsk me to continue for any step after this one (for example the pull request).",
+      "The task that was running when Rovara restarted has finished:\nPushed the fix to the branch.\n\nAsk me to continue for any step after this one (for example the pull request).",
     ]);
     expect(CONTINUE_TEXT).toBe("Ask me to continue for any step after this one (for example the pull request).");
     expect(logs).toContainEqual({ event: "turn.resumed", fields: { eventId: "EvWORK000021", workspaceId, operationId: OPERATION, status: "SUCCEEDED" } });
@@ -273,7 +273,7 @@ describe("resuming a redelivered turn", () => {
     meta.activeTurn = remembered("EvWORK000022");
     await processSlackRequest(slackMessage("EvWORK000022", "fix the bug"), dependencies, { finalAttempt: false, redelivered: true });
     expect(posts).toEqual([
-      `The task that was running when AgentX restarted ended as failed: the loop guard stopped the task after &lt;many&gt; repeats\n\n${CONTINUE_TEXT}`,
+      `The task that was running when Rovara restarted ended as failed: the loop guard stopped the task after &lt;many&gt; repeats\n\n${CONTINUE_TEXT}`,
     ]);
   });
 
@@ -287,7 +287,7 @@ describe("resuming a redelivered turn", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]).not.toContain(token);
     expect(posts[0]).toContain("[REDACTED]");
-    expect(posts[0]!.startsWith("The task that was running when AgentX restarted ended as failed: git push failed: remote: token ")).toBe(true);
+    expect(posts[0]!.startsWith("The task that was running when Rovara restarted ended as failed: git push failed: remote: token ")).toBe(true);
     expect(meta.turnNote?.text ?? "").not.toContain(token);
   });
 
@@ -298,7 +298,7 @@ describe("resuming a redelivered turn", () => {
     meta.activeTurn = remembered("EvYES0000023");
     await processSlackRequest(slackMessage("EvYES0000023", "yes"), dependencies, { finalAttempt: false, redelivered: true });
     expect(turns).toEqual([]);
-    expect(posts).toEqual([`The task that was running when AgentX restarted has finished:\nfinished ${OPERATION}\n\n${CONTINUE_TEXT}`]);
+    expect(posts).toEqual([`The task that was running when Rovara restarted has finished:\nfinished ${OPERATION}\n\n${CONTINUE_TEXT}`]);
     expect(await confirmations.load(subject)).toMatchObject({ usedBy: "EvYES0000023" });
   });
 
@@ -313,7 +313,7 @@ describe("resuming a redelivered turn", () => {
     meta.activeTurn = remembered("EvWORK000024");
     await processSlackRequest(slackMessage("EvWORK000024", "fix the bug"), dependencies, { finalAttempt: false, redelivered: true });
     expect(waitForOperation).toHaveBeenCalledWith(workspaceId, OPERATION, expect.anything());
-    expect(posts).toEqual([`The task that was running when AgentX restarted has finished, without a final message.\n\n${CONTINUE_TEXT}`]);
+    expect(posts).toEqual([`The task that was running when Rovara restarted has finished, without a final message.\n\n${CONTINUE_TEXT}`]);
   });
 
   it("runs normally when the remembered turn belongs to another event, or the message was not redelivered", async () => {
@@ -360,7 +360,7 @@ describe("resuming a redelivered turn", () => {
     await processSlackRequest(yes, dependencies, { finalAttempt: false, redelivered: true, handoff: new AbortController().signal });
     expect(approvedRuns).toHaveBeenCalledOnce();
     expect(turns).toHaveLength(1);
-    expect(posts.slice(-2)).toEqual([HANDOFF_TASK_TEXT, `The task that was running when AgentX restarted has finished:\nfinished ${OPERATION}\n\n${CONTINUE_TEXT}`]);
+    expect(posts.slice(-2)).toEqual([HANDOFF_TASK_TEXT, `The task that was running when Rovara restarted has finished:\nfinished ${OPERATION}\n\n${CONTINUE_TEXT}`]);
     expect(await confirmations.load(subject)).toMatchObject({ usedBy: "EvYES0000028" });
   });
 });
@@ -401,7 +401,7 @@ describe("after the hand-off (review fixes)", () => {
     await expect(processSlackRequest(slackMessage("EvYES0000032", "yes"), dependencies, { finalAttempt: false, handoff: handoff.signal }))
       .rejects.toBeInstanceOf(TurnHandedOffError);
     expect(posts.at(-1)).toBe(HANDOFF_APPROVED_TEXT);
-    expect(HANDOFF_APPROVED_TEXT).toBe("AgentX restarted while working on this. What you approved may already have started, so I won't run it again.");
+    expect(HANDOFF_APPROVED_TEXT).toBe("Rovara restarted while working on this. What you approved may already have started, so I won't run it again.");
   });
 
   it("releases on time when Slack does not answer the notice", async () => {
@@ -547,7 +547,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     expect(cancelOperation).toHaveBeenCalledWith(workspaceId, OPERATION);
     expect(order).toEqual(["cancel", "forget"]);
     expect(posts.at(-1)).toBe(HANDOFF_FINAL_TEXT);
-    expect(HANDOFF_FINAL_TEXT).toBe("AgentX restarted while working on this and has already retried it too many times, so I asked the task it started to stop. Ask me again if you still want it.");
+    expect(HANDOFF_FINAL_TEXT).toBe("Rovara restarted while working on this and has already retried it too many times, so I asked the task it started to stop. Ask me again if you still want it.");
     expect(logs).toContainEqual({ event: "turn.task_cancelled", fields: { eventId: "EvWORK000051", workspaceId, operationId: OPERATION } });
     expect(meta.activeTurn).toBeUndefined();
     expect(finish).toHaveBeenCalledOnce();
@@ -598,7 +598,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     await processSlackRequest(slackMessage("EvWORK000056", "what is open?"), dependencies, { finalAttempt: true, handoff: handoff.signal });
     expect(cancelOperation).not.toHaveBeenCalled();
     expect(posts.at(-1)).toBe(HANDOFF_FINAL_IDLE_TEXT);
-    expect(HANDOFF_FINAL_IDLE_TEXT).toBe("AgentX restarted while working on this and has already retried it too many times, so I stopped. Ask me again if you still want it.");
+    expect(HANDOFF_FINAL_IDLE_TEXT).toBe("Rovara restarted while working on this and has already retried it too many times, so I stopped. Ask me again if you still want it.");
     expect(finish).toHaveBeenCalledOnce();
   });
 
@@ -629,7 +629,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     expect(cancelOperation).toHaveBeenCalledOnce();
     expect(cancelOperation).toHaveBeenCalledWith(workspaceId, OPERATION);
     expect(order).toEqual(["cancel", "forget"]);
-    expect(posts.at(-1)).toBe(`AgentX could not process this request: Slack chat.postMessage failed: HTTP 500\n\n${ABANDONED_TASK_FINISHED_TEXT}`);
+    expect(posts.at(-1)).toBe(`Rovara could not process this request: Slack chat.postMessage failed: HTTP 500\n\n${ABANDONED_TASK_FINISHED_TEXT}`);
     expect(ABANDONED_TASK_FINISHED_TEXT).toBe("The task this request started had already finished. Ask me again if you still want it.");
     expect(logs).toContainEqual({ event: "turn.task_cancel_skipped", fields: { eventId: "EvWORK000058", workspaceId, operationId: OPERATION, status: "SUCCEEDED" } });
     expect(logs.some((entry) => entry.event === "turn.task_cancelled")).toBe(false);
@@ -644,7 +644,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     meta.activeTurn = { eventId: "EvWORK000059", workspaceId, operationId: OPERATION };
     await processSlackRequest(slackMessage("EvWORK000059", "fix the bug"), dependencies, { finalAttempt: true, redelivered: true });
     expect(cancelOperation).toHaveBeenCalledWith(workspaceId, OPERATION);
-    expect(posts.at(-1)).toBe(`AgentX could not process this request: RUNTIME_UNAVAILABLE: control plane request failed with HTTP 503\n\n${ABANDONED_TASK_TEXT}`);
+    expect(posts.at(-1)).toBe(`Rovara could not process this request: RUNTIME_UNAVAILABLE: control plane request failed with HTTP 503\n\n${ABANDONED_TASK_TEXT}`);
     expect(ABANDONED_TASK_TEXT).toBe("I asked the task this request started to stop. Ask me again if you still want it.");
     expect(meta.activeTurn).toBeUndefined();
     expect(finish).toHaveBeenCalledOnce();
@@ -668,7 +668,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     const { posts, logs, dependencies } = harness(blockedTurn(() => handoff.abort()), { cancelOperation: async () => ({ outcome: "finished", status: "FAILED" }) });
     await processSlackRequest(slackMessage("EvWORK000065", "fix the bug"), dependencies, { finalAttempt: true, handoff: handoff.signal });
     expect(posts.at(-1)).toBe(HANDOFF_FINAL_FINISHED_TEXT);
-    expect(HANDOFF_FINAL_FINISHED_TEXT).toBe("AgentX restarted while working on this and has already retried it too many times, so I stopped. The task it started had already finished. Ask me again if you still want it.");
+    expect(HANDOFF_FINAL_FINISHED_TEXT).toBe("Rovara restarted while working on this and has already retried it too many times, so I stopped. The task it started had already finished. Ask me again if you still want it.");
     expect(logs).toContainEqual({ event: "turn.task_cancel_skipped", fields: { eventId: "EvWORK000065", workspaceId, operationId: OPERATION, status: "FAILED" } });
   });
 
@@ -717,7 +717,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
     ensureWorkspace.mockRejectedValueOnce(new Error("thread workspace request failed: RUNTIME_UNAVAILABLE"));
     await processSlackRequest(slackMessage("EvWORK000060", "fix the bug"), dependencies, { finalAttempt: true });
     expect(cancelOperation).not.toHaveBeenCalled();
-    expect(posts.at(-1)).toBe("AgentX could not process this request: thread workspace request failed: RUNTIME_UNAVAILABLE");
+    expect(posts.at(-1)).toBe("Rovara could not process this request: thread workspace request failed: RUNTIME_UNAVAILABLE");
     expect(finish).toHaveBeenCalledOnce();
   });
 
@@ -734,7 +734,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
       expect(handedOff.logs).toContainEqual({ event: "turn.task_cancel_failed", fields: { eventId: "EvWORK000061", workspaceId, operationId: OPERATION, errorName } });
       expect(JSON.stringify(handedOff.logs)).not.toContain("secret-bearing detail");
       expect(handedOff.posts.at(-1)).toBe(HANDOFF_FINAL_CANCEL_FAILED_TEXT);
-      expect(HANDOFF_FINAL_CANCEL_FAILED_TEXT).toBe("AgentX restarted while working on this and has already retried it too many times. I could not stop the task it started, so it may still finish on its own. Ask me again if you still want it.");
+      expect(HANDOFF_FINAL_CANCEL_FAILED_TEXT).toBe("Rovara restarted while working on this and has already retried it too many times. I could not stop the task it started, so it may still finish on its own. Ask me again if you still want it.");
       expect(handedOff.meta.activeTurn).toBeUndefined();
       expect(handedOff.finish).toHaveBeenCalledOnce();
 
@@ -750,7 +750,7 @@ describe("stopping the task nobody waits on any more (issue 167)", () => {
       };
       await processSlackRequest(slackMessage("EvWORK000062", "fix the bug"), failed.dependencies, { finalAttempt: true });
       expect(failed.logs).toContainEqual({ event: "turn.task_cancel_failed", fields: { eventId: "EvWORK000062", workspaceId, operationId: OPERATION, errorName } });
-      expect(failed.posts.at(-1)).toBe(`AgentX could not process this request: Slack chat.postMessage failed: HTTP 500\n\n${ABANDONED_TASK_CANCEL_FAILED_TEXT}`);
+      expect(failed.posts.at(-1)).toBe(`Rovara could not process this request: Slack chat.postMessage failed: HTTP 500\n\n${ABANDONED_TASK_CANCEL_FAILED_TEXT}`);
       expect(ABANDONED_TASK_CANCEL_FAILED_TEXT).toBe("I could not stop the task this request started, so it may still finish on its own. Ask me again if you still want it.");
       expect(failed.meta.activeTurn).toBeUndefined();
       expect(failed.finish).toHaveBeenCalledOnce();
@@ -982,7 +982,7 @@ describe("a resumed turn's reply carries the check result (spec 051)", () => {
     meta.activeTurn = { eventId: "EvWORK000099", workspaceId, operationId: OPERATION };
     await processSlackRequest(slackMessage("EvWORK000099", "fix the bug"), dependencies, { finalAttempt: false, redelivered: true });
     expect(posts).toEqual([
-      `Checks passed (1 project check).\n\n*Agent's account:*\nThe task that was running when AgentX restarted has finished:\nFixed it.\n\n${CONTINUE_TEXT}`,
+      `Checks passed (1 project check).\n\n*Agent's account:*\nThe task that was running when Rovara restarted has finished:\nFixed it.\n\n${CONTINUE_TEXT}`,
     ]);
   });
 });

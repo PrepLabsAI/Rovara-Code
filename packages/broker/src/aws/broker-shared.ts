@@ -31,12 +31,12 @@ export function isTemporaryAwsError(error: unknown): error is Error {
 }
 
 /** Issue #48: the words a caller gets for a temporary AWS error, which it can try again. */
-export const AWS_TEMPORARY_MESSAGE = "AgentX could not reach AWS just now; try again in a moment";
+export const AWS_TEMPORARY_MESSAGE = "Rovara could not reach AWS just now; try again in a moment";
 /**
  * Issue #48: the words a caller gets for any other error that is not an AgentXError. Its own words
  * can name AWS resources or internals, so only its name is logged (as 25e does for admin changes).
  */
-export const UNEXPECTED_REQUEST_MESSAGE = "AgentX could not handle this request; check it and try again, or ask an admin to check the broker logs";
+export const UNEXPECTED_REQUEST_MESSAGE = "Rovara could not handle this request; check it and try again, or ask an admin to check the broker logs";
 
 /**
  * 25c live-check note 1 (owner answer, 2026-09-30): a shared task's channel turns and AI-tool turns
@@ -49,9 +49,9 @@ export const SHARED_WORKSPACE_REREAD = "Other people also change this workspace 
 /** Refuses an ordinary write-capable turn on a gated task (gap 10a); user-facing, so it avoids internal terms. */
 export const GATED_TASK_TURN_REFUSAL = "This task is waiting on its own approval steps. Use its approval buttons or the task's decision tool instead of sending more instructions.";
 /** Refuses a pull request anyone asks for on a gated task (ruling A): AgentX opens its draft itself. User-facing. */
-export const GATED_TASK_PULL_REQUEST_REFUSAL = "AgentX opens the draft pull request for this task itself once checks and reviews pass";
+export const GATED_TASK_PULL_REQUEST_REFUSAL = "Rovara opens the draft pull request for this task itself once checks and reviews pass";
 /** Refuses a pull request change through AgentX on a gated task (ruling A); humans change and merge it on GitHub. */
-export const GATED_TASK_PULL_REQUEST_ACTION_REFUSAL = "AgentX does not change this task's pull request on request. Change or merge it on GitHub.";
+export const GATED_TASK_PULL_REQUEST_ACTION_REFUSAL = "Rovara does not change this task's pull request on request. Change or merge it on GitHub.";
 
 /**
  * The prompt the worker runs: the request's own, and on a shared task the re-read line after it.

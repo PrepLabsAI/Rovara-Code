@@ -217,7 +217,7 @@ it("a strict reply-proof schema refusal saves no proof and never fails CHECKS or
   const refused = await checksRun(root, { stopBeforeReading, modelHelperRound });
   expect(refused.result.checks?.status).toBe("verified");
   expect(refused.artifacts.some((a) => a.name === "test-proof.json")).toBe(false);
-  expect(refused.events.filter((event) => event.type === "progress").map((event) => event.payload)).toContainEqual({ message: "AgentX could not save its check of the new tests against the original code." });
+  expect(refused.events.filter((event) => event.type === "progress").map((event) => event.payload)).toContainEqual({ message: "Rovara could not save its check of the new tests against the original code." });
   expect(JSON.stringify(refused.events)).not.toContain(label);
   expect(JSON.stringify(refused.artifacts)).not.toContain(label);
 });

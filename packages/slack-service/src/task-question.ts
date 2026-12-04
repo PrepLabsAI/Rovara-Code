@@ -19,7 +19,7 @@ import { slackReplyText } from "./slack-format.js";
 
 export { TASK_NOTE_SAVED_TEXT };
 /** The line the service ends every posted answer with (the model does not write it): the answered reply is not an instruction. */
-export const TASK_ANSWER_FOOTER = "_This was answered as a question, so it won't be passed to the next step. To give an instruction instead, reply without @mentioning AgentX._";
+export const TASK_ANSWER_FOOTER = "_This was answered as a question, so it won't be passed to the next step. To give an instruction instead, reply without @mentioning Rovara._";
 /** Said privately when the question could not be answered: the message still waits for the next step. */
 export const TASK_ANSWER_FAILED_TEXT = "I couldn't answer that just now; your message is saved for the next step.";
 

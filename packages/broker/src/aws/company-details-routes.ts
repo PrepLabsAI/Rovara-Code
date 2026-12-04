@@ -23,7 +23,7 @@ import { roleMay } from "../developer/role-may.js";
 export const COMPANY_RENAME_ADMIN_ONLY = "Only a company owner or admin can rename the company.";
 export const COMPANY_RENAME_BODY_INVALID = "Send the company's new name, 1 to 80 characters with no control characters, as { \"name\": \"<name>\" }.";
 export const COMPANY_DETAILS_UNAVAILABLE = "The company's details could not be read or saved just now; try again.";
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 /** The member count reads at most this many pages of member rows; past them the count is a lower bound. */
 const MEMBER_PAGES = 10;
 const MEMBER_PAGE = 1_000;

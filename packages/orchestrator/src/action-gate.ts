@@ -236,7 +236,7 @@ export function describeAction(tool: string, args: Record<string, unknown>): str
   const where = typeof target === "string" ? ` in ${target}` : "";
   const split = tool.indexOf("__");
   // An in-house tool not described above is never named, even in words.
-  const action = split > 0 ? `Use ${tool.slice(0, split)} to ${words(tool.slice(split + 2))}` : tool.startsWith("agentx_") ? "Run an AgentX action" : `Run ${words(tool)}`;
+  const action = split > 0 ? `Use ${tool.slice(0, split)} to ${words(tool.slice(split + 2))}` : tool.startsWith("agentx_") ? "Run a Rovara action" : `Run ${words(tool)}`;
   return inertText(`${action}${where}${shown.length > 0 ? `: ${shown.join(", ")}${more}` : ""}`, 300);
 }
 

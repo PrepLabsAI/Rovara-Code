@@ -39,7 +39,7 @@ export const WAITER_SEEN_WITHIN_MS = 15 * 60_000;
 /** An activeTurn with no seenAt (an older Slack service) counts as a waiter until the task is idle this long. */
 export const UNSTAMPED_WAITER_GRACE_MS = 48 * 60 * 60_000;
 const LIMIT_HOURS = UNWAITED_TASK_IDLE_LIMIT_MS / 3_600_000;
-export const UNWAITED_TASK_NOTE = `AgentX stopped a task that had been idle for over ${LIMIT_HOURS} hours with nobody waiting on it. Send a new message if you still need it.`;
+export const UNWAITED_TASK_NOTE = `Rovara stopped a task that had been idle for over ${LIMIT_HOURS} hours with nobody waiting on it. Send a new message if you still need it.`;
 /** Statuses of a task still running or about to: CANCEL_REQUESTED is already on its way out. */
 const LIVE: ReadonlySet<string> = new Set(["ACCEPTED", "DISPATCHING", "RUNNING"]);
 

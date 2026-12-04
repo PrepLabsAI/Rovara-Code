@@ -102,7 +102,7 @@ export function resolveUsageWindow(
     throw agentXError("CONFIG_INVALID", "--since must be before --until");
   }
   if (since < now - RETENTION_MS) {
-    throw agentXError("CONFIG_INVALID", "AgentX keeps these records 30 days; ask for at most the last 30 days");
+    throw agentXError("CONFIG_INVALID", "Rovara keeps these records 30 days; ask for at most the last 30 days");
   }
   if (until - since > RETENTION_MS) {
     throw agentXError(

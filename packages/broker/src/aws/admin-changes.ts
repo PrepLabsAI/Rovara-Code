@@ -296,7 +296,7 @@ function unavailableMessage(deps: AdminChangeDependencies, methods: readonly Con
   if (methods.includes("elicitation") && !deps.confirm.elicitation) reasons.push("the environment does not allow the pop-up");
   const slackSetUp = deps.confirm.slack && deps.identity !== undefined;
   const checkFailed = methods.includes("slack") && slackSetUp && lookupFailed;
-  if (methods.includes("slack")) reasons.push(!slackSetUp ? "Slack confirmation is not set up in this environment" : lookupFailed ? "AgentX could not check your Slack link just now" : "your admin sign-in matches no Slack user");
+  if (methods.includes("slack")) reasons.push(!slackSetUp ? "Slack confirmation is not set up in this environment" : lookupFailed ? "Rovara could not check your Slack link just now" : "your admin sign-in matches no Slack user");
   return `no confirmation method is available: ${reasons.join(", and ")}; ${checkFailed ? "try again, or use" : "use"} agentx admin commands instead`;
 }
 

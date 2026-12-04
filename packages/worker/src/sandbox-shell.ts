@@ -79,7 +79,7 @@ const ALLOWED_RUN_FLAGS: ReadonlyMap<string, number> = new Map([
   ["--cap-drop", 1], ["--security-opt", 1], ["--volume", 1], ["--mount", 1], ["--tmpfs", 1], ["--workdir", 1], ["--entrypoint", 1], ["--dns", 1], ["--ip", 1],
 ]);
 const SETUP_NETWORK_NAME = /^agentx-setup-[0-9a-f]{12}$/u;
-const REFUSED_RUN = "AgentX refused to start the setup sandbox: its container options are not the sandbox's";
+const REFUSED_RUN = "Rovara refused to start the setup sandbox: its container options are not the sandbox's";
 
 /**
  * Whether `docker run` arguments are exactly the R56 sandbox's shape for the workspace `rootPath` and nothing more, value by value (not only flag by flag):
@@ -155,7 +155,7 @@ export function assertSetupSandboxRunArgs(args: readonly string[], options: { ro
   }
 }
 
-const REFUSED_EXEC = "AgentX refused to run a command in the setup sandbox: its options are not the sandbox's";
+const REFUSED_EXEC = "Rovara refused to run a command in the setup sandbox: its options are not the sandbox's";
 const ENV_PAIR = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/u;
 
 /** The variables one flag of the exec gives: `--env NAME=value` (or `-e`), or `--env-file <one of the worker's own env files>` (exec-env-file.ts, S1: read, so the variables are judged by name like any other). Undefined: not a flag the sandbox allows. */
@@ -194,7 +194,7 @@ export function assertSetupSandboxExecArgs(args: readonly string[]): void {
   }
   if (!/^agentx-task-[A-Za-z0-9_.-]{1,200}$/u.test(args[index] ?? "")) return refuse();
   const found = credentialShapedVariables(environment);
-  if (found.length > 0) refuse(`AgentX refused to pass ${found.length === 1 ? "a credential-shaped variable" : "credential-shaped variables"} to the setup sandbox (${found.join(", ")})`);
+  if (found.length > 0) refuse(`Rovara refused to pass ${found.length === 1 ? "a credential-shaped variable" : "credential-shaped variables"} to the setup sandbox (${found.join(", ")})`);
 }
 
 /**

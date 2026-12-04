@@ -473,7 +473,7 @@ describe("rovara admin usage CLI", () => {
 
     const fetchJsonRefusal = vi.fn<typeof fetch>(async () =>
       Response.json(
-        { error: { code: "CONFIG_INVALID", message: "AgentX keeps these records 30 days; ask for at most the last 30 days" } },
+        { error: { code: "CONFIG_INVALID", message: "Rovara keeps these records 30 days; ask for at most the last 30 days" } },
         { status: 400 },
       ),
     );
@@ -484,7 +484,7 @@ describe("rovara admin usage CLI", () => {
       ok: false,
       error: {
         code: "CONFIG_INVALID",
-        message: "AgentX keeps these records 30 days; ask for at most the last 30 days",
+        message: "Rovara keeps these records 30 days; ask for at most the last 30 days",
       },
     });
   });

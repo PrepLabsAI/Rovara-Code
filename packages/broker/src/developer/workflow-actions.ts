@@ -23,7 +23,7 @@ export const WORKFLOW_ACTION_IDS: ReadonlySet<string> = new Set([
 export const STOP_WHILE_PUBLISHING_TEXT = "The pull request is already being opened, so it can't be stopped now. You can close it on GitHub.";
 
 /** What a member hears when the project their task belongs to has AgentX tasks switched off. */
-export const PROJECT_TASKS_DISABLED_TEXT = "AgentX tasks aren't turned on for this project. Ask an AgentX admin to turn them on.";
+export const PROJECT_TASKS_DISABLED_TEXT = "Rovara tasks aren't turned on for this project. Ask a Rovara admin to turn them on.";
 
 /** What a press on a workflow button (anything but an approval) hears when it is out of date, from the broker or from Slack's handler. */
 export const WORKFLOW_BUTTON_OUT_OF_DATE = "That button is out of date. Use the latest message in this thread.";

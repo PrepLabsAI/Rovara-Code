@@ -109,6 +109,8 @@ describe("pull request maintenance", () => {
       previousCommit: fixture.pullRequestHead,
       commit: result.commit,
     }));
+    // The commit in the customer's repository says Rovara (it said the old product name before); the author and committer identity is unchanged.
+    expect(await git(fixture.checkout, ["log", "-1", "--format=%s|%an|%ae|%cn|%ce", result.commit])).toBe(`Rovara: update PR #7|AgentX|agentx@noreply.local|AgentX|agentx@noreply.local\n`);
   });
 
   it("appends the customer's change without Rovara's own working files, even when they were force-added (TE-B9)", async () => {
@@ -344,13 +346,13 @@ describe("pull request maintenance", () => {
       expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${result.commit}\n`);
       expect(await git(fixture.bare, ["rev-parse", `${result.commit}^{tree}`])).toBe(`${reviewedTree}\n`);
       expect(await git(fixture.bare, ["rev-list", "--parents", "-n", "1", result.commit])).toBe(`${result.commit} ${fixture.pullRequestHead}\n`);
-      expect(await git(fixture.bare, ["log", "-1", "--format=%s", result.commit])).toBe("AgentX: address PR feedback\n");
+      expect(await git(fixture.bare, ["log", "-1", "--format=%s", result.commit])).toBe("Rovara: address PR feedback\n");
       expect(await git(fixture.bare, ["rev-list", "--count", `${fixture.pullRequestHead}..${result.commit}`])).toBe("1\n");
       expect(update).toHaveBeenCalledWith(expect.objectContaining({ previousCommit: fixture.pullRequestHead, commit: result.commit }));
     });
 
     it("says in the commit what the reviewed fix is for, when the broker says; any other fix keeps the usual message (Plan 6 Task 15)", async () => {
-      for (const [source, subject] of [["ci", "Rovara: fix failing CI"], ["conflict", "Rovara: resolve conflict with the base branch"], ["feedback", "AgentX: address PR feedback"], [undefined, "AgentX: address PR feedback"]] as const) {
+      for (const [source, subject] of [["ci", "Rovara: fix failing CI"], ["conflict", "Rovara: resolve conflict with the base branch"], ["feedback", "Rovara: address PR feedback"], [undefined, "Rovara: address PR feedback"]] as const) {
         const fixture = await createFixture("append");
         await writeFile(join(fixture.checkout, "FIX.md"), `fix for ${String(source)}\n`, "utf8");
         const reviewedTree = await workspaceTree(fixture.checkout);
@@ -375,7 +377,7 @@ describe("pull request maintenance", () => {
         invocation: failingReadiness(fixture.invocation, reviewedTree, { workflowBaseCommit: fixture.baseCommit }),
         credentialProvider: async () => ({}),
         pullRequestUpdateSink: update,
-      })).rejects.toThrow("the code changed after its checks and reviews; AgentX did not publish it");
+      })).rejects.toThrow("the code changed after its checks and reviews; Rovara did not publish it");
       expect(update).not.toHaveBeenCalled();
       expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
     });
@@ -474,7 +476,7 @@ describe("pull request maintenance", () => {
         invocation: failingReadiness(fixture.invocation, reviewedTree, { workflowBaseCommit: unrelated }),
         credentialProvider: async () => ({}),
         pullRequestUpdateSink: sink(),
-      })).rejects.toThrow("the code changed after its checks and reviews; AgentX did not publish it");
+      })).rejects.toThrow("the code changed after its checks and reviews; Rovara did not publish it");
       expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
     });
 
@@ -702,7 +704,7 @@ describe("a plain maintenance fetches its push credential only after the cleanup
       sweepWorkspaceContainers: async () => ({ removed: 1 }),
       stopWorkspaceProcesses: async () => ({ stopped: 0 }),
       pullRequestUpdateSink: updateSink(),
-    })).rejects.toThrow("AgentX kept finding programs or containers started from the workspace, so it did not push");
+    })).rejects.toThrow("Rovara kept finding programs or containers started from the workspace, so it did not push");
     expect(credential).not.toHaveBeenCalled();
   });
 

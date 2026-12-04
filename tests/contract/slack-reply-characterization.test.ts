@@ -57,7 +57,7 @@ describe("reply posting and recording before the Details button (spec 014 phase 
   it("posts and records a turn that fails after a tool call", async () => {
     const { dependencies, posts, stored } = harness(turnWithCall(new Error("model down")));
     await processSlackRequest(message, dependencies, { finalAttempt: false });
-    expect(posts.at(-1)).toBe("AgentX could not complete the request: model down");
+    expect(posts.at(-1)).toBe("Rovara could not complete the request: model down");
     expect(stored()[0]).toMatchObject({ disposition: "failed", calls: [expect.objectContaining({ name: "tracker__list_items" })] });
   });
 });
