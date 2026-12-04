@@ -1001,7 +1001,6 @@
     "packages/worker/src/project-setup-smoke.ts": 18,
     "packages/worker/src/publish.ts": 57,
     "packages/worker/src/registry-config.ts": 1,
-    "packages/worker/src/registry-guard.ts": 4,
     "packages/worker/src/repo-aws-endpoints.ts": 1,
     "packages/worker/src/repository-context.ts": 25,
     "packages/worker/src/run-task.ts": 559,

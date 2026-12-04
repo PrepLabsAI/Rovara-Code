@@ -113,7 +113,7 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
     const started = Date.now();
     try {
       if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.history);
-      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: sinceMs, ...(input.scanLimits === undefined ? {} : { limits: input.scanLimits }), minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
+      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: sinceMs, ...(input.scanLimits === undefined ? {} : { limits: input.scanLimits }), minLength: PROJECT_SECRET_VALUE_MIN, packageAreas: "secrets" })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
     } catch (error) {
       leaked ??= error instanceof ProjectSecretLeakError ? error : new ProjectSecretLeakError(SECRET_LEAK_WORDS.unfinished);
       throw leaked;

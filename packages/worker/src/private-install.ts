@@ -369,7 +369,7 @@ async function assertRepositoriesUntouched(root: string, jobs: readonly InstallJ
 }
 
 async function scanWorkspace(root: string, tokens: readonly string[], issued: readonly IssuedTokenRecord[], sinceMs: number): Promise<void> {
-  if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: tokens, issued, changedSinceMs: sinceMs })) throw new RegistryTokenLeakError();
+  if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: tokens, issued, changedSinceMs: sinceMs, packageAreas: "hot-only" })) throw new RegistryTokenLeakError();
 }
 
 /**
