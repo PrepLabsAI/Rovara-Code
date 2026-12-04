@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { AGENTX_PROTOCOL_VERSION, type WorkerInvocation } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { change } from "@agentx/contracts";
+import { change, type JsonValue } from "@agentx/contracts";
 import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -118,7 +118,7 @@ describe("open-task places are freed when a task finishes", () => {
     const first = await started("a");
     const task = (await readTask(h.deps, first))!;
     // The workflow ends; just before the give-back commits, the task is taken up again (its workflow leaves COMPLETE).
-    await h.store.update({ key: taskKey(first), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" })] });
+    await h.store.update({ key: taskKey(first), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" } as unknown as JsonValue)] });
     const transact = h.store.transact.bind(h.store);
     let reopened = false;
     h.store.transact = async (items) => {
@@ -140,7 +140,7 @@ describe("open-task places are freed when a task finishes", () => {
     const running = await started("a");
     const failed = await started("b");
     const task = (await readTask(h.deps, failed))!;
-    await h.store.update({ key: taskKey(failed), ops: [change.set("workflow", { ...task.workflow!, stage: "BUILD", state: "FAILED" })] });
+    await h.store.update({ key: taskKey(failed), ops: [change.set("workflow", { ...task.workflow!, stage: "BUILD", state: "FAILED" } as unknown as JsonValue)] });
     expect(await releaseFinishedPlace(h.deps, running)).toBe(false);
     expect(await releaseFinishedPlace(h.deps, failed)).toBe(false);
     expect(await memberCount(h)).toBe(2);
@@ -153,7 +153,7 @@ describe("open-task places are freed when a task finishes", () => {
     await started("b");
     // Ended before the give-back existed: the workflow says so, the place is still held.
     const task = (await readTask(h.deps, old))!;
-    await h.store.update({ key: taskKey(old), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" })] });
+    await h.store.update({ key: taskKey(old), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" } as unknown as JsonValue)] });
     expect(await memberCount(h)).toBe(2);
     const next = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true });
     expect(next.queued).toBeUndefined();
