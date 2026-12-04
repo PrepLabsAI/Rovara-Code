@@ -55,6 +55,20 @@ describe("the sweep reaches every person who has a line, however many there are"
     expect(await isWaiting(h, waiting[6]!)).toBe(true);
   }, 120_000);
 
+  it("the on-finish sweep skips only the person already pumped, and still reaches the people after them", async () => {
+    const { h, running, waiting } = await crowd(5);
+    // Person 4's place frees with nothing pumping it, then person 2's task closes with the pump on: the sweep that follows (except person 2) must still start person 4's task.
+    const original = h.deps.afterPlaceFreed!;
+    h.deps.afterPlaceFreed = async () => undefined;
+    await h.flow.close(person(h, 4), running[3]!);
+    h.deps.afterPlaceFreed = original;
+    expect(await isWaiting(h, waiting[3]!)).toBe(true);
+    await h.flow.close(person(h, 2), running[1]!);
+    expect(await isWaiting(h, waiting[1]!)).toBe(false);
+    expect(await isWaiting(h, waiting[3]!)).toBe(false);
+    for (const index of [0, 2, 4]) expect([index, await isWaiting(h, waiting[index]!)]).toEqual([index, true]);
+  });
+
   it("a store that hands back the same cursor ends the walk after that page instead of looping", async () => {
     const { h } = await crowd(3);
     const query = h.deps.store.query.bind(h.deps.store);

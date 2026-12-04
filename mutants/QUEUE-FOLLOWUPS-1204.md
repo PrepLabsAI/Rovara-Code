@@ -34,3 +34,12 @@ The rule is the row `project.addresses.change`: a company owner or admin, or the
 | M11 | `SETUP_HOST_NEEDS_ADMIN` | "or any project member" in place of the project's administrator | same test | killed |
 
 Note: M6 to M11 were run while a batch of other test files ran in another process; the batch was run again afterwards for any file that failed.
+
+## Review round (2026-12-04, on top of 83043c2a5)
+
+| # | Location | Mutation | Test that fails | Result |
+|---|---|---|---|---|
+| R1 | task-queue-read.ts `queuedPeoplePages` | the repeated-cursor stop removed | "a store that hands back the same cursor ends the walk ..." | killed |
+| R2 | task-queue.ts `sweepQueues` | `except` person: `continue` -> `break` (the rest of the page is skipped) | survived every queue file first; killed by the added "the on-finish sweep skips only the person already pumped ..." | killed (only after an added case) |
+| R3 | task-queue-read.ts `listQueuedPeople` | the cursor is not passed to the store (first page every time) | the three paging tests (the repeated-cursor stop ends the walk, so it no longer loops) | killed |
+| R4 | core-host/app/task-view.ts | `limitLoweredWhileQueued` served without `revealMoney` (the PR's original) | "the task view carries Code's two sentences ..." (a viewer's view has no lowered limit) | killed |
