@@ -1,4 +1,4 @@
-import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js"; import { queuePlaceOf } from "./task-queue-read.js";
+import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js"; import { limitLoweredCardWords, limitLoweredWords, queuePlaceOf } from "./task-queue-read.js";
 // Lane L6a, task flow core: reading a task. A task of someone else reads as "not found" (no leak).
 import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type SetupFailureView, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
@@ -194,6 +194,8 @@ export interface QueueViewFields {
   queuedStart?: { queuedAt: string };
   /** A queued task stopped instead of started, with the reason. */
   queueStopped?: string;
+  /** The task started from the queue under a per-task limit lowered while it waited: when it started, the limit it runs under, and the two sentences a client shows (the task page's, and a short line for its card). */
+  limitLoweredWhileQueued?: { at: string; limitMicros: number; words: string; cardWords: string };
 }
 
 /** Where a waiting task stands, that a task started from the queue, or why a queued task was stopped. */
@@ -203,5 +205,6 @@ async function queueFieldsOf(deps: TaskFlowDeps, task: TaskRecord): Promise<Queu
     ...(place === undefined ? {} : { queue: place }),
     ...(task.queuedFrom === undefined ? {} : { queuedStart: { queuedAt: task.queuedFrom.at } }),
     ...(task.queueStopped === undefined ? {} : { queueStopped: task.queueStopped }),
+    ...(task.limitLoweredWhileQueued === undefined ? {} : { limitLoweredWhileQueued: { ...task.limitLoweredWhileQueued, words: limitLoweredWords(task.limitLoweredWhileQueued.limitMicros), cardWords: limitLoweredCardWords(task.limitLoweredWhileQueued.limitMicros) } }),
   };
 }
