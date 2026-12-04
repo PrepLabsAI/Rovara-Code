@@ -427,7 +427,7 @@ describe("the version 2 pull request description", () => {
       verification: { candidateDigest: candidate("1").digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: [], reviewOnly: true },
     });
     const body = workflowPullRequestBody(task, reviewOnly, planOf, SESSION, context());
-    expect(aboveFold(body)).toContain("Not verified by automated checks (review only)");
+    expect(aboveFold(body)).toContain("Not verified: no tests ran");
     expect(aboveFold(body)).toContain("Why: Documentation only");
     expect(body.split("\n").find((line) => line.startsWith("## "))).not.toContain("Verified ·");
   });
@@ -995,5 +995,51 @@ describe("the browser evidence lines of the description", () => {
     expect(body).not.toContain("ada@example.com");
     expect(body).not.toContain("<summary>Screenshots: 2");
     expect(body).not.toMatch(/!\[|<img/u);
+  });
+});
+
+describe("never finished quietly unverified: what a task with no selected check says (both versions)", () => {
+  const reviewOnlyWith = (rerun: Array<{ command: string; status: "PASS" | "FAILED" | "UNKNOWN" }> | undefined, version: "1.0.0" | "1.1.0") => workflowWith({
+    stage: "REVIEW", state: "WAITING",
+    checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [] },
+    verification: { candidateDigest: candidate("1").digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: [], reviewOnly: true, ...(rerun === undefined ? {} : { agentRerun: rerun }) },
+  }, version);
+
+  for (const version of ["1.0.0", "1.1.0"] as const) {
+    it(`version ${version}: the tests Rovara found and ran passed on its rerun, and the description says exactly that`, () => {
+      const body = workflowPullRequestBody(task, reviewOnlyWith([{ command: "pytest -q tests/", status: "PASS" }, { command: "go test ./...", status: "PASS" }], version), planOf, SESSION, context());
+      expect(body).toContain("Checked by rerunning the tests Rovara found and ran: pytest -q tests/, go test ./....");
+      expect(body).not.toContain("Not verified");
+      expect(body).not.toContain("review only");
+    });
+
+    it(`version ${version}: tests that did not pass lead the description with a warning that names them`, () => {
+      const body = workflowPullRequestBody(task, reviewOnlyWith([{ command: "pytest -q", status: "PASS" }, { command: "go test ./...", status: "FAILED" }], version), planOf, SESSION, context());
+      const top = body.slice(0, 700);
+      if (version === "1.0.0") expect(top).toContain("Partly verified: Rovara reran the tests it found and ran. Passing: pytest -q. Failing or not run: go test ./....");
+      else { expect(aboveFold(body)).toContain("Partly verified: Rovara reran the tests it found and ran. Passing: pytest -q. Failing or not run: go test ./...."); expect(aboveFold(body)).toContain("A check failed."); }
+      expect(body).not.toContain("Checks passed");
+    });
+
+    it(`version ${version}: nothing runnable is "Not verified", said at the top and not as one line at the end`, () => {
+      const body = workflowPullRequestBody(task, reviewOnlyWith(undefined, version), planOf, SESSION, context());
+      const first = body.split("\n").slice(0, 6).join("\n");
+      expect(first).toContain("Not verified");
+      expect(body.indexOf("Not verified"), "in the first lines").toBeLessThan(300);
+      if (version === "1.0.0") expect(first).toContain("Rovara found no tests or checks it could run for this change and the builder ran none");
+      else expect(aboveFold(body)).toContain("Rovara found no tests or checks it could run for this change and the builder ran none");
+      expect(body).not.toContain("Checked by rerunning");
+    });
+  }
+
+  it("version 1: the status block a pushed fix rewrites says the same thing, so it is never left blank", () => {
+    expect(workflowPullRequestStatusLines(reviewOnlyWith([{ command: "pytest", status: "PASS" }], "1.0.0"), context())[0]).toBe("Checked by rerunning the tests Rovara found and ran: pytest.");
+    expect(workflowPullRequestStatusLines(reviewOnlyWith(undefined, "1.0.0"), context())[0]).toBe("Checks: none ran. Not verified.");
+  });
+
+  it("a command with markup in it is printed inert, never as a link or a mention", () => {
+    const body = workflowPullRequestBody(task, reviewOnlyWith([{ command: "make test @everyone https://evil.example/x", status: "PASS" }], "1.0.0"), planOf, SESSION, context());
+    expect(body).not.toContain("@everyone");
+    expect(body).not.toMatch(/https:\/\/evil\.example/u);
   });
 });

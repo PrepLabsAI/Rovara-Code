@@ -7,7 +7,7 @@ import { SCAN_WORDS, type ScanRepo } from "@preplabsai/rovara-code-api";
 import { lineProblem } from "../line-rules.js";
 import type { DetectedSource, RepositoryReader } from "../reader.js";
 import { readBrowsers, browserHosts } from "./browsers.js";
-import { readWorkflows } from "./ci.js";
+import { CI_FILE_NOT_READ_PREFIX, readWorkflows } from "./ci.js";
 import { detectGoBuild } from "./go.js";
 import { detectJavaBuild } from "./java.js";
 import { detectNodeBuild } from "./node.js";
@@ -242,7 +242,7 @@ function addCi(state: Collected, ci: Ci): void {
     if (item.tool === "playwright" && !out.install.some((line) => line.text.includes("playwright install"))) out.install.push({ text: "npx playwright install chromium", source: { kind: "scan", detector: "browsers", file: item.file, ...withQuote(quote) } });
   }
   out.notes.push(...ci.notes);
-  for (const [file, name] of NOT_READ_CI) if (reader.paths.includes(file)) out.notes.push(`CI file not read: ${name}.`);
+  for (const [file, name] of NOT_READ_CI) if (reader.paths.includes(file)) out.notes.push(`${CI_FILE_NOT_READ_PREFIX}${name}.`);
 }
 
 /** The workflow files of the top of the repository (the first 20 of at most 64 KiB), through the ONE CI reader. */

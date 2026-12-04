@@ -10,6 +10,9 @@ import {
   redactText,
   type RovaraCheckVerdict,
   type WorkflowSnapshot,
+  NOT_VERIFIED_WORDS,
+  agentRerunOutcome,
+  agentRerunSentence,
   workflowIsReviewOnly,
   planSummaryLines,
   workflowFindingAccepted,
@@ -135,7 +138,7 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
   // Model-written: one line, redacted and made inert like a plan line.
   const noneReason = workflow.checkPolicy?.noneReason === undefined ? "" : inertPlanLine(redactText(workflow.checkPolicy.noneReason).replace(/\s+/gu, " ")).trim();
   const lines = [
-    ...(reviewOnly ? ["Not verified by automated checks (review only).", ...(noneReason === "" ? [] : [`Why: ${noneReason}`]), ""] : []),
+    ...(reviewOnly ? reviewOnlyOpening(workflow, noneReason) : []),
     ...(summary.length > 0 ? summary : [inertTaskTitle(task.title)]),
     "",
     // Between markers, so a pushed PR feedback fix can bring them up to date and leave the rest as the person left it.
@@ -150,6 +153,24 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
       : [`Opened as a draft by Rovara after the owner-approved plan${reviewOnly ? " and reviews" : ", checks and reviews"} passed${!reviewOnly && workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? " (" + GENERAL_FAKE_MADE_NOTE + ")" : ""}. Merge it on GitHub.`]),
   ];
   return fitPullRequestBody(lines.join("\n"));
+}
+
+/** A command the builder ran, as the description prints it: on one line, redacted and made inert for GitHub like a plan line. */
+const inertCommand = (command: string): string => inertPlanLine(redactText(command).replace(/\s+/gu, " ")).trim();
+
+/**
+ * The first lines of a description for a task with no selected check: Rovara never finishes quietly unverified. When it reran the tests the builder found and ran, the first line says so (and, if they did not all pass,
+ * says that plainly); when it could not, a warning leads the description with what was not verified and why.
+ */
+function reviewOnlyOpening(workflow: WorkflowSnapshot, noneReason: string): string[] {
+  const reran = agentRerunSentence(workflow.verification, inertCommand);
+  if (reran !== undefined) return [agentRerunOutcome(workflow.verification) === "verified" ? reran : `> [!WARNING]\n> **${reran}**`, ""];
+  return ["> [!WARNING]", `> **${NOT_VERIFIED_WORDS.headline}.** ${NOT_VERIFIED_WORDS.detail}`, ...(noneReason === "" ? [] : [`> Why: ${noneReason}`]), ""];
+}
+
+/** The status block's checks line for a task with no selected check (rewritten with the rest of the block after a pushed fix). */
+function reviewOnlyStatusLines(workflow: WorkflowSnapshot): string[] {
+  return [agentRerunSentence(workflow.verification, inertCommand) ?? `Checks: none ran. ${NOT_VERIFIED_WORDS.headline}.`];
 }
 
 /**
@@ -171,7 +192,7 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   // S3: also the path the status block is rewritten by after a pushed fix, so no line reaches GitHub with an email address.
   return [
-    ...(reviewOnly ? [] : [`Checks: ${passed.length > 0 ? passed.join(", ") : "none recorded"}`]),
+    ...(reviewOnly ? reviewOnlyStatusLines(workflow) : [`Checks: ${passed.length > 0 ? passed.join(", ") : "none recorded"}`]),
     ...workflowReviewLines(workflow, WORKFLOW_PULL_REQUEST_ACCEPTED_LISTED, context?.acceptedBy),
     ...(context?.secondReviewLines ?? []),
     ...proofLines,

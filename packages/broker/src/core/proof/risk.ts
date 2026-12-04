@@ -5,6 +5,7 @@
 // and what past reverts of Rovara's merged pull requests teach.
 import { RISK_LARGE_CHANGE_LINES, RiskAssessmentSchema, type RiskAssessment, type VerificationReport } from "@agentx/contracts";
 import type { EvidenceRiskSignal } from "./evidence-risk.js";
+import { reportRanNothing } from "./agent-rerun.js";
 import { inertLine } from "./inert-text.js";
 import { TEST_CONFIG_PATH_PATTERNS, isInstructionFilePath } from "./weakening-paths.js";
 
@@ -202,7 +203,8 @@ export function assessRisk(input: RiskInput): RiskAssessment {
   if (api.length > 0) medium.push(`Changes a public API route or response shape (${shown(api)}), so existing callers may get a different response; check that they still work.`);
   const manifests = [...new Set(input.changedFiles.flatMap((file) => named(file).filter(isManifestPath)))];
   if (manifests.length > 0) medium.push(`Changes dependencies or build files: ${shown(manifests)}.`);
-  if (input.report.reviewOnly) medium.push("No automated check applied, so this change was checked by review only.");
+  // Review only with no rerun: nothing verified the change. A review-only task whose rerun of the builder's own tests ran has them in `passed` or `failed` instead, judged like any check.
+  if (reportRanNothing(input.report)) medium.push("No tests ran on this change, so it was checked by review only.");
   if (input.report.failed.length > 0) medium.push(`${plural(input.report.failed.length, "check", "checks")} failed on the latest code.`);
   if (input.report.notChecked.length > 0 && !input.report.reviewOnly) medium.push(`${plural(input.report.notChecked.length, "check", "checks")} could not be run.`);
   if (input.acceptedFindings.some((finding) => finding.role === "CRITIC")) medium.push("The owner accepted a code review finding.");

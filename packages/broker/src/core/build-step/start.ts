@@ -146,9 +146,11 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
     approvedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
     // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
     const approved = !planApprovalSkipped(workflow, plan.sha256);
+    // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
+    const findTests = workflowIsReviewOnly(workflow.checkPolicy);
     prompt = found2.length === 0 && !ownerRound
-      ? implementPrompt(plan, approved)
-      : sendBackPrompt({ problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+      ? implementPrompt(plan, approved, findTests)
+      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
   }
   return { prompt, approvedPlan };
 }

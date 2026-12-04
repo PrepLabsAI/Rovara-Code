@@ -9,6 +9,7 @@ import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, type PlanUnreadableCategor
 import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
+import { reviewOnlyMessages } from "../core/proof/agent-rerun.js";
 import { isE2EPlanCorrectionBlockReason } from "./task-records.js";
 import { autoFixCardLines, type AutoFixAsk } from "./autofix-messages.js";
 
@@ -814,8 +815,9 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   // General fakes (DEC 234): a check a Rovara-made fake answered is never said to have passed on its own word.
   const madeNote = reviewOnly ? "" : madeChecksNote(workflow);
-  const allPassed = reviewOnly ? "No automated check applied." : `${passed === undefined ? "The checks passed." : passed === 1 ? "The check passed." : `All ${passed} checks passed.`}${madeNote}`;
-  const checksAndReviewsPassed = reviewOnly ? "Reviews passed (no automated check applied)." : `Checks and reviews passed.${madeNote}`;
+  // Never quietly unverified: nothing ran says "Not verified"; a rerun of the builder's own tests says what it showed.
+  const allPassed = reviewOnly ? reviewOnlyMessages(workflow).allPassed : `${passed === undefined ? "The checks passed." : passed === 1 ? "The check passed." : `All ${passed} checks passed.`}${madeNote}`;
+  const checksAndReviewsPassed = reviewOnly ? reviewOnlyMessages(workflow).reviewed : `Checks and reviews passed.${madeNote}`;
   if (context.publishFailure !== undefined && workflow.stage === "PULL_REQUEST") return publishFailed(context, exits, context.publishFailure);
   switch (`${workflow.stage}/${workflow.state}`) {
     case "PLAN/RUNNING": return plain(context.planGroundingHeld === true ? PLAN_GROUNDING_HOLD_LINE : planRunning(context));
