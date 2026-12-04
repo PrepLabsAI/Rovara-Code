@@ -55,7 +55,7 @@ describe("existing close and revision fences", () => {
     await h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", toDocument(blockedReview({ stage: "PLAN", state: "RUNNING", blockReason: undefined })))] });
     const error = "MODEL_NOT_ALLOWED: The selected model is unavailable.";
     await onOperationEnded(h.deps, { ...operation, workflowMode: "PLAN", workflowRevision: 6 }, { status: "FAILED", error });
-    expect((await taskOf(h)).workflow).toMatchObject({ state: "BLOCKED", blockReason: `Rovara stopped while planning: ${error}` });
+    expect((await taskOf(h)).workflow).toMatchObject({ state: "BLOCKED", blockReason: "Rovara stopped while planning: The selected model is unavailable." });
     expect(await operationsOf(h)).toHaveLength(1);
     expect(h.grants).toHaveLength(0);
   });

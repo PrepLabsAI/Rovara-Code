@@ -1,0 +1,119 @@
+// FAILURE-WORDS: how a step or operation that did not finish reads to a person. No I/O.
+//
+// A stopped step used to be stored and shown as the engine's own phrase (`implementation operation ended failed`), and a failed run's error carried its code in front of the words
+// (`RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step`). A person reads neither. This file holds the plain sentences, and the readers that still understand the stored
+// phrase from before, so a task that was already blocked keeps its actions and reads in the new words (no data migration). Codes and call details stay in the admin and technical fields.
+
+/** The steps whose end is recorded as a block reason, by the name the engine always stored. */
+export type StepEndStep = "planning" | "implementation" | "verification retry" | "independent review" | "PR feedback review";
+/** How a step ended without finishing, by the word the engine always stored. */
+export type StepEndStatus = "failed" | "cancelled" | "interrupted" | "timed out";
+
+/** What each step is called to a person, as the subject of "The ___ step ...". */
+const STEP_NAMES: Readonly<Record<StepEndStep, string>> = {
+  planning: "planning",
+  implementation: "build",
+  "verification retry": "checks",
+  "independent review": "review",
+  "PR feedback review": "pull request feedback review",
+};
+
+/** What happened, as the verb of "The ___ step ...". `interrupted` is a stop nobody asked for, so it reads as stopped. */
+const STATUS_VERBS: Readonly<Record<StepEndStatus, string>> = {
+  failed: "failed",
+  cancelled: "was cancelled",
+  interrupted: "was stopped",
+  "timed out": "timed out",
+};
+
+const STEPS = Object.keys(STEP_NAMES) as StepEndStep[];
+const STATUSES = Object.keys(STATUS_VERBS) as StepEndStatus[];
+
+/** The status word of an operation (`FAILED`, `TIMED_OUT`, `stopped`) as the one the tables use; anything unknown reads as failed. */
+function statusOf(status: string): StepEndStatus {
+  const word = status.trim().toLowerCase().replaceAll("_", " ");
+  if (word === "stopped") return "interrupted";
+  return STATUSES.find((entry) => entry === word) ?? "failed";
+}
+
+/** `The build step failed.` / `The build step was cancelled.` / `The build step was stopped.` / `The build step timed out.` */
+export function stepEndedWords(step: StepEndStep, status: string): string {
+  return `The ${STEP_NAMES[step]} step ${STATUS_VERBS[statusOf(status)]}.`;
+}
+
+/** Every phrase a step's end is stored as, now and before, and the step and status it says. Matched whole, never by prefix. */
+const STEP_END_PHRASES: ReadonlyMap<string, { step: StepEndStep; status: StepEndStatus }> = new Map(
+  STEPS.flatMap((step) => STATUSES.flatMap((status): [string, { step: StepEndStep; status: StepEndStatus }][] => [
+    [`${step} operation ended ${status}`, { step, status }],
+    [stepEndedWords(step, status), { step, status }],
+  ])),
+);
+
+/** The step and how it ended, when `text` is one of the phrases a step's end is stored as: the present sentence or the engine phrase stored before it (`<step> operation ended <status>`). */
+export function readStepEnd(text: string | undefined): { step: StepEndStep; status: StepEndStatus } | undefined {
+  return text === undefined ? undefined : STEP_END_PHRASES.get(text);
+}
+
+/** The block reasons a step's end is stored as now and before, for one step and status. */
+export function stepEndStoredReasons(step: StepEndStep, status: StepEndStatus): readonly string[] {
+  return [`${step} operation ended ${status}`, stepEndedWords(step, status)];
+}
+
+/** What each operation kind (not a workflow step) is called to a person. */
+const OPERATION_NAMES: Readonly<Record<string, string>> = { task: "The task", publish: "The pull request step", prepare: "The workspace setup" };
+
+/** The sentence for an operation that ended without saying why: `The task failed.`, `The workspace setup was stopped.` */
+export function operationEndedWords(kind: string, status: string): string {
+  return `${OPERATION_NAMES[kind] ?? "The step"} ${STATUS_VERBS[statusOf(status)]}.`;
+}
+
+/** An error code (`RUNTIME_UNAVAILABLE`, `NOT_FOUND`) written in front of a text, as an error's message carries it. */
+const LEADING_CODE = /^[A-Z][A-Z0-9_]{2,}: /u;
+/** A code with an underscore in the middle of a text (`Rovara stopped while planning: RUNTIME_UNAVAILABLE: ...`). */
+const EMBEDDED_CODE = /(?<=: )[A-Z][A-Z0-9]*_[A-Z0-9_]+: /gu;
+
+/** The model monitor's failed-call text with its next action (`the model call failed: unknown attempt 1; retry the step`), and its no-answer form (`the model did not finish: ... attempt 1; retry the step`). */
+const MODEL_CALL_FAILED = /^the model call failed\b[\s\S]*?\battempt \d+; ([\s\S]+)$/u;
+const MODEL_DID_NOT_FINISH = /^the model did not finish: [\s\S]*?\battempt \d+; ([\s\S]+)$/u;
+
+/** The start of the block reason written when a planning or reading run stopped, with the error after it. */
+const STOPPED_WHILE = /^Rovara stopped while (planning|reading the request): ([\s\S]+)$/u;
+
+const sentence = (text: string): string => {
+  const trimmed = text.trim();
+  if (trimmed === "") return "";
+  const first = Array.from(trimmed)[0]!;
+  const capitalised = `${first.toLocaleUpperCase("en-US")}${trimmed.slice(first.length)}`;
+  return /[.!?…]["'’”)\]]*$/u.test(capitalised) ? capitalised : `${capitalised}.`;
+};
+
+const nextWords = (next: string): string => (next.trim() === "retry the step" ? "Try the step again." : sentence(next));
+
+/**
+ * The model monitor's phrases as one plain sentence (`The build step stopped: the AI model call didn't go through. Try the step again.`; `step` names the step when it is known), or nothing when `text` is
+ * not one of them. The call's class, signal, request id and attempt are left to the admin record, which keeps the original text.
+ */
+export function modelFailureWords(text: string, step?: StepEndStep): string | undefined {
+  const withoutCode = text.replace(LEADING_CODE, "");
+  const subject = step === undefined ? "The step" : `The ${STEP_NAMES[step]} step`;
+  const call = MODEL_CALL_FAILED.exec(withoutCode);
+  if (call !== null) return `${subject} stopped: the AI model call didn't go through. ${nextWords(call[1]!)}`;
+  const unfinished = MODEL_DID_NOT_FINISH.exec(withoutCode);
+  return unfinished === null ? undefined : `${subject} stopped: the AI model took too long to answer. ${nextWords(unfinished[1]!)}`;
+}
+
+/**
+ * A failed run's error text for a person: the code written in front of it is dropped, the model monitor's phrases become a plain sentence (`modelFailureWords`), and any other text is kept as it is.
+ * A text with no code and no model phrase comes back unchanged.
+ */
+export function customerErrorWords(text: string, step?: StepEndStep): string {
+  const model = modelFailureWords(text, step);
+  if (model !== undefined) return model;
+  // A block reason stored before the model phrase had words of its own: `Rovara stopped while planning: RUNTIME_UNAVAILABLE: the model call failed: ...`.
+  const stopped = STOPPED_WHILE.exec(text);
+  const inside = stopped === null ? undefined : modelFailureWords(stopped[2]!, stopped[1] === "planning" ? "planning" : undefined);
+  if (inside !== undefined) return inside;
+  const withoutCode = text.replace(LEADING_CODE, "").replace(EMBEDDED_CODE, "");
+  if (withoutCode === text) return text;
+  return /^[a-z]/u.test(withoutCode) ? sentence(withoutCode) : withoutCode;
+}

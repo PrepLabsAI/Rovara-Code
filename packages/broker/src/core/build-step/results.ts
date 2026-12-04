@@ -9,7 +9,7 @@
 // design review. A workflow that carries any of them is not one this install starts. The second review by another company is here (`core/second-review`): the review step asks the service
 // at its start and at its end, and without one the review is exactly what it was.
 import {
-  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, stepEndedWords, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
@@ -47,7 +47,8 @@ const recordOf = (value: unknown): Record<string, unknown> => (typeof value === 
  */
 export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: string, error?: string): string {
   const step = mode === "CHECKS" ? "verification retry" : mode === "REVIEW" ? "independent review" : "implementation";
-  return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? `${step} operation ended ${status.toLowerCase()}`;
+  // Plain words (`The build step failed.`): the engine phrase it replaces (`implementation operation ended failed`) is still read from a task stored with it (`readStepEnd`).
+  return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? stepEndedWords(step, status);
 }
 
 /** A rerun of the checks that ran on other code than the code the task holds. */

@@ -345,7 +345,7 @@ describe("journey 14: reviews in depth", () => {
     expect(built.operation.status, "the coding run failed").toBe("FAILED");
     expect(String(built.operation.error), "with the artifact refusal").toMatch(/\/artifacts HTTP 400: .*"code":"CONFIG_INVALID".*"message":"the artifact is too large"/u);
     const flow = await flowOf(world, taskId);
-    expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason, reviews: flow.reviews ?? [] }, "what the owner reads: blocked at coding in generic words").toEqual({ stage: "IMPLEMENT", state: "BLOCKED", reason: "implementation operation ended failed", reviews: [] });
+    expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason, reviews: flow.reviews ?? [] }, "what the owner reads: blocked at coding in generic words").toEqual({ stage: "IMPLEMENT", state: "BLOCKED", reason: "The build step failed.", reviews: [] });
     expect({ reviewRuns: operationsOf(world, "REVIEW"), pullRequests: world.harness.world.host.model.changeRequests.length }, "nothing was reviewed or sent").toEqual({ reviewRuns: [], pullRequests: 0 });
     world.proof.assertAllCore();
   }, 180_000);

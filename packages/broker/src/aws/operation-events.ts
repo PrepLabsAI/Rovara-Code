@@ -1,3 +1,4 @@
+import { customerErrorWords } from "@agentx/contracts";
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 
 /**
@@ -72,7 +73,7 @@ export async function recordPrepareFailureEvent(
   tableName: string,
   input: { workspaceId: string; operationId: string; fence: number; status: string; error: string | undefined; at: string; lead?: string },
 ): Promise<void> {
-  const first = (input.error ?? "").split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const first = customerErrorWords(input.error ?? "").split(/\r?\n/, 1)[0]?.trim() ?? "";
   const said = input.lead ?? SETUP_ENDED[input.status] ?? `Workspace setup ended ${input.status}`;
   try {
     await appendOperationEvent(documentClient, tableName, {

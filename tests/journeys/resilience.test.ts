@@ -33,7 +33,7 @@ describe("journey 13: the worker goes silent", () => {
     const reports = [];
     for (let pass = 0; pass < 3; pass += 1) { world.harness.world.clock.advance(100); reports.push(await flow.sweepRunsOnce()); await flow.sweepOnce(); }
     expect(reports.map((report) => report.interrupted), "interrupted once, after the grace period").toEqual([0, 0, 1]);
-    expect({ stage: workflow().stage, state: workflow().state, reason: workflow().blockReason }, "what the owner reads").toEqual({ stage: "IMPLEMENT", state: "BLOCKED", reason: "implementation operation ended interrupted" });
+    expect({ stage: workflow().stage, state: workflow().state, reason: workflow().blockReason }, "what the owner reads").toEqual({ stage: "IMPLEMENT", state: "BLOCKED", reason: "The build step was stopped." });
     expect(implementOps()).toEqual(["INTERRUPTED"]);
     // The old worker was only silent: it finishes and posts its result to the real route. The core already ended that run, so nothing changes.
     release();

@@ -86,13 +86,13 @@ describe("the move widened for Stop & redirect", () => {
   const STOPPED = WORKFLOW_CODING_STOPPED_REASONS[0]!;
 
   it("accepts coding blocked by its stop (cancelled or interrupted) when the redirect asks for it, and not otherwise", () => {
-    expect(WORKFLOW_CODING_STOPPED_REASONS).toEqual(["implementation operation ended cancelled", "implementation operation ended interrupted"]);
+    expect(WORKFLOW_CODING_STOPPED_REASONS).toEqual(["implementation operation ended cancelled", "The build step was cancelled.", "implementation operation ended interrupted", "The build step was stopped."]);
     for (const reason of WORKFLOW_CODING_STOPPED_REASONS) {
       expect(workflowRedirectReviseOffered(blocked({}, reason))).toBe(true);
       expect(workflowReviseOffered(blocked({}, reason)), "the live-steer gate is unchanged").toBe(false);
     }
     // A failed run, a budget pause and the re-approval stops are not the owner's stop.
-    for (const reason of ["implementation operation ended failed", WORKFLOW_BLOCK_REASONS.budgetPaused, WORKFLOW_BLOCK_REASONS.liveSteerReapprovalCoding]) expect(workflowRedirectReviseOffered(blocked({}, reason)), reason).toBe(false);
+    for (const reason of ["implementation operation ended failed", "The build step failed.", WORKFLOW_BLOCK_REASONS.budgetPaused, WORKFLOW_BLOCK_REASONS.liveSteerReapprovalCoding]) expect(workflowRedirectReviseOffered(blocked({}, reason)), reason).toBe(false);
     // The plan must be able to take the change in (no pull request open, no fix round, no custom sequence).
     expect(workflowRedirectReviseOffered(blocked({ fixSource: "ci" }, STOPPED))).toBe(false);
     expect(workflowRedirectReviseOffered(blocked({ stage: "VERIFY" }, STOPPED))).toBe(false);

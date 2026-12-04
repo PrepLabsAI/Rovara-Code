@@ -48,7 +48,7 @@ describe("the failure index (FR-038, A5)", () => {
       status: "INTERRUPTED", updatedAt: "2026-09-30T09:00:00.000Z", requestedBy: { kind: "developer", developerId: "d".repeat(64), provider: "slack" },
     }))], index, vi.fn());
     expect(index.puts[0]).toMatchObject({
-      origin: "ai_tool", category: "interrupted", taskId: TASK, error: "the task operation ended INTERRUPTED",
+      origin: "ai_tool", category: "interrupted", taskId: TASK, error: "The task was stopped.",
       requester: { kind: "developer", developerId: "d".repeat(64), provider: "slack", name: "Maya Chen" },
     });
   });
@@ -172,7 +172,7 @@ describe("index items parse as the admin routes read them", () => {
     const withoutKind: Record<string, unknown> = operation({ status: "FAILED", updatedAt: "2026-09-30T08:15:00.000Z" });
     delete withoutKind.kind;
     await indexActivity([modified(operation({}), withoutKind)], index, vi.fn());
-    expect(index.puts[0]).toMatchObject({ kind: "unknown", error: "the unknown operation ended FAILED" });
+    expect(index.puts[0]).toMatchObject({ kind: "unknown", error: "The step failed." });
     expect(FailureIndexRecordSchema.safeParse(strip(index.puts[0])).success).toBe(true);
   });
 
