@@ -47,6 +47,8 @@ const CODES_IN_ORDER: ReadonlyArray<readonly [string, number]> = [
   ["ENVIRONMENT_UNREADABLE", 409],
   // Shared Slack channel.
   ["SLACK_CHANNEL_SHARED_CONFIRM", 409],
+  // Project lifecycle, not on the engine (Code API 1.23).
+  ["PROJECT_NOT_ON_ENGINE", 503],
 ];
 
 describe("the Code API's refusal codes (moved from contracts, no change)", () => {
