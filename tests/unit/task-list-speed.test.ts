@@ -222,3 +222,46 @@ describe("the detailed task list when the read budget really runs out", () => {
     expect(page.nextCursor).toBeDefined();
   });
 });
+
+describe("the detailed task list: the grant read and the read budget", () => {
+  const limit = () => agentXError("CONFIG_INVALID", "company read limit exceeded");
+  const ids = (page: { tasks: Array<{ taskId: string }> }) => page.tasks.map((task) => task.taskId);
+
+  it("a read budget that runs out inside a row's project-grant read ends the page before that row (cursor on the last row fully examined); the next page lists the row, none skipped or doubled", async () => {
+    const db = new FakeDynamoDb();
+    // Newest first is the highest number: the sixth row listed is the only one of project "billing".
+    const rows = fiftyRows().slice(0, 20).map((row, n) => ({ ...row, project: n === 14 ? "billing" : "payments" }));
+    rows.forEach((row) => seed(db, row));
+    const newestFirst = [...rows].reverse();
+    let grantOk = false;
+    const list = listWith(db, coreReads(db).coreTasks, { grants: (project) => { if (project === "billing" && !grantOk) throw limit(); return true; } });
+    const first = await list("?limit=50&detail=1");
+    expect(first.nextCursor).toBeDefined();
+    expect(ids(first)).toEqual(newestFirst.slice(0, 5).map((row) => row.taskId));
+    grantOk = true;
+    const second = await list(`?limit=50&detail=1&cursor=${first.nextCursor}`);
+    expect(second.nextCursor).toBeUndefined();
+    expect([...ids(first), ...ids(second)]).toEqual(newestFirst.map((row) => row.taskId));
+  });
+
+  it("the grant answer is kept for one request only: a grant revoked between two requests hides the project's rows in the second", async () => {
+    const db = new FakeDynamoDb();
+    fiftyRows().slice(0, 12).forEach((row) => seed(db, row));
+    let granted = true;
+    const list = listWith(db, coreReads(db).coreTasks, { grants: () => granted });
+    expect((await list("?limit=50&detail=1")).tasks).toHaveLength(12);
+    granted = false;
+    expect((await list("?limit=50&detail=1")).tasks).toHaveLength(0);
+  });
+
+  it("two lists running at the same time never share a grant answer (each is asked for its own caller)", async () => {
+    const db = new FakeDynamoDb();
+    fiftyRows().slice(0, 12).forEach((row) => seed(db, row));
+    const core = coreReads(db);
+    const withGrant = listWith(db, core.coreTasks, { grants: () => true });
+    const without = listWith(db, core.coreTasks, { grants: () => false });
+    const [yes, no] = await Promise.all([withGrant("?limit=50&detail=1"), without("?limit=50&detail=1"), withGrant("?limit=50"), without("?limit=50")]);
+    expect(yes.tasks).toHaveLength(12);
+    expect(no.tasks).toHaveLength(0);
+  });
+});

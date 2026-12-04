@@ -144,7 +144,12 @@ async function ownTaskHold(deps: Pick<TaskReaderDependencies, "taskReaderPerson"
   try {
     const now = await deps.taskReaderPerson(developerId, task.project, taskCompanyId(task), { ownTask: true, taskId: task.taskId });
     return now?.projectMember === true ? "grant" : now?.mayStart === true ? "channel" : false;
-  } catch (error) { rethrowMembershipReadFailure(error); return false; }
+  } catch (error) {
+    rethrowMembershipReadFailure(error);
+    // The read budget running out inside the person's own reads says nothing about the person: it goes up (a task list ends its page before the row; `holdsOwnTask` still reads it as "no", as it always did), never a row quietly left out.
+    if (isCompanyReadLimit(error)) throw error;
+    return false;
+  }
 }
 
 /** The same test as `holdsOwnTask`, as a refusal: the task's own person who no longer holds the project reads as "no such task" (the caller's own words). */
