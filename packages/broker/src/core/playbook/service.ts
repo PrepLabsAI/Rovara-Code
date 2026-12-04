@@ -31,6 +31,8 @@ import { designReviewFileRefusal, readProjectPlaybook, syncProjectPlaybook, type
 import { computeHowWeWork } from "./view.js";
 import { environmentAtStart } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
+import { checkCoverageOf } from "./check-coverage.js";
+import type { ScanRepo } from "@preplabsai/rovara-code-api";
 
 /** The workflow modes a coding operation runs in. */
 export type PlaybookMode = "UNDERSTAND" | "PLAN" | "PLAN_CRITIQUE" | "IMPLEMENT" | "REVIEW" | "CHECKS" | "FEEDBACK_REVIEW" | "SETUP_DRAFT" | "SETUP_AGENT" | "WIKI_BUILD" | "SPEC_WRITE";
@@ -98,6 +100,11 @@ export interface PlaybookServiceDeps {
    * task start must not let repository text change it. Default true (the laptop's behaviour).
    */
   syncStored?: boolean;
+  /**
+   * The free scan of each of the project's repositories (SCAN, remembered per commit), for the check stage's "can Rovara run any check" and its list of unread CI steps. Absent, or one that throws: the stage says nothing
+   * about coverage from the scan (never a guess).
+   */
+  scans?: ((project: string) => Promise<readonly ScanRepo[] | undefined>) | undefined;
 }
 
 const stateOf = (reading: PlaybookReading): PlaybookFileState =>
@@ -125,6 +132,12 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
   /** The checks of the project's Environment (ENVREC), for the "Required" rows of the check stage. */
   const environmentChecksOf = async (definition: { name: string; repositories: unknown } | undefined): Promise<Array<{ label: string }>> =>
     definition === undefined ? [] : (await environmentAtStart(deps.store, deps.companyId, definition.name, environmentRepositoriesOf(definition.repositories))).checks;
+  /** Whether Rovara has any check it can run for the project (saved setups, then the scan's detectors) and the CI steps it could not read; undefined when it could not tell. */
+  const coverageOf = async (definition: { name: string } | undefined, saved: number): Promise<HowWeWorkView["stages"][number]["checkCoverage"]> => {
+    if (definition === undefined) return undefined;
+    const scans = deps.scans === undefined ? undefined : await deps.scans(definition.name).catch(() => undefined);
+    return checkCoverageOf(saved, scans);
+  };
 
   return {
     current,
@@ -141,8 +154,9 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
         if (refusal !== undefined) shown = { status: "invalid", problems: [{ path: "designReview", message: refusal }], commit: reading.commit, repository: reading.repository, text: reading.text };
       }
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
+      const environmentChecks = await environmentChecksOf(registered?.definition);
       return {
-        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings }),
+        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, definition: registered?.definition, environmentChecks, checkCoverage: await coverageOf(registered?.definition, environmentChecks.length), codeSettings }),
         file: stateOf(shown),
         playbook: stored,
       };
@@ -153,7 +167,8 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       const registered = await deps.projects.latest(project);
       const file = playbookIsEmpty(parsed.file) ? undefined : parsed.file;
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
-      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings: await codeSettingsOf(project) }) };
+      const environmentChecks = await environmentChecksOf(registered?.definition);
+      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, definition: registered?.definition, environmentChecks, checkCoverage: await coverageOf(registered?.definition, environmentChecks.length), codeSettings: await codeSettingsOf(project) }) };
     },
     async pin(project) {
       const { reading } = await current(project);

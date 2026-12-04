@@ -50,6 +50,12 @@ describe("workflow-mode worker invocation", () => {
     expect(review({ reviewOnly: false, checks: [{ label: "Unit tests", command: "npm test (in repo/demo)" }] })).toBe(true);
     expect(review({ reviewOnly: true, checks: [], noneReason: "Docs only." })).toBe(true);
     expect(review({ reviewOnly: true, checks: [] })).toBe(true);
+    // Never quietly unverified: a rerun belongs to a review-only change, is one to sixteen entries, and each command is cut at 300.
+    expect(review({ reviewOnly: true, checks: [], rerun: [{ command: "npm test", status: "FAILED" }] })).toBe(true);
+    expect(review({ reviewOnly: true, checks: [], rerun: [] })).toBe(false);
+    expect(review({ reviewOnly: true, checks: [], rerun: Array.from({ length: 17 }, (_, index) => ({ command: `t${String(index)}`, status: "PASS" })) })).toBe(false);
+    expect(review({ reviewOnly: true, checks: [], rerun: [{ command: "x".repeat(301), status: "PASS" }] })).toBe(false);
+    expect(review({ reviewOnly: false, checks: [{ label: "Unit", command: "npm test" }], rerun: [{ command: "npm test", status: "PASS" }] })).toBe(false);
     expect(review({ reviewOnly: false, checks: [{ label: "Unit tests", command: "npm test (in repo/demo)" }] }, "IMPLEMENT")).toBe(false);
     expect(review({ reviewOnly: true, checks: [{ label: "Unit tests", command: "npm test" }] })).toBe(false);
     expect(review({ reviewOnly: false, checks: [], noneReason: "Docs only." })).toBe(false);

@@ -24,6 +24,11 @@ export const HOW_WE_WORK_STAGES_MAX = MAX_RECIPE_STEPS;
 export const HOW_WE_WORK_LAYERS_MAX = 16;
 export const HOW_WE_WORK_ITEMS_MAX = 80;
 export const HOW_WE_WORK_NOTE_MAX = 200;
+/** The most unread CI steps the check stage lists. */
+export const HOW_WE_WORK_UNREAD_MAX = 20;
+
+/** What the start box and the check stage say when no check is set up for a project: results are not verified automatically, and during the task Rovara looks for the repo's tests, runs them, and adds tests for the change if there are none. */
+export const HOW_WE_WORK_NO_CHECKS_WORDS = "No checks are set up for this project, so Rovara can't verify results automatically. During the task it will look for the repo's tests and run them, and add tests for the change if there are none.";
 
 /** What a reviewing stage (plan check, code and security review) says about the project's rules, word for word. */
 export const HOW_WE_WORK_REVIEWER_NOTE = "Project rules apply to Understand, Plan and Build. Reviewers only follow rules written for them.";
@@ -80,6 +85,11 @@ export const HowWeWorkStageSchema = z
      * could not be read: the card then shows no record, never a zero. The PR risk claim is never part of it.
      */
     trackRecord: HowWeWorkTrackRecordsSchema.optional(),
+    /**
+     * The check stage only (never quietly unverified): whether Rovara has any test or check it can run for this project (from the saved setups and the free scan's detectors; absent: it could not tell), and the CI steps it could not
+     * read (shell-syntax steps, non-GitHub CI), each on one line. Left out when it could not tell (the code host could not be read): the page then says nothing, never a zero.
+     */
+    checkCoverage: z.object({ runnable: z.boolean().optional(), unread: z.array(z.string().min(1).max(HOW_WE_WORK_LINE_MAX)).max(HOW_WE_WORK_UNREAD_MAX) }).strict().optional(),
   })
   .strict();
 export type HowWeWorkStage = z.infer<typeof HowWeWorkStageSchema>;

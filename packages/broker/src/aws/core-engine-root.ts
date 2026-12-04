@@ -1392,7 +1392,17 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             },
           },
           auditFor: (caller, sink) => auditSinkForDeployedCaller(sink, { client: caller.client }),
-          ...deployedDevWiringParts({ runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env }),
+          ...deployedDevWiringParts({
+            runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env,
+            // How we work's Check step: the free scan of each of the project's repositories through the scan memo (a repository that cannot be scanned is left out, never guessed).
+            scans: async (project) => {
+              const repositories = sessionRepositories({ companyId: runtime.companyId, projects: runtime.flow.deps.projects, registry });
+              const found = await repositories(runtime.companyId, project);
+              if (found === undefined) return undefined;
+              const scan = sessionScan({ companyId: runtime.companyId, store: runtime.flow.deps.store, now: () => now().getTime(), repositories, log });
+              return (await Promise.all(found.names.map((repo) => scan(project, repo)))).filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+            },
+          }),
         };
       },
     });

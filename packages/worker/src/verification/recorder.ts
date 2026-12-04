@@ -152,6 +152,14 @@ export class CommandRecorder {
     return [...this.#runs.values()].map((run) => ({ ...run }));
   }
 
+  /**
+   * Takes the commands another recorder (a part's) kept, as this run's own: the part's exit code was measured in its own copy, never as this run's "before", so it is not kept and the run counts as edited after them
+   * (the safe side: a command's before is then measured, not assumed). A replay already recorded is kept as it is.
+   */
+  adopt(runs: readonly RecordedCommand[]): void {
+    for (const run of runs) this.#record({ command: run.command, replay: run.replay, exitCode: undefined, afterFirstEdit: true, output: run.output });
+  }
+
   /** True once an edit or write tool result succeeded. */
   get edited(): boolean {
     return this.#edited;

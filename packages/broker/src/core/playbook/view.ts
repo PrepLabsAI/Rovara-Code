@@ -51,6 +51,8 @@ interface Inputs {
   running: RunningProcess;
   definition: StoredProjectDefinition | undefined;
   environmentChecks: ReadonlyArray<{ label: string }>;
+  /** What the check stage says about whether Rovara can run any check for the project, and the CI steps it could not read; undefined when it could not tell. */
+  checkCoverage: HowWeWorkStage["checkCoverage"];
   codeSettings: CodeSettings;
 }
 
@@ -69,8 +71,13 @@ const layerRows = (recipe: ResolvedRecipe, layers: readonly InstructionLayer[]):
 const READ_ONLY_KINDS = new Set<string>(["plan", "plan_critic", "review"]);
 const CANNOT_WRITE_KINDS = new Set<string>(["plan", "plan_critic", "review", "agent", "approval"]);
 
+/** The check stage, and only it, carries what Rovara can run and the CI steps it could not read; `{}` when it could not tell. */
+function coverageFields(kind: string, checkCoverage: HowWeWorkStage["checkCoverage"]): Pick<HowWeWorkStage, "checkCoverage"> {
+  return kind === "check" && checkCoverage !== undefined ? { checkCoverage } : {};
+}
+
 function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
-  const { running, definition, environmentChecks, codeSettings } = inputs;
+  const { running, definition, environmentChecks, checkCoverage, codeSettings } = inputs;
   const { recipe, base, overlay } = running;
   const settings = step.settings as StepSettings;
   const baseSettings = base.steps.find((candidate) => candidate.id === step.id)?.settings as StepSettings | undefined;
@@ -141,6 +148,7 @@ function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
     checked: { items: checked.slice(0, HOW_WE_WORK_ITEMS_MAX) },
     evidence: { items: evidence.slice(0, HOW_WE_WORK_ITEMS_MAX) },
     approves: { items: approves.slice(0, HOW_WE_WORK_ITEMS_MAX) },
+    ...coverageFields(step.kind, checkCoverage),
   };
 }
 
@@ -152,6 +160,8 @@ export interface HowWeWorkInput {
   definition: StoredProjectDefinition | undefined;
   /** The checks of the project's Environment, in the order they run (their labels are what the page lists as required). */
   environmentChecks?: ReadonlyArray<{ label: string }>;
+  /** The check stage's coverage (see `HowWeWorkStageSchema`); left out: the page says nothing about it. */
+  checkCoverage?: HowWeWorkStage["checkCoverage"];
   codeSettings: CodeSettings;
 }
 
@@ -162,7 +172,7 @@ export interface HowWeWorkInput {
 export function computeHowWeWork(input: HowWeWorkInput): HowWeWorkView {
   const running = runningProcessOf(input.file);
   if (running.recipe.steps.length === 0) throw agentXError("CONFIG_INVALID", "this project's process has no stages");
-  const inputs: Inputs = { running, definition: input.definition, environmentChecks: input.environmentChecks ?? [], codeSettings: input.codeSettings };
+  const inputs: Inputs = { running, definition: input.definition, environmentChecks: input.environmentChecks ?? [], checkCoverage: input.checkCoverage, codeSettings: input.codeSettings };
   return {
     project: input.project,
     playbookRevision: input.playbookRevision,

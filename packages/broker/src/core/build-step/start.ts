@@ -147,9 +147,11 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
     approvedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
     // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
     const approved = !planApprovalSkipped(workflow, plan.sha256);
+    // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
+    const findTests = workflowIsReviewOnly(workflow.checkPolicy);
     prompt = found2.length === 0 && !ownerRound
-      ? implementPrompt(plan, approved)
-      : sendBackPrompt({ problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+      ? implementPrompt(plan, approved, findTests)
+      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
   }
   return { prompt, approvedPlan };
 }
@@ -400,12 +402,21 @@ async function autonomyLowered(deps: TaskFlowDeps, task: TaskRecord): Promise<bo
   return found.autonomy === "suggest";
 }
 
-function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks | undefined {
+const reviewRerunStatus = (status: string): "PASS" | "FAILED" | "UNKNOWN" => (status === "PASS" ? "PASS" : status === "FAILED" ? "FAILED" : "UNKNOWN");
+
+/** The rerun of the builder's own tests, as the reviewers are told it (data): each command (already redacted and cut) and PASS, FAILED or UNKNOWN. Nothing when none reran. */
+function reviewRerunOf(rerun: ReadonlyArray<{ command: string; status: string }> | undefined): NonNullable<WorkflowReviewChecks["rerun"]> | undefined {
+  const rows = (rerun ?? []).slice(0, 16).map((entry) => ({ command: entry.command.slice(0, 300), status: reviewRerunStatus(entry.status) }));
+  return rows.length === 0 ? undefined : rows;
+}
+
+export function reviewChecksOf(workflow: WorkflowSnapshot): WorkflowReviewChecks | undefined {
   const verification = workflow.verification;
   if (verification === undefined) return undefined;
   if (verification.reviewOnly === true) {
     const noneReason = workflow.checkPolicy?.noneReason;
-    return { reviewOnly: true, checks: [], ...(noneReason === undefined ? {} : { noneReason }) };
+    const rerun = reviewRerunOf(verification.agentRerun);
+    return { reviewOnly: true, checks: [], ...(noneReason === undefined ? {} : { noneReason }), ...(rerun === undefined ? {} : { rerun }) };
   }
   const byId = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check]));
   const checks = verification.results.flatMap((result) => {

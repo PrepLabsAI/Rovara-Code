@@ -8,7 +8,7 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, blockingFindings, failureCauseWords, findingAccepted, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
@@ -400,7 +400,10 @@ function notTestedOf(kept: EvidencePack | undefined): string[] {
 function notesOf(input: ChecksViewInput, workflow: WorkflowSnapshot, verified: Verified): string[] {
   const reviewOnly = verified.kind === "current" && workflow.verification?.reviewOnly === true;
   const reviewOnlyWords = workflow.checkPolicy?.noneReason === undefined ? CHECKS_WORDS.reviewOnly : words(workflow.checkPolicy.noneReason, 300);
-  return [...(reviewOnly ? [reviewOnlyWords] : []), ...missingParts(input)].slice(0, CHECKS_VIEW_LIMITS.notes);
+  // Never quietly unverified: nothing ran says so first and plainly; a rerun of the builder's own tests says what it showed.
+  const reran = reviewOnly ? agentRerunSentence(workflow.verification, (command) => words(command, 300)) : undefined;
+  const headline = !reviewOnly ? [] : reran === undefined ? [`${NOT_VERIFIED_WORDS.headline}: ${NOT_VERIFIED_WORDS.detail}`, reviewOnlyWords] : [reran];
+  return [...headline, ...missingParts(input)].slice(0, CHECKS_VIEW_LIMITS.notes);
 }
 
 /** The parts the join could not use, in fixed words (a missing part is said, never silent). */

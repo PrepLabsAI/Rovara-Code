@@ -169,7 +169,10 @@ export const WorkflowReviewChecksSchema = z.object({
   reviewOnly: z.boolean(),
   checks: z.array(z.object({ label: z.string().min(1).max(80), command: z.string().min(1).max(1_024) }).strict()).max(64 + 20 + WORKFLOW_PROPOSED_CHECKS_MAX),
   noneReason: WorkflowCheckProposalSchema.shape.noneReason,
+  /** Never quietly unverified: the tests the builder found and ran that Rovara reran (a review-only change with no selected check), each with how its rerun ended. Command text, shown to reviewers as data; at most 16, each cut at 300. */
+  rerun: z.array(z.object({ command: z.string().min(1).max(300), status: z.enum(["PASS", "FAILED", "UNKNOWN"]) }).strict()).min(1).max(16).optional(),
 }).strict().superRefine((value, context) => {
+  if (!value.reviewOnly && value.rerun !== undefined) context.addIssue({ code: "custom", path: ["rerun"], message: "a rerun is only for a review-only change" });
   if (value.reviewOnly && value.checks.length > 0) context.addIssue({ code: "custom", path: ["checks"], message: "a review-only change ran no checks" });
   if (!value.reviewOnly && value.noneReason !== undefined) context.addIssue({ code: "custom", path: ["noneReason"], message: "a reason for no checks is only for a review-only change" });
 });

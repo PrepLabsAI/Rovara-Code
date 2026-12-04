@@ -110,6 +110,20 @@ function commandsOf(run: string, base: string, all = false): Array<{ words: stri
   return found;
 }
 
+/** Whether one `&&` part starts like a check (`npm test | tee out`, `FOO=1 pytest "$DIR"`) but holds shell syntax, so `commandsOf` leaves it out. A plain command, or a `cd`, is not one. */
+function partDropsCheck(part: string): boolean {
+  if (plainWords(part) !== undefined || /^(?:cd|pushd|popd)(?:\s|$)/u.test(part.trim())) return false;
+  const words = part.trim().split(/\s+/u);
+  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]!)) words.shift();
+  return words.length > 0 && verifies(words);
+}
+
+/** Whether a `run` text has a line that starts like a check but holds shell syntax: the scan says so instead of dropping it silently. */
+function dropsShellCheck(run: string): boolean {
+  const lines = run.replace(/\\\r?\n[ \t]*/gu, " ").split(/\r?\n/u).map((entry) => entry.trim()).filter((entry) => entry !== "" && !entry.startsWith("#"));
+  return lines.some((line) => line.split("&&").some(partDropsCheck));
+}
+
 const oneLine = (value: string): string => Array.from(value, (char) => (hasControlCharacter(char) ? " " : char)).join("").replace(/\s+/gu, " ").trim();
 
 /** What the workflow files say that setup can use: the checks (as before), install commands, tool versions from `setup-*` actions, browser steps, and fixed-word notes. Never text from a skipped step. */
@@ -169,7 +183,24 @@ export function browserDownload(words: readonly string[]): string | undefined {
 /** Programs a step may not start a command with for the scan: they download and run code, need root, or reach a cloud or a cluster. */
 const REMOTE_PROGRAMS = new Set(["curl", "wget", "sudo", "docker", "podman", "aws", "gcloud", "az", "kubectl", "helm", "terraform"]);
 const DEPLOY_WORDS = /deploy|publish|release/iu;
-const FIXED_SKIP = (file: string): string => `A CI step in ${file} was not read: it uses a secret or a workflow variable, downloads code, needs root or a cloud, or deploys.`;
+/**
+ * The scan's fixed sentences for a CI step or file Rovara could not read, in plain words. How we work lists them under the Check step (`isUnreadCiNote`), so a CI step is never skipped silently: the first two are about a
+ * step in a GitHub workflow (named when its name is safe to show), the last about a CI system Rovara does not read at all.
+ */
+export const CI_FILE_NOT_READ_SUFFIX = " was not read. Rovara reads GitHub Actions files only for now.";
+const stepIn = (file: string, name: string | undefined): string => (name === undefined ? `one step in ${file}` : `the step "${name}" in ${file}`);
+const FIXED_SKIP = (file: string, name: string | undefined): string => `${stepIn(file, name)} was not read, because it needs a secret or a workflow variable, downloads code, needs root or a cloud, or deploys.`;
+const SHELL_SKIP = (file: string, name: string | undefined): string => `${stepIn(file, name)} was not read, because it's a shell script rather than a single command.`;
+/** A step name that is safe to print in a note: short, plain characters, no long token a secret could hide in. Anything else is left out. */
+const safeStepName = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const name = oneLine(value);
+  return /^[A-Za-z0-9 _.,:()/+-]{1,60}$/u.test(name) && name.split(" ").every((word) => word.length < 20) ? name : undefined;
+};
+/** The note that says a CI file of another system was not read. */
+export const notReadCiFileNote = (file: string): string => `${file}${CI_FILE_NOT_READ_SUFFIX}`;
+/** Whether a scan note says a CI step or file was not read (the fixed sentences above; nothing else a scan says has these forms). */
+export const isUnreadCiNote = (note: string): boolean => /^(?:one step|the step "[^"]{1,60}") in \S+ was not read, because /u.test(note) || note.endsWith(CI_FILE_NOT_READ_SUFFIX);
 
 /** The first word of each command of a `run` text (a chain split at `&&`, `||`, `;` and `|`, leading `NAME=value` words dropped). */
 function programsOf(run: string): string[] {
@@ -185,6 +216,12 @@ function skippedForScan(step: Json): boolean {
   return DEPLOY_WORDS.test(typeof step["name"] === "string" ? step["name"] : "") || DEPLOY_WORDS.test(run);
 }
 
+/** What the scan says of the commands of one `run` it cannot use: system packages it cannot install, and a check that holds shell syntax (never dropped silently). */
+function scanRunNotes(run: string, file: string, name: string | undefined, note: (text: string) => void): void {
+  if (programsOf(run).some((program) => SYSTEM_PACKAGE_PROGRAMS.has(program))) note(`CI installs system packages in ${file}: those cannot be installed here, so this repository may work with limits.`);
+  if (dropsShellCheck(run)) note(SHELL_SKIP(file, name));
+}
+
 /**
  * One step of a job. For the scan (`scan: true`): a step with a secret, a variable, remote code, root, docker, a cloud or a deploy word is skipped whole and said so; the rest is sorted into installs, browser
  * downloads and checks, and `uses` gives versions and browsers. Otherwise (the plan's Checks and the eval check) it is exactly what the broker's own reader always did: only the plain check commands of a `run`.
@@ -192,7 +229,7 @@ function skippedForScan(step: Json): boolean {
 function readStep(step: Json, input: { file: string; defaults: unknown; repositoryPath: string; scan: boolean }, reading: CiReading, seen: Set<string>): void {
   const note = (text: string): void => { if (!reading.notes.includes(text)) reading.notes.push(text); };
   if (input.scan && skippedForScan(step)) {
-    if (step["run"] !== undefined || step["uses"] !== undefined) note(FIXED_SKIP(input.file));
+    if (step["run"] !== undefined || step["uses"] !== undefined) note(FIXED_SKIP(input.file, safeStepName(step["name"])));
     if (typeof step["run"] === "string" && programsOf(step["run"]).some((program) => SYSTEM_PACKAGE_PROGRAMS.has(program))) note(`CI installs system packages in ${input.file}: those cannot be installed here, so this repository may work with limits.`);
     return;
   }
@@ -201,7 +238,7 @@ function readStep(step: Json, input: { file: string; defaults: unknown; reposito
   const folder = step["working-directory"] ?? input.defaults;
   const base = folder === undefined ? input.repositoryPath : typeof folder === "string" ? folderUnder(input.repositoryPath, folder) : undefined;
   if (base === undefined) return;
-  if (input.scan && programsOf(step["run"]).some((program) => SYSTEM_PACKAGE_PROGRAMS.has(program))) note(`CI installs system packages in ${input.file}: those cannot be installed here, so this repository may work with limits.`);
+  if (input.scan) scanRunNotes(step["run"], input.file, safeStepName(step["name"]), note);
   for (const { words, cwd } of commandsOf(step["run"], base, input.scan)) {
     const key = `${cwd}\n${words.join(" ")}`;
     if (seen.has(key)) continue;

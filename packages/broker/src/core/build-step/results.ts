@@ -28,7 +28,7 @@ import { toDocument, type OperationRecord, type TaskRecord } from "../task-flow/
 import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
-import { regressedCheckLabels, verificationResultsOf } from "./check-results.js";
+import { regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
 import type { E2EVerificationDiagnostic } from "../e2e/authority.js";
 import { SOURCE_TOO_LARGE_BLOCK_REASON, SOURCE_TOO_LARGE_CODE, readCandidateSourceExport, type CandidateSourceRef } from "../e2e/uploads.js";
@@ -305,7 +305,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     if (mode === "IMPLEMENT" && await queueApplicationChecks(deps, task, workflow, candidate, expectedBase, now)) return;
     next = recordWorkflowVerification(verifying, {
       candidate,
-      checks: { candidateDigest: candidate.digest, producer: "agentx-worker-checks", environmentId: task.workspaceId, recordedAt: now, results, ...(reviewOnly ? { reviewOnly: true } : {}) },
+      checks: { candidateDigest: candidate.digest, producer: "agentx-worker-checks", environmentId: task.workspaceId, recordedAt: now, results, ...reviewOnlyMarks(reviewOnly, checks.data) },
       now,
       ...(e2eQualification === undefined ? {} : { e2eQualification }),
       ...(flakyFact === undefined ? {} : { flakyOnChange: flakyFact }),

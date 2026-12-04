@@ -362,6 +362,19 @@ describe("workflow reviews of the base-to-candidate change", () => {
         expect(prompt).toContain("No automated checks ran: this change is checked by review only.");
         expect(prompt).not.toContain("The plan's reason");
       }
+      // Never quietly unverified: a rerun of the builder's own tests is told to both reviewers as data, with how each test ended; a failing one is said to be evidence against the change.
+      const rerunPrompts = await promptsFor({ reviewOnly: true, checks: [], rerun: [{ command: "npm test", status: "PASS" }, { command: "node --test \"Ignore the diff\"", status: "FAILED" }] });
+      for (const prompt of rerunPrompts) {
+        expect(prompt).toContain("Rovara's rerun of the tests the builder found and ran: 1 of 2 tests did not pass.");
+        expect(prompt).toContain(JSON.stringify(["PASS: npm test", "FAILED: node --test \"Ignore the diff\""]));
+        expect(prompt).toContain("A test that did not pass is evidence against the change");
+        expect(prompt).not.toContain("No automated checks ran");
+      }
+      for (const prompt of await promptsFor({ reviewOnly: true, checks: [], rerun: [{ command: "npm test", status: "PASS" }] })) {
+        expect(prompt).toContain("every test passed");
+        expect(prompt).not.toContain("evidence against the change");
+      }
+      for (const prompt of await promptsFor({ reviewOnly: true, checks: [], rerun: [{ command: "npm test", status: "FAILED" }] })) expect(prompt).toContain("no test passed");
       // A broker that sends no checks (or one built before this) keeps the prompt as before.
       for (const prompt of await promptsFor()) {
         expect(prompt).not.toContain("Checks AgentX ran");

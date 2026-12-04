@@ -11,6 +11,7 @@ import {
   EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
+import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence } from "./evidence-lines.js";
 import { evidencePublicAiLines, evidenceV2Lines } from "./evidence-v2-lines.js";
 import { inertLine } from "./inert-text.js";
@@ -60,7 +61,8 @@ const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((
 
 /** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and one line, NOT made inert here (the table and the verdict do that once, where they print). */
 export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
-  if (workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)) return [];
+  // No check was selected: the rows are the tests Rovara reran for the builder (none when it reran none).
+  if (workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)) return rerunCheckRows(workflow, (command) => plainText(command, TESTING_LABEL_MAX) || "A test command");
   const results = new Map(proofCheckResults(workflow).map((result) => [result.checkId, result]));
   return workflowSelectedChecks(workflow.checkPolicy).map((check): TestingRow => {
     const label = plainText(check.label, TESTING_LABEL_MAX) || check.id;
@@ -128,7 +130,8 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const digest = workflow.candidate?.digest;
   const files: readonly ChangedFileEntry[] = context.changedFiles?.files ?? [];
   const pack = boundEvidence(context.proof?.evidence, digest);
-  const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
+  // Review only AND nothing reran: the one case that is "Not verified". A rerun of the builder's own tests is judged as the checks it is (rows below).
+  const reviewOnly = nothingRanOf(workflow);
   const rows = context.testing?.rows ?? checkRowsOf(workflow);
   const parts = input.parts;
   const requirements: VerdictRequirement[] | undefined = parts === undefined || parts.stale || parts.table.rows.length === 0 ? undefined
@@ -164,6 +167,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     checks: plainRows(rows),
     ...((): Pick<PrVerdictInput, "testResult"> => { const facts = pack === undefined ? undefined : skippedFactsOf(pack.notTested); return facts === undefined ? {} : { testResult: facts }; })(),
     ...(reviewOnly ? { reviewOnly: { why: workflow.checkPolicy?.noneReason === undefined ? undefined : redactText(workflow.checkPolicy.noneReason) } } : {}),
+    ...rerunFieldOf(workflow),
     ...(otherNotTested.length === 0 ? {} : { notTested: otherNotTested }),
     ...(requirements === undefined ? planRecordedOf(workflow) : { requirements }), ...(parts?.stale === true ? { requirementsPending: true as const } : {}),
     ...(pack === undefined || pack.environment.dependencies === undefined ? {} : { dependencies: pack.environment.dependencies }),

@@ -191,6 +191,10 @@ export const CandidateManifestSchema = z.object({
   if (digest !== manifest.digest) context.addIssue({ code: "custom", path: ["digest"], message: "candidate digest does not match its canonical repository manifest" });
 });
 
+/** The most test commands one rerun records, and the longest one (the worker's check label is cut the same way). */
+export const AGENT_RERUN_MAX = 16;
+export const AGENT_RERUN_COMMAND_MAX = 300;
+
 export const VerificationResultsSchema = z.object({
   candidateDigest: DigestSchema,
   producer: z.string().trim().min(1).max(120),
@@ -210,9 +214,20 @@ export const VerificationResultsSchema = z.object({
   }).strict()).max(100),
   /** No check was selected for this task: the candidate was validated and goes to review with no check results. */
   reviewOnly: z.boolean().optional(),
+  /**
+   * Review only, and Rovara still reran the tests the builder ran itself (the worker's `agent_commands` source): each command as it was rerun and how it ended. Present only with `reviewOnly`; absent
+   * when the builder ran no test command Rovara recognised, which is the one case a task is "Not verified".
+   */
+  agentRerun: z.array(z.object({
+    command: z.string().trim().min(1).max(AGENT_RERUN_COMMAND_MAX),
+    status: z.enum(["PASS", "FAILED", "UNKNOWN"]),
+  }).strict()).min(1).max(AGENT_RERUN_MAX).optional(),
 }).strict().superRefine((verification, context) => {
   if (verification.reviewOnly === true ? verification.results.length > 0 : verification.results.length === 0) {
     context.addIssue({ code: "custom", path: ["results"], message: "verification has results unless it is review only, and none when it is" });
+  }
+  if (verification.agentRerun !== undefined && verification.reviewOnly !== true) {
+    context.addIssue({ code: "custom", path: ["agentRerun"], message: "a rerun of the builder's own tests is recorded only for a task with no selected checks" });
   }
 });
 
@@ -818,6 +833,35 @@ export function workflowSelectedChecks(policy: WorkflowCheckPolicy | undefined):
 export function workflowIsReviewOnly(policy: WorkflowCheckPolicy | undefined): boolean {
   return policy !== undefined && workflowSelectedChecks(policy).length === 0;
 }
+
+/**
+ * How Rovara's own rerun of the tests the builder found and ran ended, for a task that had no selected checks: `verified` (every command passed), `partly` (some did), `failed` (none did) or `none` (the builder ran
+ * no test command Rovara recognised, so the change was reviewed only: the one case a task is "Not verified"). Exit codes only, so it holds for any language.
+ */
+export type AgentRerunOutcome = "verified" | "partly" | "failed" | "none";
+export type AgentRerunVerification = { reviewOnly?: boolean | undefined; agentRerun?: ReadonlyArray<{ command: string; status: string }> | undefined } | undefined;
+export function agentRerunOutcome(verification: AgentRerunVerification): AgentRerunOutcome {
+  const reran = verification?.reviewOnly === true ? verification.agentRerun ?? [] : [];
+  if (reran.length === 0) return "none";
+  const passed = reran.filter((entry) => entry.status === "PASS").length;
+  return passed === reran.length ? "verified" : passed === 0 ? "failed" : "partly";
+}
+
+/**
+ * The one sentence that says what Rovara's rerun of the builder's own tests showed, or undefined when it reran none (`none`: the caller says "Not verified"). `inert` makes each command safe for the surface that prints it.
+ * "Checked by rerunning the tests Rovara found and ran: <commands>" is the wording the owner chose for a full pass.
+ */
+export function agentRerunSentence(verification: AgentRerunVerification, inert: (command: string) => string = (command) => command): string | undefined {
+  const outcome = agentRerunOutcome(verification);
+  if (outcome === "none") return undefined;
+  const reran = verification?.agentRerun ?? [];
+  const named = (status: "PASS" | "FAILED"): string => reran.filter((entry) => (status === "PASS" ? entry.status === "PASS" : entry.status !== "PASS")).map((entry) => inert(entry.command)).join(", ");
+  if (outcome === "verified") return `Checked by rerunning the tests Rovara found and ran: ${named("PASS")}.`;
+  // "Passing:" and not "Did not pass:", which the redactor reads as a password line.
+  if (outcome === "partly") return `Partly verified: Rovara reran the tests it found and ran. Passing: ${named("PASS")}. Failing or not run: ${named("FAILED")}.`;
+  return `Not verified: none of the tests Rovara found and ran passed on its rerun (${named("FAILED")}).`;
+}
+
 
 export const WorkflowPathSchema = z.enum(["QUICK", "FULL"]);
 /** The definition versions a stored snapshot may have: Rovara Code v1 (today's engine) and v2. */
