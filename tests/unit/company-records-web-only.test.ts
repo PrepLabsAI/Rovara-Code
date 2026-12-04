@@ -24,7 +24,7 @@ const reads = ROUTES.filter((route) => route.path.startsWith("/v1/app/org/") && 
 
 describe("webAppOnly rows", () => {
   it("there are rows marked, and they are the company-records writes", () => {
-    expect(marked.map((route) => route.id).sort()).toEqual(["company.ai_source.save", "company.learning_switch.save", "company.limits.save", "company.rules.save"]);
+    expect(marked.map((route) => route.id).sort()).toEqual(["company.ai_source.save", "company.learning_switch.save", "company.limits.save", "company.rules.save", "project.rules.save"]);
   });
 
   it.each(marked.map((route) => [route.id ?? route.path, route] as const))("%s: refused for the CLI token, a scoped client and a full-access client that is not the web app; reached by the web app's client", async (_id, route) => {

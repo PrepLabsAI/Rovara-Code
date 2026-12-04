@@ -455,6 +455,7 @@ describe("journey 14: reviews in depth", () => {
     await w.approvePlan(noCheck);
     const told = String(((await w.dispatchOnly("IMPLEMENT")).invocation.payload as unknown as { prompt: string }).prompt);
     expect(told).toContain(FIND_TESTS_NOTE);
+    w.proof.assertAllCore();
   }, 180_000);
 
   it("never quietly unverified: a task whose plan selects a check gets the coding prompt it always had", async () => {
@@ -465,6 +466,7 @@ describe("journey 14: reviews in depth", () => {
     await w.approvePlan(taskId);
     const told = String(((await w.dispatchOnly("IMPLEMENT")).invocation.payload as unknown as { prompt: string }).prompt);
     expect(told).not.toContain(FIND_TESTS_NOTE);
+    w.proof.assertAllCore();
   }, 180_000);
 
   it("never quietly unverified: a rerun that fails is on the pull request as a warning and is not called verified", async () => {
