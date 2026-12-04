@@ -158,6 +158,7 @@ const SERVICE_REPORT = [
 
 const RELEASE_2 = "Chains and triggers";
 const RELEASE_ROVARA_CODE_2 = "Rovara Code from intent to merged pull request";
+const RELEASE_ROVARA_CODE_3 = "Rovara Code proves its tests";
 
 const ROOT_CAUSE_RULES_V2 = [
   "You look for the cause of a problem and say how sure you are.",
@@ -237,31 +238,41 @@ const ROVARA_CODE_STEPS: ResolvedStep[] = [
 ];
 
 /**
- * Rovara Code version 2: what the planner and the builder are told about input rules, tests and checks. General guidance for any change, found wanting in three graded rehearsals: input accepted
- * through a loose conversion, a new option never tested with the existing ones or above the item count, and a Checks section without the repository's CI checks. The plan check's matching checklist
- * is in the plan check's own prompt (`PLAN_CRITIC_QUALITY_CHECKLIST`). Version 1 never had either.
+ * Rovara Code version 2 as it shipped: the plan and build steps carry four lines of guidance each, written after three graded rehearsals. They stay exactly as released, because a released version never
+ * changes (its digest is pinned by whoever pinned the version). They are not exported and nothing injects them anywhere else: no prompt reads them. Version 3 has the same steps without them (an unmeasured prose
+ * patch is not shipped as a default: the universal preamble already asks for tests, checks and a strict reading of the task).
  */
-export const ROVARA_CODE_PLAN_GUIDANCE = [
+const FROZEN_V2_PLAN_INSTRUCTIONS = [
   "Plan the input rules, the tests and the checks as well as the code.",
   "- Input: say exactly which values are accepted and which are rejected (empty, padded with spaces, signed, decimal, exponent, hex, below the minimum, above the maximum), and parse strictly. A loose built-in conversion accepts values the rule does not.",
   "- Tests: for each new option, plan a test alone, one combined with each existing option it can meet (such as filters), and one at each boundary: the minimum, the maximum, one past each, and a value above the number of available items.",
   "- Checks: list every check the repository's CI requires. Read its workflow files, and do not stop at lint.",
 ].join("\n");
 
-export const ROVARA_CODE_BUILD_GUIDANCE = [
+const FROZEN_V2_BUILD_INSTRUCTIONS = [
   "Validate input strictly: accept only the documented form and reject everything else with a clear error before doing any work.",
   "Do not rely on a loose built-in conversion: it accepts padded, signed, decimal, exponent and hex values that the documented form does not.",
   "Write tests for each new option alone, combined with the existing options, and at its boundaries (the minimum, the maximum, one past each, and above the number of available items).",
   "Run the plan's checks and the repository's own test command before you finish.",
 ].join("\n");
 
-const withGuidance = (step: ResolvedStep, text: string): ResolvedStep => ({ ...structuredClone(step), settings: { instructions: [{ agentName: "Rovara Code", text }] } });
+const withFrozenInstructions = (step: ResolvedStep, text: string): ResolvedStep => ({ ...structuredClone(step), settings: { instructions: [{ agentName: "Rovara Code", text }] } });
+
+const PLAN_CRITIC_STEP: ResolvedStep = { id: "plan_critic", name: "Plan check", kind: "plan_critic", settings: { instructions: [] } };
 
 /** Rovara Code version 2: the same steps with a plan check (a second model reads the plan) directly after the plan, and the plan and build steps' guidance. Version 1's steps above never change. */
 const ROVARA_CODE_STEPS_V2: ResolvedStep[] = [
-  withGuidance(ROVARA_CODE_STEPS[0]!, ROVARA_CODE_PLAN_GUIDANCE),
-  { id: "plan_critic", name: "Plan check", kind: "plan_critic", settings: { instructions: [] } },
-  withGuidance(ROVARA_CODE_STEPS[1]!, ROVARA_CODE_BUILD_GUIDANCE),
+  withFrozenInstructions(ROVARA_CODE_STEPS[0]!, FROZEN_V2_PLAN_INSTRUCTIONS),
+  structuredClone(PLAN_CRITIC_STEP),
+  withFrozenInstructions(ROVARA_CODE_STEPS[1]!, FROZEN_V2_BUILD_INSTRUCTIONS),
+  ...structuredClone(ROVARA_CODE_STEPS.slice(2)),
+];
+
+/** Rovara Code version 3: version 2's steps (a plan check after the plan) with no instructions of its own on any step. */
+const ROVARA_CODE_STEPS_V3: ResolvedStep[] = [
+  structuredClone(ROVARA_CODE_STEPS[0]!),
+  structuredClone(PLAN_CRITIC_STEP),
+  structuredClone(ROVARA_CODE_STEPS[1]!),
   ...structuredClone(ROVARA_CODE_STEPS.slice(2)),
 ];
 
@@ -321,6 +332,11 @@ export const BUILTIN_AGENTS: Record<BuiltinAgentId, BuiltinAgent> = {
       recipe: recipeFor("rovara-code", "Rovara Code", 2, ROVARA_CODE_STEPS_V2, [], ""),
       releasedIn: RELEASE_ROVARA_CODE_2,
       notes: "Asks clear questions when a task is vague, has each plan checked by a second model, and sends review findings back to build on its own for up to 3 rounds.",
+    },
+    {
+      recipe: recipeFor("rovara-code", "Rovara Code", 3, ROVARA_CODE_STEPS_V3, [], ""),
+      releasedIn: RELEASE_ROVARA_CODE_3,
+      notes: "Does what version 2 did, without the extra plan and build guidance: the plan check judges the plan against the request alone.",
     },
   ]),
   "ticket-triage": agent("ticket-triage", TICKET_TRIAGE, "Reads a ticket, labels it, comments with what it found and opens a new ticket for a separate problem.", [

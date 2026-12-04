@@ -89,6 +89,19 @@ export const CheckEntrySchema = z.object({
 }).strict();
 export type CheckEntry = z.infer<typeof CheckEntrySchema>;
 
+/**
+ * Fail before, pass after (part of Build): what the worker found when it ran the tests the builder added or changed against the code as it was before the change.
+ * `proved`: at least one fails there and passes now, and none passes on both. `did_not_prove`: at least one passes on the old code too, so it proves nothing.
+ * `not_checked`: the run on the old code could not tell (it did not load, timed out or was stopped). `extraTurn` is `given` when the builder was told and had its one extra turn.
+ * `unproven` names at most 5 tests (or checks), redacted, one line each. Absent when nothing was compared (no new or changed tests, a documentation or configuration change, or no project test check).
+ */
+export const NewTestsProofSchema = z.object({
+  outcome: z.enum(["proved", "did_not_prove", "not_checked"]),
+  extraTurn: z.enum(["not_needed", "given"]),
+  unproven: z.array(z.string().min(1).max(200)).max(5),
+}).strict();
+export type NewTestsProof = z.infer<typeof NewTestsProofSchema>;
+
 export const CheckReportSchema = z.object({
   status: z.enum(["verified", "regression", "not_verified"]),
   notVerifiedReason: z.enum(["no_checks", "stopped", "error"]).optional(),
@@ -99,6 +112,8 @@ export const CheckReportSchema = z.object({
   /** `given` when the first rerun found a regression and the agent had its one extra turn (FR-006). */
   extraTry: z.enum(["not_needed", "given"]),
   agentClaim: z.enum(["success", "failure", "none"]),
+  /** Fail before, pass after, from the Build step. Older workers send none. */
+  newTests: NewTestsProofSchema.optional(),
 }).strict();
 export type CheckReport = z.infer<typeof CheckReportSchema>;
 

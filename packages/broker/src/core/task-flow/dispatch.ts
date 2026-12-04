@@ -20,6 +20,7 @@ import {
   MachineError,
   STANDING_INSTRUCTIONS_FEATURE,
   USAGE_CHECKPOINTS_FEATURE,
+  CHECK_REPORT_NEW_TESTS_FEATURE,
   WorkerInvocationSchema,
   change,
   when,
@@ -582,6 +583,16 @@ async function egressPolicyForStep(deps: TaskFlowDeps, spec: OperationRecord["di
   return egressPolicyFor(spec, hosts, gateways);
 }
 
+/**
+ * Fail before, pass after in Build: this broker reads `newTests` on a check report, so a build run of a worker that lists the feature is told it may send it (`checkReportNewTests`). A worker that does not list it is sent
+ * nothing and does none of it; a stored payload never carries the flag in either case, only this says it.
+ */
+function payloadWithNewTestsFlag(spec: OperationRecord["dispatch"], features: readonly string[]): Record<string, unknown> {
+  const { checkReportNewTests: _stored, ...payload } = spec.payload as Record<string, unknown>;
+  void _stored;
+  return spec.kind === "task" && payload["workflowMode"] === "IMPLEMENT" && features.includes(CHECK_REPORT_NEW_TESTS_FEATURE) ? { ...payload, checkReportNewTests: true } : payload;
+}
+
 /** Builds the worker's invocation, or a sentence saying why this operation cannot be sent to this worker. */
 async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, features: readonly string[], standing: StandingInstructionsPayload | undefined, stepModel?: Extract<StepModelOutcome, { ok: true }>): Promise<WorkerInvocation | string> {
   const spec = operation.dispatch;
@@ -596,7 +607,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     workspaceId: workspace.id, operationId: operation.id, fence: operation.fence,
     actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => !evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"])] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
   });
-  let payload: Record<string, unknown> = { ...spec.payload, ...(spec.kind === "task" && deps.moneyStop !== undefined ? { usageCheckpoints: true } : {}), ...(modelRoute === undefined ? {} : { modelRoute }), ...(standing === undefined ? {} : { standingInstructions: standing }), ...(stepModel?.selection.thinkingLevel === undefined ? {} : { model: stepModel.selection }) };
+  let payload: Record<string, unknown> = { ...payloadWithNewTestsFlag(spec, features), ...(spec.kind === "task" && deps.moneyStop !== undefined ? { usageCheckpoints: true } : {}), ...(modelRoute === undefined ? {} : { modelRoute }), ...(standing === undefined ? {} : { standingInstructions: standing }), ...(stepModel?.selection.thinkingLevel === undefined ? {} : { model: stepModel.selection }) };
   if (spec.kind === "task" && payload["evalRequest"] !== undefined && !features.includes(EVAL_ROUND_FEATURE)) {
     delete payload["evalRequest"];
     log(deps, { event: "eval_request_dropped_unsupported_worker" });

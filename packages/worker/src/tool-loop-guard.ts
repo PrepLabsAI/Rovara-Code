@@ -61,6 +61,11 @@ export class ToolLoopGuard {
   private streak = 0;
   private warnedSignature: string | undefined;
 
+  /** The tool calls the task may still start before the backstop refuses one. */
+  get callsRemaining(): number {
+    return Math.max(0, this.toolCallLimit - this.attempts);
+  }
+
   /** The tool calls started so far, including any the limit refused (spec 052 Ruling 28). */
   get toolCalls(): number {
     return this.calls;

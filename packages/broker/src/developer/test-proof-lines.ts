@@ -50,7 +50,7 @@ function linesOfBoundProof(bound: TestProof, inert: (line: string) => string): s
   return [
     ...(parts.length > 0 ? [`Test proof: ${parts.join("; ")}`] : []),
     ...(doesNot.length > 0
-      ? [`Warning: ${doesNot.length} ${noun(doesNot.length)} also pass${doesNot.length === 1 ? "es" : ""} on the original code, so ${doesNot.length === 1 ? "it does" : "they do"} not prove the change (${names.slice(0, NAMES_LISTED).join(", ")}${names.length > NAMES_LISTED ? `, and ${names.length - NAMES_LISTED} more` : ""})`]
+      ? [`New tests did not prove the change: ${doesNot.length} ${noun(doesNot.length)} also pass${doesNot.length === 1 ? "es" : ""} on the original code (${names.slice(0, NAMES_LISTED).join(", ")}${names.length > NAMES_LISTED ? `, and ${names.length - NAMES_LISTED} more` : ""})`]
       : []),
   ];
 }
