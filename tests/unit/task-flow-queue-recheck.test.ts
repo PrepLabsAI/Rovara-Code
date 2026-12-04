@@ -9,6 +9,7 @@ import { startEstimates } from "../../packages/broker/src/core/cost/start-estima
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { QUEUE_PER_PERSON_MAX, listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { limitBelowEstimateWords, limitLoweredWords } from "../../packages/broker/src/core/task-flow/task-queue.js";
+import { coreTimeline } from "../../packages/broker/src/aws/core-task-rule-routes.js";
 
 const start = (h: Harness, instructions: string, caller = h.owner) => { h.clock.advance(1); return h.flow.start(caller, { requestId: newRequestId(), project: "payments", instructions }); };
 const memberCount = async (h: Harness, who = "local-owner") => (await h.store.get({ pk: `DEVELOPER_LIMIT#${who}`, sk: "MEMBER" }))?.count;
@@ -229,5 +230,19 @@ describe("who may cancel a waiting task", () => {
     h.deps.access = { ...h.deps.access, canAct: async () => true, ownerActing: async () => undefined };
     delete h.deps.access.projectAdministers;
     await expect(stopTaskOnRequest(h.deps, caller(h, "project-admin", "member"), waiting.task.taskId, () => ({ requestId: newRequestId() }))).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
+describe("the Activity of a task that started under a lowered limit", () => {
+  it("says the limit changed, in the plain line, at the time the task started; a task that did not lower says nothing", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 5 } });
+    await h.registerProject();
+    const made = await start(h, "task");
+    const task = (await readTask(h.deps, made.task.taskId))!;
+    const quiet = await coreTimeline(h.store, h.deps.companyId, task as never, 50);
+    expect(quiet.map((event) => event.text).filter((text) => /limit changed/u.test(text))).toEqual([]);
+    const lowered = { ...task, limitLoweredWhileQueued: { at: "2026-11-09T10:05:00.000Z", limitMicros: 2_500_000 } };
+    const events = await coreTimeline(h.store, h.deps.companyId, lowered as never, 50);
+    expect(events.filter((event) => event.at === "2026-11-09T10:05:00.000Z")).toEqual([{ at: "2026-11-09T10:05:00.000Z", kind: "status", text: "The limit changed to $2.50 while it waited; it runs under $2.50." }]);
   });
 });

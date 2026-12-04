@@ -227,6 +227,29 @@ describe("the deployed task access", () => {
   });
 });
 
+describe("the deployed task access: who administers a project (Stop and cancel)", () => {
+  const principal = (personId: string, companyId: string = ORG): Principal => ({ companyId, personId, displayName: personId, roles: ["member"], provider: HOSTED_IDENTITY_PROVIDER });
+  const memberships: Record<string, { companyId: OrgId; role: "owner" | "admin" | "member" }> = { padmin: { companyId: ORG, role: "member" }, dev: { companyId: ORG, role: "member" }, foreign: { companyId: OTHER, role: "member" } };
+  const make = (projectAdmin?: (personId: string, project: string, companyId: OrgId) => Promise<boolean>) => hostedTaskAccess({ companyId: ORG, membershipOf: async (id) => memberships[id], projectGrant: async () => true, ...(projectAdmin === undefined ? {} : { projectAdmin }) });
+  const administers = async (personId: string, project: string) => personId === "padmin" && project === "payments";
+
+  it("is true only for a live member of this company who holds the project's administrator grant, read now for that project", async () => {
+    const access = make(administers);
+    expect(await access.projectAdministers!(principal("padmin"), "payments")).toBe(true);
+    expect(await access.projectAdministers!(principal("padmin"), "web")).toBe(false);
+    expect(await access.projectAdministers!(principal("dev"), "payments")).toBe(false);
+    // Not a member here (another company's member, a principal naming another company, no membership at all): never.
+    expect(await access.projectAdministers!(principal("foreign"), "payments")).toBe(false);
+    expect(await access.projectAdministers!(principal("padmin", OTHER), "payments")).toBe(false);
+    expect(await access.projectAdministers!(principal("nobody"), "payments")).toBe(false);
+  });
+
+  it("is false for everyone when the install states no project administrators, and a failing read is thrown to the stop (which treats it as no)", async () => {
+    expect(await make().projectAdministers!(principal("padmin"), "payments")).toBe(false);
+    await expect(make(async () => { throw new Error("grant store unavailable"); }).projectAdministers!(principal("padmin"), "payments")).rejects.toThrow("grant store unavailable");
+  });
+});
+
 describe("the hosted setup run's rule (guided onboarding L2-3)", () => {
   const memberships: Record<string, { companyId: OrgId; role: "owner" | "admin" | "member" }> = {
     owner: { companyId: ORG, role: "owner" }, admin: { companyId: ORG, role: "admin" }, padmin: { companyId: ORG, role: "member" }, dev: { companyId: ORG, role: "member" }, plain: { companyId: ORG, role: "member" }, foreign: { companyId: OTHER, role: "owner" },

@@ -136,7 +136,7 @@ function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
 }
 
 /** The core task's timeline: its log and its workflow's decisions, the newest `limit`, oldest first. A log that cannot be read leaves only the decisions (never an error for a read). */
-async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number): Promise<DeveloperTaskEvent[]> {
+export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
   const decisions = (task.workflow?.decisions ?? []).map((decision): DeveloperTaskEvent => ({
     at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" || !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),

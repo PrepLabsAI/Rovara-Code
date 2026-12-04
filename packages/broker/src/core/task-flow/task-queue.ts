@@ -72,7 +72,7 @@ async function notify(deps: TaskFlowDeps, event: Parameters<NonNullable<TaskFlow
 /** One more waiting task on the person's count: the store itself refuses it when the count is already at the most, so two starts at once cannot both take the last place. */
 const countUp = (companyId: string, developerId: string): TransactItem => ({
   kind: "update", key: queueCountKey(companyId, developerId),
-  ops: [change.add("count", 1), change.set("entityType", "TASK_QUEUE_COUNT"), change.set("companyId", companyId)],
+  ops: [change.add("count", 1)],
   condition: when.or(when.notExists("count"), when.lt("count", QUEUE_PER_PERSON_MAX)),
 });
 /** One fewer: in the very transaction that takes an entry out of the line. (A line that began before the count existed has none to lower; it is left as it is.) */
