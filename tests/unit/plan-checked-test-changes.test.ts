@@ -524,6 +524,15 @@ describe("the code review's report is read for its answers", () => {
     expect(answered.record?.accepted).toBeUndefined();
   });
 
+  it("a no the reviewer marked as a note (blocking false, as the review loop allows) or advisory still blocks", () => {
+    const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the request does not remove it", origin: "INTRODUCED", advisory: true, blocking: false }]), security]);
+    expect(answered.reports[0]).toMatchObject({ status: "FINDINGS" });
+    const refused = (answered.reports[0]!["findings"] as Array<Record<string, unknown>>)[0]!;
+    expect(refused).toMatchObject({ origin: "INTRODUCED" });
+    expect(refused).not.toHaveProperty("advisory");
+    expect(refused).not.toHaveProperty("blocking");
+  });
+
   it("no answer at all is a blocking finding too", () => {
     const answered = applyTestChangeAnswers(workflow(record), code.digest, [critic("PASS", []), security]);
     expect(answered.reports[0]).toMatchObject({ status: "FINDINGS", findings: [{ text: "TEST-CHANGE-NO: tests/test_importer.py :: the reviewer did not answer", origin: "INTRODUCED" }] });

@@ -259,9 +259,10 @@ export function settleReviewFindings(input: { asked: readonly UnplannedTestChang
   const adjusted = input.findings.map((finding): ReportFinding => {
     const answer = answerOf(finding);
     if (answer === undefined || !input.asked.some((entry) => sameTest(entry.test, answer.test))) return finding;
-    if (answer.follows) return { ...finding, advisory: true };
-    const { advisory: _advisory, ...blocking } = finding;
-    void _advisory;
+    if (answer.follows) { const { blocking: _blocking, ...note } = finding; void _blocking; return { ...note, advisory: true }; }
+    // A no blocks whatever the reviewer marked it: neither `advisory` nor the review loop's `blocking: false` (a note) may soften it.
+    const { advisory: _advisory, blocking: _blocking, ...blocking } = finding;
+    void _advisory; void _blocking;
     return { ...blocking, origin: "INTRODUCED" };
   });
   const refusedByReviewer = (entry: UnplannedTestChange): boolean => adjusted.some((finding) => { const answer = answerOf(finding); return answer !== undefined && !answer.follows && sameTest(entry.test, answer.test); });

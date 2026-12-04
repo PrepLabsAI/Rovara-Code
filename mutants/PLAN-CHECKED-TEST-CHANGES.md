@@ -43,3 +43,4 @@ Each mutant applied singly, then `tests/unit/plan-checked-test-changes.test.ts`,
 | R6 | applyTestChangeAnswers | any reviewer role answers, not only the code review | existing |
 | R7 | settleReviewFindings | no answer blocks only for skips | existing (3) |
 | R8 | decideTestChanges | Quick trusts the plan's list | existing (2) |
+| R9 | settleReviewFindings | a no keeps the reviewer's `blocking: false` (review-loop PR #1850 note flag) | "a no the reviewer marked as a note ... still blocks" (new) |
