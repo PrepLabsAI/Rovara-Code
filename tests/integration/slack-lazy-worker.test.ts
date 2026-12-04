@@ -20,7 +20,7 @@ const SETTING_UP = "Setting up a new workspace for this thread. The first reques
 const STILL = "This thread's workspace is still being set up. I'll start as soon as it's ready.";
 const SLOW = "This thread's workspace is taking longer than expected to set up. It continues in the background; mention me again in this thread in a few minutes.";
 const MEMBER_LIMIT = [
-  "You already have 3 AgentX workspaces, the most one person can have, so I can't start a new one. Continue in one of your existing threads instead:",
+  "You already have 3 Rovara workspaces, the most one person can have, so I can't start a new one. Continue in one of your existing threads instead:",
   "• <https://slack.com/archives/C0123456789/p1695500000000001|Thread 1>",
   "• <https://slack.com/archives/C0123456789/p1695500000000002|Thread 2>",
 ].join("\n");
@@ -101,7 +101,7 @@ describe("the lazy worker", () => {
     expect(ORGANIZATION_LIMIT_REFUSAL.message).not.toEqual(LIMIT_REFUSAL.message);
     expect(ORGANIZATION_LIMIT_REFUSAL.message).toMatch(/Do not retry/);
     expect(h.posts).toEqual([
-      "This organization already has 20 AgentX workspaces, the most allowed, so I can't start a new one. " +
+      "This organization already has 20 Rovara workspaces, the most allowed, so I can't start a new one. " +
         "Continue in an existing thread, or ask an administrator to raise the limit.",
     ]);
     expect(await h.worker.ensureReady()).toEqual(ORGANIZATION_LIMIT_REFUSAL);
@@ -116,7 +116,7 @@ describe("the lazy worker", () => {
     const h = lazyHarness(started, "FAILED", { wait: async () => ({ status: "FAILED", error }) });
     await h.worker.ensureReady();
     expect(h.posts).toEqual([SETTING_UP, [
-      "AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Ask an administrator to fix the project's setup commands, then mention me again in this thread to start fresh.",
+      "Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Ask an administrator to fix the project's setup commands, then mention me again in this thread to start fresh.",
       "Reason: setup step 0 (npm ci in repo/app) exited 1 Last lines: npm ERR! 401 token [REDACTED] &lt;!here&gt;",
     ].join("\n")]);
     expect(JSON.stringify(h.posts)).not.toContain(token.slice(0, 12));
@@ -128,7 +128,7 @@ describe("the lazy worker", () => {
     const h = lazyHarness(started, "FAILED", { wait: async () => ({ status: "FAILED", error: "RUNTIME_UNAVAILABLE: workspace compute was lost; retry the request" }) });
     await h.worker.ensureReady();
     expect(h.posts).toEqual([SETTING_UP, [
-      "AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.",
+      "Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.",
       "Reason: RUNTIME_UNAVAILABLE: workspace compute was lost; retry the request",
     ].join("\n")]);
   });
@@ -162,7 +162,7 @@ describe("the lazy worker", () => {
   it("reports a failed setup in the thread and refuses the worker for the rest of the turn", async () => {
     const h = lazyHarness(started, "FAILED");
     expect(await h.worker.ensureReady()).toEqual(unavailableRefusal("workspace setup failed"));
-    expect(h.posts).toEqual([SETTING_UP, "AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh."]);
+    expect(h.posts).toEqual([SETTING_UP, "Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh."]);
     expect(await h.worker.ensureReady()).toEqual(unavailableRefusal("workspace setup failed"));
     expect(h.prepareWorkspace).toHaveBeenCalledOnce();
     expect(h.logs).toEqual(["workspace.preparation_failed"]);
@@ -175,7 +175,7 @@ describe("the lazy worker", () => {
     const refusal = unavailableRefusal("workspace setup could not be confirmed");
     expect(await h.worker.ensureReady()).toEqual(refusal);
     expect(refusal.message).toMatch(/Do not retry this tool in this turn/);
-    expect(h.posts).toEqual([SETTING_UP, "AgentX could not confirm this thread's workspace setup. Mention me again in this thread in a few minutes."]);
+    expect(h.posts).toEqual([SETTING_UP, "Rovara could not confirm this thread's workspace setup. Mention me again in this thread in a few minutes."]);
     expect(await h.worker.ensureReady()).toEqual(refusal);
     expect(h.prepareWorkspace).toHaveBeenCalledOnce();
     expect(h.waitForOperation).toHaveBeenCalledOnce();
@@ -370,7 +370,7 @@ describe("Slack formatting of the lazy worker's thread notices (spec 014 FR-022)
       expect(slackReplyText(notice)).toBe(notice);
     }
     expect([NEW_WORKSPACE_MESSAGE, STILL_PREPARING_MESSAGE, PREPARATION_SLOW_MESSAGE, WORKSPACE_UNCONFIRMED_MESSAGE])
-      .toEqual([SETTING_UP, STILL, SLOW, "AgentX could not confirm this thread's workspace setup. Mention me again in this thread in a few minutes."]);
+      .toEqual([SETTING_UP, STILL, SLOW, "Rovara could not confirm this thread's workspace setup. Mention me again in this thread in a few minutes."]);
     const created = lazyHarness(started);
     await created.worker.ensureReady();
     const again = lazyHarness({ ...started, created: false });
@@ -381,7 +381,7 @@ describe("Slack formatting of the lazy worker's thread notices (spec 014 FR-022)
   it("posts the limit notices unchanged when their dynamic parts are Slack-safe", () => {
     expect(limitMessage({ limit: "MEMBER", maximum: 3, starterThreads: [thread, otherThread] }, SLACK_FORMAT)).toBe(MEMBER_LIMIT);
     expect(limitMessage({ limit: "ORGANIZATION", maximum: 20, starterThreads: [] }, SLACK_FORMAT)).toBe(
-      "This organization already has 20 AgentX workspaces, the most allowed, so I can't start a new one. " +
+      "This organization already has 20 Rovara workspaces, the most allowed, so I can't start a new one. " +
         "Continue in an existing thread, or ask an administrator to raise the limit.",
     );
   });
@@ -389,7 +389,7 @@ describe("Slack formatting of the lazy worker's thread notices (spec 014 FR-022)
   it("escapes a mid-turn setup failure's status, so it cannot notify the channel", async () => {
     const h = lazyHarness(started, HERE);
     await h.worker.ensureReady();
-    expect(h.posts).toEqual([SETTING_UP, `AgentX could not set up this thread's workspace (${ESCAPED}). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.`]);
+    expect(h.posts).toEqual([SETTING_UP, `Rovara could not set up this thread's workspace (${ESCAPED}). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.`]);
   });
 
   it("escapes a starter thread's link target in the member limit notice", async () => {
@@ -406,7 +406,7 @@ describe("Slack formatting of the lazy worker's thread notices (spec 014 FR-022)
     failed.waitForOperation.mockResolvedValueOnce({ status: "FAILED", error: "readiness check 1 (npm test in repo/app) exited 1 (and 1 more)" });
     await processSlackRequest(message(), failed.dependencies, { finalAttempt: false });
     expect(failed.posts).toEqual([SETTING_UP, [
-      "AgentX could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Ask an administrator to fix the project's setup commands, then mention me again in this thread to start fresh.",
+      "Rovara could not set up this thread's workspace (FAILED). The workspace was released, so it no longer counts toward the workspace limit. Ask an administrator to fix the project's setup commands, then mention me again in this thread to start fresh.",
       "Reason: readiness check 1 (npm test in repo/app) exited 1 (and 1 more)",
     ].join("\n")]);
   });
@@ -415,7 +415,7 @@ describe("Slack formatting of the lazy worker's thread notices (spec 014 FR-022)
     const failed = processorHarness(workspaceResult({ status: "PREPARING", operationId, created: true }), async () => "done");
     failed.waitForOperation.mockResolvedValueOnce({ status: HERE });
     await processSlackRequest(message(), failed.dependencies, { finalAttempt: false });
-    expect(failed.posts).toEqual([SETTING_UP, `AgentX could not set up this thread's workspace (${ESCAPED}). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.`]);
+    expect(failed.posts).toEqual([SETTING_UP, `Rovara could not set up this thread's workspace (${ESCAPED}). The workspace was released, so it no longer counts toward the workspace limit. Mention me again in this thread to start fresh.`]);
 
     const unavailable = processorHarness(workspaceResult({ status: HERE }), async () => "done");
     await processSlackRequest(message(), unavailable.dependencies, { finalAttempt: false });

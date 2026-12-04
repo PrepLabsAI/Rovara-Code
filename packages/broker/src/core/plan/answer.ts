@@ -14,7 +14,7 @@ export const PLAN_UNREADABLE_ERRORS_MAX = 5;
 /** The most bytes of an earlier structured document read back to find the claim numbers that are retired. */
 export const EARLIER_PLAN_MAX_BYTES = 32_768;
 /** Who a plan's "why" credits when the task kept no request text (a task from before it was stored): the planner's own entries, under this name. */
-export const PLANNER_WHY_AUTHOR = "AgentX's summary";
+export const PLANNER_WHY_AUTHOR = "Rovara's summary";
 
 /** The document a planning run writes at this point of the workflow (a Quick task writes the coding plan at once; a Full one writes requirements, then a design, then the coding plan). */
 export function planDocumentKindOf(workflow: Pick<WorkflowSnapshot, "path" | "reviewPhase">): PlanDocumentKind {

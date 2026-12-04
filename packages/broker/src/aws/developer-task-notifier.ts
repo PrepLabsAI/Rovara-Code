@@ -135,7 +135,7 @@ async function deliverPeopleNotification(deps: NotifierDependencies, notice: Not
     ExpressionAttributeValues: { ":sending": "SENDING", ":expected": row.status, ":attempt": attempt, ":previous": row.attempts, ":until": deps.now() + 30_000 },
   }));
   // D1-2: Code's own task page is deleted (DEC 254zzz511), so this notice names no page to open.
-  const text = `You now have the ${row.role} role on an AgentX task.`;
+  const text = `You now have the ${row.role} role on a Rovara task.`;
   try {
     const posted = await deps.post({ ...taskScope(deps, await noticeTask(deps, notice)), channel: row.slackUserId, text });
     try {

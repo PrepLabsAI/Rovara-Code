@@ -83,7 +83,7 @@ export function projectCommandEnvProblems(env: Readonly<Record<string, string>>)
   const problems: Array<{ name: string; message: string }> = [];
   for (const [name, value] of Object.entries(env)) {
     if (reservedEnvName(name)) {
-      problems.push({ name, message: `env name ${name} is reserved for AgentX, the worker or the system` });
+      problems.push({ name, message: `env name ${name} is reserved for Rovara, the worker or the system` });
     } else if (credentialEnvName(name)) {
       problems.push({ name, message: `env name ${name} looks like a credential; env is not for secrets, use a credential reference` });
     } else if (secretEnvValue(value)) {

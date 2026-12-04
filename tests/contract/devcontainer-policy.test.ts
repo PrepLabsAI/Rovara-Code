@@ -145,7 +145,7 @@ describe("dev container settings AgentX refuses (docker containment)", () => {
     ["cache", "variable"],
   ])("refuses the named volume %s (%s) in mounts, workspaceMount and runArgs, as a string and as an object", (name, kind) => {
     const reason = (name: string) => {
-      if (kind === "agentx") return `a volume named ${name} (volumes named agentx… are AgentX's own)`;
+      if (kind === "agentx") return `a volume named ${name} (volumes named agentx… are Rovara's own)`;
       if (kind === "variable") return `a volume named ${name} (a named volume must have \${devcontainerId} or \${localWorkspaceFolderBasename} in its name, so it is specific to the project folder)`;
       return `a volume named ${name}`;
     };
@@ -194,7 +194,7 @@ describe("dev container settings AgentX refuses (docker containment)", () => {
     expect(refusal({ runArgs: ["--mount", "type=Bind,source=/var/run/docker.sock,target=/s"] })).toBe("runArgs a bind mount of /var/run/docker.sock");
     expect(refusal({ mounts: ["type=BIND,target=/e"] })).toBe("mounts with a bind mount without a source");
     // A volume is checked as a volume.
-    expect(refusal({ mounts: ["type=VOLUME,source=agentx-mask-1,target=/e"] })).toBe("mounts with a volume named agentx-mask-1 (volumes named agentx… are AgentX's own)");
+    expect(refusal({ mounts: ["type=VOLUME,source=agentx-mask-1,target=/e"] })).toBe("mounts with a volume named agentx-mask-1 (volumes named agentx… are Rovara's own)");
     // A kind that is not allowed keeps its name as written.
     expect(refusal({ mounts: ["type=NPIPE,source=x,target=/e"] })).toBe("mounts with a NPIPE mount");
   });

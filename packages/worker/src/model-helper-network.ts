@@ -26,7 +26,7 @@ import type { DockerCli } from "./docker-cli.js";
 /** The worker feature a worker advertises when it offers the model helper (one release before the broker sends any model plan). */
 export const MODEL_HELPER_FEATURE = "task.modelHelper.v1";
 /** The one sentence every start failure gives: the docker error is not repeated to the person. */
-export const MODEL_HELPER_FAILURE_SENTENCE = "AgentX could not start the model helper for this task";
+export const MODEL_HELPER_FAILURE_SENTENCE = "Rovara could not start the model helper for this task";
 const START_TIMEOUT_MS = 60_000;
 const READY_ATTEMPTS = 20;
 const READY_DELAY_MS = 250;

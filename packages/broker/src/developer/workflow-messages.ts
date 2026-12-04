@@ -78,7 +78,7 @@ const FINDINGS_SHOWN = 3;
 const REGRESSED_TEST_MAX = 100;
 /** Said after a failed feedback review or push: the pull request's merge is still tracked. */
 const STILL_WATCHING = "I'm still watching the pull request and will finish this task when it's merged.";
-const GENERIC_REASON = "Something went wrong on AgentX's side.";
+const GENERIC_REASON = "Something went wrong on Rovara's side.";
 /** Said once per reopening of a closed required pull request (D3) when which one is not known. */
 export const PULL_REQUEST_REOPENED = "The pull request was reopened, so I'm following it again.";
 
@@ -177,14 +177,14 @@ function planUnreadableText(context: WorkflowMessageContext): string {
 
 /** A review-only task's blocked verification, without advice to rerun checks it does not have. */
 const REVIEW_ONLY_VERIFY_REASONS: Record<string, string> = {
-  [WORKFLOW_BLOCK_REASONS.checksUnconfirmed]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.checkReportUnreadable]: "AgentX couldn't read its report on the final code.",
-  [WORKFLOW_BLOCK_REASONS.checkRunnerFailed]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.noChecksConfigured]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.noCheckResults]: "AgentX couldn't confirm the final code.",
-  [WORKFLOW_BLOCK_REASONS.repositoriesIncomplete]: "AgentX couldn't find every repository in the final code.",
-  [WORKFLOW_BLOCK_REASONS.codeChangedAfterChecks]: "The code changed while AgentX was checking it.",
-  [WORKFLOW_BLOCK_REASONS.startUnrecorded]: "AgentX could not record where this change started.",
+  [WORKFLOW_BLOCK_REASONS.checksUnconfirmed]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.checkReportUnreadable]: "Rovara couldn't read its report on the final code.",
+  [WORKFLOW_BLOCK_REASONS.checkRunnerFailed]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.noChecksConfigured]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.noCheckResults]: "Rovara couldn't confirm the final code.",
+  [WORKFLOW_BLOCK_REASONS.repositoriesIncomplete]: "Rovara couldn't find every repository in the final code.",
+  [WORKFLOW_BLOCK_REASONS.codeChangedAfterChecks]: "The code changed while Rovara was checking it.",
+  [WORKFLOW_BLOCK_REASONS.startUnrecorded]: "Rovara could not record where this change started.",
   [WORKFLOW_BLOCK_REASONS.startChanged]: "The code's starting point changed.",
 };
 
@@ -212,7 +212,7 @@ const PUBLISH_FAILURES: Record<string, string> = {
   worker_unavailable: "no worker was free to open it",
   timed_out: "it ran out of time",
 };
-const plainPublishFailure = (category: string) => PUBLISH_FAILURES[category] ?? "something went wrong on AgentX's side";
+const plainPublishFailure = (category: string) => PUBLISH_FAILURES[category] ?? "something went wrong on Rovara's side";
 
 /**
  * One line of free text from a reviewer or the model: on one line, redacted, cut short, escaped, and never a link: a
@@ -290,7 +290,7 @@ function planChecksLine(workflow: WorkflowSnapshot): string | undefined {
   const tail = project === "" ? "." : `; plus ${project}.`;
   // Room for ", and 8 more" when not every label fits.
   const reserve = ", and 8 more".length + tail.length;
-  let line = "Checks proposed by AgentX: ";
+  let line = "Checks proposed by Rovara: ";
   let listed = 0;
   for (const check of proposed) {
     const label = `${listed === 0 ? "" : ", "}${cleanLine(check.label, 80)}`;
@@ -476,14 +476,14 @@ function planReview(context: WorkflowMessageContext, exits: ReturnType<typeof ex
     if (answered.answered > 0) {
       const { document: approved, commentId, allOwners } = answered.approvedOn;
       const comments = `${allOwners ? "your " : ""}${plural(answered.total, "comment")}`;
-      const line = `AgentX replied to ${answered.answered === answered.total ? "" : `${answered.answered} of `}${comments} on the ${approved}.`;
+      const line = `Rovara replied to ${answered.answered === answered.total ? "" : `${answered.answered} of `}${comments} on the ${approved}.`;
       tail.push(context.taskPageUrl === undefined || commentId === undefined ? line : link(`${context.taskPageUrl}?doc=${approved.replace(" ", "-")}#comment-${commentId}`, line));
     }
-  } else if (answered !== undefined && answered.total > 0) tail.push(`AgentX answered ${answered.answered} of ${plural(answered.total, "comment")} from v${answered.fromVersion}.`);
+  } else if (answered !== undefined && answered.total > 0) tail.push(`Rovara answered ${answered.answered} of ${plural(answered.total, "comment")} from v${answered.fromVersion}.`);
   // The owner can always reach the plan: when the document could not be shown or linked, the task page is, and an
   // administrator is named only when no task page exists at all.
   const unlinked = context.taskPageUrl === undefined
-    ? `I couldn't link the full ${name}; ask an AgentX admin to check the task page.`
+    ? `I couldn't link the full ${name}; ask a Rovara admin to check the task page.`
     : `I couldn't show the plan summary here. ${link(context.taskPageUrl, "Open the task page to read the plan")}`;
   if (structured === undefined) {
     // A Markdown document: its first lines, and where the whole text reads.
@@ -494,7 +494,7 @@ function planReview(context: WorkflowMessageContext, exits: ReturnType<typeof ex
   }
   // FR-036: what Approve in Slack takes. A tiny plan (FR-037) is approved in Slack as it is, so its card is unchanged.
   const lead = structured.decisionCount > 0
-    ? [`Approve here uses AgentX's answers for ${plural(structured.decisionCount, "decision")} and includes the open comments (up to 25) from the task page.`]
+    ? [`Approve here uses Rovara's answers for ${plural(structured.decisionCount, "decision")} and includes the open comments (up to 25) from the task page.`]
     : structured.tiny ? [] : ["Approve here includes the open comments (up to 25) from the task page."];
   tail.unshift(...lead);
   tail.push(context.documentLink === undefined ? unlinked : link(context.documentLink.url, structured.tiny ? `Open the ${name}` : `Open the full ${name}`));
@@ -560,14 +560,14 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
     const requiredIds = new Set((workflow.checkPolicy?.required ?? []).map((check) => check.id));
     const notInstalledFor = (group: typeof broken) => [...new Set(group.filter((result) => result.programNotFound === true)
       .flatMap((result) => checks.filter((check) => check.id === result.checkId).map((check) => cleanLine(check.command.executable, 80))))]
-      .map((program) => ` ${program} is not installed on the AgentX worker.`).join("");
+      .map((program) => ` ${program} is not installed on the Rovara worker.`).join("");
     const brokenRequired = broken.filter((result) => requiredIds.has(result.checkId));
     const brokenOther = broken.filter((result) => !requiredIds.has(result.checkId));
     const requiredNote = brokenRequired.length === 0 ? ""
       : `${brokenRequired.map((result) => `${labelOf(result)} is a project check and couldn't run; ask a project admin to fix it, or close the task.`).join(" ")}${notInstalledFor(brokenRequired)}`;
     const brokenLabels = brokenOther.map(labelOf).join(", ");
     const unstartedNote = unstarted.length === 0 ? ""
-      : `${unstarted.map(labelOf).join(", ")} couldn't start on the AgentX worker this time. Choose checks and retry to run ${unstarted.length === 1 ? "it" : "them"} again, or close the task.`;
+      : `${unstarted.map(labelOf).join(", ")} couldn't start on the Rovara worker this time. Choose checks and retry to run ${unstarted.length === 1 ? "it" : "them"} again, or close the task.`;
     if (real.length === 0) {
       const optional = brokenOther.length === 0 ? ""
         : `These checks couldn't run because the check itself is broken: ${brokenLabels}.${notInstalledFor(brokenOther)} Untick them with Choose checks and retry, or close the task.`;
@@ -702,7 +702,7 @@ const PULL_REQUEST_UPDATE_CAUSES: Record<string, { cause: string; then: string }
 /** The approved fix could not be pushed to the pull requests: which, and why, when AgentX knows. */
 function pullRequestUpdateFailed(workflow: WorkflowSnapshot): string {
   const failure = workflow.pullRequestUpdateFailure;
-  if (failure?.cause === "WORKER_OUTDATED") return `I couldn't push the fix because this AgentX worker is out of date. Ask an admin to run agentx upgrade. ${STILL_WATCHING}`;
+  if (failure?.cause === "WORKER_OUTDATED") return `I couldn't push the fix because this Rovara worker is out of date. Ask an admin to run agentx upgrade. ${STILL_WATCHING}`;
   const failed = (workflow.pullRequests ?? []).filter((pullRequest) => failure?.numbers.includes(pullRequest.number) === true);
   if (failed.length === 0) return `${plainBlockReason(workflow.blockReason)} ${STILL_WATCHING}`;
   const cause = failure?.cause === undefined ? undefined : PULL_REQUEST_UPDATE_CAUSES[failure.cause];

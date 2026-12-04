@@ -24,7 +24,7 @@ export async function taskRunPrice(deps: TaskTokenDeps, operation: TaskTokenOper
     runPrice = await readRunPrice(deps, description, deadline);
     if (!priceMatchesIdentity(runPrice, description)) runPrice = undefined;
     if (description.models.some(model => model.includes("/")) && (runPrice?.provider !== "openrouter" || runPrice.catalogModel !== description.models[0])) runPrice = undefined;
-    if (runPrice === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not know this model's price, so it did not start the run");
+    if (runPrice === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not know this model's price, so it did not start the run");
   }
   return runPrice;
 }

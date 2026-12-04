@@ -33,15 +33,15 @@ describe("checksReplyPrefix (FR-009)", () => {
     expect(checksReplyPrefix([report({ checks: two })])).toBe(`Checks passed (2 project checks).${TAIL}`);
     expect(checksReplyPrefix([report({ checks: [entry({})] })])).toBe(`Checks passed (1 project check).${TAIL}`);
     expect(checksReplyPrefix([report({ source: "agent_commands", checks: [entry({ source: "agent_commands" })] })]))
-      .toBe(`Checks passed (1 of the agent's own test commands, rerun by AgentX).${TAIL}`);
+      .toBe(`Checks passed (1 of the agent's own test commands, rerun by Rovara).${TAIL}`);
   });
 
   it("says why nothing was verified", () => {
     expect(checksReplyPrefix([report({ status: "not_verified", notVerifiedReason: "no_checks", source: "none" })]))
-      .toBe(`Not verified: no checks ran. Add readiness checks to the project so AgentX can check the agent's work.${TAIL}`);
+      .toBe(`Not verified: no checks ran. Add readiness checks to the project so Rovara can check the agent's work.${TAIL}`);
     for (const reason of ["stopped", "error"] as const) {
       expect(checksReplyPrefix([report({ status: "not_verified", notVerifiedReason: reason })]))
-        .toBe(`Not verified: the task stopped before AgentX could check it.${TAIL}`);
+        .toBe(`Not verified: the task stopped before Rovara could check it.${TAIL}`);
     }
   });
 
@@ -70,16 +70,16 @@ describe("checksReplyPrefix (FR-009)", () => {
     const unrun = entry({ id: "readiness:2", label: "slow", before: "unknown", after: "not_run", class: "not_rerun" });
     expect(checksReplyPrefix([report({ checks: [entry({}), unrun] })])).toBe(`Checks passed (1 project check).${TAIL}`);
     expect(checksReplyPrefix([report({ source: "agent_commands", checks: [entry({ source: "agent_commands" }), entry({ source: "agent_commands", id: "agent:1", label: "go test", before: "unknown" })] })]))
-      .toBe(`Checks passed (2 of the agent's own test commands, rerun by AgentX).${TAIL}`);
+      .toBe(`Checks passed (2 of the agent's own test commands, rerun by Rovara).${TAIL}`);
   });
 
   it("gives readiness advice only when the project has no checks, never for checks that were not rerun (Minor 6)", () => {
     expect(checksReplyPrefix([report({ status: "not_verified", notVerifiedReason: "no_checks", source: "project" })]))
-      .toBe(`Not verified: the task stopped before AgentX could check it.${TAIL}`);
+      .toBe(`Not verified: the task stopped before Rovara could check it.${TAIL}`);
   });
 
   it("adds the draft line after the verdict, or alone for a turn with no report, and nothing when the pull request is not a draft (Ruling Z, I-1)", () => {
-    const line = "Opened as a draft: AgentX's checks found failures.";
+    const line = "Opened as a draft: Rovara's checks found failures.";
     expect(checksReplyPrefix([], { draftPullRequest: true })).toBe(`${line}${TAIL}`);
     expect(checksReplyPrefix([report({ checks: [entry({})] })], { draftPullRequest: true })).toBe(`Checks passed (1 project check).\n${line}${TAIL}`);
     expect(checksReplyPrefix([], { draftPullRequest: false })).toBe("");

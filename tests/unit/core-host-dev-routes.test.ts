@@ -96,7 +96,7 @@ describe("the core's handlers on the deployed API", () => {
       const answer = await createCoreDevRoutes({ app, companyOf, wiring: () => WIRED }).route({ ...get(`/v1/app/script-tokens?org=${FAKE_COMPANY}`, { "x-company": FAKE_COMPANY }), body: JSON.stringify({ companyId: FAKE_COMPANY }) }, caller);
       // The first reader THROWS: a failed membership read is the retryable 503 (membership-read.ts); every reader that answers (nothing, malformed) is the sign-in refusal.
       expect(answer?.statusCode).toBe(index === 0 ? 503 : 401);
-      expect(JSON.parse(answer!.body)).toEqual(index === 0 ? { error: { code: "RUNTIME_UNAVAILABLE", message: "AgentX could not reach AWS just now; try again in a moment" } } : { error: { code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN } });
+      expect(JSON.parse(answer!.body)).toEqual(index === 0 ? { error: { code: "RUNTIME_UNAVAILABLE", message: "Rovara could not reach AWS just now; try again in a moment" } } : { error: { code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN } });
       expect(answer!.body).not.toContain("org_");
     }
     // A principal of one company with membership in another is refused too.

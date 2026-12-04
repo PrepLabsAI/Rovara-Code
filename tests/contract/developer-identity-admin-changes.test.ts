@@ -103,7 +103,7 @@ describe("ending a developer's sessions (E9, Q3)", () => {
     expect((await harness.dev(MAYA, "GET", "/v1/dev/projects")).status).toBe(200);
     const developer = harness.db.get(`DEVELOPER#${MAYA.developerId}`, "META")!;
     harness.db.set({ ...developer, sessionsEndedAt: new Date(Date.now() + 1_000).toISOString() });
-    expect((await harness.dev(MAYA, "GET", "/v1/dev/projects")).body.error).toEqual({ code: "AUTH_REQUIRED", message: "an AgentX admin ended your sign-in; run agentx login <url> again" });
+    expect((await harness.dev(MAYA, "GET", "/v1/dev/projects")).body.error).toEqual({ code: "AUTH_REQUIRED", message: "a Rovara admin ended your sign-in; run agentx login <url> again" });
   });
 
   it("lets the broker accept a session that started after the end", async () => {

@@ -286,7 +286,7 @@ async function forWorkerFeatures(
     }
   }
   if (carriesWorkflowMode && !features.includes("task.workflowMode")) {
-    throw deliveryRefusal("RUNTIME_UNAVAILABLE", "AgentX workflow mode requires a compatible worker that advertises the read-only tool boundary");
+    throw deliveryRefusal("RUNTIME_UNAVAILABLE", "Rovara workflow mode requires a compatible worker that advertises the read-only tool boundary");
   }
   if (invocation.kind === "task" && invocation.payload.workflowMode === "REVIEW" && !features.includes("task.workflowReview")) {
     throw deliveryRefusal("RUNTIME_UNAVAILABLE", "independent workflow review requires a compatible worker");

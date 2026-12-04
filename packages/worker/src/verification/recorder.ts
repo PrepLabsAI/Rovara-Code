@@ -186,7 +186,7 @@ export class CommandRecorder {
       this.#reportedFingerprintFailure = true;
       try {
         this.#options.onDiagnostic?.(
-          `AgentX could not read the workspace state for its checks, so a test result may not count as the state before the change: ${error instanceof Error ? error.message : String(error)}`,
+          `Rovara could not read the workspace state for its checks, so a test result may not count as the state before the change: ${error instanceof Error ? error.message : String(error)}`,
         );
       } catch { /* Reporting must not break a turn. */ }
       return undefined;

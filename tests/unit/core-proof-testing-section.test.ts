@@ -164,7 +164,7 @@ describe("the whole description with the view", () => {
 describe("a check's command in the table is shown as written, once escaped", () => {
   const AWKWARD = policy(["lint", "Lint & types", "sh", ["-c", "npm run lint && npm test < in.txt | tee out `id`"]]);
   const cellsOf = (text: string): string[] => text.split("\n").filter((line) => line.startsWith("| Lint")).map((line) => line.trim());
-  const expectedRow = "| Lint &amp; types | `sh -c npm run lint && npm test < in.txt ¦ tee out 'id'` | ✅ passed |";
+  const expectedRow = "| Lint &amp; types | `sh -c 'npm run lint && npm test < in.txt ¦ tee out 'id''` | ✅ passed |";
 
   it("without a Testing view (the rows come from the selected checks): && stays &&, the label's & is one entity, and nothing is escaped twice", () => {
     const text = rovaraStatusLines(workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), {}, () => [], 22_000).join("\n");

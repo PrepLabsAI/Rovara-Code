@@ -2,7 +2,7 @@
 // re-exports them. Pure text building over contracts and the plan-context helpers, so a Code install builds its planning prompt without loading any cloud client.
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { PLAN_DOCUMENT_INFO_STRING, PLAN_PARTS_SENTENCE, builtinFileCheckOf, commentRefInAuthor, type PlanDocumentKind } from "@agentx/contracts";
+import { PLAN_DOCUMENT_INFO_STRING, PLAN_PARTS_SENTENCE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 export const PLAN_PHASE_LIMITS = "Your document's steps end when the code is changed and the checks to run are named. Do not include steps to push, open a pull request, request approval, or wait for review.";
@@ -360,7 +360,7 @@ export function planChecksInstructions(
     none_reason: null,
   }, null, 2);
   const own = required.length === 0 ? "This project has no checks of its own."
-    : `The project's own checks; these always run, do not repeat them:\n${required.map((check) => `- ${check.label}: ${[check.command.executable, ...check.command.args].join(" ")} (in ${check.command.cwd})`).join("\n")}`;
+    : `The project's own checks; these always run, do not repeat them:\n${required.map((check) => `- ${check.label}: ${shellCommandText(check.command)} (in ${check.command.cwd})`).join("\n")}`;
   return [
     "Checks: find how this repository is already verified, in this order: its CI configuration (.github/workflows and other CI files); its build files and scripts (package.json scripts, Makefile, pyproject.toml, go.mod, Cargo.toml); its configured linters and formatters. For a repository that holds only content, use cheap content checks (for example, that JSON or YAML files parse).",
     "Propose commands that exercise this change, within these limits, or Rovara cannot read any of them:",

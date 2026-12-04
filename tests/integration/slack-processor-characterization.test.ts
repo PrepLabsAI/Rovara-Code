@@ -127,7 +127,7 @@ describe("the reply leads with AgentX's check result (spec 051)", () => {
       return "Opened https://github.com/example/demo/pull/7.";
     };
     await processSlackRequest(message(), h.dependencies, { finalAttempt: false });
-    expect(h.posts).toEqual([WORKING, "Opened as a draft: AgentX's checks found failures.\n\n*Agent's account:*\nOpened <https://github.com/example/demo/pull/7>."]);
+    expect(h.posts).toEqual([WORKING, "Opened as a draft: Rovara's checks found failures.\n\n*Agent's account:*\nOpened <https://github.com/example/demo/pull/7>."]);
   });
 
   it.each([[false], [undefined]])("adds no line when the pull request is not a draft (draft: %s)", async (draft) => {
@@ -148,7 +148,7 @@ describe("the reply leads with AgentX's check result (spec 051)", () => {
       return "Fixed and opened.";
     };
     await processSlackRequest(message(), h.dependencies, { finalAttempt: false });
-    expect(h.posts[1]).toBe("No regression found, but no check passes yet.\nOpened as a draft: AgentX's checks found failures.\n\n*Agent's account:*\nFixed and opened.");
+    expect(h.posts[1]).toBe("No regression found, but no check passes yet.\nOpened as a draft: Rovara's checks found failures.\n\n*Agent's account:*\nFixed and opened.");
   });
 
   it("leaves a turn with no check report exactly as before", async () => {

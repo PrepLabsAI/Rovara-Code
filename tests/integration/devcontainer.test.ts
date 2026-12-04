@@ -172,7 +172,7 @@ describe("the devcontainer CLI seam", () => {
         const { cli, calls } = dockerCli([]);
         await expect(ensureDevcontainer(cli, target)).rejects.toMatchObject({
           code: "CONFIG_INVALID",
-          message: expect.stringContaining(`The dev container config repo/sample/.devcontainer/devcontainer.json uses ${setting}, which AgentX does not allow`) as unknown,
+          message: expect.stringContaining(`The dev container config repo/sample/.devcontainer/devcontainer.json uses ${setting}, which Rovara does not allow`) as unknown,
         });
         expect(calls).toEqual([]);
       }
@@ -195,7 +195,7 @@ describe("the devcontainer CLI seam", () => {
       const { cli, calls } = dockerCli([], { configuration: { image: "node:22" }, mergedConfiguration: { image: "node:22", privileged: true, mounts: [] } });
       await expect(ensureDevcontainer(cli, target)).rejects.toMatchObject({
         code: "CONFIG_INVALID",
-        message: expect.stringContaining("The dev container config repo/sample/.devcontainer/devcontainer.json, with its features and image, uses privileged, which AgentX does not allow") as unknown,
+        message: expect.stringContaining("The dev container config repo/sample/.devcontainer/devcontainer.json, with its features and image, uses privileged, which Rovara does not allow") as unknown,
       });
       expect(calls).toEqual([]);
       const failing: DevcontainerCli = { ...cli, checks: { ...cli.checks!, fullConfiguration: async () => { throw new Error("image not found"); } } };
@@ -218,7 +218,7 @@ describe("the devcontainer CLI seam", () => {
         [{ sourceInformation: { type: "github-repo", userFeatureId: "owner/repo/feature" }, features: [{}] }],
         [{ sourceInformation: { type: "oci", userFeatureId: "registry.example/c/feature:1", featureRef: { registry: "registry.example", path: "c/feature" } }, features: [{}] }],
       ]) {
-        expect(() => featureLockfile({ featureSets }, "repo/.devcontainer/devcontainer.json")).toThrow(/uses the feature .*feature.*, which AgentX cannot pin to the content it checked/);
+        expect(() => featureLockfile({ featureSets }, "repo/.devcontainer/devcontainer.json")).toThrow(/uses the feature .*feature.*, which Rovara cannot pin to the content it checked/);
       }
     });
 
@@ -430,7 +430,7 @@ describe("the devcontainer CLI seam", () => {
       const { cli, removed } = dockerCli([() => ({ HostConfig: { Privileged: true }, Mounts: [{ Type: "bind", Source: "/var/run/docker.sock", Destination: "/var/run/docker.sock" }] })]);
       await expect(ensureDevcontainer(cli, target)).rejects.toMatchObject({
         code: "CONFIG_INVALID",
-        message: expect.stringContaining("The dev container for repo/sample was started with privileged, a bind mount of /var/run/docker.sock, which AgentX does not allow, so AgentX removed it") as unknown,
+        message: expect.stringContaining("The dev container for repo/sample was started with privileged, a bind mount of /var/run/docker.sock, which Rovara does not allow, so Rovara removed it") as unknown,
       });
       expect(removed).toEqual(["id-1"]);
     });
@@ -623,7 +623,7 @@ describe("the devcontainer CLI seam", () => {
   it("fails a project command with a clear error when the devcontainer has no bash (#174)", async () => {
     const { cli } = fakeCli(() => ({ exitCode: 127, stdout: "", stderr: NO_BASH }));
     await expect(runDevcontainerCommand(cli, target, { cwd: "repo/sample", executable: "npm", args: ["ci"], timeoutSeconds: 60 }))
-      .rejects.toThrow("the container has no bash, which AgentX needs to run commands in it; add bash to its image");
+      .rejects.toThrow("the container has no bash, which Rovara needs to run commands in it; add bash to its image");
     // A missing project executable is the command's own failure, not a missing bash.
     const missing = fakeCli(() => ({ exitCode: 127, stdout: "", stderr: "bash: line 1: exec: nope: not found\n" }));
     await expect(runDevcontainerCommand(missing.cli, target, { cwd: "repo/sample", executable: "nope", args: [], timeoutSeconds: 60 }))
@@ -797,7 +797,7 @@ describe("the devcontainer CLI seam", () => {
   it("fails the agent's shell command with a clear error when the devcontainer has no bash (#174)", async () => {
     const { cli } = fakeCli(() => ({ exitCode: 127, stdout: "", stderr: NO_BASH }));
     await expect(devcontainerBashOperations(cli, target).exec("ls", "/mnt/workspace", { onData: () => undefined }))
-      .rejects.toThrow("the container has no bash, which AgentX needs to run commands in it; add bash to its image");
+      .rejects.toThrow("the container has no bash, which Rovara needs to run commands in it; add bash to its image");
   });
 });
 

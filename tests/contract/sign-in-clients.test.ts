@@ -65,7 +65,7 @@ describe("registering and removing, as admin changes (FR-001)", () => {
     expect(planned.status).toBe(201);
     const view = planned.body.change as { effect: string; details: Record<string, unknown> };
     expect(view.effect).toContain("Register sign-in client scheduler (Scheduler)");
-    expect(view.effect).toContain("tokens addressed to scheduler, which AgentX's own API never accepts");
+    expect(view.effect).toContain("tokens addressed to scheduler, which Rovara's own API never accepts");
     expect(view.effect).toContain("It is confidential");
     expect(JSON.stringify(view)).not.toContain(secretHash);
     expect(rows()).toEqual([]);

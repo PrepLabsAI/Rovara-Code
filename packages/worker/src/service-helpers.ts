@@ -687,7 +687,7 @@ export async function startHelpers(docker: DockerCli, net: ServicesNetwork, inpu
   } catch (error) {
     if (error instanceof HelperStartError) throw error;
     await cleanUp();
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not start the test services");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not start the test services");
   }
   // Healthy: the files a helper read at start are not needed any more.
   for (const name of written.splice(0)) if (!keptUntilStop.has(name)) await removeFile(name);

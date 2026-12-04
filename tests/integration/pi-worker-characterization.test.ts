@@ -505,7 +505,7 @@ describe("spec 051: the worker's session carries the AgentX preamble and the inl
     expect(String(failure)).toMatch(/agentx-verification.*cannot load/);
     // M-10: an AgentX fault, not a retryable "worker unavailable".
     expect(String(failure)).not.toMatch(/^(?:AgentXError: )?RUNTIME_UNAVAILABLE/);
-    expect(String(failure)).toContain("AgentX fault");
+    expect(String(failure)).toContain("Rovara fault");
   });
 
   it("gives a reopened session the same preamble", async () => {

@@ -57,7 +57,7 @@ export function executionFor(target: ExecutionTarget, bindings: ExecutionBinding
   switch (target.kind) {
     case "sandbox": {
       const sandbox = bindings.sandbox;
-      if (sandbox === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "AgentX has no task sandbox to run this command in");
+      if (sandbox === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara has no task sandbox to run this command in");
       return {
         bashOperations: () => sandbox.bashOperations(),
         runCommand: (...args) => sandbox.runCommand(...args),

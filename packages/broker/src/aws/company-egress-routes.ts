@@ -19,7 +19,7 @@ import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { roleMay } from "../developer/role-may.js";
 
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 
 export interface CompanyEgressWiring {
   /** The install's addresses as the broker's variable holds them (ROVARA_EGRESS_ADDRESSES); undefined where there is none. */

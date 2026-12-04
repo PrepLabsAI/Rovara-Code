@@ -462,7 +462,7 @@ describe("the broker's project registration and the accounts (Task 3.1, owner de
     const revisions = broker.projectRows().length;
     const refused = await broker.register(proposal);
     expect(refused.status, JSON.stringify(refused.body)).toBe(403);
-    expect(refused.body.error).toMatchObject({ code: "FORBIDDEN", message: "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only" });
+    expect(refused.body.error).toMatchObject({ code: "FORBIDDEN", message: "Rovara developer workflows run in the project's Slack channel; this endpoint serves administration only" });
     expect(broker.rows()).toEqual([]);
     expect(broker.projectRows()).toHaveLength(revisions);
   });

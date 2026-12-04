@@ -102,7 +102,7 @@ const BATCH_B_COPY: Record<string, string> = {
   "WAIT_FOR_MERGE/WAITING fix pushed": "Pushed the fix to PR #42. Review it and merge it on GitHub; I'll finish this task when it's merged.",
   "WAIT_FOR_MERGE/BLOCKED push failed HEAD_MOVED": "I couldn't push the fix to PR #42: it changed on GitHub since I opened it.",
   "WAIT_FOR_MERGE/BLOCKED push failed PUSH_REFUSED": "I couldn't push the fix to PR #42: GitHub refused the push. I'm still watching the pull request and will finish this task when it's merged.",
-  "WAIT_FOR_MERGE/BLOCKED push failed WORKER_OUTDATED": "I couldn't push the fix because this AgentX worker is out of date.",
+  "WAIT_FOR_MERGE/BLOCKED push failed WORKER_OUTDATED": "I couldn't push the fix because this Rovara worker is out of date.",
   "WAIT_FOR_MERGE/BLOCKED push failed undefined": "I couldn't push the fix to PR #42. I'm still watching the pull request and will finish this task when it's merged.",
   [`WAIT_FOR_MERGE/BLOCKED ${WORKFLOW_BLOCK_REASONS.feedbackReviewFailed}`]: `${WORKFLOW_BLOCK_REASONS.feedbackReviewFailed} I'm still watching the pull request and will finish this task when it's merged.`,
   "WAIT_FOR_MERGE/RUNNING feedback review started": "Reviewing the feedback on PR #42 (1 comment). I'll propose a fix here before changing any code.",
@@ -232,10 +232,10 @@ describe("workflow Slack messages", () => {
     expect(plainBlockReason("planning operation ended failed")).toBe("The run stopped unexpectedly.");
     expect(plainBlockReason("independent candidate review was invalid, incomplete, or stale")).toBe("The result couldn't be trusted, so nothing moved forward.");
     // Only exact, known plain reasons pass: a prefix that looks plain is not enough.
-    expect(plainBlockReason("AgentX could not verify the selected checks for the final code candidate.")).toBe("Something went wrong on AgentX's side.");
-    expect(plainBlockReason("No checks ran: candidate digest abc")).toBe("Something went wrong on AgentX's side.");
-    expect(plainBlockReason("planning run succeeded without a saved plan artifact")).toBe("Something went wrong on AgentX's side.");
-    expect(plainBlockReason(undefined)).toBe("Something went wrong on AgentX's side.");
+    expect(plainBlockReason("AgentX could not verify the selected checks for the final code candidate.")).toBe("Something went wrong on Rovara's side.");
+    expect(plainBlockReason("No checks ran: candidate digest abc")).toBe("Something went wrong on Rovara's side.");
+    expect(plainBlockReason("planning run succeeded without a saved plan artifact")).toBe("Something went wrong on Rovara's side.");
+    expect(plainBlockReason(undefined)).toBe("Something went wrong on Rovara's side.");
     for (const { reason, plain } of BROKER_BLOCK_REASONS) {
       const said = plainBlockReason(reason);
       expect(said, reason).not.toMatch(BANNED);
@@ -282,13 +282,13 @@ describe("workflow Slack messages", () => {
     const pageUrl = "https://agentx.example.test/review/task-1/task";
     const message = workflowMessage({ taskId, workflow: snapshot("PLAN_REVIEW", "WAITING"), taskPageUrl: pageUrl })!;
     expect(message.text).toContain(`I couldn't show the plan summary here. <${pageUrl}|Open the task page to read the plan>`);
-    expect(message.text).not.toContain("ask an AgentX admin");
+    expect(message.text).not.toContain("ask a Rovara admin");
     // The decision buttons are exactly what they are with a linked document.
     expect(buttonsOf(message.blocks).map((button) => [button.action_id, button.text.text])).toEqual([
       ["agentx_workflow_approve", "Approve coding plan"], ["agentx_workflow_changes", "Request changes"], ["agentx_workflow_close", "Close task"]]);
     const structured = workflowMessage({ taskId, workflow: snapshot("PLAN_REVIEW", "WAITING"), taskPageUrl: pageUrl, structured: { claims: ["a", "b", "c"], claimCount: 3, decisionCount: 0, tiny: true } })!;
     expect(structured.text).toContain(`<${pageUrl}|Open the task page to read the plan>`);
-    expect(structured.text).not.toContain("ask an AgentX admin");
+    expect(structured.text).not.toContain("ask a Rovara admin");
   });
 
   describe("the card for a structured document", () => {
@@ -300,8 +300,8 @@ describe("workflow Slack messages", () => {
     const cardOf = (structured: Record<string, unknown>, extra: Record<string, unknown> = {}) => workflowMessage({ taskId, workflow: snapshot("PLAN_REVIEW", "WAITING"),
       documentLink: { url }, taskPageUrl: page, structured: { claims, claimCount: 7, decisionCount: 2, tiny: false, ...structured }, ...extra })!;
 
-    it("the card says Approve uses AgentX's answers and includes open comments", () => {
-      expect(cardOf({ decisionCount: 3 }).text).toContain("\nApprove here uses AgentX's answers for 3 decisions and includes the open comments (up to 25) from the task page.\n");
+    it("the card says Approve uses Rovara's answers and includes open comments", () => {
+      expect(cardOf({ decisionCount: 3 }).text).toContain("\nApprove here uses Rovara's answers for 3 decisions and includes the open comments (up to 25) from the task page.\n");
       // No decisions, and not a tiny plan: the comments are still said.
       expect(cardOf({ decisionCount: 0 }).text).toContain("\nApprove here includes the open comments (up to 25) from the task page.\n");
       expect(cardOf({ decisionCount: 0 }).text).not.toContain("recommended");
@@ -309,26 +309,26 @@ describe("workflow Slack messages", () => {
 
     it("the answered-comments line", () => {
       const text = cardOf({}, { commentAnswers: { answered: 2, total: 3, fromVersion: 1 } }).text;
-      expect(text).toContain("\nAgentX answered 2 of 3 comments from v1.\n");
-      expect(cardOf({}, { commentAnswers: { answered: 1, total: 1, fromVersion: 2 } }).text).toContain("AgentX answered 1 of 1 comment from v2.");
-      expect(cardOf({}).text).not.toContain("AgentX answered");
+      expect(text).toContain("\nRovara answered 2 of 3 comments from v1.\n");
+      expect(cardOf({}, { commentAnswers: { answered: 1, total: 1, fromVersion: 2 } }).text).toContain("Rovara answered 1 of 1 comment from v2.");
+      expect(cardOf({}).text).not.toContain("Rovara answered");
     });
 
-    it("after an Approve with comments, one line says AgentX replied, linked to the first reply on the earlier document's page", () => {
+    it("after an Approve with comments, one line says Rovara replied, linked to the first reply on the earlier document's page", () => {
       const approvedOn = (extra: Record<string, unknown> = {}) => ({ document: "design", commentId: "c0ffee00-0000-4000-8000-000000000001", allOwners: true, ...extra });
       const card = (answers: Record<string, unknown>) => cardOf({}, { commentAnswers: { answered: 2, total: 2, fromVersion: 0, approvedOn: approvedOn(), ...answers } }).text;
       const link = `${page}?doc=design#comment-c0ffee00-0000-4000-8000-000000000001`;
-      expect(card({})).toContain(`\n<${link}|AgentX replied to your 2 comments on the design.>\n`);
-      expect(card({ answered: 1, total: 1 })).toContain("|AgentX replied to your 1 comment on the design.>");
+      expect(card({})).toContain(`\n<${link}|Rovara replied to your 2 comments on the design.>\n`);
+      expect(card({ answered: 1, total: 1 })).toContain("|Rovara replied to your 1 comment on the design.>");
       // Some comments left unanswered, comments by teammates, and another document.
-      expect(card({ answered: 1 })).toContain("|AgentX replied to 1 of your 2 comments on the design.>");
-      expect(card({ approvedOn: approvedOn({ allOwners: false }) })).toContain("|AgentX replied to 2 comments on the design.>");
-      expect(card({ approvedOn: approvedOn({ document: "requirements" }) })).toContain(`<${page}?doc=requirements#comment-c0ffee00-0000-4000-8000-000000000001|AgentX replied to your 2 comments on the requirements.>`);
+      expect(card({ answered: 1 })).toContain("|Rovara replied to 1 of your 2 comments on the design.>");
+      expect(card({ approvedOn: approvedOn({ allOwners: false }) })).toContain("|Rovara replied to 2 comments on the design.>");
+      expect(card({ approvedOn: approvedOn({ document: "requirements" }) })).toContain(`<${page}?doc=requirements#comment-c0ffee00-0000-4000-8000-000000000001|Rovara replied to your 2 comments on the requirements.>`);
       // No reply was written (an older worker), so nothing is said; and it never says "answered N of M from v".
-      expect(card({ answered: 0 })).not.toContain("AgentX replied");
-      expect(card({})).not.toContain("AgentX answered");
+      expect(card({ answered: 0 })).not.toContain("Rovara replied");
+      expect(card({})).not.toContain("Rovara answered");
       // Without the page's address the line is plain text.
-      expect(cardOf({}, { taskPageUrl: undefined, commentAnswers: { answered: 2, total: 2, fromVersion: 0, approvedOn: approvedOn() } }).text).toContain("\nAgentX replied to your 2 comments on the design.\n");
+      expect(cardOf({}, { taskPageUrl: undefined, commentAnswers: { answered: 2, total: 2, fromVersion: 0, approvedOn: approvedOn() } }).text).toContain("\nRovara replied to your 2 comments on the design.\n");
     });
 
     it("never lets a bare web address in claim text become a link", () => {
@@ -399,7 +399,7 @@ describe("workflow Slack messages", () => {
     const proposed = { id: "proposed-1", label: "Cargo tests", command: { cwd: "repo/demo", executable: "cargo", args: ["test"], timeoutSeconds: 60 } };
     const message = workflowMessage({ taskId, workflow: snapshot("VERIFY", "BLOCKED", { checkPolicy: { ...checkPolicy, proposed: [proposed] },
       verification: { candidateDigest: candidate.digest, producer: "t", environmentId: "w", recordedAt: now, results: [{ checkId: "required-1", status: "PASS" }, { checkId: "proposed-1", status: "FAILED", programNotFound: true }] } }) })!;
-    expect(message.text).toBe("These checks couldn't run because the check itself is broken: Cargo tests. cargo is not installed on the AgentX worker. Untick them with Choose checks and retry, or close the task.");
+    expect(message.text).toBe("These checks couldn't run because the check itself is broken: Cargo tests. cargo is not installed on the Rovara worker. Untick them with Choose checks and retry, or close the task.");
   });
 
   describe("checks that could not run", () => {
@@ -440,8 +440,8 @@ describe("workflow Slack messages", () => {
     const card = (policy: Record<string, unknown>, extra: Record<string, unknown> = {}) => workflowMessage({ taskId, documentLink: { url: "https://acme.slack.com/docs/T1/F1" },
       workflow: snapshot("PLAN_REVIEW", "WAITING", { checkPolicy: { required: [], optional: [], selectedOptionalIds: [], ...policy }, ...extra }) })!;
     const lines = (policy: Record<string, unknown>) => card(policy).text.split("\n");
-    expect(lines({ required: checkPolicy.required, proposed })).toContain("Checks proposed by AgentX: Typecheck, Unit &lt;tests&gt;; plus 1 project check.");
-    expect(lines({ proposed: proposed.slice(0, 1) })).toContain("Checks proposed by AgentX: Typecheck.");
+    expect(lines({ required: checkPolicy.required, proposed })).toContain("Checks proposed by Rovara: Typecheck, Unit &lt;tests&gt;; plus 1 project check.");
+    expect(lines({ proposed: proposed.slice(0, 1) })).toContain("Checks proposed by Rovara: Typecheck.");
     expect(lines({ required: checkPolicy.required })).toContain("Checks: 1 project check.");
     expect(lines({ noneReason: "Only <!channel> docs change." })).toContain("No automated checks apply: Only &lt;!channel&gt; docs change. Review only.");
     expect(lines({})).toContain("No automated checks apply. Review only.");
@@ -450,14 +450,14 @@ describe("workflow Slack messages", () => {
     expect(lines({ optional: checkPolicy.optional, noneReason: "Docs." })).toContain("No automated checks apply: Docs. Review only unless you choose an optional check.");
     // Eight long labels stay on one line within Slack's brief limit, each escaped.
     const many = Array.from({ length: 8 }, (_, index) => ({ id: `proposed-${index + 1}`, label: `<@U1> ${"x".repeat(74)}`, command: proposed[0]!.command }));
-    const manyLine = lines({ proposed: many }).find((line) => line.startsWith("Checks proposed by AgentX:"))!;
+    const manyLine = lines({ proposed: many }).find((line) => line.startsWith("Checks proposed by Rovara:"))!;
     expect(manyLine).not.toContain("<@U1>");
     expect(manyLine.length).toBeLessThanOrEqual(400);
     expect(manyLine).toMatch(/and \d+ more\.$/u);
     expect(() => new StrictSlackWeb({ briefLimit: 1_200 }).post({ channel: "C0123456789", threadTs: "1695500000.000001", ...card({ proposed: many }) })).not.toThrow();
-    expect(lines({ required: checkPolicy.required, proposalNote: "AgentX could not read the proposed checks" })).toContain("AgentX could not read the proposed checks.");
+    expect(lines({ required: checkPolicy.required, proposalNote: "Rovara could not read the proposed checks" })).toContain("Rovara could not read the proposed checks.");
     const slack = new StrictSlackWeb({ briefLimit: 1_200 });
-    for (const policy of [{ proposed }, { noneReason: "x".repeat(300) }, { proposalNote: "AgentX could not read the proposed checks" }]) {
+    for (const policy of [{ proposed }, { noneReason: "x".repeat(300) }, { proposalNote: "Rovara could not read the proposed checks" }]) {
       expect(() => slack.post({ channel: "C0123456789", threadTs: "1695500000.000001", ...card(policy) })).not.toThrow();
     }
     // Requirements and design propose no checks, and a task stored without a check policy says nothing new.

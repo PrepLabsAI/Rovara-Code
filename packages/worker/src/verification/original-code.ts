@@ -99,7 +99,7 @@ export function gitOriginalCode(repositories: readonly OriginalCodeRepository[])
       // would race it, and a restore it then overwrote would be trusted. Nothing is touched: the agent's files stay under ORIGINAL_CODE_REF
       // (recoverAgentFiles puts them back before the next task) and the task must not go on, as for any restore that failed.
       if (workError instanceof RunnerKillUnconfirmedError && swapped.length > 0) {
-        throw new AgentFilesRestoreError(`AgentX could not confirm that the command it ran on the original code stopped, so it did not restore the agent's files; they are kept under ${ORIGINAL_CODE_REF}.`, { unconfirmedStop: true });
+        throw new AgentFilesRestoreError(`Rovara could not confirm that the command it ran on the original code stopped, so it did not restore the agent's files; they are kept under ${ORIGINAL_CODE_REF}.`, { unconfirmedStop: true });
       }
       // Restore in reverse order; every repository is tried even when one fails.
       const failures: string[] = [];
@@ -111,7 +111,7 @@ export function gitOriginalCode(repositories: readonly OriginalCodeRepository[])
         }
       }
       if (failures.length > 0) {
-        throw new AgentFilesRestoreError(`AgentX could not restore the agent's files after running the original code; they are kept under ${ORIGINAL_CODE_REF}. ${failures.join("; ")}`);
+        throw new AgentFilesRestoreError(`Rovara could not restore the agent's files after running the original code; they are kept under ${ORIGINAL_CODE_REF}. ${failures.join("; ")}`);
       }
       if (result === undefined) throw workError;
       return result.value;

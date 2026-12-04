@@ -103,7 +103,7 @@ export function slackSignInProvider(input: {
   anyWorkspace?: boolean; teamId: string | undefined; credentials: () => Promise<{ clientId?: string; clientSecret?: string }>; fetch: typeof fetch; jwks: JWTVerifyGetKey; now: () => number;
 }): SignInProvider {
   const configured = async () => {
-    if (input.teamId === undefined) throw new ProviderNotConfiguredError("this AgentX environment has no Slack team ID yet; ask an admin to run agentx signin enable slack");
+    if (input.teamId === undefined) throw new ProviderNotConfiguredError("this Rovara environment has no Slack team ID yet; ask an admin to run agentx signin enable slack");
     const { clientId, clientSecret } = await input.credentials();
     if (clientId === undefined || clientSecret === undefined) throw new ProviderNotConfiguredError("the Slack app's client ID and client secret are not stored yet; ask an admin to run agentx signin enable slack");
     return { teamId: input.teamId, clientId, clientSecret };
@@ -133,7 +133,7 @@ export function slackSignInProvider(input: {
       if (!verified.ok) return verified;
       const team = verified.payload["https://slack.com/team_id"];
       if (input.anyWorkspace === true) return slackAnyWorkspaceIdentity(verified.payload, teamId);
-      if (team !== teamId) return { ok: false, wrongAccount: true, reason: `you signed in to Slack workspace ${SlackTeamIdSchema.safeParse(team).data ?? "unknown"}, but this AgentX serves ${teamId}` };
+      if (team !== teamId) return { ok: false, wrongAccount: true, reason: `you signed in to Slack workspace ${SlackTeamIdSchema.safeParse(team).data ?? "unknown"}, but this Rovara serves ${teamId}` };
       const userId = SlackUserIdSchema.safeParse(verified.payload["https://slack.com/user_id"]);
       if (!userId.success) return { ok: false, reason: "Slack's identity token names no Slack user; run agentx login again" };
       const email = verifiedEmail(verified.payload);
@@ -247,7 +247,7 @@ export function oidcSignInProvider(input: {
         const raw = payload[input.requiredClaim];
         const values = Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : typeof raw === "string" ? raw.split(/[\s,]+/) : [];
         if (!input.requiredValues.some((value) => values.includes(value))) {
-          return { ok: false, wrongAccount: true, reason: `this AgentX requires the ${input.requiredClaim} claim to include ${input.requiredValues.join(" or ")}`,
+          return { ok: false, wrongAccount: true, reason: `this Rovara requires the ${input.requiredClaim} claim to include ${input.requiredValues.join(" or ")}`,
             verifiedIdentity: { method: "oidc", issuer, subject: payload.sub, displayName: payload.sub } };
         }
       }

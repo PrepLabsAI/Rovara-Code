@@ -151,7 +151,7 @@ export function daemonProxyFromEnvironment(environment: NodeJS.ProcessEnv = proc
   if (!gatewayEgressFromEnvironment(environment)) return undefined;
   const value = environment[DAEMON_PROXY_ENVIRONMENT] ?? "";
   const match = /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/u.exec(value);
-  if (match === null || isIP(match[1]!) !== 4 || Number(match[2]) > 65535) throw agentXError("RUNTIME_UNAVAILABLE", "this worker's dev container downloads must go through the egress gateway's daemon proxy, but its address is missing or not valid, so AgentX did not run the dev container tool");
+  if (match === null || isIP(match[1]!) !== 4 || Number(match[2]) > 65535) throw agentXError("RUNTIME_UNAVAILABLE", "this worker's dev container downloads must go through the egress gateway's daemon proxy, but its address is missing or not valid, so Rovara did not run the dev container tool");
   return value;
 }
 
@@ -163,7 +163,7 @@ export function gatewayEgressFor(environment: NodeJS.ProcessEnv = process.env): 
   if (!gatewayEgressFromEnvironment(environment)) return undefined;
   const network = sandboxNetworkFromEnvironment(environment);
   const dns = sandboxDnsFromEnvironment(environment);
-  if (network === undefined || dns === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "this worker's sandboxes must go through the egress gateway, but the network or name server it set up is missing, so AgentX did not start the sandbox");
+  if (network === undefined || dns === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "this worker's sandboxes must go through the egress gateway, but the network or name server it set up is missing, so Rovara did not start the sandbox");
   return { network, dns };
 }
 
@@ -194,10 +194,10 @@ export function isEc2WorkerRuntime(environment: NodeJS.ProcessEnv = process.env)
  */
 export function assertLocalTaskExecutionAllowed(environment: NodeJS.ProcessEnv = process.env, options: { explicit?: boolean } = {}): void {
   if (isEc2WorkerRuntime(environment)) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not run a task's commands inside the worker on an EC2 worker; they run in the task sandbox");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not run a task's commands inside the worker on an EC2 worker; they run in the task sandbox");
   }
   if (options.explicit !== true && environment[TASK_SHELL_ENVIRONMENT] !== "local") {
-    throw agentXError("RUNTIME_UNAVAILABLE", `AgentX runs a task's commands in the task sandbox; the local shell is for tests and a developer's machine, and needs ${TASK_SHELL_ENVIRONMENT}=local`);
+    throw agentXError("RUNTIME_UNAVAILABLE", `Rovara runs a task's commands in the task sandbox; the local shell is for tests and a developer's machine, and needs ${TASK_SHELL_ENVIRONMENT}=local`);
   }
 }
 
@@ -385,7 +385,7 @@ export class TaskSandbox {
         await isolateSandboxPort(docker, this.name, image);
       } catch {
         await this.remove();
-        throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not set and verify sandbox bridge port isolation, so it did not run the task's commands");
+        throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not set and verify sandbox bridge port isolation, so it did not run the task's commands");
       }
     };
     this.isolatePort = gate;
@@ -512,14 +512,14 @@ export class TaskSandbox {
     await assertNoInstallSecrets(this.options.installSecretsRoot);
     const image = this.options.image ?? (this.options.environment ?? process.env)[TASK_SANDBOX_IMAGE_ENVIRONMENT];
     if (image === undefined || image === "") {
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX has no task sandbox image (${TASK_SANDBOX_IMAGE_ENVIRONMENT}), so it did not run the task's commands`);
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara has no task sandbox image (${TASK_SANDBOX_IMAGE_ENVIRONMENT}), so it did not run the task's commands`);
     }
     const root = resolve(this.options.rootPath);
     const environment = this.options.environment ?? process.env;
     const sharedNetwork = sandboxNetworkFromEnvironment(environment);
     // L4-NETG: on a gateway-mode worker the only network is the internal one and the only name server the gateway; a run network of its own (a bridge with a way out) is refused, and nothing falls back to `agentx-task`.
     const gateway = gatewayEgressFor(environment);
-    if (gateway !== undefined && this.options.network !== undefined) throw agentXError("RUNTIME_UNAVAILABLE", "this worker's sandboxes must go through the egress gateway, so AgentX did not start a sandbox on a network of its own");
+    if (gateway !== undefined && this.options.network !== undefined) throw agentXError("RUNTIME_UNAVAILABLE", "this worker's sandboxes must go through the egress gateway, so Rovara did not start a sandbox on a network of its own");
     if (this.options.network === undefined && sharedNetwork === undefined) await this.ensureNetwork();
     const dns = gateway === undefined ? this.options.dns : [gateway.dns];
     const maskedPaths = await hiddenWorkspaceDirectories(root);
@@ -536,7 +536,7 @@ export class TaskSandbox {
         await this.setServiceHosts([]);
       } catch (error) {
         await this.removeGatewayResolverFile();
-        throw agentXError("RUNTIME_UNAVAILABLE", `this worker could not write the gateway resolver file, so AgentX did not start the sandbox: ${error instanceof Error ? error.message : String(error)}`);
+        throw agentXError("RUNTIME_UNAVAILABLE", `this worker could not write the gateway resolver file, so Rovara did not start the sandbox: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     const result = await this.docker.run(
@@ -549,7 +549,7 @@ export class TaskSandbox {
     if (result.exitCode !== 0) {
       await this.removeGatewayResolverFile();
       const detail = (result.stderr || result.stdout).trim().split("\n").slice(-5).join(" ").slice(0, 800);
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not start the task sandbox${result.timedOut === true ? " (timed out)" : ""}: ${detail || `exit ${String(result.exitCode)}`}`);
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not start the task sandbox${result.timedOut === true ? " (timed out)" : ""}: ${detail || `exit ${String(result.exitCode)}`}`);
     }
     // TE-F1b: dual-homed. The sandbox joins its model helper's network at its fixed address; a sandbox that cannot is removed, never left running with a block that points nowhere.
     if (this.options.modelBlock?.attach !== undefined) {
@@ -558,7 +558,7 @@ export class TaskSandbox {
       } catch {
         await this.remove();
         await this.removeGatewayResolverFile();
-        throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not start the task sandbox: it could not join the model helper's network");
+        throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not start the task sandbox: it could not join the model helper's network");
       }
     }
     await this.isolatePort();
@@ -623,14 +623,14 @@ export class TaskSandbox {
       if (/^bridge (\{\}|null) false$/u.test(found.stdout.trim())) return;
       const removed = await this.docker.run(["network", "rm", TASK_SANDBOX_NETWORK], { timeoutMs: DOCKER_CALL_TIMEOUT_MS });
       if (removed.exitCode !== 0) {
-        throw agentXError("RUNTIME_UNAVAILABLE", `the ${TASK_SANDBOX_NETWORK} network is not a plain bridge and could not be removed, so AgentX did not start the task sandbox: ${(removed.stderr || removed.stdout).trim().slice(0, 300)}`);
+        throw agentXError("RUNTIME_UNAVAILABLE", `the ${TASK_SANDBOX_NETWORK} network is not a plain bridge and could not be removed, so Rovara did not start the task sandbox: ${(removed.stderr || removed.stdout).trim().slice(0, 300)}`);
       }
     }
     const created = await this.docker.run(["network", "create", "--driver", "bridge", TASK_SANDBOX_NETWORK], { timeoutMs: DOCKER_CALL_TIMEOUT_MS });
     if (created.exitCode === 0) return;
     if (/^bridge (\{\}|null) false$/u.test((await this.docker.run(inspect, { timeoutMs: DOCKER_CALL_TIMEOUT_MS })).stdout.trim())) return;
     const detail = (created.stderr || created.stdout).trim().split("\n").slice(-3).join(" ").slice(0, 400);
-    throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not create the ${TASK_SANDBOX_NETWORK} network for the task sandbox: ${detail || `exit ${String(created.exitCode)}`}`);
+    throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not create the ${TASK_SANDBOX_NETWORK} network for the task sandbox: ${detail || `exit ${String(created.exitCode)}`}`);
   }
 }
 

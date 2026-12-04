@@ -34,8 +34,8 @@ describe("project access (E7, E8, FR-013.1)", () => {
 describe("ending a sign-in (E9, Q3)", () => {
   it("says every session ends at once and that they may sign in again", async () => {
     const { deps, identity } = await harness();
-    expect((await planChange(deps, identity, { kind: "revoke_signin", developer: MAYA.developerId })).effect).toBe("End every AgentX sign-in session of Maya Chen (signs in with Slack). Their AI tools stop reaching AgentX at once; they may sign in again with agentx login. Their running tasks keep running.");
-    await expect(planChange(deps, identity, { kind: "revoke_signin", developer: "U0NEW00001" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: Slack user U0NEW00001 has never signed in to AgentX, so there is no sign-in to end" });
+    expect((await planChange(deps, identity, { kind: "revoke_signin", developer: MAYA.developerId })).effect).toBe("End every Rovara sign-in session of Maya Chen (signs in with Slack). Their AI tools stop reaching Rovara at once; they may sign in again with agentx login. Their running tasks keep running.");
+    await expect(planChange(deps, identity, { kind: "revoke_signin", developer: "U0NEW00001" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: Slack user U0NEW00001 has never signed in to Rovara, so there is no sign-in to end" });
   });
 
   it("needs the admin claim, moves the hash when sessions were ended since, and applies through the sign-in service", async () => {
@@ -56,7 +56,7 @@ describe("a GitHub person in a change plan (DEC 254p (a))", () => {
     const developerId = "b".repeat(64);
     db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "github", issuer: "https://github.com", subject: "2001", displayName: "Octo Named" });
     const named = await planChange(deps, identity, { kind: "revoke_signin", developer: developerId });
-    expect(named.effect).toBe("End every AgentX sign-in session of Octo Named (signs in with GitHub). Their AI tools stop reaching AgentX at once; they may sign in again with agentx login. Their running tasks keep running.");
+    expect(named.effect).toBe("End every Rovara sign-in session of Octo Named (signs in with GitHub). Their AI tools stop reaching Rovara at once; they may sign in again with agentx login. Their running tasks keep running.");
     db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "github", issuer: "https://github.com", subject: "2001", displayName: `<img src=x onerror=alert(1)>[a](https://evil.example)${"q".repeat(400)}` });
     const hostile = await planChange(deps, identity, { kind: "revoke_signin", developer: developerId });
     expect(hostile.effect).not.toMatch(/[<>[\]`]/u);

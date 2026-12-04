@@ -86,7 +86,7 @@ export async function fileOpsExec<Op extends SandboxFileRequest["op"]>(
     return { ok: false, code: "INVALID", message: `the request is longer than ${MAX_REQUEST_ARGUMENT_BYTES} bytes once encoded; use a shorter path or pattern` };
   }
   const docker = target.docker ?? defaultDocker();
-  if (docker.execBytes === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "AgentX has no way to run the file tools in the task's container");
+  if (docker.execBytes === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara has no way to run the file tools in the task's container");
   const reply = await docker.execBytes(
     ["exec", "-i", "--user", target.user, ...FILE_OPS_ENVIRONMENT_RESET, target.container, target.node, ...FILE_OPS_NODE_FLAGS, target.helper, argument],
     { ...(stdin === undefined ? {} : { stdin }), ...(signal === undefined ? {} : { signal }), timeoutMs: FILE_OPS_TIMEOUT_MS, maxStdoutBytes: FILE_OPS_MAX_REPLY_BYTES },

@@ -113,7 +113,7 @@ describe("built-in file checks have fixed meanings", () => {
     const base = { label: "L", kind: "file-contains", cwd: FOLDER, path: "a.ts", text: "x", proves: ["1"] };
     for (const bad of [{ text: "a\nb" }, { text: "x".repeat(301) }, { text: "" }, { kind: "file-matches" }, { expectOnBase: "maybe" }, { path: "../outside" }, { executable: "grep" }, { cwd: "elsewhere" }]) {
       const result = parsePlanDocument(planAnswer(planDocument(), { checks: { checks: [{ ...base, ...bad }] } as never }), codingInput);
-      expect(result.ok && result.proposal, JSON.stringify(bad)).toEqual({ proposed: [], proposalNote: "AgentX could not read the proposed checks" });
+      expect(result.ok && result.proposal, JSON.stringify(bad)).toEqual({ proposed: [], proposalNote: "Rovara could not read the proposed checks" });
     }
   });
 
@@ -452,7 +452,7 @@ describe("fix round 1: built-in file checks stay inside the repository", () => {
 
   it.each(["a\nb.js", "\u001b[31m.js", "a\tb.js", ".git/config", "sub/.git/hooks/x", ".env", "app/.env.production", "keys/server.pem", "id_rsa", ".npmrc", ".ssh/known_hosts"])("refuses the path %j", (path) => {
     const result = parse({ path });
-    expect(result.ok && result.proposal).toEqual({ proposed: [], proposalNote: "AgentX could not read the proposed checks" });
+    expect(result.ok && result.proposal).toEqual({ proposed: [], proposalNote: "Rovara could not read the proposed checks" });
   });
 
   it("fails both kinds on a symbolic link and on a directory", () => {

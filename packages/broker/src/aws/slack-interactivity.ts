@@ -163,9 +163,9 @@ export interface SlackInteractivityDependencies extends SlackCompanyDependencies
 }
 
 /** What an admin hears, privately, once a Confirm press is handed to the broker (spec 025 E14). */
-export const ADMIN_CHANGE_RECEIVED_TEXT = "Received. AgentX is applying the change; the message above will show how it went.";
+export const ADMIN_CHANGE_RECEIVED_TEXT = "Received. Rovara is applying the change; the message above will show how it went.";
 /** What an admin hears, privately, once a Cancel press is handed to the broker (spec 025 E14). */
-export const ADMIN_CHANGE_CANCEL_RECEIVED_TEXT = "Received. AgentX is dropping the change.";
+export const ADMIN_CHANGE_CANCEL_RECEIVED_TEXT = "Received. Rovara is dropping the change.";
 export const ADMIN_CHANGE_PRESS_FAILED_TEXT = "I couldn't take that press. Press the button again.";
 const CHANGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -201,7 +201,7 @@ export { WORKFLOW_ACTION_IDS };
 export { answeredWorkflowCard };
 
 /** Said when a Retry review press no longer matches the task's failed review. */
-const FEEDBACK_REVIEW_CHANGED = "This review changed. Use the latest AgentX message.";
+const FEEDBACK_REVIEW_CHANGED = "This review changed. Use the latest Rovara message.";
 /** The modal that confirms Close task. */
 export const WORKFLOW_CLOSE_SUBMISSION = "agentx_workflow_close_submission";
 /** The modal that answers each blocking review finding of a blocked review. */
@@ -306,10 +306,10 @@ export function workflowCheckControls(policy: WorkflowCheckPolicy | undefined, o
     // A retry may drop a proposed check (one the worker can't run, say), never add one: those still kept start ticked.
     const choices = proposed.map((check) => ({ text: { type: "plain_text", text: optionText(check.label) }, value: check.id }));
     const kept = choices.filter((choice) => policy?.selectedProposedIds === undefined || policy.selectedProposedIds.includes(choice.value));
-    blocks.push({ type: "input", block_id: "workflow_proposed_checks", optional: true, label: { type: "plain_text", text: "Proposed by AgentX" },
+    blocks.push({ type: "input", block_id: "workflow_proposed_checks", optional: true, label: { type: "plain_text", text: "Proposed by Rovara" },
       element: { type: "checkboxes", action_id: "selected_options", options: choices, ...(kept.length > 0 ? { initial_options: kept } : {}) } });
   } else if (proposed.length > 0) {
-    blocks.push(checkListSection("Proposed by AgentX for this change:", proposed, "proposed"));
+    blocks.push(checkListSection("Proposed by Rovara for this change:", proposed, "proposed"));
   }
   const locked = required.length + proposed.length;
   if (locked === 0 && options.retry !== true) blocks.push({ type: "section", text: { type: "mrkdwn", text: reviewOnlySentence(policy?.noneReason) } });
@@ -557,12 +557,12 @@ export function createSlackPressDispatcher(dependencies: Pick<SlackInteractivity
           : error instanceof WorkflowDecisionSubmissionError ? "I couldn't save that decision. Try again."
           : action.actionId === WORKFLOW_PATH_QUICK_ACTION || action.actionId === WORKFLOW_PATH_FULL_ACTION ? "I couldn't take that choice. Press the button again, or reply `quick` or `full`."
           : action.actionId === WORKFLOW_PATH_ANSWER_ACTION ? "I couldn't take that choice. Press the button again, or reply `answer`."
-          : action.actionId === "agentx_workflow_retry_reviews" ? "I couldn't start the review retry. Use the latest AgentX task update and try again."
-          : action.actionId === "agentx_workflow_retry_publish" ? "I couldn't retry opening the pull request. Use the latest AgentX task update and try again."
-          : action.actionId === "agentx_workflow_send_back" ? "I couldn't send the task back to coding. Use the latest AgentX task update and try again."
-          : action.actionId === "agentx_workflow_resolve_findings" ? "I couldn't open the findings form. Use the latest AgentX task update and try again."
-          : action.actionId === "agentx_workflow_retry_plan" || action.actionId === "agentx_workflow_retry_implementation" ? "I couldn't start the retry. Use the latest AgentX task update and try again."
-          : action.actionId === "agentx_workflow_close" ? "I couldn't open the close confirmation. Use the latest AgentX task update and try again."
+          : action.actionId === "agentx_workflow_retry_reviews" ? "I couldn't start the review retry. Use the latest Rovara task update and try again."
+          : action.actionId === "agentx_workflow_retry_publish" ? "I couldn't retry opening the pull request. Use the latest Rovara task update and try again."
+          : action.actionId === "agentx_workflow_send_back" ? "I couldn't send the task back to coding. Use the latest Rovara task update and try again."
+          : action.actionId === "agentx_workflow_resolve_findings" ? "I couldn't open the findings form. Use the latest Rovara task update and try again."
+          : action.actionId === "agentx_workflow_retry_plan" || action.actionId === "agentx_workflow_retry_implementation" ? "I couldn't start the retry. Use the latest Rovara task update and try again."
+          : action.actionId === "agentx_workflow_close" ? "I couldn't open the close confirmation. Use the latest Rovara task update and try again."
           : action.actionId === "agentx_workflow_keep_pull_requests" ? "I couldn't keep the pull request as it is. Use the latest message in this thread and try again."
           : workflowButton ? "I couldn't open those plan controls. Use the latest plan message and try again."
           : CLICK_FAILED_TEXT;
@@ -1436,7 +1436,7 @@ export function workflowSlackHandlers(deps: {
     if (!parsed.success || parsed.data.revision !== value.expectedRevision || parsed.data.stage !== "WAIT_FOR_MERGE"
       || parsed.data.state !== "WAITING" || review?.status !== "PENDING" || review.reviewRef.status !== "COMPLETE"
       || review.reviewRef.sha256 !== value.reviewDigest || review.reviewRef.proposalDigest !== value.proposalDigest
-      || bundleSetDigest !== value.bundleSetDigest) throw new WorkflowInteractionRefusal("This review changed. Reopen the AgentX review details.");
+      || bundleSetDigest !== value.bundleSetDigest) throw new WorkflowInteractionRefusal("This review changed. Reopen the Rovara review details.");
     return { task, workflow: parsed.data, bundleDigests };
   };
   /**
@@ -1445,7 +1445,7 @@ export function workflowSlackHandlers(deps: {
    * its stage.
    */
   const loadOwnedThreadTask = async (value: WorkflowActionValue, who: { userId: string; userTeamId: string; workspaceTeamId: string }, thread: SlackThread) => {
-    sameWorkspace(who.userTeamId, who.workspaceTeamId, thread, "This approval must be used from the task's AgentX workspace.");
+    sameWorkspace(who.userTeamId, who.workspaceTeamId, thread, "This approval must be used from the task's Rovara workspace.");
     const task = await deps.loadTask(value.taskId);
     if (!task) throw new WorkflowInteractionRefusal(WORKFLOW_APPROVAL_OUT_OF_DATE);
     await requireOwnerAction(task, value.taskId, who.userId, thread, "decide", "Only the task owner can approve this step.");
@@ -1496,7 +1496,7 @@ export function workflowSlackHandlers(deps: {
   const currentOwnedWorkflow = async (input: { taskId: string; userId: string; thread: SlackThread; userTeamId: string; workspaceTeamId: string; revision?: number },
     what: string, accepts: (workflow: WorkflowSnapshot) => boolean) => {
     if (input.workspaceTeamId !== input.thread.teamId || input.userTeamId !== input.thread.teamId) {
-      throw new WorkflowInteractionRefusal("This button must be used from the task's AgentX workspace.");
+      throw new WorkflowInteractionRefusal("This button must be used from the task's Rovara workspace.");
     }
     const task = await deps.loadTask(input.taskId);
     if (!task) throw new WorkflowInteractionRefusal(STALE_WORKFLOW_BUTTON);
@@ -1642,7 +1642,7 @@ export function workflowSlackHandlers(deps: {
         const taskId = typeof retry.taskId === "string" && CHANGE_ID.test(retry.taskId) ? retry.taskId : undefined;
         if (taskId === undefined || !Number.isInteger(retry.revision)) throw new WorkflowInteractionRefusal("This verification retry is no longer available.");
         if (action.workspaceTeamId !== action.thread.teamId || action.userTeamId !== action.thread.teamId) {
-          throw new WorkflowInteractionRefusal("This verification retry must be opened from the task's AgentX workspace.");
+          throw new WorkflowInteractionRefusal("This verification retry must be opened from the task's Rovara workspace.");
         }
         const { workflow } = await currentVerificationRetry(taskId, Number(retry.revision), action.userId, action.thread);
         const modalBlocks = workflowCheckControls(workflow.checkPolicy, { codingPlan: true, retry: true, applicationRound: workflowReadmitsApplicationRound(workflow) });
@@ -1660,7 +1660,7 @@ export function workflowSlackHandlers(deps: {
         const taskId = typeof retry.taskId === "string" && CHANGE_ID.test(retry.taskId) ? retry.taskId : undefined;
         const candidateDigest = typeof retry.candidateDigest === "string" && /^[a-f0-9]{64}$/.test(retry.candidateDigest) ? retry.candidateDigest : undefined;
         if (taskId === undefined || candidateDigest === undefined || !Number.isInteger(retry.revision)) throw new WorkflowInteractionRefusal("This review retry is no longer available.");
-        if (action.workspaceTeamId !== action.thread.teamId || action.userTeamId !== action.thread.teamId) throw new WorkflowInteractionRefusal("This review retry must be opened from the task's AgentX workspace.");
+        if (action.workspaceTeamId !== action.thread.teamId || action.userTeamId !== action.thread.teamId) throw new WorkflowInteractionRefusal("This review retry must be opened from the task's Rovara workspace.");
         const workflow = await currentReviewRetry(taskId, Number(retry.revision), candidateDigest, action.userId, action.thread);
         if (deps.retryReviews === undefined) throw new Error("review retry is not configured");
         await deps.retryReviews({ taskId, userId: action.userId, thread: action.thread, requestId: slackActionRequestId(action),
@@ -1730,7 +1730,7 @@ export function workflowSlackHandlers(deps: {
         try { retry = asRecord(JSON.parse(action.value)); } catch { throw new WorkflowInteractionRefusal("This retry is no longer available."); }
         const taskId = typeof retry.taskId === "string" && CHANGE_ID.test(retry.taskId) ? retry.taskId : undefined;
         if (taskId === undefined || !Number.isInteger(retry.revision)) throw new WorkflowInteractionRefusal("This retry is no longer available.");
-        if (action.workspaceTeamId !== action.thread.teamId || action.userTeamId !== action.thread.teamId) throw new WorkflowInteractionRefusal("This retry must be used from the task's AgentX workspace.");
+        if (action.workspaceTeamId !== action.thread.teamId || action.userTeamId !== action.thread.teamId) throw new WorkflowInteractionRefusal("This retry must be used from the task's Rovara workspace.");
         const task = await deps.loadTask(taskId);
         if (!task) throw new WorkflowInteractionRefusal("This retry is no longer available.");
         await requireOwnerAction(task, taskId, action.userId, action.thread, "publish", "Only the task owner can retry opening the pull request.", false);
@@ -1782,7 +1782,7 @@ export function workflowSlackHandlers(deps: {
       if (action.actionId === "agentx_feedback_review_recommended" || action.actionId === "agentx_feedback_review_changes" || action.actionId === "agentx_feedback_review_dismiss") {
         const value = feedbackReviewActionValue(action.value);
         if (!value || action.triggerId === "" || (action.actionId !== "agentx_feedback_review_changes" && value.selection !== "RECOMMENDED")) {
-          throw new WorkflowInteractionRefusal("This review action is no longer available. Reopen the AgentX review details.");
+          throw new WorkflowInteractionRefusal("This review action is no longer available. Reopen the Rovara review details.");
         }
         const { bundleDigests } = await currentFeedbackReview(value, action.userId, action.userTeamId, action.workspaceTeamId, action.thread);
         const requestId = slackActionRequestId(action);
@@ -1810,8 +1810,8 @@ export function workflowSlackHandlers(deps: {
           submit: { type: "plain_text", text: answering ? "Make the change" : "Send note" }, close: { type: "plain_text", text: "Cancel" },
           blocks: [
             ...(answering ? [{ type: "context", elements: [{ type: "mrkdwn",
-              text: "AgentX makes the change you describe for the question on the card. Recommended fixes are not included; approve them from the card." }] }] : []),
-            { type: "input", block_id: "feedback_note", label: { type: "plain_text", text: answering ? "What should AgentX do?" : "What should AgentX reconsider?" },
+              text: "Rovara makes the change you describe for the question on the card. Recommended fixes are not included; approve them from the card." }] }] : []),
+            { type: "input", block_id: "feedback_note", label: { type: "plain_text", text: answering ? "What should Rovara do?" : "What should Rovara reconsider?" },
               element: { type: "plain_text_input", action_id: "reason", multiline: true, max_length: 500,
                 placeholder: { type: "plain_text", text: answering ? "Your answer to the reviewer's question" : "Add a short note" } } },
           ],
@@ -1980,7 +1980,7 @@ export function workflowSlackHandlers(deps: {
           throw new WorkflowInteractionRefusal("This verification retry is no longer available.");
         }
         if (!userTeamId.success || !workspaceTeamId.success || userTeamId.data !== thread.data.teamId || workspaceTeamId.data !== thread.data.teamId) {
-          throw new WorkflowInteractionRefusal("This verification retry must be submitted from the task's AgentX workspace.");
+          throw new WorkflowInteractionRefusal("This verification retry must be submitted from the task's Rovara workspace.");
         }
         const { workflow } = await currentVerificationRetry(taskId, Number(revision), userId.data, thread.data);
         const selections = asRecord(asRecord(asRecord(asRecord(view.state).values).workflow_checks).selected_options).selected_options;

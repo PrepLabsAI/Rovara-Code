@@ -12,7 +12,7 @@ const BUDGET = 600_000;
 const NOW = 1_800_000_000_000;
 /** The budget plus 15 minutes: what a run's objects live before an allocation's sweep may take them. */
 const EXPIRY = BUDGET + 15 * 60_000;
-const SENTENCE = "AgentX could not set up the network for the test services";
+const SENTENCE = "Rovara could not set up the network for the test services";
 
 interface FakeObject { id: string; name: string; labels: Record<string, string>; subnet?: string; bridge?: string; network?: string }
 

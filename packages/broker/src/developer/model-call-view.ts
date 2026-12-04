@@ -101,7 +101,7 @@ function messageEnd(payload: Record<string, unknown>): View | undefined {
 /** Pi's `auto_retry_start`: attempt, maxAttempts and delayMs are numbers; its errorMessage is not read. */
 function retryStart(attempt: number | undefined, max: number | undefined, delayMs: number | undefined): View {
   const which = attemptOf(attempt, max);
-  return { kind: "progress", text: `AgentX is retrying the model call${which === undefined ? "" : ` (${which})`}${delayMs === undefined ? "" : ` in ${delay(delayMs)}`}.` };
+  return { kind: "progress", text: `Rovara is retrying the model call${which === undefined ? "" : ` (${which})`}${delayMs === undefined ? "" : ` in ${delay(delayMs)}`}.` };
 }
 
 /** Pi's `auto_retry_end`: only success, the attempt number and whether Pi's own fixed "Retry cancelled" marker was the final error are read. */

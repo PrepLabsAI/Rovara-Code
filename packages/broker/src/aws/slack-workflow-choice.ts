@@ -141,11 +141,11 @@ export function workflowChosenNotice(userId: string, path: WorkflowPath, queued 
 
 /** Why a task could not start, in plain words; anything unexpected carries `reference` (the Slack event ID) for an admin. */
 export function workflowStartFailureNotice(code: string, reference: string): string {
-  if (code === "WORKSPACE_LIMIT") return "You've reached your limit of open AgentX tasks. Close one of your open tasks, or merge its pull request, then try again.";
+  if (code === "WORKSPACE_LIMIT") return "You've reached your limit of open Rovara tasks. Close one of your open tasks, or merge its pull request, then try again.";
   if (code === "WORKSPACE_BUSY") return "This thread already has a task. Start a new request in the channel.";
-  if (code === "FORBIDDEN" || code === "CHANNEL_REQUIRED") return "This channel isn't connected to an AgentX project you can use. Ask an AgentX admin to check the channel.";
+  if (code === "FORBIDDEN" || code === "CHANNEL_REQUIRED") return "This channel isn't connected to a Rovara project you can use. Ask a Rovara admin to check the channel.";
   if (code === "PROJECT_TASKS_DISABLED") return PROJECT_TASKS_DISABLED_TEXT;
-  return `I couldn't start this task. Try again in a minute; if it keeps failing, give an AgentX admin this reference: ${reference}.`;
+  return `I couldn't start this task. Try again in a minute; if it keeps failing, give a Rovara admin this reference: ${reference}.`;
 }
 
 /** Said when a thread already has a request waiting for its Quick or Full choice. */

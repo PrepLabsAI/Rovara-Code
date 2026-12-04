@@ -92,7 +92,7 @@ describe("the command recorder in the worker's Pi session (spec 051 Ruling E)", 
     const { runs, diagnostics } = await recordedSession(["cd repos/web && npm test", "cd repos/web && npm run test"], () => repositoriesFingerprint([{ name: "web", directory: "/nonexistent-agentx-repo" }]));
     expect(runs.map((run) => run.afterFirstEdit)).toEqual([true, true]);
     expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).toContain("AgentX could not read the workspace state");
+    expect(diagnostics[0]).toContain("Rovara could not read the workspace state");
   });
 });
 

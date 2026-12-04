@@ -22,14 +22,14 @@ describe("worker event payloads", () => {
     expect((event.payload as { toolName: string }).toolName).toBe("write");
     expect(args.path).toBe("big.ts");
     expect(args.content.startsWith("x".repeat(1_000))).toBe(true);
-    expect(args.content).toMatch(/… \[AgentX cut \d+ more characters\]$/);
+    expect(args.content).toMatch(/… \[Rovara cut \d+ more characters\]$/);
   });
 
   it("drops the details of an event that is still too large after cutting its long strings, keeping its type", async () => {
     const many = Array.from({ length: 5_000 }, (_, index) => `line ${index} ${"y".repeat(40)}`);
     const event = await appended({ type: "message_end", message: { content: many } });
     expect(bytes(event)).toBeLessThanOrEqual(WORKER_EVENT_PAYLOAD_MAX_BYTES + 1_024);
-    expect(event.payload).toEqual({ type: "message_end", truncated: true, note: "This event was too large to keep, so AgentX dropped its details." });
+    expect(event.payload).toEqual({ type: "message_end", truncated: true, note: "This event was too large to keep, so Rovara dropped its details." });
   });
 });
 

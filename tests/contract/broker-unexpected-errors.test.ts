@@ -89,7 +89,7 @@ describe("the OIDC route catch-all (#48)", () => {
       runtimeBinding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" },
     } });
     expect(answer.status).toBe(403);
-    expect(answer.body).toMatchObject({ error: { code: "FORBIDDEN", message: "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only" } });
+    expect(answer.body).toMatchObject({ error: { code: "FORBIDDEN", message: "Rovara developer workflows run in the project's Slack channel; this endpoint serves administration only" } });
     expect(db.items.size).toBe(0);
   });
 });

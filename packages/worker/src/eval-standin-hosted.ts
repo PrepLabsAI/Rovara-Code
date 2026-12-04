@@ -29,7 +29,7 @@ import type { DockerCli } from "./docker-cli.js";
 /** Where the worker image keeps the helper's program (environments/base/Dockerfile builds the worker's dist). */
 export const EVAL_STAND_IN_HELPER_ENTRY = "/opt/agentx/packages/worker/dist/eval-standin-helper.js";
 /** The one sentence every start failure gives: Docker's own words are never repeated. */
-export const EVAL_STAND_IN_FAILURE_SENTENCE = "AgentX could not start the stand-in for this eval round";
+export const EVAL_STAND_IN_FAILURE_SENTENCE = "Rovara could not start the stand-in for this eval round";
 /** The operator's switch. Absent or anything but "1": off, and an eval round runs exactly as without stand-ins. */
 export const EVAL_STAND_IN_ENVIRONMENT = "AGENTX_EVAL_STAND_INS";
 /** How long past the round's budget the helper lives on its own before it stops itself (shorter than the run network's stale margin). */

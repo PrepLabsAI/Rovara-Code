@@ -163,7 +163,7 @@ describe("journey 14: reviews in depth", () => {
       expect(refusal(await world.maya("POST", route, answers(flow, "FIX", "", 25))), `all 25 on ${route.slice(0, 8)}`).toEqual({ status: 400, code: "CONFIG_INVALID", message: "resolutions: resolve at most 20 findings at once" });
       // ... and 20 of the 25 leaves five unanswered, which the move refuses by pointing at Send back (task-workflow-node.ts:2737).
       expect(refusal(await world.maya("POST", route, answers(flow, "FIX", "", 20))), `20 of 25 on ${route.slice(0, 8)}`).toEqual({ status: 400, code: "CONFIG_INVALID",
-        message: "there are 25 blocking findings and AgentX resolves at most 20 at once; send the change back to coding instead" });
+        message: "there are 25 blocking findings and Rovara resolves at most 20 at once; send the change back to coding instead" });
     }
     const unmoved = await flowOf(world, taskId);
     expect({ revision: unmoved.revision, state: unmoved.state, decisions: sources(unmoved).length, accepted: unmoved.acceptedFindings ?? [] }, "nothing moved, nothing was decided").toEqual({ revision: flow.revision, state: "BLOCKED", decisions: 3, accepted: [] });

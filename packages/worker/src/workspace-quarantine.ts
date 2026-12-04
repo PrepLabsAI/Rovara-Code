@@ -99,7 +99,7 @@ export interface ResetDependencies {
   groupAlive?: (pgid: number) => boolean;
 }
 
-const REFUSED = "AgentX did not start: a command of an earlier task could not be confirmed stopped, so it may still be writing this workspace. Reset the workspace (stop what runs in it, then remove its unsafe-stop marker) before the next task";
+const REFUSED = "Rovara did not start: a command of an earlier task could not be confirmed stopped, so it may still be writing this workspace. Reset the workspace (stop what runs in it, then remove its unsafe-stop marker) before the next task";
 
 /**
  * Before a task's preparation or file recovery touches the workspace: refuses while the unsafe-stop marker stands, unless every process it names is now verified gone,

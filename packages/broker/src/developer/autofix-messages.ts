@@ -98,7 +98,7 @@ const CODE_SENTENCES: Readonly<Record<AutoFixCode, string>> = Object.freeze({
   "build-host-offline": "The build host for this project is offline.",
   "setup-changed-files": "The dev container's setup changed the project's files, so the checks did not run.",
   "leftover-processes": "The programs left running from earlier work could not be stopped, so the step did not run.",
-  "snapshot-failed": "AgentX could not capture the changed code, even after it repaired what it could and tried again.",
+  "snapshot-failed": "Rovara could not capture the changed code, even after it repaired what it could and tried again.",
 });
 
 /** One failure code as a sentence for the card. */

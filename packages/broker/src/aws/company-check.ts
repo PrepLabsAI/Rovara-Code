@@ -12,7 +12,7 @@ export interface CompanyMembershipReader {
   /** #1612: true only when the person has no membership row at all (never joined a company here), as against a revoked or malformed one. A read that fails throws the retryable error. */
   absent?(personId: string): Promise<boolean>;
 }
-const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
+const SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 export const Membership = z.object({
   entityType: z.literal("COMPANY_MEMBERSHIP"), personId: z.string(), companyId: OrgIdSchema,
   role: OrgRoleSchema, joinedAt: z.iso.datetime(),

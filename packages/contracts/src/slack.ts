@@ -211,7 +211,7 @@ export const SlackWorkspaceCloseCompleteResultSchema = z.object({
 }).strict();
 
 export const SLACK_MESSAGE_CHUNK_LENGTH = 3_500;
-const EMPTY_RESPONSE = "AgentX completed the request without returning a textual response.";
+const EMPTY_RESPONSE = "Rovara completed the request without returning a textual response.";
 
 // One accepted app_mention, handed from the ingress Lambda to the orchestrator through the FIFO queue.
 export const SlackRequestMessageSchema = z

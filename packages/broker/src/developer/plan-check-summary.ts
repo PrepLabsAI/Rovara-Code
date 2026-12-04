@@ -1,4 +1,4 @@
-import { builtinFileCheckOf, canonicalJson, notChangingReference, redactText, type PlanDocument, type PlanQualityFinding } from "@agentx/contracts";
+import { builtinFileCheckOf, canonicalJson, notChangingReference, redactText, shellCommandText, type PlanDocument, type PlanQualityFinding } from "@agentx/contracts";
 import { NOT_CHECKED_SENTENCE, type PlanSelfCheckView } from "./plan-self-check.js";
 import { NOT_TRIED_SENTENCES, NO_EXPECTATION_SUFFIX } from "./plan-check-tried.js";
 
@@ -224,7 +224,7 @@ function scenarioSummary(plan: PlanDocument, scenario: Scenario, limits: Limits)
 function checkSummary(plan: PlanDocument, input: PlanCheckSummaryInput, limits: Limits, check: NonNullable<PlanDocument["checks"]>["proposed"][number]): PlanCheckItemSummary {
   const builtin = builtinFileCheckOf(check.command);
   const does = builtin === undefined
-    ? `runs ${plain([check.command.executable, ...check.command.args].join(" "), 100)}`
+    ? `runs ${plain(shellCommandText(check.command), 100)}`
     : `checks that ${plain(builtin.path, limits.value)} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} ${quoted(builtin.text, limits.value)}`;
   const proves = (plan.checks?.proves[check.id] ?? []).map(provedName);
   const outcome = input.triedOnCurrentCode?.[check.id] ?? input.selfCheck?.tried[check.id];

@@ -55,7 +55,7 @@ export function workspaceProcessScope(environment: NodeJS.ProcessEnv = process.e
   if (environment.AGENTX_WORKER_PROCESS_SCOPE !== "container") return "workspace";
   // The container scope stops every process of the worker's user. Set on a machine that is not the worker's container (a developer's Mac, say) it would stop all of that user's programs.
   if (!inContainer()) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX is set to stop every process of its user, but it is not running in its container, so it stopped without stopping anything");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara is set to stop every process of its user, but it is not running in its container, so it stopped without stopping anything");
   }
   return "container";
 }
@@ -141,12 +141,12 @@ export async function stopWorkspaceProcesses(options: StopWorkspaceProcessesOpti
     try {
       listed = await list();
     } catch (error) {
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not list the processes left in the workspace, so it did not push: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512));
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not list the processes left in the workspace, so it did not push: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512));
     }
     const foreign = unstoppableProcesses(listed, selection);
     if (foreign.length > 0) {
       const named = foreign.slice(0, 5).map((entry) => `${entry.pid} (user ${entry.uid})`).join(", ");
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX found a program running as another user in the worker that it cannot stop (process ${named}), so it did not push`);
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara found a program running as another user in the worker that it cannot stop (process ${named}), so it did not push`);
     }
     const found = processesToStop(listed, selection);
     if (found.length === 0) return { stopped };
@@ -154,7 +154,7 @@ export async function stopWorkspaceProcesses(options: StopWorkspaceProcessesOpti
     stopped += found.length;
     await new Promise((resolveWait) => setTimeout(resolveWait, 25 * (round + 1)));
   }
-  throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not stop every process left in the workspace, so it did not push");
+  throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not stop every process left in the workspace, so it did not push");
 }
 
 /** Every process this user can see: /proc on Linux, `lsof` (working directories) and `ps` elsewhere. */

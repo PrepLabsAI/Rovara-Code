@@ -131,8 +131,8 @@ function gatewaySetting(options: SweepWorkspaceContainersOptions): EgressGateway
 }
 
 /** The pinned gateway is gone from Docker's list (removed or re-created under a new ID), or this worker never pinned one: only a restart pins the new one. */
-const GATEWAY_REPLACED = "AgentX stopped here: the internet gateway was replaced; restart needed";
-const GATEWAY_LOST = "AgentX could not confirm the sandbox egress gateway is still running with the task network behind it, so it did not continue";
+const GATEWAY_REPLACED = "Rovara stopped here: the internet gateway was replaced; restart needed";
+const GATEWAY_LOST = "Rovara could not confirm the sandbox egress gateway is still running with the task network behind it, so it did not continue";
 
 /** After the sweep: the pinned gateway is running on exactly its two networks, the task network is still internal, and only the gateway (or the worker itself) is attached to it. Anything else throws. */
 async function assertEgressGateway(docker: DockerApi, containers: readonly DockerContainer[], setting: EgressGatewaySetting, selfId: string): Promise<void> {
@@ -174,7 +174,7 @@ export async function sweepWorkspaceContainers(options: SweepWorkspaceContainers
   const docker = options.docker ?? dockerSocketApi(DOCKER_SOCKET_PATH);
   const selfId = await (options.selfContainerId ?? ownContainerId)().catch(() => undefined);
   if (selfId === undefined) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not identify its own container in Docker, so it could not check for containers left from the workspace and did not push");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not identify its own container in Docker, so it could not check for containers left from the workspace and did not push");
   }
   const gateway = gatewaySetting(options);
   if (gateway.enabled && gateway.id === undefined) throw agentXError("RUNTIME_UNAVAILABLE", GATEWAY_REPLACED);
@@ -197,7 +197,7 @@ export async function sweepWorkspaceContainers(options: SweepWorkspaceContainers
       containers: found.map((entry) => ({ id: entry.id.slice(0, 12), name: entry.names[0], state: entry.state })),
     });
   }
-  throw agentXError("RUNTIME_UNAVAILABLE", "AgentX kept finding new containers started from the workspace, so it did not push");
+  throw agentXError("RUNTIME_UNAVAILABLE", "Rovara kept finding new containers started from the workspace, so it did not push");
 }
 
 /** Every container, which must include the worker's own: Docker not answering, or the worker's container missing, fails closed. */
@@ -206,10 +206,10 @@ async function listWithSelf(docker: DockerApi, selfId: string): Promise<DockerCo
   try {
     containers = await docker.listContainers();
   } catch (error) {
-    throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not reach Docker to check for containers left from the workspace, so it did not push: ${errorMessage(error)}`.slice(0, 512));
+    throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not reach Docker to check for containers left from the workspace, so it did not push: ${errorMessage(error)}`.slice(0, 512));
   }
   if (!containers.some((entry) => entry.id === selfId)) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "AgentX could not find its own container in Docker's list, so it did not push");
+    throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not find its own container in Docker's list, so it did not push");
   }
   return containers;
 }
@@ -221,7 +221,7 @@ async function removeAll(docker: DockerApi, found: readonly DockerContainer[]): 
       await docker.removeContainer(entry.id);
     } catch (error) {
       const name = entry.names[0]?.replace(/^\//u, "") ?? entry.id.slice(0, 12);
-      throw agentXError("RUNTIME_UNAVAILABLE", `AgentX could not remove the container ${name} left from the workspace (${errorMessage(error)}), so it did not push`.slice(0, 512));
+      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not remove the container ${name} left from the workspace (${errorMessage(error)}), so it did not push`.slice(0, 512));
     }
   }
 }

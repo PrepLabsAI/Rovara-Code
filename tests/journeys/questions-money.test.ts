@@ -141,7 +141,7 @@ describe("journey 10: a worker result with an unknown field, as designed today",
     expect(world.tampered.count, "the worker's check report did carry the odd field").toBeGreaterThan(0);
     const workflow = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { workflow: { stage: string; state: string; blockReason?: string } };
     expect({ stage: workflow.workflow.stage, state: workflow.workflow.state }, "not on to review").toMatchObject({ state: "BLOCKED" });
-    expect(workflow.workflow.blockReason, "the owner is told").toBe("AgentX couldn't read the check results for the final code. Choose checks and retry.");
+    expect(workflow.workflow.blockReason, "the owner is told").toBe("Rovara couldn't read the check results for the final code. Choose checks and retry.");
     world.proof.assertAllCore();
   }, 120_000);
 });

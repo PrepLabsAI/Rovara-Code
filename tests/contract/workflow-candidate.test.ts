@@ -87,7 +87,7 @@ describe("candidate repository capture", () => {
     expect(refusal).toBeInstanceOf(AgentXError);
     expect((refusal as AgentXError).code).toBe("CONFIG_INVALID");
     expect((refusal as AgentXError).message).toBe(
-      "CONFIG_INVALID: the repository has a nested Git repository (a submodule) checked out at nested. AgentX tasks do not yet " +
+      "CONFIG_INVALID: the repository has a nested Git repository (a submodule) checked out at nested. Rovara tasks do not yet " +
         "support projects whose setup initialises Git submodules, or nested repositories the agent creates.",
     );
     await expect(access(marker)).rejects.toThrow();

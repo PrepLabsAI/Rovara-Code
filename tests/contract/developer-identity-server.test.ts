@@ -148,7 +148,7 @@ describe("Sign in with Slack end to end (US4 scenario 1, FR-003, FR-005, FR-008)
     // The hint matters: a provider that silently reuses the refused account's session refuses again.
     expect(back.searchParams.get("error_description")).toBe(`you signed in to Slack workspace T0OTHER1, but this Rovara serves ${TEAM}. If you signed in with the wrong account, sign out of Slack or use a private window, then try again.`);
     expect(h.db.get(`DEVELOPER#${mayaId}`, "META")).toBeUndefined();
-    expect(h.logs).toContainEqual({ event: "signin.refused", method: "slack", reason: `you signed in to Slack workspace T0OTHER1, but this AgentX serves ${TEAM}` });
+    expect(h.logs).toContainEqual({ event: "signin.refused", method: "slack", reason: `you signed in to Slack workspace T0OTHER1, but this Rovara serves ${TEAM}` });
   });
 
   it("refuses a developer an admin revoked", async () => {

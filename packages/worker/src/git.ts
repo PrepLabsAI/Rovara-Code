@@ -173,7 +173,7 @@ export function networkRefusal(keys: readonly string[]): Error {
   const more = unique.length > 10 ? ` and ${unique.length - 10} more` : "";
   return agentXError(
     "CONFIG_INVALID",
-    `the repository's Git config sets ${shown}${more}, which AgentX does not allow when it fetches or pushes. ` +
+    `the repository's Git config sets ${shown}${more}, which Rovara does not allow when it fetches or pushes. ` +
       "Unset them (git config --unset-all <key>) and try again.",
   );
 }
@@ -271,7 +271,7 @@ export async function assertNoEmbeddedRepositories(
     if (await exists(join(directory, path, ".git"))) {
       throw agentXError(
         "CONFIG_INVALID",
-        `the repository has a nested Git repository (a submodule) checked out at ${path}. AgentX tasks do not yet ` +
+        `the repository has a nested Git repository (a submodule) checked out at ${path}. Rovara tasks do not yet ` +
           "support projects whose setup initialises Git submodules, or nested repositories the agent creates.",
       );
     }

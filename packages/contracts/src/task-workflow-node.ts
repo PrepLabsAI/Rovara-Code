@@ -60,7 +60,7 @@ export const CANDIDATE_CAPTURE_REASONS = {
   "permission-denied": "Git was not allowed to read or write a file",
   "ignore-check-failed": "Git could not check which files it ignores",
   // A failure with no label of its own (REPORTS-FOLLOWUPS M7): one fixed phrase, never the failure's text.
-  "other": "of a problem AgentX could not name",
+  "other": "of a problem Rovara could not name",
 } as const;
 export type CandidateCaptureCause = keyof typeof CANDIDATE_CAPTURE_REASONS;
 
@@ -70,7 +70,7 @@ export function candidateCaptureReasonIn(text: string | undefined): string | und
 }
 
 /** The start of every block reason `candidateCaptureBlockReason` makes. */
-export const CANDIDATE_CAPTURE_BLOCK_PREFIX = "AgentX couldn't capture the changed code because";
+export const CANDIDATE_CAPTURE_BLOCK_PREFIX = "Rovara couldn't capture the changed code because";
 
 /**
  * What a task page says when the worker could not take a snapshot of the changed code, for a phrase of `CANDIDATE_CAPTURE_REASONS`. The worker has already repaired what it can and tried once more
@@ -91,13 +91,13 @@ export function candidateCaptureBlockReasonIn(text: string | undefined): string 
 }
 
 /** Shown to the owner when the code no longer descends from the commit the task started from. */
-export const WORKFLOW_HISTORY_REWRITTEN_MESSAGE = "The change history was rewritten past where this task started, so AgentX can't compare it. Ask for the change again in a new task.";
+export const WORKFLOW_HISTORY_REWRITTEN_MESSAGE = "The change history was rewritten past where this task started, so Rovara can't compare it. Ask for the change again in a new task.";
 
 /** Shown to the owner when AgentX gave up starting the reviews on its own; Retry reviews starts them. */
-export const WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE = "AgentX couldn't start the reviews automatically. Use Retry reviews to try again.";
+export const WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE = "Rovara couldn't start the reviews automatically. Use Retry reviews to try again.";
 
 /** Shown to the owner when AgentX gave up starting a custom sequence's next coding step on its own; Retry coding starts it. */
-export const WORKFLOW_AUTO_IMPLEMENT_FAILED_MESSAGE = "AgentX couldn't start the next coding step automatically. Use Retry coding to try again.";
+export const WORKFLOW_AUTO_IMPLEMENT_FAILED_MESSAGE = "Rovara couldn't start the next coding step automatically. Use Retry coding to try again.";
 
 /** Shown to the owner when a review run did not return exactly one code review and one security review. */
 export const WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE = "The reviews didn't return one code review and one security review. Use Retry reviews to run them again.";
@@ -223,7 +223,7 @@ export const WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX = "The test accounts c
 export const WORKFLOW_REGRESSION_INSTRUCTION = "These tests passed before this change and fail now. If the task intentionally changes this behaviour, update the tests to match it; otherwise fix the code.";
 
 /** The worker's refusal when the workspace no longer holds the tree its checks and reviews passed on. */
-export const WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE = "the code changed after its checks and reviews; AgentX did not publish it";
+export const WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE = "the code changed after its checks and reviews; Rovara did not publish it";
 
 /** Exact broker-owned reason for a required-E2E candidate blocked only because its source export is absent. */
 export const WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON = "the final candidate has no first-party committed source export";
@@ -2876,7 +2876,7 @@ export function resolveWorkflowReviewFindings(
   const open = openReviewFindings(current);
   if (open.length === 0) throw new WorkflowTransitionError("there are no blocking review findings to resolve");
   if (open.length > WORKFLOW_RESOLVE_FINDINGS_MAX) {
-    throw new WorkflowTransitionError(`there are ${open.length} blocking findings and AgentX resolves at most ${WORKFLOW_RESOLVE_FINDINGS_MAX} at once; send the change back to coding instead`);
+    throw new WorkflowTransitionError(`there are ${open.length} blocking findings and Rovara resolves at most ${WORKFLOW_RESOLVE_FINDINGS_MAX} at once; send the change back to coding instead`);
   }
   const answered = new Set<string>();
   for (const resolution of input.resolutions) {

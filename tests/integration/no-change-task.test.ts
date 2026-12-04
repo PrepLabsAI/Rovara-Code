@@ -286,7 +286,7 @@ describe("review follow-ups (#158)", () => {
     });
     await expect(result).resolves.toBeDefined();
     expect(progressMessages(events)).toContainEqual(
-      "AgentX could not record the workspace state after this task; it judged the task by the final diff only.",
+      "Rovara could not record the workspace state after this task; it judged the task by the final diff only.",
     );
   });
 
@@ -337,7 +337,7 @@ describe("review follow-ups (#158)", () => {
     });
     await expect(result).rejects.toThrow(/repeated the same failing edit call 5 times/);
     const messages = progressMessages(events);
-    expect(messages).toContainEqual("AgentX could not save workspace.diff for this task.");
+    expect(messages).toContainEqual("Rovara could not save workspace.diff for this task.");
     expect(messages.some((message) => message.includes("secret-looking detail"))).toBe(false);
   });
 
@@ -394,7 +394,7 @@ describe("a coding run that fixes a pull request that is already open (Plan 6 Ta
     for (const [source, reason] of [["ci", "failing CI checks"], ["conflict", "a conflict with its base branch"], ["feedback", "review comments"]] as const) {
       const fixed = await runScripted([effect(async (repository) => { await writeFile(join(repository, "README.md"), `fixed for ${source}\n`); })],
         { payload: { workflowMode: "IMPLEMENT", workflowFix: { source } } });
-      expect(progressMessages(fixed.events)).toContain(`AgentX is fixing the open pull request: ${reason}.`);
+      expect(progressMessages(fixed.events)).toContain(`Rovara is fixing the open pull request: ${reason}.`);
     }
     const build = await runScripted([effect(async (repository) => { await writeFile(join(repository, "README.md"), "built\n"); })], { payload: { workflowMode: "IMPLEMENT" } });
     expect(progressMessages(build.events).some((message) => String(message).includes("fixing the open pull request"))).toBe(false);

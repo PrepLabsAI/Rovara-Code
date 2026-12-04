@@ -124,7 +124,7 @@ function jobOf(reply: unknown): Job {
 export async function runWikiBuild(input: WikiRunInput): Promise<WikiRunResult> {
   const { ports } = input;
   assertPinsMatch(input.repositories, input.pins);
-  if (input.price === undefined || !Number.isFinite(input.price.inputPerMTok) || !Number.isFinite(input.price.outputPerMTok)) throw agentXError("RUNTIME_UNAVAILABLE", "AgentX does not know this model's price, so it did not start the wiki build");
+  if (input.price === undefined || !Number.isFinite(input.price.inputPerMTok) || !Number.isFinite(input.price.outputPerMTok)) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara does not know this model's price, so it did not start the wiki build");
   const readable = ports.repositoryReadable ?? folderReadable;
   const where = new Map(input.repositories.map((repository) => [repository.name, resolve(input.rootPath, repository.path)]));
   /** The run's spend so far in whole cents, never lowered. Earlier pages' sessions are in it; the current one is added while it runs. */
