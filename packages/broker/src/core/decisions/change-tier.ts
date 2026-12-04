@@ -165,7 +165,7 @@ export interface HeadFacts {
 }
 
 /** A document on the docs route: README*, CHANGELOG*, CONTRIBUTING* and `docs/**` in Markdown, reStructuredText or AsciiDoc, in no instruction, skill, prompt, agent, infrastructure or sensitive area. */
-function isDocsPath(path: string): boolean {
+export function isDocsPath(path: string): boolean {
   return isDocsAllowlistPath(path) && !NOT_DOCS_NAME.test(nameOf(path)) && !isTierSensitivePath(path) && !isInstructionPath(path) && !isPromptHintPath(path) && !isHookPath(path) && !isInfraPath(path) && !isCiFilePath(path)
     && !hasConfusableLetter(path) && !hasNonAsciiLetter(path);
 }

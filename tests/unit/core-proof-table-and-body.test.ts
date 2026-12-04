@@ -146,7 +146,10 @@ describe("buildProofTable", () => {
   it("a documentation-only task's claim proved by a text check is proven, not 'static only' (the plan self-check's docs rule, asked the same way)", () => {
     const reader = { id: "grep", label: "Grep for the flag", command: { cwd: "repo/payments", executable: "grep", args: ["-q", "retry", "src/charge.ts"], timeoutSeconds: 30 } };
     const input = { plan: plan({ checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["2"], unit: ["1.1"] } } }), checkResults: passing("grep", "unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
-    expect(rowOf(buildProofTable({ ...input, docsOnly: true }), "2").result).toBe("passed");
+    // G1204-100/109: not "static only", and (a change with no runtime behaviour) the passing file check is the proof itself.
+    expect(rowOf(buildProofTable({ ...input, docsOnly: true }), "2")).toMatchObject({ result: "proven", basis: "file_content" });
+    // Without the documents-only fact the strict rule stands.
+    expect(rowOf(buildProofTable(input), "2").result).toBe("not_tested");
   });
 
   it("a check the owner dropped is listed as removed by the owner, not as one that could not run; a claim it proved is partly tested", () => {

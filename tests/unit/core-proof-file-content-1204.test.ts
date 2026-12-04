@@ -1,0 +1,196 @@
+// G1204-100 / G1204-109 (same bug as prod G1204-66): the pull request body said "0 of N requirements proven ... not tested" while the task page said "N of N criteria proven", for a README-only change whose requirements
+// are about the file's text. The rule: for a change with no runtime behaviour, a passing check that reads the file proves a requirement about its text; a requirement about behaviour keeps the strict rule. The two real-shaped
+// cases are the beta Quick task (one requirement) and the beta Full task (six requirements, a parent with children).
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { provenRequirementCount, rovaraCheckOf, type PlanDocument } from "../../packages/contracts/src/index.js";
+import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
+import { isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
+import { FILE_CONTENT_PROOF_EXPLANATION, buildProofTable } from "../../packages/broker/src/core/proof/proof-table.js";
+import { PROOF_LEVEL_LAST, proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
+import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { proofIndexOf } from "../../packages/broker/src/core-host/app/proof-index.js";
+import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
+
+const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
+const now = "2026-12-04T12:00:00.000Z";
+const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
+const cwd = "repo/sample-agent-py";
+const reads = (id: string, label: string, text: string, path = "README.md") => ({ id, label, command: { cwd, executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", text, path], timeoutSeconds: 30 } });
+const absent = (id: string, label: string, text: string, path: string) => ({ id, label, command: { cwd, executable: "sh", args: ["-c", 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }', "sh", text, path], timeoutSeconds: 30 } });
+const onlyReadme = { id: "only", label: "Only README.md changed", command: { cwd, executable: "git", args: ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"], timeoutSeconds: 30 } };
+const runner = { id: "run", label: "Documented test command works", command: { cwd, executable: "uv", args: ["run", "pytest", "-q"], timeoutSeconds: 60 } };
+
+function planOf(overrides: Partial<PlanDocument>): PlanDocument {
+  return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides };
+}
+function workflowWith(proposed: Array<{ id: string; label: string; command: unknown }>, statuses: Record<string, "PASS" | "FAILED"> = {}, extra: Record<string, unknown> = {}): WorkflowSnapshot {
+  const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
+  return WorkflowSnapshotSchema.parse({
+    ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now, definitionVersion: "1.1.0" }),
+    stage: "PULL_REQUEST", state: "READY", candidate: CODE,
+    checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed },
+    verification: { candidateDigest: CODE.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: proposed.map((item) => ({ checkId: item.id, status: statuses[item.id] ?? "PASS" })) },
+    reviews: [review("CRITIC"), review("SECURITY")], ...extra,
+  });
+}
+const readme = { files: [{ repository: "sample", path: "README.md", added: 5, removed: 0 }], complete: true };
+const readmeAndCode = { files: [{ repository: "sample", path: "README.md", added: 5, removed: 0 }, { repository: "sample", path: "src/app.py", added: 2, removed: 1 }], complete: true };
+const task = { title: "Docs" } as never;
+const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown) => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true } } as never);
+const proofLine = (body: string) => body.split("\n").find((line) => line.startsWith("**Proven**")) ?? "";
+
+/** Evidence 1: the Quick task, PR #12. One requirement, proved by a check that reads README.md. */
+const QUICK_CHECKS = [reads("q1", "README.md contains the new line", "Beta check Quick 1204d."), reads("q2", "Existing README.md content preserved", "# sample-agent-py"), onlyReadme];
+const QUICK_PLAN = planOf({
+  claims: [{ id: "1", text: "README.md contains the new line" }], notChanging: ["The rest of README.md", "Every other file"],
+  checks: { proposed: QUICK_CHECKS, proves: { q1: ["1"], q2: ["nc1"], only: ["nc2"] } },
+});
+
+/** Evidence 2: the Full task, PR #13. Six requirements (a parent, three levels), five checks that read files, one that runs the documented command. */
+const FULL_CHECKS = [
+  reads("f1", "README has Running checks heading", "## Running checks"), reads("f2", "README has test command explanation", "To run tests: 'uv run pytest'"), runner,
+  reads("f3", "Existing README content unchanged", "# sample-agent-py"), absent("f4", "pyproject.toml unchanged", "## Running checks", "pyproject.toml"), onlyReadme,
+];
+const FULL_PLAN = planOf({
+  claims: [{ id: "1", text: "README.md ends with a Running checks section", children: [
+    { id: "1.1", text: "A new section is appended to repo/sample-agent-py/README.md", children: [{ id: "1.1.1", text: "The heading '## Running checks' is added" }, { id: "1.1.2", text: "The test command 'uv run pytest' is documented in the section" }] },
+    { id: "1.2", text: "The section uses standard Markdown heading syntax" },
+    { id: "1.3", text: "The documented test command actually works" },
+  ] }],
+  notChanging: ["Existing README content", "pyproject.toml", "Every file but README.md"],
+  checks: { proposed: FULL_CHECKS, proves: { f1: ["1.1.1", "1.2"], f2: ["1.1.2"], run: ["1.3"], f3: ["nc1"], f4: ["nc2"], only: ["nc3"] } },
+});
+
+describe("file-content requirements in a change with no runtime behaviour (G1204-100, G1204-109)", () => {
+  it("Quick task, 1 requirement: the body says 1 of 1 proven, with no 'not tested' item, and the task page's count is the same number", () => {
+    const workflow = workflowWith(QUICK_CHECKS);
+    const body = bodyOf(workflow, QUICK_PLAN, readme);
+    expect(proofLine(body)).toContain("1 of 1 requirements proven.");
+    expect(proofLine(body)).not.toContain("not tested");
+    expect(body).not.toContain("A requirement is not tested");
+    expect(body).not.toContain("only checks that read files prove it");
+    expect(body).toContain("| 1: README.md contains the new line | README.md contains the new line (passed) | ✅ proven by reading the file |");
+    expect(body).toContain(FILE_CONTENT_PROOF_EXPLANATION);
+    // The evidence index sends the count from the very table the body uses.
+    const parts = proofParts(workflow, { plan: QUICK_PLAN, planOnly: true }, readme);
+    const summary = requirementSummaryOf(parts)!;
+    expect(summary).toMatchObject({ total: 1, proven: 1, results: [{ id: "1", result: "proven", basis: "file_content" }] });
+    expect(proofIndexOf("t1", workflow, undefined, QUICK_PLAN, summary).requirements).toEqual(summary);
+  });
+
+  it("Full task, 6 requirements: file-reading requirements and the parent of proven children are proven; the one that runs the command stays 'passed'", () => {
+    const workflow = workflowWith(FULL_CHECKS);
+    const parts = proofParts(workflow, { plan: FULL_PLAN, planOnly: true }, readme)!;
+    const results = Object.fromEntries(parts.table.rows.map((row) => [row.claimId, row.result]));
+    expect(results).toEqual({ "1": "passed", "1.1": "proven", "1.1.1": "proven", "1.1.2": "proven", "1.2": "proven", "1.3": "passed" });
+    // Nothing is called "not tested" or "partly tested" when every row lists passing checks.
+    expect(parts.table.notTested).toEqual([]);
+    const body = bodyOf(workflow, FULL_PLAN, readme);
+    expect(proofLine(body)).toContain("4 of 6 requirements proven.");
+    expect(proofLine(body)).toContain("2 passed their checks.");
+    expect(proofLine(body)).not.toMatch(/not tested|partly tested/u);
+    expect(body).not.toContain("only checks that read files prove it");
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 6, proven: 4 });
+  });
+
+  it("a parent whose children are all proven is proven, and keeps no 'partly tested'", () => {
+    const plan = planOf({
+      claims: [{ id: "1", text: "README documents running checks", children: [{ id: "1.1", text: "The heading is added" }, { id: "1.2", text: "The command is documented" }] }],
+      checks: { proposed: FULL_CHECKS.slice(0, 2), proves: { f1: ["1.1"], f2: ["1.2"] } },
+    });
+    const table = buildProofTable({ plan, docsOnly: true, checkResults: [{ checkId: "f1", status: "PASS" }, { checkId: "f2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    expect(table.rows.map((row) => [row.claimId, row.result, row.basis])).toEqual([["1", "proven", "file_content"], ["1.1", "proven", "file_content"], ["1.2", "proven", "file_content"]]);
+    // One child with no check: the parent is partly tested, never proven.
+    const partly = buildProofTable({ plan: { ...plan, checks: { proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } } }, docsOnly: true, checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    expect(partly.rows.map((row) => [row.claimId, row.result])).toEqual([["1", "partly_tested"], ["1.1", "proven"], ["1.2", "not_tested"]]);
+  });
+
+  it("does not weaken proof: a change that touches code keeps 'not tested' for a requirement only file checks prove", () => {
+    const workflow = workflowWith(QUICK_CHECKS);
+    const body = bodyOf(workflow, QUICK_PLAN, readmeAndCode);
+    expect(proofLine(body)).toContain("0 of 1 requirements proven.");
+    expect(proofLine(body)).toContain("1 not tested.");
+    expect(body).toContain("only checks that read files prove it");
+    expect(body).not.toContain("proven by reading the file");
+    // No host list and no recorded tier: unknown is never read as documents only.
+    expect(proofLine(bodyOf(workflow, QUICK_PLAN, undefined))).toContain("0 of 1 requirements proven.");
+    // An incomplete host list is not read as documents only either.
+    expect(proofLine(bodyOf(workflow, QUICK_PLAN, { ...readme, complete: false }))).toContain("0 of 1 requirements proven.");
+  });
+
+  it("a failing or unrun file check never proves; a check that runs something is not proven by reading", () => {
+    const failed = proofParts(workflowWith(QUICK_CHECKS, { q1: "FAILED" }, { stage: "VERIFY", state: "BLOCKED", blockReason: "candidate checks failed or have unknown results", reviews: undefined }), { plan: QUICK_PLAN, planOnly: true }, readme)!;
+    expect(failed.table.rows[0]).toMatchObject({ result: "failed" });
+    expect(failed.table.rows[0]!.basis).toBeUndefined();
+    const behaviour = planOf({ claims: [{ id: "1", text: "The command works" }], checks: { proposed: [runner], proves: { run: ["1"] } } });
+    const table = buildProofTable({ plan: behaviour, docsOnly: true, checkResults: [{ checkId: "run", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    expect(table.rows[0]).toMatchObject({ result: "passed" });
+    // A reader that did not run leaves the requirement unproven.
+    const unrun = buildProofTable({ plan: QUICK_PLAN, docsOnly: true, checkResults: [{ checkId: "q1", status: "PASS", couldNotRun: true }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    expect(unrun.rows[0]!.result).not.toBe("proven");
+    // A check that reads files behind a Rovara-made mock is never proof.
+    const mocked = buildProofTable({ plan: QUICK_PLAN, docsOnly: true, checkResults: [{ checkId: "q1", status: "PASS" }], checkDependencies: new Map([["q1", [{ dependencyId: "svc", trust: "made_by_rovara" as const }]]]), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    expect(mocked.rows[0]!.result).not.toBe("proven");
+  });
+
+  it("keeps the explanation and the 'proven by reading' words at every shrink level of the section", () => {
+    const parts = proofParts(workflowWith(FULL_CHECKS), { plan: FULL_PLAN, planOnly: true }, readme)!;
+    for (let level = 0; level <= PROOF_LEVEL_LAST; level += 1) {
+      const text = parts.render(level).requirements.join("\n");
+      expect(text, `level ${level}`).toContain(FILE_CONTENT_PROOF_EXPLANATION);
+      // The folded line never claims a file-read row "also fails on the original code".
+      expect(text, `level ${level}`).not.toContain("also fail");
+    }
+  });
+});
+
+describe("provenRequirementCount", () => {
+  it("counts a proven requirement only when no mock or unconfirmed scripted reply stands behind it", () => {
+    expect(provenRequirementCount([{ result: "proven" }, { result: "passed" }, { result: "proven", notProvenReason: "made_by_rovara" }, { result: "not_tested" }])).toEqual({ total: 4, proven: 1 });
+  });
+});
+
+describe("isContentOnlyChange", () => {
+  const tier = (...kinds: string[]) => ({ flow: { tier: { kinds } } });
+  it("accepts documents by the host's complete list, or by a tier of docs and install_link; refuses anything else", () => {
+    expect(isContentOnlyChange({}, readme)).toBe(true);
+    expect(isContentOnlyChange(tier("docs"))).toBe(true);
+    expect(isContentOnlyChange(tier("docs", "install_link"))).toBe(true);
+    expect(isContentOnlyChange(tier("docs", "install_link"), readme)).toBe(true);
+    expect(isContentOnlyChange({})).toBe(false);
+    expect(isContentOnlyChange({}, { files: [], complete: true })).toBe(false);
+    expect(isContentOnlyChange({}, { ...readme, complete: false })).toBe(false);
+    expect(isContentOnlyChange({}, readmeAndCode)).toBe(false);
+    expect(isContentOnlyChange(tier("docs", "code_config"))).toBe(false);
+    expect(isContentOnlyChange(tier("ci_file"))).toBe(false);
+    // Each source can only lower it: a tier that names code is not overruled by a file list of documents, nor a file list with code by a docs tier.
+    expect(isContentOnlyChange(tier("docs", "code_config"), readme)).toBe(false);
+    expect(isContentOnlyChange(tier("docs"), readmeAndCode)).toBe(false);
+    // Documents of a kind that can change behaviour are not documents here.
+    for (const path of ["pyproject.toml", ".github/workflows/ci.yml", "CLAUDE.md", "AGENTS.md", "scripts/install.sh", "package.json"]) {
+      expect(isContentOnlyChange({}, { files: [{ repository: "sample", path }], complete: true }), path).toBe(false);
+    }
+  });
+});
+
+describe("the headline says whose checks passed, and the Check says it is still running (G1204-100)", () => {
+  it("the description's heading is never a bare 'Checks passed'", () => {
+    const body = bodyOf(workflowWith(QUICK_CHECKS), QUICK_PLAN, readme);
+    const heading = body.split("\n").find((line) => line.startsWith("## "))!;
+    expect(heading).toMatch(/^## Rovara's checks passed · /u);
+    expect(body).not.toMatch(/^## Checks passed/mu);
+  });
+
+  it("the in-progress Check says the result is not final above the verdict; the finished Check does not", () => {
+    const verdict = { resultKind: "checks_passed", heading: "Rovara's checks passed · Low risk", body: ["**Proven** 1 of 1 requirements proven."] };
+    const base = { proof: { kind: "not_judged" as const }, ci: "pending" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const, firstSeenAtMs: 1_000, nowMs: 2_000, verdict };
+    const running = rovaraCheckOf(base);
+    expect(running.status).toBe("in_progress");
+    expect(running.text.indexOf("Still running")).toBeGreaterThan(-1);
+    expect(running.text.indexOf("Still running")).toBeLessThan(running.text.indexOf("Rovara's checks passed"));
+    const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0, warns: false, reasons: [], relaxed: false }, ci: "passing" });
+    expect(done.status).toBe("completed");
+    expect(done.text).not.toContain("Still running");
+  });
+});

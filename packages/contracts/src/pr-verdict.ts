@@ -146,7 +146,9 @@ export interface PrVerdictItem {
 }
 
 export const VERDICT_RESULT_WORDS = {
-  checks_passed: "Checks passed", checks_not_tested: TEST_RESULT_WORDS.allSkipped, checks_failed: "Checks failed", checks_could_not_run: "Checks could not run", checks_incomplete: "Some checks did not run", no_checks: "No checks recorded", review_only: "Not verified: no tests ran",
+  // G1204-100: the description is written once, when the pull request opens, and the "Rovara" Check is still running then (it waits for the project's CI and any full suite). So the heading says whose checks passed
+  // (Rovara's own, in its sandbox), never a bare "Checks passed" that a reader takes for the whole gate. The Check says the gate's own state in its own title and text (rovara-check.ts).
+  checks_passed: "Rovara's checks passed", checks_not_tested: TEST_RESULT_WORDS.allSkipped, checks_failed: "Checks failed", checks_could_not_run: "Checks could not run", checks_incomplete: "Some checks did not run", no_checks: "No checks recorded", review_only: "Not verified: no tests ran",
 } as const;
 export type VerdictResultKind = TestingResult | keyof typeof VERDICT_RESULT_WORDS;
 
@@ -255,11 +257,19 @@ function requirementCounts(requirements: readonly VerdictRequirement[]): Require
     if (requirement.result === "failed") counts.failed += 1;
     else if (requirement.result === "partly_tested") counts.partly += 1;
     else if (requirement.result === "not_tested") counts.notTested += 1;
-    else if (requirement.result === "proven" && requirement.notProvenReason === undefined) counts.proven += 1;
+    else if (provenRequirementCount([requirement]).proven === 1) counts.proven += 1;
     else if (requirement.notProvenReason !== undefined) counts.passedNotProven += 1;
     else counts.passed += 1;
   }
   return counts;
+}
+
+/**
+ * G1204-100: the one count of "requirements proven": the Proven line's number and the task page's "criteria proven" are both this (the evidence index sends it, so the page never counts again with a looser rule). A requirement is
+ * proven when its result says so and no Rovara-made mock or unconfirmed scripted reply stands behind it (rule V2).
+ */
+export function provenRequirementCount(requirements: readonly Pick<VerdictRequirement, "result" | "notProvenReason">[]): { total: number; proven: number } {
+  return { total: requirements.length, proven: requirements.filter((requirement) => requirement.result === "proven" && requirement.notProvenReason === undefined).length };
 }
 
 /** The Proven line's words about the requirement table, then (when a check covers one) about the plan's "Not changing" items. */

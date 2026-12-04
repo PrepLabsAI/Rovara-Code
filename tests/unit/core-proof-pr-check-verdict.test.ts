@@ -69,7 +69,7 @@ describe("TEST-RESULT-HONESTY: the heading of a task without a Testing view says
     return workflowPullRequestCheckVerdict(SCENARIO_TASK, scenario.inputs.workflow, SCENARIO_PLAN_TEXT(), noView, scenario.inputs.proofLines)!;
   };
   it("no skip items: the fixed words", () => {
-    expect(withSkips([]).heading).toMatch(/^Checks passed/u);
+    expect(withSkips([]).heading).toMatch(/^Rovara's checks passed/u);
   });
   it("skipped tests in passing checks are summed into the heading", () => {
     const verdict = withSkips([

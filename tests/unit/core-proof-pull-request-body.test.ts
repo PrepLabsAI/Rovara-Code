@@ -374,7 +374,7 @@ describe("the version 2 pull request description", () => {
   it("has its sections in order, the plan summary first, the session link and the closing line last, and never says AgentX", () => {
     const body = workflowPullRequestBody(task, workflowWith(), planOf, SESSION, context());
     const at = (text: string) => body.indexOf(text);
-    const order = ["Add the retry flag.", START, "## Checks passed", "**Changed**", "**Proven**", "**Tested against**", "**Reviews**", "**Risk** Low.", "**Needs you**", "<summary>Checks: ", "<summary>Test setup: ", "<summary>Reviews: ", END, "<summary>Plan and record</summary>", `Rovara session: ${SESSION}`, CLOSING];
+    const order = ["Add the retry flag.", START, "## Rovara's checks passed", "**Changed**", "**Proven**", "**Tested against**", "**Reviews**", "**Risk** Low.", "**Needs you**", "<summary>Checks: ", "<summary>Test setup: ", "<summary>Reviews: ", END, "<summary>Plan and record</summary>", `Rovara session: ${SESSION}`, CLOSING];
     for (const text of order) expect(at(text), text).toBeGreaterThanOrEqual(0);
     for (let index = 1; index < order.length; index += 1) expect(at(order[index]!), order[index]).toBeGreaterThan(at(order[index - 1]!));
     expect(body.trimEnd().endsWith(CLOSING)).toBe(true);
@@ -518,7 +518,7 @@ describe("the version 2 pull request description", () => {
     const body = workflowPullRequestBody(task, workflowWith(), spoof, SESSION, context({ changedFiles: { files: [file("infra/main.ts")], complete: true } }));
     const lines = body.split("\n");
     // Rovara's own heading is the only one, and the plan's words are quotations: the one-line quote on top, and the closing drawer's lines.
-    expect(lines.filter((line) => /^#{1,6} /.test(line) && !line.startsWith("### Check these"))).toEqual([lines.find((line) => line.startsWith("## High") || line.startsWith("## Checks passed"))]);
+    expect(lines.filter((line) => /^#{1,6} /.test(line) && !line.startsWith("### Check these"))).toEqual([lines.find((line) => line.startsWith("## High") || line.startsWith("## Rovara's checks passed"))]);
     expect(lines[0]!.startsWith("> ")).toBe(true);
     expect(lines.indexOf(START)).toBe(2);
     expect(drawer(body, "Plan and record").split("\n").filter((line) => /^(?:#{1,6} |```|---|\[1\]:)/.test(line))).toEqual([]);

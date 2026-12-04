@@ -4,7 +4,8 @@
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
 import { TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
-import { isDocsOnlyTier } from "../../developer/plan-quality.js";
+import { isContentOnlyChange } from "./content-only.js";
+import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import { buildProofTable, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
 
@@ -46,6 +47,8 @@ export const PROOF_STALE_LINE = "Proof is being updated for the latest change.";
 export const PROOF_LEVEL_LAST = 4;
 
 const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: "✅ passed", failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
+/** The Result cell: a row proven only by reading a file says so (G1204-100/109), so "proven" is never read as "a test failed on the old code". */
+const resultWords = (row: ProofRow): string => (row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : RESULT_WORDS[row.result]);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 
 /** The plan's proposed checks the task's owner removed (a retry that kept only some of them): the proposed checks the task no longer selects. */
@@ -122,7 +125,7 @@ export function provenTestNames(testProof: unknown, candidateDigest: string | un
  * The section's builder, or undefined when there is no approved plan with claims (the section is then left out and the description is exactly as it was). The table is computed once; call the
  * returned function with a shrink level (0..PROOF_LEVEL_LAST) for the lines at that level, without the blank line that separates the section from Tests.
  */
-export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | undefined, resultLabel?: string): ((level: number) => string[]) | undefined {
+export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | undefined, resultLabel?: string, changedFiles?: ChangedFilesRead): ((level: number) => string[]) | undefined {
   if (proof?.stale === true) return () => ["### Proof", "", PROOF_STALE_LINE];
   const plan = proof?.plan;
   if (plan === undefined || !Array.isArray(plan.claims) || plan.claims.length === 0) return undefined;
@@ -130,7 +133,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, docsOnly: isDocsOnlyTier(workflow), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, docsOnly: isContentOnlyChange(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -144,10 +147,10 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
     for (const reason of proofReasonLines(table)) lines.push(reason, "");
     if (shown.length > 0) {
       lines.push("| Requirement | Evidence | Result |", "| --- | --- | --- |",
-        ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${RESULT_WORDS[row.result]} |`));
+        ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row)} |`));
     }
     if (folded.length > 0) {
-      const proven = folded.filter((row) => row.result === "proven").length;
+      const proven = folded.filter((row) => row.result === "proven" && row.basis === undefined).length;
       lines.push("", `${plural(folded.length, "more requirement")} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
     }
     // Proof and evidence P8: counts per kind and coverage (levels 0 and 1 only), then Environment, what was not run and the link, then the mocked and not-selected items under "What wasn't tested".
@@ -182,7 +185,7 @@ export interface ProofParts {
 
 const flatClaims = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...flatClaims(claim.children ?? [])]);
 
-export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | undefined): ProofParts | undefined {
+export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles?: ChangedFilesRead): ProofParts | undefined {
   const plan = proof?.plan;
   const planned = plan !== undefined && Array.isArray(plan.claims) && plan.claims.length > 0;
   const evidenceFor = (level: number, alreadyListed?: ReadonlySet<string>) => evidenceLines(proof?.evidence, workflow.candidate?.digest, level, {
@@ -199,7 +202,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, docsOnly: isDocsOnlyTier(workflow), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, docsOnly: isContentOnlyChange(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -214,10 +217,10 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
       for (const reason of proofReasonLines(table)) lines.push(reason, "");
       if (shown.length > 0) {
         lines.push("| Requirement | Evidence | Result |", "| --- | --- | --- |",
-          ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${RESULT_WORDS[row.result]} |`));
+          ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row)} |`));
       }
       if (folded.length > 0) {
-        const proven = folded.filter((row) => row.result === "proven").length;
+        const proven = folded.filter((row) => row.result === "proven" && row.basis === undefined).length;
         lines.push("", `${plural(folded.length, "more requirement")} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
       }
       const evidence = evidenceFor(level, new Set(table.notTested.map((item) => `${item.kind}:${item.id}`)));

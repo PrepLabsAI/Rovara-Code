@@ -7,7 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
-import { planQualityFindings } from "../../developer/plan-quality.js";
+import { isStaticReaderCommand, planQualityFindings } from "../../developer/plan-quality.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
 import { inertLine } from "./inert-text.js";
@@ -50,6 +50,8 @@ export interface ProofEvidence {
 
 export interface ProofRow {
   claimId: string;
+  /** G1204-100/109: present on a proven row proven by a file-reading check alone, for a change with no runtime behaviour (see `docsOnly`): `file_content`. Such a row has no test that fails on the original code; the section says so in fixed words. */
+  basis?: "file_content";
   /** The claim's text, inert and cut to 300 characters. */
   requirement: string;
   evidence: ProofEvidence[];
@@ -81,7 +83,11 @@ export interface ProofTable {
 
 export interface ProofTableInput {
   plan: PlanDocument;
-  /** The task's change is documentation only: no claim is "static-only" then (the plan self-check's rule, asked the same way). */
+  /**
+   * The task's change has no runtime behaviour: it only changes documents (`isContentOnlyChange`). No claim is "static-only" then (the plan self-check's rule, asked the same way), and a requirement whose passing evidence is only checks
+   * that read files is PROVEN (`basis: "file_content"`): for a change that can run nothing, reading the file is the proof. A requirement with a check that runs something keeps the strict rule (it is "passed" until a test that fails on the
+   * original code shows it proven). Absent or false: the strict rule for every requirement.
+   */
   docsOnly?: boolean | undefined;
   /** The plan's proposed checks the task's owner removed from the task (the checks it no longer runs): listed as removed, not as checks that could not run. */
   droppedCheckIds?: readonly string[] | undefined;
@@ -169,6 +175,7 @@ function boundTestProof(testProof: unknown, candidateDigest: string | undefined)
 
 const oneLine = (text: string, max: number) => inertLine(text, max);
 
+export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about a document's text are proven when a check that reads the file passes: this change has no behaviour to run.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
@@ -180,6 +187,7 @@ type ProofProvenance = Pick<ProofTableInput, "recordedCheckIds" | "checkDependen
 export function proofReasonLines(table: ProofTable): string[] {
   const reasons = new Set(table.rows.flatMap((row) => row.evidence.flatMap((item) => item.notProvenReason ?? [])));
   return [
+    ...(table.rows.some((row) => row.basis === "file_content") ? [FILE_CONTENT_PROOF_EXPLANATION] : []),
     ...(reasons.has("made_by_rovara") ? [MOCK_PROOF_EXPLANATION] : []),
     ...(reasons.has("agent_replies_unconfirmed") ? [AGENT_REPLIES_UNCONFIRMED_EXPLANATION] : []),
     ...(reasons.has("agent_replies_disagreed") ? [AGENT_REPLIES_DISAGREED_EXPLANATION] : []),
@@ -259,6 +267,21 @@ function partlyReason(childIds: readonly string[], linkedDidNotRun: boolean): st
 
 type CheckState = "passed" | "failed" | "not_checked";
 
+/**
+ * G1204-100/109: in a change with no runtime behaviour, a requirement all of whose evidence is passing file-reading checks (no scenario, no check that runs something, no mock or scripted reply behind one) is proven by them; a parent
+ * whose children are all proven is proven too. Anything failing or not run is never proven by reading.
+ */
+function evidenceProves(contentOnly: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[], readers: ReadonlySet<string>, childResults: ReadonlyArray<{ result: ProofResult }>): boolean {
+  // A check that fails on the original code (a test proof) proves the requirement, whatever else stands beside it.
+  if (evidence.some((item) => item.state === "proven")) return true;
+  if (!contentOnly || evidence.some((item) => item.state === "failed" || item.state === "not_checked" || item.notProvenReason !== undefined)) return false;
+  const readsOnly = evidence.length > 0 && evidence.length === checksUsed.length && checksUsed.every((checkId) => readers.has(checkId));
+  return readsOnly || (childResults.length > 0 && childResults.every((entry) => entry.result === "proven"));
+}
+
+/** The row's `basis`: only a row proven by reading alone, with no test that fails on the original code behind it. */
+const fileBasisOf = (result: ProofResult, byReading: boolean, hasTestProof: boolean): Pick<ProofRow, "basis"> => (result === "proven" && byReading && !hasTestProof ? { basis: "file_content" } : {});
+
 export function buildProofTable(input: ProofTableInput): ProofTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
@@ -286,6 +309,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const titleOfScenario = (scenarioId: string) => rowOfScenario.get(scenarioId)?.title ?? scenarioId.replace(/[-_]+/gu, " ");
 
   const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
+  // The plan's checks that only read files (`grep`, `cat`, `test`): the evidence a change with no runtime behaviour is proven by. A check the plan does not list (no command known) is never taken for a reader.
+  const readers = new Set(proposed.filter((check) => isStaticReaderCommand(check.command)).map((check) => check.id));
+  const contentOnly = input.docsOnly === true;
   const dropped = new Set(input.droppedCheckIds);
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
@@ -296,8 +322,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     // The claim's own ID and its descendants': a proof of a child also covers its ancestors, never the reverse.
     const covered = new Set([claim.id, ...flatClaims(claim.children ?? []).map((child) => child.id)]);
     const evidence: ProofEvidence[] = [];
+    const checksUsed: string[] = [];
     for (const checkId of checkOrder) {
       if (!(proves[checkId] ?? []).some((id) => covered.has(id))) continue;
+      checksUsed.push(checkId);
       const state = stateOfCheck(checkId);
       const madeByRovara = state === "passed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
@@ -316,9 +344,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       evidence.push({ kind: "scenario", label: oneLine(titleOfScenario(scenarioId), LABEL_MAX), state: scenarioState(scenarioId) });
     }
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
+    const provenOnEvidence = evidenceProves(contentOnly, evidence, checksUsed, readers, childResults);
     // A failure is never hidden by a proof beside it.
     const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed"
-      : has("proven") ? "proven"
+      : provenOnEvidence ? "proven"
         : evidence.length > 0 && staticOnly.has(claim.id) ? "not_tested"
           : has("passed") ? "passed" : "not_tested";
     // Some evidence is not enough to call the whole claim tested: a child that is not (fully) tested, or a linked check or scenario that did not run, leaves it partly tested.
@@ -327,7 +356,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const result: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
     const designSections = input.designLinks?.get(claim.id);
-    rows.push({ claimId: claim.id, requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
+    rows.push({ claimId: claim.id, ...fileBasisOf(result, provenOnEvidence, has("proven")), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
     if (result === "not_tested") {
       notTested.push({
         kind: "claim", id: claim.id, text: requirement,
