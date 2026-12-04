@@ -4,7 +4,7 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { readFileSync } from "node:fs";
 import { COMPANY_LIMIT_NOT_SET_MESSAGE, GATEWAY_STOPS, GATEWAY_STOP_CODES, ROVARA_AI_NOT_CONFIRMED_MESSAGE, gatewayStopOfText, isCompanyLimitNotSetText } from "../../packages/contracts/src/gateway-stops.js";
 import { SETUP_RUN_CANNOT_REASONS } from "../../packages/contracts/src/setup-run.js";
-import { createConfiguredModelRuntime, GATEWAY_5XX_RETRY } from "../../packages/model-runtime/src/index.js";
+import { createConfiguredModelRuntime, GATEWAY_5XX_RETRY, RELEASED_FAULT_HEADER } from "../../packages/model-runtime/src/index.js";
 // G1204-87: a gateway 5xx is sent again after a short wait; these tests do not wait.
 GATEWAY_5XX_RETRY.delaysMs = [0, 0];
 import { modelNotAllowedFromMarker } from "../../packages/model-runtime/src/budget.js";
@@ -20,7 +20,8 @@ const SENTENCE = "No monthly AI limit is set for your company. Set one in Admin,
 const MODEL = "claude-sonnet-5";
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] };
 const gatewayBody = { error: { type: "company_limit_not_set", message: SENTENCE, link: "/app/admin/ai-spending" } };
-const answered = (status: number, body: unknown = gatewayBody) => Response.json(body, { status });
+// The gateway marks its own 5xx that left nothing charged (RELEASED_FAULT_HEADER), the only 5xx the runtime sends again.
+const answered = (status: number, body: unknown = gatewayBody) => Response.json(body, { status, headers: status >= 500 ? { [RELEASED_FAULT_HEADER]: "1" } : {} });
 
 async function runCall(reply: () => Response, options: { api?: "anthropic-messages" | "openai-responses" | "openai-completions"; route?: boolean; providerRetries?: number } = {}) {
   let calls = 0;

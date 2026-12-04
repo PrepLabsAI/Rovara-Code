@@ -473,6 +473,8 @@ async function openWithRetry(
 /** G1204-87: the most times a gateway 5xx is sent again, and the wait before each (short: the planning deadline and the stall limit bound the whole step). */
 /** The model gateway marks its own 502 for a call it had sent and could not finish before any head (model-gateway/server.ts CHARGED_FAULT_HEADER; a test pins the two names equal). */
 export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
+/** The model gateway marks a 5xx that left nothing charged (model-gateway/server.ts RELEASED_FAULT_HEADER; a test pins the two names equal). Only a 5xx with this mark is sent again: one without it may come from a load balancer in front of the gateway, or be a call that was sent and charged. */
+export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
 export const GATEWAY_5XX_RETRY: { readonly retriesMax: number; delaysMs: readonly number[] } = { retriesMax: 2, delaysMs: [1_000, 2_000] };
 /** The server faults of the gateway or the provider behind it that are worth another try: Bedrock's 500 comes back as the gateway's 502, an outage as 503 or 504. */
 const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 503, 504]);
@@ -483,9 +485,10 @@ const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 5
  * company's own Bedrock connection, OpenAI key, OpenRouter key, endpoint and own Anthropic key (`providerFailure` in model-gateway/server.ts; the own Anthropic key was the one source that booked its hold before RETRY-PARITY-1204). So the rule is
  * the same for every source; the only source check left is that the run is pinned to the one source its quote names (`isPinnedToQuotedSource`), so a retry never moves the call to another key or source, and it fails closed: a quote or run price
  * that is missing or does not match is one send. A failure AFTER any token or tool call came (`began`) is never sent again: its reported usage is counted once by the gateway.
+ * FAIL-SAFE: only a 5xx the gateway marked released (RELEASED_FAULT_HEADER: nothing sent, or an error head whose hold it released) is sent again; an unmarked 5xx (a load balancer's, or a charged one) is one send.
  */
-async function transientGatewayFault(input: { routed: { pinnedToSource?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean; charged: boolean }): Promise<boolean> {
-  if (input.routed === undefined || input.plan || input.began || input.charged || input.status === undefined || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
+async function transientGatewayFault(input: { routed: { pinnedToSource?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean; charged: boolean; released: boolean }): Promise<boolean> {
+  if (input.routed === undefined || input.plan || input.began || input.charged || !input.released || input.status === undefined || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
   return await input.routed.pinnedToSource?.() === true;
 }
 
@@ -551,6 +554,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let failureStatus: number | undefined;
   // The gateway's own 502 for a call it had sent and could not finish before any head (it settled that call at the hold or an estimate): never sent again (CHARGED_FAULT_HEADER).
   let failureCharged = false;
+  // The gateway said this 5xx left nothing charged (RELEASED_FAULT_HEADER): the only 5xx that is sent again.
+  let failureReleased = false;
   // Set when the proxy answered 422 budget_exceeded. The response is returned to Pi untouched rather than thrown: the
   // Anthropic client retries a thrown fetch error but never a 422, and Pi then reports an error, which safeError words.
   let exhausted: ModelBudgetScope | undefined;
@@ -580,7 +585,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   const observedFetch: typeof fetch = async (input, init) => {
     const response = await (pinned ?? transport)(input, init);
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
-    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; }
+    if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; }
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
     if (response.status === 422) ({ scope: exhausted, over: exhaustedOver, figures: exhaustedFigures } = await readBudgetRefusal(response, exhausted, exhaustedOver, exhaustedFigures));
     // A ChatGPT refusal is told apart by its body, which is read here and never kept, logged or shown.
@@ -670,7 +675,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       }
       const open = async () => {
         // Each send starts with no failure status: a retry that answers must not carry the status of the send before it.
-        failureStatus = undefined; failureCharged = false;
+        failureStatus = undefined; failureCharged = false; failureReleased = false;
         // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
         if (proxyKey !== undefined) {
           const proxied = await proxyKey(model);
@@ -689,7 +694,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       const stopped = () => options?.signal?.aborted === true;
       const { upstream, first, events } = await openWithRetry(open, async (event, retried) => {
         if (event.type !== "error" || stopped()) return false;
-        if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged })) return true;
+        if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased })) return true;
         return retried === 0 && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() === true;
       }, async (retried) => {
         await waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal);

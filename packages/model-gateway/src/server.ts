@@ -153,6 +153,15 @@ export interface UsageReader { actualInputTokens?(): number | undefined; /** The
  * hold (or an estimate of use). It carries this header so a caller that sends 5xx answers again (the task runtime) never sends it twice. A provider's own 5xx head is released and carries no header. The runtime reads the same name.
  */
 export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
+/**
+ * The positive mark the runtime needs before it sends a 5xx again: a 5xx answer of the gateway that left NOTHING charged (nothing was sent, or the provider answered an error head whose hold is released: `errorHeadReleasesHold`). It is
+ * fail-safe: a 5xx without it (a load balancer's 502/503/504 in front of the gateway, a charged error head such as an own Anthropic 400 answered as 502, a call that broke after the send) may have been sent and charged, and is one send.
+ */
+export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
+/** The released mark for a gateway answer: only a 5xx whose call was never sent, or was released (`notSentState`). */
+function releasedMark(status: number, sent: boolean, released: boolean): Readonly<Record<string, string>> {
+  return status >= 500 && (!sent || released) ? { [RELEASED_FAULT_HEADER]: "1" } : {};
+}
 /** A fixed refusal a route answers before any money moves. */
 export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** W-STOP: the limit this refusal names (`task|person|project|upkeep|company|reviewer|stage`), sent as `error.limit` beside the unchanged words. A refusal that is not a spending limit has none. */ limit?: string; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
 /** Everything that differs between the agent route and the product route. The money core (hold, settle, deadline, scan) is shared. */
@@ -790,6 +799,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   let unpriced: "free" | "unknown" | undefined;
   // The call never left the process, or the provider refused it before generating: a receipt may say "was not sent" only for this (never from an amount of 0: a free call that ran also costs 0).
   let notSentState = false;
+  // The call was handed to the provider transport (it may have reached the provider): a 5xx after it is released only when `notSentState` says so (RELEASED_FAULT_HEADER).
+  let sent = false;
   const unexpectedRouterWrite = (value: TokenUsage | undefined): boolean => cacheWritesForbidden && (value?.cacheWrite ?? 0) > 0;
   // How the call ended, for an events route's settle: the refusal word last answered, or a complete answer.
   let refusedCode: string | undefined; let completed = false;
@@ -892,7 +903,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string, after?: AfterSpend, figures?: TaskFigures) => {
     refusedCode = type;
     if (head) { sink.destroy(); return; }
-    head = true; sink.head(status, { ...JSON_HEADERS, ...extra });
+    head = true; sink.head(status, { ...JSON_HEADERS, ...releasedMark(status, sent, notSentState), ...extra });
     await wait(sink.write(Buffer.from(JSON.stringify(withPriceRose(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after, figures), priceRoseBody))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
@@ -1158,7 +1169,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const key = await wait(route.key(claims, controller.signal));
     if (typeof key !== "string" || key.length < 6 || key.length > 8192 || /[\r\n]/u.test(key)) throw new NotSentError();
     if (controller.signal.aborted) throw new NotSentError();
-    cost = estimate; estimated = true;
+    cost = estimate; estimated = true; sent = true;
     try { provider = await wait(route.transport({ body: guarded.bytes, headers: guarded.headers, key, signal: controller.signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) })); }
     catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
     if (provider.status < 200 || provider.status >= 300) {

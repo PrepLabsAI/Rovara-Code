@@ -14,7 +14,7 @@ import type { LearningKeySource } from "../../packages/model-gateway/src/learnin
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, RELEASED_FAULT_HEADER, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -241,6 +241,28 @@ describe("own Anthropic key: a 5xx, a retry, and the money", () => {
     const free = await call(unsent.deps, BODY);
     expect(free.headers[CHARGED_FAULT_HEADER]).toBeUndefined();
     expect(await committed(unsent.meter)).toBe(0);
+  });
+
+  it("only a 5xx that left nothing charged says so (released): a charged error head (an own Anthropic 400, kept at the hold) and a 502 after the send do not, so the runtime never sends them again", async () => {
+    // The provider's own 5xx head: released, and it says so. The runtime retries ONLY an answer with this mark, so a 5xx from anything between it and the gateway (a load balancer) is one send.
+    const head = companyGateway({ transport: async () => ({ status: 503, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    const released = await call(head.deps, BODY);
+    expect(released.status).toBe(502);
+    expect(released.headers[RELEASED_FAULT_HEADER]).toBe("1");
+    expect(await committed(head.meter)).toBe(0);
+    // An own Anthropic 400 head keeps the hold, but the gateway answers it as the same 502: it must not be marked released, or each retry would book another hold.
+    const kept = companyGateway({ transport: async () => ({ status: 400, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    const charged = await call(kept.deps, BODY);
+    expect(charged.status).toBe(502);
+    expect(await committed(kept.meter)).toBeGreaterThan(0);
+    expect(charged.headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+    // A connection that broke after the send: charged, never released.
+    const broke = companyGateway({ transport: async () => { throw new Error("socket hang up"); } });
+    expect((await call(broke.deps, BODY)).headers[RELEASED_FAULT_HEADER]).toBeUndefined();
+    // A call that never left the process: released.
+    const unsent = companyGateway({ transport: async () => { throw new NotSentError(); } });
+    const free = await call(unsent.deps, BODY);
+    if (free.status >= 500) expect(free.headers[RELEASED_FAULT_HEADER]).toBe("1");
   });
 
   it("spend limits still hold: failed sends add nothing to the cap, an answered send adds its usage, and the next send past the cap is refused before anything is sent", async () => {

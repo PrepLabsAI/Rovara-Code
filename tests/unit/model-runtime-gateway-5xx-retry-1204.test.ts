@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import { readFileSync } from "node:fs";
-import { CHARGED_FAULT_HEADER, GATEWAY_5XX_RETRY, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { CHARGED_FAULT_HEADER, GATEWAY_5XX_RETRY, RELEASED_FAULT_HEADER, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
 
 const MODEL = "claude-sonnet-5";
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] };
@@ -17,7 +17,8 @@ const ok = () => new Response(sse([
   { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
   { type: "message_stop" },
 ]), { headers: { "Content-Type": "text/event-stream" } });
-const refused = (status: number) => Response.json({ error: { type: status === 502 ? "provider_error" : "api_error", message: "provider unavailable" } }, { status });
+// The gateway marks a 5xx that left nothing charged (RELEASED_FAULT_HEADER); only such an answer is sent again.
+const refused = (status: number) => Response.json({ error: { type: status === 502 ? "provider_error" : "api_error", message: "provider unavailable" } }, { status, headers: status >= 500 ? { [RELEASED_FAULT_HEADER]: "1" } : {} });
 
 /** What the run's model access states: the quote's source and the signed run price beside it (only the fields the retry rule reads; the rest of each is not needed here). */
 type Stated = { rateQuote?: { source: { kind: string; id?: string; provider?: string } }; runPrice?: { sourceId: string; provider: string } };
@@ -136,6 +137,21 @@ describe("nothing else is sent again", () => {
       expect(calls()).toBe(1);
       expect(message.stopReason).toBe("error");
     }
+  });
+
+  it("a 5xx WITHOUT the gateway's released mark (a load balancer's 502/503/504, or a charged error head) is one send on every source: the call may have been sent and charged", async () => {
+    for (const status of [502, 503, 504]) {
+      const unmarked = () => Response.json({ message: "Bad Gateway" }, { status });
+      for (const pricing of [SOURCES.rovara_ai, SOURCES.company_key]) {
+        const { message, calls } = await call([unmarked, ok], pricing);
+        expect(calls(), String(status)).toBe(1);
+        expect(message.stopReason).toBe("error");
+      }
+    }
+  });
+
+  it("the released header name is the one the gateway sends", () => {
+    expect(readFileSync("packages/model-gateway/src/server.ts", "utf8")).toContain(`export const RELEASED_FAULT_HEADER = "${RELEASED_FAULT_HEADER}"`);
   });
 
   it("the header name is the one the gateway sends", () => {
