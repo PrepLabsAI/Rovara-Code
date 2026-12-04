@@ -9,7 +9,7 @@ export const MUTATION_SPOT_LIMITS = {
   totalTimeMs: 5 * 60_000, perMutantTimeMs: 60_000,
 } as const;
 export type MutationLimits = { [K in keyof typeof MUTATION_SPOT_LIMITS]: number };
-export type MutationOperator = "comparison" | "logical" | "boolean" | "integer" | "condition";
+export type MutationOperator = "comparison" | "logical" | "boolean" | "integer" | "condition" | "arithmetic";
 export interface SpotMutant { path: string; line: number; start: number; end: number; replacement: string; operator: MutationOperator }
 export interface MutationLines { path: string; hunks: ReadonlyArray<readonly [number, number]> }
 export type MutationReason = "unsupported_language" | "path_refused" | "no_mutants" | "no_tests" | "no_results" | "unreadable" | "candidate_changed" | "timed_out" | "partial" | "baseline_failed" | "repo_too_large";
@@ -44,6 +44,17 @@ export function mutationLimits(overrides: Partial<MutationLimits> = {}): Mutatio
 export const mutationPathRefused = (path: string): boolean => path.length > 512 || /[\p{Cc}\p{Cf}\p{M}]/u.test(path);
 export const mutationPathFingerprint = (path: string): string => createHash("sha256").update(path).digest("hex");
 export const mutationLanguage = (path: string): "python" | "javascript" | undefined => path.endsWith(".py") ? "python" : /\.(?:[cm]?[jt]s|[jt]sx)$/u.test(path) ? "javascript" : undefined;
+/**
+ * The languages of the automatic check (`MutationPlanOptions.extended`): the two above and Go. Each language here has a cheap, exit-code-only way to refuse a planted mistake that does not parse (py_compile, esbuild,
+ * gofmt -e). A file of any other language is "unsupported file type": an operator that cannot be applied safely is never guessed.
+ */
+export type MutationFileLanguage = "python" | "javascript" | "go";
+export const mutationLanguageOf = (path: string): MutationFileLanguage | undefined => path.endsWith(".go") ? "go" : mutationLanguage(path);
+/** Options of `planMutants` that change what it plans. Absent: the planner as it always was (two languages, the original operators, operator-first choice). */
+export interface MutationPlanOptions {
+  /** Go files, the arithmetic operator (Python and JavaScript only: it can break a typed program's build), and the choice spread across the changed hunks first. */
+  extended?: boolean;
+}
 
 const SWAPS: ReadonlyMap<string, string> = new Map([
   ["===", "!=="], ["!==", "==="], ["==", "!="], ["!=", "=="], ["<=", ">"], [">=", "<"], ["<", ">="], [">", "<="],
@@ -109,55 +120,98 @@ function lex(text: string, python: boolean, lineLimit: number): { lines: Array<{
   return { lines, steps };
 }
 
-function lineMutants(path: string, text: string, start: number, line: number, python: boolean): SpotMutant[] {
-  if (/^\s*(?:(?:export|default)\s+)*(?:type|interface|declare|import)\b/u.test(text) || text.includes("@")) return [];
-  // Conservatively skip annotations, object fields and assertions rather than mutate literal types.
-  if (!python && (text.includes(":") || /\b(?:as|satisfies)\b/u.test(text))) return [];
-  // A generic or JSX delimiter is ambiguous. Treat the complete comparison token as one operator.
-  for (const token of text.matchAll(/<=?|>=?/gu)) if (!/\s/u.test(text[token.index - 1] ?? "") || !/\s/u.test(text[token.index + token[0].length] ?? "")) return [];
-  const result: SpotMutant[] = [];
-  const add = (at: number, length: number, replacement: string, operator: MutationOperator) => result.push({ path, line, start: start + at, end: start + at + length, replacement, operator });
+type AddMutant = (at: number, length: number, replacement: string, operator: MutationOperator) => void;
+
+/** A generic or JSX delimiter is ambiguous: a comparison token with no space on either side is left alone (the whole line). */
+const ambiguousDelimiter = (text: string): boolean => [...text.matchAll(/<=?|>=?/gu)].some((token) => !/\s/u.test(text[token.index - 1] ?? "") || !/\s/u.test(text[token.index + token[0].length] ?? ""));
+
+/** Lines never changed: declarations, annotations, assertions and ambiguous delimiters. Conservative on purpose: literal types are not mutated. Go has no annotation after a colon (`:=` and struct literals are ordinary code). */
+function lineSkipped(text: string, language: MutationFileLanguage): boolean {
+  if (/^\s*(?:(?:export|default)\s+)*(?:type|interface|declare|import)\b/u.test(text) || text.includes("@")) return true;
+  if (language === "javascript" && (text.includes(":") || /\b(?:as|satisfies)\b/u.test(text))) return true;
+  if (language === "go" && /^\s*(?:package|type)\b/u.test(text)) return true;
+  return ambiguousDelimiter(text);
+}
+
+/** One word or number token of a line: an integer plus one, a boolean swapped, a logical word swapped, a comparison swapped. */
+function tokenMutant(token: string, at: number, text: string, language: MutationFileLanguage, add: AddMutant): void {
+  const python = language === "python";
+  if (/^\d/u.test(token)) {
+    const value = Number(token);
+    // A constant in an index, a shift or an iota block can break a typed program's build, which a test run cannot tell from a caught mistake.
+    if (language === "go" && /[[\]]|<<|>>|\biota\b/u.test(text)) return;
+    if (Number.isSafeInteger(value) && value < Number.MAX_SAFE_INTEGER) add(at, token.length, String(value + 1), "integer");
+  } else if (["true", "false", "True", "False"].includes(token)) {
+    if (python === (token[0] === token[0]!.toUpperCase())) add(at, token.length, SWAPS.get(token)!, "boolean");
+  } else if (["and", "or", "&&", "||"].includes(token)) {
+    if (python === /^[a-z]/u.test(token)) add(at, token.length, SWAPS.get(token)!, "logical");
+  } else add(at, token.length, SWAPS.get(token)!, "comparison");
+}
+
+function tokenMutants(text: string, language: MutationFileLanguage, add: AddMutant): void {
   for (const match of text.matchAll(/===|!==|==|!=|<=|>=|<|>|&&|\|\||\b(?:and|or|true|false|True|False)\b|\b\d+\b/gu)) {
     const token = match[0]; const at = match.index;
     if (/^\w/u.test(token) && (WORD.test(text[at - 1] ?? "") || WORD.test(text[at + token.length] ?? ""))) continue;
-    if (/^\d/u.test(token)) {
-      const value = Number(token);
-      if (Number.isSafeInteger(value) && value < Number.MAX_SAFE_INTEGER) add(at, token.length, String(value + 1), "integer");
-    } else if (["true", "false", "True", "False"].includes(token)) {
-      if (python === (token[0] === token[0]!.toUpperCase())) add(at, token.length, SWAPS.get(token)!, "boolean");
-    } else if (["and", "or", "&&", "||"].includes(token)) {
-      if (python === /^[a-z]/u.test(token)) add(at, token.length, SWAPS.get(token)!, "logical");
-    } else add(at, token.length, SWAPS.get(token)!, "comparison");
+    tokenMutant(token, at, text, language, add);
   }
+}
+
+/** Arithmetic: ` + ` and ` - ` swap, ` * ` becomes ` / `, and in Python ` / ` becomes ` * `. Only where a changed operator cannot break a build (Python and JavaScript are not compiled). */
+function arithmeticMutants(text: string, python: boolean, add: AddMutant): void {
+  for (const match of text.matchAll(/(?<=\s)([+\-*/])(?=\s)/gu)) {
+    const token = match[1]!;
+    if (token === "/" && !python) continue;
+    add(match.index, 1, token === "+" ? "-" : token === "-" ? "+" : token === "*" ? "/" : "*", "arithmetic");
+  }
+}
+
+/** The condition of an `if` line, negated: Go's (`if cond {`), Python's (`if cond:`) or the parenthesised one of the C family. */
+function conditionMutant(text: string, language: MutationFileLanguage, add: AddMutant): void {
+  if (language === "go") {
+    const goCondition = /^\s*(?:\}\s*else\s+)?if\s+([^;{]+?)\s*\{\s*$/u.exec(text);
+    if (goCondition === null || goCondition[1]!.includes(":=")) return;
+    add(text.indexOf(goCondition[1]!), goCondition[1]!.length, `!(${goCondition[1]!})`, "condition");
+    return;
+  }
+  const python = language === "python";
   const condition = python ? /^\s*if\s+([^:]+):\s*$/u.exec(text) : /\bif\s*\(/u.exec(text);
-  if (condition !== null) {
-    if (python) { const value = condition[1]!; const at = text.indexOf(value); add(at, value.length, `not (${value})`, "condition"); }
-    else {
-      const at = condition.index + condition[0].length; let depth = 1; let end = at;
-      for (; end < text.length; end += 1) { if (text[end] === "(") depth += 1; if (text[end] === ")" && --depth === 0) break; }
-      if (depth === 0 && end > at) add(at, end - at, `!(${text.slice(at, end)})`, "condition");
-    }
-  }
+  if (condition === null) return;
+  if (python) { const value = condition[1]!; add(text.indexOf(value), value.length, `not (${value})`, "condition"); return; }
+  const at = condition.index + condition[0].length; let depth = 1; let end = at;
+  for (; end < text.length; end += 1) { if (text[end] === "(") depth += 1; if (text[end] === ")" && --depth === 0) break; }
+  if (depth === 0 && end > at) add(at, end - at, `!(${text.slice(at, end)})`, "condition");
+}
+
+function lineMutants(path: string, text: string, start: number, line: number, language: MutationFileLanguage, extended = false): SpotMutant[] {
+  if (lineSkipped(text, language)) return [];
+  const result: SpotMutant[] = [];
+  const add: AddMutant = (at, length, replacement, operator) => { result.push({ path, line, start: start + at, end: start + at + length, replacement, operator }); };
+  tokenMutants(text, language, add);
+  if (extended && language !== "go") arithmeticMutants(text, language === "python", add);
+  conditionMutant(text, language, add);
   return result;
 }
 
 /** Worker-supplied changed ranges only. Seeded round-robin selection spreads across files and operators. */
-export function planMutants(files: ReadonlyArray<{ path: string; text: string }>, changedLines: readonly MutationLines[], seed: string, overrides: Partial<MutationLimits> = {}): MutationPlan {
+export function planMutants(files: ReadonlyArray<{ path: string; text: string }>, changedLines: readonly MutationLines[], seed: string, overrides: Partial<MutationLimits> = {}, options: MutationPlanOptions = {}): MutationPlan {
   const limits = mutationLimits(overrides);
-  const plan: MutationPlan = { skippedLanguageFiles: new Set(changedLines.filter(({ path }) => mutationLanguage(path) === undefined).map(({ path }) => path)).size, mutants: [], refusals: [], steps: 0, filesScanned: 0 };
+  const extended = options.extended === true;
+  const languageOf = (path: string): MutationFileLanguage | undefined => (extended ? mutationLanguageOf(path) : mutationLanguage(path));
+  const plan: MutationPlan = { skippedLanguageFiles: new Set(changedLines.filter(({ path }) => languageOf(path) === undefined).map(({ path }) => path)).size, mutants: [], refusals: [], steps: 0, filesScanned: 0 };
   for (const { path } of changedLines) if (mutationPathRefused(path)) plan.refusals.push({ reason: "path_refused", fingerprint: mutationPathFingerprint(path) });
   if (plan.refusals.length > 0) return { ...plan, reason: "path_refused" };
   const changed = new Map(changedLines.map((file) => [file.path, file.hunks]));
   const rank = (value: string) => mutationPathFingerprint(`${seed}\0${value}`);
   const queues: SpotMutant[][] = [];
-  for (const file of files.filter(({ path }) => mutationLanguage(path) !== undefined).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).slice(0, limits.maxFiles)) {
+  for (const file of files.filter(({ path }) => languageOf(path) !== undefined).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).slice(0, limits.maxFiles)) {
     plan.filesScanned += 1;
     if (file.text.length > limits.maxFileBytes || Buffer.byteLength(file.text) > limits.maxFileBytes) continue;
     const ranges = changed.get(file.path) ?? [];
-    const python = mutationLanguage(file.path) === "python";
+    const language = languageOf(file.path)!;
+    const python = language === "python";
     const scanned = lex(file.text, python, limits.maxLineChars); plan.steps += scanned.steps;
     // Multiline type syntax can contain literal-looking fields; skip the file instead of guessing where it ends.
-    if (!python && file.text.split("\n").some((line) => /^\s*(?:export\s+)?(?:interface\b|type\b[^;]*$)/u.test(line))) continue;
+    if (language === "javascript" && file.text.split("\n").some((line) => /^\s*(?:export\s+)?(?:interface\b|type\b[^;]*$)/u.test(line))) continue;
     // Difference array avoids scanning every hunk for every line (an adversarial diff can have many hunks).
     const lineCount = file.text.split("\n").length;
     const changes = new Int32Array(lineCount + 2);
@@ -169,17 +223,31 @@ export function planMutants(files: ReadonlyArray<{ path: string; text: string }>
     let cursor = 0; let changedCount = 0;
     const choices = scanned.lines.flatMap((line) => {
       while (cursor < line.line) { cursor += 1; changedCount += changes[cursor]!; }
-      return changedCount > 0 ? lineMutants(file.path, line.text, line.start, line.line, python) : [];
+      return changedCount > 0 ? lineMutants(file.path, line.text, line.start, line.line, language, extended) : [];
     });
-    const groups = new Map<MutationOperator, SpotMutant[]>();
-    for (const choice of choices) {
-      const group = groups.get(choice.operator) ?? [];
-      if (group.length < limits.maxMutants) group.push(choice);
-      groups.set(choice.operator, group);
-    }
-    const ordered = [...groups].sort(([a], [b]) => rank(a).localeCompare(rank(b))).map(([, group]) => group);
-    const queue: SpotMutant[] = [];
-    while (ordered.some((group) => group.length > 0)) for (const group of ordered) { const next = group.shift(); if (next !== undefined) queue.push(next); }
+    // The operators of one set of choices, in a seeded round-robin so no one operator fills the queue.
+    const byOperator = (set: readonly SpotMutant[]): SpotMutant[] => {
+      const groups = new Map<MutationOperator, SpotMutant[]>();
+      for (const choice of set) {
+        const group = groups.get(choice.operator) ?? [];
+        if (group.length < limits.maxMutants) group.push(choice);
+        groups.set(choice.operator, group);
+      }
+      const ordered = [...groups].sort(([a], [b]) => rank(a).localeCompare(rank(b))).map(([, group]) => group);
+      const result: SpotMutant[] = [];
+      while (ordered.some((group) => group.length > 0)) for (const group of ordered) { const next = group.shift(); if (next !== undefined) result.push(next); }
+      return result;
+    };
+    let queue: SpotMutant[];
+    if (extended) {
+      // Spread across the changed hunks first: one choice from each hunk in turn, so a big hunk cannot take every planted mistake from a small one.
+      const hunkOf = (lineNumber: number): number => ranges.findIndex(([first, last]) => lineNumber >= first && lineNumber <= last);
+      const perHunk = new Map<number, SpotMutant[]>();
+      for (const choice of choices) { const key = hunkOf(choice.line); perHunk.set(key, [...(perHunk.get(key) ?? []), choice]); }
+      const hunks = [...perHunk].sort(([a], [b]) => a - b).map(([, set]) => byOperator(set));
+      queue = [];
+      while (hunks.some((hunk) => hunk.length > 0)) for (const hunk of hunks) { const next = hunk.shift(); if (next !== undefined) queue.push(next); }
+    } else queue = byOperator(choices);
     if (queue.length > 0) queues.push(queue);
   }
   queues.sort((a, b) => rank(a[0]!.path).localeCompare(rank(b[0]!.path)));

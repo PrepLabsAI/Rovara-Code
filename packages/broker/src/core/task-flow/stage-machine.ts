@@ -1031,14 +1031,14 @@ async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: W
     const path = estimatePathOf({ workflow });
     const maximumUsd = await deps.taskMaximumUsd?.(task).catch(() => undefined);
     // A Full plan is priced from its own size and what planning used (owner decision 2026-12-03); the start figure covers its planning only.
-    if (path === "FULL") return { estimate: await fullPlanEstimate(deps, task, { plan, stages: (await deps.estimateContext(task.project)).stages, maximumUsd }), fromPlan: true };
+    if (path === "FULL") { const context = await deps.estimateContext(task.project); return { estimate: await fullPlanEstimate(deps, task, { plan, stages: context.stages, maximumUsd, mutationCheck: context.mutationCheck }), fromPlan: true }; }
     // The figure the task started with stands (the start box and the plan card say the same, and the limit follows it) while its stages are still priced at the same models and price tables; a plan that cannot use
     // it (another path, or a model or rate changed since Start) is priced afresh, and says so when its figure is not the start box's. A failed read of today's pricing keeps the start figure.
     const comparison = task.startComparison;
     let estimate: ReturnType<typeof estimateTask>;
     try {
-      const { stages } = await deps.estimateContext(task.project);
-      estimate = estimateTask({ path, stages, options: tickedOptions(comparison), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) });
+      const { stages, mutationCheck } = await deps.estimateContext(task.project);
+      estimate = estimateTask({ path, stages, options: tickedOptions(comparison), ...(mutationCheck === true ? { mutationCheck: true } : {}), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) });
     } catch (error) {
       const started = runEstimateFromStart(comparison, path, maximumUsd);
       if (started !== undefined) return { estimate: started, fromPlan: false };

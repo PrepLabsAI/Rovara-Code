@@ -18,7 +18,7 @@ const allowanceOf = (estimate: TaskEstimate): number => frozenTaskLimit({ highUs
 const scopeOf = (path: "QUICK" | "FULL", request: PreviewRequestV2): PathQuote["scope"] => (path === "FULL" && request.scopeLabels === true ? "planning" : "whole_task");
 /** The labelled quote is another answer to the same words, so it is another quote (another digest). */
 const scopeLabelKey = (request: PreviewRequestV2): { scopeLabels?: true } => (request.scopeLabels === true ? { scopeLabels: true } : {});
-export interface PreviewContext { expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
+export interface PreviewContext { /** The project's "test the tests" setting is Auto or Always: the quotes' "up to" include its extra builder turn. */ mutationCheck?: boolean; expiresAt?: string; workflowVersion?: string; policyRevision: string; stages: EstimateStages; limits: QuoteLimit[]; initialHoldCeilingMicros?: number }
 const digest = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
 /** How sure the figure is: a default is low; a project's own history is medium, and high once it has the full window. */
@@ -49,7 +49,7 @@ export async function startEstimates(deps: { store: Pick<DocumentStore, "query">
   // Priced from the request itself (owner decision 2026-12-03): a Full task commits at Start only to its planning stages (understand, plan, plan check), so its range is the planning price, and build, test and review are priced
   // from the plan once it exists (plan-pricing.ts). A Quick task has no plan approval and is priced whole, from the files its request names. The project's own completed tasks replace the static budgets once there are enough (calibration.ts).
   const size = startSizeOf(requestFilesNamed(request.inputText));
-  const estimate = estimateTask({ path, scope: startScopeOf(path), size, stages: context.stages, options: request.options, profiles: await calibratedProfiles(deps, { orgId, project, path, size }) });
+  const estimate = estimateTask({ path, scope: startScopeOf(path), size, stages: context.stages, options: request.options, mutationCheck: context.mutationCheck, profiles: await calibratedProfiles(deps, { orgId, project, path, size }) });
   const basis = basisOf(estimate);
   const range: PathQuote["range"] = av({ lowMicros: estimate.typicalMicros, highMicros: estimate.upToMicros });
   const stages = stagesOf(estimate, basis);

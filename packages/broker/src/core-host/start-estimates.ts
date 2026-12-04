@@ -1,4 +1,5 @@
-import { agentModelName } from "@agentx/contracts";
+import { agentModelName, type MutationCheckSetting } from "@agentx/contracts";
+import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { createHash } from "node:crypto";
 import { type DocumentStore, type OrgId, type InvocationModelRoute } from "@agentx/contracts";
@@ -11,7 +12,7 @@ import type { HostedAdmissionSettings, ProjectTaskCap } from "./hosted-modules.j
 const av = <T>(value: T) => ({ state: "available" as const, value });
 const un = { state: "unavailable", reason: "not_measured" } as const;
 const unreadable = { state: "unavailable", reason: "unreadable" } as const;
-export async function hostedPreviewContext(input: { store: DocumentStore; companyId: OrgId; project: string; now: () => Date; rateQuote?: PreviewRateReader | undefined; workflowVersion?: string; settings?: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined; defaultRoute: () => Promise<InvocationModelRoute | undefined> }): Promise<PreviewContext> {
+export async function hostedPreviewContext(input: { store: DocumentStore; companyId: OrgId; project: string; now: () => Date; rateQuote?: PreviewRateReader | undefined; workflowVersion?: string; settings?: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined; defaultRoute: () => Promise<InvocationModelRoute | undefined>; /** The project's "test the tests" setting (the code settings' record): Auto or Always puts its extra builder turn into the quotes' "up to". A setting that cannot be read counts as Auto, the default. */ mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined }): Promise<PreviewContext> {
  const { store, companyId, project, settings } = input;
  const stages: PreviewContext["stages"] = {};
  let policy: unknown = "unreadable";
@@ -51,7 +52,8 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
   limits.push({ scope: "engine_task", maximumMicros: av(settings.taskCapMicros), availableMicros: av(settings.taskCapMicros), heldMicros: av(0), resetAt: { state: "unavailable", reason: "not_applicable" } });
   if (!projectReadable || projectCap !== undefined) limits.push({ scope: "project_task", maximumMicros: !projectReadable ? unreadable : av(projectCap!), availableMicros: !projectReadable ? unreadable : av(projectCap!), heldMicros: av(0), resetAt: { state: "unavailable", reason: "not_applicable" } });
  }
- return { ...(input.workflowVersion === undefined ? {} : { workflowVersion: input.workflowVersion }), ...(expiresAt === undefined ? {} : { expiresAt }), policyRevision: createHash("sha256").update(JSON.stringify({ policy, settings: settings ?? null, stages })).digest("hex"), stages, limits, ...(ceiling === undefined ? {} : { initialHoldCeilingMicros: ceiling }) };
+ const mutation = await mutationQuoteExtra(input.mutationCheck, project);
+ return { ...mutation, ...(input.workflowVersion === undefined ? {} : { workflowVersion: input.workflowVersion }), ...(expiresAt === undefined ? {} : { expiresAt }), policyRevision: createHash("sha256").update(JSON.stringify({ policy, settings: settings ?? null, stages, ...mutation })).digest("hex"), stages, limits, ...(ceiling === undefined ? {} : { initialHoldCeilingMicros: ceiling }) };
 }
 
 /** The emergency stop's day, as a quote lists it: what is left of its amount, what open holds keep, and when the UTC day ends. A day that cannot be read is listed as unreadable, never as room. */
@@ -68,3 +70,4 @@ async function engineDayLimit(store: DocumentStore, companyId: OrgId, capMicros:
   } catch { /* Keep unavailable. */ }
   return { scope: "engine_day", maximumMicros: av(capMicros), availableMicros: room === undefined ? unreadable : av(room), heldMicros: held === undefined ? unreadable : av(held), resetAt: av(new Date(Date.parse(day + "T00:00:00.000Z") + 86_400_000).toISOString()) };
 }
+

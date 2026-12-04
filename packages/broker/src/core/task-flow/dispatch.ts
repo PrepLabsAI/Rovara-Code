@@ -59,6 +59,7 @@ import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendStopCode, queuedCancelOf, spendStopReason, type SpendFigures } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
+import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -365,13 +366,14 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     // The claim: in one transaction, the workspace is still held by this operation at its fence and is not closing, and the operation is handed over.
     // Nothing is issued to the worker (no grant, no capability) before it applies.
     let sent = stepModel?.ok === true ? stepModel : undefined;
-    let claimed = await claimDispatch(deps, operation, handle.machineId, sent?.fresh === true ? sent.choice : undefined);
+    const mutationUnsupported = mutationUnsupportedBy(operation.dispatch, health.features);
+    let claimed = await claimDispatch(deps, operation, handle.machineId, sent?.fresh === true ? sent.choice : undefined, mutationUnsupported);
     if (!claimed && sent?.fresh === true) {
       // The claim of a fresh choice holds only while the operation has none: another delivery of this job may have recorded its own first. That one is the choice the step runs on, so it is read and used (never overwritten).
       const current = await readOperation(deps, operation.workspaceId, operation.id);
       if (current?.modelChoice !== undefined) {
         sent = heldStepModel(current.modelChoice);
-        claimed = await claimDispatch(deps, operation, handle.machineId);
+        claimed = await claimDispatch(deps, operation, handle.machineId, undefined, mutationUnsupported);
       }
     }
     if (!claimed) return abandon(deps, queue, message, operation, handle.machineId, reservationId ?? workspace.machineReservationId, delivery);
@@ -624,6 +626,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
   // START: the clone phase goes only to a worker that lists the phases (an older one prepares in one pass).
   withoutUnsupportedPhase(spec.kind, payload, features, (entry) => log(deps, entry));
+  // TEST THE TESTS: the check goes only to a worker that lists it; an older worker runs the task without it (the result says so).
+  withoutUnsupportedMutation(mutationUnsupportedBy(spec, features), payload, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.
   if (spec.kind === "prepare" && payload["evalHealth"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // The lessons the step is given are chosen now, from the lessons as they are at this moment (a lesson retired since the step was queued is not sent). A worker that does not list the feature gets none.
@@ -782,7 +786,7 @@ async function forgetMachine(deps: TaskFlowDeps, workspaceId: string, machineId:
  * Hands the operation over, fenced: the workspace is still held by this operation, at its fence, and is not closing, in the same transaction that marks the
  * operation DISPATCHING. A worker that reported RUNNING already keeps its newer state (the operation's condition then does not hold, which is a repeat).
  */
-async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, machineId: string, modelChoice?: OperationModelChoice): Promise<boolean> {
+async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, machineId: string, modelChoice?: OperationModelChoice, mutationUnsupported = false): Promise<boolean> {
   const now = iso(deps);
   const location = await workspaceKeys(deps, operation.workspaceId);
   const timeField = claimTimeField(operation);
@@ -791,7 +795,7 @@ async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, mac
     // The operation is watched from the hand-over on (`sweepLostRuns`): the machine it runs on may be lost with no result ever coming back.
     runWatchItem(deps, operation, machineId, now),
     { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("fence", operation.fence), when.eq("activeOperationId", operation.id), when.not(when.or(when.eq("status", "CLOSED"), when.eq("status", "CLOSING")))) },
-    { kind: "update", key: location.operationKey(operation.id), ops: [change.set("status", "DISPATCHING"), change.set("machineId", machineId), change.set("deliveredAt", now), change.set("updatedAt", now), ...(modelChoice === undefined ? [] : [change.set("modelChoice", modelChoice as unknown as JsonValue)])], condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), staleClaim), ...(modelChoice === undefined ? [] : [when.notExists("modelChoice")])) },
+    { kind: "update", key: location.operationKey(operation.id), ops: [change.set("status", "DISPATCHING"), change.set("machineId", machineId), change.set("deliveredAt", now), change.set("updatedAt", now), ...(modelChoice === undefined ? [] : [change.set("modelChoice", modelChoice as unknown as JsonValue)]), ...mutationClaimOps(mutationUnsupported)], condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), staleClaim), ...(modelChoice === undefined ? [] : [when.notExists("modelChoice")])) },
   ]);
   return claimed.applied;
 }

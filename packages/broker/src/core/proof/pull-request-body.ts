@@ -2,6 +2,7 @@
 // code is, between markers that Rovara rewrites after every fix or sync, and it ends with the line that says a person approves and a person merges. The description is public to the repository's
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
+import { testStrengthSection } from "./test-strength-lines.js";
 import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { atWordBoundary, inertLine, publicSummaryLine } from "./inert-text.js";
@@ -287,7 +288,7 @@ export function rovaraStatusLines(workflow: WorkflowSnapshot, context: PullReque
       setupChange: [...setupChangeSection(context.setupLines), ...evalSetupSection(context.evalSetupLines)],
     }, level);
     // The last guard: whatever a path let through, no line has a Linear magic word before a key but Rovara's own Fixes line. No email address on GitHub; hidden before the size is checked.
-    lines = sealLinearText(built.lines, linearKey).map((line) => hideEmailAddresses(line));
+    lines = [...sealLinearText(built.lines, linearKey), ...testStrengthSection(workflow)].map((line) => hideEmailAddresses(line));
     if (byteLength(lines.join("\n")) <= budgetBytes) return lines;
   }
   return lines;

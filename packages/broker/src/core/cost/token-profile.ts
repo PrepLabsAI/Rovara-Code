@@ -128,6 +128,12 @@ const OPTIONAL_CALLS: Readonly<Record<OptionalStage, { typical: number; upTo: nu
 };
 export const optionalProfile = (stage: OptionalStage): StageProfile => ({ typical: callsOf(OPTIONAL_CALLS[stage].typical), upTo: callsOf(OPTIONAL_CALLS[stage].upTo) });
 
+/**
+ * The extra cost of the automatic mutation check ("test the tests"), counted in the Start quote's "up to" when the project's setting is Auto or Always: at most one extra builder turn, as `calls` model calls at the build
+ * stage's rates. Up-to only (a typical task's tests catch the planted mistakes and need no extra turn). The test runs are compute, not model spend, so they add nothing here.
+ */
+export const mutationExtraProfile = (calls: number): StageProfile => ({ typical: callsOf(0), upTo: callsOf(calls) });
+
 const MILLION = 1_000_000n;
 
 /** The rates a profile is priced at: the highest long-context band the call's average whole input is above, else the base rates. */

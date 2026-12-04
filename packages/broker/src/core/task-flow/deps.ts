@@ -1,5 +1,5 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { LockfileRegenerationEntry, PreviewV2 } from "@agentx/contracts";
+import type { LockfileRegenerationEntry, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
@@ -272,7 +272,7 @@ export interface TaskFlowDeps {
    * What each stage of this install runs on right now (its model, key source, price reference and rates): the input of the estimate service, the SAME read the Start quote takes, so the plan's estimate and Start's
    * agree. Absent (a laptop with no priced models): a plan carries no estimate, which is never read as a cheap one.
    */
-  estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages">>;
+  estimateContext?: (project: string) => Promise<Pick<PreviewContext, "stages" | "mutationCheck">>;
   /**
    * The most a task of this project may be limited to, in dollars: the install's per-task maximum lowered to the project's own (what `taskCapUsd` is before the task has a limit of its own). The plan's limit is derived
    * under it (estimate.ts `runEstimateOf`). Absent or throwing: the limit is derived without it, and `taskCapUsd` still holds the task to the maximum.
@@ -414,6 +414,8 @@ export interface TaskFlowDeps {
   autonomy?: (task: TaskRecord) => Promise<{ autonomy: Autonomy; unreadable?: true; noCompany?: true }>;
   /** PR-SYNC-3b: the files the project lists for regeneration (its code settings, `regenerateLockfiles`). Absent, or a read that fails: none, so a conflict in a lockfile goes to the fix round as before. */
   lockfileRegeneration?: (task: TaskRecord) => Promise<readonly LockfileRegenerationEntry[]>;
+  /** "Test the tests": the project's setting (its code settings' `mutationCheck`). Absent, or a read that fails: Auto, the default (a setting that cannot be read never turns the check off). */
+  mutationCheck?: (task: Pick<TaskRecord, "project">) => Promise<MutationCheckSetting>;
   /** Lane L10: records a milestone ("fixing", "stuck") in the transaction of the change that caused it. Absent: none is recorded (the workflow change still is). */
   milestones?: CodeMilestones;
   /**

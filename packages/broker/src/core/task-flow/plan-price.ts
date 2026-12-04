@@ -35,10 +35,10 @@ function plannedSpendUsd(comparison: TaskRecord["startComparison"]): number {
  * The estimate of a Full task's plan: the build, test and review the plan describes, priced from the plan's size, what this task's own planning used and the project's history, at the models chosen for those stages now. Its limit is
  * what is already spent (an unreadable spend is counted at the planning up-to figure the task started with) plus its up-to figure, under the task's maximum.
  */
-export async function fullPlanEstimate(deps: TaskFlowDeps, task: TaskRecord, input: { plan: PlanDocument | undefined; stages: EstimateStages; maximumUsd: number | undefined }): Promise<RunEstimate> {
+export async function fullPlanEstimate(deps: TaskFlowDeps, task: TaskRecord, input: { plan: PlanDocument | undefined; stages: EstimateStages; maximumUsd: number | undefined; mutationCheck?: boolean | undefined }): Promise<RunEstimate> {
   const priced = await priceRestOfTask({ store: deps.store }, {
     orgId: deps.companyId, project: task.project, path: "FULL", stages: input.stages, plan: input.plan, requestText: task.requestText,
-    options: tickedOptions(task.startComparison), planningTokens: await planningTokensOf(deps, task),
+    options: tickedOptions(task.startComparison), planningTokens: await planningTokensOf(deps, task), mutationCheck: input.mutationCheck,
   });
   const spentUsd = await taskSpentUsd(deps, task.taskId) ?? plannedSpendUsd(task.startComparison);
   return planEstimateOf(priced.estimate, { spentUsd, maximumUsd: input.maximumUsd });

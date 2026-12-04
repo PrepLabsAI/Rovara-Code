@@ -1,6 +1,7 @@
 // The pull request's description as the task flow publishes it (Cloud: `aws/developer-tasks/pull-request-body.ts`, the part that builds the text). A Rovara Code (version 2) task gets `rovaraPullRequestBody`; a
 // version 1 task's description is exactly what it was. Inputs the broker used to read from the task record are context fields now (`secondReviewLines`, `reviewSameModel`): the caller (the task flow, lane L6a,
 // and the second-review module, lane L9) computes them. Selecting the approved plan, reading the proof inputs and publishing stay with the task flow.
+import { testStrengthPlainLines } from "./test-strength-lines.js";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
 import {
   attributionBodyLines,
@@ -202,6 +203,8 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
     ...proofLines,
     // TE-H1: the browser evidence lines (text only), under the proof lines, as version 1 lists them.
     ...(context?.browserEvidenceLines ?? []),
+    // "Test strength": what the automatic mutation check showed about the tests of this code (none when it said nothing).
+    ...testStrengthPlainLines(workflow),
     // Approve by exception (DECISIONS 24): version 1 descriptions list the lessons used too (same visibility rule as version 2).
     ...lessonsUsedLines(context?.lessonsUsed, 10),
   ].map((line) => hideEmailAddresses(line));

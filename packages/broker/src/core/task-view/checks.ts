@@ -8,7 +8,7 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
@@ -67,6 +67,8 @@ export interface ChecksView {
   notTested: string[];
   /** Served as an additive member that the `tasks.checks` row does not declare yet (the schema is tolerant: a client reads unknown members as they are; declaring it in the row is a Code API 1.6 change, 1.5 being on mainline). Notices about this read itself, never untested items: the checks could not be shown, a part could not be used (the plan, the recorded evidence), or no automated check applies (the policy's own words). */
   notes: string[];
+  /** "Test strength": what the automatic mutation check showed about the tests of exactly this code (the sentence, then each planted mistake no test noticed). Additive like `notes`; absent when it said nothing. */
+  testStrength?: string[];
 }
 
 /** Why there is no plan to read claims from: no version is approved yet, the approved one has no structured form (written before structured plans), or it could not be read. A task with no plan document at all has no note. */
@@ -412,6 +414,13 @@ const missingParts = (input: ChecksViewInput): string[] => [...(input.planNote =
 /** What a surface gets when the join itself could not be made: no rows, one fixed sentence. */
 export const unavailableChecksView = (taskId: string): ChecksView => ({ taskId, acceptance: [], rows: [], reviews: [], notTested: [], notes: [CHECKS_WORDS.viewFailed] });
 
+/** The "Test strength" lines for the current code; nothing when there is no report or it is about other code. The report's sentences are Rovara's own words (the contract accepts no other). */
+function testStrengthViewOf(workflow: WorkflowSnapshot): string[] | undefined {
+  const report = workflow.testStrength;
+  if (report === undefined || report.candidateDigest !== workflow.candidate?.digest) return undefined;
+  return testStrengthLines(report);
+}
+
 export function checksViewOf(input: ChecksViewInput): ChecksView {
   const { taskId, workflow, plan } = input;
   if (workflow === undefined) return { taskId, acceptance: [], rows: [], reviews: [], notTested: [], notes: missingParts(input) };
@@ -428,5 +437,6 @@ export function checksViewOf(input: ChecksViewInput): ChecksView {
   return {
     taskId, ...opt("candidateDigest", digest), ...opt("ranOn", ranOnOf(verified)), acceptance: acceptanceOf(plan, rows), rows,
     reviews: ROLES.map(([role, name]) => reviewRowOf(workflow, role, name, input.codeDetails)), ...opt("securityScan", scanOf(kept, input.codeDetails)), notTested: notTestedOf(kept), notes: notesOf(input, workflow, verified),
+    ...opt("testStrength", testStrengthViewOf(workflow)),
   };
 }

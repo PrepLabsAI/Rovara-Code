@@ -13,10 +13,12 @@ import {
   type CheckOutcome,
   type CheckReport,
 } from "@agentx/contracts";
-import type { CustomMessageEntryDraft, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { BoundaryResult, CustomMessageEntryDraft, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { redactedTail } from "../collected-process.js";
 import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, newTestsTurnLine, unprovenTests, type NewTestsComparison, type NewTestsComparisonInput } from "./build-test-proof.js";
 import { ownBefore, runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
+import type { AutoMutationHook } from "./auto-mutation-hook.js";
+import { mutationTurn, type MutationRound } from "./mutation-turn.js";
 import { isFullyFlaky, rerunFlaky, type FlakyCheckSpec, type FlakyRerunResult } from "./flaky-rerun.js";
 import { isWorkspaceUnsafe, type OriginalCode } from "./original-code.js";
 import type { RecordedCommand } from "./recorder.js";
@@ -81,6 +83,11 @@ export interface VerificationOptions {
     /** A plain line for the task's timeline. */
     onNote?: (message: string) => void;
   };
+  /**
+   * "Test the tests" (owner design 2026-12-03): after a round whose checks passed, the hook decides whether to plant small mistakes in the changed lines, and when some survive it gives the agent ONE extra turn with them (a
+   * separate turn from the regression one). It never blocks: a hook that fails or runs out of time leaves the report as it was. Absent: today's behaviour.
+   */
+  mutation?: AutoMutationHook;
 }
 
 /** The share of a round's budget the before runs may use, so the after runs always have time left. */
@@ -169,9 +176,11 @@ export function verificationExtension(options: VerificationOptions): InlineExten
       pi.on("agent_before_settle", async (event) => {
         const claim = parseAgentClaim(finalText);
         let roundFlaky: FlakyRerunResult | undefined;
-        const report = async (value: CheckReport): Promise<Record<string, never>> => {
+        // "Test the tests": set by a round that ran the project's checks to their end; the report of that round may be answered with the one extra turn (mutation-turn.ts), every other report with `{}`.
+        let mutationRound: MutationRound | undefined;
+        const report = async (value: CheckReport): Promise<BoundaryResult> => {
           await (roundFlaky === undefined ? options.onReport(value) : options.onReport(value, roundFlaky));
-          return {};
+          return mutationTurn(options.mutation, value, mutationRound, event.entries, options.signal.aborted);
         };
         if (options.shouldRun !== undefined && !options.shouldRun()) return {};
         try {
@@ -237,6 +246,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
             return { entries: [...event.entries, step.turn], continue: true };
           }
           newTests = step.newTests;
+          if (step.unverified === undefined) mutationRound = { candidate: candidateBefore, timeLeftMs: Math.max(0, budgetMs - (Date.now() - started)) };
           return report(step.unverified === undefined ? roundReport() : unverified(step.unverified, claim, { source: plan.source, checks: entries }));
         } catch (error) {
           options.onCandidateDrift?.();

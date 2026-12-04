@@ -2,7 +2,7 @@
 // Company-scoped records; another company's project looks missing; loosening a rule needs the same role as any change (DEC 254zzz73: no step-up); a stale revision is refused in Code's fixed words.
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { AgentXError, CODE_REVIEWERS_MAX, CODE_SETTINGS_STALE_MESSAGE, DEFAULT_CODE_SETTINGS, IMPLICIT_COMPANY_ID, ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
+import { AgentXError, CODE_REVIEWERS_MAX, CODE_SETTINGS_STALE_MESSAGE, DEFAULT_CODE_SETTINGS, IMPLICIT_COMPANY_ID, ON_THE_WEBSITE_MESSAGE, mutationCheckOf } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
@@ -212,5 +212,75 @@ describe("what counts as loosening", () => {
     expect(loosens(current, { ...current, keepUpToDate: "never" })).toBe(false);
     expect(loosens({ ...current, keepUpToDate: "never" }, { ...current })).toBe(true);
     expect(loosens({ ...current, keepUpToDate: "never" }, { ...current, keepUpToDate: "never" })).toBe(false);
+  });
+});
+
+describe("the \"test the tests\" setting (mutationCheck)", () => {
+  const put = (h: ReturnType<typeof harness>, revision: number, value: unknown) => h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: revision, mutationCheck: value });
+
+  it("is Auto when nothing was chosen; Always is stored; Auto is the default and is never written as a field", async () => {
+    const h = harness(); h.join(ADA, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId); h.grant(ADA, "alpha", "administrator");
+    const reader = () => codeSettingsReader({ documentClient: h.db, tableName: "State" }).read(COMPANY_A.orgId, "alpha");
+    expect(await reader()).not.toHaveProperty("mutationCheck");
+    expect(mutationCheckOf(await reader())).toBe("auto");
+    expect(await put(h, 0, "always")).toMatchObject({ status: 200, body: { settings: { mutationCheck: "always", revision: 1 } } });
+    expect(await reader()).toMatchObject({ mutationCheck: "always" });
+    const item = h.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]!;
+    expect(item["mutationCheck"]).toBe("always");
+    expect(item["settings"]).not.toHaveProperty("mutationCheck");
+    // Back to the default on the website: stored as no field at all.
+    expect(await put(h, 1, "auto")).toMatchObject({ status: 200, body: { settings: { revision: 2 } } });
+    expect(h.db.find((entry) => entry.sk === "CODE_SETTINGS")[0]).not.toHaveProperty("mutationCheck");
+    expect(mutationCheckOf(await reader())).toBe("auto");
+  });
+
+  it("accepts only auto, always and off", async () => {
+    const h = harness(); h.join(ADA, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId); h.grant(ADA, "alpha", "administrator");
+    for (const bad of ["sometimes", "ON", "", 1, null, true]) expect(await put(h, 0, bad)).toEqual({ status: 400, body: error("CONFIG_INVALID", CODE_SETTINGS_BODY) });
+    expect(h.db.find((entry) => entry.sk === "CODE_SETTINGS")).toEqual([]);
+    expect(await put(h, 0, "off")).toMatchObject({ status: 200, body: { settings: { mutationCheck: "off" } } });
+  });
+
+  it("permission matrix: a project administrator and a company administrator change it; a developer and another company's administrator cannot", async () => {
+    const h = harness(); h.join(ADA, COMPANY_A.orgId, "member"); h.join(BEN, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId);
+    h.grant(ADA, "alpha", "administrator"); h.grant(BEN, "alpha", "developer");
+    // A project administrator.
+    expect(await put(h, 0, "always")).toMatchObject({ status: 200, body: { settings: { mutationCheck: "always", revision: 1 } } });
+    // A developer of the project: refused, nothing saved.
+    h.as(BEN, "s-ben");
+    expect(await put(h, 1, "off")).toEqual({ status: 403, body: error("FORBIDDEN", NOT_A_PROJECT_ADMIN) });
+    // Another company's administrator, with a forged grant: the project looks missing.
+    h.join(CAL, COMPANY_B.orgId, "admin"); h.grant(CAL, "alpha", "administrator"); h.as(CAL, "s-cal");
+    expect(await put(h, 1, "off")).toEqual({ status: 404, body: error("NOT_FOUND", "project not found") });
+    // A company administrator of THIS company (the same rule as every other workflow setting: they may change it).
+    const company = harness(); company.join(ADA, COMPANY_A.orgId, "admin"); company.project("alpha", COMPANY_A.orgId); company.grant(ADA, "alpha", "developer");
+    expect(await put(company, 0, "always")).toMatchObject({ status: 200, body: { settings: { mutationCheck: "always" } } });
+    // Nothing the refused calls tried was saved.
+    h.as(ADA, "s-ada");
+    expect(await h.call("GET", PATH())).toMatchObject({ body: { settings: { mutationCheck: "always", revision: 1 } } });
+  });
+
+  it("checking less (Always to Auto, or either to Off) is the website's own act; checking more works from any client", async () => {
+    const h = harness({ webApp: false }); h.join(ADA, COMPANY_A.orgId, "member"); h.project("alpha", COMPANY_A.orgId); h.grant(ADA, "alpha", "administrator");
+    expect(await put(h, 0, "always")).toMatchObject({ status: 200 });
+    const website = { status: 403, body: error("FORBIDDEN", ON_THE_WEBSITE_MESSAGE) };
+    expect(await put(h, 1, "auto")).toEqual(website);
+    expect(await put(h, 1, "off")).toEqual(website);
+    expect(await h.call("GET", PATH())).toMatchObject({ body: { settings: { mutationCheck: "always", revision: 1 } } });
+    const web = harness(); web.join(ADA, COMPANY_A.orgId, "member"); web.project("alpha", COMPANY_A.orgId); web.grant(ADA, "alpha", "administrator");
+    expect(await put(web, 0, "off")).toMatchObject({ status: 200, body: { settings: { mutationCheck: "off" } } });
+    // Off to Always is checking more: any client.
+    const tool = harness({ webApp: false }); tool.join(ADA, COMPANY_A.orgId, "member"); tool.project("alpha", COMPANY_A.orgId); tool.grant(ADA, "alpha", "administrator");
+    await tool.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, mutationCheck: "always" });
+    expect(await tool.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 1, mergeMethod: "merge" })).toMatchObject({ status: 200, body: { settings: { mutationCheck: "always", mergeMethod: "merge" } } });
+  });
+
+  it("loosens() reads the setting like every other rule", () => {
+    const current = { allowSelfApproval: false, mergeMethod: "squash" as const, codeReviewers: [], revision: 1 };
+    expect(loosens(current, { ...current, mutationCheck: "always" })).toBe(false);
+    expect(loosens(current, { ...current, mutationCheck: "off" })).toBe(true);
+    expect(loosens({ ...current, mutationCheck: "always" }, current)).toBe(true);
+    expect(loosens({ ...current, mutationCheck: "off" }, { ...current, mutationCheck: "always" })).toBe(false);
+    expect(loosens({ ...current, mutationCheck: "off" }, current)).toBe(false);
   });
 });

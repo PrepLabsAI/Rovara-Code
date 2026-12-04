@@ -203,6 +203,8 @@ export interface OperationRecord extends Operation {
   modelSourceId?: string;
   /** The ids of the model keys the operation's calls used (the planner's resolve run, whose spend the review counts). */
   modelKeyIds?: string[];
+  /** "Test the tests": the worker this coding run went to does not list the feature, so the check was left out of what it was sent (the worker is not refused). The result then says "Not run: worker doesn't support it yet". */
+  mutationUnsupported?: true;
   /** The worker machine and delivery time, once the operation was handed to a machine. */
   deliveredAt?: string;
   machineId?: string;
