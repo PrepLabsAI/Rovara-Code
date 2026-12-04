@@ -50,10 +50,13 @@ async function parkOne(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
 
 /** Takes a parked task's place again, whatever the person's count is (see the head of this file). True when it did. */
 async function retakeOne(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
+  const workflow = task.workflow;
+  if (workflow === undefined) return false;
   const at = iso(deps);
   const entity = (key: { pk: string }): string => (key.pk.startsWith("DEVELOPER_LIMIT#") ? "DEVELOPER_LIMIT" : "ORG_LIMIT");
   const items: TransactItem[] = [
-    { kind: "update", key: taskKey(task.taskId), ops: [change.remove("placeParkedAt")], condition: when.and(when.exists("placeParkedAt"), when.notExists("closedAt"), when.notExists("closeOperationId")) },
+    // Fenced on the workflow revision the resume was judged at: a task whose work ended (or went back to a person) in between takes no place it would keep.
+    { kind: "update", key: taskKey(task.taskId), ops: [change.remove("placeParkedAt")], condition: when.and(when.exists("placeParkedAt"), when.notExists("closedAt"), when.notExists("closeOperationId"), when.eq(["workflow", "revision"], workflow.revision), when.eq(["workflow", "state"], workflow.state)) },
     { kind: "delete", key: parkedRowKey(task.charge, task.taskId), condition: when.present() },
     { kind: "put", item: { ...chargeMarkerKey(task.charge, task.taskId), entityType: "DEVELOPER_LIMIT_TASK", taskId: task.taskId, memberSk: task.charge.member.sk, chargedAt: at }, condition: when.absent() },
     { kind: "update", key: task.charge.organization, ops: [change.add("count", 1), change.set("entityType", entity(task.charge.organization))] },

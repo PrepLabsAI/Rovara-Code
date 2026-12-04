@@ -5,6 +5,8 @@ import { createHarness, newRequestId, type Harness } from "../support/task-flow-
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { PARKED_PER_PERSON_MAX, parkedRowKey, syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
+import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
+import type { TransactItem } from "@agentx/contracts";
 import { companySlotsKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
 
 const MEMBER = { pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" };
@@ -82,6 +84,56 @@ describe("a place is counted once, whatever order the moves come in", () => {
     await setWorkflow(h, a.task.taskId, { stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
     await syncParkedPlaces(h.deps, charge);
     expect(await counter(h)).toBe(1);
+    expect(await h.store.get(parkedRowKey(charge, a.task.taskId))).toBeUndefined();
+  });
+});
+
+/** Runs `between` once, just before the first transaction `matches` picks goes to the store: the other move lands between that write's read and its commit. */
+function interleave(h: Harness, matches: (items: readonly TransactItem[]) => boolean, between: () => Promise<void>): void {
+  const original = h.store.transact.bind(h.store);
+  let fired = false;
+  h.store.transact = async (items) => {
+    if (!fired && matches(items)) { fired = true; await between(); }
+    return original(items);
+  };
+}
+const touches = (items: readonly TransactItem[], key: { pk: string; sk: string }, word: string): boolean => items.some((item) => "key" in item && item.key.pk === key.pk && item.key.sk === key.sk && JSON.stringify(item).includes(word));
+
+describe("a resume racing a close or the end of the work takes no place it keeps for ever", () => {
+  it("a close read while the task was parked, committed after it resumed into a place, does not leave that place held", async () => {
+    const h = createHarness({ limits: { member: 5, organization: 20 }, understandFirst: true });
+    await h.registerProject();
+    const a = await start(h, "resumes while closing");
+    await setWorkflow(h, a.task.taskId, blocked);
+    const charge = (await readTask(h.deps, a.task.taskId))!.charge;
+    await syncParkedPlaces(h.deps, charge);
+    expect(await counter(h)).toBe(0);
+    await setWorkflow(h, a.task.taskId, running);
+    // The close has read "no marker" (parked); a start's pass takes the place back before the close commits.
+    interleave(h, (items) => touches(items, taskKey(a.task.taskId), "closedAt"), async () => { await syncParkedPlaces(h.deps, charge); });
+    await h.flow.close(h.owner, a.task.taskId);
+    expect((await readTask(h.deps, a.task.taskId))?.closedAt).toBeDefined();
+    expect(await counter(h)).toBe(0);
+    expect(await h.store.get({ pk: MEMBER.pk, sk: `TASK#${a.task.taskId}` })).toBeUndefined();
+  });
+
+  it("a resume read before the work ended, committed after it ended, takes no place for the ended task", async () => {
+    const h = createHarness({ limits: { member: 5, organization: 20 }, understandFirst: true });
+    await h.registerProject();
+    const a = await start(h, "ends while resuming");
+    await setWorkflow(h, a.task.taskId, { stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    const charge = (await readTask(h.deps, a.task.taskId))!.charge;
+    await syncParkedPlaces(h.deps, charge);
+    await setWorkflow(h, a.task.taskId, running);
+    // The pass judged the task resumed; before its take commits, the work ends (merged) and the finish finds no place to give back.
+    interleave(h, (items) => touches(items, parkedRowKey(charge, a.task.taskId), "delete") && items.length > 1, async () => {
+      await setWorkflow(h, a.task.taskId, { stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
+      expect(await releaseFinishedPlace(h.deps, a.task.taskId)).toBe(false);
+    });
+    await syncParkedPlaces(h.deps, charge);
+    await syncParkedPlaces(h.deps, charge);
+    expect(await counter(h)).toBe(0);
+    expect(await h.store.get({ pk: MEMBER.pk, sk: `TASK#${a.task.taskId}` })).toBeUndefined();
     expect(await h.store.get(parkedRowKey(charge, a.task.taskId))).toBeUndefined();
   });
 });
