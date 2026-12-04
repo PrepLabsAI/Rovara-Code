@@ -1,5 +1,6 @@
 // L4-HW5: the hosted Slack thread gets the laptop's plan card, setup link and attention notices, and NOTHING that approves. The real hosted approvers (a fresh step-up proved on the web is the one method), the real gate
 // (`hostedDecisionService`), the real hosted Slack adapter over a fake web API and the real notice sweep, over the memory store. Mutants are listed in the PR body with the test that kills each.
+import { linkSpace } from "../support/channel-link-seed.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -126,6 +127,7 @@ async function world(options: { teams?: Record<string, { company: OrgId; token?:
   const threads = hostedSlackThreads({ workspaces: workspaces(options.teams ?? { [TEAM_A]: { company: ORG, token: TOKEN_A }, [TEAM_B]: { company: OTHER, token: TOKEN_B } }), fetch: slack.fetchImpl });
   const storage = registry.require("storage");
   await recordTaskThread({ store: storage, orgId: ORG, now: () => fake.clock.now }, { sessionId, conversation: CONVERSATION, personId: "dev-a", actor: ACTOR });
+  await linkSpace(storage, ORG, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space });
   const origin = "origin" in options ? options.origin : ORIGIN;
   if (options.withoutArtifactReader === true) delete deps.artifacts;
   const handler = hostedThreadHandler({

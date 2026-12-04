@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { orgChannelBindingKey } from "@agentx/contracts";
+import { linkSpace } from "../support/channel-link-seed.js";
 import { describe, expect, it } from "vitest";
 import { SLACK_CHANNEL, createWorkflowSnapshot, type ChannelAdapter, type ChannelEvent, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
@@ -23,6 +25,7 @@ async function world(milestones?: boolean | (() => boolean), taskActions?: { but
   const put = async (value: WorkflowSnapshot) => fake.store.put({ item: JSON.parse(JSON.stringify({ ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId: FAKE_COMPANY, orgId: FAKE_COMPANY, sessionId, workflow: value })) as StoredDocument });
   await put(workflow);
   await recordTaskThread({ store: fake.store, orgId: FAKE_COMPANY, now: () => fake.clock.now }, { sessionId, personId: "dev-a", actor: { channel: SLACK_CHANNEL, tenant: "T0123456789", userId: "U0123456789" }, conversation: { channel: SLACK_CHANNEL, tenant: "T0123456789", space: "C0123456789", thread: "1700000000.000001" } });
+  await linkSpace(fake.store, FAKE_COMPANY, { channel: SLACK_CHANNEL, tenant: "T0123456789", space: "C0123456789" });
   const threads = hostedSlackThreads({ workspaces: { requireCompany: async () => FAKE_COMPANY, tokenForCompany: async () => undefined } });
   const refresh = workflowThreadRefresh({ messageOf: (message) => threads.messageOf!(message), store: fake.store, companyId: FAKE_COMPANY, now: () => fake.clock.now, ...(milestones === undefined ? {} : { milestones }), ...(taskActions?.offered === undefined ? {} : { taskActions: taskActions.offered }),
     taskUrl: () => "https://app.example/app/sessions/" + sessionId, registry: { get: (() => adapter) as never }, companyOf: async () => company, isMember: async () => member });
@@ -148,5 +151,18 @@ describe("task action buttons on a workflow notice (S1)", () => {
     expect(buttonsOf(verify.events[0]!).find((button) => button.actionId === "rovara_task:step.retry")?.label).toBe("Choose checks and retry");
     const publish = await blocked("PULL_REQUEST", { capability: true, buttons: 10, offered: { people: false } });
     expect(buttonsOf(publish.events[0]!).some((button) => button.actionId === "rovara_task:step.retry")).toBe(true);
+  });
+  it("sends nothing into a thread whose channel link is paused or removed, and sends again once it serves", async () => {
+    const w = await world();
+    const ref = { channel: SLACK_CHANNEL, tenant: "T0123456789", space: "C0123456789" };
+    await linkSpace(w.fake.store, FAKE_COMPANY, ref, { pausedAt: "2026-12-03T12:00:00.000Z", pausedReason: "became_shared" });
+    await w.refresh();
+    expect(w.events).toEqual([]);
+    await w.fake.store.delete({ key: orgChannelBindingKey(FAKE_COMPANY, ref) });
+    await w.refresh();
+    expect(w.events).toEqual([]);
+    await linkSpace(w.fake.store, FAKE_COMPANY, ref);
+    await w.refresh();
+    expect(w.events).toHaveLength(1);
   });
 });

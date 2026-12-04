@@ -1195,7 +1195,6 @@ async function deliverChatGptFallback(deps: NotifierDependencies, notice: Notice
     ? { channel: ownThread.channelId, threadTs: ownThread.threadTs }
     : task?.share?.threadTs === undefined ? undefined : { channel: task.share.channelId, threadTs: task.share.threadTs };
   if (thread === undefined) return "not_shared";
-  if (await shareThreadHeld(deps, ownThread === undefined ? task : undefined)) return "skipped";
   // The plan's owner: the developer task's owner, or the Slack member who asked from the thread.
   const owner = operation?.chatgptDeveloperId;
   const asker = typeof operation?.requestedBy?.userId === "string" ? operation.requestedBy.userId : undefined;
@@ -1203,6 +1202,8 @@ async function deliverChatGptFallback(deps: NotifierDependencies, notice: Notice
     : asker !== undefined && developerIdForSlackUser(asker) === owner ? asker : undefined;
   const scope = deps.workspaces === undefined ? {} : ownThread === undefined ? taskScope(deps, task)
     : taskScope(deps, (await readWorkspaceMeta(deps.documentClient, deps.tableName, notice.workspaceId))?.item, ownThread.teamId);
+  // The thread is held like the task's other posts, whether it is the task's share thread or the operation's own: a paused or removed link is told nothing.
+  if (await linkHold(deps, scope.workspace, thread.channel, ownThread === undefined ? task?.taskId : undefined) !== undefined) return "skipped";
   await deps.post({ ...scope, ...thread, text: chatGptFallbackText(reason, slackUserId) });
   await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...marker, entityType: "NOTICE", deliveredAt: new Date(deps.now()).toISOString(), ...noticeExpiry(deps) } }));
   return "posted";
@@ -1234,15 +1235,19 @@ async function channelHold(deps: NotifierDependencies, task: DeveloperTaskRecord
   let scope: SlackWorkspaceScope | undefined;
   // A task with no company to scope its post to cannot post at all (the post refuses it): the hold has nothing to read.
   try { scope = taskScope(deps, task, share.teamId).workspace; } catch (error) { if (error instanceof SlackWorkspaceRefused) return undefined; throw error; }
+  return linkHold(deps, scope, share.channelId, task.taskId);
+}
+
+/** The hold for one channel in one company's workspace: the link read now. `taskId` (a task's own share, not an operation's thread) is the task that is told, once, why its Slack updates stopped. */
+async function linkHold(deps: NotifierDependencies, scope: SlackWorkspaceScope | undefined, channelId: string, taskId?: string): Promise<"channel_paused" | "channel_unlinked" | undefined> {
   if (scope === undefined) return undefined;
-  const link = await namedCompanySlackBinding(deps.documentClient, deps.tableName, scope.companyId, scope.teamId, share.channelId);
+  const link = await namedCompanySlackBinding(deps.documentClient, deps.tableName, scope.companyId, scope.teamId, channelId);
   if (link !== undefined && link.paused !== true) return undefined;
-  const reason = link === undefined ? "unlinked" : "paused";
-  deps.log({ event: "developer_notifier.channel_held", reason, taskId: task.taskId, channelId: share.channelId });
-  if (link?.paused === true) {
+  deps.log({ event: "developer_notifier.channel_held", reason: link === undefined ? "unlinked" : "paused", ...(taskId === undefined ? {} : { taskId }), channelId });
+  if (link?.paused === true && taskId !== undefined) {
     try {
-      await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...pausedNoteKey(task.taskId), entityType: "TASK_NOTE", taskId: task.taskId, kind: "slack_updates_paused", text: SLACK_UPDATES_PAUSED_NOTE, at: new Date(deps.now()).toISOString() }, ConditionExpression: "attribute_not_exists(pk)" }));
-      deps.log({ event: "developer_notifier.channel_held_noted", taskId: task.taskId });
+      await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...pausedNoteKey(taskId), entityType: "TASK_NOTE", taskId, kind: "slack_updates_paused", text: SLACK_UPDATES_PAUSED_NOTE, at: new Date(deps.now()).toISOString() }, ConditionExpression: "attribute_not_exists(pk)" }));
+      deps.log({ event: "developer_notifier.channel_held_noted", taskId });
     } catch (error) {
       if (!isConditional(error)) throw error;
     }
@@ -1257,11 +1262,6 @@ async function deliver(deps: NotifierDependencies, notice: Notice): Promise<Outc
   if (notice.kind === "canvas_closeout") return deliverCanvasCloseout(deps, notice, task);
   if (task?.share === undefined) return "not_shared";
   return await channelHold(deps, task, task.share) ?? await deliverToShare(deps, notice, task, task.share);
-}
-
-/** A thread taken from a task's share (not the operation's own thread) is held like the task's other posts. */
-async function shareThreadHeld(deps: NotifierDependencies, task: DeveloperTaskRecord | undefined): Promise<boolean> {
-  return task?.share !== undefined && await channelHold(deps, task, task.share) !== undefined;
 }
 
 /** A notice for a task whose share's channel serves: the rest of its delivery. */

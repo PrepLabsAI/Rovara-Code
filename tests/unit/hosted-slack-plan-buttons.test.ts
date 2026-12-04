@@ -1,6 +1,7 @@
 // L4-HW5b (owner decision 2026-11-18): the hosted Slack plan card matches the laptop's. A low or medium risk plan's card has Approve and Request changes in Slack; a high risk plan keeps "Open the task". Everything below runs the REAL
 // pieces over the memory store: the hosted approvers with their `chat-slack` method, the company's decision gate (`hostedDecisionService`), the hosted Slack seam over a fake web API, the person resolver over real link rows, the core entry
 // (`coreTaskEntryFrom` -> `chatDecision`), the broker's route (`slackCorePress`) and the interactivity handlers (`corePlanPressHandler`, `corePlanSubmission`). Mutants are listed in the PR body with the test that kills each.
+import { linkSpace } from "../support/channel-link-seed.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -167,6 +168,7 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
   const sessionId = taskSessionId(task.taskId);
   await fake.store.put({ item: { ...stored, sessionId, workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
   await recordTaskThread({ store: storage, orgId: ORG, now: () => fake.clock.now }, { sessionId, conversation: CONVERSATION, personId: "dev-a", actor: ACTOR(OWNER) });
+  await linkSpace(storage, ORG, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space });
   // The links the chat people made (real rows, company-scoped), as `redeemChannelLinkCode` writes them.
   const link = async (org: OrgId, actor: ActorRef, personId: string): Promise<void> => {
     const linkDeps = { store: fake.store, orgId: org, now: () => fake.clock.now };

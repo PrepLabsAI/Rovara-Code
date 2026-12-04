@@ -107,4 +107,17 @@ describe("the notifier holds a shared task's posts when its channel's link is pa
       expect(w.posts, paused ? "paused" : "serving").toHaveLength(paused ? 0 : 1);
     }
   });
+
+  it("holds a ChatGPT fallback warning that would go to the operation's own thread too (and posts it when that link serves)", async () => {
+    const WS = "55555555-5555-4555-8555-555555555555", OP = "66666666-6666-4666-8666-666666666666";
+    for (const paused of [true, false]) {
+      const w = world();
+      w.link(paused ? { pausedAt: AT, pausedReason: "became_shared", shared: true } : {});
+      w.db.set({ pk: `WORKSPACE#${WS}`, sk: "META", entityType: "WORKSPACE", id: WS, companyId: COMPANY });
+      w.db.set({ pk: `WORKSPACE#${WS}`, sk: `OPERATION#${OP}`, entityType: "OPERATION", id: OP, workspaceId: WS, kind: "task", status: "SUCCEEDED", fence: 1, chatgptFallback: "limit",
+        chatgptDeveloperId: "d".repeat(64), chatgptThread: { teamId: TEAM, channelId: CHANNEL, threadTs: THREAD }, requestedBy: { teamId: TEAM, userId: "U0MAYA0001" } });
+      await w.deliver("chatgpt_fallback", { workspaceId: WS, operationId: OP });
+      expect(w.posts, paused ? "paused" : "serving").toHaveLength(paused ? 0 : 1);
+    }
+  });
 });

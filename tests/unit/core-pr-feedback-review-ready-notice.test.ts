@@ -1,5 +1,6 @@
 // DEC 254zzz398 (4): when a PR feedback review finishes with findings that wait for the owner, the task's Slack thread hears it ONCE, through the slack-notices path (`workflowThreadRefresh`'s claim per
 // session and key, `threadSender`). None for a failed review, a kept round, a decided round, or a round with nothing to decide.
+import { linkSpace } from "../support/channel-link-seed.js";
 import { describe, expect, it } from "vitest";
 import { SLACK_CHANNEL, type ChannelAdapter, type ChannelEvent, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
@@ -28,6 +29,7 @@ async function world(workflow: WorkflowSnapshot) {
   const put = async (value: WorkflowSnapshot) => fake.store.put({ item: JSON.parse(JSON.stringify({ ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId: FAKE_COMPANY, orgId: FAKE_COMPANY, sessionId, project: "web", workflow: value })) as StoredDocument });
   await put(workflow);
   await recordTaskThread({ store: fake.store, orgId: FAKE_COMPANY, now: () => fake.clock.now }, { sessionId, personId: "dev-a", actor: { channel: SLACK_CHANNEL, tenant: "T0123456789", userId: "U0123456789" }, conversation: { channel: SLACK_CHANNEL, tenant: "T0123456789", space: "C0123456789", thread: "1700000000.000001" } });
+  await linkSpace(fake.store, FAKE_COMPANY, { channel: SLACK_CHANNEL, tenant: "T0123456789", space: "C0123456789" });
   const threads = hostedSlackThreads({ workspaces: { requireCompany: async () => FAKE_COMPANY, tokenForCompany: async () => undefined } });
   const refresh = workflowThreadRefresh({ messageOf: (message) => threads.messageOf!(message), store: fake.store, companyId: FAKE_COMPANY, now: () => fake.clock.now, milestones: () => milestones,
     taskUrl: () => "https://app.example/app/sessions/" + sessionId, registry: { get: (() => adapter) as never }, companyOf: async () => FAKE_COMPANY, isMember: async () => member });

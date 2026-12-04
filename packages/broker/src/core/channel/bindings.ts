@@ -11,6 +11,16 @@ export interface ChannelBindingDeps {
   now: () => number;
 }
 
+/**
+ * Whether a space's link still serves: `"serves"`, `"paused"` (its channel became shared after it was linked, `pausedAt`) or `"unlinked"`. What a message to a thread that already exists asks before it is sent: a paused or
+ * removed link means nothing is posted there. A read that fails throws, so the caller's notice is tried again (never read as "unlinked").
+ */
+export async function channelLinkState(store: Pick<DocumentStore, "get">, orgId: OrgId, ref: ChannelSpaceRef): Promise<"serves" | "paused" | "unlinked"> {
+  const item = await store.get(orgChannelBindingKey(orgId, ref));
+  if (item === undefined) return "unlinked";
+  return typeof item["pausedAt"] === "string" ? "paused" : "serves";
+}
+
 /** The binding of one space, or undefined when it is not bound. A stored row that does not read is an error (a corrupt row is not "unbound"). */
 export async function readChannelBinding(deps: Pick<ChannelBindingDeps, "store" | "orgId">, ref: ChannelSpaceRef): Promise<ChannelBinding | undefined> {
   const item = await deps.store.get(orgChannelBindingKey(deps.orgId, ref));

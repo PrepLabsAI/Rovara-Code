@@ -1,5 +1,6 @@
 // L4-U5 test support: one task with a chat thread, the real thread-notices handler over the memory store, and a chat adapter that counts EVERY delivery attempt (the real fake adapter drops a repeated event id, which would hide a
 // missing once-only claim).
+import { linkSpace } from "../../support/channel-link-seed.js";
 import { IMPLICIT_COMPANY_ID, type ChannelEvent, type ConversationRef, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
 import { FakeChannelAdapter } from "../../../packages/broker/src/ports/fake-channel-adapter.js";
@@ -29,6 +30,7 @@ export class ThreadWorld {
     const sessionId = taskSessionId(TASK);
     await store.put({ item: { ...taskKey(TASK), orgId: COMPANY, project: "payments", title: "Add a retry", sessionId, ...(options.closed === true ? { closedAt: "2026-11-17T09:00:00.000Z" } : {}) } });
     await recordTaskThread({ store, orgId: COMPANY, now: () => clock.ms }, { sessionId, conversation: CONVERSATION, personId: "d".repeat(64) });
+    await linkSpace(store, COMPANY, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space });
     const registry = { get: (point: string, name: string) => (point === "channel" && name === "examplechat" ? adapter : undefined) } as never;
     const handler = channelThreadHandler({
       store, registry, now: () => clock.ms, footer: "Open it with `rovara open`.",

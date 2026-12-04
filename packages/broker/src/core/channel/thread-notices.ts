@@ -37,6 +37,7 @@ import { registryPlanCard, sendRegistryNextMessage, takesTaskActions } from "./t
 import type { TaskRecord } from "../task-flow/records.js";
 import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 import { readTaskThread, type TaskThread } from "./threads.js";
+import { channelLinkState } from "./bindings.js";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -193,6 +194,9 @@ export function threadSender(deps: Pick<ThreadNoticeDeps, "store" | "registry" |
     if (!(await tenantIsCompanys(deps.companyOf, orgId, conversation.channel, conversation.tenant))) { log("channel_thread.other_company", { channel: conversation.channel }); return undefined; }
     // A host with a member rule needs the account that started the work to ask it about; a row without one is not sent to.
     if (deps.isMember !== undefined && (thread.actor === undefined || !(await personIsServed(deps.isMember, orgId, thread.personId, thread.actor)))) { log("channel_thread.not_member", { channel: conversation.channel }); return undefined; }
+    // A link paused because its channel became shared with another company, or removed, is told nothing (the same hold as the shared-task notifier's): the thread's work goes on, silently here. A failed read throws, and the notice is tried again.
+    const link = await channelLinkState(deps.store, orgId, { channel: conversation.channel, tenant: conversation.tenant, space: conversation.space });
+    if (link !== "serves") { log("channel_thread.link_held", { channel: conversation.channel, reason: link }); return undefined; }
     const adapter = deps.registry.get("channel", conversation.channel);
     return adapter === undefined ? undefined : adapter;
   }

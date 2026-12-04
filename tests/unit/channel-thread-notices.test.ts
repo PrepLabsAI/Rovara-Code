@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   change, createWorkflowSnapshot, submitWorkflowArtifact, type ActorRef, type ChannelDecision, type ChannelEvent, type CodeMilestone, type ConversationRef, type DecisionRisk, type JsonValue, type OrgId, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { orgChannelBindingKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -11,7 +12,7 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import {
-  bindChannelSpace, channelThreadHandler, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
+  bindChannelSpace, unbindChannelSpace, channelThreadHandler, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
   type ChannelCompanyOf, type ChannelMemberRule, type ChannelWork,
 } from "../../packages/broker/src/core/channel/index.js";
 import { createDocumentMilestones } from "../../packages/broker/src/core/milestones/milestones.js";
@@ -62,6 +63,7 @@ interface WorldOptions {
   leavesOut?: () => Promise<boolean>;
   /** The thread's chat takes the task action registry's presses and the host serves it: the plan card is the registry's. */
   registry?: boolean;
+  log?: (event: string, fields: Record<string, unknown>) => void;
 }
 
 async function world(options: WorldOptions = {}) {
@@ -95,6 +97,7 @@ async function world(options: WorldOptions = {}) {
     ...(options.milestones === undefined ? {} : { milestones: options.milestones }), ...(options.taskUrl === false ? {} : { taskUrl: () => PAGE }), footer: "Open it with `rovara open`.",
     ...(options.withGate === false ? {} : { plan: { gate } }), ...(options.leavesOut === undefined ? {} : { leavesOut: options.leavesOut }),
     ...(options.registry === true ? { taskActions: { plan: true } } : {}),
+    ...(options.log === undefined ? {} : { log: options.log }),
   });
   return { store, adapter, deliveries, risk, gate, sink, handler, deps };
 }
@@ -584,6 +587,57 @@ describe("done while milestone lines are muted", () => {
     await handler.on(milestone("merged"));
     expect(closeout).toHaveBeenCalledTimes(1);
     expect(closeout).toHaveBeenCalledWith(TASK, expect.anything());
+    expect(w.deliveries).toEqual([]);
+  });
+});
+
+describe("a thread whose channel link is paused or removed is told nothing", () => {
+  const spaceRef = { channel: "examplechat", tenant: "team1", space: "room1" };
+  const pause = async (w: Awaited<ReturnType<typeof world>>) => { await w.store.put({ item: { ...(await w.store.get(orgChannelBindingKey(ORG, spaceRef)))!, pausedAt: "2026-11-12T10:00:00.000Z", pausedReason: "became_shared" } }); };
+
+  it("sends while the link serves (the control)", async () => {
+    const w = await world();
+    await w.handler.on(milestone("plan_ready"));
+    expect(ofType(w.deliveries, "approval_request")).toHaveLength(1);
+  });
+
+  it("sends nothing into a paused link (card, milestone lines, and the closing line), and says why only in the log", async () => {
+    const logs: Array<[string, Record<string, unknown>]> = [];
+    const w = await world({ log: (event, fields) => logs.push([event, fields]) });
+    await pause(w);
+    await w.handler.on(milestone("plan_ready"));
+    await w.handler.on(milestone("pr_ready"));
+    await w.handler.on(milestone("closed"));
+    expect(w.deliveries).toEqual([]);
+    expect(logs).toContainEqual(["channel_thread.link_held", { channel: "examplechat", reason: "paused" }]);
+  });
+
+  it("sends nothing into a channel that is no longer linked", async () => {
+    const logs: Array<[string, Record<string, unknown>]> = [];
+    const w = await world({ log: (event, fields) => logs.push([event, fields]) });
+    expect(await unbindChannelSpace(w.deps, spaceRef)).toBe(true);
+    await w.handler.on(milestone("plan_ready"));
+    expect(w.deliveries).toEqual([]);
+    expect(logs).toContainEqual(["channel_thread.link_held", { channel: "examplechat", reason: "unlinked" }]);
+  });
+
+  it("sends again once the link is confirmed (the pause is gone)", async () => {
+    const w = await world();
+    await pause(w);
+    await w.handler.on(milestone("plan_ready"));
+    expect(w.deliveries).toEqual([]);
+    const row = { ...(await w.store.get(orgChannelBindingKey(ORG, spaceRef)))! } as Record<string, unknown>;
+    delete row["pausedAt"]; delete row["pausedReason"];
+    await w.store.put({ item: row as never });
+    await w.handler.on(milestone("plan_ready"));
+    expect(ofType(w.deliveries, "approval_request")).toHaveLength(1);
+  });
+
+  it("a link that cannot be read throws, so the notice is tried again (never read as unlinked)", async () => {
+    const w = await world();
+    const get = w.store.get.bind(w.store);
+    w.store.get = (async (key: { pk: string; sk: string }) => { if (key.pk === orgChannelBindingKey(ORG, spaceRef).pk) throw new Error("table unavailable"); return get(key); });
+    await expect(w.handler.on(milestone("plan_ready"))).rejects.toThrow("table unavailable");
     expect(w.deliveries).toEqual([]);
   });
 });
