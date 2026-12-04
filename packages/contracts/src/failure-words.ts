@@ -4,6 +4,8 @@
 // (`RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step`). A person reads neither. This file holds the plain sentences, and the readers that still understand the stored
 // phrase from before, so a task that was already blocked keeps its actions and reads in the new words (no data migration). Codes and call details stay in the admin and technical fields.
 
+import { AgentXErrorCodeSchema } from "./errors.js";
+
 /** The steps whose end is recorded as a block reason, by the name the engine always stored. */
 export type StepEndStep = "planning" | "implementation" | "verification retry" | "independent review" | "PR feedback review";
 /** How a step ended without finishing, by the word the engine always stored. */
@@ -67,8 +69,14 @@ export function operationEndedWords(kind: string, status: string): string {
   return `${OPERATION_NAMES[kind] ?? "The step"} ${STATUS_VERBS[statusOf(status)]}.`;
 }
 
-/** An error code (`RUNTIME_UNAVAILABLE`, `NOT_FOUND`) written in front of a text, as an error's message carries it. */
-const LEADING_CODE = /^[A-Z][A-Z0-9_]{2,}: /u;
+/** The shape of an error code written in front of a text, as an error's message carries it (`RUNTIME_UNAVAILABLE: `, `FORBIDDEN: `). */
+const LEADING_CODE_SHAPE = /^([A-Z][A-Z0-9_]{2,}): /u;
+const ERROR_CODES: ReadonlySet<string> = new Set(AgentXErrorCodeSchema.options);
+/** A leading code is dropped only when it is one of the engine's (a listed code, or one with an underscore in it): a worker's own capitalised word (`FAILED: 3 tests`, `ERROR: no space left`) says something and stays. */
+const withoutLeadingCode = (text: string): string => {
+  const code = LEADING_CODE_SHAPE.exec(text);
+  return code !== null && (code[1]!.includes("_") || ERROR_CODES.has(code[1]!)) ? text.slice(code[0].length) : text;
+};
 /** A code with an underscore in the middle of a text (`Rovara stopped while planning: RUNTIME_UNAVAILABLE: ...`). */
 const EMBEDDED_CODE = /(?<=: )[A-Z][A-Z0-9]*_[A-Z0-9_]+: /gu;
 
@@ -94,7 +102,7 @@ const nextWords = (next: string): string => (next.trim() === "retry the step" ? 
  * not one of them. The call's class, signal, request id and attempt are left to the admin record, which keeps the original text.
  */
 export function modelFailureWords(text: string, step?: StepEndStep): string | undefined {
-  const withoutCode = text.replace(LEADING_CODE, "");
+  const withoutCode = withoutLeadingCode(text);
   const subject = step === undefined ? "The step" : `The ${STEP_NAMES[step]} step`;
   const call = MODEL_CALL_FAILED.exec(withoutCode);
   if (call !== null) return `${subject} stopped: the AI model call didn't go through. ${nextWords(call[1]!)}`;
@@ -113,7 +121,7 @@ export function customerErrorWords(text: string, step?: StepEndStep): string {
   const stopped = STOPPED_WHILE.exec(text);
   const inside = stopped === null ? undefined : modelFailureWords(stopped[2]!, stopped[1] === "planning" ? "planning" : undefined);
   if (inside !== undefined) return inside;
-  const withoutCode = text.replace(LEADING_CODE, "").replace(EMBEDDED_CODE, "");
+  const withoutCode = withoutLeadingCode(text).replace(EMBEDDED_CODE, "");
   if (withoutCode === text) return text;
   return /^[a-z]/u.test(withoutCode) ? sentence(withoutCode) : withoutCode;
 }

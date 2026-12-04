@@ -44,7 +44,9 @@ describe("the sentences", () => {
     expect(customerErrorWords("RUNTIME_UNAVAILABLE: workspace compute was lost during the run")).toBe("Workspace compute was lost during the run.");
     expect(customerErrorWords("Rovara stopped while planning: MODEL_NOT_ALLOWED: The selected model is unavailable.")).toBe("Rovara stopped while planning: The selected model is unavailable.");
     // Nothing else is touched: no code and no model phrase comes back as it was.
-    for (const text of ["the checks couldn't run", "Note: this one has a colon", "HTTP 500 from the code host", "The build step failed."]) expect(customerErrorWords(text)).toBe(text);
+    // A listed engine code goes, with or without an underscore; a worker's own capitalised word is its message and stays.
+    expect(customerErrorWords("FORBIDDEN: only the owner may stop it")).toBe("Only the owner may stop it.");
+    for (const text of ["FAILED: 3 tests broke", "ERROR: no space left on device", "the checks couldn't run", "Note: this one has a colon", "HTTP 500 from the code host", "The build step failed."]) expect(customerErrorWords(text)).toBe(text);
   });
 });
 
