@@ -9,6 +9,7 @@ import { taskKey } from "../task-flow/keys.js";
 import type { CodeMilestones } from "../merge/seams.js";
 import { sessionBindingsOf } from "../sessions/bindings.js";
 import type { SessionChange } from "../sessions/summary.js";
+import { LIMIT_CHANGED_PLAIN, queueStoppedWithoutAmounts } from "../task-flow/task-queue-read.js";
 
 export interface MomentTable {
   store: Pick<DocumentStore, "get" | "getMany" | "transact">;
@@ -55,12 +56,24 @@ export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: 
 
 /** The words a ticket hears of a task that waits in its person's queue (the update handler writes these exact sentences for a `started` milestone that carries one; any other text is the ordinary started line). */
 export const TICKET_QUEUED_WORDS = "Queued: starts when one of your tasks finishes.";
-export const TICKET_QUEUE_STOPPED_PREFIX = "Your queued task didn't start";
+export const TICKET_QUEUE_STOPPED_PREFIX = "Didn't start";
+/** The closing line of a "didn't start" post: the amounts and the rest are on the task's page, for the people who may see them. */
+export const QUEUE_STOPPED_OPEN_TASK = "Open the task to see details.";
 /** Code's reason a queued task was stopped, as a line may carry it: no control characters or markup, one space between words, at most 300 characters, no closing full stop. Undefined when nothing is left. */
 export function cleanQueueReason(reason: string | undefined): string | undefined {
   if (reason === undefined) return undefined;
   const clean = Array.from(reason.replace(/[\p{Cc}\p{Cf}<>@[\]`*_~#|!]/gu, " ").replace(/\s+/gu, " ").trim()).slice(0, 300).join("").replace(/[.\s]+$/u, "");
   return clean === "" ? undefined : clean;
+}
+
+/**
+ * The words a shared place (a chat thread, a ticket) is told when a queued task did not start. Everyone in that place reads it, including people who may not see money, so it never carries an amount: the known limit
+ * sentence is told without its two amounts, any other reason with an amount says only that a limit changed. The amounts stay on the task's page, for the viewers who may see them.
+ */
+export function queueStoppedSharedWords(reason: string | undefined): string {
+  const plain = reason === undefined ? undefined : cleanQueueReason(queueStoppedWithoutAmounts(reason));
+  const safe = plain !== undefined && /\$/u.test(plain) ? LIMIT_CHANGED_PLAIN : plain;
+  return `${TICKET_QUEUE_STOPPED_PREFIX}${safe === undefined ? "" : `: ${safe}`}. ${QUEUE_STOPPED_OPEN_TASK}`;
 }
 
 /**
@@ -71,7 +84,7 @@ export async function noteTicketQueueEnded(table: MomentTable, input: { orgId: O
   try {
     if (!await followsTicket(table, input.orgId, input.sessionId)) return;
     if (input.kind === "started") await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 2, text: "Rovara started work from the ticket." });
-    else await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 3, text: `${TICKET_QUEUE_STOPPED_PREFIX}${cleanQueueReason(input.reason) === undefined ? "" : `: ${cleanQueueReason(input.reason)!}`}. Nothing was spent.` });
+    else await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 3, text: queueStoppedSharedWords(input.reason) });
   } catch (error) {
     log(table, "ticket_update.queue_end_not_noted", { taskId: input.taskId, kind: input.kind, error: errorName(error) });
   }

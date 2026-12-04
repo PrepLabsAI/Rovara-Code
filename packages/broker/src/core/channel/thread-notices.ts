@@ -30,7 +30,7 @@ import { taskKey } from "../task-flow/keys.js";
 import { readPlanFeature } from "../report/plan-feature.js";
 import { taskSessionId } from "../sessions/create.js";
 import { inertTicketTitle } from "../ticket-updates/handler.js";
-import { cleanQueueReason } from "../ticket-updates/moments.js";
+import { queueStoppedSharedWords } from "../ticket-updates/moments.js";
 import { setupBrokenTaskWords, setupEvidenceOf, setupBrokenWarningMessage, setupTrustLineOf } from "../setup-agent/recheck-rows.js";
 import { postApprovalCard } from "./cards.js";
 import type { OfferCapabilities } from "../task-actions/offers.js";
@@ -356,9 +356,9 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
   };
 }
 
-/** What a thread is told when its task left the queue: it started, or it was stopped at the re-check (fixed words; the reason is Code's own, cleaned of markup and kept short). */
+/** What a thread is told when its task left the queue: it started, or it was stopped at the re-check (fixed words; the reason is Code's own, cleaned of markup and kept short, and never carries an amount: everyone in the thread reads it). */
 export const QUEUE_STARTED_THREAD_WORDS = "Your queued task has started.";
-export const queueStoppedThreadWords = (reason: string | undefined): string => `Your queued task didn't start${reason === undefined ? "" : `: ${reason}`}. Nothing was spent.`;
+export const queueStoppedThreadWords = (reason: string | undefined): string => queueStoppedSharedWords(reason);
 
 /**
  * The notice for a task that waited in its person's queue and then started, or was stopped instead of started (`TaskFlowDeps.queueNotice`). It goes to the task's own thread only, through the same checks as every other thread
@@ -376,7 +376,7 @@ export function queueThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "regist
     const adapter = await reach(orgId, thread);
     if (adapter === undefined) return;
     const link = deps.taskUrl?.(taskId, { sessionId, project: event.task.project });
-    const words = event.kind === "started" ? QUEUE_STARTED_THREAD_WORDS : queueStoppedThreadWords(cleanQueueReason(event.reason));
+    const words = event.kind === "started" ? QUEUE_STARTED_THREAD_WORDS : queueStoppedThreadWords(event.reason);
     const text = `${words} "${inertTicketTitle(event.task.title)}"${link === undefined ? "" : `\n${link}`}`;
     const key = `queue_${event.kind}`;
     await send(orgId, sessionId, key, () => adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text } }));
