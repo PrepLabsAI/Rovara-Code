@@ -21,6 +21,7 @@ export * from "./developer.js";
 export * from "./developer-tasks-node.js";
 export * from "./task-workflow-node.js";
 export * from "./task-workflow-revise.js";
+export * from "./failure-words.js";
 export * from "./task-workflow-design-review.js";
 export * from "./task-flow-tier.js";
 export * from "./design-review-state.js";

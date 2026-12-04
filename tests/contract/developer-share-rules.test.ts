@@ -41,16 +41,16 @@ describe("the thread's texts (FR-032, C8)", () => {
 
   it("says a failed or cancelled pull request as the pull request, not as the task ending (final review M4)", () => {
     expect(endedReply({ kind: "publish", status: "FAILED", failure: { category: "publication_failed", message: "push rejected" } }))
-      .toBe("The pull request could not be opened (FAILED, publication_failed): push rejected");
+      .toBe("The pull request could not be opened: push rejected.");
     expect(endedReply({ kind: "publish", status: "INTERRUPTED", failure: { category: "interrupted", message: "the worker stopped" } }))
-      .toBe("The pull request could not be opened (INTERRUPTED, interrupted): the worker stopped");
+      .toBe("The pull request could not be opened: the worker stopped.");
     expect(endedReply({ kind: "publish", status: "CANCELLED" })).toBe("The pull request was cancelled before it opened.");
     // A task operation still reads as the task.
-    expect(endedReply({ kind: "task", status: "CANCELLED" })).toBe("The task ended CANCELLED.");
+    expect(endedReply({ kind: "task", status: "CANCELLED" })).toBe("The task was cancelled.");
   });
 
   it("keeps a summary full of & within 1,500 characters after escaping (F21)", () => {
-    const head = "The task ended SUCCEEDED.";
+    const head = "The task finished.";
     const text = endedReply({ status: "SUCCEEDED", summary: "&".repeat(1_500) });
     expect(text.startsWith(`${head}\n>`)).toBe(true);
     const summary = text.slice(head.length + 2);
@@ -60,7 +60,7 @@ describe("the thread's texts (FR-032, C8)", () => {
   });
 
   it("keeps a many-line quoted summary, every > counted, within 1,500 characters", () => {
-    const head = "The task ended SUCCEEDED.";
+    const head = "The task finished.";
     const text = endedReply({ status: "SUCCEEDED", summary: Array.from({ length: 700 }, () => "a").join("\n") });
     const summary = text.slice(head.length + 1);
     expect(summary.startsWith(">a\n>a")).toBe(true);

@@ -64,7 +64,7 @@ describe("the block reason is redacted when it is written", () => {
     const { h } = await seedPlain({ first: "FAILED" });
     const operation = (await operationsOf(h))[0]!;
     await h.store.update({ key: taskKey(TASK_ID), ops: [change.set("workflow", toDocument(blockedReview({ stage: "PLAN", state: "RUNNING", blockReason: undefined })))] });
-    const error = `MODEL_NOT_ALLOWED: The selected model is unavailable. ${"y".repeat(600)}`;
+    const error = `The selected model is unavailable. ${"y".repeat(600)}`;
     await onOperationEnded(h.deps, { ...operation, workflowMode: "PLAN", workflowRevision: 6 }, { status: "FAILED", error });
     expect((await taskOf(h)).workflow?.blockReason).toBe(`Rovara stopped while planning: ${error}`.slice(0, 500));
   });

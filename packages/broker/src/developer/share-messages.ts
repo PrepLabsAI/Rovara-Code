@@ -1,6 +1,6 @@
 // Spec 025 FR-032, C8: what the notifier posts in a shared thread. Every value from a record is
 // escaped; free text from the worker is redacted and capped first. No em dashes.
-import { DEVELOPER_SHARE_SUMMARY_MAX, redactAndCap, redactText } from "@agentx/contracts";
+import { DEVELOPER_SHARE_SUMMARY_MAX, customerErrorWords, operationEndedWords, redactAndCap, redactText, rovaraWords } from "@agentx/contracts";
 import { escapeSlack, fitEscaped } from "../aws/slack-details-view.js";
 
 export interface StartMessageInput {
@@ -93,16 +93,25 @@ function endOf(line: string, limit: number): string {
   return `>...${end}`;
 }
 
+/** A text as the end of a sentence: one full stop (or `!` or `?`) at the end, never doubled. */
+const closed = (text: string): string => (/[.!?\u2026]["'\u2019\u201d)\]]*$/u.test(text) ? text : `${text}.`);
+
+/** How a task that finished or stopped is said in the thread: plain sentences, no status word in capitals and no category code. A stored engine phrase (`implementation operation ended failed`) reads as its present sentence. */
 export function endedReply(input: { kind?: string; status: string; failure?: { category: string; message: string } | undefined; summary?: string | undefined }): string {
+  // The worker's text: an old stored engine phrase reads as its sentence, a leading error code and the model monitor's phrase are plain words.
+  const reason = input.failure === undefined ? undefined : clean(customerErrorWords(rovaraWords(input.failure.message)), 300);
   // Final review M4: a pull request's outcome is the pull request's, not the task's.
   if (input.kind === "publish" && input.status !== "SUCCEEDED") {
-    return input.failure === undefined
+    return reason === undefined
       ? "The pull request was cancelled before it opened."
-      : `The pull request could not be opened (${input.status}, ${input.failure.category}): ${clean(input.failure.message, 300)}`;
+      : `The pull request could not be opened: ${closed(reason)}`;
   }
-  const head = input.failure === undefined
-    ? `The task ended ${input.status}.`
-    : `The task ended ${input.status} (${input.failure.category}): ${clean(input.failure.message, 300)}`;
+  const head = input.status === "SUCCEEDED" ? "The task finished."
+    : input.status === "CANCELLED" && reason === undefined ? "The task was cancelled."
+      : reason === undefined ? operationEndedWords("task", input.status)
+        // A reason that is already a sentence about the step ("The build step failed.", "The build step stopped: ...") says it all; any other reason follows what happened to the task.
+        : reason === operationEndedWords("task", input.status) || /^The (?:[\w ]+ )?step\b/u.test(reason) ? closed(reason)
+          : `${operationEndedWords("task", input.status).slice(0, -1)}: ${closed(reason)}`;
   if (input.summary === undefined || input.summary.trim() === "") return head;
   // Summary lines are quoted, so the worker's text reads as the worker's; the quoted block fits the limit.
   return `${head}\n${fitRedacted(input.summary.trim(), DEVELOPER_SHARE_SUMMARY_MAX, true)}`;

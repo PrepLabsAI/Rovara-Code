@@ -14,6 +14,7 @@ import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
+import { customerErrorWords, readStepEnd, stepEndedWords } from "./failure-words.js";
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -155,7 +156,10 @@ export const isPlanUnreadableBlockReason = (reason: string | undefined): boolean
 export function rovaraWords(text: string): string;
 export function rovaraWords(text: string | undefined): string | undefined;
 export function rovaraWords(text: string | undefined): string | undefined {
-  return text?.replaceAll("AgentX", "Rovara");
+  const now = text?.replaceAll("AgentX", "Rovara");
+  // A step's end stored as the engine phrase (`implementation operation ended failed`) reads as the present sentence (`The build step failed.`), so a reader that compares this finds one wording.
+  const ended = readStepEnd(now);
+  return ended === undefined ? now : stepEndedWords(ended.step, ended.status);
 }
 
 /**
@@ -164,7 +168,8 @@ export function rovaraWords(text: string | undefined): string | undefined {
  * back unchanged, and a full stop is never doubled. Quotes or brackets closing a sentence (`... "x".`, `... (x).`) count as its end.
  */
 export function blockReasonSentence(reason: string): string {
-  const text = reason.trim();
+  // Shown to a person: an error code written in front of the words, and the model monitor's phrases, read as plain sentences (a reason stored before this reads the same way).
+  const text = customerErrorWords(rovaraWords(reason.trim())).trim();
   if (text === "") return "";
   const first = Array.from(text)[0]!;
   const capitalised = `${first.toLocaleUpperCase("en-US")}${text.slice(first.length)}`;

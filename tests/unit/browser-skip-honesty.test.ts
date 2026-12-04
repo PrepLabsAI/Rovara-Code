@@ -100,13 +100,13 @@ describe("round admission: the live selection of an approved application round",
 
 describe("the task's block reason when the dispatch ended the checks for want of a browser runner", () => {
   const workflow = WorkflowSnapshotSchema.parse(createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId: "a".repeat(64), now: "2026-11-01T12:00:00.000Z" }));
-  it("keeps the words (behind the runtime prefix, so the owner's actions stay as they were) instead of 'verification retry operation ended failed'", () => {
+  it("keeps the words (behind the runtime prefix, so the owner's actions stay as they were) instead of 'The checks step failed.'", () => {
     const reason = blockReasonOfFailedRun("CHECKS", { status: "FAILED", error: WORKER_NOT_RUN }, workflow);
     expect(reason).toBe(`${WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX}${WORKER_NOT_RUN}`);
     expect(reason.length).toBeLessThanOrEqual(500);
   });
   it("leaves every other failed run as it was", () => {
-    expect(blockReasonOfFailedRun("CHECKS", { status: "FAILED", error: TOO_OLD }, workflow)).toBe("verification retry operation ended failed");
+    expect(blockReasonOfFailedRun("CHECKS", { status: "FAILED", error: TOO_OLD }, workflow)).toBe("The checks step failed.");
   });
 });
 

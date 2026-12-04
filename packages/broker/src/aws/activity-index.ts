@@ -13,6 +13,7 @@ import {
   OrgIdSchema,
   failureIndexKey,
   indexExpiresAt,
+  operationEndedWords,
   redactAndCap,
   usageIndexKey,
   type AdminRequester,
@@ -150,7 +151,7 @@ async function failureItem(store: IndexStore, next: Record<string, unknown>): Pr
     operationId: String(next.id), workspaceId, project: context.project, origin: context.origin,
     requester: requesterOf(next.requestedBy, context.developerName),
     kind, status, category: failureCategory(kind, status, error),
-    error: redactAndCap(error ?? `the ${kind} operation ended ${status}`, ADMIN_ERROR_TEXT_MAX).text,
+    error: redactAndCap(error ?? operationEndedWords(kind, status), ADMIN_ERROR_TEXT_MAX).text,
     endedAt, ...link(context),
   };
   // The admin failures route parses items with this schema; one it would skip is not written.
