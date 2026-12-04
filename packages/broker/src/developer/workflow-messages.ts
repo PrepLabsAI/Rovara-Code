@@ -171,8 +171,8 @@ function planUnreadableText(context: WorkflowMessageContext): string {
   const name = workflowDocumentName(context.workflow);
   const category = context.planUnreadableCategory;
   const again = context.planUnreadableAutoRetried === true ? " Rovara tried once more by itself and got the same problem." : "";
-  if (category === undefined) return `AgentX couldn't read the ${name} it wrote.${again}`;
-  return `AgentX couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
+  if (category === undefined) return `Rovara couldn't read the ${name} it wrote.${again}`;
+  return `Rovara couldn't read the ${name} it wrote: ${PLAN_UNREADABLE_SENTENCES[category]}.${again} Choose Retry planning (it gets the problems found), or Close.`;
 }
 
 /** A review-only task's blocked verification, without advice to rerun checks it does not have. */

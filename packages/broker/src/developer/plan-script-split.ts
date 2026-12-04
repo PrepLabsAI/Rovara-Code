@@ -20,12 +20,16 @@ const PAIRS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 function closes(text: string, language: Language): boolean {
   const stack: string[] = [];
   let open: string | undefined;
+  let inClass = false;
   let previous = "";
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index]!;
     if (open !== undefined) {
       if (char === "\\") index += 1;
-      else if (char === open) { open = undefined; previous = char; }
+      // In a regular expression a `/` inside a character class (`/[/]/`) does not end it.
+      else if (open === "/" && char === "[") inClass = true;
+      else if (open === "/" && char === "]") inClass = false;
+      else if (char === open && !(open === "/" && inClass)) { open = undefined; inClass = false; previous = char; }
       continue;
     }
     if (DELIMITERS[language].includes(char)) { open = char; continue; }
