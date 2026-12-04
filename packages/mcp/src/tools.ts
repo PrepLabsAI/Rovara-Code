@@ -22,7 +22,8 @@ import { WIKI_TOOLS } from "./wiki-tools.js";
 import { waitForTask } from "./wait.js";
 
 /** Why a step is blocked, as a sentence (the one formatter, so a reason stored in lower case reads right); `fallback` says it when no reason was stored. */
-const blockedBecause = (reason: string | undefined, fallback: string): string => blockReasonSentence(redactBlockReason(reason ?? fallback, 500));
+// The stored reason may keep the old product name (WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE); people read it in Rovara words.
+const blockedBecause = (reason: string | undefined, fallback: string): string => blockReasonSentence(redactBlockReason(rovaraWords(reason ?? fallback), 500));
 
 export interface ToolContext {
   client: ControlPlaneClient;
@@ -247,7 +248,7 @@ function taskOutput(shown: DeveloperTaskClientView, timedOut?: boolean): Record<
         stage: task.workflow.stage, state: task.workflow.state, revision: task.workflow.revision,
         path: task.workflow.path,
         ...(task.workflow.reviewPhase === undefined ? {} : { review_phase: task.workflow.reviewPhase }),
-        ...(task.workflow.blockReason === undefined ? {} : { block_reason: redactBlockReason(task.workflow.blockReason, 500) }),
+        ...(task.workflow.blockReason === undefined ? {} : { block_reason: redactBlockReason(rovaraWords(task.workflow.blockReason), 500) }),
         ...(task.workflow.candidate === undefined ? {} : { candidate_digest: task.workflow.candidate.digest }),
         ...(blockingFindings.length === 0 ? {} : { blocking_findings: blockingFindings }),
         ...(task.workflow.verification === undefined ? {} : { verification: {
@@ -399,10 +400,10 @@ export function nextFor(shown: DeveloperTaskClientView): string {
   }
   // Plan 6 Task 17: Rovara could not keep the branch up to date (it still conflicts after its tries, or the base changed CI workflow files, which it can't push): a person updates the branch on GitHub.
   if (task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" && (isBranchConflictAskReason(task.workflow.blockReason) || isBranchSyncGiveUpReason(task.workflow.blockReason))) {
-    return `${blockReasonSentence(redactBlockReason(task.workflow.blockReason!, 500))} To let Rovara try once more, use agentx_retry_workflow with expected_revision ${task.workflow.revision}. Or update the branch on GitHub, or close the task.`;
+    return `${blockReasonSentence(redactBlockReason(rovaraWords(task.workflow.blockReason!), 500))} To let Rovara try once more, use agentx_retry_workflow with expected_revision ${task.workflow.revision}. Or update the branch on GitHub, or close the task.`;
   }
   if (task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" && isBranchSyncBlockReason(task.workflow.blockReason)) {
-    return `${blockReasonSentence(redactBlockReason(task.workflow.blockReason!, 500))} Rovara keeps watching the pull request for its merge; it does not change the branch again.`;
+    return `${blockReasonSentence(redactBlockReason(rovaraWords(task.workflow.blockReason!), 500))} Rovara keeps watching the pull request for its merge; it does not change the branch again.`;
   }
   if (task.workflow?.state === "BLOCKED") return `The workflow is blocked. ${blockedBecause(task.workflow.blockReason, "required evidence is missing")} Review it before continuing.`;
   // After the draft pull request opens, the task waits for its merge on GitHub; PR feedback is decided here or in Slack.

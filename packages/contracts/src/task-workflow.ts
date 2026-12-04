@@ -21,12 +21,21 @@ export const ActorIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const WORKFLOW_PLAN_MAX_BYTES = 32_768;
 
-/** Shown to the owner when AgentX gave up opening the draft pull request on its own; Retry opening the pull request starts it. */
 /** S2: every reason a step was not started because its owner may no longer have work started for them begins with these words (the broker's messages, and the one place the schema recognises them). */
 export const WORKFLOW_NOT_RUN_PREFIX = "Rovara didn't start";
 export const isStepNotRunReason = (reason: string | undefined): boolean => reason !== undefined && reason.startsWith(WORKFLOW_NOT_RUN_PREFIX);
 
-export const WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE = "Rovara couldn't open the pull request automatically. Use Retry opening the pull request to try again.";
+/**
+ * The block reason STORED when Rovara gave up opening the draft pull request on its own (Retry opening the pull request starts it again). It keeps the old product name on purpose: CLI and MCP builds
+ * from before the rename read the task view with the strict workflow schema, whose pull-request rule matches this exact sentence, so a task stored with the new wording would be unreadable to them.
+ * Nobody is shown this text as it is: every display reads `WORKFLOW_AUTO_PUBLISH_FAILED_WORDS` (or `rovaraWords` of the stored reason), and readers match it with `isAutoPublishFailedReason`.
+ * Store the Rovara wording (and drop this note) once CLI/MCP builds older than the release that carries this comment are no longer supported.
+ */
+export const WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE = "AgentX couldn't open the pull request automatically. Use Retry opening the pull request to try again.";
+/** The auto-publish block as people read it. */
+export const WORKFLOW_AUTO_PUBLISH_FAILED_WORDS = "Rovara couldn't open the pull request automatically. Use Retry opening the pull request to try again.";
+/** Whether a stored block reason is the auto-publish block, in either wording. */
+export const isAutoPublishFailedReason = (reason: string | undefined): boolean => reason !== undefined && reason.replaceAll("AgentX", "Rovara") === WORKFLOW_AUTO_PUBLISH_FAILED_WORDS;
 
 /**
  * Decision 70(c): the reason an automatic re-run of the checks after a merge of the base records. A decision with exactly this reason is a "base-merged" retry: it counts for its candidate (one per
@@ -1222,7 +1231,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
   // Ready, or blocked only because AgentX gave up opening the draft pull request on its own (the owner retries it), or
   // running only while a fix is pushed to the pull requests already open.
   if (workflow.stage === "PULL_REQUEST" && workflow.state !== "READY"
-    && !(workflow.state === "BLOCKED" && (rovaraWords(workflow.blockReason) === WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE || isStepNotRunReason(workflow.blockReason)))
+    && !(workflow.state === "BLOCKED" && (isAutoPublishFailedReason(workflow.blockReason) || isStepNotRunReason(workflow.blockReason)))
     && !(workflow.state === "RUNNING" && (workflow.pullRequests ?? []).length > 0)) {
     context.addIssue({ code: "custom", path: ["state"], message: "pull request stage must be ready" });
   }

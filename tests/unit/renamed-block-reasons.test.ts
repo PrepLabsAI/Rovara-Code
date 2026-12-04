@@ -3,13 +3,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ADMIN_CHANGE_UNEXPECTED_MESSAGE, CANDIDATE_CAPTURE_REASONS, CHANNEL_PRIVACY_NOT_SET_UP, CHANNEL_PRIVACY_NOT_SET_UP_STEP, SETUP_RUN_REFUSED_MESSAGES, WORKFLOW_AUTO_IMPLEMENT_FAILED_MESSAGE,
-  WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WorkflowSnapshotSchema, WorkflowSnapshotViewSchema, agentXError,
+  WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, blockWorkflow, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WorkflowSnapshotSchema, WorkflowSnapshotViewSchema, agentXError,
   autoFixDecision, candidateCaptureBlockReason, classifyBlockedWorkflow, createCandidateManifest, createWorkflowSnapshot, isCandidateCaptureBlockReason, rovaraWords, workflowApplicationRetryOffered,
   workflowBlockCode, workflowPublicationRetryable, workflowSendBackOffered, type WorkflowSnapshot,
 } from "../../packages/contracts/src/index.js";
 import { plainBlockReason, workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
 import { refusalOf } from "../../packages/broker/src/core/environment/run-state.js";
 import { APPLY_UNKNOWN_STEP, httpAdminClient, toolErrorFromResponse } from "../../packages/mcp/src/index.js";
+import { nextFor } from "../../packages/mcp/src/tools.js";
+import { attentionOf } from "../../packages/broker/src/core-host/app/attention.js";
 
 const stored = (sentence: string) => sentence.replaceAll("Rovara", "AgentX");
 
@@ -36,7 +38,8 @@ const RENAMED: ReadonlyArray<{ reason: string; stages: readonly string[] }> = [
   { reason: WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, stages: ["REVIEW"] },
   { reason: WORKFLOW_AUTO_IMPLEMENT_FAILED_MESSAGE, stages: ["IMPLEMENT"] },
   { reason: WORKFLOW_HISTORY_REWRITTEN_MESSAGE, stages: ["IMPLEMENT", "VERIFY", "REVIEW"] },
-  { reason: WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, stages: ["PULL_REQUEST"] },
+  // Stored in the old wording on purpose (see the constant); the new wording is read the same way.
+  { reason: WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, stages: ["PULL_REQUEST"] },
   ...Object.values(CANDIDATE_CAPTURE_REASONS).map((phrase) => ({ reason: candidateCaptureBlockReason(phrase), stages: ["IMPLEMENT", "VERIFY", "REVIEW"] })),
 ];
 
@@ -127,5 +130,38 @@ describe("fixed sentences across a deploy", () => {
       await expect(client.applyChange("33333333-3333-4333-8333-333333333333", { requestId: "44444444-4444-4444-8444-444444444444" } as never, "trace-1"), message)
         .rejects.toMatchObject({ code: "CONTROL_PLANE_UNAVAILABLE", nextStep: APPLY_UNKNOWN_STEP });
     }
+  });
+});
+
+describe("the auto-publish block keeps its old stored wording and is shown in Rovara words", () => {
+  const OLD = "AgentX couldn't open the pull request automatically. Use Retry opening the pull request to try again.";
+
+  it("a task newly blocked when the pull request did not open stores the exact sentence older CLI and MCP builds match", () => {
+    expect(WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE).toBe(OLD);
+    const ready = WorkflowSnapshotSchema.parse({ ...blocked("PULL_REQUEST", OLD), state: "READY", blockReason: undefined });
+    const stuck = blockWorkflow(ready, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now);
+    expect(stuck.stage).toBe("PULL_REQUEST");
+    expect(stuck.state).toBe("BLOCKED");
+    expect(stuck.blockReason).toBe(OLD);
+    expect(WorkflowSnapshotViewSchema.safeParse(stuck).success).toBe(true);
+    expect(workflowPublicationRetryable(stuck)).toBe(true);
+  });
+
+  it("every display of it says Rovara and never AgentX", async () => {
+    const stuck = blocked("PULL_REQUEST", WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE);
+    const message = workflowMessage({ taskId, workflow: stuck })!;
+    const view = { taskId, title: "t", project: "demo", status: "SUCCEEDED", workflow: stuck } as unknown as Parameters<typeof nextFor>[0];
+    const shown: Record<string, string> = {
+      plain: plainBlockReason(stuck.blockReason),
+      slack: message.text,
+      mcp: nextFor(view),
+      attention: ((await attentionOf({ store: {}, companyId: "org_test" } as never, { taskId, workflow: stuck } as never)).view.ask?.lines ?? []).join(" "),
+    };
+    for (const [where, text] of Object.entries(shown)) {
+      expect(text, where).toContain("Rovara couldn't open the pull request automatically");
+      expect(text, where).not.toContain("AgentX");
+    }
+    const buttons = message.blocks.filter((block) => block["type"] === "actions").flatMap((block) => (block["elements"] as Array<{ action_id: string }>).map((button) => button.action_id));
+    expect(buttons).toContain("agentx_workflow_retry_publish");
   });
 });
