@@ -24,8 +24,7 @@ export function workflowEnded(task: Pick<TaskRecord, "workflow">): boolean {
 
 /** Closes the finished tasks the person still holds a place for. Answers how many it closed. Best effort: a task that cannot be closed now is left for the next start or a person's Close. */
 export async function closeFinishedTasksOf(deps: TaskFlowDeps, charge: WorkspaceCharge): Promise<number> {
-  const marker = chargeMarkerKey(charge, "");
-  const page = await deps.store.query({ pk: marker.pk, sk: { op: "beginsWith", prefix: marker.sk }, limit: MARKERS_READ_MAX });
+  const page = await deps.store.query({ pk: chargeMarkerKey(charge, "").pk, sk: { op: "beginsWith", prefix: "TASK#" }, limit: MARKERS_READ_MAX });
   let closed = 0;
   for (const row of page.items) {
     if (closed >= FINISHED_SLOTS_MAX) break;
