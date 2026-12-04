@@ -35,11 +35,16 @@ const AWK_LAST_LINE = /^END\{exit \$0=="([^"\\]*)"\?0:1\}$/u;
 /** An awk argument that is a variable assignment (`x=1`) or an option is not a file name. */
 const isAwkFile = (arg: string): boolean => arg !== "" && !arg.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg);
 
+/** The text reads as it is: one line, no control or invisible character, and no space that is first, last or doubled. */
+const isPlainText = (text: string): boolean => oneLine(text) === text;
+
 /** `README.md ends with the line "..."` for exactly `awk 'END{exit $0=="<line>"?0:1}' <file>` (program and one file, nothing else); undefined for any other awk. */
 function awkLastLineLabel(executable: string, args: readonly string[]): string | undefined {
   if (executable !== "awk" || args.length !== 2) return undefined;
   const match = AWK_LAST_LINE.exec(args[0]!);
-  return match === null || !isAwkFile(args[1]!) ? undefined : `${cut(oneLine(args[1]!), 80)} ends with the line "${quotedText(match[1]!)}"`;
+  // Named only when the label can say exactly what the check compares: a line or file name that holds a control, invisible or doubled whitespace character would read differently from what awk gets (a tab as a space, a hidden character as nothing).
+  if (match === null || !isAwkFile(args[1]!) || !isPlainText(match[1]!) || !isPlainText(args[1]!)) return undefined;
+  return `${cut(args[1]!, 80)} ends with the line "${cut(match[1]!, PLAIN_CHECK_LABEL_TEXT_MAX)}"`;
 }
 
 const EXCLUDE_PATHSPEC = /^:(?:\((?:[^)]*,)?exclude(?:,[^)]*)?\)|[!^])./u;

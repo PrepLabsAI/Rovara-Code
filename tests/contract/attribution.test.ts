@@ -84,6 +84,8 @@ describe("Rovara's prefix on a commit subject (G1204-67)", () => {
     expect(withRovaraTitlePrefix("rovara:Append a line")).toBe("Rovara: Append a line");
     // Only the prefix itself: a word that merely starts with it, or the prefix later in the title, stays.
     expect(withRovaraTitlePrefix("Rovarahub fix")).toBe("Rovara: Rovarahub fix");
+    expect(withRovaraTitlePrefix("Rovara:")).toBe("Rovara:");
+    expect(withRovaraTitlePrefix(withRovaraTitlePrefix(""))).toBe(withRovaraTitlePrefix(""));
     expect(withRovaraTitlePrefix("Explain Rovara: the plan")).toBe("Rovara: Explain Rovara: the plan");
   });
   it("stays one line within the bound, and a title cannot start a paragraph", () => {

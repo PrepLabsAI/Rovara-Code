@@ -56,8 +56,6 @@ describe("plainCheckLabel", () => {
     expect(long.startsWith('README.md ends with the line "long long')).toBe(true);
     expect(long.endsWith('…"')).toBe(true);
     expect(Array.from(long).length).toBeLessThan(100);
-    expect(plainCheckLabel(awk("a\u202Eb\u200Dc"))).toBe('README.md ends with the line "abc"');
-    expect(plainCheckLabel(awk("a\tb\nc"))).toBe('README.md ends with the line "a b c"');
   });
 
   it("gives no plain name to any other awk, so it keeps its own command", () => {
@@ -78,6 +76,10 @@ describe("plainCheckLabel", () => {
     unnamed({ executable: "awk", args: ['END{exit $0=="a\\"b"?0:1}', "README.md"] }); // an escaped quote: the text is not what it reads like
     unnamed({ executable: "awk", args: ['END{exit $0=="a\\nb"?0:1}', "README.md"] }); // an awk escape
     unnamed({ executable: "awk", args: ['/x/{exit 0} END{exit 1}', "README.md"] });
+    // Text the label could not show as awk reads it: a tab, a line break, an invisible character, a doubled or edge space (a label that read "a b" for a check of "a<tab>b" would mislead), or such a file name.
+    for (const line of ["a\tb", "a\nb", "a\u202Eb\u200Dc", "a  b", " a", "a "]) unnamed({ executable: "awk", args: [`END{exit $0=="${line}"?0:1}`, "README.md"] });
+    unnamed({ executable: "awk", args: [program, "READ\nME.md"] });
+    unnamed({ executable: "awk", args: [program, "READ\u200BME.md"] });
   });
 
   it("has no plain name for any other command, so it keeps its own line", () => {

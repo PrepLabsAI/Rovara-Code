@@ -362,7 +362,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
 }
 
 /**
- * How many of the plan's "Not changing" items a check proves (`nc1`, `nc2`, ... count the entries from 1): checked by a passing check, or failed by a failing one. The table's rows are the plan's claims only, so these are counted
+ * How many of the plan's "Not changing" items a check proves (`nc1`, `nc2`, ... count the entries from 1): checked (every check that covers it passed), or failed (one that covers it failed). The table's rows are the plan's claims only, so these are counted
  * beside them and the description says both. Undefined when the plan lists none.
  */
 export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkResults">): NotChangingCounts | undefined {
@@ -378,7 +378,8 @@ export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkRe
   for (let index = 1; index <= total; index += 1) {
     const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(`nc${String(index)}`)).map(stateOf);
     if (states.includes("failed")) counts.failed += 1;
-    else if (states.includes("passed")) counts.checked += 1;
+    // Checked only when every check that covers it passed: one that did not run leaves the item unclaimed, as a claim with such a check is "partly tested".
+    else if (states.includes("passed") && !states.includes("not_checked")) counts.checked += 1;
   }
   return counts;
 }

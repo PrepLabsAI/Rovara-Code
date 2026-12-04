@@ -11,7 +11,7 @@ export interface ApprovedPlan {
   sha256: string;
   /** The plan's "Not changing" list (a structured plan only). */
   notChanging?: string[];
-  /** The structured plan itself, with its claims and the checks that prove them (none for a Markdown plan). */
+  /** The structured plan itself, with its claims and the checks that prove them (none for a Markdown plan, or a plan with no approval recorded for its digest). */
   structured?: PlanDocument;
   /** The existing tests the plan expects to change (a structured plan only; none when it lists none). */
   expectedTestChanges?: ExpectedTestChange[];
@@ -43,7 +43,9 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
   const loaded = await loadWorkflowDocument(textReaderOf(artifacts), plan, { answers });
   if (loaded === undefined) throw agentXError("WORKSPACE_NOT_READY", "the approved coding plan failed its digest check");
   return {
-    text: loaded.markdown, sha256: plan.sha256, ...(loaded.format === "structured" ? { notChanging: loaded.plan.notChanging, structured: loaded.plan } : {}),
+    text: loaded.markdown, sha256: plan.sha256, ...(loaded.format === "structured" ? { notChanging: loaded.plan.notChanging } : {}),
+    // The plan the Proof table lists is the one a person approved for exactly this digest, never a draft or a replan that arrived after (the claims and their checks are the approver's).
+    ...(loaded.format === "structured" && approval !== undefined ? { structured: loaded.plan } : {}),
     ...(loaded.format === "structured" && (loaded.plan.expectedTestChanges?.length ?? 0) > 0 ? { expectedTestChanges: loaded.plan.expectedTestChanges! } : {}),
     ...(loaded.format === "structured" && approval !== undefined && loaded.plan.setupChanges !== undefined && loaded.plan.setupChanges.length > 0 ? { setupChanges: loaded.plan.setupChanges } : {}),
   };

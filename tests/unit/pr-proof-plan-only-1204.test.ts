@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { canonicalPlanJson, type PlanDocument } from "@agentx/contracts";
 import { approvedCodingPlan, proofContextOf } from "../../packages/broker/src/core/build-step/plan-input.js";
+import { notChangingCounts } from "../../packages/broker/src/core/proof/proof-table.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 import { descriptionContextOf, descriptionInputsOf } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -22,9 +23,10 @@ const artifactOf = (document: PlanDocument) => {
   const artifact = { id: "11111111-1111-4111-8111-111111111111", type: "plan", version: 1, sha256, producer: "agentx-worker-untrusted", objectKey: "plans/p.json", createdAt: "2026-11-09T10:00:00.000Z", format: "structured" };
   return { artifact, reader: { get: async (key: string) => (key === "plans/p.json" ? new TextEncoder().encode(text) : undefined) } };
 };
-const approvedOf = async (document: PlanDocument) => {
+const approvalOf = (sha256: string) => ({ decision: "APPROVE", artifactDigest: sha256, source: "GATE" });
+const approvedOf = async (document: PlanDocument, approved = true) => {
   const { artifact, reader } = artifactOf(document);
-  return approvedCodingPlan(reader, { artifacts: [artifact], decisions: [] } as never);
+  return approvedCodingPlan(reader, { artifacts: [artifact], decisions: approved ? [approvalOf(artifact.sha256)] : [] } as never);
 };
 
 describe("the proof context of a task with no design review", () => {
@@ -33,6 +35,14 @@ describe("the proof context of a task with no design review", () => {
     const approved = await approvedOf(document);
     expect(approved.structured).toEqual(document);
     expect(proofContextOf(undefined, approved)).toEqual({ plan: document, planOnly: true });
+  });
+  it("is the plan a person approved for its digest: a plan with no approval for it (a draft or a replan that came later) is not listed", async () => {
+    const approved = await approvedOf(plan({ unit: ["1"] }), false);
+    expect(approved.structured).toBeUndefined();
+    expect(proofContextOf(undefined, approved)).toBeUndefined();
+    const { artifact, reader } = artifactOf(plan({ unit: ["1"] }));
+    const other = await approvedCodingPlan(reader, { artifacts: [artifact], decisions: [approvalOf("0".repeat(64)), { decision: "REQUEST_CHANGES", artifactDigest: artifact.sha256, source: "GATE" }] } as never);
+    expect(other.structured).toBeUndefined();
   });
   it("is the design review's context when there is one, and nothing when the plan is not structured or has no claims", async () => {
     const approved = await approvedOf(plan({ unit: ["1"] }));
@@ -82,6 +92,18 @@ describe("the description of a task whose proof context is the plan alone", () =
   });
 });
 
+describe("the Not changing items a check covers (never more than the checks showed)", () => {
+  const two = { ...plan({ a: ["nc1"], b: ["nc1"], c: ["nc2"] }), notChanging: ["One.", "Two.", "Three."] };
+  const result = (checkId: string, status: "PASS" | "FAILED", couldNotRun?: true) => ({ checkId, label: checkId, status, ...(couldNotRun === undefined ? {} : { couldNotRun }) });
+  it("counts an item checked only when every check that covers it passed", () => {
+    expect(notChangingCounts({ plan: two, checkResults: [result("a", "PASS"), result("b", "PASS"), result("c", "PASS")] })).toEqual({ total: 3, checked: 2, failed: 0 });
+    // b did not run, so item 1 is not claimed; c is missing, so item 2 is not claimed; item 3 has no check.
+    expect(notChangingCounts({ plan: two, checkResults: [result("a", "PASS"), result("b", "PASS", true)] })).toEqual({ total: 3, checked: 0, failed: 0 });
+    expect(notChangingCounts({ plan: two, checkResults: [result("a", "PASS"), result("b", "FAILED"), result("c", "PASS")] })).toEqual({ total: 3, checked: 1, failed: 1 });
+    expect(notChangingCounts({ plan: { ...two, notChanging: [] }, checkResults: [] })).toBeUndefined();
+  });
+});
+
 // The wiring: the description's inputs (and so the publish step, which reads the same plan) carry the plan-only context when the install has no design review.
 describe("the description's inputs for a task with no design review", () => {
   it("hold the approved plan's claims for the Proof table, and nothing when the plan is not structured", async () => {
@@ -89,7 +111,7 @@ describe("the description's inputs for a task with no design review", () => {
     const task = (await readTask(w.h.deps, TASK_ID))!;
     const document = plan({ unit: ["1"] });
     const { artifact, reader } = artifactOf(document);
-    const workflow = { ...task.workflow!, artifacts: [...task.workflow!.artifacts, artifact] } as typeof task.workflow & object;
+    const workflow = { ...task.workflow!, artifacts: [...task.workflow!.artifacts, artifact], decisions: [...task.workflow!.decisions, approvalOf(artifact.sha256)] } as unknown as typeof task.workflow & object;
     const deps = { ...w.h.deps, artifacts: reader, designReview: undefined } as unknown as typeof w.h.deps;
     const inputs = await descriptionInputsOf(deps, task, workflow, workflow.candidate!.digest);
     expect(inputs.proof).toEqual({ plan: document, planOnly: true });
