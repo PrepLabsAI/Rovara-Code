@@ -72,7 +72,7 @@ import { UNDERSTAND_SKIPS, afterUnderstand, restoredForPlanning, smallPlanRoute,
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
-import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
+import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
 import { setupAgentWireOf } from "../environment/run-state.js";
 import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
@@ -777,10 +777,12 @@ async function handleWorkflowStepFailure(
   const what = operation.workflowMode === "UNDERSTAND" ? "reading the request" : "planning";
   // The step stopped because the owner's live message asks for a change outside the approved plan: the owner decides (Retry plans again with that message), and each message says so on its row.
   const reapproval = isReapprovalStop(ended.error);
-  const detail = ended.error === undefined ? "" : `: ${ended.error}`;
+  const detail = ended.error === undefined ? "" : `: ${customerErrorWords(ended.error)}`;
   // A run that hit the task's limit before its plan was approved waits on the planning card: its words name the card, and the stop is typed so the task view can tell.
   const planning = reapproval ? undefined : await planningStopOf(deps, task, ended.stop);
-  const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : planning !== undefined ? stopWords(planning) : redactBlockReason(`Rovara stopped while ${what}${detail}`, 500);
+  // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
+  const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
+  const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : planning !== undefined ? stopWords(planning) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
   await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, planning);
   if (reapproval) await settleLiveSteerReapproval(liveSteerDeps(deps), task, ended.error);
 }

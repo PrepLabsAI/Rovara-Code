@@ -126,9 +126,9 @@ describe("what the broker puts on the task page", () => {
   });
   it("keeps today's generic words when the error names no cause", () => {
     for (const error of ["candidate repository api is not a readable Git worktree", "candidate repository api could not be safely committed", undefined]) {
-      expect(blockReasonOfFailedRun("IMPLEMENT", { status: "FAILED", error }, workflow)).toBe("implementation operation ended failed");
+      expect(blockReasonOfFailedRun("IMPLEMENT", { status: "FAILED", error }, workflow)).toBe("The build step failed.");
       expect(candidateCaptureBlockReasonIn(error)).toBeUndefined();
-      expect(runEndedReason("REVIEW", "FAILED", error)).toBe("independent review operation ended failed");
+      expect(runEndedReason("REVIEW", "FAILED", error)).toBe("The review step failed.");
     }
   });
 });
@@ -140,6 +140,7 @@ describe("where the reason travels on", () => {
       expect(plainBlockReason(reason)).toBe(reason);
     }
     expect(plainBlockReason("implementation operation ended failed")).toBe("The run stopped unexpectedly.");
+    expect(plainBlockReason("The build step failed.")).toBe("The run stopped unexpectedly.");
   });
   it("M1: free text that only starts like the reason is not passed on", () => {
     const lookalike = "Rovara couldn't capture the changed code because /srv/customer/secret.py was wrong. Retry, or close the task.";
@@ -149,8 +150,9 @@ describe("where the reason travels on", () => {
   it("M2: a run that was stopped keeps the stop's own words, whatever its error says", () => {
     const error = `candidate repository api could not be safely committed: ${CANDIDATE_CAPTURE_REASONS["index-lock"]}`;
     for (const status of ["INTERRUPTED", "CANCELLED"] as const) {
-      expect(runEndedReason("IMPLEMENT", status, error)).toBe(`implementation operation ended ${status.toLowerCase()}`);
-      expect(blockReasonOfFailedRun("IMPLEMENT", { status, error }, {} as never)).toBe(`implementation operation ended ${status.toLowerCase()}`);
+      const words = status === "INTERRUPTED" ? "The build step was stopped." : "The build step was cancelled.";
+      expect(runEndedReason("IMPLEMENT", status, error)).toBe(words);
+      expect(blockReasonOfFailedRun("IMPLEMENT", { status, error }, {} as never)).toBe(words);
     }
     expect(WORKFLOW_CODING_STOPPED_REASONS).toContain(runEndedReason("IMPLEMENT", "INTERRUPTED", error));
     expect(plainBlockReason(runEndedReason("IMPLEMENT", "INTERRUPTED", error))).toBe("Coding was stopped before it finished. Choose Retry to run it again.");

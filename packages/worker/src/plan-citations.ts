@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { runFileOp } from "./sandbox-file-ops.js";
-import { PLAN_DOCUMENT_INFO_STRING, lastFencedBlock, replaceLastFencedBlock, type PlanClaim, type PlanDocument } from "@agentx/contracts";
+import { lastPlanBlock, replaceLastPlanBlock, type PlanClaim, type PlanDocument } from "@agentx/contracts";
 
 /** A cited file is read whole only up to this size; a larger one is only counted, so its anchors are not checked. */
 export const CITED_FILE_MAX_BYTES = 2 * 1024 * 1024;
@@ -201,7 +201,7 @@ export function sameCitedRanges(a: PlanDocument, b: PlanDocument): boolean {
  * rebuilt from the parsed plan, so a coding plan's checks stay as the planner wrote them.
  */
 export function withCorrectedRanges(answer: string, corrected: PlanDocument): string {
-  const block = lastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING);
+  const block = lastPlanBlock(answer);
   if (typeof block !== "string") return answer;
   let raw: unknown;
   try {
@@ -227,5 +227,5 @@ export function withCorrectedRanges(answer: string, corrected: PlanDocument): st
   };
   if (typeof raw !== "object" || raw === null) return answer;
   apply((raw as { claims?: unknown }).claims, corrected.claims);
-  return replaceLastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING, JSON.stringify(raw, null, 2));
+  return replaceLastPlanBlock(answer, JSON.stringify(raw, null, 2));
 }

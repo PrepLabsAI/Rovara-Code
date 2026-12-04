@@ -2,7 +2,7 @@
 // and audit records. No I/O; aws/developer-tasks.ts and the broker's result hook call these.
 import type { StoredSecondOpinion } from "../core/second-review/store.js";
 import { createHash } from "node:crypto";
-import { inertName, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome, type PlanUnreadableCategory } from "@agentx/contracts";
+import { inertName, customerErrorWords, operationEndedWords, type StepEndStep, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type MachineReason, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome, type PlanUnreadableCategory } from "@agentx/contracts";
 import { isHeartbeat, modelCallView } from "./model-call-view.js";
 import type { ShareDecision } from "./share.js";
 import type { PlanGroundingHold, PlanSelfCheckState } from "./plan-self-check.js";
@@ -277,13 +277,21 @@ const COMPUTE_LOST = /^RUNTIME_UNAVAILABLE: workspace compute was lost\b/;
 /** #154: a setup that never finished cannot be continued, so "retry the request" is wrong there. */
 export const COMPUTE_LOST_DURING_SETUP = "workspace compute was lost during setup; close this task and start a new one";
 
-function failureOf(kind: string, status: string, error: string | undefined): DeveloperTaskFailure {
+/** The step a task operation ran, by its workflow mode, when the failure should name it (`The build step stopped: ...`). */
+const STEP_OF_MODE: Readonly<Record<string, StepEndStep>> = { PLAN: "planning", IMPLEMENT: "implementation", CHECKS: "verification retry", REVIEW: "independent review" };
+
+/**
+ * The failure a person reads. Its message is plain words: an error code written in front of the engine's text, and the model monitor's phrases, are left out (`customerErrorWords`); the stored error keeps
+ * them, and `failureCategory` reads that, not this message. An operation that ended with no error says so in a sentence (`operationEndedWords`).
+ */
+function failureOf(kind: string, status: string, error: string | undefined, workflowMode?: string): DeveloperTaskFailure {
   const category = failureCategory(kind, status, error);
+  const said = (text: string | undefined): string => text === undefined ? operationEndedWords(kind, status) : customerErrorWords(text, workflowMode === undefined ? undefined : STEP_OF_MODE[workflowMode]);
   if (kind !== "prepare") {
     // redactAndCap redacts then caps surrogate-pair-safely (a plain .slice can split an emoji).
-    return { category, message: redactAndCap(error ?? `the ${kind} operation ended ${status}`, DEVELOPER_FAILURE_MESSAGE_MAX).text };
+    return { category, message: redactAndCap(said(error), DEVELOPER_FAILURE_MESSAGE_MAX).text };
   }
-  const text = error !== undefined && COMPUTE_LOST.test(error) ? COMPUTE_LOST_DURING_SETUP : error ?? `the ${kind} operation ended ${status}`;
+  const text = error !== undefined && COMPUTE_LOST.test(error) ? COMPUTE_LOST_DURING_SETUP : said(error);
   return { category, stage: "setup", message: redactAndCap(text, DEVELOPER_FAILURE_MESSAGE_MAX).text };
 }
 
@@ -318,7 +326,7 @@ export function deriveTaskStatus(input: {
   const status = current.status as "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED";
   return {
     status, closing, current,
-    ...(status === "FAILED" || status === "INTERRUPTED" ? { failure: failureOf(current.kind, status, current.error) } : {}),
+    ...(status === "FAILED" || status === "INTERRUPTED" ? { failure: failureOf(current.kind, status, current.error, current.workflowMode) } : {}),
   };
 }
 

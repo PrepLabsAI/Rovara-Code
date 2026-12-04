@@ -186,10 +186,13 @@ describe("PLAN-CHECK-GITSTATUS: the planner is told checks run after the change 
     expect(text).toContain(CHANGED_FILES_GUIDANCE);
     expect(CHANGED_FILES_GUIDANCE).toContain("after Rovara has committed");
     expect(CHANGED_FILES_GUIDANCE).toContain("`git status`");
-    expect(CHANGED_FILES_GUIDANCE).toContain("git rev-parse HEAD");
-    expect(CHANGED_FILES_GUIDANCE).toContain("git diff --name-only <base sha> HEAD");
-    expect(CHANGED_FILES_GUIDANCE).toContain("paste the 40-character sha it prints into the check as a literal");
-    expect(CHANGED_FILES_GUIDANCE).toContain("never put the command itself in a check");
+    // The base is named with the variable Rovara fills in, never with a typed commit id.
+    expect(CHANGED_FILES_GUIDANCE).toContain("git diff --name-only $ROVARA_BASE_SHA HEAD");
+    expect(CHANGED_FILES_GUIDANCE).toContain("`$ROVARA_BASE_SHA`");
+    expect(CHANGED_FILES_GUIDANCE).toContain("environment variable `ROVARA_BASE_SHA`");
+    expect(CHANGED_FILES_GUIDANCE).toContain("Never type a commit id into a check");
+    expect(CHANGED_FILES_GUIDANCE).toContain("never put `git rev-parse HEAD` or another command in its place");
+    expect(CHANGED_FILES_GUIDANCE).not.toContain("paste");
     expect(CHANGED_FILES_GUIDANCE).toContain("Not changing");
     // "Nothing else changed" is one git check whose exit status says so; a name list proves nothing alone.
     expect(CHANGED_FILES_GUIDANCE).toContain("`--quiet`");

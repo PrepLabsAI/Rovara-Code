@@ -9,7 +9,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // The planner's words are untrusted. Nothing in them sets a severity, a tier, an approver or the cost.
 import { createHash, randomUUID } from "node:crypto";
 import {
-  DESIGN_REVIEW_ROUNDS_MAX, DesignReviewBindingSchema, WorkflowSnapshotSchema, addDesignUsd, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, agentXError, blockWorkflow, closeDesignReview, redactBlockReason, neutralizePacketText, queryAll, resolutionOf, workflowIsDesignReviewing, workflowRequestId,
+  DESIGN_REVIEW_ROUNDS_MAX, DesignReviewBindingSchema, WorkflowSnapshotSchema, addDesignUsd, customerErrorWords, modelFailureWords, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, agentXError, blockWorkflow, closeDesignReview, redactBlockReason, neutralizePacketText, queryAll, resolutionOf, workflowIsDesignReviewing, workflowRequestId,
   type DesignCitation, type DesignFinding, type DesignReviewRound, type PinnedCommits, type Stop, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
@@ -174,6 +174,14 @@ export async function plannerRunSpendUsd(ports: Pick<RoundRecordPorts, "keySpend
   return recordedReviewerCost({ measuredUsd, sessionUsd: 0, budgetUsd: plannerRunRoomUsd(workflow) ?? 0, usedTokens: true }).costUsd;
 }
 
+/** The planning step's block for a resolve run that did not finish and was not stopped for its budget: the plan check's own reasons for rule files and leftover programs, else the planning step's. */
+function blockedByResolveEnd(workflow: WorkflowSnapshot, error: string | undefined, now: string): WorkflowSnapshot {
+  if (error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, now);
+  if (error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, now);
+  // The worker's own error text: redacted before it is cut, since the reason is read by everyone who can open the task.
+  return blockWorkflow(workflow, redactBlockReason((error === undefined ? undefined : modelFailureWords(error, "planning")) ?? `Rovara stopped while planning${error === undefined ? "" : `: ${customerErrorWords(error)}`}`, 500), now);
+}
+
 /**
  * What the end of the resolve run does to the workflow (PLAN/RUNNING, "resolving"); anything else changes nothing. Never calls a plan check move.
  *   - not finished, budget ran out: the design goes to the person as reviewed, findings unresolved (no person asked for the run, so it asks for nothing; this is `skipPlanRevision`'s job for a plan, which refuses a design);
@@ -194,13 +202,7 @@ export async function designResolveOutcome(
     : WorkflowSnapshotSchema.parse({ ...stored, designReview: { ...stored.designReview, spentUsd: addDesignUsd(stored.designReview.spentUsd, planner) } });
   const expectedRevision = workflow.revision;
   const asReviewed = (): WorkflowSnapshot => closeDesignReview(workflow, { expectedRevision, outcome: "finished", now });
-  if (ended.status !== "SUCCEEDED") {
-    if (ended.stop !== undefined) return asReviewed();
-    if (ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, now);
-    if (ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, now);
-    // The worker's own error text: redacted before it is cut, since the reason is read by everyone who can open the task.
-    return blockWorkflow(workflow, redactBlockReason(`Rovara stopped while planning${ended.error === undefined ? "" : `: ${ended.error}`}`, 500), now);
-  }
+  if (ended.status !== "SUCCEEDED") return ended.stop !== undefined ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now);
   const text = await runtime.readArtifactText(operation, "plan.md", ANSWER_MAX_BYTES);
   if (text === undefined) return asReviewed();
   const previous = workflow.artifacts.filter((entry) => entry.type === "design").at(-1);

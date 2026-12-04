@@ -73,41 +73,73 @@ export function proposedCheckTextIssues(rawChecks: unknown): string[] {
   return issues;
 }
 
-/** The content of the text's last fenced block whose info string is exactly `infoString`; null for an unclosed one. */
-export function lastFencedBlock(text: string, infoString: string): string | null | undefined {
-  let found: string | null | undefined;
-  let open: { info: string; lines: string[] } | undefined;
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
-    const trimmed = line.trimEnd();
-    if (open === undefined) {
-      if (trimmed.startsWith("```")) open = { info: trimmed.slice(3).trim(), lines: [] };
-    } else if (trimmed === "```") {
-      if (open.info === infoString) found = open.lines.join("\n");
-      open = undefined;
-    } else {
-      open.lines.push(line);
-    }
-  }
-  if (open?.info === infoString) found = null;
-  return found;
+interface FenceScan {
+  lines: string[];
+  /** Every closed fenced block, in order: its info string and the line range of its content (`first` to `end`, end excluded). */
+  closed: Array<{ info: string; first: number; end: number }>;
+  /** The info string of a fence still open at the end of the text. */
+  unclosedInfo?: string;
 }
 
-/** The text with the content of its last fenced block whose info string is `infoString` replaced; unchanged when there is none or it is not closed. */
-export function replaceLastFencedBlock(text: string, infoString: string, content: string): string {
+function scanFences(text: string): FenceScan {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const closed: FenceScan["closed"] = [];
   let open: { info: string; first: number } | undefined;
-  let found: { first: number; end: number } | undefined;
   for (const [index, line] of lines.entries()) {
     const trimmed = line.trimEnd();
     if (open === undefined) {
       if (trimmed.startsWith("```")) open = { info: trimmed.slice(3).trim(), first: index + 1 };
     } else if (trimmed === "```") {
-      if (open.info === infoString) found = { first: open.first, end: index };
+      closed.push({ info: open.info, first: open.first, end: index });
       open = undefined;
     }
   }
+  return { lines, closed, ...(open === undefined ? {} : { unclosedInfo: open.info }) };
+}
+
+const contentOf = (scan: FenceScan, block: { first: number; end: number }): string => scan.lines.slice(block.first, block.end).join("\n");
+
+/** The content of the text's last fenced block whose info string is exactly `infoString`; null for an unclosed one. */
+export function lastFencedBlock(text: string, infoString: string): string | null | undefined {
+  const scan = scanFences(text);
+  if (scan.unclosedInfo === infoString) return null;
+  const found = scan.closed.findLast((block) => block.info === infoString);
+  return found === undefined ? undefined : contentOf(scan, found);
+}
+
+/** The text with the content of its last fenced block whose info string is `infoString` replaced; unchanged when there is none or it is not closed. */
+export function replaceLastFencedBlock(text: string, infoString: string, content: string): string {
+  const scan = scanFences(text);
+  const found = scan.closed.findLast((block) => block.info === infoString);
   if (found === undefined) return text;
-  return [...lines.slice(0, found.first), content, ...lines.slice(found.end)].join("\n");
+  return [...scan.lines.slice(0, found.first), content, ...scan.lines.slice(found.end)].join("\n");
+}
+
+/**
+ * Which fenced block holds the answer's block named `infoString`. A fence with exactly that info string always wins (the last one, as `lastFencedBlock` says), even an unclosed or broken one.
+ * Only when the answer has no such fence at all, the last block labelled `json` or with no label whose content `accepts` stands in for it: a model that wrote the right JSON under the wrong label is
+ * read, but content that `accepts` refuses (not JSON, or not the document) is never taken.
+ */
+function chosenFence(scan: FenceScan, infoString: string, accepts: (content: string) => boolean): { first: number; end: number } | null | undefined {
+  if (scan.unclosedInfo === infoString) return null;
+  const named = scan.closed.findLast((block) => block.info === infoString);
+  if (named !== undefined) return named;
+  return scan.closed.findLast((block) => (block.info === "" || block.info.toLowerCase() === "json") && accepts(contentOf(scan, block)));
+}
+
+/** `lastFencedBlock`, with the fallback of `chosenFence` when the answer has no block with that info string. */
+export function lastFencedBlockOrJson(text: string, infoString: string, accepts: (content: string) => boolean): string | null | undefined {
+  const scan = scanFences(text);
+  const chosen = chosenFence(scan, infoString, accepts);
+  return chosen === null || chosen === undefined ? chosen : contentOf(scan, chosen);
+}
+
+/** `replaceLastFencedBlock` for the block `lastFencedBlockOrJson` reads; the fence keeps its own label. */
+export function replaceLastFencedBlockOrJson(text: string, infoString: string, accepts: (content: string) => boolean, content: string): string {
+  const scan = scanFences(text);
+  const chosen = chosenFence(scan, infoString, accepts);
+  if (chosen === null || chosen === undefined) return text;
+  return [...scan.lines.slice(0, chosen.first), content, ...scan.lines.slice(chosen.end)].join("\n");
 }
 
 function sameCommand(a: WorkflowCheck["command"], b: WorkflowCheck["command"]): boolean {

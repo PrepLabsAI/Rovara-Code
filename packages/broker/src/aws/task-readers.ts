@@ -16,7 +16,7 @@ import {
   type TaskReadersResponse,
 } from "@agentx/contracts";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
-import { recordInCompany } from "./company-check.js";
+import { isCompanyReadLimit, recordInCompany } from "./company-check.js";
 import { taskCompanyId } from "../developer/task-person-identity.js";
 import { taskOwnerDevelopers } from "../developer/task-people.js";
 
@@ -144,7 +144,12 @@ async function ownTaskHold(deps: Pick<TaskReaderDependencies, "taskReaderPerson"
   try {
     const now = await deps.taskReaderPerson(developerId, task.project, taskCompanyId(task), { ownTask: true, taskId: task.taskId });
     return now?.projectMember === true ? "grant" : now?.mayStart === true ? "channel" : false;
-  } catch (error) { rethrowMembershipReadFailure(error); return false; }
+  } catch (error) {
+    rethrowMembershipReadFailure(error);
+    // The read budget running out inside the person's own reads says nothing about the person: it goes up (a task list ends its page before the row; `holdsOwnTask` still reads it as "no", as it always did), never a row quietly left out.
+    if (isCompanyReadLimit(error)) throw error;
+    return false;
+  }
 }
 
 /** The same test as `holdsOwnTask`, as a refusal: the task's own person who no longer holds the project reads as "no such task" (the caller's own words). */
@@ -168,7 +173,12 @@ export async function listsAsOwn(deps: Pick<TaskReaderDependencies, "taskReaderP
     const hold = await ownTaskHold(deps, task, developerId);
     if (hold === "grant") held.set(task.project, true);
     return owners === undefined ? hold !== false : hold === "grant";
-  } catch (error) { rethrowMembershipReadFailure(error); return false; }
+  } catch (error) {
+    rethrowMembershipReadFailure(error);
+    // The read budget running out says nothing about the person: the page ends before this row (its cursor stays at the last row fully examined), never a row quietly left out.
+    if (isCompanyReadLimit(error)) throw error;
+    return false;
+  }
 }
 
 /** `GET …/readers`: the owner's list. The caller is the owner. */

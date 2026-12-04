@@ -7,6 +7,7 @@ import {
   checkOutputTail,
   classifyCheck,
   matchTestCommand,
+  plainCheckLabel,
   redactSecrets,
   redactText,
   type CheckEntry,
@@ -444,8 +445,11 @@ function storedCheckOutput(text: string): string {
   return redactedTail(redactedTail(text, MAX_COMMAND_OUTPUT_BYTES), CHECK_OUTPUT_MAX_BYTES);
 }
 
-/** The executable and its arguments, redacted as an argv array (so `--token x` hides x) and as text. */
+/** The executable and its arguments, redacted as an argv array (so `--token x` hides x) and as text; a check Rovara wrote itself gets its plain name (`plainCheckLabel`). */
 function projectLabel(command: ProjectCommand): string {
+  // A check Rovara wrote itself (a file check, the base-commit git check) is named by what it does; the script is not its name.
+  const plain = plainCheckLabel(command);
+  if (plain !== undefined) return cut(redactText(plain), CHECK_LABEL_MAX);
   const argv = redactSecrets([command.executable, ...command.args]) as unknown[];
   const shown = redactText(argv.map(String).join(" "));
   return cut(command.cwd === "." ? shown : `${shown} (in ${redactText(command.cwd)})`, CHECK_LABEL_MAX);

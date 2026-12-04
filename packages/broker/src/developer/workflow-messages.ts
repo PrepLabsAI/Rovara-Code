@@ -2,7 +2,7 @@
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
-  CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, readStepEnd, stepEndStoredReasons, type StepEndStep, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, type PlanUnreadableCategory } from "@agentx/contracts";
@@ -123,7 +123,7 @@ const PLAIN_REASONS: ReadonlySet<string> = new Set([
 /** Block reasons stored before their wording changed, and what they read as now. */
 const REWORDED_REASONS: ReadonlyMap<string, string> = new Map([
   ["No checks ran: this project has no required checks and the task selected no optional checks. Configure or select at least one check, then retry.", WORKFLOW_BLOCK_REASONS.noChecksConfigured],
-  ...["failed", "interrupted", "cancelled"].map((status): [string, string] => [`PR feedback review operation ended ${status}`, WORKFLOW_BLOCK_REASONS.feedbackReviewFailed]),
+  ...(["failed", "interrupted", "cancelled", "timed out"] as const).flatMap((status) => stepEndStoredReasons("PR feedback review", status).map((reason): [string, string] => [reason, WORKFLOW_BLOCK_REASONS.feedbackReviewFailed])),
   ["PR feedback review report was invalid, incomplete, or stale", WORKFLOW_BLOCK_REASONS.feedbackReviewFailed],
   ["the plan couldn't be read", WORKFLOW_BLOCK_REASONS.planUnreadable],
   [CHECKS_BROKEN_LEGACY_REASON, WORKFLOW_BLOCK_REASONS.checksBroken],
@@ -135,11 +135,15 @@ export function isFeedbackReviewFailure(blockReason: string | undefined): boolea
 }
 
 /** The step a stopped run ran, as the first word of the sentence that says it was stopped (keys: `workflowRunEndedReason`'s step names). */
-const STOPPED_STEP_NAME: Readonly<Record<string, string>> = { planning: "Planning", implementation: "Coding", "verification retry": "Checking", "independent review": "Reviewing" };
+const STOPPED_STEP_NAME: Readonly<Partial<Record<StepEndStep, string>>> = { planning: "Planning", implementation: "Coding", "verification retry": "Checking", "independent review": "Reviewing" };
 
-const STOPPED_BY_OWNER = /^(planning|implementation|verification retry|independent review) operation ended (cancelled|interrupted)$/;
+/** The step of a block reason that says a step was stopped (cancelled, or interrupted when the stop could not be delivered), whether it is stored as the sentence or as the engine phrase from before: not a failed run. */
+function stoppedStepOf(blockReason: string | undefined): StepEndStep | undefined {
+  const ended = readStepEnd(blockReason);
+  return ended !== undefined && (ended.status === "cancelled" || ended.status === "interrupted") && ended.step in STOPPED_STEP_NAME ? ended.step : undefined;
+}
 /** Whether a step's block reason is a stop the owner asked for, which `plainBlockReason` words as a whole sentence of its own. */
-const stoppedByOwner = (blockReason: string | undefined): boolean => blockReason !== undefined && STOPPED_BY_OWNER.test(blockReason);
+const stoppedByOwner = (blockReason: string | undefined): boolean => stoppedStepOf(blockReason) !== undefined;
 
 function visibleBlockReason(reason: string): string | undefined {
   // The E2E plan-correction reason carries the broker's own `ApplicationPlanDefect` message (aws/broker.ts), which can quote the plan; it is redacted like the CI-fix and branch-sync reasons.
@@ -159,9 +163,9 @@ export function plainBlockReason(blockReason: string | undefined): string {
   const reworded = REWORDED_REASONS.get(blockReason);
   if (reworded !== undefined) return slackText(blockReasonSentence(reworded));
   // PLANINC-2: a stop the owner asked for (cancelled, or interrupted when the stop could not be delivered) says so and what to do; only a failed run is unexpected.
-  const stopped = STOPPED_BY_OWNER.exec(blockReason);
-  if (stopped !== null) return `${STOPPED_STEP_NAME[stopped[1]!]!} was stopped before it finished. Choose Retry to run it again.`;
-  if (/operation ended (failed|interrupted|cancelled)$/.test(blockReason)) return "The run stopped unexpectedly.";
+  const stopped = stoppedStepOf(blockReason);
+  if (stopped !== undefined) return `${STOPPED_STEP_NAME[stopped]!} was stopped before it finished. Choose Retry to run it again.`;
+  if (readStepEnd(blockReason) !== undefined) return "The run stopped unexpectedly.";
   if (/ was invalid, incomplete, or stale$/.test(blockReason)) return "The result couldn't be trusted, so nothing moved forward.";
   // A fixed sentence stored before "AgentX" became "Rovara" in it reads as it does now.
   const now = rovaraWords(blockReason);

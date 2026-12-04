@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import {
-  PLAN_DRY_RUN_SCHEMA_VERSION, PLAN_DRY_RUN_TOTAL_BUDGET_MS, PlanDryRunReportSchema, builtinFileCheckOf, parsePlanDocument, planDryRunCommandSha256,
+  PLAN_DRY_RUN_SCHEMA_VERSION, PLAN_DRY_RUN_TOTAL_BUDGET_MS, PlanDryRunReportSchema, builtinFileCheckOf, parsePlanDocument, planDryRunCommandSha256, withCheckBaseSha,
   type PlanDryRunClass, type PlanDryRunReport, type PlanDryRunUnavailableReason,
 } from "@agentx/contracts";
 import { ROVARA_CREATED_LABEL, ROVARA_RUN_LABEL, createProcessDockerCli, type DockerCli } from "@agentx/verifier";
@@ -219,7 +219,7 @@ async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<Pl
       const ownMs = Math.min(check.command.timeoutSeconds, MAX_CHECK_SECONDS) * 1_000;
       const capped = remaining < ownMs;
       const began = now();
-      const outcome = await runOne({ docker, config, runId, index, source, repositoryPath: input.repositoryPath, check, timeoutMs: Math.min(ownMs, remaining), signal: input.signal, now });
+      const outcome = await runOne({ docker, config, runId, index, source, repositoryPath: input.repositoryPath, check, timeoutMs: Math.min(ownMs, remaining), signal: input.signal, now, baseSha: input.repositories[0]?.baseCommitSha });
       const duration = now() - began;
       if (input.signal.aborted) throw cancelled(input.signal);
       if (outcome === "timeout") result(capped ? "not-run" : "broken", duration);
@@ -237,35 +237,42 @@ async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<Pl
  * The `docker run` of one check: no network, no capabilities, no new privileges, a read-only root, a small memory-backed /tmp, the base export mounted read-only, resource
  * limits, an unprivileged user, the image never pulled, and none of the worker's environment. Exported so the Linux runtime test can run the very arguments with real Docker.
  */
-export function planDryRunSandboxArgs(input: { name: string; runId: string; createdAt: number; image: string; source: string; repositoryPath: string; cwd: string; executable: string; args: readonly string[] }): string[] {
+export function planDryRunSandboxArgs(input: { name: string; runId: string; createdAt: number; image: string; source: string; repositoryPath: string; cwd: string; executable: string; args: readonly string[];
+  /** Variables the check starts with (`ROVARA_BASE_SHA`, the task's base commit): names and values the worker made, never the plan's text. */ environment?: Readonly<Record<string, string>> }): string[] {
   return ["run", "--rm", "--name", input.name, "--pull=never",
     "--label", `${ROVARA_RUN_LABEL}=${input.runId}`, "--label", `${ROVARA_CREATED_LABEL}=${input.createdAt}`,
     "--network", "none", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
     "--memory", "1g", "--memory-swap", "1g", "--pids-limit", "256", "--cpus", "1", "--user", "1000:1000",
     "-v", `${input.source}:/work/${input.repositoryPath}:ro`, "-w", `/work/${input.cwd}`,
-    ...BLANKED_ENV, "-e", "HOME=/tmp", "-e", "CI=true",
+    ...BLANKED_ENV, "-e", "HOME=/tmp", "-e", "CI=true", ...Object.entries(input.environment ?? {}).flatMap(([name, value]) => ["-e", `${name}=${value}`]),
     "--entrypoint", input.executable, input.image, ...input.args];
+}
+
+/** Whether a file the command reads, inside the source tree, does not exist on the unchanged code. */
+async function operandMissingOnBase(source: string, base: string, executable: string, args: readonly string[]): Promise<boolean> {
+  for (const file of fileOperandsOf(executable, args)) {
+    if (file.startsWith("/") || file.includes("\0")) continue;
+    const target = resolve(base, file);
+    if (target !== source && !target.startsWith(`${source}${sep}`)) continue;
+    if (await lstat(target).then(() => false, () => true)) return true;
+  }
+  return false;
 }
 
 /** One check in a throwaway container. Everything the command prints is dropped here. */
 async function runOne(input: { docker: DockerCli; config: { executorImage: string }; runId: string; index: number; source: string; repositoryPath: string; check: ProposedCheckToTry;
-  timeoutMs: number; signal: AbortSignal; now: () => number }): Promise<PlanDryRunClass | "timeout" | "sandbox-failed"> {
-  const { cwd, executable, args } = input.check.command;
+  timeoutMs: number; signal: AbortSignal; now: () => number; baseSha?: string | undefined }): Promise<PlanDryRunClass | "timeout" | "sandbox-failed"> {
+  // The task's base commit is given to the check as it is on the real run (`$ROVARA_BASE_SHA`), so the run on the unchanged code reads the same command.
+  const { cwd, executable, args, env } = withCheckBaseSha({ ...input.check.command, env: undefined as Readonly<Record<string, string>> | undefined }, input.baseSha);
   const inside = cwd === input.repositoryPath ? "" : cwd.startsWith(`${input.repositoryPath}/`) ? cwd.slice(input.repositoryPath.length + 1) : undefined;
   if (inside === undefined || !SAFE_PATH.test(cwd) || cwd.split("/").includes("..")) return "not-run";
   // A folder that does not exist on the unchanged code is a check that cannot pass there; no container is needed to know that.
   const info = await stat(inside === "" ? input.source : join(input.source, inside)).catch(() => undefined);
   if (info === undefined || !info.isDirectory()) return "failed";
   // A grep or awk on a file the change will create: the file is not on the unchanged code, so the check fails there (grep itself would exit 2, which reads as broken).
-  const base = inside === "" ? input.source : join(input.source, inside);
-  for (const file of fileOperandsOf(executable, args)) {
-    if (file.startsWith("/") || file.includes("\0")) continue;
-    const target = resolve(base, file);
-    if (target !== input.source && !target.startsWith(`${input.source}${sep}`)) continue;
-    if (await lstat(target).then(() => false, () => true)) return "failed";
-  }
+  if (await operandMissingOnBase(input.source, inside === "" ? input.source : join(input.source, inside), executable, args)) return "failed";
   const name = `rovara-plan-dry-${input.runId}-${input.index}`;
-  const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.config.executorImage, source: input.source, repositoryPath: input.repositoryPath, cwd, executable, args });
+  const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.config.executorImage, source: input.source, repositoryPath: input.repositoryPath, cwd, executable, args, ...(env === undefined ? {} : { environment: env }) });
   let result: { code: number; stderr: string };
   try {
     result = await input.docker.run(dockerArgs, { signal: input.signal, timeoutMs: input.timeoutMs });

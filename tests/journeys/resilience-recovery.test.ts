@@ -161,7 +161,7 @@ describe("journey 13b: resilience, the code host, the state table and the owner'
     const failedPlan = await w.runStep("PLAN", [unavailable, unavailable, unavailable, unavailable]);
     expect(failedPlan.operation.status).toBe("FAILED");
     expect(where(w, taskId)).toEqual({ stage: "PLAN", state: "BLOCKED" });
-    expect(workflow(w, taskId).blockReason, "what the owner reads").toMatch(/^Rovara stopped while planning: RUNTIME_UNAVAILABLE: the model call failed/u);
+    expect(workflow(w, taskId).blockReason, "what the owner reads").toBe("The planning step stopped: the AI model call didn't go through. Try the step again.");
     // LOST-RUN-ACTUAL-SPEND: the failed run reached a machine and reported nothing, so what it spent is not known yet: Retry reads the SAME spend figure Approve does and, within the settle grace (120 s), refuses with the
     // spend words (never reads the task as having spent nothing); once the run is past the grace the read settles it and Retry goes through.
     const early = await w.maya("POST", `/v1/dev/tasks/${taskId}/workflow/retry`, { requestId: randomUUID(), expectedRevision: workflow(w, taskId).revision, instructions: "Try again." });
@@ -204,7 +204,7 @@ describe("journey 13b: resilience, the code host, the state table and the owner'
     expect(failedCode.operation.status).toBe("FAILED");
     expect(where(w, taskId)).toEqual({ stage: "IMPLEMENT", state: "BLOCKED" });
     const reason = workflow(w, taskId).blockReason;
-    expect(reason, "what the owner reads").toBe("implementation operation ended failed");
+    expect(reason, "what the owner reads").toBe("The build step failed.");
     // The failed run reported no usage: Retry reads its spend once it is past the settle grace (see the planning case above).
     w.harness.world.clock.advance(130);
     const retried = await w.maya("POST", `/v1/dev/tasks/${taskId}/workflow/retry`, { requestId: randomUUID(), expectedRevision: workflow(w, taskId).revision, instructions: "Try again." });

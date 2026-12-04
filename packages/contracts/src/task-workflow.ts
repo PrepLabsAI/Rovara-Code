@@ -14,6 +14,7 @@ import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
+import { customerErrorWords, readStepEnd, stepEndedWords } from "./failure-words.js";
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -48,9 +49,11 @@ export const BASE_MERGED_RETRIES_PER_DAY = 3;
 export const BASE_MERGED_RECHECKING_MILESTONE = "The base branch was merged into the pull request. Rovara is re-checking the merged code.";
 export const BASE_MERGED_NEEDS_YOU_MILESTONE = "The base branch was merged into the pull request. The merged code needs its checks again: open the task and choose Retry checks.";
 
-/** The reason stored when a check ran and failed, or its result is unknown; stored before as `CHECKS_NOT_PASSED_LEGACY_REASON`. */
-export const CHECKS_NOT_PASSED_REASON = "The candidate checks failed or have unknown results.";
-/** The wording of `CHECKS_NOT_PASSED_REASON` before it became a sentence; a task blocked then still holds it. */
+/** The reason stored when a check ran and failed, or its result is unknown. Plain words: a person reads it as it is. Stored before as `CHECKS_NOT_PASSED_PRIOR_REASON`, and before that as `CHECKS_NOT_PASSED_LEGACY_REASON`. */
+export const CHECKS_NOT_PASSED_REASON = "Some checks failed or couldn't be run.";
+/** The wording of `CHECKS_NOT_PASSED_REASON` before it lost the word "candidate"; a task blocked then still holds it. `rovaraWords` reads it as the present wording. */
+export const CHECKS_NOT_PASSED_PRIOR_REASON = "The candidate checks failed or have unknown results.";
+/** The wording before it became a sentence; a task blocked then still holds it. `rovaraWords` reads it as the present wording. */
 export const CHECKS_NOT_PASSED_LEGACY_REASON = "candidate checks failed or have unknown results";
 /** The wording of `WORKFLOW_BLOCK_REASONS.checksBroken` before it became a sentence. */
 export const CHECKS_BROKEN_LEGACY_REASON = "the checks couldn't run";
@@ -155,7 +158,13 @@ export const isPlanUnreadableBlockReason = (reason: string | undefined): boolean
 export function rovaraWords(text: string): string;
 export function rovaraWords(text: string | undefined): string | undefined;
 export function rovaraWords(text: string | undefined): string | undefined {
-  return text?.replaceAll("AgentX", "Rovara");
+  const now = text?.replaceAll("AgentX", "Rovara");
+  // The two wordings this block reason was stored in before it had plain words read as the present one (a blocked task keeps what it stored; nothing is migrated).
+  const bare = now?.replace(/\.$/u, "");
+  if (bare === CHECKS_NOT_PASSED_PRIOR_REASON.replace(/\.$/u, "") || bare === CHECKS_NOT_PASSED_LEGACY_REASON) return CHECKS_NOT_PASSED_REASON;
+  // A step's end stored as the engine phrase (`implementation operation ended failed`) reads as the present sentence (`The build step failed.`), so a reader that compares this finds one wording.
+  const ended = readStepEnd(now);
+  return ended === undefined ? now : stepEndedWords(ended.step, ended.status);
 }
 
 /**
@@ -164,7 +173,8 @@ export function rovaraWords(text: string | undefined): string | undefined {
  * back unchanged, and a full stop is never doubled. Quotes or brackets closing a sentence (`... "x".`, `... (x).`) count as its end.
  */
 export function blockReasonSentence(reason: string): string {
-  const text = reason.trim();
+  // Shown to a person: an error code written in front of the words, and the model monitor's phrases, read as plain sentences (a reason stored before this reads the same way).
+  const text = customerErrorWords(rovaraWords(reason.trim())).trim();
   if (text === "") return "";
   const first = Array.from(text)[0]!;
   const capitalised = `${first.toLocaleUpperCase("en-US")}${text.slice(first.length)}`;

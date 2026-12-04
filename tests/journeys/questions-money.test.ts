@@ -90,9 +90,9 @@ describe("journey 8: a failed check sends the work back once", () => {
     // The first run changes the wrong file: the plan's check (health.txt must exist) fails inside the worker's own checks.
     const first = await world.runStep("IMPLEMENT", [fauxAssistantMessage([fauxToolCall("bash", { command: "printf wrong > repo/demo/other.txt" })], { stopReason: "toolUse" }), fauxAssistantMessage("I added the health endpoint.")]);
     expect(first.operation.status, String(first.operation.error)).toBe("SUCCEEDED");
-    expect({ stage: workflow().stage, state: workflow().state, reason: workflow().blockReason }, "the person is told the checks failed").toEqual({ stage: "VERIFY", state: "BLOCKED", reason: "The candidate checks failed or have unknown results." });
+    expect({ stage: workflow().stage, state: workflow().state, reason: workflow().blockReason }, "the person is told the checks failed").toEqual({ stage: "VERIFY", state: "BLOCKED", reason: "Some checks failed or couldn't be run." });
     const seenByOwner = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { workflow: { blockReason?: string } };
-    expect(seenByOwner.workflow.blockReason).toBe("The candidate checks failed or have unknown results.");
+    expect(seenByOwner.workflow.blockReason).toBe("Some checks failed or couldn't be run.");
     // A send-back needs the revision the person saw: without it, or with an old one, nothing moves.
     const withoutRevision = await world.maya("POST", `/v1/dev/tasks/${taskId}/workflow/send-back`, { requestId: randomUUID(), instructions: "Write health.txt." });
     expect(withoutRevision.status).toBeGreaterThanOrEqual(400);
