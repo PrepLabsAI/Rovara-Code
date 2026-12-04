@@ -4,6 +4,7 @@
 import { eventsOf } from "../support/staged-events.js";
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { SlackProjectChannelViewSchema } from "../../packages/code-api/src/slack-channel.js";
 import { companyRouteHarness, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
@@ -59,6 +60,8 @@ function fakeSlack() {
     if (control.fail) return new Response("no", { status: 500 });
     if (workspaces[token] === undefined) return json({ ok: false, error: "invalid_auth" });
     if (url.pathname === "/api/conversations.list") {
+      // Slack's list: the channels, then (when a cursor is set) one more page, empty, that ends it (the picker reads pages until about 50 channels or the end).
+      if (url.searchParams.get("cursor") !== null) return json({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
       return json({ ok: true, channels: visible(token).filter((channel) => !channel.is_archived), response_metadata: { next_cursor: control.listCursor ?? "" } });
     }
     if (url.pathname === "/api/conversations.info") {
@@ -348,7 +351,7 @@ describe("web: read, unlink and the picker", () => {
     w.slack.calls.length = 0;
     w.slack.control.listCursor = "dGVhbTpDMEJPVElO";
     const answer = await w.call(w.adminA, "GET", "/v1/dev/company/slack/channels?project=web");
-    expect(answer.body).toEqual({ workspace: { teamId: ACME }, nextCursor: "dGVhbTpDMEJPVElO", requestId: "company-test", channels: [
+    expect(answer.body).toEqual({ workspace: { teamId: ACME }, requestId: "company-test", channels: [
       { id: "C0GENERAL", name: "general", isPrivate: false },
       { id: "C0BOTIN", name: "builds", isPrivate: false, linked: true, linkedProject: "api" },
       { id: "G0BOTPRIV", name: "core-team", isPrivate: true },
@@ -356,7 +359,8 @@ describe("web: read, unlink and the picker", () => {
       { id: "C0SHARED", name: "with-partner", isPrivate: false, shared: true },
       { id: "C0CTX", name: "partner-context", isPrivate: false, shared: true },
     ] });
-    expect(w.slack.calls).toEqual(["conversations.list acme"]);
+    // Fewer than 50 channels came back, so the picker asked for the page after them too (which was empty and ended the list: no cursor in the answer).
+    expect(w.slack.calls).toEqual(["conversations.list acme", "conversations.list acme cursor=dGVhbTpDMEJPVElO"]);
     await w.call(w.adminA, "GET", "/v1/dev/company/slack/channels?project=web&cursor=dGVhbTpDMEJPVElO");
     expect(w.slack.calls.at(-1)).toBe("conversations.list acme cursor=dGVhbTpDMEJPVElO");
     expect((await w.call(w.adminA, "GET", "/v1/dev/company/slack/channels?project=web&cursor=%3Cx%3E")).status).toBe(400);
@@ -644,7 +648,7 @@ describe("shared channels: linked only with a company owner or admin's confirm",
     expect(w.linkRow(ACME, "C0SHARED")).toBeUndefined();
     // An ordinary link reads exactly as before.
     await w.link(w.adminA, "web", "C0BOTIN");
-    expect((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body.channels).toEqual([{ channelId: "C0BOTIN" }]);
+    expect((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
   });
 
   it("/rovara link in a shared channel says to link it in Rovara and mints nothing; status and unlink work as today", async () => {
@@ -672,6 +676,109 @@ describe("shared channels: linked only with a company owner or admin's confirm",
   });
 });
 
+describe("the linked channel's name", () => {
+  const confirm = (w: ReturnType<typeof world>, who: { personId: string }, project: string, channelId: string) =>
+    w.call(who, "PUT", `/v1/dev/company/slack/projects/${project}/channel`, { channelId, confirmShared: true });
+  const read = (w: ReturnType<typeof world>) => w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel");
+  const legacyRow = (w: ReturnType<typeof world>, channel: string) => w.db.set({ pk: `ORG#${A}#SLACK_BINDING#${ACME}`, sk: `CHANNEL#${channel}`, entityType: "SLACK_BINDING", teamId: ACME, channelId: channel, projectName: "web", updatedAt: TIME });
+
+  it("present: linking keeps Slack's name on the row, and a read names the channel without asking Slack", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    expect(w.linkRow(ACME, "C0BOTIN")).toMatchObject({ channelName: "builds" });
+    w.slack.calls.length = 0;
+    expect((await read(w)).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
+    expect(w.slack.calls).toEqual([]);
+  });
+
+  it("a shared channel carries its name beside the confirmation", async () => {
+    const w = world();
+    await confirm(w, w.adminA, "web", "C0SHARED");
+    expect((await read(w)).body.channels).toEqual([{ channelId: "C0SHARED", name: "with-partner", shared: true, confirmedAt: TIME, confirmedByName: "U0ADA" }]);
+  });
+
+  it("missing: a row without a name asks Slack once, keeps the answer on the row, and the next read does not ask again", async () => {
+    const w = world();
+    legacyRow(w, "C0BOTIN");
+    w.slack.calls.length = 0;
+    expect((await read(w)).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
+    expect(w.slack.calls).toEqual(["conversations.info acme C0BOTIN"]);
+    expect(w.linkRow(ACME, "C0BOTIN")).toMatchObject({ channelName: "builds", projectName: "web" });
+    expect((await read(w)).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
+    expect(w.slack.calls).toHaveLength(1);
+  });
+
+  it("a name already on the row is never replaced by a read (refresh only when missing)", async () => {
+    const w = world();
+    await w.link(w.adminA, "web", "C0BOTIN");
+    w.db.set({ ...w.linkRow(ACME, "C0BOTIN")!, channelName: "old-name" });
+    expect((await read(w)).body.channels).toEqual([{ channelId: "C0BOTIN", name: "old-name" }]);
+  });
+
+  it("unreadable: Slack failing, not showing the channel, or no stored token leaves the name out and the read still succeeds", async () => {
+    const w = world();
+    legacyRow(w, "C0BOTIN");
+    w.slack.control.fail = true;
+    const failing = await read(w);
+    expect(failing.status).toBe(200);
+    expect(failing.body).toMatchObject({ workspace: { teamId: ACME }, channels: [{ channelId: "C0BOTIN" }] });
+    expect(failing.body.channels[0]).not.toHaveProperty("name");
+    expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("channelName");
+    w.slack.control.fail = false;
+    legacyRow(w, "C0BOTPRIVATE");
+    w.db.delete(`ORG#${A}#SLACK_BINDING#${ACME}`, "CHANNEL#C0BOTIN");
+    const missing = await read(w);
+    expect(missing.status).toBe(200);
+    expect(missing.body.channels).toEqual([{ channelId: "C0BOTPRIVATE" }]);
+    const bare = world({ tokens: false });
+    legacyRow(bare, "C0BOTIN");
+    const noToken = await read(bare);
+    expect(noToken.status).toBe(200);
+    expect(noToken.body.channels).toEqual([{ channelId: "C0BOTIN" }]);
+  });
+
+  it("a PRIVATE channel's name goes only to company owners and admins and members of the project; others read it as none (the web shows #<id>)", async () => {
+    const w = world();
+    expect((await w.link(w.adminA, "api", "G0BOTPRIV")).body).toMatchObject({ status: "linked" });
+    expect(w.linkRow(ACME, "G0BOTPRIV")).toMatchObject({ channelName: "core-team", channelPrivate: true });
+    const path = "/v1/dev/company/slack/projects/api/channel";
+    expect((await w.call(w.adminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+    expect((await w.call(w.apiAdminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+    const outsider = await w.call(w.memberA, "GET", path);
+    expect(outsider.status).toBe(200);
+    expect(outsider.body.channels).toEqual([{ channelId: "G0BOTPRIV" }]);
+    expect(outsider.raw).not.toContain("core-team");
+  });
+
+  it("a public channel's name stays visible to every member, project member or not", async () => {
+    const w = world();
+    await w.link(w.adminA, "api", "C0BOTIN");
+    expect(w.linkRow(ACME, "C0BOTIN")).toMatchObject({ channelName: "builds", channelPrivate: false });
+    expect((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/api/channel")).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
+  });
+
+  it("a row without the privacy mark is looked up and marked; an outsider still gets no private name, and when it cannot be looked up the channel counts as private", async () => {
+    const w = world();
+    const row = (extra: Record<string, unknown>) => w.db.set({ pk: `ORG#${A}#SLACK_BINDING#${ACME}`, sk: "CHANNEL#G0BOTPRIV", entityType: "SLACK_BINDING", teamId: ACME, channelId: "G0BOTPRIV", projectName: "api", updatedAt: TIME, ...extra });
+    const path = "/v1/dev/company/slack/projects/api/channel";
+    row({ channelName: "core-team" });
+    w.slack.control.fail = true;
+    expect((await w.call(w.memberA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV" }]);
+    expect((await w.call(w.adminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+    w.slack.control.fail = false;
+    expect((await w.call(w.memberA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV" }]);
+    expect(w.linkRow(ACME, "G0BOTPRIV")).toMatchObject({ channelName: "core-team", channelPrivate: true });
+    expect((await w.call(w.apiAdminA, "GET", path)).body.channels).toEqual([{ channelId: "G0BOTPRIV", name: "core-team" }]);
+  });
+
+  it("a stored name that is not a channel name reads as none", async () => {
+    const w = world();
+    legacyRow(w, "C0BOTIN");
+    w.db.set({ ...w.linkRow(ACME, "C0BOTIN")!, channelName: "<script>" });
+    expect((await read(w)).body.channels).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
+  });
+});
+
 describe("a linked channel that becomes shared is paused until an owner or admin confirms it again", () => {
   const event = (channelId: string, teamId = ACME) => ({ teamId, channelId });
   const pause = (w: ReturnType<typeof world>, channelId: string, teamId = ACME) => pauseUnconfirmedSharedLink({ ...w.context(), log: (entry) => w.logs.push(entry) }, event(channelId, teamId));
@@ -691,7 +798,10 @@ describe("a linked channel that becomes shared is paused until an owner or admin
     expect(audit!.changes).toEqual(expect.arrayContaining([{ key: "channel_id", after: "C0BOTIN" }, { key: "reason", after: "became_shared" }]));
     expect(w.logs).toContainEqual({ companyId: A, event: "slack.channel_paused", teamId: ACME, channelId: "C0BOTIN", reason: "became_shared", actor: "slack" });
     // The read the web shows: shared, paused, why and when; no one confirmed it.
-    expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN", shared: true, paused: true, pausedReason: "became_shared", pausedAt: TIME }]);
+    expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN", name: "builds", shared: true, paused: true, pausedReason: "became_shared", pausedAt: TIME }]);
+    // Code API 1.20 (slack.channel.read): a client reading through the published schema keeps the pause (#1836); a stripped `paused` would show a paused link as working.
+    const parsed = SlackProjectChannelViewSchema.parse((await w.call(w.memberA, "GET", "/v1/dev/company/slack/projects/web/channel")).body);
+    expect(parsed.channels[0]).toMatchObject({ channelId: "C0BOTIN", name: "builds", shared: true, paused: true, pausedReason: "became_shared", pausedAt: TIME });
     // A second event changes nothing.
     expect(await pause(w, "C0BOTIN")).toBe("already_paused");
     expect(pausedAudits(w)).toHaveLength(1);
@@ -743,7 +853,7 @@ describe("a linked channel that becomes shared is paused until an owner or admin
     expect(answer.body).toMatchObject({ status: "linked", alreadyLinked: true });
     expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("pausedAt");
     expect(w.linkRow(ACME, "C0BOTIN")).not.toHaveProperty("shared");
-    expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN" }]);
+    expect(await linkedView(w)).toEqual([{ channelId: "C0BOTIN", name: "builds" }]);
   });
 
   it("unlinking a paused link works as any; the CLI's bind of it is checked with Slack and keeps the pause while the channel is shared and unconfirmed", async () => {

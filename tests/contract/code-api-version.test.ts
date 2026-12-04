@@ -44,6 +44,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.18": "436bdedcb3603932d72edd52b7ab72c4d2ea8553e8e2e19aa3ad7a1f9acf1eb1",
   // 1.19 (SHARED-SLACK follow-up): one audit action joins the closed list, `slack.channel_paused` (a linked Slack channel that becomes shared is paused until an owner or admin confirms it again). It carries no schema or `webAppOnly`, so the digest is 1.18's, copied.
   "1.19": "436bdedcb3603932d72edd52b7ab72c4d2ea8553e8e2e19aa3ad7a1f9acf1eb1",
+  // 1.20 (SLACK-NAME; after the SHARED-SLACK follow-up's 1.19): the rows `slack.channels.list` (the picker: about 50 channels, `nextCursor` for More channels) and `slack.channel.read` (a project's linked channel(s), each with an optional `name` and the pause fields `paused`, `pausedReason`, `pausedAt`) now name themselves and carry tolerant response schemas. Code first: an older client ignores the `name`; a client that reads it falls back to `#<id>` where a Code without it is live.
+  "1.20": "5760fd3b24b1e2ebf26f41cab6c5c2d8487d1447cb307fac1dd3fe90c9df82ca",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

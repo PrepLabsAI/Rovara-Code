@@ -13,6 +13,7 @@ import { PROJECT_ADDRESSES_EXAMPLE, ProjectAddressChangeRequestSchema, ProjectAd
 import { ENVIRONMENT_EXAMPLE, EnvironmentBuildStartRequestSchema, EnvironmentBuildStartedSchema, EnvironmentBuildsSchema, EnvironmentRestoreRequestSchema, EnvironmentRevisionsSchema, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
 import { ROUTE_NOT_SERVED_MESSAGE } from "./errors.js";
 import { PROJECT_SECRETS_EXAMPLE, ProjectSecretDeleteRequestSchema, ProjectSecretPutRequestSchema, ProjectSecretStatusSchema, ProjectSecretsViewSchema } from "./project-secrets.js";
+import { SLACK_CHANNEL_PICKER_EXAMPLE, SLACK_PROJECT_CHANNEL_EXAMPLE, SlackChannelPickerViewSchema, SlackProjectChannelViewSchema } from "./slack-channel.js";
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
@@ -302,8 +303,8 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/company/slack/disconnect", requires: "full" },
   { method: "GET", path: "/v1/dev/company/slack", requires: "full" },
   // Guided onboarding PR 5: a project's Slack channel (live owner/admin or the project's admin to link, unlink and pick; any member to read).
-  { method: "GET", path: "/v1/dev/company/slack/channels", requires: "full" },
-  { method: "GET", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full" },
+  { id: "slack.channels.list", method: "GET", path: "/v1/dev/company/slack/channels", requires: "full", response: SlackChannelPickerViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "SLACK_NOT_CONNECTED", status: 409 }], example: { response: SLACK_CHANNEL_PICKER_EXAMPLE } },
+  { id: "slack.channel.read", method: "GET", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full", response: SlackProjectChannelViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: SLACK_PROJECT_CHANNEL_EXAMPLE } },
   { method: "PUT", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full" },
   { method: "POST", path: "/v1/dev/company/slack/projects/{project}/channel/check", requires: "full" },
