@@ -504,8 +504,8 @@ export async function stuckCancelRetryFor(env: Record<string, string | undefined
 function stuckCancelSweep(workspaces?: SlackCallerWorkspaces): NonNullable<ReconcilerDependencies["sweepStuckCancels"]> {
   // Issue 202: a Slack thread whose workspace a failed cancel held is told it is free again, where
   // the reconciler holds the Slack secret (#173's backstop, named environments).
-  const postNote = backstop.state === "on" ? slackThreadPoster(workspaces) : undefined;
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
+  const postNote = backstop.state === "on" ? slackThreadPoster(log, workspaces) : undefined;
   return async (candidates, now) => {
     const retryCancel = await stuckCancelRetryFor(process.env, { client: documentClient, tableName }, log);
     return sweepStuckCancels({
@@ -522,8 +522,8 @@ function stuckCancelSweep(workspaces?: SlackCallerWorkspaces): NonNullable<Recon
  */
 function unwaitedTaskSweep(workspaces?: SlackCallerWorkspaces): NonNullable<ReconcilerDependencies["sweepUnwaitedTasks"]> {
   const threadsTableName = requiredEnvironment("SLACK_THREADS_TABLE_NAME");
-  const postNote = slackThreadPoster(workspaces);
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
+  const postNote = slackThreadPoster(log, workspaces);
   // The key is read from Secrets Manager when the sweep runs (cached for the container); a failed read fails the sweep, which the reconciler counts for the UnwaitedTaskFailures alarm.
   return async (workspaceIds, now) => sweepUnwaitedTasks({
     client: documentClient,
@@ -549,7 +549,7 @@ export function createSlackThreadPoster(options: { workspaces?: SlackCallerWorks
     if (options.links !== undefined && thread.workspace !== undefined) {
       const link = await namedCompanySlackBinding(options.links.client, options.links.tableName, thread.workspace.companyId, thread.workspace.teamId, thread.channelId);
       if (link === undefined || link.paused === true) {
-        (options.log ?? ((entry) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }))))({ event: "reconciler.note_held", reason: link === undefined ? "unlinked" : "paused", channelId: thread.channelId });
+        options.log?.({ event: "reconciler.note_held", reason: link === undefined ? "unlinked" : "paused", channelId: thread.channelId });
         return;
       }
     }
@@ -557,8 +557,8 @@ export function createSlackThreadPoster(options: { workspaces?: SlackCallerWorks
   };
 }
 
-function slackThreadPoster(workspaces?: SlackCallerWorkspaces): (thread: SlackThreadPlace, text: string) => Promise<void> {
-  return createSlackThreadPoster({ ...(workspaces === undefined ? {} : { workspaces }), links: { client: documentClient, tableName } });
+function slackThreadPoster(log: (entry: Record<string, unknown>) => void, workspaces?: SlackCallerWorkspaces): (thread: SlackThreadPlace, text: string) => Promise<void> {
+  return createSlackThreadPoster({ ...(workspaces === undefined ? {} : { workspaces }), links: { client: documentClient, tableName }, log });
 }
 
 // Issue 173: a half-wired environment runs without the backstop; say so once, by the missing names.

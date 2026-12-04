@@ -565,5 +565,5 @@ it("a note into a thread is held when its channel's link is paused or removed, a
 });
 
 it("the reconciler's own note poster reads the company's channel links (the pause hold is on in production)", () => {
-  expect(readFileSync(new URL("../../packages/broker/src/aws/session-reconciler.ts", import.meta.url), "utf8")).toContain("links: { client: documentClient, tableName } });");
+  expect(readFileSync(new URL("../../packages/broker/src/aws/session-reconciler.ts", import.meta.url), "utf8")).toContain("links: { client: documentClient, tableName }, log });");
 });
