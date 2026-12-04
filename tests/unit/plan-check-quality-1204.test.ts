@@ -351,8 +351,8 @@ describe("a check names the task's base commit with a variable, never with a typ
     for (const phase of ["candidate", "original code"]) {
       const round = await runChecks({ source: "project", readiness, projectBefore: ["unknown"] }, wrapped, { budgetMs: 60_000, signal: new AbortController().signal });
       expect(round.entries.map((entry) => entry.after), phase).toEqual(["passed"]);
-      // What the person reads is the plan's own line: the variable, never a commit id.
-      expect(JSON.stringify(round.entries), phase).toContain(CHECK_BASE_SHA_PLACEHOLDER);
+      // What the person reads is a plain name (G1204-59), never the git line and never a commit id.
+      expect(round.entries.map((entry) => entry.label), phase).toEqual(["Only the planned files changed"]);
       expect(JSON.stringify(round.entries), phase).not.toContain(BASE);
     }
     expect(ran).toEqual([{ args: diffArgs(BASE), env: { ROVARA_BASE_SHA: BASE } }, { args: diffArgs(BASE), env: { ROVARA_BASE_SHA: BASE } }]);

@@ -2,7 +2,7 @@
 // the wording changed is reworded at display (no data migration), a reason that is already a sentence is unchanged, and a full stop is never doubled.
 import { describe, expect, it } from "vitest";
 import {
-  CHECKS_BROKEN_LEGACY_REASON, CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_REASON, WORKFLOW_BLOCK_REASONS, blockReasonSentence,
+  CHECKS_BROKEN_LEGACY_REASON, CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_PRIOR_REASON, CHECKS_NOT_PASSED_REASON, WORKFLOW_BLOCK_REASONS, blockReasonSentence, rovaraWords,
 } from "../../packages/contracts/src/index.js";
 import { attentionOf } from "../../packages/broker/src/core-host/app/attention.js";
 import { plainBlockReason } from "../../packages/broker/src/developer/workflow-messages.js";
@@ -11,7 +11,7 @@ import { ORG, mergeWorld } from "../support/merge-world.js";
 
 describe("blockReasonSentence", () => {
   it("makes a stored lower-case reason a sentence: a capital first letter and a full stop", () => {
-    expect(blockReasonSentence("candidate checks failed or have unknown results")).toBe("Candidate checks failed or have unknown results.");
+    expect(blockReasonSentence("the plan couldn't be read")).toBe("The plan couldn't be read.");
     expect(blockReasonSentence("the checks couldn't run")).toBe("The checks couldn't run.");
     expect(blockReasonSentence("rovara stopped while checking the code")).toBe("Rovara stopped while checking the code.");
     expect(blockReasonSentence("Rovara stopped while planning: the model did not answer")).toBe("Rovara stopped while planning: the model did not answer.");
@@ -50,7 +50,9 @@ describe("the places that show a reason", () => {
 
   it("the task page's ask shows a stored lower-case reason as a sentence, an already-correct one unchanged, with no double full stop", async () => {
     for (const [stored, shown] of [
-      [CHECKS_NOT_PASSED_LEGACY_REASON, "Candidate checks failed or have unknown results."],
+      // G1204-60: "candidate checks" is jargon; both older stored wordings read in the present plain words.
+      [CHECKS_NOT_PASSED_LEGACY_REASON, "Some checks failed or couldn't be run."],
+      [CHECKS_NOT_PASSED_PRIOR_REASON, "Some checks failed or couldn't be run."],
       [CHECKS_BROKEN_LEGACY_REASON, "The checks couldn't run."],
       [CHECKS_NOT_PASSED_REASON, CHECKS_NOT_PASSED_REASON],
       ["Rovara stopped while planning: the model stopped.", "Rovara stopped while planning: the model stopped."],
@@ -60,6 +62,17 @@ describe("the places that show a reason", () => {
       expect(attention.view.ask?.lines[0]).toBe(shown);
       expect(attention.view.ask?.lines[0]).not.toMatch(/\.\.$/u);
     }
+  });
+
+  it("the plain wording has no jargon, and the two older stored wordings read as it (G1204-60)", () => {
+    expect(CHECKS_NOT_PASSED_REASON).toBe("Some checks failed or couldn't be run.");
+    expect(CHECKS_NOT_PASSED_REASON.toLowerCase()).not.toContain("candidate");
+    for (const stored of [CHECKS_NOT_PASSED_LEGACY_REASON, CHECKS_NOT_PASSED_PRIOR_REASON, CHECKS_NOT_PASSED_PRIOR_REASON.slice(0, -1), `${CHECKS_NOT_PASSED_LEGACY_REASON}.`]) {
+      expect(blockReasonSentence(stored), stored).toBe(CHECKS_NOT_PASSED_REASON);
+      expect(rovaraWords(stored), stored).toBe(CHECKS_NOT_PASSED_REASON);
+    }
+    // Only those exact sentences: a longer reason that merely mentions them is left as it is.
+    expect(rovaraWords("The candidate checks failed or have unknown results: lint")).toBe("The candidate checks failed or have unknown results: lint");
   });
 
   it("the Slack words reword the reasons stored before their wording changed", () => {

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { CheckEntrySchema, type ProjectCommand } from "@agentx/contracts";
+import { CheckEntrySchema, builtinFileCheckCommand, type ProjectCommand } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 import {
   createCheckRunners,
@@ -194,6 +194,31 @@ describe("runChecks", () => {
     expect(Buffer.byteLength(entries[1]!.output)).toBeLessThanOrEqual(65_536);
     // Each project check keeps its own timeout.
     expect(runners.project.map((entry) => entry.timeoutSeconds)).toEqual([600, 120]);
+  });
+
+  // G1204-59: a check Rovara wrote itself is named by what it does, never by its script. The Checks panel and the Proof table read this label.
+  it("names a file check and the base-commit git check in plain words, and any other command by its own line", async () => {
+    const fileCheck = (kind: "file-contains" | "file-not-contains", text: string): ProjectCommand => ({ ...builtinFileCheckCommand({ kind, cwd: "repo/sample-agent-py", path: "README.md", text }), timeoutSeconds: 60 });
+    const sha = "a".repeat(40);
+    const { entries } = await runChecks(
+      planProject([
+        fileCheck("file-contains", "Beta check Quick 1204b."),
+        fileCheck("file-not-contains", `${"word ".repeat(30)}end`),
+        { cwd: "repo/sample-agent-py", executable: "git", args: ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"], timeoutSeconds: 60 },
+        { cwd: "repo/sample-agent-py", executable: "git", args: ["diff", "--name-only", sha], timeoutSeconds: 60 },
+        { ...command("npm", ["test"]), cwd: "repo/demo" },
+      ]),
+      fakeRunners(),
+      budget(),
+    );
+    const labels = entries.map((entry) => entry.label);
+    expect(labels[0]).toBe('README.md contains "Beta check Quick 1204b."');
+    expect(labels[1]).toMatch(/^README\.md does not contain "word word .*…"$/);
+    expect(labels[1]!.length).toBeLessThan(110);
+    expect(labels[2]).toBe("Only the planned files changed");
+    expect(labels[3]).toBe("The files changed since the task started");
+    expect(labels[4]).toBe("npm test (in repo/demo)");
+    for (const label of labels.slice(0, 4)) expect(label).not.toMatch(/\bsh -c\b|\$2|grep|--name-only|--quiet|repo\//);
   });
 
   it("keeps each finished project check's exit code, and none for a check that did not finish", async () => {
