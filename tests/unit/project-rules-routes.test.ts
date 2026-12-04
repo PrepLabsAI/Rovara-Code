@@ -112,6 +112,38 @@ describe("who may change a project's rules (the permission matrix of the PUT)", 
   });
 });
 
+describe("review additions: 'not found' is one answer, and the audit says why the person could save", () => {
+  it("a project that does not exist, a caller of another company and a member with no grant get the same code and words, on GET and PUT, through the web app or a tool (a tool never learns the project exists)", async () => {
+    const w = world();
+    const gone = world({ project: false });
+    const shape = (answer: { status: number; code?: string | undefined; message?: string | undefined; reason?: string | undefined }) => ({ status: answer.status, code: answer.code, message: answer.message, reason: answer.reason });
+    const reference = shape(await gone.call("GET", PATH, undefined));
+    expect(reference).toMatchObject({ status: -1, code: "NOT_FOUND" });
+    const answers = [
+      await gone.call("PUT", PATH, save(1, 0)),
+      await gone.call("PUT", PATH, save(2, 0), { webApp: false }),
+      await w.call("GET", PATH, undefined, { role: "owner", company: COMPANY_B }),
+      await w.call("PUT", PATH, save(3, 0), { role: "owner", company: COMPANY_B }),
+      await w.call("PUT", PATH, save(4, 0), { role: "owner", company: COMPANY_B, webApp: false }),
+      await w.call("GET", PATH, undefined, { role: "member" }),
+      await w.call("PUT", PATH, save(5, 0), { role: "member" }),
+      await w.call("PUT", PATH, save(6, 0), { role: "member", webApp: false }),
+    ];
+    for (const answer of answers) expect(shape(answer)).toEqual(reference);
+    expect(await readProjectRules(w.store, COMPANY_A, "payments")).toBeUndefined();
+    expect(rulesAudits(w)).toHaveLength(0);
+  });
+
+  it("the audit record's basis is the live standing of this request: company owner, company admin, or the project's administrator", async () => {
+    for (const [who, basis] of [[{ role: "owner" as OrgRole }, "company-owner"], [{ role: "admin" as OrgRole }, "company-admin"], [{ role: "member" as OrgRole, grant: "maintainer" as Grant }, "project-administrator"]] as const) {
+      const w = world();
+      expect(await w.call("PUT", PATH, save(1, 0), who)).toMatchObject({ status: 200 });
+      expect(rulesAudits(w)).toHaveLength(1);
+      expect(rulesAudits(w)[0]).toMatchObject({ details: { basis } });
+    }
+  });
+});
+
 describe("the revision fence", () => {
   it("a save from the version the person opened applies and counts up; one from an older version changes nothing and says to reload", async () => {
     const w = world();
