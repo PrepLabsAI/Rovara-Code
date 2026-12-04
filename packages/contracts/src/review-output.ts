@@ -122,7 +122,11 @@ function readEntry(entry: unknown): WorkflowReviewFinding | "SKIP" | undefined {
   return finding;
 }
 
-type ParseOptions = { classify?: (finding: WorkflowReviewFinding) => WorkflowReviewFinding; role?: "CRITIC" | "SECURITY"; risk?: boolean; earlier?: readonly WorkflowEarlierFinding[] };
+/**
+ * `notes: false`: the reader of this report predates the `blocking` flag (an older broker, whose strict report schema refuses it), so the flag is dropped from every finding and each one blocks by the old rule.
+ * Absent or true: a finding may be a note.
+ */
+type ParseOptions = { classify?: (finding: WorkflowReviewFinding) => WorkflowReviewFinding; role?: "CRITIC" | "SECURITY"; risk?: boolean; earlier?: readonly WorkflowEarlierFinding[]; notes?: boolean };
 const invalidShape = (): WorkflowReviewerResponse => ({ status: "UNKNOWN", findings: [], failureReason: "INVALID_SHAPE" });
 
 /**
@@ -141,6 +145,13 @@ function readAnswerParts(record: Record<string, unknown>, options: ParseOptions)
   return { entries: entries as unknown[], ...(riskGiven ? { risk: record.risk as WorkflowReviewerRisk } : {}), ...(verdicts === undefined ? {} : { verdicts }) };
 }
 
+function withoutBlockingFlag(finding: WorkflowReviewFinding): WorkflowReviewFinding {
+  if (finding.blocking === undefined) return finding;
+  const { blocking: _dropped, ...rest } = finding;
+  void _dropped;
+  return rest;
+}
+
 /** Every entry read as a finding (verdict rows skipped, a security finding's advisory flag dropped); undefined when one cannot be read. */
 function readFindings(entries: readonly unknown[], options: ParseOptions): WorkflowReviewFinding[] | undefined {
   const findings: WorkflowReviewFinding[] = [];
@@ -148,7 +159,8 @@ function readFindings(entries: readonly unknown[], options: ParseOptions): Workf
     const finding = readEntry(entry);
     if (finding === undefined) return undefined;
     if (finding === "SKIP") continue;
-    const classified = options.classify === undefined ? finding : options.classify(finding);
+    const read = options.notes === false ? withoutBlockingFlag(finding) : finding;
+    const classified = options.classify === undefined ? read : options.classify(read);
     if (options.role === "SECURITY" && classified.advisory !== undefined) {
       const { advisory: _advisory, ...blocking } = classified;
       void _advisory;
@@ -203,8 +215,11 @@ const RISK_RULE = 'Also state "risk", the risk of this change if it is wrong: "h
  * The JSON answer each reviewer is asked for. The security reviewer has no "advisory" field: a security finding is never
  * advisory (only the owner's accept waives one), and the gate ignores the flag on it.
  */
-export function reviewJsonShape(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: boolean } = {}): string {
-  const base = `${role !== "CRITIC" ? REVIEW_JSON_BASE.replace("%FIELD%", "") : `${REVIEW_JSON_BASE.replace("%FIELD%", ',"advisory":boolean')} ${ADVISORY_RULE}`} ${BLOCKING_RULE}`;
+export function reviewJsonShape(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: boolean; notes?: boolean } = {}): string {
+  // `notes: false` (the report goes to a broker that predates the flag): the answer is asked for without "blocking", exactly as before it.
+  const json = options.notes === false ? REVIEW_JSON_BASE.replace(',"blocking":boolean', "") : REVIEW_JSON_BASE;
+  const rule = options.notes === false ? "" : ` ${BLOCKING_RULE}`;
+  const base = `${role !== "CRITIC" ? json.replace("%FIELD%", "") : `${json.replace("%FIELD%", ',"advisory":boolean')} ${ADVISORY_RULE}`}${rule}`;
   const withRisk = role === "CRITIC" && options.risk === true ? `${base.replace('{"findings":[', '{"risk":"low"|"medium"|"high","findings":[')} ${RISK_RULE}` : base;
   return options.earlier === true ? `${withRisk.replace('{"findings":[', '{"earlier":[{"n":1,"status":"fixed"|"not_fixed","evidence":"file:line or what you saw"}],"findings":[')} ${EARLIER_RULE}` : withRisk;
 }

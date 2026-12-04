@@ -129,8 +129,16 @@ describe("the reviewer's prompt", () => {
   });
 
   it("a notes-only answer is a passing review that keeps its notes", async () => {
-    const { reports } = await run(undefined, { CRITIC: '{"findings":[{"text":"Rename x to total","origin":"INTRODUCED","severity":"LOW","blocking":false,"advisory":false}]}', SECURITY: '{"findings":[]}' });
+    const { reports } = await run({ request: "Add a total" }, { CRITIC: '{"findings":[{"text":"Rename x to total","origin":"INTRODUCED","severity":"LOW","blocking":false,"advisory":false}]}', SECURITY: '{"findings":[]}' });
     expect(reports.find((report) => report.role === "CRITIC")).toMatchObject({ status: "PASS", findings: [{ text: "Rename x to total", blocking: false }] });
+  });
+
+  it("for an older broker (no context sent) the blocking flag is neither asked for nor kept: a would-be note blocks as before", async () => {
+    const { reports, prompt } = await run(undefined, { CRITIC: '{"findings":[{"text":"Rename x to total","origin":"INTRODUCED","severity":"LOW","blocking":false,"advisory":false}]}', SECURITY: '{"findings":[]}' });
+    const code = reports.find((report) => report.role === "CRITIC")!;
+    expect(code).toMatchObject({ status: "FINDINGS" });
+    expect(code.findings[0]).not.toHaveProperty("blocking");
+    expect(prompt("CRITIC")).not.toContain('"blocking":boolean');
   });
 
   it("a security finding marked blocking is a FINDINGS review", async () => {

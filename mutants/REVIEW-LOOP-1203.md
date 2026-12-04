@@ -16,3 +16,16 @@ The first mutation pass ran M1 to M6 without rebuilding the contracts, so they a
 | M8 | packages/broker/src/core/build-step/start.ts | do not send `workflowReviewContext` | killed (3) |
 
 The maxRounds hold is pinned by "the third round with a blocking finding blocks the step instead of going back" (program `review` step, `onFindings: { backTo: "build", maxRounds: 3 }`); no mutant was run on `nextProgramStep`, which this lane does not change.
+
+## Senior review follow-up (2026-12-04)
+
+Fixes on top of fa8204352: a security reviewer's finding is never a note (`findingBlocks`); round one's blocking findings are carried past code that was replaced before its review finished (checks failed, or a role's review had no answer) instead of being dropped; the worker asks for and keeps `blocking` only when the broker sent `workflowReviewContext` (an older broker's strict report schema refuses the flag). Each mutation applied singly, contracts rebuilt, `review-loop-blocking-1203.test.ts` run, file restored and touched:
+
+| # | Location | Mutation | Result |
+|---|---|---|---|
+| X1 | task-workflow.ts `findingBlocks` | a security finding marked `blocking: false` is a note | killed |
+| X2 | review-output.ts `readEarlierVerdicts` | a skipped number reads as fixed | killed |
+| X3 | review-output.ts | a `not_fixed` verdict no longer re-raises the finding | killed |
+| X4 | task-workflow-node.ts `earlierReviewAfter` | unanswered roles' earlier findings dropped | killed |
+| X5 | review-output.ts `readFindings` | `notes: false` keeps the flag | killed |
+| X6 | review-output.ts `readAnswerParts` | a malformed `earlier` part accepted | killed |

@@ -40,7 +40,10 @@ const round = (current: WorkflowSnapshot, code_: string, security: string, optio
 describe("a finding that is a note never sends the work back", () => {
   it("findingBlocks: a note does not block, an unmarked finding (every older report) still does, and a HIGH finding is never a note", () => {
     expect(findingBlocks({ origin: "INTRODUCED", blocking: false, severity: "LOW" }, "CRITIC")).toBe(false);
-    expect(findingBlocks({ origin: "INTRODUCED", blocking: false, severity: "MEDIUM" }, "SECURITY")).toBe(false);
+    // A security reviewer's finding is never a note, whatever its severity or flag.
+    expect(findingBlocks({ origin: "INTRODUCED", blocking: false, severity: "MEDIUM" }, "SECURITY")).toBe(true);
+    expect(findingBlocks({ origin: "INTRODUCED", blocking: false, severity: "LOW" }, "SECURITY")).toBe(true);
+    expect(findingBlocks({ origin: "INTRODUCED", blocking: false }, "SECURITY")).toBe(true);
     expect(findingBlocks({ origin: "INTRODUCED", blocking: true, severity: "LOW" }, "CRITIC")).toBe(true);
     expect(findingBlocks({ origin: "INTRODUCED" }, "CRITIC")).toBe(true);
     expect(findingBlocks({ origin: "INTRODUCED", blocking: false, severity: "HIGH" }, "CRITIC")).toBe(true);
@@ -66,14 +69,15 @@ describe("a finding that is a note never sends the work back", () => {
     expect(sendBackProblems(next).map((problem) => problem.text)).toEqual(["Null deref on empty cart (src/cart.ts:4)"]);
   });
 
-  it("a security finding the reviewer marks blocking still blocks (a security note does not)", () => {
+  it("a security finding always blocks: marked blocking, marked a note, or unmarked", () => {
     const start = reviewing();
     const secBlocking = { text: "Token logged in clear", origin: "INTRODUCED", severity: "LOW", blocking: true, file: "src/log.ts", line: 2 };
     const blocked = round(start, answer({ findings: [] }), answer({ findings: [secBlocking] }));
     expect(blocked).toMatchObject({ stage: "IMPLEMENT", state: "READY", programStepId: "build" });
     expect(blocked.reviews?.find((review) => review.role === "SECURITY")).toMatchObject({ status: "FINDINGS" });
     const noted = round(start, answer({ findings: [] }), answer({ findings: [{ ...secBlocking, blocking: false }] }));
-    expect(noted).toMatchObject({ stage: "PULL_REQUEST" });
+    expect(noted).toMatchObject({ stage: "IMPLEMENT", programStepId: "build" });
+    expect(noted.reviews?.find((review) => review.role === "SECURITY")).toMatchObject({ status: "FINDINGS" });
     // An unmarked security finding blocks, as before this field.
     const { blocking: _unused, ...unmarked } = secBlocking;
     void _unused;
@@ -118,12 +122,32 @@ describe("round two checks round one", () => {
     expect(rebuilt.earlierReview).toEqual({ findings: [{ role: "CRITIC", text: blockingBug.text, file: "src/cart.ts", line: 4 }] });
     expect(rebuilt.reviews).toEqual([]);
     // The round that follows finds nothing blocking: the next new code carries no earlier findings.
-    const clean = round(rebuilt, answer({ findings: [nit] }), answer({ findings: [] }), { earlier: [blockingBug] });
-    void clean;
-    const again = recordWorkflowVerification(WorkflowSnapshotSchema.parse({ ...reviewing(code(2), { earlierReview: rebuilt.earlierReview, reviews: [] }), stage: "VERIFY", state: "WAITING" }), {
+    const clean = round(rebuilt, answer({ earlier: [{ n: 1, status: "fixed", evidence: "src/cart.ts:4 returns early" }], findings: [nit] }), answer({ findings: [] }), { earlier: [blockingBug] });
+    expect(clean.reviews?.map((review) => review.status)).toEqual(["PASS", "PASS"]);
+    // (Before the fix of 2026-12-04 this used `reviews: []`, code never reviewed; such code now carries the earlier findings on: see the next test.)
+    const again = recordWorkflowVerification(WorkflowSnapshotSchema.parse({ ...reviewing(code(2), { earlierReview: rebuilt.earlierReview, reviews: clean.reviews }), stage: "VERIFY", state: "WAITING" }), {
       candidate: code(3), checks: { candidateDigest: code(3).digest, producer: "broker", environmentId: "test", recordedAt: at, results: [{ checkId: "unit", status: "PASS" }] }, now: at,
     });
     expect(again.earlierReview).toBeUndefined();
+  });
+
+  it("keeps the earlier findings when the new code is replaced again before any review of it finished (its checks failed)", () => {
+    const sentBack = round(reviewing(), answer({ findings: [blockingBug] }), answer({ findings: [{ text: "Token logged", origin: "INTRODUCED", severity: "MEDIUM", file: "src/log.ts", line: 2 }] }));
+    const verify = (from: WorkflowSnapshot, n: number, status: "PASS" | "FAILED") => recordWorkflowVerification(WorkflowSnapshotSchema.parse({ ...from, stage: "VERIFY", state: "WAITING" }), {
+      candidate: code(n), checks: { candidateDigest: code(n).digest, producer: "broker", environmentId: "test", recordedAt: at, results: [{ checkId: "unit", status }] }, now: at,
+    });
+    const failedChecks = verify(sentBack, 2, "FAILED");
+    expect(failedChecks.earlierReview?.findings.map((finding) => finding.role)).toEqual(["CRITIC", "SECURITY"]);
+    // Coding again after the failed checks: code 3 replaces code 2, which was never reviewed; the round-one findings still reach the next review.
+    const rebuilt = verify(failedChecks, 3, "PASS");
+    expect(rebuilt.earlierReview).toEqual(failedChecks.earlierReview);
+    // A role that answered on the replaced code hands on its own result; a role whose review had no answer keeps its earlier findings.
+    const reviewed = reviewing(code(3), { earlierReview: rebuilt.earlierReview });
+    const critic = report(reviewed, "CRITIC", answer({ earlier: [{ n: 1, status: "fixed", evidence: "src/cart.ts:4" }], findings: [] }), { earlier: [{ text: blockingBug.text }] });
+    const securityNoAnswer = { ...report(reviewed, "SECURITY", "not json"), status: "UNKNOWN" as const };
+    const partly = submitWorkflowReview(submitWorkflowReview(reviewed, critic, at), securityNoAnswer, at);
+    const next = verify(WorkflowSnapshotSchema.parse({ ...partly, reviews: [critic, securityNoAnswer] }), 4, "PASS");
+    expect(next.earlierReview?.findings.map((finding) => finding.role)).toEqual(["SECURITY"]);
   });
 
   it("an earlier finding the reviewer finds fixed passes the round, and the verdict is recorded with its evidence", () => {
@@ -168,6 +192,16 @@ describe("round two checks round one", () => {
     expect(shape).toContain('"earlier":[{"n":1,"status":"fixed"|"not_fixed"');
     expect(shape).toMatch(/Do not review the change from scratch/);
     expect(reviewJsonShape("CRITIC")).not.toMatch(/earlier/);
+  });
+});
+
+describe("a report for a broker that predates the blocking flag", () => {
+  it("notes: false drops the flag, so every finding blocks by the old rule, and the shape does not ask for it", () => {
+    const parsed = parseWorkflowReviewerResponse(answer({ findings: [nit] }), { role: "CRITIC", notes: false });
+    expect(parsed.status).toBe("FINDINGS");
+    expect(parsed.findings[0]).not.toHaveProperty("blocking");
+    expect(reviewJsonShape("CRITIC", { notes: false })).not.toMatch(/blocking/);
+    expect(reviewJsonShape("SECURITY", { notes: false })).not.toMatch(/blocking/);
   });
 });
 

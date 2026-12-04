@@ -19,7 +19,8 @@ const REVIEW_PROBLEMS = {
 } as const;
 
 /** The code or security review's answer: `{"findings":[...]}`, and for a version 2 code review a `risk` beside it. The findings are the contract's own finding schema. */
-export function reviewAnswerSpec(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: readonly WorkflowEarlierFinding[] } = {}): AnswerChannelSpec {
+export function reviewAnswerSpec(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: readonly WorkflowEarlierFinding[]; notes?: boolean } = {}): AnswerChannelSpec {
+  const notes = options.notes !== false;
   const risk = options.risk === true && role === "CRITIC";
   const earlier = options.earlier ?? [];
   const asksEarlier = earlier.length > 0;
@@ -30,12 +31,12 @@ export function reviewAnswerSpec(role: "CRITIC" | "SECURITY", options: { risk?: 
   }).strict();
   return {
     name: "submit_review",
-    description: `Submit the ${role === "CRITIC" ? "code" : "security"} review. Call it once, with every finding in "findings" (an empty list when you found nothing). ${reviewJsonShape(role, { risk, earlier: asksEarlier })}`,
+    description: `Submit the ${role === "CRITIC" ? "code" : "security"} review. Call it once, with every finding in "findings" (an empty list when you found nothing). ${reviewJsonShape(role, { risk, earlier: asksEarlier, notes })}`,
     parameters: answerSchemaOf(shape),
     render: (args) => JSON.stringify(args),
     check: (text) => {
-      const read = parseWorkflowReviewerResponse(text, { role, risk, earlier });
-      return read.failureReason === undefined ? undefined : `${REVIEW_PROBLEMS[read.failureReason]} ${reviewJsonShape(role, { risk, earlier: asksEarlier })}`;
+      const read = parseWorkflowReviewerResponse(text, { role, risk, earlier, notes });
+      return read.failureReason === undefined ? undefined : `${REVIEW_PROBLEMS[read.failureReason]} ${reviewJsonShape(role, { risk, earlier: asksEarlier, notes })}`;
     },
   };
 }

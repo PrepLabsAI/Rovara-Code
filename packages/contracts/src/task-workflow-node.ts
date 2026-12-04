@@ -872,7 +872,15 @@ export function earlierReviewOf(workflow: Pick<WorkflowSnapshot, "candidate" | "
 
 /** What the snapshot keeps as `earlierReview` after a verification: the earlier code's open blocking findings when new code replaced it, what it had when the code is the same, as the member to spread (nothing when there are none). */
 function earlierReviewAfter(current: WorkflowSnapshot, candidateChanged: boolean): { earlierReview?: NonNullable<WorkflowSnapshot["earlierReview"]> } {
-  const earlier = candidateChanged ? earlierReviewOf(current) : current.earlierReview;
+  // Per review role: a role that finished a review of the replaced code hands on that review's open blocking findings; a role whose review of it never finished (its checks failed and it went back to
+  // coding, or the review had no answer) never answered its earlier findings, so they are carried to the next code instead of being dropped.
+  let earlier = current.earlierReview;
+  if (candidateChanged) {
+    const digest = current.candidate?.digest;
+    const answered = new Set((current.reviews ?? []).filter((review) => review.candidateDigest === digest && review.failureReason === undefined && (review.status === "PASS" || review.status === "FINDINGS")).map((review) => review.role));
+    const findings = [...(earlierReviewOf(current)?.findings ?? []).filter((finding) => answered.has(finding.role)), ...(current.earlierReview?.findings ?? []).filter((finding) => !answered.has(finding.role))].slice(0, 20);
+    earlier = findings.length === 0 ? undefined : { findings };
+  }
   return earlier === undefined ? {} : { earlierReview: earlier };
 }
 

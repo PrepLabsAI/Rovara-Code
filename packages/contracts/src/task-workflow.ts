@@ -301,8 +301,9 @@ export type WorkflowReviewReport = z.infer<typeof WorkflowReviewReportSchema>;
 
 export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string, role: string | undefined): boolean {
   if (typeof finding === "string") return true;
-  // A finding the reviewer marks as a note (blocking false) never sends the work back; a HIGH one is never a note, so a contradictory answer still blocks.
-  if (finding.blocking === false && finding.severity !== "HIGH") return false;
+  // A finding the reviewer marks as a note (blocking false) never sends the work back; a HIGH one is never a note, so a contradictory answer still blocks, and neither is any
+  // security reviewer's finding (security never becomes a note; only the owner's accept waives one).
+  if (finding.blocking === false && finding.severity !== "HIGH" && role !== "SECURITY") return false;
   // A security finding is never advisory: the flag is ignored on it, and only the owner's accept waives one.
   return finding.origin === "INTRODUCED" && (finding.advisory !== true || role === "SECURITY");
 }
