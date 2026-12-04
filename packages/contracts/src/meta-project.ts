@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
 import { AgentXNameSchema } from "./names.js";
-import { RelativeWorkspacePathSchema } from "./project.js";
+import { RelativeWorkspacePathSchema, RepositoryCheckoutPathSchema } from "./project.js";
 import { GitBranchNameSchema } from "./git-branch.js";
 import { SpecTargetSchema } from "./spec-target.js";
 import { IntakeChannelRefSchema } from "./intake.js";
@@ -280,7 +280,7 @@ export const PrepareMetaSchema = z.object({
   repository: z.object({
     name: AgentXNameSchema,
     url: ConfigRepositoryUrlSchema,
-    path: RelativeWorkspacePathSchema,
+    path: RepositoryCheckoutPathSchema,
     defaultBranch: GitBranchNameSchema,
     credentialRef: AgentXNameSchema,
   }).strict(),

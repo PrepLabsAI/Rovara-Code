@@ -2,7 +2,7 @@ import { z } from "zod";
 import { redactText } from "./redaction.js";
 import { AgentXError, agentXError, errorStatus } from "./errors.js";
 import { AgentXNameSchema } from "./names.js";
-import { RelativeWorkspacePathSchema, ProjectCommandSchema, DeveloperShareModeSchema } from "./project.js";
+import { RelativeWorkspacePathSchema, RepositoryCheckoutPathSchema, ProjectCommandSchema, DeveloperShareModeSchema } from "./project.js";
 import { StoredAllowedDomainSchema, firstRefusedDomainIndex, ALLOWED_DOMAIN_MESSAGE } from "./app-projects.js";
 import { ProjectModelsSchema } from "./models-node.js";
 import { GitHubMcpPolicySchema, type GitHubMcpPolicy } from "./github-mcp.js";
@@ -159,7 +159,7 @@ export const RepositoryDefinitionSchema = z
   .object({
     name: AgentXNameSchema,
     url: HttpsOrLoopbackUrlSchema,
-    path: RelativeWorkspacePathSchema,
+    path: RepositoryCheckoutPathSchema,
     defaultBranch: GitBranchNameSchema,
     credentialRef: AgentXNameSchema,
     codeBuildGates: z.array(CodeBuildGateDefinitionSchema).max(8).optional(),
@@ -815,4 +815,4 @@ export { AGENTX_NAME_PATTERN } from "./names.js";
 
 export { AgentXNameSchema } from "./names.js";
 
-export { RelativeWorkspacePathSchema, PROJECT_COMMAND_ENV_MAX_ENTRIES, PROJECT_COMMAND_ENV_VALUE_MAX, PROJECT_COMMAND_ENV_TOTAL_MAX_BYTES, ENV_NAME_PATTERN, ProjectCommandEnvSchema, ProjectCommandSchema, DeveloperShareModeSchema } from "./project.js";
+export { RelativeWorkspacePathSchema, RepositoryCheckoutPathSchema, RESERVED_CHECKOUT_FOLDER_NAMES, PROJECT_COMMAND_ENV_MAX_ENTRIES, PROJECT_COMMAND_ENV_VALUE_MAX, PROJECT_COMMAND_ENV_TOTAL_MAX_BYTES, ENV_NAME_PATTERN, ProjectCommandEnvSchema, ProjectCommandSchema, DeveloperShareModeSchema } from "./project.js";
