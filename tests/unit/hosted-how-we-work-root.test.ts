@@ -40,16 +40,14 @@ describe("the hosted broker's core root (L4-HW3)", () => {
     const { root, asked } = await setup();
     const a = (await root.app.runtimeFor(A)).flow.deps.standingInstructions!;
     expect(typeof a.pinContent).toBe("function");
-    // PER-REPO RULES: a hosted project's rules are the app's own item. Its first read copies what the repository's file said (once); there is no commit to pin, and the pin carries the item.
-    expect(await a.pin("payments")).toBeUndefined();
-    const pinA = await a.pinContent!("payments", undefined);
-    expect(pinA?.playbook).toBeUndefined();
-    expect(pinA?.projectRules).toMatchObject({ version: 1, rules: [{ id: "file-rules", text: "HOSTED-RULE" }] });
+    const commit = await a.pin("payments");
+    expect(commit).toMatch(/^[a-f0-9]{40,}$/u);
+    const pinA = await a.pinContent!("payments", commit);
+    expect(pinA?.playbook).toMatchObject({ commit, file: { rules: "HOSTED-RULE" } });
     expect(pinA?.company).toEqual({ version: "7", rules: [{ text: `Rules of ${A}`, priority: "required" }] });
     expect(asked).toEqual([A]);
     const b = (await root.app.runtimeFor(B)).flow.deps.standingInstructions!;
-    await b.pin("payments");
-    const pinB = await b.pinContent!("payments", undefined);
+    const pinB = await b.pinContent!("payments", await b.pin("payments"));
     expect(asked).toEqual([A, B]);
     expect(JSON.stringify(pinB)).toContain("ONLY-B-RULE");
     expect(JSON.stringify(pinB)).not.toContain(`Rules of ${A}`);

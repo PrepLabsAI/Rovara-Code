@@ -1,10 +1,9 @@
-// A project's own rules on the HOSTED broker, kept in the app (per-repository scoping of project rules). Where a project's How we work used to be the repository's `.rovara/playbook.yaml`, a hosted project's rules
-// are ONE row in Rovara's own store, changed on the website; once the row exists the file is never read for that project again and nothing is ever written to a repository. A laptop (`rovara up`) never gets this
-// store and reads the file exactly as before (`createPlaybookService` takes `appRules` only from the hosted wiring).
+// A project's own rules on the HOSTED broker, kept in the app (per-repository scoping of project rules). A hosted project's rules come from TWO places, layered: the repository's `.rovara/playbook.yaml` (read, as always,
+// and never written) and the rules a person saves in the app. A task is given both, the file's first; the How we work page shows both, each saying where it is from. Nothing is copied from the file into the app and
+// nothing is ever written to a repository. A laptop (`rovara up`) never gets this store and reads the file exactly as before (`createPlaybookService` takes `appRules` only from the hosted wiring).
 //
-// The row (`PROJECTRULES#<project>` under the company's own partition, sort key `set`): `{ version, rules: [{ id, text, stage?, repo? }], migrated?, updatedAt, updatedBy, lastRequestId }`.
-//   - The ONE writer of a person's change is `saveProjectRules`; the ONE other writer is `ensureProjectRules`, which makes the row once, on the first read, from what the repository's file said (read only: the file
-//     is never written back) or from nothing. It is a conditional write on the row being absent, so the copy happens once and only once, whichever reader gets there first.
+// The row (`PROJECTRULES#<project>` under the company's own partition, sort key `rules`): `{ version, rules: [{ id, text, stage?, repo? }], updatedAt, updatedBy, lastRequestId }`. No row: no app rules.
+//   - The ONE writer is `saveProjectRules`: a person's change.
 //   - A save names the version the person opened (0: none yet); another stored version is `CHANGE_STALE` and nothing is written. The same request id as the stored row's is a replay: the first answer, no second write.
 //     The audit record commits in the same transaction as the row.
 //   - A rule with no `repo` is the whole project's. A rule with one is for that repository of the project only: a save refuses a name the project does not have, and a task that works in other repositories only is
@@ -21,10 +20,10 @@ import { z } from "zod";
 import { inertRuleText } from "./inert-rule-text.js";
 
 export const PROJECT_RULES_ENTITY = "PROJECT_RULES";
-/** What the project's layer is called where a step's block prints it ("From the project's rules:"); it names no file. */
+/** What the app's layer is called where a step's block prints it ("From the project's rules:"); the file's layer keeps the file's name. */
 export const PROJECT_RULES_LAYER_NAME = "the project's rules";
 export const PROJECT_RULES_UNREADABLE = "the project's rules could not be read";
-export const projectRulesKey = (companyId: OrgId, project: string): DocumentKey => ({ pk: companyScoped(companyId, `PROJECTRULES#${project}`), sk: "set" });
+export const projectRulesKey = (companyId: OrgId, project: string): DocumentKey => ({ pk: companyScoped(companyId, `PROJECTRULES#${project}`), sk: "rules" });
 
 /** A rule as the store keeps it: read strictly, so a row some other code wrote (or a damaged one) is "unreadable", never half-read. */
 export const StoredRuleSchema = z.object({
@@ -35,7 +34,7 @@ export const StoredRuleSchema = z.object({
 }).strict();
 export type StoredRule = z.infer<typeof StoredRuleSchema>;
 
-export interface StoredProjectRules { version: number; rules: StoredRule[]; migrated?: boolean; updatedAt?: string; updatedBy?: string; requestId?: string }
+export interface StoredProjectRules { version: number; rules: StoredRule[]; updatedAt?: string; updatedBy?: string; requestId?: string }
 
 const bad = () => agentXError("CONFIG_INVALID", PROJECT_RULES_UNREADABLE);
 const cleanRule = (rule: StoredRule): StoredRule => ({ id: rule.id, text: inertRuleText(rule.text), ...(rule.stage === undefined ? {} : { stage: rule.stage }), ...(rule.repo === undefined ? {} : { repo: rule.repo }) });
@@ -49,10 +48,15 @@ export async function readProjectRules(store: Pick<DocumentStore, "get">, compan
   const read = (rules as unknown[]).map((entry) => { const parsed = StoredRuleSchema.safeParse(entry); if (!parsed.success) throw bad(); return cleanRule(parsed.data); });
   if (new Set(read.map((rule) => rule.id)).size !== read.length || !rulesFit(read)) throw bad();
   return {
-    version, rules: read, ...(row["migrated"] === true ? { migrated: true } : {}),
+    version, rules: read,
     ...(typeof row["updatedAt"] === "string" ? { updatedAt: row["updatedAt"] } : {}), ...(typeof row["updatedBy"] === "string" ? { updatedBy: row["updatedBy"] } : {}),
     ...(typeof row["lastRequestId"] === "string" ? { requestId: row["lastRequestId"] } : {}),
   };
+}
+
+/** The project's rules as stored, or none yet (version 0): nothing is made or written. */
+export async function readProjectRulesOrEmpty(store: Pick<DocumentStore, "get">, companyId: OrgId, project: string): Promise<StoredProjectRules> {
+  return (await readProjectRules(store, companyId, project)) ?? { version: 0, rules: [] };
 }
 
 // ---- scoping
@@ -91,57 +95,6 @@ export function rulesFit(rules: readonly ProjectRule[]): boolean {
   return scopes.every((stage) => Buffer.byteLength(rules.filter((rule) => rule.stage === stage).map(sentenceOf).join("\n\n"), "utf8") <= Math.min(PROJECT_RULE_LIMITS.maxScopeBytes, INSTRUCTIONS_MAX_BYTES));
 }
 
-// ---- the first read: a copy of the file's rules, once
-
-/** The rules a repository's file said, as app rules: its project-wide `rules` and each stage's `instructions`, one rule each, ids by position. The file is checked and inert already (`parsePlaybookText`). */
-export function rulesOfFile(file: PlaybookFile | undefined): StoredRule[] {
-  if (file === undefined) return [];
-  const text = (value: string | readonly string[] | undefined): string | undefined => {
-    const joined = value === undefined ? "" : typeof value === "string" ? value : value.join("\n");
-    const inert = inertRuleText(joined);
-    return inert === "" ? undefined : inert;
-  };
-  const out: StoredRule[] = [];
-  const whole = text(file.rules);
-  if (whole !== undefined) out.push({ id: "file-rules", text: whole });
-  for (const stage of PROJECT_RULE_STAGES) {
-    const own = text(file.stages?.[stage]?.instructions);
-    if (own !== undefined) out.push({ id: `file-${stage.replace("_", "-")}`, text: own, stage });
-  }
-  return out;
-}
-
-export interface EnsureProjectRulesDeps { store: Pick<DocumentStore, "get" | "transact">; audit?: AuditSink | undefined; now(): number }
-
-/**
- * The project's rules, made on the first read when there is no row yet: the rules `fileRules` gives (read only; the caller reads the repository's file and says what state it was in: `none`, `ok`, or `invalid`, which carries no rules because a file that cannot be used never gave a task any) become the row at version 1, marked
- * migrated, with an audit record that names ids and counts only. Once a row exists this never reads the file and never writes. A conditional write on the row being absent, so two first readers make one row; the one
- * that lost reads the winner's.
- */
-export async function ensureProjectRules(deps: EnsureProjectRulesDeps, input: { companyId: OrgId; project: string; fileRules: () => Promise<{ file: PlaybookFile | undefined; state: "ok" | "none" | "invalid" }> }): Promise<StoredProjectRules> {
-  const existing = await readProjectRules(deps.store, input.companyId, input.project);
-  if (existing !== undefined) return existing;
-  const read = await input.fileRules();
-  // A file whose rules together are too big for one step could never be told to a task (a task was refused under it): it carries no rules, like a file that cannot be used, so a person can start fresh in the app.
-  const fromFile = rulesOfFile(read.file);
-  const fits = rulesFit(fromFile);
-  const rules = fits ? fromFile : [];
-  const at = new Date(deps.now()).toISOString();
-  const row = { ...projectRulesKey(input.companyId, input.project), entityType: PROJECT_RULES_ENTITY, orgId: input.companyId, project: input.project, version: 1, rules: rules as unknown as JsonValue[], migrated: true, updatedAt: at, updatedBy: "migration" };
-  const items: TransactItem[] = [
-    { kind: "put", item: row, condition: when.absent() },
-    ...(deps.audit?.stage({
-      eventId: `project.rules_migrated:${input.companyId}:${input.project}`, companyId: input.companyId, at, actor: { type: "system", id: "migration" }, action: "project.rules_migrated",
-      subject: { type: "project", id: input.project }, details: { outcome: "applied", from: fits ? read.state : "invalid", rules: rules.length, ids: rules.map((rule) => rule.id), version: 1 },
-    }) ?? []),
-  ];
-  const written = await deps.store.transact(items);
-  const now = await readProjectRules(deps.store, input.companyId, input.project);
-  if (now === undefined) throw agentXError("RUNTIME_UNAVAILABLE", PROJECT_RULES_WORDS.unavailable);
-  // Whoever wrote first made the row: this one's write may have lost, and the row read back is the truth either way.
-  void written;
-  return now;
-}
 
 // ---- a person's save
 
@@ -177,7 +130,7 @@ export async function saveProjectRules(deps: SaveProjectRulesDeps, input: { comp
   if (stored !== request.expectedVersion) throw agentXError("CHANGE_STALE", PROJECT_RULES_WORDS.stale);
   const at = new Date(deps.now()).toISOString();
   const version = stored + 1;
-  const row = { ...projectRulesKey(input.companyId, input.project), entityType: PROJECT_RULES_ENTITY, orgId: input.companyId, project: input.project, version, rules: rules as unknown as JsonValue[], updatedAt: at, updatedBy: input.by, lastRequestId: request.requestId, ...(current?.migrated === true ? { migrated: true } : {}) };
+  const row = { ...projectRulesKey(input.companyId, input.project), entityType: PROJECT_RULES_ENTITY, orgId: input.companyId, project: input.project, version, rules: rules as unknown as JsonValue[], updatedAt: at, updatedBy: input.by, lastRequestId: request.requestId };
   const items: TransactItem[] = [
     { kind: "put", item: row, condition: stored === 0 ? when.absent() : when.eq("version", stored) },
     ...(deps.audit?.stage({
@@ -187,5 +140,5 @@ export async function saveProjectRules(deps: SaveProjectRulesDeps, input: { comp
   ];
   const written = await deps.store.transact(items);
   if (!written.applied) throw agentXError("CHANGE_STALE", PROJECT_RULES_WORDS.stale);
-  return { version, rules, ...(current?.migrated === true ? { migrated: true } : {}), updatedAt: at, updatedBy: input.by };
+  return { version, rules, updatedAt: at, updatedBy: input.by };
 }

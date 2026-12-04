@@ -1,12 +1,11 @@
-// PER-REPO RULES (the app keeps a hosted project's rules): what the rules item, the playbook service, the view, the pin and the dispatch do with a rule that names one repository of the project.
+// PER-REPO RULES (rules kept in the app, beside the repository's file): what the playbook service, the view, the pin and the dispatch do with a rule that names one repository of the project.
+//   - layering: a hosted task is given the repository's file AND the rules saved in the app, the file's first; nothing is copied from the file into the app and nothing is written to the repository;
 //   - scoping: a rule for repository A is not told to work in repository B; a rule of the whole project is told to both;
-//   - the first read makes the item from the repository's file once and only once, and a hosted project ignores the file after that (a laptop reads the file exactly as before);
 //   - a rule or a check that names a repository the project does not have is refused;
-//   - the view says which repository each rule and each listed check is for; an older rule with no `repo` reads exactly as before.
- 
+//   - the view says where each rule is from (repo / app) and which repository it is for, and flags where both sources speak; a project with no app rules reads exactly as before (a laptop reads the file only).
 import { describe, expect, it } from "vitest";
 import {
-  DeveloperTaskPolicySchema, HowWeWorkViewSchema, PLAYBOOK_FILE_PATH, ProjectDefinitionSchema, WORKER_INVOCATION_FEATURES, WorkflowCheckPolicySchema, change, queryAll,
+  DeveloperTaskPolicySchema, HOW_WE_WORK_OVERLAP_NOTE, HowWeWorkViewSchema, PLAYBOOK_FILE_PATH, ProjectDefinitionSchema, WORKER_INVOCATION_FEATURES, WorkflowCheckPolicySchema, change,
   type AuditEvent, type AuditSink, type ProjectDefinition,
 } from "@agentx/contracts";
 import { PROJECT_RULE_LIMITS } from "@preplabsai/rovara-code-api";
@@ -14,7 +13,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
-import { ensureProjectRules, playbookFileOfRules, projectRulesKey, readProjectRules, rulesForRepos, rulesOfFile, saveProjectRules } from "../../packages/broker/src/core/playbook/app-rules.js";
+import { playbookFileOfRules, projectRulesKey, readProjectRules, rulesForRepos, saveProjectRules } from "../../packages/broker/src/core/playbook/app-rules.js";
 import { parsePlaybookText } from "../../packages/broker/src/core/playbook/file.js";
 import { createPlaybookService, type PlaybookService } from "../../packages/broker/src/core/playbook/service.js";
 import { createCodeHostPlaybookSource, type PlaybookReading, type PlaybookSource } from "../../packages/broker/src/core/playbook/source.js";
@@ -51,7 +50,6 @@ function world(options: { file?: string; reading?: PlaybookReading; appRules?: b
   });
   return { store, audited, reads, service, setReading: (next: PlaybookReading) => { reading = next; } };
 }
-const migrations = (w: { audited: AuditEvent[] }) => w.audited.filter((event) => event.action === "project.rules_migrated");
 
 const RULES = [
   { id: "all", text: "WHOLE-PROJECT-RULE" },
@@ -144,88 +142,93 @@ describe("scoping: a rule for one repository is not told to work in another; a r
   });
 });
 
-describe("the first read makes the item from the file, once and only once; a hosted project then ignores the file", () => {
-  it("copies the file's rules (its project-wide rules and each stage's) into the item at version 1, marked migrated, with one audit record that names ids and counts only", async () => {
+describe("both sources reach the task: the repository's file and the rules kept in the app, layered, neither replacing the other", () => {
+  const RULE = [{ id: "app-1", text: "APP-WHOLE-RULE" }, { id: "app-2", text: "APP-PLAN-RULE", stage: "plan" as const }];
+  async function both() {
     const w = world({ file: FILE });
-    const item = await w.service.projectRules!("payments");
-    expect(item).toMatchObject({ version: 1, migrated: true, rules: [{ id: "file-rules", text: "WHOLE-FILE-RULE" }, { id: "file-plan", text: "PLAN-FILE-RULE", stage: "plan" }] });
-    expect(w.reads).toEqual(["payments"]);
-    expect(migrations(w)).toHaveLength(1);
-    expect(migrations(w)[0]).toMatchObject({ action: "project.rules_migrated", details: { from: "ok", rules: 2, ids: ["file-rules", "file-plan"] } });
-    expect(JSON.stringify(migrations(w)[0])).not.toContain("WHOLE-FILE-RULE");
-    // Nothing is written back: the source has no write at all, and the stored row is the only copy.
-    expect(await readProjectRules(w.store, COMPANY, "payments")).toMatchObject({ version: 1, migrated: true });
-  });
+    await saveProjectRules({ store: w.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api", "web"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 0, rules: RULE } });
+    return w;
+  }
 
-  it("a second and a third read, a pin, the view and a step never read the file again and never write; a file that changed afterwards is ignored", async () => {
-    const w = world({ file: FILE });
-    await w.service.projectRules!("payments");
-    const readsAfterFirst = w.reads.length;
-    const changed = parsePlaybookText("version: 1\nrules: CHANGED-FILE-RULE");
-    if (!changed.ok) throw new Error("fixture");
-    w.setReading({ status: "ok", file: changed.file, digest: "e".repeat(64), commit: "b".repeat(40), repository: "api", text: "x" });
-    await w.service.projectRules!("payments");
-    await w.service.pin("payments");
-    const state = await w.service.state("payments");
-    const layers = (await w.service.layersFor("payments", "PLAN")).map((layer) => layer.text).join("\n");
-    expect(layers).toContain("WHOLE-FILE-RULE");
-    expect(layers).not.toContain("CHANGED-FILE-RULE");
-    expect(JSON.stringify(state.view)).not.toContain("CHANGED-FILE-RULE");
-    expect(state.file).toEqual({ status: "none" });
-    expect(w.reads).toHaveLength(readsAfterFirst);
-    expect(migrations(w)).toHaveLength(1);
-    expect(await readProjectRules(w.store, COMPANY, "payments")).toMatchObject({ version: 1 });
-  });
-
-  it("two first readers at once make one row (the loser reads the winner's), and a project with no file gets an empty item so the file is never read for it later", async () => {
-    const w = world({ file: FILE });
-    const both = await Promise.all([w.service.projectRules!("payments"), w.service.projectRules!("payments")]);
-    expect(both[0]).toEqual(both[1]);
-    const rows = await queryAll(w.store, { pk: projectRulesKey(COMPANY, "payments").pk, sk: { op: "beginsWith", prefix: "set" } });
-    expect(rows).toHaveLength(1);
-    const none = world({});
-    expect(await none.service.projectRules!("payments")).toMatchObject({ version: 1, rules: [], migrated: true });
-    expect(migrations(none)[0]).toMatchObject({ details: { from: "none", rules: 0 } });
-    const reads = none.reads.length;
-    const later = parsePlaybookText(FILE);
-    if (!later.ok) throw new Error("fixture");
-    none.setReading({ status: "ok", file: later.file, digest: "f".repeat(64), commit: "c".repeat(40), repository: "api", text: FILE });
-    expect((await none.service.projectRules!("payments")).rules).toEqual([]);
-    expect(none.reads).toHaveLength(reads);
-  });
-
-  it("a code host that did not answer makes no item (nothing is made from a guess); a file that cannot be used or is too big for one step makes an empty one, saying so", async () => {
-    const down = world({ reading: { status: "unreadable", reason: "the code host could not be reached just now" } });
-    await expect(down.service.projectRules!("payments")).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
-    expect(await readProjectRules(down.store, COMPANY, "payments")).toBeUndefined();
-    expect(migrations(down)).toHaveLength(0);
-    const invalid = world({ reading: { status: "invalid", problems: [{ path: "rules", message: "x" }], commit: "a".repeat(40), repository: "api" } });
-    expect(await invalid.service.projectRules!("payments")).toMatchObject({ version: 1, rules: [] });
-    expect(migrations(invalid)[0]).toMatchObject({ details: { from: "invalid", rules: 0 } });
-    const huge = world({ file: `version: 1\nrules: "${"😀".repeat(3_900)}"` });
-    expect(await huge.service.projectRules!("payments")).toMatchObject({ version: 1, rules: [] });
-    expect(migrations(huge)[0]).toMatchObject({ details: { from: "invalid" } });
-  });
-
-  it("the item's own words never name the file: a step's block says 'the project's rules', and an unreadable item is refused without the file's name", async () => {
-    const w = world({ file: FILE });
+  it("a step reads the file's layers first, then the app's, each under its own name; the file is read at every step and an app change reaches the next step", async () => {
+    const w = await both();
     const layers = await w.service.layersFor("payments", "PLAN");
-    expect(layers.map((layer) => layer.agentName)).toEqual(["the project's rules", "the project's rules"]);
+    expect(layers.map((layer) => `${layer.agentName}|${layer.text}`)).toEqual([
+      ".rovara/playbook.yaml|WHOLE-FILE-RULE", ".rovara/playbook.yaml|PLAN-FILE-RULE", "the project's rules|APP-WHOLE-RULE", "the project's rules|APP-PLAN-RULE",
+    ]);
+    const reads = w.reads.length;
+    await w.service.layersFor("payments", "PLAN");
+    expect(w.reads.length).toBeGreaterThan(reads);
+    // The build stage is told the whole-project rules of both and neither's plan rule.
+    expect((await w.service.layersFor("payments", "IMPLEMENT")).map((layer) => layer.text)).toEqual(["WHOLE-FILE-RULE", "APP-WHOLE-RULE"]);
+    // A project with no app rules is told exactly the file's, as before.
+    const only = world({ file: FILE });
+    expect((await only.service.layersFor("payments", "PLAN")).map((layer) => layer.text)).toEqual(["WHOLE-FILE-RULE", "PLAN-FILE-RULE"]);
+  });
+
+  it("the task's pin keeps both (the file at the commit and the app's rules as they were), the step block tells both, and an app rule changed after the start does not reach this task", async () => {
+    const w = await both();
     const seam = createStandingInstructions({ companyId: COMPANY, playbook: w.service, pinsContent: true });
     const pin = await seam.pinContent!("payments", await seam.pin("payments"));
-    expect(pin?.playbook).toBeUndefined();
-    expect(pin?.projectRules?.rules.map((rule) => rule.id)).toEqual(["file-rules", "file-plan"]);
+    expect(pin?.playbook).toMatchObject({ commit: "a".repeat(40), file: { rules: "WHOLE-FILE-RULE" } });
+    expect(pin?.projectRules).toMatchObject({ version: 1, rules: [{ id: "app-1", text: "APP-WHOLE-RULE" }, { id: "app-2", text: "APP-PLAN-RULE", stage: "plan" }] });
     const block = (await seam.forOperation({ project: "payments", mode: "PLAN", pinned: pin }))!.text;
+    expect(block).toContain("From .rovara/playbook.yaml:");
     expect(block).toContain("From the project's rules:");
-    expect(block).not.toContain("playbook.yaml");
-    expect(block).not.toContain(PLAYBOOK_FILE_PATH);
-    // A row that does not read is never "no rules": the reader throws and the start is refused.
-    await w.store.put({ item: { ...projectRulesKey(COMPANY, "payments"), entityType: "PROJECT_RULES", orgId: COMPANY, project: "payments", version: 2, rules: [{ nonsense: true }] } });
-    await expect(w.service.pin("payments")).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.not.stringContaining("playbook") as string });
+    for (const text of ["WHOLE-FILE-RULE", "PLAN-FILE-RULE", "APP-WHOLE-RULE", "APP-PLAN-RULE"]) expect(block).toContain(text);
+    expect(block.indexOf("WHOLE-FILE-RULE")).toBeLessThan(block.indexOf("APP-WHOLE-RULE"));
+    await saveProjectRules({ store: w.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api", "web"], by: "p", basis: "company-owner", body: { requestId: "request-0002", expectedVersion: 1, rules: [{ text: "LATER-APP-RULE" }] } });
+    const again = (await seam.forOperation({ project: "payments", mode: "PLAN", pinned: pin }))!.text;
+    expect(again).toContain("APP-WHOLE-RULE");
+    expect(again).not.toContain("LATER-APP-RULE");
+  });
+
+  it("the company's rules stay first and stay the company's: neither source's text is placed before them, and both sources are told after them", async () => {
+    const w = await both();
+    const seam = createStandingInstructions({ companyId: COMPANY, company: { current: async () => ({ version: "7", rules: [{ text: "COMPANY-LOCKED-RULE", priority: "required" as const }] }) }, playbook: w.service, pinsContent: true });
+    const pin = await seam.pinContent!("payments", await seam.pin("payments"));
+    const block = (await seam.forOperation({ project: "payments", mode: "PLAN", pinned: pin }))!.text;
+    const company = block.indexOf("COMPANY-LOCKED-RULE");
+    expect(company).toBeGreaterThanOrEqual(0);
+    expect(company).toBeLessThan(block.indexOf("WHOLE-FILE-RULE"));
+    expect(company).toBeLessThan(block.indexOf("APP-WHOLE-RULE"));
+  });
+
+  it("a file that cannot be read stops the start as before (the app's rules do not hide it); a file with no rules and app rules reads as the app's alone", async () => {
+    const down = world({ reading: { status: "unreadable", reason: "the code host could not be reached just now" } });
+    await saveProjectRules({ store: down.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 0, rules: [{ text: "APP-ONLY-RULE" }] } });
+    await expect(down.service.layersFor("payments", "PLAN")).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    const none = world({});
+    await saveProjectRules({ store: none.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 0, rules: [{ text: "APP-ONLY-RULE" }] } });
+    expect((await none.service.layersFor("payments", "PLAN")).map((layer) => layer.text)).toEqual(["APP-ONLY-RULE"]);
+  });
+
+  it("nothing is copied from the file into the app and nothing is written to the repository: no rules row is made by a read, a pin or the view; the repository head and file are as they were", async () => {
+    const w = world({ file: FILE });
+    await w.service.projectRules!("payments");
+    await w.service.state("payments");
+    await w.service.layersFor("payments", "PLAN");
+    const seam = createStandingInstructions({ companyId: COMPANY, playbook: w.service, pinsContent: true });
+    await seam.pinContent!("payments", await seam.pin("payments"));
+    expect(await readProjectRules(w.store, COMPANY, "payments")).toBeUndefined();
+    expect(await w.service.projectRules!("payments")).toEqual({ version: 0, rules: [] });
+    expect(w.audited.filter((event) => event.action.startsWith("project.rules"))).toHaveLength(0);
+    // The real code-host source through a fake host: the repository's head is the same after every read the service makes.
+    const h = createHarness({ understandFirst: true });
+    const model = new FakeHostModel({ url: "https://examplehost.test/acme/api", id: "1", fullName: "acme/api", initialFiles: { "README.md": "x", [PLAYBOOK_FILE_PATH]: FILE } });
+    const registry = createAdapterRegistry();
+    registry.register("code-host", "fake", new FakeCodeHost(model));
+    await h.registerProject({ ...PROJECT, repositories: PROJECT.repositories.map((entry) => ({ ...entry, host: { kind: "fake" } })) });
+    const headBefore = model.headOf("main");
+    const service = createPlaybookService({ companyId: COMPANY, store: h.store, audit: h.deps.audit, projects: h.deps.projects, now: () => new Date(h.clock.now), appRules: true, codeSettings: fixedCodeSettings(), source: createCodeHostPlaybookSource({ companyId: COMPANY, projects: h.deps.projects, codeHosts: registry, now: () => h.clock.now }) });
+    await saveProjectRules({ store: h.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api", "web"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 0, rules: [{ text: "APP-RULE" }] } });
+    expect((await service.layersFor("payments", "PLAN")).map((layer) => layer.text)).toEqual(["WHOLE-FILE-RULE", "PLAN-FILE-RULE", "APP-RULE"]);
+    await service.state("payments");
+    expect(model.headOf("main")).toBe(headBefore);
   });
 });
 
-describe("a laptop (no app item) reads the file exactly as before", () => {
+describe("a laptop (no app rules) reads the file exactly as before", () => {
   it("the service without the hosted flag has no `projectRules`, pins the file's commit, reads the file at every step, and never writes a rules row", async () => {
     const w = world({ file: FILE, appRules: false });
     expect("projectRules" in w.service).toBe(false);
@@ -234,20 +237,17 @@ describe("a laptop (no app item) reads the file exactly as before", () => {
     expect(layers).toEqual([".rovara/playbook.yaml|WHOLE-FILE-RULE", ".rovara/playbook.yaml|PLAN-FILE-RULE"]);
     expect((await w.service.state("payments")).file).toMatchObject({ status: "ok" });
     expect(await readProjectRules(w.store, COMPANY, "payments")).toBeUndefined();
-    expect(migrations(w)).toHaveLength(0);
-    // A change to the file reaches the next read (nothing is kept apart from the file).
-    const changed = parsePlaybookText("version: 1\nrules: CHANGED-FILE-RULE");
-    if (!changed.ok) throw new Error("fixture");
-    w.setReading({ status: "ok", file: changed.file, digest: "e".repeat(64), commit: "b".repeat(40), repository: "api", text: "x" });
-    expect((await w.service.layersFor("payments", "PLAN")).map((layer) => layer.text).join("\n")).toContain("CHANGED-FILE-RULE");
-    // The seam keeps no copy of rules apart from the file's: the pin is the file's, the same shape as always.
+    // Even a row in the store (a rules row some other install wrote) is never read by a laptop's service.
+    await saveProjectRules({ store: w.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 0, rules: [{ text: "SHOULD-NOT-REACH-A-LAPTOP" }] } });
+    expect((await w.service.layersFor("payments", "PLAN")).map((layer) => layer.text).join("")).not.toContain("SHOULD-NOT-REACH-A-LAPTOP");
     const seam = createStandingInstructions({ companyId: COMPANY, playbook: w.service, pinsContent: true });
     const pin = await seam.pinContent!("payments", await seam.pin("payments"));
     expect(pin?.projectRules).toBeUndefined();
-    expect(pin?.playbook).toMatchObject({ commit: "b".repeat(40), file: { rules: "CHANGED-FILE-RULE" } });
+    expect(pin?.playbook).toMatchObject({ commit: "a".repeat(40), file: { rules: "WHOLE-FILE-RULE" } });
+    expect(JSON.stringify((await w.service.state("payments")).view)).not.toContain("SHOULD-NOT-REACH-A-LAPTOP");
   });
 
-  it("a pin made before the item existed (the file's shape) is still read, and the repository filter never touches it", async () => {
+  it("a pin made before the app kept rules (the file's shape only) is still read, and the repository filter never touches it", async () => {
     const standing = createStandingInstructions({ companyId: COMPANY, pinsContent: true });
     const pinned = { playbook: { commit: "a".repeat(40), file: { version: 1, rules: "OLD-PIN-RULE" } } };
     const text = (await standing.forOperation({ project: "payments", mode: "PLAN", pinned, repos: ["web"] }))!.text;
@@ -295,26 +295,40 @@ describe("a rule or a check that names a repository the project does not have is
   });
 });
 
-describe("the view says which repository each rule and each listed check is for; an older rule with no repository reads as before", () => {
+describe("the view says where each rule is from and which repository it is for; a project with no app rules reads as before", () => {
   const optional = (id: string, label: string, repoName?: string) => ({ id, label, command: { cwd: `repo/${repoName ?? "api"}`, executable: "npm", args: ["test"], timeoutSeconds: 60 }, ...(repoName === undefined ? {} : { repo: repoName }) });
   const definitionWithChecks = { ...PROJECT, developerTasks: { optionalWorkflowChecks: [optional("lint-api", "Lint api", "api"), optional("e2e", "Whole project e2e")] } } as ProjectDefinition;
   const input = { project: "payments", playbookRevision: 0, file: undefined, definition: definitionWithChecks, codeSettings: { revision: 0, allowSelfApproval: false, mergeMethod: "squash", codeReviewers: [] } as never };
+  const file = () => { const parsed = parsePlaybookText(FILE); if (!parsed.ok) throw new Error("fixture"); return parsed.file; };
 
-  it("rules: one row each with its id and repository, in the order kept; stages: the whole-project rules and the stage's own, each row with its repository; the page parses with the view's schema", () => {
-    const view = computeHowWeWork({ ...input, appRules: RULES });
+  it("rules: the repository's own row says 'repo', each app rule is its own row with its id, saying 'app', and its repository; the page parses with the view's schema", () => {
+    const view = computeHowWeWork({ ...input, file: file(), appRules: RULES });
     expect(HowWeWorkViewSchema.safeParse(view).success).toBe(true);
     const own = view.rules.filter((row) => row.source === "project");
     expect(own).toEqual([
-      { value: "WHOLE-PROJECT-RULE", source: "project", locked: false, id: "all" },
-      { value: "API-ONLY-RULE", source: "project", locked: false, id: "a", repo: "api" },
-      { value: "WEB-ONLY-RULE", source: "project", locked: false, id: "w", repo: "web" },
+      { value: "WHOLE-FILE-RULE", source: "project", locked: false, from: "repo" },
+      { value: "WHOLE-PROJECT-RULE", source: "project", locked: false, id: "all", from: "app" },
+      { value: "API-ONLY-RULE", source: "project", locked: false, id: "a", from: "app", repo: "api" },
+      { value: "WEB-ONLY-RULE", source: "project", locked: false, id: "w", from: "app", repo: "web" },
     ]);
     const build = view.stages.find((stage) => stage.id === "build")!;
-    expect(build.knows.instructions.filter((row) => row.source === "project").map((row) => [row.id, row.repo])).toEqual([["all", undefined], ["a", "api"], ["w", "web"], ["ab", "api"], ["wb", "web"]]);
-    // A reviewing stage is not given the project-wide rules, as before; the plan stage is given the whole-project rules but not the build stage's.
+    expect(build.knows.instructions.filter((row) => row.source === "project").map((row) => [row.from, row.id, row.repo])).toEqual([["repo", undefined, undefined], ["app", "all", undefined], ["app", "a", "api"], ["app", "w", "web"], ["app", "ab", "api"], ["app", "wb", "web"]]);
+    // A reviewing stage is not given the project-wide rules of either source, as before; the plan stage is given the whole-project rules and its own, from both.
     expect(view.stages.find((stage) => stage.kind === "review")!.knows.instructions.filter((row) => row.source === "project")).toEqual([]);
-    expect(view.stages.find((stage) => stage.id === "plan")!.knows.instructions.filter((row) => row.source === "project").map((row) => row.id)).toEqual(["all", "a", "w"]);
+    const plan = view.stages.find((stage) => stage.id === "plan")!;
+    expect(plan.knows.instructions.filter((row) => row.source === "project").map((row) => row.value)).toEqual(["WHOLE-FILE-RULE", "PLAN-FILE-RULE", "WHOLE-PROJECT-RULE", "API-ONLY-RULE", "WEB-ONLY-RULE"]);
     expect(view.rules.length).toBeLessThanOrEqual(16);
+  });
+
+  it("where both sources give instructions in the same place the view says so, once for the place, and drops neither row", () => {
+    const view = computeHowWeWork({ ...input, file: file(), appRules: [{ id: "x", text: "APP-PLAN", stage: "plan" }, { id: "y", text: "APP-WHOLE" }, { id: "z", text: "APP-BUILD", stage: "build" }] });
+    expect(view.overlaps).toEqual([{ scope: "project", note: HOW_WE_WORK_OVERLAP_NOTE }, { scope: "plan", note: HOW_WE_WORK_OVERLAP_NOTE }]);
+    expect(HowWeWorkViewSchema.safeParse(view).success).toBe(true);
+    const plan = view.stages.find((stage) => stage.id === "plan")!.knows.instructions.map((row) => row.value);
+    expect(plan).toEqual(expect.arrayContaining(["PLAN-FILE-RULE", "APP-PLAN", "WHOLE-FILE-RULE", "APP-WHOLE"]));
+    // Only one source speaking in a place is no overlap.
+    expect(computeHowWeWork({ ...input, file: file(), appRules: [{ id: "z", text: "APP-BUILD", stage: "build" }] }).overlaps).toBeUndefined();
+    expect(computeHowWeWork({ ...input, file: undefined, appRules: RULES }).overlaps).toBeUndefined();
   });
 
   it("checks: a listed check says its repository, a whole-project one says none; the Environment's required lines are unchanged", () => {
@@ -326,30 +340,28 @@ describe("the view says which repository each rule and each listed check is for;
     expect(items).toContainEqual({ value: "Required: unit", source: "project", locked: false });
   });
 
-  it("an older project (a file's rules, or rules with no repository): every row is as before, and no row carries `repo` or `id` it did not have", () => {
-    const parsed = parsePlaybookText(FILE);
-    if (!parsed.ok) throw new Error("fixture");
-    const fromFile = computeHowWeWork({ ...input, definition: PROJECT, file: parsed.file });
-    expect(HowWeWorkViewSchema.safeParse(fromFile).success).toBe(true);
-    for (const row of [...fromFile.rules, ...fromFile.stages.flatMap((stage) => [...stage.knows.instructions, ...stage.checked.items])]) { expect(row).not.toHaveProperty("repo"); expect(row).not.toHaveProperty("id"); }
-    const unscoped = computeHowWeWork({ ...input, definition: PROJECT, appRules: [{ id: "old", text: "OLD-RULE" }] });
-    expect(unscoped.rules.filter((row) => row.source === "project")).toEqual([{ value: "OLD-RULE", source: "project", locked: false, id: "old" }]);
-    // The view of an older Code (no repo, no id) still parses and a reader that ignores them reads the same value.
-    expect(HowWeWorkViewSchema.safeParse({ ...fromFile, rules: fromFile.rules.map(({ value, source, locked }) => ({ value, source, locked })) }).success).toBe(true);
+  it("a project with no app rules (a laptop, or a hosted project that saved none): every row is as before, and no row carries `repo`, `id` or `from`", () => {
+    for (const appRules of [undefined, undefined]) {
+      const fromFile = computeHowWeWork({ ...input, definition: PROJECT, file: file(), ...(appRules === undefined ? {} : { appRules }) });
+      expect(HowWeWorkViewSchema.safeParse(fromFile).success).toBe(true);
+      for (const row of [...fromFile.rules, ...fromFile.stages.flatMap((stage) => [...stage.knows.instructions, ...stage.checked.items])]) { expect(row).not.toHaveProperty("repo"); expect(row).not.toHaveProperty("id"); expect(row).not.toHaveProperty("from"); }
+      expect(fromFile).not.toHaveProperty("overlaps");
+    }
+    // A hosted project that saved none: the file's rows are marked 'repo' and nothing else changes.
+    const hosted = computeHowWeWork({ ...input, definition: PROJECT, file: file(), appRules: [] });
+    expect(hosted.rules.map((row) => [row.value, row.from])).toEqual([["WHOLE-FILE-RULE", "repo"]]);
+    expect(HowWeWorkViewSchema.safeParse({ ...hosted, rules: hosted.rules.map(({ value, source, locked }) => ({ value, source, locked })) }).success).toBe(true);
   });
 
-  it("a view made by the service for a hosted project reads the item, not the file; a rule for a repository the project no longer has is still shown (never hidden) and no task is told it", async () => {
+  it("a view made by the service for a hosted project shows the file and the saved rules; a rule for a repository the project no longer has is still shown (never hidden) and no task is told it", async () => {
     const w = world({ file: FILE });
-    await w.service.projectRules!("payments");
-    await saveProjectRules({ store: w.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api", "web"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 1, rules: [{ id: "ra", text: "API-RULE", repo: "api" }] } });
+    await saveProjectRules({ store: w.store, now: () => T0 }, { companyId: COMPANY, project: "payments", repositories: ["api", "web"], by: "p", basis: "company-owner", body: { requestId: "request-0001", expectedVersion: 0, rules: [{ id: "ra", text: "API-RULE", repo: "api" }] } });
     const state = await w.service.state("payments");
     expect(HowWeWorkViewSchema.safeParse(state.view).success).toBe(true);
-    expect(state.view.rules.filter((row) => row.source === "project")).toEqual([{ value: "API-RULE", source: "project", locked: false, id: "ra", repo: "api" }]);
-    expect(JSON.stringify(state.view)).not.toContain("WHOLE-FILE-RULE");
-    const stored = await readProjectRules(w.store, COMPANY, "payments");
+    expect(state.view.rules.filter((row) => row.source === "project").map((row) => [row.value, row.from, row.repo])).toEqual([["WHOLE-FILE-RULE", "repo", undefined], ["API-RULE", "app", "api"]]);
+    expect(state.file).toMatchObject({ status: "ok" });
     await w.store.put({ item: { ...projectRulesKey(COMPANY, "payments"), entityType: "PROJECT_RULES", orgId: COMPANY, project: "payments", version: 3, rules: [{ id: "gone", text: "GONE-REPO-RULE", repo: "mobile" }] } });
-    expect(stored?.version).toBe(2);
-    expect((await w.service.state("payments")).view.rules.find((row) => row.id === "gone")).toMatchObject({ repo: "mobile" });
+    expect((await w.service.state("payments")).view.rules.find((row) => row.id === "gone")).toMatchObject({ repo: "mobile", from: "app" });
     expect((await w.service.layersFor("payments", "PLAN", undefined, ["api", "web"])).map((layer) => layer.text).join("")).not.toContain("GONE-REPO-RULE");
   });
 });
@@ -378,50 +390,16 @@ describe("a task's optional checks follow the repositories it works in", () => {
   });
 });
 
-describe("the file shape of the rules", () => {
-  it("rulesOfFile gives a rule for the project-wide text and one for each stage's, ids by place; nothing for no file; playbookFileOfRules is its inverse for rules with no repository", () => {
-    expect(rulesOfFile(undefined)).toEqual([]);
-    const parsed = parsePlaybookText(FILE);
-    if (!parsed.ok) throw new Error("fixture");
-    const rules = rulesOfFile(parsed.file);
-    expect(rules.map((rule) => rule.id)).toEqual(["file-rules", "file-plan"]);
-    expect(playbookFileOfRules(rules)).toEqual({ version: 1, rules: "WHOLE-FILE-RULE", stages: { plan: { instructions: "PLAN-FILE-RULE" } } });
+describe("the rules as a file shape for a step", () => {
+  it("playbookFileOfRules gives the project-wide text and each stage's, one paragraph a rule, a repository's rule saying which; nothing when no rule applies", () => {
     expect(playbookFileOfRules([])).toBeUndefined();
     expect(playbookFileOfRules([{ id: "w", text: "WEB", repo: "web" }], ["api"])).toBeUndefined();
-  });
-
-  it("ensureProjectRules never calls the file reader once a row exists", async () => {
-    const store = new MemoryDocumentStore();
-    let calls = 0;
-    const fileRules = async () => { calls += 1; return { file: undefined, state: "none" as const }; };
-    await ensureProjectRules({ store, now: () => T0 }, { companyId: COMPANY, project: "payments", fileRules });
-    await ensureProjectRules({ store, now: () => T0 }, { companyId: COMPANY, project: "payments", fileRules });
-    expect(calls).toBe(1);
+    expect(playbookFileOfRules([{ id: "a", text: "ONE" }, { id: "b", text: "TWO", repo: "api" }, { id: "c", text: "THREE", stage: "plan" }])).toEqual({ version: 1, rules: "ONE\n\nIn repository api: TWO", stages: { plan: { instructions: "THREE" } } });
   });
 });
 
-// The migration reads through the real code-host source; the repository itself is never written (the fake host's repository is the same after as before).
-describe("the repository is only read", () => {
-  it("the first read through the real code-host source copies the file's rules and leaves the repository's head and file exactly as they were", async () => {
-    const h = createHarness({ understandFirst: true });
-    await h.registerProject({ ...PROJECT, repositories: PROJECT.repositories.map((entry) => ({ ...entry, host: { kind: "fake" } })) });
-    const model = new FakeHostModel({ url: "https://examplehost.test/acme/api", id: "1", fullName: "acme/api", initialFiles: { "README.md": "x", [PLAYBOOK_FILE_PATH]: FILE } });
-    const registry = createAdapterRegistry();
-    registry.register("code-host", "fake", new FakeCodeHost(model));
-    const headBefore = model.headOf("main");
-    const service = createPlaybookService({
-      companyId: COMPANY, store: h.store, audit: h.deps.audit, projects: h.deps.projects, now: () => new Date(h.clock.now), appRules: true, codeSettings: fixedCodeSettings(),
-      source: createCodeHostPlaybookSource({ companyId: COMPANY, projects: h.deps.projects, codeHosts: registry, now: () => h.clock.now }),
-    });
-    expect((await service.projectRules!("payments")).rules.map((rule) => rule.text)).toEqual(["WHOLE-FILE-RULE", "PLAN-FILE-RULE"]);
-    await service.state("payments");
-    await service.layersFor("payments", "PLAN");
-    expect(model.headOf("main")).toBe(headBefore);
-  });
-});
-
-describe("the hosted wiring makes the rules the app's, on both the web view and the step pin", () => {
-  it("the service the website's How we work page and rules route read (deployedPlaybook) keeps the rules in the app; with no code host or settings it is not served", async () => {
+describe("the hosted wiring keeps rules in the app beside the file, on both the web view and the step pin", () => {
+  it("the service the website's How we work page and rules route read (deployedPlaybook) keeps rules in the app; with no code host or settings it is not served", async () => {
     const h = createHarness({ understandFirst: true });
     const runtime = { companyId: COMPANY, flow: { deps: h.deps } } as never;
     const registry = createAdapterRegistry();

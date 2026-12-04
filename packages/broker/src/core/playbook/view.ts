@@ -10,6 +10,7 @@ import {
   HOW_WE_WORK_ITEMS_MAX,
   HOW_WE_WORK_LAYERS_MAX,
   HOW_WE_WORK_LINE_MAX,
+  HOW_WE_WORK_OVERLAP_NOTE,
   HOW_WE_WORK_REVIEWER_NOTE,
   HOW_WE_WORK_TOOLS_MAX,
   HOW_WE_WORK_TOOL_MAX,
@@ -29,8 +30,7 @@ import {
   type ResolvedStep,
   type StoredProjectDefinition,
 } from "@agentx/contracts";
-import type { ProjectRule } from "@preplabsai/rovara-code-api";
-import { PROJECT_RULES_LAYER_NAME, playbookFileOfRules } from "./app-rules.js";
+import { PROJECT_RULE_STAGES, type ProjectRule } from "@preplabsai/rovara-code-api";
 import { runningProcessOf, type RunningProcess } from "./process.js";
 import { isReviewingStage, wholeAgentLayers } from "./process-reviewers.js";
 
@@ -54,7 +54,7 @@ interface Inputs {
   definition: StoredProjectDefinition | undefined;
   environmentChecks: ReadonlyArray<{ label: string }>;
   codeSettings: CodeSettings;
-  /** Set where the project's rules are the app's: the rules, each shown as its own row. Absent: the file's layer as one row. */
+  /** Set on the hosted broker: the rules kept in the app, shown after the file's rows, each as its own row. Absent: the file's rows only, as before. */
   appRules?: readonly ProjectRule[] | undefined;
 }
 
@@ -69,24 +69,34 @@ function layerSource(recipe: ResolvedRecipe, layer: InstructionLayer): HowWeWork
 const layerRows = (recipe: ResolvedRecipe, layers: readonly InstructionLayer[]): Array<Marked<string>> =>
   layers.filter((layer) => layer.text.length > 0).slice(0, HOW_WE_WORK_LAYERS_MAX).map((layer) => mark(clip(redactText(layer.text), HOW_WE_WORK_INSTRUCTION_MAX), layerSource(recipe, layer)));
 
-/** One rule the app keeps, as a row of the page: the project's text with its own id, and the repository it is for when it is for one. */
-const ruleRow = (rule: ProjectRule): Marked<string> => ({ ...mark(clip(redactText(rule.text), HOW_WE_WORK_INSTRUCTION_MAX), "project"), id: rule.id, ...(rule.repo === undefined ? {} : { repo: rule.repo }) });
-
-/**
- * The rows of a list of instruction layers when the project's rules are the app's: Rovara's own layers as before, and the project's layer (the one the rules made) in place as one row for each rule that belongs to
- * it, so the page can say which repository a rule is for. `rules` are the rules of that layer: the whole-project ones for a whole-agent layer, the stage's own for a stage's layer.
- */
-const appLayerRows = (recipe: ResolvedRecipe, layers: readonly InstructionLayer[], rules: readonly ProjectRule[]): Array<Marked<string>> =>
-  layers.flatMap((layer) => (layerSource(recipe, layer) === "project" ? rules.map(ruleRow) : layerRows(recipe, [layer])));
+/** One rule the app keeps, as a row of the page: the project's text with its own id, saying it is set in the app, and the repository it is for when it is for one. */
+const ruleRow = (rule: ProjectRule): Marked<string> => ({ ...mark(clip(redactText(rule.text), HOW_WE_WORK_INSTRUCTION_MAX), "project"), id: rule.id, from: "app", ...(rule.repo === undefined ? {} : { repo: rule.repo }) });
 
 /** The kinds whose tools are read-only by design, and the kinds that may not change the repository at all. */
 const READ_ONLY_KINDS = new Set<string>(["plan", "plan_critic", "review"]);
 const CANNOT_WRITE_KINDS = new Set<string>(["plan", "plan_critic", "review", "agent", "approval"]);
 
-/** What a stage is told as the project's own: the file's layers, or (where the rules are the app's) the whole-project rules and the ones written for this stage, each row with its id and repository. */
+/**
+ * What a stage is told: the layers as before (the file's rows say they are from the repository when the app also keeps rules), then the rules saved in the app that apply to it, each its own row with its id and repository:
+ * the whole-project ones (not for a reviewing stage, as the file's) and the ones written for this stage.
+ */
 function instructionRowsOf(recipe: ResolvedRecipe, step: ResolvedStep, settings: StepSettings, appRules: readonly ProjectRule[] | undefined): Array<Marked<string>> {
-  if (appRules === undefined) return layerRows(recipe, [...wholeAgentLayers(recipe, step), ...(settings.instructions ?? [])]);
-  return [...appLayerRows(recipe, wholeAgentLayers(recipe, step), appRules.filter((rule) => rule.stage === undefined)), ...appLayerRows(recipe, settings.instructions ?? [], appRules.filter((rule) => rule.stage === step.id))].slice(0, HOW_WE_WORK_LAYERS_MAX);
+  const fromFile = layerRows(recipe, [...wholeAgentLayers(recipe, step), ...(settings.instructions ?? [])]);
+  if (appRules === undefined) return fromFile;
+  const mine = appRules.filter((rule) => (rule.stage === undefined ? !isReviewingStage(step) : rule.stage === step.id));
+  return [...fromFile.map(repoRow), ...mine.map(ruleRow)].slice(0, HOW_WE_WORK_LAYERS_MAX);
+}
+
+/** A row of the repository's file, on a project that also keeps rules in the app: it says so. Rovara's and the company's rows are left as they are. */
+const repoRow = (row: Marked<string>): Marked<string> => (row.source === "project" ? { ...row, from: "repo" } : row);
+
+/** The places where the file and the app both give instructions: the whole project, and each stage the app writes a rule for that the file also writes for. Nothing is dropped; the page says both are told. */
+function overlapsOf(file: PlaybookFile | undefined, appRules: readonly ProjectRule[]): Array<{ scope: string; note: string }> {
+  const said = (text: string | readonly string[] | undefined): boolean => (text === undefined ? false : (typeof text === "string" ? text : text.join("")).trim().length > 0);
+  const overlaps: Array<{ scope: string; note: string }> = [];
+  if (said(file?.rules) && appRules.some((rule) => rule.stage === undefined)) overlaps.push({ scope: "project", note: HOW_WE_WORK_OVERLAP_NOTE });
+  for (const id of PROJECT_RULE_STAGES) if (said(file?.stages?.[id]?.instructions) && appRules.some((rule) => rule.stage === id)) overlaps.push({ scope: id, note: HOW_WE_WORK_OVERLAP_NOTE });
+  return overlaps;
 }
 
 /** The project's optional checks, each saying the repository it is for (none: the whole project). */
@@ -177,7 +187,7 @@ export interface HowWeWorkInput {
   /** The checks of the project's Environment, in the order they run (their labels are what the page lists as required). */
   environmentChecks?: ReadonlyArray<{ label: string }>;
   codeSettings: CodeSettings;
-  /** Hosted: the project's rules, kept in the app. They replace `file` (which is then ignored). Each rule is its own row, with its repository when it has one. */
+  /** Hosted: the project's rules kept in the app, shown in addition to `file`'s. Each rule is its own row, with its id, saying it is from the app, and its repository when it has one. */
   appRules?: readonly ProjectRule[] | undefined;
 }
 
@@ -186,7 +196,7 @@ export interface HowWeWorkInput {
  * file's layer has something to say, its text is marked as the project's.
  */
 export function computeHowWeWork(input: HowWeWorkInput): HowWeWorkView {
-  const running = (input.appRules === undefined ? runningProcessOf(input.file) : runningProcessOf(playbookFileOfRules(input.appRules), PROJECT_RULES_LAYER_NAME));
+  const running = runningProcessOf(input.file);
   if (running.recipe.steps.length === 0) throw agentXError("CONFIG_INVALID", "this project's process has no stages");
   const inputs: Inputs = { running, definition: input.definition, environmentChecks: input.environmentChecks ?? [], codeSettings: input.codeSettings, appRules: input.appRules };
   return {
@@ -194,7 +204,8 @@ export function computeHowWeWork(input: HowWeWorkInput): HowWeWorkView {
     playbookRevision: input.playbookRevision,
     process: { kind: "builtin", agentId: ROVARA_CODE_AGENT_ID },
     stages: running.recipe.steps.map((step) => stageOf(step, inputs)),
-    rules: input.appRules === undefined ? layerRows(running.recipe, running.recipe.instructions) : appLayerRows(running.recipe, running.recipe.instructions, input.appRules.filter((rule) => rule.stage === undefined)).slice(0, HOW_WE_WORK_LAYERS_MAX),
+    rules: input.appRules === undefined ? layerRows(running.recipe, running.recipe.instructions) : [...layerRows(running.recipe, running.recipe.instructions).map(repoRow), ...input.appRules.filter((rule) => rule.stage === undefined).map(ruleRow)].slice(0, HOW_WE_WORK_LAYERS_MAX),
     modelsEditable: false,
+    ...(input.appRules === undefined || overlapsOf(input.file, input.appRules).length === 0 ? {} : { overlaps: overlapsOf(input.file, input.appRules) }),
   };
 }

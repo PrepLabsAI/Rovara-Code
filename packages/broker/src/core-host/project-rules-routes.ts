@@ -1,14 +1,14 @@
 // A project's own rules on the hosted core (per-repository scoping of project rules), served AS the signed-in person:
 //
-//   GET /v1/app/projects/{p}/rules   the project's rules (`ProjectRulesView`): each rule `{ id, text, stage?, repo? }`. The first read of a project with no rules item makes it, once, from what the repository's file said
-//                                    (read only; `core/playbook/app-rules.ts`); after that the file is not read for rules at all. Anyone who may read the project.
+//   GET /v1/app/projects/{p}/rules   the rules kept in the app (`ProjectRulesView`): each rule `{ id, text, stage?, repo? }`; version 0 and none before any is saved. These are IN ADDITION to the repository's own
+//                                    file, which is never read or changed here. Anyone who may read the project.
 //   PUT /v1/app/projects/{p}/rules   save the whole list (`ProjectRulesSaveRequest`: requestId, expectedVersion, rules). Only the web app's own client, and only a live company owner or admin or this project's administrator
 //                                    (the capability row `project.rules.set`). Nothing is written to any repository, ever.
 //
 // Rules (the contract is packages/code-api/src/project-rules.ts):
 //   - The company and the live company role are the caller's MEMBERSHIP (the dev routes' `companyOf`), never a header, query, body or token claim; the project grant is read live for this request. A project the person may not
 //     read, and one that does not exist, answer the same words.
-//   - Served only where the project's rules are the app's (the hosted wiring gives the playbook service `appRules`); anywhere else the route is "not on the core yet" and a laptop's file stays the only source.
+//   - Served only where the app keeps rules (the hosted wiring gives the playbook service `appRules`); anywhere else the route is "not on the core yet" and a laptop's file stays the only source.
 //   - A rule's `repo` must be one of the project's own repositories (by name, the ones a task works in); an unknown name is refused and nothing is written.
 //   - The audit record commits in the same transaction as the save. Refusals are fixed words: nothing a caller sent is echoed.
 import { agentXError, routeNotServed, type AuditSink, type OrgId, type OrgRole, type Principal } from "@agentx/contracts";
@@ -45,7 +45,7 @@ export interface ProjectRulesRouteInput {
 const json = (value: unknown): BrokerResponse => ({ statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
 
 const viewOf = (stored: StoredProjectRules): ProjectRulesView => ({
-  version: stored.version, rules: stored.rules, ...(stored.migrated === true ? { migrated: true } : {}),
+  version: stored.version, rules: stored.rules,
   ...(stored.updatedAt === undefined ? {} : { updatedAt: stored.updatedAt }), ...(stored.updatedBy === undefined ? {} : { updatedBy: stored.updatedBy }),
 });
 
@@ -53,6 +53,9 @@ function bodyOf(request: BrokerRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
   try { return JSON.parse(request.body) as unknown; } catch { throw agentXError("CONFIG_INVALID", "rules: that is not valid"); }
 }
+
+/** Why the person may save (recorded in the audit record): a live company owner or admin, or else this project's administrator. */
+const basisOf = (role: OrgRole): "company-owner" | "company-admin" | "project-administrator" => (role === "owner" ? "company-owner" : role === "admin" ? "company-admin" : "project-administrator");
 
 /** One request on a project's rules path, after the dev routes checked the company from membership. A refusal is thrown (the dev routes answer it). */
 export async function routeProjectRules(input: ProjectRulesRouteInput): Promise<BrokerResponse> {
@@ -71,7 +74,7 @@ export async function routeProjectRules(input: ProjectRulesRouteInput): Promise<
   if (!roleMay(input.role, "project.rules.set", { name: project, role: grant })) throw agentXError("FORBIDDEN", PROJECT_RULES_WORDS.notAllowed);
   const saved = await saveProjectRules({ store: input.flow.store, now: input.now, audit: input.audit }, {
     companyId: input.companyId, project, repositories: environmentRepositoriesOf(registered.definition.repositories).map((repository) => repository.name),
-    by: input.principal.personId, basis: input.role === "owner" || input.role === "admin" ? `company-${input.role}` : "project-administrator", body: bodyOf(input.request),
+    by: input.principal.personId, basis: basisOf(input.role), body: bodyOf(input.request),
   });
   return json(viewOf(saved));
 }

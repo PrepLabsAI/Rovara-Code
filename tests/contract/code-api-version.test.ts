@@ -47,7 +47,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.20 (SLACK-NAME; after the SHARED-SLACK follow-up's 1.19): the rows `slack.channels.list` (the picker: about 50 channels, `nextCursor` for More channels) and `slack.channel.read` (a project's linked channel(s), each with an optional `name` and the pause fields `paused`, `pausedReason`, `pausedAt`) now name themselves and carry tolerant response schemas. Code first: an older client ignores the `name`; a client that reads it falls back to `#<id>` where a Code without it is live.
   "1.20": "5760fd3b24b1e2ebf26f41cab6c5c2d8487d1447cb307fac1dd3fe90c9df82ca",
   // 1.21 (PER-REPO-RULES): the rows `project.rules.read` and `project.rules.save` (GET and PUT /v1/app/projects/{project}/rules: a project's own rules, kept in the app: each rule `{ id, text, stage?, repo? }`, `repo` one of the project's repositories; the save is `webAppOnly` and carries `requestId` and `expectedVersion`). The capability row `project.rules.set` and two audit actions (`project.rules_set`, `project.rules_migrated`) join their closed lists, and the project's optional workflow checks and the How we work view's rules and check lines gain an optional `repo`: none of those is in the digest. Code first: an older client never calls the rows and ignores `repo`.
-  "1.21": "3c44e6d739cbdd0c684826a922cceed38918fad37072e8c273dbfec3c0d9bf54",
+  "1.21": "3ed385f2242a682a03929e9c42628274b18fb56c6665436208827c909048daa0",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

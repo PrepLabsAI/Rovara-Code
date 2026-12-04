@@ -28,8 +28,7 @@ export interface RunningProcess {
 }
 
 /**
- * Rovara Code at its newest released version, with the file's layer on top when there is one. `layerName`: what the layer is called where the block prints it (the file's name by default; the app's own rules, where a
- * project's rules are the app's, say "the project's rules" and name no file).
+ * Rovara Code at its newest released version, with the file's layer on top when there is one. `layerName`: what the layer is called where the block prints it (the file's name by default; the rules kept in the app say "the project's rules" and name no file).
  */
 export function runningProcessOf(file: PlaybookFile | undefined, layerName: string = PLAYBOOK_LAYER_NAME): RunningProcess {
   const base = builtinRecipe(ROVARA_CODE_AGENT_ID, currentBuiltinVersion(ROVARA_CODE_AGENT_ID));

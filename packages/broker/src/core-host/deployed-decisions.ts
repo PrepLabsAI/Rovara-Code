@@ -567,7 +567,7 @@ export function deployedPlaybook(options: { runtime: CoreRuntime; registry: Adap
   const projects = createStoreProjectSource(deps.store, runtime.companyId);
   return createPlaybookService({
     companyId: runtime.companyId, store: deps.store, audit: deps.audit, projects, codeSettings, now: () => deps.now?.() ?? new Date(),
-    // A hosted project's rules are the app's own item, not the repository's file (the file is read once, only to make the item): the How we work page and the rules route read it.
+    // The rules kept in the app are shown on How we work beside the repository's file and are what the rules route reads and writes (the file is only read, never written).
     appRules: true,
     source: createCodeHostPlaybookSource({ companyId: runtime.companyId, projects, codeHosts: registry, now: () => (deps.now?.() ?? new Date()).getTime() }),
   });

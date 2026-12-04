@@ -31,7 +31,7 @@ export interface StandingOperation {
   /** The files the step works on, when it knows them: a team rule scoped to other paths is then left out. Absent: every rule of the step's stage goes, each saying where it applies. */
   files?: readonly string[] | undefined;
   /**
-   * The repositories the step works in (the ones its workspace pinned). Where the project's rules are the app's, a rule for a repository that is not one of these is left out; a rule of the whole project is always told.
+   * The repositories the step works in (the ones its workspace pinned). Of the rules kept in the app, a rule for a repository that is not one of these is left out; a rule of the whole project is always told.
    * Absent: not known, so no rule is left out (each rule for a repository still says which one).
    */
   repos?: readonly string[] | undefined;
@@ -81,13 +81,14 @@ function pinnedLayersOf(file: Parameters<typeof playbookLayersOf>[0], mode: Play
   try { return playbookLayersOf(file, mode, layerName); } catch { throw agentXError("CONFIG_INVALID", PINNED_STANDING_UNREADABLE); }
 }
 
-/** The project's layers from what a task pinned: the app's rules (scoped to the repositories the step works in), or an older pin's file. */
+/** The project's layers from what a task pinned: the repository's file (as pinned), then the app's rules (scoped to the repositories the step works in). Either may be absent. */
 function pinnedProjectLayers(pinned: NonNullable<ReturnType<typeof readPinnedStanding>>, mode: PlaybookMode | undefined, repos: readonly string[] | undefined): StandingLayer[] {
-  if (pinned.projectRules === undefined) return pinnedLayersOf(pinned.playbook?.file, mode);
-  return pinnedLayersOf(playbookFileOfRules(pinned.projectRules.rules, repos), mode, PROJECT_RULES_LAYER_NAME);
+  const fromFile = pinnedLayersOf(pinned.playbook?.file, mode);
+  if (pinned.projectRules === undefined) return fromFile;
+  return [...fromFile, ...pinnedLayersOf(playbookFileOfRules(pinned.projectRules.rules, repos), mode, PROJECT_RULES_LAYER_NAME)];
 }
 
-/** The repository's file as a task pins it (a laptop's rules): the file at the commit `pin` answered; none when it has no rules. */
+/** The repository's file as a task pins it: the file at the commit `pin` answered; none when it has no rules. */
 async function pinnedFileOf(playbook: Pick<PlaybookService, "current">, project: string, commit: string): Promise<PinnedStanding["playbook"]> {
   const read = await playbook.current(project, { commit });
   if (read.file === undefined || playbookIsEmpty(read.file)) return undefined;
@@ -136,12 +137,9 @@ export function createStandingInstructions(options: StandingInstructionsOptions)
       const company = await readCompanyInstructions(options.company, options.companyId);
       let playbook: PinnedStanding["playbook"];
       let projectRules: PinnedStanding["projectRules"];
-      if (options.playbook?.projectRules !== undefined) {
-        // Hosted, where the project's rules are the app's: the item as it is now (its first read made it from the repository's file, once); never the file.
-        projectRules = pinnedRulesOf(await options.playbook.projectRules(project));
-      } else if (options.playbook !== undefined && playbookCommit !== undefined) {
-        playbook = await pinnedFileOf(options.playbook, project, playbookCommit);
-      }
+      if (options.playbook !== undefined && playbookCommit !== undefined) playbook = await pinnedFileOf(options.playbook, project, playbookCommit);
+      // Hosted: the rules kept in the app are pinned too, as they are now, in addition to the file's.
+      if (options.playbook?.projectRules !== undefined) projectRules = pinnedRulesOf(await options.playbook.projectRules(project));
       return company === undefined && playbook === undefined && projectRules === undefined ? undefined : { ...(playbook === undefined ? {} : { playbook }), ...(projectRules === undefined ? {} : { projectRules }), ...(company === undefined ? {} : { company }) };
     },
   };

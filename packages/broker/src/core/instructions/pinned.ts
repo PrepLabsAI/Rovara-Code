@@ -20,7 +20,7 @@ const COMMIT = /^[a-f0-9]{40,128}$/u;
 export const PinnedStandingSchema = z.object({
   /** The project's How we work as it was at `commit` (the checked, inert file: its project-wide rules and each stage's rules; nothing else is kept). */
   playbook: z.object({ commit: z.string().regex(COMMIT), file: PlaybookFileSchema }).strict().optional(),
-  /** Hosted, where a project's rules are the app's: the project's rules item as it was when the task started (its version and every rule, with the repository a rule is for). Instead of `playbook`: a task keeps one of the two. */
+  /** Hosted: the rules kept in the app, as they were when the task started: the item as it was when the task started (its version and every rule, with the repository a rule is for), kept beside `playbook` (the repository's file as it was): a task is given both. */
   projectRules: z.object({ version: z.number().int().min(1), rules: z.array(StoredRuleSchema).max(PROJECT_RULE_LIMITS.maxRules) }).strict().optional(),
   /** The company's rules as the company-instructions point answered when the task started, and their version. */
   company: CompanyInstructionsSnapshotSchema.optional(),

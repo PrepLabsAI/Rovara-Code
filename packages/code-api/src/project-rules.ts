@@ -1,5 +1,5 @@
-// A project's own rules, kept in the app (per-repository scoping of project rules). On a hosted install a project's rules live in Rovara's own store and are changed here, on the website; nothing is ever read from or written to
-// the project's repositories once the rules are in the app (the first read copies what a repository's `.rovara/playbook.yaml` said, once, and the app's copy is the only one from then on).
+// A project's own rules, kept in the app (per-repository scoping of project rules). A project's rules come from two places and a task is given both: the repository's `.rovara/playbook.yaml` (read, never written) and the
+// rules saved here. The How we work page shows each rule with where it is from.
 //
 // A rule is `{ id, text, stage?, repo? }`. Without a `stage` it is told to every stage that takes the project's rules (not the stages that check work: the plan check, the review); with one it is told to that stage only.
 // Without a `repo` it is the whole project's, exactly as before; with one it applies only to work in that repository, which must be one of the project's own repositories (by name). Every save carries `requestId` (a replay
@@ -29,11 +29,10 @@ export const ProjectRuleSchema = z.object({
 }).passthrough();
 export type ProjectRule = z.infer<typeof ProjectRuleSchema>;
 
-/** `GET` and an applied `PUT` of a project's rules. `version` 0: nothing is saved yet. `migrated`: the rules began as a copy of the repository file's, made once on the first read. */
+/** `GET` and an applied `PUT` of a project's rules kept in the app. `version` 0: nothing is saved yet. These are IN ADDITION to the rules of the repository's own file, which are never changed here. */
 export const ProjectRulesViewSchema = z.object({
   version: z.number().int().min(0),
   rules: z.array(ProjectRuleSchema),
-  migrated: z.boolean().optional(),
   updatedAt: z.string().optional(),
   updatedBy: z.string().optional(),
 }).passthrough();

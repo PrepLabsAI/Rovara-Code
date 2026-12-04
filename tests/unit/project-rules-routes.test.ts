@@ -115,21 +115,21 @@ describe("who may change a project's rules (the permission matrix of the PUT)", 
 describe("the revision fence", () => {
   it("a save from the version the person opened applies and counts up; one from an older version changes nothing and says to reload", async () => {
     const w = world();
-    expect((await w.call("GET", PATH, undefined)).body).toMatchObject({ version: 1, migrated: true, rules: [] });
-    expect(await w.call("PUT", PATH, save(1, 0))).toMatchObject({ code: "CHANGE_STALE" });
-    const first = await w.call("PUT", PATH, save(2, 1, [{ text: "First." }]));
-    expect(first).toMatchObject({ status: 200, body: { version: 2, migrated: true } });
-    const stale = await w.call("PUT", PATH, save(3, 1, [{ text: "From the old page." }]));
+    expect((await w.call("GET", PATH, undefined)).body).toEqual({ version: 0, rules: [] });
+    expect(await w.call("PUT", PATH, save(1, 1))).toMatchObject({ code: "CHANGE_STALE" });
+    const first = await w.call("PUT", PATH, save(2, 0, [{ text: "First." }]));
+    expect(first).toMatchObject({ status: 200, body: { version: 1 } });
+    expect(first.body).not.toHaveProperty("migrated");
+    const stale = await w.call("PUT", PATH, save(3, 0, [{ text: "From the old page." }]));
     expect(stale).toMatchObject({ code: "CHANGE_STALE", message: expect.stringContaining("changed") as string });
     expect((await readProjectRules(w.store, COMPANY_A, "payments"))?.rules).toMatchObject([{ text: "First." }]);
-    expect(await w.call("PUT", PATH, save(4, 2, [{ text: "Second." }]))).toMatchObject({ status: 200, body: { version: 3 } });
+    expect(await w.call("PUT", PATH, save(4, 1, [{ text: "Second." }]))).toMatchObject({ status: 200, body: { version: 2 } });
     expect(rulesAudits(w)).toHaveLength(2);
   });
 
   it("the same request id again is a replay: the first answer, one write, one audit record", async () => {
     const w = world();
-    await w.call("GET", PATH, undefined);
-    const body = save(7, 1, [{ text: "Once." }]);
+    const body = save(7, 0, [{ text: "Once." }]);
     const first = await w.call("PUT", PATH, body);
     const again = await w.call("PUT", PATH, body);
     expect(again.status).toBe(200);
@@ -140,19 +140,17 @@ describe("the revision fence", () => {
 
   it("two saves from one version made at the same moment: one applies and one is refused as stale (nothing is lost, nothing is merged)", async () => {
     const w = world();
-    await w.call("GET", PATH, undefined);
-    const [a, b] = await Promise.all([w.call("PUT", PATH, save(10, 1, [{ text: "Alpha." }])), w.call("PUT", PATH, save(11, 1, [{ text: "Beta." }]))]);
+    const [a, b] = await Promise.all([w.call("PUT", PATH, save(10, 0, [{ text: "Alpha." }])), w.call("PUT", PATH, save(11, 0, [{ text: "Beta." }]))]);
     expect([a.status, b.status].sort()).toEqual([-1, 200]);
     expect([a.code, b.code].filter((code) => code !== undefined)).toEqual(["CHANGE_STALE"]);
     const stored = await readProjectRules(w.store, COMPANY_A, "payments");
-    expect(stored?.version).toBe(2);
+    expect(stored?.version).toBe(1);
     expect(stored?.rules).toHaveLength(1);
   });
 
   it("rules are given ids when the person gave none (the same ids on a replay), and a rule keeps the id it was given", async () => {
     const w = world();
-    await w.call("GET", PATH, undefined);
-    const sent = save(20, 1, [{ text: "Unnamed." }, { id: "mine", text: "Named.", repo: "api", stage: "build" }]);
+    const sent = save(20, 0, [{ text: "Unnamed." }, { id: "mine", text: "Named.", repo: "api", stage: "build" }]);
     const first = (await w.call("PUT", PATH, sent)).body["rules"] as Array<{ id: string }>;
     expect(first[0]!.id).toMatch(/^r-[0-9a-f]{10}$/u);
     expect(first[1]).toMatchObject({ id: "mine", repo: "api", stage: "build" });
@@ -163,13 +161,12 @@ describe("the revision fence", () => {
 describe("a rule for a repository the project does not have", () => {
   it("is refused with nothing written (a repository of the project is accepted), and the audit record names ids and repositories, never the text", async () => {
     const w = world();
-    await w.call("GET", PATH, undefined);
-    expect(await w.call("PUT", PATH, save(1, 1, [{ text: "ok", repo: "mobile" }]))).toMatchObject({ code: "CONFIG_INVALID", message: expect.stringContaining("repository") as string });
-    expect((await readProjectRules(w.store, COMPANY_A, "payments"))?.version).toBe(1);
+    expect(await w.call("PUT", PATH, save(1, 0, [{ text: "ok", repo: "mobile" }]))).toMatchObject({ code: "CONFIG_INVALID", message: expect.stringContaining("repository") as string });
+    expect(await readProjectRules(w.store, COMPANY_A, "payments")).toBeUndefined();
     expect(rulesAudits(w)).toHaveLength(0);
-    const ok = await w.call("PUT", PATH, save(2, 1, [{ text: "PRIVATE-RULE-TEXT", repo: "web" }]));
+    const ok = await w.call("PUT", PATH, save(2, 0, [{ text: "PRIVATE-RULE-TEXT", repo: "web" }]));
     expect(ok).toMatchObject({ status: 200, body: { rules: [{ repo: "web" }] } });
-    expect(rulesAudits(w)[0]).toMatchObject({ action: "project.rules_set", actor: { type: "person", id: PERSON }, details: { basis: "company-owner", repos: ["web"], version: 2, previousVersion: 1 } });
+    expect(rulesAudits(w)[0]).toMatchObject({ action: "project.rules_set", actor: { type: "person", id: PERSON }, details: { basis: "company-owner", repos: ["web"], version: 1, previousVersion: 0 } });
     expect(JSON.stringify(rulesAudits(w)[0])).not.toContain("PRIVATE-RULE-TEXT");
   });
 
@@ -195,7 +192,7 @@ describe("where the rules are not the app's, and across companies", () => {
     await w.store.put({ item: { ...projectRulesKey(COMPANY_B, "payments"), entityType: "PROJECT_RULES", orgId: COMPANY_B, project: "payments", version: 4, rules: [{ id: "b", text: "B-COMPANY-ONLY-RULE" }] } });
     const read = await w.call("GET", PATH, undefined);
     expect(JSON.stringify(read.body)).not.toContain("B-COMPANY-ONLY-RULE");
-    await w.call("PUT", PATH, save(1, 1));
+    await w.call("PUT", PATH, save(1, 0));
     expect((await readProjectRules(w.store, COMPANY_B, "payments"))?.version).toBe(4);
     // A row that sits under this company's key but says it is another company's is "unreadable", never read as this company's.
     await w.store.put({ item: { ...projectRulesKey(COMPANY_A, "payments"), entityType: "PROJECT_RULES", orgId: COMPANY_B, project: "payments", version: 2, rules: [] } });

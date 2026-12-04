@@ -1294,12 +1294,12 @@ describe("a project's rules (per-repository scoping) on the deployed API", () =>
     expect(await routes.route(get(`${PATH}/extra`), owner)).toBeUndefined();
     const read = await routes.route(get(PATH), owner);
     expect(read?.statusCode).toBe(200);
-    expect(JSON.parse(read!.body)).toMatchObject({ version: 1, migrated: true, rules: [] });
-    const body = { requestId: "request-0001", expectedVersion: 1, rules: [{ text: "Every change adds a test.", repo: "demo" }] };
+    expect(JSON.parse(read!.body)).toEqual({ version: 0, rules: [] });
+    const body = { requestId: "request-0001", expectedVersion: 0, rules: [{ text: "Every change adds a test.", repo: "demo" }] };
     expect((await routes.route(put(body), cliOf(owner)))?.statusCode).toBe(403);
     const saved = await routes.route(put(body), owner);
     expect(saved?.statusCode).toBe(200);
-    expect(JSON.parse(saved!.body)).toMatchObject({ version: 2, rules: [{ text: "Every change adds a test.", repo: "demo" }] });
+    expect(JSON.parse(saved!.body)).toMatchObject({ version: 1, rules: [{ text: "Every change adds a test.", repo: "demo" }] });
     const bare = await rulesWorld({ appRules: false });
     const bareOwner = bare.remember(FAKE_COMPANY, "owner", "owner-1");
     for (const request of [get(PATH), put(body)]) { const answer = await bare.routes.route(request, bareOwner); expect(answer?.statusCode).toBe(404); expect(JSON.parse(answer!.body)).toMatchObject({ error: { code: "NOT_FOUND" } }); }
@@ -1322,7 +1322,7 @@ describe("a project's rules (per-repository scoping) on the deployed API", () =>
     await routes.route(get(PATH), foreign);
     expect(JSON.stringify(await world.store.get(projectRulesKey(OTHER as never, "payments")) ?? null)).not.toContain("One.");
     grants.delete("maintainer-1");
-    expect((await routes.route(put({ requestId: "request-0004", expectedVersion: 2, rules: [] }), admin))?.statusCode).toBe(404);
+    expect((await routes.route(put({ requestId: "request-0004", expectedVersion: 1, rules: [] }), admin))?.statusCode).toBe(404);
   });
 });
 

@@ -24,7 +24,7 @@ import type { CodeSettingsReader } from "../merge/seams.js";
 import { fixedCodeSettings } from "../merge/defaults.js";
 import type { ProjectSource } from "../task-flow/deps.js";
 import { parsePlaybookText, playbookIsEmpty } from "./file.js";
-import { PROJECT_RULES_LAYER_NAME, ensureProjectRules, playbookFileOfRules, type StoredProjectRules } from "./app-rules.js";
+import { PROJECT_RULES_LAYER_NAME, playbookFileOfRules, readProjectRulesOrEmpty, type StoredProjectRules } from "./app-rules.js";
 import { runningProcessOf } from "./process.js";
 import { stepInstructionLayers, wholeAgentLayers } from "./process-reviewers.js";
 import type { PlaybookReading, PlaybookSource } from "./source.js";
@@ -83,13 +83,13 @@ export interface PlaybookService {
   /** The view a draft of the file would make, and what is wrong with it. Nothing is written: a draft is looked at, never applied. */
   preview(project: string, draft: string): Promise<{ problems: PlaybookProblem[] } | { view: HowWeWorkView }>;
   /**
-   * The instruction layers a step of this mode is given from the file, in order: whole-process rules (not for a reviewing stage), then the stage's own. Empty for no file. `commit`: the task's pinned commit.
-   * `repos`: the repositories the step works in; where the project's rules are the app's (`projectRules`), a rule for a repository the step is not in is left out.
+   * The instruction layers a step of this mode is given, in order: from the file (whole-process rules, not for a reviewing stage, then the stage's own; empty for no file; `commit`: the task's pinned commit), then,
+   * where the project's rules are also kept in the app (`projectRules`), the app's rules after them. `repos`: the repositories the step works in; an app rule for a repository the step is not in is left out.
    */
   layersFor(project: string, mode: PlaybookMode | undefined, commit?: string, repos?: readonly string[]): Promise<Array<{ agentName: string; text: string }>>;
   /**
-   * Present only where the project's rules are the app's (the hosted broker): the project's rules item, made from the repository's file on the first read and the only source from then on. A task start keeps a copy of it
-   * (`pinContent`), and the view and `layersFor` read it. Absent on a laptop, which reads the file.
+   * Present only on the hosted broker: the rules a project keeps in the app (empty before any is saved), given to a task IN ADDITION to the repository's file, never instead of it and never written to it. A task start
+   * keeps a copy of them (`pinContent`); the view and `layersFor` read them. Absent on a laptop, which reads the file only.
    */
   projectRules?(project: string): Promise<StoredProjectRules>;
 }
@@ -108,8 +108,8 @@ export interface PlaybookServiceDeps {
    */
   syncStored?: boolean;
   /**
-   * True on the hosted broker only: a project's rules are the app's own item (`app-rules.ts`), never the repository's file. The first read of a project with no item copies the file's rules into it, once (the
-   * file is only read, never written); after that the file is not read for rules at all. Absent or false (a laptop): the file, exactly as before.
+   * True on the hosted broker only: the project's rules kept in the app (`app-rules.ts`) are given to a task and shown on How we work in addition to the repository's file. Nothing is copied from the file into the app and
+   * nothing is ever written to the repository. Absent or false (a laptop): the file only, exactly as before.
    */
   appRules?: boolean;
 }
@@ -124,25 +124,7 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
   const sync = async (project: string, file: PlaybookFile | undefined, digest: string | undefined): Promise<PlaybookSyncResult> =>
     syncProjectPlaybook({ store: deps.store, companyId: deps.companyId, audit: deps.audit, now }, project, { file, digest });
 
-  const appRules = deps.appRules === true;
-  /** The project's rules item (hosted): made once from the repository's file when there is none, read only; a host that did not answer is `RUNTIME_UNAVAILABLE` (nothing is made from a guess), a file that cannot be used carries no rules. */
-  const projectRules = (project: string): Promise<StoredProjectRules> =>
-    ensureProjectRules({ store: deps.store, audit: deps.audit, now: () => now().getTime() }, {
-      companyId: deps.companyId, project,
-      fileRules: async () => {
-        const reading = await deps.source.read(project);
-        if (reading.status === "unreadable") throw agentXError("RUNTIME_UNAVAILABLE", `${COULD_NOT_READ_RULES}: ${reading.reason}. Try again in a moment.`);
-        if (reading.status === "invalid") return { file: undefined, state: "invalid" as const };
-        return reading.status === "ok" && !playbookIsEmpty(reading.file) ? { file: reading.file, state: "ok" as const } : { file: undefined, state: "none" as const };
-      },
-    });
-
   async function current(project: string, options: { commit?: string } = {}): Promise<{ file: PlaybookFile | undefined; playbook: ProjectPlaybook; reading: PlaybookReading }> {
-    if (appRules) {
-      // The app's item is the only source: no file is read for the task (its rules are the item as it is now; a task keeps its own copy at its start).
-      const item = await projectRules(project);
-      return { file: playbookFileOfRules(item.rules), playbook: await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project), reading: { status: "none" } };
-    }
     const reading = await deps.source.read(project, options.commit === undefined ? undefined : { commit: options.commit });
     if (reading.status === "unreadable") throw agentXError("RUNTIME_UNAVAILABLE", `${COULD_NOT_READ_RULES}: ${reading.reason}. Try again in a moment.`);
     if (reading.status === "invalid") throw agentXError("PROCESS_UNAVAILABLE", playbookRefusal(reading.problems));
@@ -152,6 +134,10 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
     const synced = await sync(project, file, file === undefined ? undefined : reading.status === "ok" ? reading.digest : undefined);
     return { file, playbook: synced.playbook, reading };
   }
+
+  const appRules = deps.appRules === true;
+  /** The rules the project keeps in the app (hosted): the stored item, or none yet. Nothing is made or written here. */
+  const projectRules = (project: string): Promise<StoredProjectRules> => readProjectRulesOrEmpty(deps.store, deps.companyId, project);
 
   const codeSettingsOf = async (project: string): Promise<CodeSettings> => settings.read(deps.companyId, project);
   /** The checks of the project's Environment (ENVREC), for the "Required" rows of the check stage. */
@@ -163,15 +149,6 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
     async state(project) {
       const registered = await deps.projects.latest(project);
       if (registered === undefined) throw agentXError("NOT_FOUND", NO_SUCH_PROJECT_MESSAGE);
-      if (appRules) {
-        const item = await projectRules(project);
-        const storedPlaybook = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
-        return {
-          view: computeHowWeWork({ project, playbookRevision: storedPlaybook.revision, file: undefined, appRules: item.rules, definition: registered.definition, environmentChecks: await environmentChecksOf(registered.definition), codeSettings: await codeSettingsOf(project) }),
-          file: { status: "none" },
-          playbook: storedPlaybook,
-        };
-      }
       const reading = await deps.source.read(project);
       const codeSettings = await codeSettingsOf(project);
       const file = reading.status === "ok" && !playbookIsEmpty(reading.file) ? reading.file : undefined;
@@ -183,7 +160,7 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       }
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
       return {
-        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings }),
+        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings }),
         file: stateOf(shown),
         playbook: stored,
       };
@@ -194,18 +171,16 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       const registered = await deps.projects.latest(project);
       const file = playbookIsEmpty(parsed.file) ? undefined : parsed.file;
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
-      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings: await codeSettingsOf(project) }) };
+      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings: await codeSettingsOf(project) }) };
     },
     async pin(project) {
-      // Hosted: the rules are the item, read now (so a project whose rules cannot be read does not start a task); there is no commit to pin, the task keeps a copy of the item.
-      if (appRules) { await projectRules(project); return undefined; }
       const { reading } = await current(project);
       return reading.status === "ok" || reading.status === "none" ? reading.commit : undefined;
     },
     async layersFor(project, mode, commit, repos) {
-      if (appRules) return playbookLayersOf(playbookFileOfRules((await projectRules(project)).rules, repos), mode, PROJECT_RULES_LAYER_NAME);
       const { file } = await current(project, commit === undefined ? {} : { commit });
-      return playbookLayersOf(file, mode);
+      const fromFile = playbookLayersOf(file, mode);
+      return appRules ? [...fromFile, ...playbookLayersOf(playbookFileOfRules((await projectRules(project)).rules, repos), mode, PROJECT_RULES_LAYER_NAME)] : fromFile;
     },
     ...(appRules ? { projectRules } : {}),
   };
