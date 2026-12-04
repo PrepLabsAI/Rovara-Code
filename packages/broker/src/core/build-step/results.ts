@@ -312,7 +312,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       ...(flakyFact === undefined ? {} : { flakyOnChange: flakyFact }),
     });
     // "Test strength": what the worker's automatic mutation check did for exactly this code (informational: the verdict above never reads it).
-    next = { ...next, ...testStrengthFact(mode, reported, candidate.digest) };
+    next = { ...next, ...testStrengthFact(mode, reported, candidate.digest, operation.mutationUnsupported === true) };
     // The verdict is a recorded pass of this round's browser checks (not merely a round that passed before something else stopped the step).
     passedRound = e2eQualification !== undefined;
     // Other code than the task held before: every review that already ran has seen code change after it (the catch counters' third number).

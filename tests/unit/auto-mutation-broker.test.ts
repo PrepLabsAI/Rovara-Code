@@ -2,12 +2,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  MUTATION_CHECK_FEATURE, MUTATION_EXTRA_UP_TO_CALLS, MUTATION_FALLBACK_EXTRA_USD, MutationCheckPayloadSchema, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, mutationCheckLine, survivorSentence,
+  MUTATION_CHECK_FEATURE, MUTATION_EXTRA_UP_TO_CALLS, MUTATION_FALLBACK_EXTRA_USD, MutationCheckPayloadSchema, MutationCheckReportSchema, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, mutationCheckLine, survivorSentence,
   type JsonValue, type MutationCheckReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, recordWorkflowVerification } from "../../packages/contracts/src/task-workflow-node.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
-import { mutationCheckPayloadFor, mutationCheckSettingOf, ratedHighRisk } from "../../packages/broker/src/core/build-step/mutation-check.js";
+import { mutationCheckPayloadFor, mutationCheckSettingOf, ratedHighRisk, testStrengthFact } from "../../packages/broker/src/core/build-step/mutation-check.js";
 import { startImplementation } from "../../packages/broker/src/core/build-step/start.js";
 import { estimateTask, mutationExtraUpToMicros } from "../../packages/broker/src/core/cost/estimate-service.js";
 import { rovaraStatusLines, type PullRequestBodyContext } from "../../packages/broker/src/core/proof/pull-request-body.js";
@@ -76,8 +76,10 @@ describe("what the coding run is told", () => {
 
 describe("the dispatch of a coding run", () => {
   const CHECK = { id: "unit", label: "Unit", kind: "test", command: { cwd: "repo/demo", executable: "npm", args: ["test"], timeoutSeconds: 60 } };
-  async function dispatch(setting: "auto" | "always" | "off" | undefined, options: { checks?: boolean; fix?: boolean } = {}) {
-    const h = createHarness({ understandFirst: false, machines: { startingChecks: 0, features: WORKER_INVOCATION_FEATURES } });
+  let lastHarness: ReturnType<typeof createHarness> | undefined;
+  async function dispatch(setting: "auto" | "always" | "off" | undefined, options: { checks?: boolean; fix?: boolean; features?: readonly string[]; deliver?: boolean } = {}) {
+    const h = createHarness({ understandFirst: false, machines: { startingChecks: 0, features: options.features ?? WORKER_INVOCATION_FEATURES } });
+    lastHarness = h;
     if (setting !== undefined) h.deps.mutationCheck = async () => setting;
     await h.registerProject(definition);
     const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Change", workflow: true, workflowPath: "QUICK" });
@@ -101,8 +103,35 @@ describe("the dispatch of a coding run", () => {
     expect(await startImplementation(h.deps, { taskId: current.taskId, workflowRevision: workflow.revision })).toBe("STARTED");
     const operation = (await workspaceOperations(h.deps, current.workspaceId)).find((entry) => entry.workflowMode === "IMPLEMENT" && entry.dispatch.payload !== undefined && JSON.stringify(entry.dispatch.payload).includes("readiness"))
       ?? (await workspaceOperations(h.deps, current.workspaceId)).find((entry) => entry.workflowMode === "IMPLEMENT")!;
-    return operation;
+    if (options.deliver !== true) return operation;
+    for (let round = 0; round < 6; round++) { await h.flow.dispatchOnce({ maxMessages: 10 }); h.clock.advance(70); }
+    return (await workspaceOperations(h.deps, current.workspaceId)).find((entry) => entry.id === operation.id)!;
   }
+
+  /** The coding run's invocation as the worker received it. */
+  const delivered = (operation: { id: string; workspaceId: string; machineId?: string | undefined }) => lastHarness!.machines.delivered(operation.machineId!).find((entry) => entry.operationId === operation.id);
+
+  it("an old worker (it does not list the feature) still runs the coding task: sent without the check, never refused, and the result says why", async () => {
+    const old = await dispatch("always", { fix: false, deliver: true, features: WORKER_INVOCATION_FEATURES.filter((feature) => feature !== MUTATION_CHECK_FEATURE) });
+    expect(old.status).not.toBe("FAILED");
+    expect(old.error).toBeUndefined();
+    expect(old.mutationUnsupported).toBe(true);
+    const sent = delivered(old);
+    expect(sent).toBeDefined();
+    expect(JSON.stringify(sent)).not.toContain("mutationCheck");
+    const digest = "a".repeat(64);
+    const fact = testStrengthFact("IMPLEMENT", {}, digest, old.mutationUnsupported === true);
+    expect(fact.testStrength).toMatchObject({ candidateDigest: digest, status: "not_run", sentence: "Not run: worker doesn't support it yet", caught: 0, counted: 0, survivors: [] });
+    expect(MutationCheckReportSchema.safeParse(fact.testStrength).success).toBe(true);
+  });
+
+  it("a current worker is sent the check and the operation records nothing about it", async () => {
+    const current = await dispatch("always", { fix: false, deliver: true });
+    expect(current.status).not.toBe("FAILED");
+    expect(current.mutationUnsupported).toBeUndefined();
+    expect(JSON.stringify(delivered(current))).toContain("mutationCheck");
+    expect(testStrengthFact("IMPLEMENT", {}, "b".repeat(64), false)).toEqual({});
+  });
 
   it("a fix round after the pull request is never given the check: its code is already reviewed", async () => {
     const operation = await dispatch("always", { fix: true });
@@ -110,14 +139,14 @@ describe("the dispatch of a coding run", () => {
     expect(operation.dispatch.requires).not.toContain(MUTATION_CHECK_FEATURE);
   });
 
-  it("a coding run with checks is told the setting (Auto when never chosen) and requires the worker to list the feature; Off sends nothing and requires nothing", async () => {
+  it("a coding run with checks is told the setting (Auto when never chosen); the feature is optional, so no run requires it, and Off sends nothing", async () => {
     const on = await dispatch("always", { fix: false });
     expect(on.dispatch.payload).toMatchObject({ readiness: [expect.anything()], mutationCheck: { setting: "always" } });
-    expect(on.dispatch.requires).toContain(MUTATION_CHECK_FEATURE);
+    expect(on.dispatch.requires).not.toContain(MUTATION_CHECK_FEATURE);
     const byDefault = await dispatch(undefined, { fix: false });
     // A project that never chose is on Auto, the default.
     expect(byDefault.dispatch.payload).toMatchObject({ mutationCheck: { setting: "auto" } });
-    expect(byDefault.dispatch.requires).toContain(MUTATION_CHECK_FEATURE);
+    expect(byDefault.dispatch.requires ?? []).not.toContain(MUTATION_CHECK_FEATURE);
     const off = await dispatch("off", { fix: false });
     expect(off.dispatch.payload).not.toHaveProperty("mutationCheck");
     expect(off.dispatch.requires).not.toContain(MUTATION_CHECK_FEATURE);

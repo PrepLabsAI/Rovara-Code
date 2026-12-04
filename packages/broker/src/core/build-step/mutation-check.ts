@@ -3,7 +3,7 @@
 //
 // Everything here fails toward running no more than the setting says: an unreadable setting is Auto (the default, never "off"), an unreadable budget is unknown (which never blocks, and the worker's own time cap still holds).
 import {
-  MUTATION_CHECK_FEATURE, MUTATION_FALLBACK_EXTRA_USD, MutationCheckPayloadSchema, MutationCheckReportSchema, mutationCheckOf, type MutationCheckPayload, type MutationCheckReport, type MutationCheckSetting, type ProjectCommand,
+  MUTATION_CHECK_FEATURE, MUTATION_FALLBACK_EXTRA_USD, MUTATION_WORDS, change, MutationCheckPayloadSchema, MutationCheckReportSchema, mutationCheckOf, type MutationCheckPayload, type MutationCheckReport, type MutationCheckSetting, type ProjectCommand,
   type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { mutationExtraUpToMicros } from "../cost/estimate-service.js";
@@ -58,19 +58,40 @@ export async function mutationCheckPayloadFor(deps: Pick<TaskFlowDeps, "mutation
 }
 
 /**
- * What a coding run's dispatch carries for the check: its `mutationCheck` payload and the worker feature the broker then requires, or nothing of either. Only a run with checks to run (a run with none has nothing to plant a
- * mistake against), and not a fix after the pull request (that code is already reviewed). Spread into the payload and the `requires` list, so the dispatch builder gains no branch.
+ * What a coding run's dispatch carries for the check: its `mutationCheck` payload, or nothing. Only a run with checks to run (a run with none has nothing to plant a mistake against), and not a fix after the pull request
+ * (that code is already reviewed). The worker feature is NOT required: a worker that lacks it is sent the run without the check (`withoutUnsupportedMutation`), never refused. Spread into the payload, so the dispatch builder
+ * gains no branch.
  */
 export async function mutationDispatchPart(
   deps: Pick<TaskFlowDeps, "mutationCheck" | "taskCapUsd" | "taskSpendUsd" | "estimateContext">, task: TaskRecord, workflow: WorkflowSnapshot, readiness: readonly ProjectCommand[] | undefined,
-): Promise<{ payload: { mutationCheck?: MutationCheckPayload }; requires: string[] }> {
+): Promise<{ payload: { mutationCheck?: MutationCheckPayload } }> {
   const applies = readiness !== undefined && readiness.length > 0 && workflow.fixSource === undefined;
   const mutationCheck = applies ? await mutationCheckPayloadFor(deps, task, workflow) : undefined;
-  return mutationCheck === undefined ? { payload: {}, requires: [] } : { payload: { mutationCheck }, requires: [MUTATION_CHECK_FEATURE] };
+  return { payload: mutationCheck === undefined ? {} : { mutationCheck } };
 }
 
-/** What a built result records as "Test strength": the worker's report, for exactly this code and only when it reads as Rovara's own words; else nothing. Spread into the new snapshot. */
-export function testStrengthFact(mode: string, reported: Readonly<Record<string, unknown>>, candidateDigest: string): { testStrength?: MutationCheckReport } {
-  const parsed = mode === "IMPLEMENT" ? MutationCheckReportSchema.safeParse(reported["mutationCheck"]) : undefined;
-  return parsed?.success === true && parsed.data.candidateDigest === candidateDigest ? { testStrength: parsed.data } : {};
+/** Whether this dispatch carries the check to a worker that does not list the feature (an image older than the broker, during a rollout). */
+export function mutationUnsupportedBy(spec: { kind: string; payload: Record<string, unknown> }, features: readonly string[]): boolean {
+  return spec.kind === "task" && spec.payload["mutationCheck"] !== undefined && !features.includes(MUTATION_CHECK_FEATURE);
+}
+
+/** A worker that does not list `task.mutationCheck.v1` would refuse the payload's `mutationCheck` field (its schema is strict): it is dropped for that worker, which runs the task as it always did, and the drop is logged. */
+export function withoutUnsupportedMutation(unsupported: boolean, payload: Record<string, unknown>, log: (entry: { event: string }) => void): void {
+  if (!unsupported) return;
+  delete payload["mutationCheck"];
+  log({ event: "mutation_check_dropped_unsupported_worker" });
+}
+
+/** The operation's claim also records that the check was left out, so the result can say so. Spread into the claim's update. */
+export const mutationClaimOps = (unsupported: boolean): Array<ReturnType<typeof change.set>> => (unsupported ? [change.set("mutationUnsupported", true)] : []);
+
+/**
+ * What a built result records as "Test strength": the worker's report, for exactly this code and only when it reads as Rovara's own words. A run the check was left out of (`unsupported`: the worker lacks the feature) records
+ * the broker's own fixed sentence for this code. Else nothing. Spread into the new snapshot.
+ */
+export function testStrengthFact(mode: string, reported: Readonly<Record<string, unknown>>, candidateDigest: string, unsupported = false): { testStrength?: MutationCheckReport } {
+  if (mode !== "IMPLEMENT") return {};
+  if (unsupported) return { testStrength: { candidateDigest, status: "not_run", sentence: MUTATION_WORDS.workerOld, triggers: [], caught: 0, counted: 0, survivors: [], extraTurn: false } };
+  const parsed = MutationCheckReportSchema.safeParse(reported["mutationCheck"]);
+  return parsed.success && parsed.data.candidateDigest === candidateDigest ? { testStrength: parsed.data } : {};
 }

@@ -64,6 +64,7 @@ export const MUTATION_WORDS = {
   tooLarge: "Not run: the repository is too large to copy",
   noResults: "Not run: no planted mistake gave a usable result",
   noSafePlace: "Not run: no safe place to run the planted mistakes",
+  workerOld: "Not run: worker doesn't support it yet",
 } as const;
 
 // ---- risky areas, found from paths, identifiers and the added lines

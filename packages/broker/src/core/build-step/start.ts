@@ -249,7 +249,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // General fakes (slice 2): the coding run verifies with the same fakes a CHECKS round would, but only when it has checks to run.
   const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : await generalFakesOf(deps, task, workflow);
   const baselineSource = await requestImplementationBaseline(deps, task);
-  // "Test the tests" (mutation on the changed lines): its payload and the feature it needs, or nothing (mutation-check.ts).
+  // "Test the tests" (mutation on the changed lines): its payload, or nothing; a worker without the feature is sent it without (mutation-check.ts).
   const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
@@ -277,7 +277,6 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
       ...(testPlan === undefined ? [] : testPlan.requires),
       ...(generalFakes === undefined ? [] : [GENERAL_FAKES_FEATURE]),
       ...(baselineSource ? ["task.workflowE2EBaselineSource"] : []),
-      ...mutation.requires,
     ],
     extraActions: ["candidate-export", "candidate-build-source", "baseline-source", ...(feedback === undefined ? [] : ["feedback-approval"])],
     ...(graph === undefined || operationId === undefined ? {} : { workflowDependencies: graph.invocation, operationId }),

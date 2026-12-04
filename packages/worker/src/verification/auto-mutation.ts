@@ -38,7 +38,7 @@ export interface AutoMutationInput {
   runMs?: number;
 }
 
-export type AutoMutationReason = Exclude<keyof typeof MUTATION_WORDS, "off" | "lowRisk" | "noBudget">;
+export type AutoMutationReason = Exclude<keyof typeof MUTATION_WORDS, "off" | "lowRisk" | "noBudget" | "workerOld">;
 export interface AutoMutationSurvivor { path: string; line: number; operator: SpotMutant["operator"]; original: string; replacement: string }
 export interface AutoMutationResult {
   /** At least one planted mistake gave a usable result and the candidate was proven unchanged. */
@@ -76,25 +76,34 @@ async function pinnedText(repository: AutoMutationRepository, path: string, cap:
 export async function readMutationFacts(repositories: readonly AutoMutationRepository[]): Promise<MutationChangeFile[]> {
   const files: MutationChangeFile[] = [];
   for (const repository of repositories) {
-    let changes: CandidateChange[];
-    try { changes = await candidateChanges({ directory: repository.directory, baseCommitSha: repository.startCommit, treeSha: repository.candidateTreeSha }, { exactLines: true }); } catch { continue; }
-    for (const change of changes) {
+    for (const change of await changesOf(repository)) {
       if (files.length >= 200) return files;
-      if (change.status !== "ADDED" && change.status !== "MODIFIED" || change.hunks.length === 0 || mutationPathRefused(change.path)) continue;
-      const text = await pinnedText(repository, change.path, 1024 * 1024);
-      if (text === undefined) continue;
-      const all = text.split("\n");
-      const added = change.hunks.flatMap(([first, last]) => linesOf(all, first, last));
-      const test = isMutationTestPath(change.path);
-      files.push({
-        path: change.path,
-        addedCodeLines: isMutationCodePath(change.path) && !test ? added.filter(isMutationCodeLine).length : 0,
-        addedAssertions: test ? added.filter(isMutationAssertionLine).length : 0,
-        ...(test ? {} : { addedText: added.join("\n").slice(0, MUTATION_ADDED_TEXT_MAX) }),
-      });
+      const fact = await factOf(repository, change);
+      if (fact !== undefined) files.push(fact);
     }
   }
   return files;
+}
+
+/** The changes of one repository's candidate, or none when its diff cannot be read. */
+async function changesOf(repository: AutoMutationRepository): Promise<CandidateChange[]> {
+  try { return await candidateChanges({ directory: repository.directory, baseCommitSha: repository.startCommit, treeSha: repository.candidateTreeSha }, { exactLines: true }); } catch { return []; }
+}
+
+/** One changed file's facts (undefined for a deleted file, a file with no changed lines, a refused path or a file that does not read as text). */
+async function factOf(repository: AutoMutationRepository, change: CandidateChange): Promise<MutationChangeFile | undefined> {
+  if (change.status !== "ADDED" && change.status !== "MODIFIED" || change.hunks.length === 0 || mutationPathRefused(change.path)) return undefined;
+  const text = await pinnedText(repository, change.path, 1024 * 1024);
+  if (text === undefined) return undefined;
+  const all = text.split("\n");
+  const added = change.hunks.flatMap(([first, last]) => linesOf(all, first, last));
+  const test = isMutationTestPath(change.path);
+  return {
+    path: change.path,
+    addedCodeLines: isMutationCodePath(change.path) && !test ? added.filter(isMutationCodeLine).length : 0,
+    addedAssertions: test ? added.filter(isMutationAssertionLine).length : 0,
+    ...(test ? {} : { addedText: added.join("\n").slice(0, MUTATION_ADDED_TEXT_MAX) }),
+  };
 }
 
 // ---- which tests belong to the changed files
@@ -109,31 +118,39 @@ const IMPORT_LINE = /\b(?:import|from|require|use|include)\b/u;
  * are always in. Undefined when none is found, which means "run the whole command", never "run nothing". Bounded: 400 test files read, 256 KiB each.
  */
 export async function relatedTestFiles(repository: AutoMutationRepository, changedPaths: readonly string[], checkpoint: () => void): Promise<string[] | undefined> {
-  let tracked: string[];
-  try {
-    tracked = (await withIsolatedGit(repository.directory, "read", (git) => git.text(["ls-tree", "-r", "--name-only", "-z", repository.candidateTreeSha], { index: "none", maxBuffer: 16 * 1024 * 1024, timeout: 15_000 }))).split("\0").filter(Boolean);
-  } catch { return undefined; }
+  const tracked = await trackedFiles(repository);
+  if (tracked === undefined) return undefined;
   const tests = tracked.filter((path) => isMutationTestPath(path) && PATH_WORD.test(path) && !path.startsWith("-"));
   const sources = changedPaths.filter((path) => !isMutationTestPath(path));
   const related = new Set(changedPaths.filter((path) => isMutationTestPath(path) && tests.includes(path)));
-  const names = new Set(sources.map(baseNameOf).filter((name) => name.length >= 3));
-  if (names.size === 0 && related.size === 0) return undefined;
+  const names = [...new Set(sources.map(baseNameOf).filter((name) => name.length >= 3))];
+  if (names.length === 0 && related.size === 0) return undefined;
+  const patterns = names.map((name) => new RegExp(`(?<![A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![A-Za-z0-9_])`, "u"));
   let read = 0;
   for (const test of tests) {
     if (related.has(test)) continue;
     const lower = test.toLowerCase();
-    if ([...names].some((name) => lower.includes(name.toLowerCase()))) { related.add(test); continue; }
+    if (names.some((name) => lower.includes(name.toLowerCase()))) { related.add(test); continue; }
     if (read >= 400) continue;
     read += 1;
-    checkpoint();
-    let text: string;
-    try { text = await readMutationSource(repository.directory, test, 256 * 1024, checkpoint); } catch { continue; }
-    for (const line of text.split("\n")) {
-      if (!IMPORT_LINE.test(line)) continue;
-      if ([...names].some((name) => new RegExp(`(?<![A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![A-Za-z0-9_])`, "u").test(line))) { related.add(test); break; }
-    }
+    if (await importsAny(repository, test, patterns, checkpoint)) related.add(test);
   }
   return related.size === 0 ? undefined : [...related].sort();
+}
+
+/** Every tracked path of the candidate's tree, or undefined when the tree cannot be listed. */
+async function trackedFiles(repository: AutoMutationRepository): Promise<string[] | undefined> {
+  try {
+    return (await withIsolatedGit(repository.directory, "read", (git) => git.text(["ls-tree", "-r", "--name-only", "-z", repository.candidateTreeSha], { index: "none", maxBuffer: 16 * 1024 * 1024, timeout: 15_000 }))).split("\0").filter(Boolean);
+  } catch { return undefined; }
+}
+
+/** Whether an import line of a test file mentions one of the changed modules. A file that cannot be read mentions none. */
+async function importsAny(repository: AutoMutationRepository, test: string, patterns: readonly RegExp[], checkpoint: () => void): Promise<boolean> {
+  checkpoint();
+  let text: string;
+  try { text = await readMutationSource(repository.directory, test, 256 * 1024, checkpoint); } catch { return false; }
+  return text.split("\n").some((line) => IMPORT_LINE.test(line) && patterns.some((pattern) => pattern.test(line)));
 }
 
 type RunnerKind = "vitest" | "jest" | "pytest" | "go";
@@ -202,163 +219,249 @@ async function parses(runners: CheckRunners, language: MutationFileLanguage, pat
   return outcome === "timeout" ? "timeout" : outcome === "zero";
 }
 
+
 // ---- the run
 
-/** Plants the mistakes and runs the tests; see the header. */
-export async function runAutoMutation(input: AutoMutationInput): Promise<AutoMutationResult> {
+/** A refusal before anything is planted: the run says its fixed word and reads nothing again. */
+class Refused extends Error { constructor(readonly reason: AutoMutationReason) { super(reason); } }
+
+type TrialOutcome = "survived" | "caught" | "invalid" | "timeout";
+type Copy = Awaited<ReturnType<typeof createMutationCopy>>;
+type Plantable = Array<{ path: string; text: string }>;
+interface Owner { index: number; path: string; changedPaths: string[] }
+
+/** The clock, the caps and the stop of one run. */
+interface Run {
+  input: AutoMutationInput;
+  clock: () => number;
+  start: number;
+  totalMs: number;
+  runMs: number;
+  limits: ReturnType<typeof mutationLimits>;
+  abort: AbortController;
+  /** Half a minute at the end is kept for reading the candidate again. */
+  reserve: number;
+  before: CandidateSnapshot[];
+  runDir?: string;
+  unconfirmed: boolean;
+  checkpoint: (budget?: number) => void;
+  remaining: () => number;
+}
+
+/** What a run has found so far. */
+interface Findings { reason?: AutoMutationReason; refused?: AutoMutationReason; caught: number; counted: number; survivors: AutoMutationSurvivor[] }
+
+/** The changed files the planner may change: not tests, in a language it can refuse a broken change for. */
+interface Sources { files: Plantable; ranges: MutationLines[]; owners: Map<string, Owner>; skippedLanguage: number; sawCode: boolean }
+
+/** What a planted-mistake trial needs: the run, the sources, and the test commands of each repository. */
+interface Trials { run: Run; sources: Sources; commandsOf: Array<readonly ProjectCommand[]> }
+
+function openRun(input: AutoMutationInput): Run {
   const clock = input.clock ?? (() => performance.now());
   const start = clock();
   const totalMs = Math.min(input.totalMs ?? MUTATION_AUTO_TOTAL_MS, MUTATION_AUTO_TOTAL_MS);
-  const runMs = Math.min(input.runMs ?? MUTATION_AUTO_RUN_MS, MUTATION_AUTO_RUN_MS);
-  const limits = mutationLimits({ maxMutants: MUTATION_AUTO_MAX_MUTANTS });
   const abort = new AbortController();
-  const stop = () => abort.abort();
-  input.signal?.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(stop, totalMs);
-  // Half a minute at the end is kept for reading the candidate again.
   const reserve = Math.min(totalMs / 4, 30_000);
-  const checkpoint = (budget = totalMs - reserve) => { if (abort.signal.aborted || clock() - start >= budget) throw new OutOfTime(); };
-  const remaining = (): number => Math.max(0, Math.min(runMs, totalMs - reserve - (clock() - start)));
-  const before: CandidateSnapshot[] = [];
-  let runDir: string | undefined;
-  let unconfirmed = false;
-  let reason: AutoMutationReason | undefined;
-  let caught = 0;
-  let counted = 0;
-  const survivors: AutoMutationSurvivor[] = [];
-  try {
-    checkpoint();
-    if (input.repositories.length === 0 || input.repositories.length > 8 || input.commands.length !== input.repositories.length || input.scratchRoot === "") return notRun("noSafePlace");
-    for (const repository of input.repositories) before.push(await snapshotCandidate(repository.directory, checkpoint));
-    const scratch = await realpath(input.scratchRoot);
-    for (const repository of input.repositories) {
-      const rel = relative(await realpath(repository.directory), scratch);
-      if (rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`))) return notRun("noSafePlace");
-    }
+  const runMs = Math.min(input.runMs ?? MUTATION_AUTO_RUN_MS, MUTATION_AUTO_RUN_MS);
+  return {
+    input, clock, start, totalMs, runMs, abort, reserve, before: [], unconfirmed: false, limits: mutationLimits({ maxMutants: MUTATION_AUTO_MAX_MUTANTS }),
+    checkpoint: (budget = totalMs - reserve) => { if (abort.signal.aborted || clock() - start >= budget) throw new OutOfTime(); },
+    remaining: () => Math.max(0, Math.min(runMs, totalMs - reserve - (clock() - start))),
+  };
+}
 
-    // The files the planner may change: changed, not tests, in a language it can refuse a broken change for.
-    const files: Array<{ path: string; text: string }> = [];
-    const ranges: MutationLines[] = [];
-    const owners = new Map<string, { index: number; path: string; changedPaths: string[] }>();
-    let skippedLanguage = 0;
-    let sawCode = false;
-    for (let index = 0; index < input.repositories.length; index += 1) {
-      const repository = input.repositories[index]!;
-      checkpoint();
-      const changes = await candidateChanges({ directory: repository.directory, baseCommitSha: repository.startCommit, treeSha: repository.candidateTreeSha }, { exactLines: true });
-      const changedPaths = changes.filter((change) => change.status !== "DELETED").map((change) => change.path);
-      for (const change of changes) {
-        if (change.status !== "ADDED" && change.status !== "MODIFIED" || change.hunks.length === 0 || mutationPathRefused(change.path) || isMutationTestPath(change.path)) continue;
-        sawCode = true;
-        if (mutationLanguageOf(change.path) === undefined) { skippedLanguage += 1; continue; }
-        if (files.length >= limits.maxFiles) continue;
-        const text = await readMutationSource(repository.directory, change.path, limits.maxFileBytes, checkpoint);
-        const pinned = await pinnedText(repository, change.path, limits.maxFileBytes);
-        if (pinned !== text) throw new Error("candidate source changed");
-        const path = `${index}/${files.length}${extname(change.path)}`;
-        files.push({ path, text });
-        ranges.push({ path, hunks: change.hunks });
-        owners.set(path, { index, path: change.path, changedPaths });
-      }
-    }
-    if (files.length === 0) reason = sawCode && skippedLanguage > 0 ? "unsupported" : "noMutants";
-    else {
-      const plan = planMutants(files, ranges, input.seed, { maxMutants: MUTATION_AUTO_MAX_MUTANTS }, { extended: true });
-      if (plan.mutants.length === 0) reason = skippedLanguage > 0 && plan.filesScanned === 0 ? "unsupported" : "noMutants";
-      else {
-        // The tests that belong to each repository's changed files; the command is the project's own, narrowed only where the runner is known.
-        const commandsOf: Array<readonly ProjectCommand[]> = [];
-        for (let index = 0; index < input.repositories.length; index += 1) {
-          const own = input.commands[index] ?? [];
-          const changed = [...owners.values()].filter((owner) => owner.index === index);
-          const related = changed.length === 0 ? undefined : await relatedTestFiles(input.repositories[index]!, changed[0]!.changedPaths, checkpoint);
-          commandsOf.push(own.map((command) => (related === undefined ? undefined : scopedTestCommand(command, related)) ?? command));
-        }
-        if (plan.mutants.some((mutant) => (commandsOf[owners.get(mutant.path)!.index] ?? []).length === 0)) reason = "noTestCommand";
-        else {
-          runDir = await realpath(await mkdtemp(join(scratch, "rvmc-mutation-")));
-          const trial = async (index: number, mutant: SpotMutant | undefined): Promise<"survived" | "caught" | "invalid" | "timeout"> => {
-            checkpoint();
-            const copy = await createMutationCopy(input.repositories[index]!.directory, runDir!, checkpoint);
-            let settled = true;
-            try {
-              const runners = input.runners(copy.directory, index);
-              if (mutant !== undefined) {
-                const owner = owners.get(mutant.path)!;
-                const original = files.find((file) => file.path === mutant.path)!.text;
-                const language = mutationLanguageOf(owner.path)!;
-                await writeScratchMutant(copy, { ...mutant, path: owner.path }, original);
-                const ok = await parses(runners, language, owner.path, original.slice(0, mutant.start) + mutant.replacement + original.slice(mutant.end), extname(owner.path).slice(1), abort.signal).catch((error: unknown) => { settled = false; throw error; });
-                if (ok === "timeout") { settled = false; return "timeout"; }
-                if (!ok) return "invalid";
-              }
-              for (const command of commandsOf[index] ?? []) {
-                const outcome = await runOnce(runners, command, remaining(), abort.signal).catch((error: unknown) => { settled = false; throw error; });
-                if (outcome === "timeout") { settled = false; return "timeout"; }
-                if (outcome === "nonzero") return mutant === undefined ? "invalid" : "caught";
-                checkpoint();
-              }
-              return "survived";
-            } catch (error) {
-              if (isUnconfirmed(error)) unconfirmed = true;
-              throw error;
-            } finally { if (settled) await discardMutationCopy(copy); }
-          };
-          // The tests must pass on an untouched copy first: otherwise a failing test says nothing about the planted mistake.
-          const repositoriesUsed = [...new Set(plan.mutants.map((mutant) => owners.get(mutant.path)!.index))];
-          for (const index of repositoriesUsed) {
-            const control = await trial(index, undefined);
-            if (control === "timeout") { reason = "timedOut"; break; }
-            if (control !== "survived") { reason = "baselineFailed"; break; }
-          }
-          if (reason === undefined) {
-            for (const mutant of plan.mutants) {
-              const owner = owners.get(mutant.path)!;
-              const outcome = await trial(owner.index, mutant);
-              if (outcome === "timeout") { reason = "timedOut"; break; }
-              if (outcome === "invalid") continue;
-              counted += 1;
-              if (outcome === "caught") caught += 1;
-              else {
-                const original = files.find((file) => file.path === mutant.path)!.text.slice(mutant.start, mutant.end);
-                survivors.push({ path: owner.path, line: mutant.line, operator: mutant.operator, original, replacement: mutant.replacement });
-              }
-            }
-            // The same tests on an untouched copy once more: a test that failed by chance would have read as a catch.
-            if (reason === undefined && caught > 0) {
-              for (const index of repositoriesUsed) {
-                // Out of time here only skips this last control: the results above stand.
-                const control = await trial(index, undefined).catch((error: unknown) => { if (error instanceof OutOfTime) return "survived" as const; throw error; });
-                if (control === "timeout") break;
-                if (control !== "survived") { reason = "unstable"; break; }
-              }
-            }
-          }
-        }
-      }
-    }
-  } catch (error) {
+/** The caller's stop and the total cap both stop the run; the returned function undoes the listener and the timer. */
+function armStop(run: Run): () => void {
+  const stop = () => run.abort.abort();
+  run.input.signal?.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, run.totalMs);
+  return () => { clearTimeout(timer); run.input.signal?.removeEventListener("abort", stop); };
+}
+
+/** Plants the mistakes and runs the tests; see the header. */
+export async function runAutoMutation(input: AutoMutationInput): Promise<AutoMutationResult> {
+  const run = openRun(input);
+  const disarm = armStop(run);
+  const found: Findings = { caught: 0, counted: 0, survivors: [] };
+  try { await execute(run, found); } catch (error) {
     if (isUnconfirmed(error)) throw error;
-    reason = error instanceof OutOfTime ? "timedOut" : error instanceof MutationCopyTooLarge ? "tooLarge" : "unreadable";
+    if (error instanceof Refused) found.refused = error.reason;
+    else found.reason = error instanceof OutOfTime ? "timedOut" : error instanceof MutationCopyTooLarge ? "tooLarge" : "unreadable";
   } finally {
-    clearTimeout(timer);
-    input.signal?.removeEventListener("abort", stop);
-    if (runDir !== undefined) await rmdir(runDir).catch(() => undefined);
+    disarm();
+    if (run.runDir !== undefined) await rmdir(run.runDir).catch(() => undefined);
   }
-  if (reason === undefined && counted === 0 && before.length > 0) reason = "noResults";
-  // Nothing was written to the candidate, but it is read again to prove it: a changed candidate makes every result untrusted.
-  let trusted = before.length === input.repositories.length && before.length > 0 && !unconfirmed;
-  if (before.length > 0) {
-    try {
-      for (let index = 0; index < before.length; index += 1) {
-        const after = await snapshotCandidate(input.repositories[index]!.directory);
-        if (after.digest !== before[index]!.digest || after.status !== before[index]!.status) trusted = false;
-      }
-    } catch { trusted = false; }
+  return found.refused === undefined ? conclude(run, found) : notRun(found.refused);
+}
+
+/** The refusals that need nothing read: a shape that cannot be run safely. */
+function checkShape(input: AutoMutationInput): void {
+  if (input.repositories.length === 0 || input.repositories.length > 8 || input.commands.length !== input.repositories.length || input.scratchRoot === "") throw new Refused("noSafePlace");
+}
+
+/** The scratch folder must lie outside every repository. */
+async function checkScratch(run: Run): Promise<string> {
+  const scratch = await realpath(run.input.scratchRoot);
+  for (const repository of run.input.repositories) {
+    const rel = relative(await realpath(repository.directory), scratch);
+    if (rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`))) throw new Refused("noSafePlace");
   }
+  return scratch;
+}
+
+async function execute(run: Run, found: Findings): Promise<void> {
+  run.checkpoint();
+  checkShape(run.input);
+  for (const repository of run.input.repositories) run.before.push(await snapshotCandidate(repository.directory, run.checkpoint));
+  const scratch = await checkScratch(run);
+  const sources = await collectSources(run);
+  if (sources.files.length === 0) { found.reason = sources.sawCode && sources.skippedLanguage > 0 ? "unsupported" : "noMutants"; return; }
+  const plan = planMutants(sources.files, sources.ranges, run.input.seed, { maxMutants: MUTATION_AUTO_MAX_MUTANTS }, { extended: true });
+  if (plan.mutants.length === 0) { found.reason = sources.skippedLanguage > 0 && plan.filesScanned === 0 ? "unsupported" : "noMutants"; return; }
+  const trials: Trials = { run, sources, commandsOf: await scopeCommands(run, sources.owners) };
+  if (plan.mutants.some((mutant) => (trials.commandsOf[sources.owners.get(mutant.path)!.index] ?? []).length === 0)) { found.reason = "noTestCommand"; return; }
+  run.runDir = await realpath(await mkdtemp(join(scratch, "rvmc-mutation-")));
+  await runPlan(trials, found, plan.mutants);
+}
+
+// ---- the files and the commands
+
+async function collectSources(run: Run): Promise<Sources> {
+  const sources: Sources = { files: [], ranges: [], owners: new Map(), skippedLanguage: 0, sawCode: false };
+  for (let index = 0; index < run.input.repositories.length; index += 1) {
+    run.checkpoint();
+    const repository = run.input.repositories[index]!;
+    const changes = await candidateChanges({ directory: repository.directory, baseCommitSha: repository.startCommit, treeSha: repository.candidateTreeSha }, { exactLines: true });
+    const changedPaths = changes.filter((change) => change.status !== "DELETED").map((change) => change.path);
+    for (const change of changes) await collectChange(run, sources, index, change, changedPaths);
+  }
+  return sources;
+}
+
+/** One changed file into the plan: only a changed, non-test file, in a language the planner knows, read exactly as the candidate pins it. */
+async function collectChange(run: Run, sources: Sources, index: number, change: CandidateChange, changedPaths: string[]): Promise<void> {
+  if (change.status !== "ADDED" && change.status !== "MODIFIED" || change.hunks.length === 0 || mutationPathRefused(change.path) || isMutationTestPath(change.path)) return;
+  sources.sawCode = true;
+  if (mutationLanguageOf(change.path) === undefined) { sources.skippedLanguage += 1; return; }
+  if (sources.files.length >= run.limits.maxFiles) return;
+  const repository = run.input.repositories[index]!;
+  const text = await readMutationSource(repository.directory, change.path, run.limits.maxFileBytes, run.checkpoint);
+  if (await pinnedText(repository, change.path, run.limits.maxFileBytes) !== text) throw new Error("candidate source changed");
+  const path = `${index}/${sources.files.length}${extname(change.path)}`;
+  sources.files.push({ path, text });
+  sources.ranges.push({ path, hunks: change.hunks });
+  sources.owners.set(path, { index, path: change.path, changedPaths });
+}
+
+/** The tests that belong to each repository's changed files; the command is the project's own, narrowed only where the runner is known. */
+async function scopeCommands(run: Run, owners: ReadonlyMap<string, Owner>): Promise<Array<readonly ProjectCommand[]>> {
+  const commandsOf: Array<readonly ProjectCommand[]> = [];
+  for (let index = 0; index < run.input.repositories.length; index += 1) {
+    const own = run.input.commands[index] ?? [];
+    const changed = [...owners.values()].filter((owner) => owner.index === index);
+    const related = changed.length === 0 ? undefined : await relatedTestFiles(run.input.repositories[index]!, changed[0]!.changedPaths, run.checkpoint);
+    commandsOf.push(own.map((command) => (related === undefined ? undefined : scopedTestCommand(command, related)) ?? command));
+  }
+  return commandsOf;
+}
+
+// ---- the trials
+
+/** One trial: a fresh copy of the repository, the mistake planted in it (none for a control), and the tests run on it. */
+async function trial(trials: Trials, index: number, mutant: SpotMutant | undefined): Promise<TrialOutcome> {
+  const { run } = trials;
+  run.checkpoint();
+  const copy = await createMutationCopy(run.input.repositories[index]!.directory, run.runDir!, run.checkpoint);
+  const state = { settled: true };
+  try {
+    const runners = run.input.runners(copy.directory, index);
+    const refused = mutant === undefined ? undefined : await plantMutant(trials, copy, runners, mutant, state);
+    return refused ?? await runCommands(trials, runners, index, mutant !== undefined, state);
+  } catch (error) {
+    if (isUnconfirmed(error)) run.unconfirmed = true;
+    throw error;
+  } finally { if (state.settled) await discardMutationCopy(copy); }
+}
+
+/** Writes the mistake into the copy and refuses it when it does not parse. A copy whose runner did not settle is left for the caller's cleanup. */
+async function plantMutant(trials: Trials, copy: Copy, runners: CheckRunners, mutant: SpotMutant, state: { settled: boolean }): Promise<"invalid" | "timeout" | undefined> {
+  const owner = trials.sources.owners.get(mutant.path)!;
+  const original = trials.sources.files.find((file) => file.path === mutant.path)!.text;
+  await writeScratchMutant(copy, { ...mutant, path: owner.path }, original);
+  const mutated = original.slice(0, mutant.start) + mutant.replacement + original.slice(mutant.end);
+  const ok = await parses(runners, mutationLanguageOf(owner.path)!, owner.path, mutated, extname(owner.path).slice(1), trials.run.abort.signal).catch((error: unknown) => { state.settled = false; throw error; });
+  if (ok === "timeout") { state.settled = false; return "timeout"; }
+  return ok ? undefined : "invalid";
+}
+
+/** The repository's test commands on the copy: the first non-zero exit is a catch (a failure of the control is "invalid"); all zero is a survivor. */
+async function runCommands(trials: Trials, runners: CheckRunners, index: number, planted: boolean, state: { settled: boolean }): Promise<TrialOutcome> {
+  const { run } = trials;
+  for (const command of trials.commandsOf[index] ?? []) {
+    const outcome = await runOnce(runners, command, run.remaining(), run.abort.signal).catch((error: unknown) => { state.settled = false; throw error; });
+    if (outcome === "timeout") { state.settled = false; return "timeout"; }
+    if (outcome === "nonzero") return planted ? "caught" : "invalid";
+    run.checkpoint();
+  }
+  return "survived";
+}
+
+/** The tests must pass on an untouched copy first (a failing test says nothing about a planted mistake), then each mistake runs, then the control again once. */
+async function runPlan(trials: Trials, found: Findings, mutants: readonly SpotMutant[]): Promise<void> {
+  const used = [...new Set(mutants.map((mutant) => trials.sources.owners.get(mutant.path)!.index))];
+  for (const index of used) {
+    const control = await trial(trials, index, undefined);
+    if (control === "timeout") { found.reason = "timedOut"; return; }
+    if (control !== "survived") { found.reason = "baselineFailed"; return; }
+  }
+  await plantAll(trials, found, mutants);
+  if (found.reason === undefined && found.caught > 0) await controlAgain(trials, found, used);
+}
+
+async function plantAll(trials: Trials, found: Findings, mutants: readonly SpotMutant[]): Promise<void> {
+  for (const mutant of mutants) {
+    const owner = trials.sources.owners.get(mutant.path)!;
+    const outcome = await trial(trials, owner.index, mutant);
+    if (outcome === "timeout") { found.reason = "timedOut"; return; }
+    if (outcome === "invalid") continue;
+    found.counted += 1;
+    if (outcome === "caught") found.caught += 1;
+    else found.survivors.push({ path: owner.path, line: mutant.line, operator: mutant.operator, original: trials.sources.files.find((file) => file.path === mutant.path)!.text.slice(mutant.start, mutant.end), replacement: mutant.replacement });
+  }
+}
+
+/** The same tests on an untouched copy once more: a test that failed by chance would have read as a catch. Out of time here only skips this last control: the results stand. */
+async function controlAgain(trials: Trials, found: Findings, used: readonly number[]): Promise<void> {
+  for (const index of used) {
+    const control = await trial(trials, index, undefined).catch((error: unknown) => { if (error instanceof OutOfTime) return "survived" as const; throw error; });
+    if (control === "timeout") return;
+    if (control !== "survived") { found.reason = "unstable"; return; }
+  }
+}
+
+// ---- the end
+
+/** Whether the candidate is exactly as the run started: nothing was written to it, but it is read again to prove it. */
+async function candidateUnchanged(run: Run): Promise<boolean> {
+  const { before } = run;
+  let trusted = before.length === run.input.repositories.length && before.length > 0 && !run.unconfirmed;
+  try {
+    for (let index = 0; index < before.length; index += 1) {
+      const after = await snapshotCandidate(run.input.repositories[index]!.directory);
+      if (after.digest !== before[index]!.digest || after.status !== before[index]!.status) trusted = false;
+    }
+  } catch { trusted = false; }
+  return trusted;
+}
+
+async function conclude(run: Run, found: Findings): Promise<AutoMutationResult> {
+  let reason = found.reason;
+  if (reason === undefined && found.counted === 0 && run.before.length > 0) reason = "noResults";
+  const trusted = run.before.length > 0 && await candidateUnchanged(run);
   // Out of time after some planted mistakes gave results: those results stand (the caller says how many ran).
-  if (reason === "timedOut" && counted > 0 && trusted) reason = undefined;
+  if (reason === "timedOut" && found.counted > 0 && trusted) reason = undefined;
   if (!trusted && reason === undefined) reason = "unreadable";
   if (!trusted || reason !== undefined) return { ran: false, ...(reason === undefined ? {} : { reason }), caught: 0, counted: 0, survivors: [], trustedAfter: trusted };
-  return { ran: true, caught, counted, survivors, trustedAfter: true };
+  return { ran: true, caught: found.caught, counted: found.counted, survivors: found.survivors, trustedAfter: true };
 }
