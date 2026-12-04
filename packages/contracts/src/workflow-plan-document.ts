@@ -480,25 +480,26 @@ export interface PlanReadInput {
 const PLAN_KINDS: readonly PlanDocumentKind[] = ["plan", "design", "requirements"];
 
 /**
- * Whether fence content is a plan document the reader accepts, for the fallback when the answer has no `agentx-plan` fence. With the reader's own input it is exactly the reader's verdict; a caller
- * that only rewrites a block it already read has no input, and then the content must be a valid plan document of some kind.
+ * Whether fence content is a plan document of some kind, for the fallback when the answer has no `agentx-plan` fence. It is the loosest reading (`readPlanJson` without the caller's checks, folders or retired
+ * claims), the same for every caller, so the plan reader, the checks count, the CI checks and the corrected ranges all pick the same fence. The reader then applies its own rules to that fence in full, so a
+ * plan it would refuse is refused, with the reasons, and never replaced by an earlier fence.
  */
-function acceptsAsPlan(input: PlanReadInput | undefined): (content: string) => boolean {
-  return (content) => (input === undefined ? PLAN_KINDS.some((kind) => readPlanJson(content, { kind }).ok) : readPlanJson(content, input).ok);
+function acceptsAsPlan(content: string): boolean {
+  return PLAN_KINDS.some((kind) => readPlanJson(content, { kind }).ok);
 }
 
 /**
  * The content of the answer's plan block: the last `agentx-plan` fence; null when it is not closed; undefined when there is none. With no `agentx-plan` fence at all, the last fence labelled `json`
- * (or not labelled) whose content is a valid plan document stands in for it, so a plan written under the wrong label is read. That fallback never takes invalid JSON or a plan the reader would refuse.
+ * (or not labelled) whose content is a valid plan document stands in for it, so a plan written under the wrong label is read. That fallback never takes invalid JSON, a snippet or an example that is not a plan.
  * One reading for every place that reads the plan block (the reader, the checks count, the CI checks and the corrected ranges).
  */
-export function lastPlanBlock(answer: string, input?: PlanReadInput): string | null | undefined {
-  return lastFencedBlockOrJson(answer, PLAN_DOCUMENT_INFO_STRING, acceptsAsPlan(input));
+export function lastPlanBlock(answer: string): string | null | undefined {
+  return lastFencedBlockOrJson(answer, PLAN_DOCUMENT_INFO_STRING, acceptsAsPlan);
 }
 
 /** The answer with the plan block `lastPlanBlock` reads replaced by `content`; unchanged when there is none. */
-export function replaceLastPlanBlock(answer: string, content: string, input?: PlanReadInput): string {
-  return replaceLastFencedBlockOrJson(answer, PLAN_DOCUMENT_INFO_STRING, acceptsAsPlan(input), content);
+export function replaceLastPlanBlock(answer: string, content: string): string {
+  return replaceLastFencedBlockOrJson(answer, PLAN_DOCUMENT_INFO_STRING, acceptsAsPlan, content);
 }
 
 /**
@@ -510,7 +511,7 @@ export function replaceLastPlanBlock(answer: string, content: string, input?: Pl
  * left out of the result. On a requirements or design document a `checks` member is always an error.
  */
 export function parsePlanDocument(answer: string, input: PlanReadInput): PlanParseResult {
-  const block = lastPlanBlock(answer, input);
+  const block = lastPlanBlock(answer);
   if (block === undefined) return { ok: false, errors: [`Your answer has no ${PLAN_DOCUMENT_INFO_STRING} block. Start the block with a line holding exactly ${PLAN_DOCUMENT_OPENING_FENCE} (three backticks, then ${PLAN_DOCUMENT_INFO_STRING}, not json) and end it with a line holding only three backticks.`] };
   if (block === null) return { ok: false, errors: [`Your ${PLAN_DOCUMENT_INFO_STRING} block is not closed. End it with a line holding only three backticks.`] };
   return readPlanJson(block, input);
@@ -686,7 +687,7 @@ export function planAnswerMissingParts(answer: string, plan: PlanDocument): stri
  * know the repositories' check rules), so both it and the broker count a check from the answer as written (`planAnswerMissingParts`).
  */
 export function planAnswerProposesChecks(answer: string): boolean {
-  const block = lastPlanBlock(answer, { kind: "plan" });
+  const block = lastPlanBlock(answer);
   if (typeof block !== "string") return false;
   try {
     const json: unknown = JSON.parse(block);
@@ -707,7 +708,7 @@ export interface CiCheckInput { label: string; cwd: string; executable: string; 
  */
 export function withCiChecks(answer: string, ci: readonly CiCheckInput[]): string {
   if (ci.length === 0) return answer;
-  const block = lastPlanBlock(answer, { kind: "plan" });
+  const block = lastPlanBlock(answer);
   if (typeof block !== "string") return answer;
   let json: unknown;
   try {
@@ -730,7 +731,7 @@ export function withCiChecks(answer: string, ci: readonly CiCheckInput[]): strin
   }
   if (added.length === 0) return answer;
   const merged = { ...json, checks: { ...raw, checks: [...existing, ...added], none_reason: null } };
-  return replaceLastPlanBlock(answer, JSON.stringify(merged, null, 2), { kind: "plan" });
+  return replaceLastPlanBlock(answer, JSON.stringify(merged, null, 2));
 }
 
 const SUMMARY_LINE_MAX_CHARS = 160;

@@ -123,6 +123,34 @@ describe("parsePlanDocument", () => {
       expect(parsePlanDocument(`${json(first)}\n${json(invalidPlan)}`, { kind: "design" })).toMatchObject({ ok: true, plan: { title: "First" } });
     });
 
+    it("never takes an example or snippet fence for a plan, such as a package.json excerpt, before or after the plan", () => {
+      const plan = planDocument({ title: "The real plan" });
+      const snippet = json({ name: "app", version: "1.0.0", scripts: { test: "vitest" } });
+      expect(errorsOf(snippet)).toEqual([expect.stringContaining("Your answer has no agentx-plan block")]);
+      expect(errorsOf(json({ schemaVersion: 1, title: "Only a title" }))).toEqual([expect.stringContaining("Your answer has no agentx-plan block")]);
+      expect(parsePlanDocument(`${snippet}\n${json(plan)}\n${snippet}`, { kind: "design" })).toEqual({ ok: true, plan });
+      expect(parsePlanDocument(`${snippet}\n${json("{nope")}\n${json(plan, "")}`, { kind: "design" })).toEqual({ ok: true, plan });
+    });
+
+    it("leaves other labelled fences alone: a ts or yaml fence is never read, even when it holds a plan", () => {
+      expect(errorsOf(json(planDocument(), "ts"))).toEqual([expect.stringContaining("Your answer has no agentx-plan block")]);
+      expect(errorsOf(json(planDocument(), "yaml"))).toEqual([expect.stringContaining("Your answer has no agentx-plan block")]);
+    });
+
+    it("picks one fence for every reader: a later json plan the reader refuses is refused, not skipped for an earlier one the checks count would not see", () => {
+      const checks = { checks: [{ label: "Tests", cwd: "workspace/payments", executable: "npm", args: ["test"], proves: ["1"] }], none_reason: null };
+      const earlier = planDocument({ title: "Earlier, no checks" });
+      const later = { ...planDocument({ title: "Later, with checks" }), checks };
+      const answer = `${json(earlier)}\n${json(later)}`;
+      // A design document may not carry checks: the reader refuses the last fence and says why.
+      expect(errorsOf(answer)).toEqual([expect.stringContaining("checks belong only in the coding plan")]);
+      // The checks count and the CI checks read that same last fence.
+      expect(planAnswerProposesChecks(answer)).toBe(true);
+      const merged = withCiChecks(answer, [{ label: "Lint", cwd: "workspace/payments", executable: "npm", args: ["run", "lint"] }]);
+      expect(merged.startsWith(`${json(earlier)}\n`)).toBe(true);
+      expect(merged).not.toBe(answer);
+    });
+
     it("tells the planner the literal opening fence to use", () => {
       expect(errorsOf("Just words.")).toEqual([expect.stringContaining("exactly ```agentx-plan (three backticks, then agentx-plan, not json)")]);
     });
