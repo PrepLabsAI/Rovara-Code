@@ -10,12 +10,20 @@ import { agentXError, type AgentXError } from "@agentx/contracts";
 export const MEMBERSHIP_READ_FAILED_WORDS = "Rovara could not reach AWS just now; try again in a moment";
 
 const failures = new WeakSet<object>();
+/** What made a marked read fail, kept beside it (never in its words), so a caller that ends a page on its read budget can tell that failure from any other. */
+const causes = new WeakMap<object, unknown>();
 
 /** The one error for "the membership read failed": 503 RUNTIME_UNAVAILABLE with the existing words. Never carries the store's own words. */
-export function membershipReadFailed(): AgentXError {
+export function membershipReadFailed(cause?: unknown): AgentXError {
   const error = agentXError("RUNTIME_UNAVAILABLE", MEMBERSHIP_READ_FAILED_WORDS);
   failures.add(error);
+  if (cause !== undefined) causes.set(error, cause);
   return error;
+}
+
+/** The error a failed membership read was marked from (undefined for anything else). It is still a failed read everywhere: only a list page uses it, to end on its read budget with a cursor. */
+export function membershipReadFailureCause(error: unknown): unknown {
+  return typeof error === "object" && error !== null ? causes.get(error) : undefined;
 }
 
 export function isMembershipReadFailure(error: unknown): boolean {
@@ -27,7 +35,7 @@ export async function readingMembership<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    throw isMembershipReadFailure(error) ? error : membershipReadFailed();
+    throw isMembershipReadFailure(error) ? error : membershipReadFailed(error);
   }
 }
 

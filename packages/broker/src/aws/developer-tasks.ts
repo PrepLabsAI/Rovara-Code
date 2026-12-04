@@ -53,7 +53,7 @@ import type { TaskPeopleDisplayAdmission } from "../developer/task-people-displa
 
 import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatExists, serveCoreTaskRoute, startOnCore, taskEntryOperation, type CoreTaskEntry } from "./engine-boundary.js";
 import { missingTaskWords } from "../core-host/task-route-answer.js";
-import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { isMembershipReadFailure, membershipReadFailureCause, orIfNotMembershipFailure } from "../core/membership-read.js";
 import { TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
 import { type WorkflowSnapshot } from "@agentx/contracts";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
@@ -597,6 +597,11 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
 /** A task's mark could not be read because the read failed (not because the mark is garbage). */
 class MarkReadFailed extends Error {}
 
+/**
+ * Whether a list page ran out of its read budget: the budget's own error, or a membership (grant) read that failed BECAUSE the budget ran out (`readingMembership` marks every failed membership read as the retryable 503,
+ * the one rule everywhere else). Either way it says nothing about the person: the page ends before the row with a cursor, never a row left out and never a 503 for a page that made progress.
+ */
+const isListReadBudget = (error: unknown): boolean => isCompanyReadLimit(error) || (isMembershipReadFailure(error) && isCompanyReadLimit(membershipReadFailureCause(error)));
 
 type ListTasksResult = { tasks: Array<DeveloperTaskListItem & DeveloperTaskListDetail>; nextCursor?: string };
 
@@ -723,6 +728,30 @@ async function examineRow(
   return { old: false, item: await examineListedCoreRow(deps, caller, row, query, state) };
 }
 
+/**
+ * How many rows the next group reads at the same time: never more than the page can still use (so a page ends after the same rows as when they were read one by one). Until the request has fully examined one row it
+ * reads one row alone, so the first row has the whole budget to itself (as when rows were read one by one) and a budget that runs out still leaves a page to resume from.
+ */
+function listGroupSize(query: ListTasksQuery, state: ListTasksState, remaining: number): number {
+  const width = state.completed === query.after ? 1 : LIST_ROW_CONCURRENCY;
+  return Math.max(1, Math.min(width, query.limit - state.tasks.length, state.scanMax - state.scanned, remaining));
+}
+
+/** Applies one fully examined row to the page, in index order: the page's answer when the page ends at this row, else undefined. */
+function applyListRow(row: DeveloperTaskIndexRecord, outcome: RowOutcome, more: boolean, query: ListTasksQuery, state: ListTasksState): ListTasksResult | undefined {
+  state.completed = row.sk;
+  if (outcome.old) {
+    // An old row is skipped without using up the page (in company mode a page counts its own rows against `limit`, so a person whose newest rows are all old would get an empty page with a cursor);
+    // old rows are bounded on their own, and the cursor carries on from the last one examined.
+    state.skippedOld += 1;
+    return state.skippedOld >= LIST_SCAN_MAX ? listPageResult(state.tasks, more, row.sk) : undefined;
+  }
+  state.scanned += 1;
+  if (outcome.item !== undefined) state.tasks.push(outcome.item);
+  // One page of the list reads at most LIST_SCAN_MAX index rows; the cursor carries on from there.
+  return state.tasks.length >= query.limit || state.scanned >= state.scanMax ? listPageResult(state.tasks, more, row.sk) : undefined;
+}
+
 async function processListTaskPage(
   deps: DeveloperTaskRouteDependencies,
   caller: DeveloperCaller,
@@ -733,29 +762,15 @@ async function processListTaskPage(
 ): Promise<ListTasksResult | undefined> {
   let next = 0;
   while (next < rows.length) {
-    // A group of rows is read at the same time, never more than the page can still use (so a page ends after the same rows as when they were read one by one), and its outcomes are applied in index order below:
-    // the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed ends the page exactly where reading the rows one by one would have.
-    const size = Math.max(1, Math.min(LIST_ROW_CONCURRENCY, query.limit - state.tasks.length, state.scanMax - state.scanned, rows.length - next));
-    const group = rows.slice(next, next + size);
+    // A group of rows is read at the same time and its outcomes are applied in index order below: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that
+    // failed ends the page exactly where reading the rows one by one would have (the rows after it are read again by the next call).
+    const group = rows.slice(next, next + listGroupSize(query, state, rows.length - next));
     const settled = await Promise.allSettled(group.map((row) => examineRow(deps, caller, row, query, state)));
     for (const [offset, result] of settled.entries()) {
       const position = next + offset;
-      const row = rows[position] as DeveloperTaskIndexRecord;
-      const more = position < rows.length - 1 || hasMorePages;
       if (result.status === "rejected") throw result.reason;
-      if (result.value.old) {
-        // An old row is skipped without using up the page (in company mode a page counts its own rows against `limit`, so a person whose newest rows are all old would get an empty page with a cursor);
-        // old rows are bounded on their own, and the cursor carries on from the last one examined.
-        state.skippedOld += 1;
-        state.completed = row.sk;
-        if (state.skippedOld >= LIST_SCAN_MAX) return listPageResult(state.tasks, more, row.sk);
-        continue;
-      }
-      state.scanned += 1;
-      state.completed = row.sk;
-      if (result.value.item !== undefined) state.tasks.push(result.value.item);
-      // One page of the list reads at most LIST_SCAN_MAX index rows; the cursor carries on from there.
-      if (state.tasks.length >= query.limit || state.scanned >= state.scanMax) return listPageResult(state.tasks, more, row.sk);
+      const done = applyListRow(rows[position] as DeveloperTaskIndexRecord, result.value, position < rows.length - 1 || hasMorePages, query, state);
+      if (done !== undefined) return done;
     }
     next += group.length;
   }
@@ -774,7 +789,7 @@ function handleListTasksError(
   // Running out of the company read budget (the item limit, or the 512-command / byte / time bounds that old rows' mark reads draw on) ends the page with a cursor at the last row fully examined,
   // never an error, as long as the page made progress (DEC 254zzz502, D1-2 test review S2).
   const hasProgress = completed !== after && completed !== undefined;
-  if (isCompanyReadLimit(error) && hasProgress) {
+  if (isListReadBudget(error) && hasProgress) {
     // The page was cut short by the read budget, not finished: said in the log (counts only), so a slow list can be seen.
     log(deps, { event: "developer.task_list_budget_reached", rows: tasks.length });
     return { tasks, nextCursor: encodeCursor(completed) };

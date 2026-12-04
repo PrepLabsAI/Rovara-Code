@@ -7,6 +7,7 @@ import { agentXError } from "@agentx/contracts";
 import { boundedCompanyReads } from "../../packages/broker/src/aws/company-check.js";
 import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
+import { membershipReadFailed, readingMembership } from "../../packages/broker/src/core/membership-read.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 
 const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
@@ -59,8 +60,8 @@ function coreReads(client: Client) {
   return { coreTasks, calls };
 }
 
-function listWith(client: Client, coreTasks: unknown, options: { grants?: (project: string) => boolean; onGrant?: (project: string) => void } = {}) {
-  const taskReaderPerson = async (_developerId: string, project: string) => { options.onGrant?.(project); return { name: "Maya", projectMember: options.grants?.(project) ?? true }; };
+function listWith(client: Client, coreTasks: unknown, options: { grants?: (project: string) => boolean | Promise<boolean>; onGrant?: (project: string, taskCompany?: string) => void } = {}) {
+  const taskReaderPerson = async (_developerId: string, project: string, taskCompany?: string) => { options.onGrant?.(project, taskCompany); return { name: "Maya", projectMember: await (options.grants?.(project) ?? true) }; };
   return (query: string) => routeDeveloperTaskRequest({ documentClient: client, tableName: "state", companyId: COMPANY, developer: {}, taskReaderPerson, coreTasks } as never, caller,
     { method: "GET", path: `/v1/dev/tasks${query}`, headers: {} } as never, new URL(`/v1/dev/tasks${query}`, "https://agentx.invalid")) as Promise<{ tasks: Array<Record<string, unknown> & { taskId: string; status: string }>; nextCursor?: string }>;
 }
@@ -263,5 +264,89 @@ describe("the detailed task list: the grant read and the read budget", () => {
     const [yes, no] = await Promise.all([withGrant("?limit=50&detail=1"), without("?limit=50&detail=1"), withGrant("?limit=50"), without("?limit=50")]);
     expect(yes.tasks).toHaveLength(12);
     expect(no.tasks).toHaveLength(0);
+  });
+});
+
+describe("final review: grant reads as production marks them, cross-company rows mid-batch, and the first row's budget", () => {
+  const limit = () => agentXError("CONFIG_INVALID", "company read limit exceeded");
+  const ids = (page: { tasks: Array<{ taskId: string }> }) => page.tasks.map((task) => task.taskId);
+
+  it("a budget that runs out inside a grant read MARKED as a failed membership read (as projectGrant's readingMembership does) still ends the page with a cursor, not a 503; the next page lists the row", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().slice(0, 20).map((row, n) => ({ ...row, project: n === 14 ? "billing" : "payments" }));
+    rows.forEach((row) => seed(db, row));
+    const newestFirst = [...rows].reverse();
+    let grantOk = false;
+    const list = listWith(db, coreReads(db).coreTasks, { grants: (project) => project === "billing" && !grantOk ? readingMembership(async () => { throw limit(); }) : true });
+    const first = await list("?limit=50&detail=1");
+    expect(first.nextCursor).toBeDefined();
+    expect(ids(first)).toEqual(newestFirst.slice(0, 5).map((row) => row.taskId));
+    grantOk = true;
+    const second = await list(`?limit=50&detail=1&cursor=${first.nextCursor}`);
+    expect([...ids(first), ...ids(second)]).toEqual(newestFirst.map((row) => row.taskId));
+  });
+
+  it("a grant read that failed for any other reason is still the retryable 503 for the whole list (never a row quietly left out)", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().slice(0, 20).map((row, n) => ({ ...row, project: n === 14 ? "billing" : "payments" }));
+    rows.forEach((row) => seed(db, row));
+    const list = listWith(db, coreReads(db).coreTasks, { grants: (project) => { if (project === "billing") throw membershipReadFailed(new Error("throttled")); return true; } });
+    await expect(list("?limit=50&detail=1")).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+  });
+
+  it("a cross-company row naming the caller's own granted project, first in a concurrent group and in its middle, is never listed, and never asks the grant", async () => {
+    const db = new FakeDynamoDb();
+    // Newest first: position 0 is read alone, then groups of eight from position 1. Positions 1 (a group's first row, which would own the grant probe) and 4 (mid-group) are another company's rows of "payments".
+    const rows = fiftyRows().slice(0, 17).map((row) => ({ ...row, status: "RUNNING" }));
+    const newestFirst = [...rows].reverse();
+    const foreign = new Set([newestFirst[1]!.taskId, newestFirst[4]!.taskId, newestFirst[11]!.taskId]);
+    rows.map((row) => (foreign.has(row.taskId) ? { ...row, company: OTHER_COMPANY } : row)).forEach((row) => seed(db, row));
+    const asked: Array<string | undefined> = [];
+    // The grant answers slowly, so rows of the group really wait on each other's probe.
+    const page = await listWith(db, coreReads(db).coreTasks, { onGrant: (_project, company) => asked.push(company), grants: async () => { await new Promise((resolve) => setImmediate(resolve)); return true; } })("?limit=50&detail=1");
+    expect(ids(page).some((id) => foreign.has(id))).toBe(false);
+    expect(ids(page)).toEqual(newestFirst.filter((row) => !foreign.has(row.taskId)).map((row) => row.taskId));
+    expect(asked.every((company) => company === COMPANY)).toBe(true);
+  });
+
+  it("a grant revoked for one project and held for another, interleaved in one concurrent group, hides exactly the revoked project's rows", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().slice(0, 17).map((row, n) => ({ ...row, status: "RUNNING", project: n % 2 === 0 ? "secret" : "payments" }));
+    rows.forEach((row) => seed(db, row));
+    const page = await listWith(db, coreReads(db).coreTasks, { grants: async (project) => { await new Promise((resolve) => setImmediate(resolve)); return project !== "secret"; } })("?limit=50&detail=1");
+    expect(ids(page)).toEqual([...rows].reverse().filter((row) => row.project === "payments").map((row) => row.taskId));
+  });
+
+  it("a budget that covers only the first row's own reads still lists that row with a cursor (the first row is read alone, never starved by its neighbours)", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows().slice(0, 12).map((row) => ({ ...row, status: "RUNNING" }));
+    rows.forEach((row) => seed(db, row));
+    // The Query, then the first row's mark, task and People list, then its 16 detail reads (money 6, standing 10).
+    let sends = 0;
+    const tight: Client = { send: async (command) => { sends += 1; if (sends > 20) throw limit(); return db.send(command as never); } };
+    const page = await listWith(tight, coreReads(tight).coreTasks)("?limit=50&detail=1");
+    expect(ids(page)).toEqual([[...rows].reverse()[0]!.taskId]);
+    expect(page.nextCursor).toBeDefined();
+  });
+
+  it("whatever read a budget runs out on, mid-group included, the pages together hold every row exactly once and in order", async () => {
+    const db = new FakeDynamoDb();
+    const rows = fiftyRows(12);
+    rows.forEach((row) => seed(db, row));
+    const expected = [...rows].reverse().map((row) => row.taskId);
+    for (const allowed of [21, 23, 29, 37, 44, 61, 90]) {
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      for (let round = 0; round < 60; round += 1) {
+        let sends = 0;
+        const tight: Client = { send: async (command) => { sends += 1; if (sends > allowed) throw limit(); return db.send(command as never); } };
+        const page = await listWith(tight, coreReads(tight).coreTasks)(`?limit=50&detail=1${cursor === undefined ? "" : `&cursor=${cursor}`}`);
+        seen.push(...ids(page));
+        cursor = page.nextCursor;
+        if (cursor === undefined) break;
+      }
+      expect(cursor).toBeUndefined();
+      expect(seen).toEqual(expected);
+    }
   });
 });
