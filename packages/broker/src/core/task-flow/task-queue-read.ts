@@ -31,14 +31,40 @@ export async function listQueuedPeople(deps: Pick<TaskFlowDeps, "store" | "compa
   return { people, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
 }
 
-/** Everyone who may have tasks waiting, page by page (each page is bounded; the markers are the only thing read, never a scan of the tasks). */
-export async function* queuedPeoplePages(deps: Pick<TaskFlowDeps, "store" | "companyId">): AsyncGenerator<string[]> {
-  let cursor: string | undefined;
+/** One page of the walk over the people markers: who is on it, and the cursor of the next page (absent on the last page). */
+export interface QueuedPeoplePage { people: string[]; next?: string }
+
+/**
+ * The people who may have tasks waiting, page by page from `from` (a cursor a walk stopped at; the first page when absent). Every page is bounded and only the markers are read, never a scan of the tasks. A store that hands
+ * back the cursor it was given would never end the walk: it ends after that page (the next sweep starts again from the first page).
+ */
+export async function* queuedPeopleWalk(deps: Pick<TaskFlowDeps, "store" | "companyId">, from?: string): AsyncGenerator<QueuedPeoplePage> {
+  let cursor = from;
   do {
     const page = await listQueuedPeople(deps, cursor);
-    if (page.people.length > 0) yield page.people;
-    cursor = page.cursor;
+    const next = page.cursor !== undefined && page.cursor === cursor ? undefined : page.cursor;
+    yield { people: page.people, ...(next === undefined ? {} : { next }) };
+    cursor = next;
   } while (cursor !== undefined);
+}
+
+/** Everyone who may have tasks waiting, a page of them at a time (the pages that hold someone). */
+export async function* queuedPeoplePages(deps: Pick<TaskFlowDeps, "store" | "companyId">): AsyncGenerator<string[]> {
+  for await (const page of queuedPeopleWalk(deps)) if (page.people.length > 0) yield page.people;
+}
+
+/** The pages one sweep walks at most (5,000 people). A sweep that did not reach the last page saves where it stopped and the next sweep goes on from there, so everyone is reached within a bounded number of sweeps. */
+export const QUEUE_SWEEP_PAGES_MAX = 25;
+/** Where the last capped sweep stopped (an opaque cursor of the store); absent once a sweep reached the last page. It sorts outside the people markers' prefix, so it is never read as a person. */
+export const queueSweepCursorKey = (companyId: string): DocumentKey => ({ pk: queuePeoplePartition(companyId), sk: "SWEEP_CURSOR" });
+export async function readSweepCursor(deps: Pick<TaskFlowDeps, "store" | "companyId">): Promise<string | undefined> {
+  const item = await deps.store.get(queueSweepCursorKey(deps.companyId));
+  return item !== undefined && item["companyId"] === deps.companyId && typeof item["cursor"] === "string" ? item["cursor"] : undefined;
+}
+export async function writeSweepCursor(deps: Pick<TaskFlowDeps, "store" | "companyId">, cursor: string | undefined): Promise<void> {
+  const key = queueSweepCursorKey(deps.companyId);
+  if (cursor === undefined) await deps.store.transact([{ kind: "delete", key }]);
+  else await deps.store.transact([{ kind: "put", item: { ...key, entityType: "TASK_QUEUE_SWEEP_CURSOR", companyId: deps.companyId, cursor } }]);
 }
 
 export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue }
@@ -66,3 +92,16 @@ export const dollars = (micros: number): string => `$${(micros / 1_000_000).toFi
 export const limitLoweredWords = (limitMicros: number): string => `The limit changed to ${dollars(limitMicros)} while it waited; it runs under ${dollars(limitMicros)}.`;
 /** The short line for the task's card. */
 export const limitLoweredCardWords = (limitMicros: number): string => `Limit lowered to ${dollars(limitMicros)} while it waited`;
+
+/** The Activity line of a task that started under a lowered limit, for a reader who may not see the task's money: the same sentence without the amounts. */
+export const limitLoweredPlainWords = "The limit changed while it waited; it runs under the new limit.";
+/** Why a queued task was stopped when the per-task limit fell below its estimate, without the amounts (for a reader who may not see the task's money). */
+export const LIMIT_BELOW_ESTIMATE_PLAIN = "the project's limit is now below this task's estimate";
+/** Any other stop reason that carries an amount. */
+export const LIMIT_CHANGED_PLAIN = "a spending limit changed while it waited";
+const BELOW_ESTIMATE = /^the project's limit is now \$[\d,.]+ per task, below the \$[\d,.]+ estimate you queued with$/u;
+/** The reason a queued task was stopped, for a reader who may not see the task's money: the known limit sentence says so without its two amounts, any other sentence with an amount in it says only that a limit changed, the rest are as they were. */
+export function queueStoppedWithoutAmounts(reason: string): string {
+  if (BELOW_ESTIMATE.test(reason)) return LIMIT_BELOW_ESTIMATE_PLAIN;
+  return /\$\s?\d/u.test(reason) ? LIMIT_CHANGED_PLAIN : reason;
+}
