@@ -17,17 +17,34 @@ const cut = (text: string, max: number): string => {
   return points.length <= max ? text : `${points.slice(0, max - 1).join("").trimEnd()}…`;
 };
 
+/** The quoted text of a plain name: one line, double quotes shown as single, cut at `PLAIN_CHECK_LABEL_TEXT_MAX`. */
+const quotedText = (text: string): string => cut(oneLine(text).replaceAll('"', "'"), PLAIN_CHECK_LABEL_TEXT_MAX);
+
 /**
  * The plain name of a check's command: `README.md contains "the text"` or `README.md does not contain "the text"` for a built-in file check (the text cut at `PLAIN_CHECK_LABEL_TEXT_MAX`, one line, double quotes shown as single),
- * and a sentence for a `git diff` against the task's base commit. Undefined for any other command.
+ * `README.md ends with the line "the line"` for the awk last-line check the planner writes, and a sentence for a `git diff` against the task's base commit. Undefined for any other command.
  */
 export function plainCheckLabel(command: { executable: string; args: readonly string[] }): string | undefined {
   const builtin = builtinFileCheckOf(command);
-  if (builtin !== undefined) {
-    const text = cut(oneLine(builtin.text).replaceAll('"', "'"), PLAIN_CHECK_LABEL_TEXT_MAX);
-    return `${cut(oneLine(builtin.path), 80)} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} "${text}"`;
-  }
-  return gitBaseDiffLabel(command.executable, command.args);
+  if (builtin !== undefined) return `${cut(oneLine(builtin.path), 80)} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} "${quotedText(builtin.text)}"`;
+  return awkLastLineLabel(command.executable, command.args) ?? gitBaseDiffLabel(command.executable, command.args);
+}
+
+/** The awk program the planner is told to write to compare a file's last line with a text: the text has no quote and no backslash, so it reaches awk exactly as it reads here. */
+const AWK_LAST_LINE = /^END\{exit \$0=="([^"\\]*)"\?0:1\}$/u;
+/** An awk argument that is a variable assignment (`x=1`) or an option is not a file name. */
+const isAwkFile = (arg: string): boolean => arg !== "" && !arg.startsWith("-") && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg);
+
+/** The text reads as it is: one line, no control or invisible character, and no space that is first, last or doubled. */
+const isPlainText = (text: string): boolean => oneLine(text) === text;
+
+/** `README.md ends with the line "..."` for exactly `awk 'END{exit $0=="<line>"?0:1}' <file>` (program and one file, nothing else); undefined for any other awk. */
+function awkLastLineLabel(executable: string, args: readonly string[]): string | undefined {
+  if (executable !== "awk" || args.length !== 2) return undefined;
+  const match = AWK_LAST_LINE.exec(args[0]!);
+  // Named only when the label can say exactly what the check compares: a line or file name that holds a control, invisible or doubled whitespace character would read differently from what awk gets (a tab as a space, a hidden character as nothing).
+  if (match === null || !isAwkFile(args[1]!) || !isPlainText(match[1]!) || !isPlainText(args[1]!)) return undefined;
+  return `${cut(args[1]!, 80)} ends with the line "${cut(match[1]!, PLAIN_CHECK_LABEL_TEXT_MAX)}"`;
 }
 
 const EXCLUDE_PATHSPEC = /^:(?:\((?:[^)]*,)?exclude(?:,[^)]*)?\)|[!^])./u;

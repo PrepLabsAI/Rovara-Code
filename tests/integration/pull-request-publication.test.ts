@@ -77,6 +77,21 @@ describe("pull request publication", () => {
     expect(await readFile(join(reserved, "package.json"), "utf8")).toBe("sandbox-only wiring\n");
   });
 
+  // G1204-67: the pull request's title already starts with "Rovara: " and the commit took it behind a second one ("Rovara: Rovara: Append ...").
+  it("puts Rovara's prefix once on the commit subject, whether or not the title already has it, in both publication modes", async () => {
+    const sink = async () => ({ number: 15, url: "https://github.com/example/demo/pull/15", reconciled: false });
+    for (const [title, subject] of [["Rovara: Publish demo change", "Rovara: Publish demo change"], ["Publish demo change", "Rovara: Publish demo change"]] as const) {
+      const fixture = await createFixture();
+      await writeFile(join(fixture.checkout, "WORK.md"), "work\n", "utf8");
+      const [candidate] = await readCandidateRepositories([{ repositoryId: "demo", directory: fixture.checkout }]);
+      const workspace = await publishWorkspace({ rootPath: fixture.root, invocation: { ...fixture.invocation, payload: { ...fixture.invocation.payload, title } }, credentialProvider: async () => ({}), pullRequestSink: sink });
+      expect((await git(fixture.bare, ["log", "-1", "--format=%s", workspace.commit])).trim()).toBe(subject);
+      const checked = { ...fixture.invocation, payload: { ...fixture.invocation.payload, title, candidateTreeSha: candidate!.treeSha, publicationMode: "CHECKED_TREE", headBranch: `agentx/${randomUUID()}` } } as typeof fixture.invocation;
+      const tree = await publishWorkspace({ rootPath: fixture.root, invocation: checked, credentialProvider: async () => ({}), pullRequestSink: sink });
+      expect((await git(fixture.bare, ["log", "-1", "--format=%s", tree.commit])).trim()).toBe(subject);
+    }
+  });
+
   it("refuses a candidate-tree publication without a broker-selected mode before credentials or push", async () => {
     const fixture = await createFixture();
     await writeFile(join(fixture.checkout, "WORK.md"), "checked work\n", "utf8");

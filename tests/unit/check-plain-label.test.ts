@@ -47,6 +47,41 @@ describe("plainCheckLabel", () => {
     expect(plainCheckLabel(builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.md", text: "a\u202Eb\u200Dc" }))).toBe('a.md contains "abc"');
   });
 
+  // G1204-68: the check the planner writes for "the file's last line is this text".
+  it("names the awk last-line check by the file and the line", () => {
+    const awk = (line: string, file = "README.md") => ({ executable: "awk", args: [`END{exit $0=="${line}"?0:1}`, file] });
+    expect(plainCheckLabel(awk("Beta check Quick 1204b."))).toBe('README.md ends with the line "Beta check Quick 1204b."');
+    expect(plainCheckLabel(awk("x", "docs/guide.md"))).toBe('docs/guide.md ends with the line "x"');
+    const long = plainCheckLabel(awk(`${"long ".repeat(40)}end`))!;
+    expect(long.startsWith('README.md ends with the line "long long')).toBe(true);
+    expect(long.endsWith('…"')).toBe(true);
+    expect(Array.from(long).length).toBeLessThan(100);
+  });
+
+  it("gives no plain name to any other awk, so it keeps its own command", () => {
+    const unnamed = (command: { executable: string; args: string[] }) => expect(plainCheckLabel(command), JSON.stringify(command)).toBeUndefined();
+    const program = 'END{exit $0=="x"?0:1}';
+    unnamed({ executable: "awk", args: [program] }); // no file
+    unnamed({ executable: "awk", args: [program, "README.md", "other.md"] }); // two files
+    unnamed({ executable: "awk", args: ["-F:", program, "README.md"] }); // an option
+    unnamed({ executable: "awk", args: [program, "-v"] });
+    unnamed({ executable: "awk", args: [program, "x=1"] }); // a variable assignment is not a file
+    unnamed({ executable: "awk", args: [program, ""] });
+    unnamed({ executable: "gawk", args: [program, "README.md"] });
+    unnamed({ executable: "sh", args: ["-c", `awk '${program}' README.md`] });
+    unnamed({ executable: "awk", args: ['END{exit $0=="x"?1:0}', "README.md"] }); // the opposite test
+    unnamed({ executable: "awk", args: ['END{exit $0=="x"?0:1} {print}', "README.md"] }); // more program than the comparison
+    unnamed({ executable: "awk", args: ['END{exit $1=="x"?0:1}', "README.md"] }); // a field, not the line
+    unnamed({ executable: "awk", args: ['END{exit $0=="x"?0:1}\n', "README.md"] });
+    unnamed({ executable: "awk", args: ['END{exit $0=="a\\"b"?0:1}', "README.md"] }); // an escaped quote: the text is not what it reads like
+    unnamed({ executable: "awk", args: ['END{exit $0=="a\\nb"?0:1}', "README.md"] }); // an awk escape
+    unnamed({ executable: "awk", args: ['/x/{exit 0} END{exit 1}', "README.md"] });
+    // Text the label could not show as awk reads it: a tab, a line break, an invisible character, a doubled or edge space (a label that read "a b" for a check of "a<tab>b" would mislead), or such a file name.
+    for (const line of ["a\tb", "a\nb", "a\u202Eb\u200Dc", "a  b", " a", "a "]) unnamed({ executable: "awk", args: [`END{exit $0=="${line}"?0:1}`, "README.md"] });
+    unnamed({ executable: "awk", args: [program, "READ\nME.md"] });
+    unnamed({ executable: "awk", args: [program, "READ\u200BME.md"] });
+  });
+
   it("has no plain name for any other command, so it keeps its own line", () => {
     expect(plainCheckLabel({ executable: "npm", args: ["test"] })).toBeUndefined();
     expect(plainCheckLabel({ executable: "git", args: ["diff", "--quiet"] })).toBeUndefined();

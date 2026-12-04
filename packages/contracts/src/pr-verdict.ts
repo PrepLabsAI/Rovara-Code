@@ -90,6 +90,8 @@ export interface PrVerdictInput {
   rerun?: string | undefined;
   /** Absent: the task has no approved plan with requirements. */
   requirements?: readonly VerdictRequirement[] | undefined;
+  /** The plan's "Not changing" items, counted beside the requirements (the plan card lists them too): how many a passing check covers, and how many a failing check covers. Said on the Proven line only when a check covers at least one. */
+  notChanging?: { total: number; checked: number; failed: number } | undefined;
   /** The task has an approved plan, but its requirements are not linked to checks (no requirement table): the Proven line then says that, never "no requirements". */
   planRecorded?: true | undefined;
   /** The requirement table could not be rebuilt in time for this code: its results are not known yet (never read as "no requirements"). */
@@ -258,6 +260,19 @@ function requirementCounts(requirements: readonly VerdictRequirement[]): Require
     else counts.passed += 1;
   }
   return counts;
+}
+
+/** The Proven line's words about the requirement table, then (when a check covers one) about the plan's "Not changing" items. */
+function requirementWords(counts: RequirementCounts, kept: PrVerdictInput["notChanging"]): string[] {
+  const parts = [counts.total === 0 ? "No requirements." : `${counts.proven} of ${counts.total} requirements proven.`];
+  if (counts.failed > 0) parts.push(`${counts.failed} failed.`);
+  if (counts.passedNotProven > 0) parts.push(`${counts.passedNotProven} passed but ${counts.passedNotProven === 1 ? "is" : "are"} not proven.`);
+  if (counts.partly > 0) parts.push(`${counts.partly} only partly tested.`);
+  if (counts.notTested > 0) parts.push(`${counts.notTested} not tested.`);
+  // A requirement whose checks passed but that no test shows failing on the original code is not "proven" (the table says "passed"): the line says so, so "0 of 1 proven" never reads as "no check passed".
+  if (counts.passed > 0) parts.push(`${counts.passed} ${counts.passed === 1 ? "passed its checks" : "passed their checks"}.`);
+  if (kept !== undefined && kept.total > 0 && kept.checked + kept.failed > 0) parts.push(`${whole(kept.checked)} of ${whole(kept.total)} "Not changing" ${kept.total === 1 ? "item" : "items"} checked.${kept.failed > 0 ? ` ${whole(kept.failed)} failed.` : ""}`);
+  return parts;
 }
 
 const NOT_PROVEN_WORDS = {
@@ -460,13 +475,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     parts.push(...rerunPart(input.rerun));
     if (input.requirementsPending === true) parts.push("Requirements are being checked against the latest change.");
     else if (requirements === undefined || counts === undefined) parts.push(noRequirementsWords(input));
-    else {
-      parts.push(counts.total === 0 ? "No requirements." : `${counts.proven} of ${counts.total} requirements proven.`);
-      if (counts.failed > 0) parts.push(`${counts.failed} failed.`);
-      if (counts.passedNotProven > 0) parts.push(`${counts.passedNotProven} passed but ${counts.passedNotProven === 1 ? "is" : "are"} not proven.`);
-      if (counts.partly > 0) parts.push(`${counts.partly} only partly tested.`);
-      if (counts.notTested > 0) parts.push(`${counts.notTested} not tested.`);
-    }
+    else parts.push(...requirementWords(counts, input.notChanging));
     if (evalCheck !== undefined && evalCheck.label !== "Not run") parts.push(`${evalCheck.label}.`);
     return parts.filter((part) => part !== "").join(" ");
   })();

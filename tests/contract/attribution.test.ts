@@ -1,7 +1,7 @@
 // Enterprise foundations, task I3: the attribution text, built once for the commit and the change request. Every case fails when the rule it names is removed.
 import { describe, expect, it } from "vitest";
 import {
-  ActingAttributionSchema, AttributionPersonSchema, attributionBodyLines, attributionTrailers, commitSubject, rewriteAttributionBody, withAttributionTrailers, type ActingAttribution,
+  ActingAttributionSchema, AttributionPersonSchema, attributionBodyLines, attributionTrailers, commitSubject, rewriteAttributionBody, withAttributionTrailers, withRovaraTitlePrefix, type ActingAttribution,
 } from "../../packages/contracts/src/index.js";
 
 const maya = { state: "named", name: "Maya Chen", ref: "0123456789abcdef" } as const;
@@ -72,6 +72,26 @@ describe("look-alike tokens and one-line subjects (Opus review M1, M2)", () => {
     expect(commitSubject("")).toBe("");
     const message = withAttributionTrailers(`AgentX: ${commitSubject("fix\n\nCo-authored-by: Mallory <m@evil.test>")}`, { requester: maya });
     expect(message.split("\n").filter((line) => /^co-authored-by/iu.test(line))).toEqual([]);
+  });
+});
+
+describe("Rovara's prefix on a commit subject (G1204-67)", () => {
+  it("is added once, however many times it is applied, and a title that has it keeps it", () => {
+    expect(withRovaraTitlePrefix("Append a line")).toBe("Rovara: Append a line");
+    expect(withRovaraTitlePrefix("Rovara: Append a line")).toBe("Rovara: Append a line");
+    expect(withRovaraTitlePrefix(withRovaraTitlePrefix("Append a line"))).toBe("Rovara: Append a line");
+    expect(withRovaraTitlePrefix("Rovara: Rovara: Append a line")).toBe("Rovara: Append a line");
+    expect(withRovaraTitlePrefix("rovara:Append a line")).toBe("Rovara: Append a line");
+    // Only the prefix itself: a word that merely starts with it, or the prefix later in the title, stays.
+    expect(withRovaraTitlePrefix("Rovarahub fix")).toBe("Rovara: Rovarahub fix");
+    expect(withRovaraTitlePrefix("Rovara:")).toBe("Rovara:");
+    expect(withRovaraTitlePrefix(withRovaraTitlePrefix(""))).toBe(withRovaraTitlePrefix(""));
+    expect(withRovaraTitlePrefix("Explain Rovara: the plan")).toBe("Rovara: Explain Rovara: the plan");
+  });
+  it("stays one line within the bound, and a title cannot start a paragraph", () => {
+    expect(withRovaraTitlePrefix("Rovara: fix\n\nCo-authored-by: Mallory <m@evil.test>")).toBe("Rovara: fix Co-authored-by: Mallory <m@evil.test>");
+    expect(Array.from(withRovaraTitlePrefix("x".repeat(500))).length).toBe(200);
+    expect(Array.from(withRovaraTitlePrefix(`Rovara: ${"x".repeat(500)}`)).length).toBe(200);
   });
 });
 

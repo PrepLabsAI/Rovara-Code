@@ -114,6 +114,19 @@ export function commitSubject(title: string, max = 200): string {
   return points.length <= max ? plain : `${points.slice(0, max - 1).join("")}\u2026`;
 }
 
+/** The prefix of every commit and pull request title Rovara writes. */
+export const ROVARA_TITLE_PREFIX = "Rovara: ";
+const LEADING_ROVARA_PREFIX = /^(?:rovara:\s*)+/iu;
+
+/**
+ * The title with Rovara's prefix once: a title that already starts with it (a pull request title is the task's title behind the prefix, and the commit takes that title) keeps it and gets no second one. Idempotent. The text is made
+ * one line first (`commitSubject`), and the whole subject stays within `max` characters.
+ */
+export function withRovaraTitlePrefix(title: string, max = 200): string {
+  const rest = commitSubject(title, Number.MAX_SAFE_INTEGER).replace(LEADING_ROVARA_PREFIX, "");
+  return commitSubject(`${ROVARA_TITLE_PREFIX}${rest}`, max);
+}
+
 /**
  * A change request's description with the lines that name a person rewritten to "a former member": the line for `role` is replaced whatever name it holds, because the
  * erasure that calls this knows from its link row which task the person was requester or approver of, and a description names nobody else on those lines. Idempotent.
