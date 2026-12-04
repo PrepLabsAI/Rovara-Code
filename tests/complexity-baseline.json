@@ -355,7 +355,7 @@
     "packages/broker/src/core/test-env/standin-data-store.ts": 24,
     "packages/broker/src/core/test-env/task-plan.ts": 14,
     "packages/broker/src/core/test-env/usable.ts": 1,
-    "packages/broker/src/core/ticket-updates/handler.ts": 61,
+    "packages/broker/src/core/ticket-updates/handler.ts": 49,
     "packages/broker/src/core/ticket-updates/thread-render.ts": 13,
     "packages/broker/src/core/ticket-updates/thread.ts": 18,
     "packages/broker/src/core/upkeep/night.ts": 10,

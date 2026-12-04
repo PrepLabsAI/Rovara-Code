@@ -30,6 +30,7 @@ import { taskKey } from "../task-flow/keys.js";
 import { readPlanFeature } from "../report/plan-feature.js";
 import { taskSessionId } from "../sessions/create.js";
 import { inertTicketTitle } from "../ticket-updates/handler.js";
+import { cleanQueueReason } from "../ticket-updates/moments.js";
 import { setupBrokenTaskWords, setupEvidenceOf, setupBrokenWarningMessage, setupTrustLineOf } from "../setup-agent/recheck-rows.js";
 import { postApprovalCard } from "./cards.js";
 import type { OfferCapabilities } from "../task-actions/offers.js";
@@ -352,5 +353,32 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         throw error;
       });
     },
+  };
+}
+
+/** What a thread is told when its task left the queue: it started, or it was stopped at the re-check (fixed words; the reason is Code's own, cleaned of markup and kept short). */
+export const QUEUE_STARTED_THREAD_WORDS = "Your queued task has started.";
+export const queueStoppedThreadWords = (reason: string | undefined): string => `Your queued task didn't start${reason === undefined ? "" : `: ${reason}`}. Nothing was spent.`;
+
+/**
+ * The notice for a task that waited in its person's queue and then started, or was stopped instead of started (`TaskFlowDeps.queueNotice`). It goes to the task's own thread only, through the same checks as every other thread
+ * message (`threadSender`: the thread is this company's, its person is served, the channel link is not paused or removed), once per task and moment (the claim). A task with no thread is told nothing; "queued" is not told here (the
+ * start's own reply says it). A failure throws: the flow logs it and the task is unchanged.
+ */
+export function queueThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log" | "taskUrl">): (event: { kind: "queued" | "started" | "stopped"; task: { taskId: string; companyId: string; title: string; project: string; sessionId?: string | undefined }; reason?: string | undefined }) => Promise<void> {
+  const { reach, send } = threadSender(deps);
+  return async (event) => {
+    if (event.kind === "queued") return;
+    const orgId = event.task.companyId, taskId = event.task.taskId;
+    const sessionId = event.task.sessionId ?? taskSessionId(taskId);
+    const thread = await readTaskThread(deps.store, orgId, sessionId);
+    if (thread === undefined) return;
+    const adapter = await reach(orgId, thread);
+    if (adapter === undefined) return;
+    const link = deps.taskUrl?.(taskId, { sessionId, project: event.task.project });
+    const words = event.kind === "started" ? QUEUE_STARTED_THREAD_WORDS : queueStoppedThreadWords(cleanQueueReason(event.reason));
+    const text = `${words} "${inertTicketTitle(event.task.title)}"${link === undefined ? "" : `\n${link}`}`;
+    const key = `queue_${event.kind}`;
+    await send(orgId, sessionId, key, () => adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text } }));
   };
 }

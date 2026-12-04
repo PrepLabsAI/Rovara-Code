@@ -12,7 +12,7 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import {
-  bindChannelSpace, unbindChannelSpace, channelThreadHandler, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
+  bindChannelSpace, unbindChannelSpace, channelThreadHandler, queueThreadNotice, QUEUE_STARTED_THREAD_WORDS, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
   type ChannelCompanyOf, type ChannelMemberRule, type ChannelWork,
 } from "../../packages/broker/src/core/channel/index.js";
 import { createDocumentMilestones } from "../../packages/broker/src/core/milestones/milestones.js";
@@ -659,5 +659,53 @@ describe("a thread whose channel link is paused or removed is told nothing", () 
     w.store.get = (async (key: { pk: string; sk: string }) => { if (key.pk === orgChannelBindingKey(ORG, spaceRef).pk) throw new Error("table unavailable"); return get(key); });
     await expect(w.handler.on(milestone("plan_ready"))).rejects.toThrow("table unavailable");
     expect(w.deliveries).toEqual([]);
+  });
+});
+
+describe("a queued task that starts or is stopped tells its thread", () => {
+  const spaceRef = { channel: "examplechat", tenant: "team1", space: "room1" };
+  const task = { taskId: TASK, companyId: ORG, title: "Add a retry", project: "web", sessionId: SESSION };
+  const noticeOf = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof queueThreadNotice>[0]> = {}) => queueThreadNotice({ store: w.store, registry: { get: (point: string, name: string) => (point === "channel" && name === "examplechat" ? w.adapter : undefined) } as never, now, taskUrl: () => PAGE, ...extra });
+
+  it("says the task started, once, with its page", async () => {
+    const w = await world();
+    const notify = noticeOf(w);
+    await notify({ kind: "started", task });
+    await notify({ kind: "started", task });
+    const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.data.text).toBe(`${QUEUE_STARTED_THREAD_WORDS} "Add a retry"\n${PAGE}`);
+  });
+
+  it("says why a stopped task did not start, cleaned of markup, and that nothing was spent", async () => {
+    const w = await world();
+    await noticeOf(w)({ kind: "stopped", task, reason: "the project's limit changed to $0.50, below the estimate you queued with *now*" });
+    const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.data.text).toBe(`Your queued task didn't start: the project's limit changed to $0.50, below the estimate you queued with now. Nothing was spent. "Add a retry"\n${PAGE}`);
+  });
+
+  it("tells nothing for the queued moment, for a task with no thread, or into a paused or removed link", async () => {
+    const w = await world();
+    const notify = noticeOf(w);
+    await notify({ kind: "queued", task });
+    await notify({ kind: "started", task: { ...task, taskId: "11111111-1111-4111-8111-111111111111", sessionId: undefined } });
+    expect(w.deliveries).toEqual([]);
+    await w.store.put({ item: { ...(await w.store.get(orgChannelBindingKey(ORG, spaceRef)))!, pausedAt: "2026-11-12T10:00:00.000Z", pausedReason: "became_shared" } });
+    await notify({ kind: "started", task });
+    expect(w.deliveries).toEqual([]);
+    const gone = await world();
+    await unbindChannelSpace(gone.deps, spaceRef);
+    await noticeOf(gone)({ kind: "stopped", task, reason: "x" });
+    expect(gone.deliveries).toEqual([]);
+  });
+
+  it("tells nothing when the company or the person is not served", async () => {
+    const other = await world();
+    await noticeOf(other, { companyOf: async () => OTHER })({ kind: "started", task });
+    expect(other.deliveries).toEqual([]);
+    const notMember = await world();
+    await noticeOf(notMember, { isMember: async () => false })({ kind: "started", task });
+    expect(notMember.deliveries).toEqual([]);
   });
 });
