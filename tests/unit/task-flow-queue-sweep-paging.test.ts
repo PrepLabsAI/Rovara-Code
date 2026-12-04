@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { QUEUE_SWEEP_PEOPLE_MAX, listQueue, listQueuedPeople, queuedPeoplePages } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
+import { QUEUE_SWEEP_PAGES_MAX, QUEUE_SWEEP_PEOPLE_MAX, listQueue, listQueuedPeople, queueSweepCursorKey, queuedPeoplePages, readSweepCursor } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 
 const person = (h: Harness, n: number): Harness["owner"] => ({ ...h.owner, principal: { ...h.owner.principal, personId: `person-${String(n).padStart(4, "0")}`, displayName: `person-${String(n)}` } });
 const start = (h: Harness, instructions: string, caller: Harness["owner"]) => { h.clock.advance(1); return h.flow.start(caller, { requestId: newRequestId(), project: "payments", instructions }); };
@@ -55,6 +55,53 @@ describe("the sweep reaches every person who has a line, however many there are"
     expect(await isWaiting(h, waiting[6]!)).toBe(true);
   }, 120_000);
 
+  it("a sweep reads at most 25 pages (5,000 people)", () => {
+    expect(QUEUE_SWEEP_PAGES_MAX).toBe(25);
+  });
+
+  it("a sweep capped at one page saves where it stopped, and the next sweeps resume from there until everyone has been reached", async () => {
+    const { h, running, waiting } = await crowd(450);
+    const original = h.deps.afterPlaceFreed!;
+    h.deps.afterPlaceFreed = async () => undefined;
+    // One person on each of the three pages has a place free.
+    for (const index of [5, 205, 405]) await h.flow.close(person(h, index + 1), running[index]!);
+    h.deps.afterPlaceFreed = original;
+    expect(await readSweepCursor(h.deps)).toBeUndefined();
+    await h.flow.queueSweepOnce({ maxPages: 1 });
+    expect([await isWaiting(h, waiting[5]!), await isWaiting(h, waiting[205]!), await isWaiting(h, waiting[405]!)]).toEqual([false, true, true]);
+    expect(await readSweepCursor(h.deps)).toBeDefined();
+    await h.flow.queueSweepOnce({ maxPages: 1 });
+    expect([await isWaiting(h, waiting[205]!), await isWaiting(h, waiting[405]!)]).toEqual([false, true]);
+    expect(await readSweepCursor(h.deps)).toBeDefined();
+    // The third page is the last: the sweep reaches the end, so the saved place is cleared and the next sweep starts from the first page again.
+    await h.flow.queueSweepOnce({ maxPages: 1 });
+    expect(await isWaiting(h, waiting[405]!)).toBe(false);
+    expect(await readSweepCursor(h.deps)).toBeUndefined();
+    // A place that frees for someone on the first page is reached by the very next sweep.
+    h.deps.afterPlaceFreed = async () => undefined;
+    await h.flow.close(person(h, 3), running[2]!);
+    h.deps.afterPlaceFreed = original;
+    await h.flow.queueSweepOnce({ maxPages: 1 });
+    expect(await isWaiting(h, waiting[2]!)).toBe(false);
+    // Nobody else was started on the way.
+    for (const index of [0, 199, 200, 399, 400, 449]) expect([index, await isWaiting(h, waiting[index]!)]).toEqual([index, true]);
+  }, 180_000);
+
+  it("a sweep that is not capped reaches the last page, leaves no saved place, and a saved place the store no longer accepts is dropped", async () => {
+    const { h, running, waiting } = await crowd(250);
+    await h.flow.queueSweepOnce({ maxPages: 1 });
+    expect(await readSweepCursor(h.deps)).toBeDefined();
+    await h.flow.queueSweepOnce();
+    expect(await readSweepCursor(h.deps)).toBeUndefined();
+    // A saved cursor that is not one the store accepts: the sweep fails once (logged), drops it, and the next sweep walks from the first page.
+    await h.deps.store.transact([{ kind: "put", item: { ...queueSweepCursorKey(h.deps.companyId), entityType: "TASK_QUEUE_SWEEP_CURSOR", companyId: h.deps.companyId, cursor: "not-a-cursor" } }]);
+    await h.flow.queueSweepOnce();
+    h.deps.afterPlaceFreed = async () => undefined;
+    await h.flow.close(person(h, 7), running[6]!);
+    await h.flow.queueSweepOnce();
+    expect(await isWaiting(h, waiting[6]!)).toBe(false);
+  }, 180_000);
+
   it("the on-finish sweep skips only the person already pumped, and still reaches the people after them", async () => {
     const { h, running, waiting } = await crowd(5);
     // Person 4's place frees with nothing pumping it, then person 2's task closes with the pump on: the sweep that follows (except person 2) must still start person 4's task.
@@ -74,7 +121,7 @@ describe("the sweep reaches every person who has a line, however many there are"
     const query = h.deps.store.query.bind(h.deps.store);
     let calls = 0;
     // Every answer is the first page again with the cursor "same", whatever cursor it was asked with.
-    const stuck = { companyId: h.deps.companyId, store: { query: async (request: Parameters<typeof query>[0]) => { calls += 1; return { ...(await query({ ...request, cursor: undefined })), cursor: "same" }; } } as unknown as typeof h.deps.store };
+    const stuck = { companyId: h.deps.companyId, store: { query: async (request: Parameters<typeof query>[0]) => { calls += 1; const { cursor: _dropped, ...first } = request; void _dropped; return { ...(await query(first)), cursor: "same" }; } } as unknown as typeof h.deps.store };
     const pages: string[][] = [];
     for await (const page of queuedPeoplePages(stuck)) { pages.push(page); if (pages.length > 5) break; }
     expect(calls).toBe(2);

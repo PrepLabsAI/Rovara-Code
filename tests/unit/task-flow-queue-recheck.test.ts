@@ -9,6 +9,7 @@ import { developerTaskView } from "../../packages/broker/src/core-host/app/task-
 import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { QUEUE_PER_PERSON_MAX, listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
+import { queueStoppedWithoutAmounts, LIMIT_BELOW_ESTIMATE_PLAIN, LIMIT_CHANGED_PLAIN, limitLoweredPlainWords } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { limitBelowEstimateWords, limitLoweredCardWords, limitLoweredWords } from "../../packages/broker/src/core/task-flow/task-queue.js";
 import { coreTimeline } from "../../packages/broker/src/aws/core-task-rule-routes.js";
 
@@ -104,6 +105,29 @@ describe("a limit lowered while a task waited", () => {
     expect(stopped.queueStopped).toBe(limitBelowEstimateWords(lowered, world.estimate));
     expect(stopped.queueStopped).toMatch(/^the project's limit is now \$\d+\.\d\d per task, below the \$\d+\.\d\d estimate you queued with$/u);
     expect(await memberCount(world.h)).toBe(0);
+  });
+
+  it("a reader who may not see the task's money gets the stop reason without the two amounts; one who may gets Code's words", async () => {
+    const world = await queuedPair();
+    const lowered = Math.floor(world.estimate / 2);
+    world.setMaximumUsd(lowered / 1_000_000);
+    await world.h.flow.close(world.h.owner, world.running.task.taskId);
+    const record = (await readTask(world.h.deps, world.waiting.task.taskId))!;
+    const view = await taskViewOf(world.h.deps, record);
+    const full = limitBelowEstimateWords(lowered, world.estimate);
+    expect(full).toMatch(/\$/u);
+    expect((await developerTaskView(record, view, {} as never, undefined, undefined, true))["queueStopped"]).toBe(full);
+    const plain = (await developerTaskView(record, view, {} as never, undefined, undefined, false))["queueStopped"] as string;
+    expect(plain).toBe("the project's limit is now below this task's estimate");
+    expect(plain).toBe(LIMIT_BELOW_ESTIMATE_PLAIN);
+    expect(plain).not.toMatch(/\d/u);
+  });
+
+  it("the amount-free stop reason: the known sentence, any other sentence with an amount, and one with none", () => {
+    expect(queueStoppedWithoutAmounts(limitBelowEstimateWords(1_500_000, 4_000_000))).toBe(LIMIT_BELOW_ESTIMATE_PLAIN);
+    expect(queueStoppedWithoutAmounts("the limit is $2.50 now")).toBe(LIMIT_CHANGED_PLAIN);
+    expect(queueStoppedWithoutAmounts("it could not be started")).toBe("it could not be started");
+    expect(limitLoweredPlainWords).not.toMatch(/[\d$]/u);
   });
 
   it("keeps the limit it queued with when the limit did not change, and says nothing", async () => {
@@ -273,7 +297,11 @@ describe("the Activity of a task that started under a lowered limit", () => {
     const quiet = await coreTimeline(h.store, h.deps.companyId, task as never, 50);
     expect(quiet.map((event) => event.text).filter((text) => /limit changed/u.test(text))).toEqual([]);
     const lowered = { ...task, limitLoweredWhileQueued: { at: "2026-11-09T10:05:00.000Z", limitMicros: 2_500_000 } };
-    const events = await coreTimeline(h.store, h.deps.companyId, lowered as never, 50);
+    // A reader who may see the task's money gets the amounts; any other reader the same line without them.
+    const events = await coreTimeline(h.store, h.deps.companyId, lowered as never, 50, true);
     expect(events.filter((event) => event.at === "2026-11-09T10:05:00.000Z")).toEqual([{ at: "2026-11-09T10:05:00.000Z", kind: "status", text: "The limit changed to $2.50 while it waited; it runs under $2.50." }]);
+    for (const hidden of [await coreTimeline(h.store, h.deps.companyId, lowered as never, 50), await coreTimeline(h.store, h.deps.companyId, lowered as never, 50, false)]) {
+      expect(hidden.filter((event) => event.at === "2026-11-09T10:05:00.000Z")).toEqual([{ at: "2026-11-09T10:05:00.000Z", kind: "status", text: "The limit changed while it waited; it runs under the new limit." }]);
+    }
   });
 });

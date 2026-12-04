@@ -52,7 +52,7 @@ export interface TaskFlow {
   /** One pass of the task queue: slots whose machine is gone are given back, then the runs waiting for a machine are granted one in fair order (core/machine-queue). A flow with no capacity seam skips. */
   machineQueueOnce(): ReturnType<typeof runMachineQueue>;
   /** One pass over every person's waiting tasks (the minute's safety net, and a worker freeing): starts the oldest of each line that now has room. Never throws. */
-  queueSweepOnce(): Promise<void>;
+  queueSweepOnce(options?: { maxPages?: number }): Promise<void>;
   /** Hands pending outbox messages to their queues (call from a timer; a start also relays its own). */
   relayOnce(options?: { limit?: number; eventLimit?: number }): ReturnType<TaskFlowDeps["outbox"]["relay"]>;
 }
@@ -87,7 +87,7 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
     sweepRunsOnce: (options) => sweepLostRuns(deps, options),
     // The machine queue grants a freed worker to a run waiting for one; the same pass then looks at every line of waiting tasks, so a task held up for want of a worker is started by the next pass at the latest.
     machineQueueOnce: async () => { const report = await runMachineQueue(deps); await sweepQueues(deps, startTask); return report; },
-    queueSweepOnce: () => sweepQueues(deps, startTask),
+    queueSweepOnce: (options) => sweepQueues(deps, startTask, options),
     relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }), ...(options?.eventLimit === undefined ? {} : { eventLimit: options.eventLimit }) }),
   };
 }

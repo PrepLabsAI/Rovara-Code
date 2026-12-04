@@ -7,7 +7,7 @@
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
-import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeoplePages, type QueueEntry } from "./task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
 import { limitReached } from "./limits.js";
 import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
@@ -343,24 +343,39 @@ async function clearPersonMarker(deps: TaskFlowDeps, developerId: string): Promi
   if ((await listQueue(deps, developerId, 1)).length > 0) await deps.store.transact([{ kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } }]);
 }
 
+/** Walks the people's pages from `from`, at most `maxPages` of them: the cursor of the page it stopped before the last (to go on from), or undefined when it reached the last page. */
+async function sweepPages(deps: TaskFlowDeps, start: QueueStarter, from: string | undefined, maxPages: number, except: string | undefined): Promise<string | undefined> {
+  let walked = 0;
+  for await (const page of queuedPeopleWalk(deps, from)) {
+    for (const developerId of page.people) {
+      if (developerId === except) continue;
+      await startNextQueued(deps, developerCharge({ companyId: deps.companyId, developerId }), start);
+      await clearPersonMarker(deps, developerId);
+    }
+    walked += 1;
+    if (walked >= maxPages && page.next !== undefined) return page.next;
+  }
+  return undefined;
+}
+
 /**
- * Starts the oldest waiting task of every person who has a line, again while there is room, reading the people's markers page by page until the last page (a sweep never stops at the first page). A place freed anywhere (a task of someone else finishing, stopping or closing, a worker freeing) can make room for a person whose line
- * was held by the whole install being full, and nothing else would start it; this is also the one-minute safety net. `except` is a person already pumped. Never throws, and a sweep started inside a sweep does nothing.
+ * Starts the oldest waiting task of every person who has a line, again while there is room, reading the people's markers page by page (a sweep never stops at the first page). A place freed anywhere (a task of someone else finishing,
+ * stopping or closing, a worker freeing) can make room for a person whose line was held by the whole install being full, and nothing else would start it; this is also the one-minute safety net. `except` is a person already pumped.
+ * One sweep walks at most `QUEUE_SWEEP_PAGES_MAX` pages (`maxPages`); when it stops before the last page it saves the cursor, and the next sweep goes on from there (the walk ends at the last page, and the sweep after that starts
+ * again from the first). Never throws, and a sweep started inside a sweep does nothing.
  */
-export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, options: { except?: string } = {}): Promise<void> {
+export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, options: { except?: string; maxPages?: number } = {}): Promise<void> {
   if (sweeping.has(deps)) return;
   sweeping.add(deps);
+  let saved: string | undefined;
   try {
-    // Every page of markers, not only the first: with more people waiting than a page holds, the rest are reached in the same pass.
-    for await (const people of queuedPeoplePages(deps)) {
-      for (const developerId of people) {
-        if (developerId === options.except) continue;
-        await startNextQueued(deps, developerCharge({ companyId: deps.companyId, developerId }), start);
-        await clearPersonMarker(deps, developerId);
-      }
-    }
+    saved = await readSweepCursor(deps);
+    const resumeAt = await sweepPages(deps, start, saved, options.maxPages ?? QUEUE_SWEEP_PAGES_MAX, options.except);
+    if (resumeAt !== saved) await writeSweepCursor(deps, resumeAt);
   } catch (error) {
     log(deps, { event: "task_flow.queue_sweep_failed", error: error instanceof Error ? error.name : "unknown" });
+    // A saved cursor the store no longer accepts must not stop every later sweep: start again from the first page.
+    if (saved !== undefined) await writeSweepCursor(deps, undefined).catch(() => undefined);
   } finally {
     sweeping.delete(deps);
   }
