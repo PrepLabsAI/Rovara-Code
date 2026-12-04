@@ -13,8 +13,8 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
-import type { ProviderRequest } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
+import { AGENT_KEY_MISSING, AGENT_KEY_REFUSED, CHARGED_FAULT_HEADER, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -224,6 +224,23 @@ describe("own Anthropic key: a 5xx, a retry, and the money", () => {
     await call(g.deps, BODY);
     const held = reserve.mock.calls[0]![0].estimateMicros;
     expect(await spentOf(g.meter)).toEqual((await g.meter.read(scope)).map(() => held));
+  });
+
+  it("a connection that broke AFTER the send but BEFORE any head is charged at the hold and is marked, so a 5xx retry never sends it twice (not an error head)", async () => {
+    const g = companyGateway({ transport: async () => { throw new Error("socket hang up"); } });
+    const sink = await call(g.deps, BODY);
+    expect(sink.status).toBe(502);
+    expect(sink.headers[CHARGED_FAULT_HEADER]).toBe("1");
+    expect(await committed(g.meter)).toBeGreaterThan(0);
+    // A provider's own 5xx head is released and is NOT marked: the retry is safe there.
+    const head = companyGateway({ transport: async () => ({ status: 500, body: (async function* () { yield Buffer.from("{}"); })() }) });
+    const released = await call(head.deps, BODY);
+    expect(released.headers[CHARGED_FAULT_HEADER]).toBeUndefined();
+    // A call that never left the process (a key that cannot be read) is free and not marked.
+    const unsent = companyGateway({ transport: async () => { throw new NotSentError(); } });
+    const free = await call(unsent.deps, BODY);
+    expect(free.headers[CHARGED_FAULT_HEADER]).toBeUndefined();
+    expect(await committed(unsent.meter)).toBe(0);
   });
 
   it("spend limits still hold: failed sends add nothing to the cap, an answered send adds its usage, and the next send past the cap is refused before anything is sent", async () => {

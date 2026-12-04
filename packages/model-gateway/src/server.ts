@@ -148,6 +148,11 @@ async function callPrice(deps: GatewayDependencies, provider: string, guarded: R
   return resolvePrice(deps.prices ?? UnknownPriceSource, provider, guarded.model, deps.cautiousCeiling, signal, guarded.priceKind ?? "chat");
 }
 export interface UsageReader { actualInputTokens?(): number | undefined; /** The usage the provider reported as FINAL (its last usage event), whether or not the answer then ended cleanly; undefined before it. Only a reader that can tell has one (usage.ts). */ reported?(): TokenUsage | undefined; /** How far a stream got (failed-call.ts). */ progress?(): StreamProgress; push(bytes: Uint8Array): void; whole(value: unknown): void; finish(): TokenUsage | undefined }
+/**
+ * RETRY-PARITY-1204: a 502 the gateway answers BEFORE a response head came, after the call was sent (the connection broke, or the answer could not be read), is not an error head: the provider may have run the call, and it is settled at the
+ * hold (or an estimate of use). It carries this header so a caller that sends 5xx answers again (the task runtime) never sends it twice. A provider's own 5xx head is released and carries no header. The runtime reads the same name.
+ */
+export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
 /** A fixed refusal a route answers before any money moves. */
 export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** W-STOP: the limit this refusal names (`task|person|project|upkeep|company|reviewer|stage`), sent as `error.limit` beside the unchanged words. A refusal that is not a spending limit has none. */ limit?: string; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
 /** Everything that differs between the agent route and the product route. The money core (hold, settle, deadline, scan) is shared. */
@@ -1231,7 +1236,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (cause !== "not_sent") failure = { cause, phase };
     log({ event: "provider_error", reason: providerErrorReason(cause, phase) });
     const notSent = !head && error instanceof NotSentError ? route?.notSent?.() : undefined;
-    try { if (head) sink.destroy(); else if (notSent !== undefined) await respond(notSent.status, notSent.code, notSent.message, notSent.headers); else await respond(502, "provider_error", "provider unavailable"); } catch { sink.destroy(); }
+    try { if (head) sink.destroy(); else if (notSent !== undefined) await respond(notSent.status, notSent.code, notSent.message, notSent.headers); else await respond(502, "provider_error", "provider unavailable", cost > 0 ? { [CHARGED_FAULT_HEADER]: "1" } : {}); } catch { sink.destroy(); }
   } finally {
     controller.abort(); clearTimeout(timer); clearTimeout(endedTimer); request.signal?.removeEventListener("abort", abort);
     controller.signal.removeEventListener("abort", onAbort);

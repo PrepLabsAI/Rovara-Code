@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import { readFileSync } from "node:fs";
-import { GATEWAY_5XX_RETRY, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { CHARGED_FAULT_HEADER, GATEWAY_5XX_RETRY, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
 
 const MODEL = "claude-sonnet-5";
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] };
@@ -127,6 +127,19 @@ describe("nothing else is sent again", () => {
     ]), { headers: { "Content-Type": "text/event-stream" } });
     const { calls } = await call([broken, ok], stated("company_key", "anthropic"));
     expect(calls()).toBe(1);
+  });
+
+  it("a gateway 502 that says the call was sent and charged (it broke before any head) is one send on every source: a second send would be counted twice", async () => {
+    const charged = () => Response.json({ error: { type: "provider_error", message: "provider unavailable" } }, { status: 502, headers: { [CHARGED_FAULT_HEADER]: "1" } });
+    for (const pricing of [SOURCES.rovara_ai, SOURCES.company_key, stated("company_key", "bedrock")]) {
+      const { message, calls } = await call([charged, ok], pricing);
+      expect(calls()).toBe(1);
+      expect(message.stopReason).toBe("error");
+    }
+  });
+
+  it("the header name is the one the gateway sends", () => {
+    expect(readFileSync("packages/model-gateway/src/server.ts", "utf8")).toContain(`export const CHARGED_FAULT_HEADER = "${CHARGED_FAULT_HEADER}"`);
   });
 
   it("an answer that began and then broke is not sent again, and its partial text reaches the caller once", async () => {
