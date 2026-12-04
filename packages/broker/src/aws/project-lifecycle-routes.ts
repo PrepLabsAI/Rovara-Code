@@ -186,7 +186,7 @@ async function change(ctx: ProjectLifecycleContext, personId: string, current: C
   const earlier = await readReceipt();
   if (earlier !== undefined) return { receipt: earlier, replayed: true };
   // An archive the company's engine would not honour is refused rather than promised (restore is always allowed: it only lifts a refusal).
-  if (action === "archive" && !ctx.archiveTakesEffect(current.companyId)) throw agentXError("RUNTIME_UNAVAILABLE", ARCHIVE_NOT_ON_ENGINE);
+  if (action === "archive" && !ctx.archiveTakesEffect(current.companyId)) throw agentXError("PROJECT_NOT_ON_ENGINE", ARCHIVE_NOT_ON_ENGINE);
   const from = action === "archive" ? "active" : "archived";
   const to = action === "archive" ? "archived" : "active";
   if ((body.expectedOrgId !== undefined && body.expectedOrgId !== current.companyId) || body.expectedRevision !== current.lifecycleRevision
