@@ -36,3 +36,8 @@ Review round (#1851): four more mutants. M20-M22 survived the tests above and ar
 | M21 | `newTestsStep` | ignores a stop that came during the comparison | killed (U) |
 | M22 | `newTestsComparison` | swallows a workspace that cannot be trusted (`isWorkspaceUnsafe` rethrow dropped) | killed (U) |
 | M23 | `newTestsOption` | `>= NEW_TESTS_TURN_TOOL_CALL_RESERVE` becomes `>` | survived (accepted) |
+
+## Release-order gate (`checkReportNewTests`)
+
+- G1: worker ignores `checkReportNewTests` (compares whenever the run is IMPLEMENT): killed by the older-broker test in tests/integration/worker-build-test-proof.test.ts.
+- G2: broker sends the flag to a worker that does not list the feature: killed by tests/unit/check-report-new-tests-dispatch.test.ts.

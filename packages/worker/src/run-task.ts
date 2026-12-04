@@ -2586,7 +2586,8 @@ function newTestsOption(
     toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void;
   },
 ): Pick<VerificationOptions, "newTests"> {
-  if (invocation.payload.workflowMode !== "IMPLEMENT") return {};
+  // Only a build run, and only when the broker said it reads `newTests` (its check report is strict: a broker that does not know the field refuses the report).
+  if (invocation.payload.workflowMode !== "IMPLEMENT" || invocation.payload.checkReportNewTests !== true) return {};
   const { manifest, canonicalRoot: root, candidateSweep, checkRunners, readiness } = stage;
   const base = invocation.payload.workflowBase;
   return {

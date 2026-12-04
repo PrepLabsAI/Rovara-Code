@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { CheckReportSchema, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { WorkerArtifact } from "../../packages/worker/src/artifacts.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
@@ -48,7 +49,8 @@ const writes = (source: string, test: string) => fauxAssistantMessage([
   fauxToolCall("write", { path: "app/src/bug.test.ts", content: test }, { id: "write-test" }),
 ], { stopReason: "toolUse" });
 
-async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefined, toolCallLimit?: number) {
+/** `broker` is what the broker said: "new" sends `checkReportNewTests` on a build run (it reads `newTests`), "old" is a broker that does not know the field and sends nothing. */
+async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefined, toolCallLimit?: number, broker: "new" | "old" = "new") {
   const { modelRuntime, faux } = await fauxModelRuntime();
   const requests: Array<Array<{ role: string; content: unknown }>> = [];
   faux.setResponses(steps.map((step): FauxResponseStep => async (context: TranscriptContext, ...rest) => {
@@ -61,7 +63,7 @@ async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefi
   const rootPath = await workspace();
   const invocation: Extract<WorkerInvocation, { kind: "task" }> = {
     protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
-    payload: { conversationId: randomUUID(), prompt: "fix it", readiness: [npmTest], ...(workflowMode === undefined ? {} : { workflowMode }) },
+    payload: { conversationId: randomUUID(), prompt: "fix it", readiness: [npmTest], ...(workflowMode === undefined ? {} : { workflowMode }), ...(broker === "new" && workflowMode === "IMPLEMENT" ? { checkReportNewTests: true as const } : {}) },
   };
   const events: WorkerEvent[] = [];
   const artifacts: WorkerArtifact[] = [];
@@ -79,7 +81,7 @@ async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefi
   const report: CheckReport | undefined = checks === undefined ? undefined : CheckReportSchema.parse(JSON.parse(checks.content));
   const progress = events.filter((event) => event.type === "progress").map((event) => JSON.stringify(event.payload));
   const lastRequestText = (requests.at(-1) ?? []).flatMap((message) => (Array.isArray(message.content) ? (message.content as Array<{ text?: string }>).map((part) => part.text ?? "") : [])).join("\n");
-  return { failure, report, progress, requests, lastRequestText, rootPath, readFile };
+  return { failure, report, checksJson: checks?.content, progress, requests, lastRequestText, rootPath, readFile };
 }
 
 describe("fail before, pass after in the build step", () => {
@@ -118,5 +120,18 @@ describe("fail before, pass after in the build step", () => {
     expect(result.failure).toBeUndefined();
     expect(result.requests).toHaveLength(2);
     expect(result.report?.newTests).toBeUndefined();
+  }, 60_000);
+
+  it("an older broker that sent no checkReportNewTests gets the report it always got: no comparison, no extra turn, no newTests (its strict schema would refuse the field)", async () => {
+    const result = await run([writes(SOURCE(1, " // refactored"), TEST(1)), fauxAssistantMessage(`Added a test.\n${DONE}`)], "IMPLEMENT", undefined, "old");
+    expect(result.failure).toBeUndefined();
+    expect(result.requests).toHaveLength(2);
+    expect(result.report).toMatchObject({ status: "verified" });
+    expect(result.report).not.toHaveProperty("newTests");
+    // The report as the older broker reads it: the same strict schema without the field.
+    const { newTests: _newTests, ...old } = CheckReportSchema.shape;
+    void _newTests;
+    expect(z.object(old).strict().safeParse(JSON.parse(result.checksJson ?? "{}")).success).toBe(true);
+    expect(result.progress.some((line) => line.includes("did not prove the change"))).toBe(false);
   }, 60_000);
 });
