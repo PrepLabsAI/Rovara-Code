@@ -10,7 +10,7 @@ import { developerTaskView, readsOwnQueue } from "../../packages/broker/src/core
 import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
 import { startTask } from "../../packages/broker/src/core/task-flow/start.js";
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
-import { QUEUE_PER_PERSON_MAX, listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, listQueue, queueCountKey } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { standingFactsOf } from "../../packages/broker/src/core/task-view/facts.js";
 import { stateOf } from "../../packages/broker/src/core/task-view/state.js";
 import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
@@ -406,5 +406,29 @@ describe("the queue under races and re-checks", () => {
     expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, aheadOf: [] });
     expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, aheadOf: [] });
     expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toEqual({ position: 2, aheadOf: ["private elsewhere"] });
+  });
+});
+
+describe("the count of waiting tasks stays equal to the line", () => {
+  const countRow = async (h: Harness) => (await h.store.get(queueCountKey(h.deps.companyId, "local-owner")))?.["count"] ?? 0;
+
+  it("after queueing, a cancel, a start from the line and a stop at the re-check", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 9 } });
+    await h.registerProject();
+    const running = await start(h, "running");
+    const a = await start(h, "a");
+    await start(h, "b");
+    await start(h, "c");
+    expect(await countRow(h)).toBe(3);
+    await h.flow.close(h.owner, a.task.taskId);
+    expect(await countRow(h)).toBe(2);
+    await h.flow.close(h.owner, running.task.taskId);
+    expect(await countRow(h)).toBe(1);
+    expect(await queueLength(h)).toBe(1);
+    const startedB = (await h.flow.list(h.owner)).tasks.find((row) => row.title === "b" && row.status !== "CLOSED")!;
+    h.deps.startModelCheck = async () => agentXError("MODEL_NOT_READY", "no AI model is set up for this company");
+    await h.flow.close(h.owner, startedB.taskId);
+    expect(await queueLength(h)).toBe(0);
+    expect(await countRow(h)).toBe(0);
   });
 });
