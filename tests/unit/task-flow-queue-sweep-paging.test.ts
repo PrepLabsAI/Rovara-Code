@@ -1,0 +1,67 @@
+// Queue follow-up: the sweep reads the people who have a line page by page, so more people waiting than one page holds (200) are all reached in one pass. Each test is on the real flow over the in-memory store.
+import { describe, expect, it } from "vitest";
+import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
+import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { QUEUE_SWEEP_PEOPLE_MAX, listQueue, listQueuedPeople, queuedPeoplePages } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
+
+const person = (h: Harness, n: number): Harness["owner"] => ({ ...h.owner, principal: { ...h.owner.principal, personId: `person-${String(n).padStart(4, "0")}`, displayName: `person-${String(n)}` } });
+const start = (h: Harness, instructions: string, caller: Harness["owner"]) => { h.clock.advance(1); return h.flow.start(caller, { requestId: newRequestId(), project: "payments", instructions }); };
+
+/** `count` people, each with one running task (their one place) and one waiting. */
+async function crowd(count: number) {
+  const h = createHarness({ limits: { member: 1, organization: count + 10 } });
+  await h.registerProject();
+  const running: string[] = [], waiting: string[] = [];
+  for (let n = 1; n <= count; n += 1) {
+    running.push((await start(h, `running ${String(n)}`, person(h, n))).task.taskId);
+    const queued = await start(h, `waiting ${String(n)}`, person(h, n));
+    expect(queued.queued).toBeDefined();
+    waiting.push(queued.task.taskId);
+  }
+  return { h, running, waiting };
+}
+const isWaiting = async (h: Harness, taskId: string) => (await readTask(h.deps, taskId))?.queued !== undefined;
+
+describe("the sweep reaches every person who has a line, however many there are", () => {
+  it("450 people waiting: capacity freed for the 430th (without the pump) starts their task within one sweep, and nobody else's", async () => {
+    const { h, running, waiting } = await crowd(450);
+    // The pages: 200, 200 and 50 markers, in order.
+    const sizes: number[] = [];
+    for await (const page of queuedPeoplePages(h.deps)) sizes.push(page.length);
+    expect(sizes).toEqual([200, 200, 50]);
+    // A place frees for person 430 only, and nothing pumps their line (the freeing happened elsewhere, e.g. a task finishing on another install).
+    const original = h.deps.afterPlaceFreed!;
+    h.deps.afterPlaceFreed = async () => undefined;
+    await h.flow.close(person(h, 430), running[429]!);
+    h.deps.afterPlaceFreed = original;
+    expect(await isWaiting(h, waiting[429]!)).toBe(true);
+    await h.flow.queueSweepOnce();
+    expect(await isWaiting(h, waiting[429]!)).toBe(false);
+    expect((await readTask(h.deps, waiting[429]!))?.closedAt).toBeUndefined();
+    // Everyone else still holds their place (their running task still holds the one place they have), and the line of the 430th is empty.
+    for (const index of [0, 199, 200, 399, 400, 428, 430, 449]) expect([index, await isWaiting(h, waiting[index]!)]).toEqual([index, true]);
+    expect((await listQueue(h.deps, "person-0430", 5)).length).toBe(0);
+    expect((await listQueue(h.deps, "person-0001", 5)).length).toBe(1);
+  }, 120_000);
+
+  it("capacity freed for people on every page starts all of them in the same pass", async () => {
+    const { h, running, waiting } = await crowd(450);
+    const original = h.deps.afterPlaceFreed!;
+    h.deps.afterPlaceFreed = async () => undefined;
+    for (const index of [0, 5, 199, 200, 205, 399, 400, 405, 449]) await h.flow.close(person(h, index + 1), running[index]!);
+    h.deps.afterPlaceFreed = original;
+    await h.flow.queueSweepOnce();
+    for (const index of [0, 5, 199, 200, 205, 399, 400, 405, 449]) expect([index, await isWaiting(h, waiting[index]!)]).toEqual([index, false]);
+    expect(await isWaiting(h, waiting[6]!)).toBe(true);
+  }, 120_000);
+
+  it("a page holds at most 200 markers and hands on a cursor; the last page has none", async () => {
+    const { h } = await crowd(201);
+    const first = await listQueuedPeople(h.deps);
+    expect(first.people).toHaveLength(QUEUE_SWEEP_PEOPLE_MAX);
+    expect(first.cursor).toBeDefined();
+    const second = await listQueuedPeople(h.deps, first.cursor);
+    expect(second.people).toEqual(["person-0201"]);
+    expect(second.cursor).toBeUndefined();
+  }, 120_000);
+});

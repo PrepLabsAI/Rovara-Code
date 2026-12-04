@@ -1,14 +1,15 @@
 // Review of PR #1846, round 2: a limit lowered while a task waited is never cut quietly; a place freed anywhere (and a minute's sweep) starts a task held up by a full install; two starts at once cannot go over the
 // five-task line; a project admin may cancel a waiting task. Each test is on the real flow over the in-memory store.
 import { describe, expect, it } from "vitest";
-import { agentXError } from "@agentx/contracts";
+import { DeveloperTaskViewSchema, agentXError } from "@agentx/contracts";
 import { SONNET_RATES } from "../support/estimate-stages.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
-import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { readTask, taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
+import { developerTaskView } from "../../packages/broker/src/core-host/app/task-view.js";
 import { startEstimates } from "../../packages/broker/src/core/cost/start-estimates.js";
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { QUEUE_PER_PERSON_MAX, listQueue } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
-import { limitBelowEstimateWords, limitLoweredWords } from "../../packages/broker/src/core/task-flow/task-queue.js";
+import { limitBelowEstimateWords, limitLoweredCardWords, limitLoweredWords } from "../../packages/broker/src/core/task-flow/task-queue.js";
 import { coreTimeline } from "../../packages/broker/src/aws/core-task-rule-routes.js";
 
 const start = (h: Harness, instructions: string, caller = h.owner) => { h.clock.advance(1); return h.flow.start(caller, { requestId: newRequestId(), project: "payments", instructions }); };
@@ -60,6 +61,33 @@ describe("a limit lowered while a task waited", () => {
     expect(started.taskLimitMicros).toBe(lowered);
     expect(started.limitLoweredWhileQueued).toEqual({ at: expect.any(String) as string, limitMicros: lowered });
     expect(limitLoweredWords(lowered)).toBe(`The limit changed to $${(lowered / 1_000_000).toFixed(2)} while it waited; it runs under $${(lowered / 1_000_000).toFixed(2)}.`);
+  });
+
+  it("the task view carries Code's two sentences for it (the page's and the card's), and the served view reads", async () => {
+    const world = await queuedPair();
+    const lowered = Math.floor((world.estimate + world.limit) / 2);
+    world.setMaximumUsd(lowered / 1_000_000);
+    await world.h.flow.close(world.h.owner, world.running.task.taskId);
+    const record = (await readTask(world.h.deps, world.waiting.task.taskId))!;
+    const view = await taskViewOf(world.h.deps, record);
+    const dollars = `$${(lowered / 1_000_000).toFixed(2)}`;
+    expect(view.limitLoweredWhileQueued).toEqual({ at: expect.any(String) as string, limitMicros: lowered, words: `The limit changed to ${dollars} while it waited; it runs under ${dollars}.`, cardWords: `Limit lowered to ${dollars} while it waited` });
+    expect(view.limitLoweredWhileQueued?.cardWords).toBe(limitLoweredCardWords(lowered));
+    const served = await developerTaskView(record, view, {} as never);
+    expect(served["limitLoweredWhileQueued"]).toEqual(view.limitLoweredWhileQueued);
+    expect(DeveloperTaskViewSchema.parse({ ...served, shared: false }).limitLoweredWhileQueued?.cardWords).toBe(`Limit lowered to ${dollars} while it waited`);
+  });
+
+  it("the task view of a task whose limit did not change, or that never queued, says nothing of a lowered limit", async () => {
+    const world = await queuedPair();
+    world.setMaximumUsd(world.limit / 1_000_000);
+    await world.h.flow.close(world.h.owner, world.running.task.taskId);
+    const started = await taskViewOf(world.h.deps, (await readTask(world.h.deps, world.waiting.task.taskId))!);
+    expect(started).not.toHaveProperty("limitLoweredWhileQueued");
+    const record = (await readTask(world.h.deps, world.running.task.taskId))!;
+    const plain = await taskViewOf(world.h.deps, record);
+    expect(plain).not.toHaveProperty("limitLoweredWhileQueued");
+    expect(await developerTaskView(record, plain, {} as never)).not.toHaveProperty("limitLoweredWhileQueued");
   });
 
   it("is not started, with the reason in words, when its estimate no longer fits", async () => {
