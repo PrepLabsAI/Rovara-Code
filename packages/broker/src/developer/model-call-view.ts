@@ -152,6 +152,11 @@ function modelCall(value: unknown): View | undefined {
       return retryFinished(call.success === true, attempt);
     case "stopped":
       return { kind: "progress", text: "The model call was stopped." };
+    case "output-capped": {
+      // LIMIT-001: the answer ended at the cap the task's spending limit set (evidence on the task, in numbers only).
+      const sent = count(call.maxTokens), wanted = count(call.wantedMaxTokens);
+      return { kind: "progress", text: `The model's answer was cut short to stay within the task's spending limit${sent === undefined || wanted === undefined ? "" : ` (${sent} of ${wanted} output tokens allowed)`}.` };
+    }
     case "deadline":
     case "stalled": {
       const why = call.outcome === "deadline" ? "the model did not finish in time" : "the model sent nothing for too long";

@@ -17,7 +17,8 @@ const MICROS_PER_CENT = 10_000;
 const MEMO_MS = 60_000;
 
 /** What the next call of a company's task may cost at most, in micro-dollars; undefined when it cannot be worked out. */
-export type NextCallReader = (companyId: string) => Promise<number | undefined>;
+/** `project` is the task's own project (its model choice and rates are the ones that apply), never a stand-in. */
+export type NextCallReader = (companyId: string, project: string) => Promise<number | undefined>;
 
 /** The rates a call of this many input tokens is charged: the base, or the dearest long-context band it is above. */
 const ratesFor = (rates: StageRates, inputTokens: number): TokenRates =>
@@ -37,13 +38,14 @@ export function nextCallMaxMicros(rates: StageRates, inputTokens = NEXT_CALL_INP
 export function nextCallReaderOver(input: { store: DocumentStore; now: () => Date; rateQuote: PreviewRateReader | undefined; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined> }): NextCallReader | undefined {
   if (input.rateQuote === undefined) return undefined;
   const memo = new Map<string, { at: number; micros: number | undefined }>();
-  return async (companyId) => {
-    const held = memo.get(companyId);
+  return async (companyId, project) => {
+    const key = JSON.stringify([companyId, project]);
+    const held = memo.get(key);
     if (held !== undefined && input.now().getTime() - held.at < MEMO_MS) return held.micros;
-    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project: "next-call", now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId) });
+    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId) });
     const bounds = Object.values(context.stages).flatMap((stage) => stage.rates === undefined ? [] : [nextCallMaxMicros(stage.rates)]);
     const micros = bounds.length === 0 || bounds.some((bound) => bound === undefined) ? undefined : Math.max(...(bounds as number[]));
-    memo.set(companyId, { at: input.now().getTime(), micros });
+    memo.set(key, { at: input.now().getTime(), micros });
     return micros;
   };
 }

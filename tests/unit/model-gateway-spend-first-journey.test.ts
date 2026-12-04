@@ -79,8 +79,21 @@ const errorOf = (sink: MemorySink) => (JSON.parse(sink.text()) as { error: Recor
 const taskRow = async (w: World) => (await w.meter.read(scope)).find((r) => r.item === "task")!;
 
 describe.each(SOURCES.flatMap((source) => [false, true].map((durable) => ({ source, durable }))))("$source on the $durable meter (durable = deployed Dynamo meter)", ({ source, durable }) => {
-  it("sends a call whose worst case does not fit, settles it above the limit, and does not latch the row", async () => {
+  // LIMIT-001 (controller decision, 2026-12-03): the TASK's row is the one exception to "checked after": a call on the customer's own key reserves its whole worst case against the task limit before it runs, like a call
+  // Rovara pays for, and the unused part is released when it settles. Every other row (person, project, company month) is still checked after.
+  it("reserves a call's worst case against the task limit before it is sent: one that does not fit is refused up front and nothing is sent or spent", async () => {
     const w = await world(source, durable);
+    const refused = await call(w.deps, BODY(w.model), w.token());
+    expect(refused.status).toBe(422);
+    expect(errorOf(refused)).toMatchObject({ type: "budget_exceeded", limit: "task" });
+    expect(errorOf(refused)).not.toHaveProperty("afterSpend");
+    expect(w.sent).toHaveLength(0);
+    expect((await taskRow(w)).spentMicros).toBe(0);
+  });
+
+  it("sends a call whose worst case fits, settles it at what it cost without latching the row, and releases the rest of the hold", async () => {
+    const w = await world(source, durable);
+    w.limits.current.task = 1_000_000;
     const first = await call(w.deps, BODY(w.model), w.token());
     expect(first.status, first.text()).toBe(200);
     expect(w.sent).toHaveLength(1);
@@ -90,30 +103,21 @@ describe.each(SOURCES.flatMap((source) => [false, true].map((durable) => ({ sour
     expect(row.reservedMicros).toBe(0);
   });
 
-  it("refuses the NEXT call, saying the limit was passed by what was spent; raising the limit lets the next one through at once", async () => {
+  it("refuses the NEXT call when what was spent plus its worst case would pass the limit, with the task's own figures; raising the limit lets it through at once", async () => {
     const w = await world(source, durable);
+    const holds = vi.spyOn(w.meter, "reserve");
+    w.limits.current.task = 1_000_000;
     await call(w.deps, BODY(w.model), w.token());
-    const spent = (await taskRow(w)).spentMicros;
+    const spent = (await taskRow(w)).spentMicros, hold = holds.mock.calls[0]![0].estimateMicros;
+    w.limits.current.task = spent + hold - 1;
     const refused = await call(w.deps, BODY(w.model), w.token());
     expect(refused.status).toBe(422);
-    expect(errorOf(refused)).toMatchObject({ type: "budget_exceeded", limit: "task", afterSpend: true, overMicros: spent - TASK_CAP });
-    // PRICING-REVIEW-1202 PR2: the task's own refusal also says what the task spent and its limit (additive keys), so the stop can say them.
-    expect(errorOf(refused)).toMatchObject({ spentMicros: spent, limitMicros: TASK_CAP });
+    expect(errorOf(refused)).toMatchObject({ type: "budget_exceeded", limit: "task", spentMicros: spent, limitMicros: spent + hold - 1 });
     expect(w.sent).toHaveLength(1);
-    w.limits.current.task = 1_000_000_000;
+    w.limits.current.task = spent + hold;
     const allowed = await call(w.deps, BODY(w.model), w.token());
     expect(allowed.status, allowed.text()).toBe(200);
     expect(w.sent).toHaveLength(2);
-  });
-
-  it("a limit of exactly what was spent stops the next call; a limit one micro above lets it through", async () => {
-    const w = await world(source, durable);
-    await call(w.deps, BODY(w.model), w.token());
-    const spent = (await taskRow(w)).spentMicros;
-    w.limits.current.task = spent;
-    expect((await call(w.deps, BODY(w.model), w.token())).status).toBe(422);
-    w.limits.current.task = spent + 1;
-    expect((await call(w.deps, BODY(w.model), w.token())).status).toBe(200);
   });
 
   it("a $0 limit (no AI) is refused with the old words, never 'went $0 over'", async () => {
@@ -226,6 +230,7 @@ describe.each(["anthropic_key", "openai_key", "custom_endpoint", "bedrock_byo"] 
   const review = { kind: "second_review", slot: "second_review", ceilingUsd: 0.00005 }; // 50 micro-dollars: below the call's hold and below its real bill (152)
   it("is sent although its worst case passes the grant's ceiling, charges its real cost to the session, and the next review call is refused in the reviewer's words", async () => {
     const w = await world(source, false);
+    w.limits.current.task = 1_000_000; // the task's own row holds the call's worst case too (LIMIT-001): room for it, so only the reviewer's ceiling is under test
     const grants = new InMemoryReviewerGrants(); w.deps.reviewerGrants = grants;
     const holds = vi.spyOn(w.meter, "reserve");
     const token = w.token({ stp: "second_review", exp: now / 1000 + 120, reviewer: review });
@@ -238,5 +243,31 @@ describe.each(["anthropic_key", "openai_key", "custom_endpoint", "bedrock_byo"] 
     expect(next.status).toBe(422);
     expect(JSON.parse(next.text())).toMatchObject({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" } });
     expect(w.sent).toHaveLength(1);
+  });
+});
+
+// LIMIT-001: workers in parallel on the company's own key cannot jointly pass the task's limit: each call's worst case is held against it before the call runs, so a second call waits (429 budget_held) while the first holds.
+describe.each([false, true])("parallel calls on the company's own key reserve against the task limit (durable=%s)", (durable) => {
+  it("three calls started together: one is held and sent, the others are held off, and the task is never over its limit", async () => {
+    const w = await world("anthropic_key", durable);
+    const holds = vi.spyOn(w.meter, "reserve");
+    w.limits.current.task = 1_000_000;
+    await call(w.deps, BODY(w.model), w.token());
+    const hold = holds.mock.calls[0]![0].estimateMicros, spent = (await taskRow(w)).spentMicros;
+    const cap = spent + hold + Math.floor(hold / 2); // room for one more call's worst case, not two
+    w.limits.current.task = cap;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const open = w.deps.transport;
+    w.deps.transport = async (request) => { await gate; return open(request); };
+    const calls = [1, 2, 3].map(() => call(w.deps, BODY(w.model), w.token()));
+    await vi.waitFor(async () => { expect((await taskRow(w)).reservedMicros).toBe(hold); });
+    release();
+    const sinks = await Promise.all(calls);
+    expect(sinks.map((sink) => sink.status).sort()).toEqual([200, 429, 429]);
+    expect(w.sent).toHaveLength(2); // the first call, then the one that held
+    const row = await taskRow(w);
+    expect(row.spentMicros).toBeLessThanOrEqual(cap);
+    expect(row.reservedMicros).toBe(0);
   });
 });

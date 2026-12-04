@@ -1,15 +1,19 @@
-// LIMIT-001, the check before EVERY model call: a task that has a limit (the model-access answer states it, with what the task had spent when it was asked) is stopped with its limit's reason, and the call is not made,
-// when what it has spent plus the most this call can cost would pass the limit. The call's bound is the governors' own estimate (`estimateNextTurnCents`): the larger of the last call's whole context (the first call's: 20,000) plus a margin and the
-// request's own size, at the dearest input rate, plus the output cap (the request's own when it asks for less) at the output rate. A limit smaller than one call therefore makes no call at all. What the task spent is the
-// answer's figure plus what this runtime's calls have cost since that answer. Rates that are not known bound the call at $1 (never at nothing). A limit that was not stated leaves the call to the gateway and to the broker's post-booking stop (the backstop).
-import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents } from "@agentx/contracts";
+// LIMIT-001, the check before EVERY model call: a task that has a limit (the model-access answer states it, with what the task had spent when it was asked) never makes a call that could pass it. The call's output is CAPPED to the
+// room the limit leaves (`max_tokens` = the model's own maximum, or the room left after the call's input, whichever is smaller), so the most the call can cost is its input plus `max_tokens` at the output rate, and is within
+// the room by arithmetic: no overshoot, and a task with plenty of room runs exactly as before. When the room holds fewer output tokens than a floor (1,024), the call is not made: the task stops with its limit's reason.
+// What the task spent is the answer's figure plus what this runtime's calls have cost since that answer. Rates that are not known bound the call at $1 (never at nothing). A limit that was not stated leaves the call to the
+// gateway (which holds the call's worst case against the task's limit) and to the broker's post-booking stop (the backstop).
+import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS } from "@agentx/contracts";
 import { ModelBudgetExhaustedError } from "./budget.js";
 
 /** What the control plane says of the task's limit when it is asked for the task's model access: the cap the task is held to (micro-dollars), what it had spent then, and whether the cap is its project's own per-task limit. */
 export interface TaskCallLimit { capMicros: number; spentMicros: number; project: boolean }
 export type TaskCallLimitReader = () => Promise<TaskCallLimit | undefined>;
 
-const MICROS_PER_CENT = 10_000;
+/** The fewest output tokens a call is worth making with: a room that holds fewer stops the task with its limit's reason instead of sending a call that could only be cut short. */
+export const OUTPUT_FLOOR_TOKENS = 1_024;
+/** What `check` decides for a call that may go: the output cap to send (`max_tokens`), the cap the call would have had without the limit, and whether the limit tightened it. */
+export interface CallOutputCap { maxTokens: number; wantedMaxTokens: number; limited: boolean }
 /**
  * The bound of a call whose rates are not known (not finite, or all zero: a model no catalog or gateway prices): the broker's own hold for a call it cannot price ($1, `UNKNOWN_CALL_HOLD_MICROS`). Never "no bound": an
  * unpriced call is still held to the limit, conservatively.
@@ -65,20 +69,30 @@ export class CallLimitGuard {
     if (whole > 0) this.lastTokens = whole + usage.output;
   }
 
-  /** Throws the limit's stop when the call could pass it; returns otherwise (also when no limit is stated). Rates that are not known bound the call at `UNKNOWN_RATES_CALL_MICROS`, never at nothing. */
-  async check(call: { rates: Rates; maxTokens?: number | undefined; context?: unknown }): Promise<void> {
+  /**
+   * Throws the limit's stop when the room left holds fewer than `OUTPUT_FLOOR_TOKENS` output tokens after the call's input; otherwise returns the output cap to send. No limit stated: undefined (the call is left as it is).
+   * Rates that are not known bound the call at `UNKNOWN_RATES_CALL_MICROS`, never at nothing.
+   */
+  async check(call: { rates: Rates; maxTokens?: number | undefined; modelMaxTokens?: number | undefined; context?: unknown }): Promise<CallOutputCap | undefined> {
     const limit = await this.read().catch(() => undefined);
-    if (limit === undefined) return;
+    if (limit === undefined) return undefined;
     if (limit !== this.seen) { this.seen = limit; this.since = 0; }
     this.first ??= limit.spentMicros;
     const spent = Math.max(limit.spentMicros + this.since, this.first + this.own);
+    const stop = (): never => { throw new ModelBudgetExhaustedError(limit.project ? "project_task" : "task", undefined, { spentMicros: spent, limitMicros: limit.capMicros }); };
+    const asked = call.maxTokens ?? call.modelMaxTokens;
+    const wanted = typeof asked === "number" && Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : NEXT_CALL_MAX_OUTPUT_TOKENS;
     const rates = dearestRates(call.rates);
-    const cents = rates === undefined ? Number.NaN : estimateNextTurnCents({
-      inputTokens: Math.max(this.lastTokens + NEXT_CALL_MARGIN_TOKENS, requestTokensOf(call.context)),
-      maxOutputTokens: Math.min(NEXT_CALL_MAX_OUTPUT_TOKENS, call.maxTokens ?? Number.POSITIVE_INFINITY),
-      inputPerMTok: rates.input, outputPerMTok: rates.output,
-    });
-    const bound = Number.isFinite(cents) ? cents * MICROS_PER_CENT : UNKNOWN_RATES_CALL_MICROS;
-    if (spent + bound > limit.capMicros) throw new ModelBudgetExhaustedError(limit.project ? "project_task" : "task", undefined, { spentMicros: spent, limitMicros: limit.capMicros });
+    if (rates === undefined) {
+      if (spent + UNKNOWN_RATES_CALL_MICROS > limit.capMicros) stop();
+      return { maxTokens: wanted, wantedMaxTokens: wanted, limited: false };
+    }
+    // Rates are dollars per million tokens, which is micro-dollars per token: the call's input costs tokens x rate, rounded up to the micro-dollar.
+    const inputMicros = Math.ceil(Math.max(this.lastTokens + NEXT_CALL_MARGIN_TOKENS, requestTokensOf(call.context)) * rates.input);
+    const room = limit.capMicros - spent - inputMicros;
+    const fits = rates.output > 0 ? Math.floor(room / rates.output) : Number.POSITIVE_INFINITY;
+    const maxTokens = Math.min(wanted, fits);
+    if (!(maxTokens >= Math.min(OUTPUT_FLOOR_TOKENS, wanted))) stop();
+    return { maxTokens, wantedMaxTokens: wanted, limited: maxTokens < wanted };
   }
 }

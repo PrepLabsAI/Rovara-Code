@@ -26,6 +26,12 @@ export type MeterItem = "task" | "person" | "project" | "company" | "upkeep";
 export type Fit = "reserve" | "spend-first";
 /** The amount a call must still fit under a cap: its whole hold, or one micro for a spend-first call. */
 export const fitMicros = (fit: Fit | undefined, estimateMicros: number): number => fit === "spend-first" ? 1 : estimateMicros;
+/**
+ * LIMIT-001: what a call must still fit under ONE row. A task's own call (`holdTask`) holds the TASK row at the call's whole estimate, own key or not: parallel calls on the customer's key each reserve their bound
+ * against the task's limit before they run, so N of them cannot jointly pass it by N-1 calls' room (the unused part is released when the call settles). Every other row, and every call without `holdTask`
+ * (the product routes' app-test limit), follows `fitMicros`.
+ */
+export const fitMicrosFor = (item: MeterItem, fit: Fit | undefined, estimateMicros: number, holdTask = false): number => holdTask && item === "task" ? estimateMicros : fitMicros(fit, estimateMicros);
 export interface MeterRow { item: MeterItem; company: string; spentMicros: number; estimatedMicros: number; reservedMicros: number; committed: number; overrun: boolean; provisionalMicros?: number; overrunOwner?: string }
 export interface Reservation { readonly id: string; readonly appliedMaxOutputTokens?: number }
 /** Which row stopped a call and by how much: the row, and its cap minus what it would hold with this call (negative when it fails). */
@@ -44,6 +50,8 @@ export interface ReserveInput {
    * the dead-hold sweep, receipt revisions and corrections all follow it.
    */
   fit?: Fit;
+  /** LIMIT-001: the TASK row is held at the call's whole estimate even when `fit` is "spend-first" (see `fitMicrosFor`). Set for an agent task's calls, never for the product routes. */
+  holdTask?: true;
   provisional?: ProvisionalContext;
   /** Internal price kind from the admitted guard; absent on legacy chat holds. */
   charge?: { receipt: ChargeReceiptV1; requestFingerprint: string; kind?: PriceKind };
@@ -287,7 +295,7 @@ export class InMemoryMeter implements Meter {
         const row = this.#row(target, scope);
         if (row.company !== scope.cid) return { ok: false, reason: "busy" };
         if (row.overrun) return { ok: false, reason: "overrun", item: target.item, held: false };
-        const failed = check(target.item, target.cap, row, fitMicros(input.fit, estimateMicros));
+        const failed = check(target.item, target.cap, row, fitMicrosFor(target.item, input.fit, estimateMicros, input.holdTask === true));
         if (failed === "busy") return { ok: false, reason: "busy" };
         if (failed !== undefined) failures.push(failed);
       }

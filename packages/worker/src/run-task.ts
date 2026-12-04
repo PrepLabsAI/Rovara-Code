@@ -45,7 +45,7 @@ import { runNightlyInvocation } from "./nightly-invocation.js";
 import { EventBatcher, redactCredentials, type EventAppendOptions, type EventBatchSink, type WorkerEvent } from "./events.js";
 import {
   CANCEL_FLUSH_MAX_MS, ModelCallMonitor, PLANNING_ABORT_CONFIRM_MS, PLANNING_STALL_MS, expiryNote, logEventsRefused, logModelCallNote,
-  planningDeadlineMs, sanitizeModelCallEvent, type ModelCallExpiryInfo, type ModelCallNote,
+  failureNoteOf, planningDeadlineMs, sanitizeModelCallEvent, type FailureCallNote, type ModelCallExpiryInfo,
 } from "./model-call-monitor.js";
 import { consoleWorkerLog, logUsageNote, type WorkerLogSink } from "./worker-log.js";
 import { ToolLoopGuard, toolLoopGuardExtension } from "./tool-loop-guard.js";
@@ -933,7 +933,7 @@ async function runTask(
   // The last assistant message's text, for the agent's claim when Pi never reached the check (P-4).
   let finalText: string | undefined;
   // The last model call's failure as a fixed-shape note: the operation's error is built from it, never from the provider's text.
-  let lastModelNote: ModelCallNote | undefined;
+  let lastModelNote: FailureCallNote | undefined;
   const stopForLoop = (error: Error): void => {
     loopStop = error;
     monitor.stop();
@@ -973,7 +973,7 @@ async function runTask(
     const outcome = assistantOutcome(event);
     if (outcome !== undefined) {
       lastAssistant = outcome;
-      lastModelNote = modelNote?.modelCall;
+      lastModelNote = failureNoteOf(modelNote);
       finalText = assistantText((event as { message?: unknown }).message);
       activeFindings.concludeWith(finalText);
     }
@@ -1255,7 +1255,7 @@ async function runTask(
             if (context.signal.aborted) onAbort();
             else context.signal.addEventListener("abort", onAbort, { once: true });
             let lastOutcome: AssistantOutcome | undefined;
-            let lastNote: ModelCallNote | undefined;
+            let lastNote: FailureCallNote | undefined;
             let lastText: string | undefined;
             const partFindings = findings.forPart(item.id);
             guard.onLimit = (error) => { if (stoppedBy === undefined) { stoppedBy = error; void open.abort().catch(() => undefined); } };
@@ -1274,7 +1274,7 @@ async function runTask(
               const outcome = assistantOutcome(event);
               if (outcome !== undefined) {
                 lastOutcome = outcome;
-                lastNote = note?.modelCall;
+                lastNote = failureNoteOf(note);
                 lastText = assistantText((event as { message?: unknown }).message);
                 partFindings.concludeWith(lastText);
               }

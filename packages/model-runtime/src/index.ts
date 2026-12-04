@@ -10,7 +10,7 @@ import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker,
 export { CallLimitGuard, type TaskCallLimit, type TaskCallLimitReader } from "./call-limit.js";
 export { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedFromMarker, modelNotAllowedFromMarker, type ModelBudgetScope } from "./budget.js";
 import { markFailedBeforeResponse } from "./failed-before-response.js";
-import { CallLimitGuard, type TaskCallLimitReader } from "./call-limit.js";
+import { CallLimitGuard, type CallOutputCap, type TaskCallLimitReader } from "./call-limit.js";
 export { MODEL_CALL_FAILED_BEFORE_RESPONSE, failedBeforeResponse, type FailedBeforeResponse } from "./failed-before-response.js";
 export { readOpenRouterKey, readProviderKey, openRouterRouting, openRouterModel, requireKeyedModel } from "./config.js";
 // The governed e2e model route (M1.4): its own surface, never reached through the coding-task fallback above.
@@ -464,6 +464,17 @@ async function installPauseOf(response: Response, routed: boolean, chatgpt: bool
   return isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536));
 }
 
+/** LIMIT-001: the request with its output cap tightened to the room the task's limit leaves (a call with room to spare is left as it is). */
+function withOutputCap(options: SimpleStreamOptions | undefined, cap: CallOutputCap | undefined): SimpleStreamOptions | undefined {
+  return cap?.limited === true ? { ...options, maxTokens: cap.maxTokens } : options;
+}
+/** The cap's figures for the usage record, when the limit tightened it. */
+const cappedRecord = (cap: CallOutputCap | undefined): { outputCap?: { maxTokens: number; wantedMaxTokens: number } } =>
+  cap?.limited === true ? { outputCap: { maxTokens: cap.maxTokens, wantedMaxTokens: cap.wantedMaxTokens } } : {};
+/** An answer cut short by the cap the limit set is marked on its message, so the worker writes it into the task's events (evidence); one cut by the model's own maximum is not marked. */
+function markOutputCapped(message: AssistantMessage, cap: CallOutputCap | undefined): void {
+  if (cap?.limited === true && message.stopReason === "length") (message as { outputCappedByLimit?: { maxTokens: number; wantedMaxTokens: number } }).outputCappedByLimit = { maxTokens: cap.maxTokens, wantedMaxTokens: cap.wantedMaxTokens };
+}
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
   route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean> },
@@ -575,7 +586,9 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       // DEC 243c: a routed model may be served through Converse, which refuses tool calls and results without declared tools. Such a call is refused here, before a key is asked for or anything is sent.
       if (route !== undefined && toolBlocksWithoutTools(context)) throw new ToolDeclarationsMissing();
       // LIMIT-001: before a key is asked for or anything is sent, a call that could carry the task past its limit is refused with the limit's own stop (a limit smaller than one call makes no call).
-      await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens, context });
+      const outputCap = await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens, modelMaxTokens: model.maxTokens, context });
+      // Near the limit the call's output is capped to the room left, so what it can cost is within the room (never above what the call would have had).
+      options = withOutputCap(options, outputCap);
       if (plan?.fallback?.reason !== undefined) return await fallBack(plan.fallback, plan.fallback.reason);
       // A ChatGPT task's token is asked for each time, so a refreshed one replaces an expiring one. A token the
       // control plane will not give (the connection was revoked) sends the request to the fallback.
@@ -618,6 +631,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         if (event.type === "done" || event.type === "error") {
           const message = event.type === "done" ? event.message : event.error;
           guard?.observe(message.usage);
+          // Output the limit cut short is recorded on the message (the worker writes it into the task's events as evidence): the cap sent, and what the call would have had.
+          markOutputCapped(message, outputCap);
           // Pi retains the response in the transcript. This record also identifies the serving model
           // and, through OpenRouter, the upstream provider, without treating catalog prices as billed cost.
           const priced = message.usage.cost.total > 0;
@@ -626,6 +641,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
             returnedModel: returnedModel ?? null, returnedProvider: returnedProvider ?? null,
             tokens: { input: message.usage.input, output: message.usage.output, cacheRead: message.usage.cacheRead, cacheWrite: message.usage.cacheWrite },
             costUsd: priced ? message.usage.cost.total : null,
+            ...cappedRecord(outputCap),
             costSource: !priced ? "unknown" : reported.provider === "openrouter" ? (message.usage.cost.totalFromProvider === true ? "billed" : "estimated") : "list-price", outcome: message.stopReason,
           }); } catch { /* Telemetry must not turn a completed model response into a failed turn. */ }
         }

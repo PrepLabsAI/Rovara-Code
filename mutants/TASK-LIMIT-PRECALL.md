@@ -13,19 +13,31 @@ Each mutant was applied alone, `tests/unit/task-limit-precall.test.ts` was run, 
 
 The backstop is kept by the "post-booking check is still the backstop" tests (no bound, an unreadable bound, a bound that throws, and a bound beside a task already past its limit).
 
-## The per-call guard (rework): `packages/model-runtime/src/call-limit.ts`
+## The per-call guard: `packages/model-runtime/src/call-limit.ts`
 
-The comparison above runs only when a run starts. The guard that checks before EVERY model call is `CallLimitGuard.check`, called from `safeProviderStream` (the one place every proxied or routed request is issued). It reads the limit and the spend the broker states beside the model key (`taskLimit` in `GET /v1/internal/model-access`), adds the cost of this runtime's own calls since that answer, and bounds the next call from the last call's whole context and the rates in `model.cost`. Each mutant was applied alone, `tests/unit/task-limit-percall.test.ts` was run, and the file was restored before the next one.
+The comparison above runs only when a run starts. The guard that checks before EVERY model call is `CallLimitGuard.check`, called from `safeProviderStream` (the one place every proxied or routed request is issued). It reads the limit and the spend the broker states beside the model key (`taskLimit` in `GET /v1/internal/model-access`), adds the cost of this runtime's own calls since that answer (never less than the first answer plus them), sizes the call's input from the last call's whole context and the request itself, and CAPS the call's output: `max_tokens = min(the model's own maximum, floor((limit - spent - input cost) / output rate))`. A room below 1,024 output tokens makes no call. Rates that are not known bound the call at $1. The cap is sent on the request, so the call's cost is within the room by arithmetic. An answer cut short by that cap (stop reason "length") is marked on its message and written into the task's events as an `output-capped` note.
 
-| Mutant / location | Mutation | Failing test (tests/unit/task-limit-percall.test.ts) | Restored result |
+Each mutant was applied alone, the named test files were run, and the file was restored before the next one (13 of 13 killed; the first guard run of the earlier "reset on a fresh answer" mutant survived and got its own test).
+
+| Mutant / location | Mutation | Tests that fail | Result |
 |---|---|---|---|
-| G1 `check`, the comparison | `spent + cents * 10_000 > limit.capMicros` becomes `>=` | the boundary test (a cap equal to one call's bound runs) and the accumulation test | 12 of 12 pass |
-| G2 same line | the bound dropped: `spent > limit.capMicros` | 4 tests: the limit below one call makes no call, the boundary, accumulation, the task-scope stop | 12 of 12 pass |
-| G3 `observe`, the spend since the answer | `this.since += ...` dropped | the accumulation test (a second call is stopped by the first call's cost) | 12 of 12 pass |
-| G4 `check`, the reset when a fresh answer arrives | `if (limit !== this.seen) { this.seen = limit; this.since = 0; }` removed | "a fresh answer replaces what was counted since the old one" (the first run of this mutant survived: the test was added for it) | 12 of 12 pass |
-| G5 `check`, the output bound | `Math.min(NEXT_CALL_MAX_OUTPUT_TOKENS, call.maxTokens ?? Infinity)` becomes 0 | "a request that asks for fewer output tokens than the cap is bounded at what it asks" and the boundary test | 12 of 12 pass |
-| G6 `check`, the scope | `limit.project ? "project_task" : "task"` becomes always `"task"` | the project-limit stop (typed figures with `project_task`) and the message test | 12 of 12 pass |
+| C1 `check`, whole tokens of room | `Math.floor(room / rates.output)` becomes `Math.ceil` | 5 of 21 in `tests/unit/task-limit-percall.test.ts` (the exact-arithmetic cap, the floor, the evidence) | restored: 21 of 21 pass |
+| C2 `check`, the input cost | left out of `room` | 10 of 21 | restored |
+| C3 `check`, the spend | left out of `room` | 5 of 21 | restored |
+| C4 `check`, the floor | `maxTokens >= min(1,024, wanted)` becomes `maxTokens >= 1` | 3 of 21 (below the floor makes no call; the lagging-answer case) | restored |
+| C5 `check`, the cap | `min(wanted, fits)` becomes `wanted` | 12 of 21 | restored |
+| C6 `check`, `limited` | always false | 6 of 21 | restored |
+| C7 `check`, the rate | output room divided by the input rate | 6 of 21 | restored |
+| C8 `index.ts`, the cap on the request | `options = withOutputCap(...)` removed (the cap computed but never sent) | 2 of 21 (`max_tokens` the gateway receives) | restored |
+| C9 `index.ts`, the evidence mark | `markOutputCapped` disabled | 1 of 21 | restored |
 
-Not covered by a mutant: a limit that cannot be read never stops a call (the broker's run-start and post-booking checks stay as the backstop); that is pinned by "a limit that cannot be read" in the same file.
+## The reserve for calls on the company's own key: `packages/model-gateway`
 
-Review follow-up (m2): rates that are not known now bound a call at $1 (`UNKNOWN_RATES_CALL_MICROS`) instead of skipping the check; the dearest long-context band, the request's own size and a floor of the first answer plus this runtime's own calls were added. Each was mutated alone (bound back to 0, base rates only, size dropped, floor dropped, cost rounded to nearest) and each mutant fails one test in `tests/unit/task-limit-percall.test.ts`; restored: 17 of 17 pass.
+An agent task's call (`holdTask`, set by the agent route, never by the product routes) holds the TASK row at the call's whole estimate even when it is spend-first, so parallel workers on the company's key cannot jointly pass `tlim` by N-1 calls' room; the unused part is released when the call settles. Mutants run against `tests/unit/model-gateway-spend-first-journey.test.ts` and `tests/unit/model-gateway-spend-first-meter.test.ts` (79 tests):
+
+| Mutant / location | Mutation | Tests that fail | Result |
+|---|---|---|---|
+| R1 `meter.ts` `fitMicrosFor` | the task row held at the shared fit again (`false ? estimateMicros`) | 26 of 79 | restored: 79 of 79 pass |
+| R2 same line | the reserve applied to the project row instead of the task row | 26 of 79 | restored |
+| R3 `server.ts` `taskHold` | the agent route does not ask for the task hold | 22 of 79 | restored |
+| R4 `dynamo-meter.ts`, the conditional write | at the old one-micro fit (check and write disagree) | 1 of 79 (the parallel calls on the deployed meter) | restored |

@@ -139,6 +139,29 @@ describe("the post-booking check is still the backstop", () => {
   });
 });
 
+describe("the bound is read for the task's own project", () => {
+  it("asks for the project the run is in (the request's, else the task record's), never a stand-in name", async () => {
+    const asked: string[] = [];
+    const w = setup({ projectLimit: 1_000_000, nextCall: async (_company, project) => { asked.push(project); return ONE_CALL; } });
+    const taskId = await w.task();
+    await w.reading(taskId); // no project named on the call: the task record's own ("web")
+    await w.runStart(taskId); // the request names "web"
+    expect(asked).toEqual(["web", "web"]);
+    expect(asked).not.toContain("next-call");
+  });
+  it("remembers a bound per project: a second project is read afresh", async () => {
+    let reads = 0;
+    const counted = async () => { reads += 1; return { model: { provider: "bedrock", modelId: "m" }, source: { kind: "company_key" as const, id: "k", name: "Company AI", provider: "bedrock", connectionRevision: "1" }, ref: { authority: "gateway" as const, version: "1", hash: "a".repeat(64), fetchedAt: "2026-12-03T09:00:00.000Z" }, expiresAt: "2026-12-03T10:05:00.000Z", rates: { input: 3_000_000, output: 15_000_000, cacheRead: 300_000, cacheWrite: 3_750_000 } }; };
+    const reader = nextCallReaderOver({ store: new MemoryDocumentStore(), now: () => NOW, rateQuote: counted, defaultRoute: async () => ({ alias: "claude-sonnet-4-6", api: "anthropic-messages" as const, catalog: "anthropic" }) })!;
+    await reader(FAKE_COMPANY, "web");
+    const after = reads;
+    await reader(FAKE_COMPANY, "web");
+    expect(reads).toBe(after);
+    await reader(FAKE_COMPANY, "api");
+    expect(reads).toBeGreaterThan(after);
+  });
+});
+
 describe("the reader over the gateway's rate quotes", () => {
   const quote = (scale: number) => async () => ({
     model: { provider: "bedrock", modelId: "served-model" }, source: { kind: "company_key" as const, id: "company-key", name: "Company AI", provider: "bedrock", connectionRevision: "1" },
@@ -153,22 +176,22 @@ describe("the reader over the gateway's rate quotes", () => {
     const store = new MemoryDocumentStore();
     let clock = NOW.getTime();
     const reader = nextCallReaderOver({ store, now: () => new Date(clock), rateQuote: counted, defaultRoute: route })!;
-    expect(await reader(FAKE_COMPANY)).toBe(ONE_CALL);
+    expect(await reader(FAKE_COMPANY, "web")).toBe(ONE_CALL);
     const readsAfterFirst = reads;
     expect(readsAfterFirst).toBeGreaterThan(0);
-    expect(await reader(FAKE_COMPANY)).toBe(ONE_CALL);
+    expect(await reader(FAKE_COMPANY, "web")).toBe(ONE_CALL);
     expect(reads).toBe(readsAfterFirst);
     clock += 61_000;
-    expect(await reader(FAKE_COMPANY)).toBe(ONE_CALL);
+    expect(await reader(FAKE_COMPANY, "web")).toBe(ONE_CALL);
     expect(reads).toBeGreaterThan(readsAfterFirst);
   });
 
   it("is the dearer model's bound, and undefined where nothing is quoted (the check then does not run)", async () => {
     const store = new MemoryDocumentStore();
     const dearer = nextCallReaderOver({ store, now: () => NOW, rateQuote: quote(5), defaultRoute: route })!;
-    expect(await dearer(FAKE_COMPANY)).toBeGreaterThan(ONE_CALL * 4);
+    expect(await dearer(FAKE_COMPANY, "web")).toBeGreaterThan(ONE_CALL * 4);
     const none = nextCallReaderOver({ store, now: () => NOW, rateQuote: async () => undefined, defaultRoute: route })!;
-    expect(await none(FAKE_COMPANY)).toBeUndefined();
+    expect(await none(FAKE_COMPANY, "web")).toBeUndefined();
     expect(nextCallReaderOver({ store, now: () => NOW, rateQuote: undefined, defaultRoute: route })).toBeUndefined();
   });
 });

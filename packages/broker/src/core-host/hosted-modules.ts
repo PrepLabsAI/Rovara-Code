@@ -407,7 +407,9 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     if (spent.micros >= taskCap.micros) return reached();
     // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had skips this
     // check only; the backstop above still holds.
-    const next = await deps.nextCallMicros?.(companyId).catch(() => undefined);
+    // The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply.
+    const project = deps.nextCallMicros === undefined ? undefined : projectName ?? (await readTask({ store: deps.store }, taskId))?.project;
+    const next = project === undefined ? undefined : await deps.nextCallMicros?.(companyId, project).catch(() => undefined);
     if (next !== undefined && spent.micros + next > taskCap.micros) return reached();
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");

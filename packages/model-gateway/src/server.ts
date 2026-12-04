@@ -24,7 +24,7 @@ import { estimateCall, TOOL_INPUT_ALLOWANCE_TOKENS, type MediaEstimate } from ".
 import type { MediaRates } from "./media-price.js";
 import type { InlineImageBound } from "./inline-image.js";
 import { guardRequest, MAX_BODY_BYTES, tooLarge, type GuardFailure, type ModelLimitsSource } from "./guard.js";
-import { fitMicros, type BillLine, type Fit, type Meter, type MeterItem, type MeterScope, type Reservation, type ReserveResult } from "./meter.js";
+import { fitMicrosFor, type BillLine, type Fit, type Meter, type MeterItem, type MeterScope, type Reservation, type ReserveResult } from "./meter.js";
 import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type LearningRouteFactory } from "./learning-route.js";
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
@@ -709,6 +709,8 @@ function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route
   if (receipt.billing !== "external_provider" || (route.payer !== "bedrock_byo" && route.provider !== "openrouter") || observed <= held) return;
   log({ event: "customer_source_over_reservation", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held });
 }
+/** LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key; the product routes (the app-test limit) do not. */
+const taskHold = (route: GatewayRoute): { holdTask?: true } => route.product ? {} : { holdTask: true };
 /** What a refused hold answers: the status, words and fields (the refusal log's cap and reason, and whether the company's overrun busy line is counted). */
 interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; figures?: TaskFigures | undefined; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
 async function answerReserveRefusal(reserved: Extract<ReserveResult, { ok: false }>, ctx: { route: GatewayRoute; fit: Fit; estimate: number; scope: MeterScope; caps: Caps; upkeep: boolean; signal: AbortSignal; wait: <T>(operation: Promise<T>) => Promise<T> }): Promise<ReserveAnswer> {
@@ -717,7 +719,7 @@ async function answerReserveRefusal(reserved: Extract<ReserveResult, { ok: false
   }
   if (reserved.held) return { status: 429, code: "budget_held", message: "budget is held by another call", headers: { "retry-after": "2" } };
   // The routes word a permanent refusal from the amount the call had to FIT (its hold, or one micro for a spend-first call: never "this call costs too much" for a limit that was passed by spend).
-  const after = afterSpend(ctx.fit, reserved.limit), fitAmount = fitMicros(ctx.fit, ctx.estimate);
+  const after = afterSpend(ctx.fit, reserved.limit), fitAmount = fitMicrosFor(reserved.item, ctx.fit, ctx.estimate, taskHold(ctx.route).holdTask === true);
   const own = ctx.route.capRefusal !== undefined ? await ctx.wait(ctx.route.capRefusal({ reason: reserved.reason, item: reserved.item }, ctx.scope, ctx.caps, fitAmount, ctx.signal)) : ctx.upkeep && reserved.item === "upkeep" ? upkeepRefusal(ctx.caps, fitAmount) : undefined;
   const figures = taskFigures(reserved);
   if (own === undefined) return { status: 422, code: "budget_exceeded", message: ctx.route.prefix[reserved.item], limit: reserved.item, cap: reserved.item, ...(after === undefined ? {} : { after }), figures };
@@ -1058,6 +1060,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (rovaraPurpose && charge === undefined) { await respond(503, "unavailable", "model access unavailable"); return; }
     const reserved = grant !== undefined && !customerReview && session?.bind === bind ? { ok: true as const, reservation: undefined } : await route.meter.reserve({ scope, caps, estimateMicros: grant === undefined || customerReview ? estimate : ceilingMicros, appliedMaxOutputTokens,
       ...(fit === "spend-first" ? { fit } : {}),
+      // LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key (the app-test limit of the product routes stays checked after).
+      ...taskHold(route),
       routeClass: route.product ? "product" : "agent",
       // GATEWAY-RUN-CHARGES-ROUTE: every hold of a task call is findable by its run, so the run's charges are read whole or not at all.
       run: { operationId: claims.op },
