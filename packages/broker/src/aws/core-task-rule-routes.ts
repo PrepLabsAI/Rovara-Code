@@ -150,6 +150,25 @@ async function mayReadMoney(deps: DeveloperTaskRouteDependencies, task: Develope
   return deps.taskMoneyVisible === undefined ? false : deps.taskMoneyVisible(task).catch(() => false);
 }
 
+/** The set a pull request's two log entries share: `status:pr_opened#<h>` (the moment) and `pr:<h>` (the links) are written for the same milestone, so the timeline says it once (G1204-108). */
+const prSetOf = (entry: TaskLogEntry): string | undefined => (entry.kind === "pr" && entry.key.startsWith("pr:") ? entry.key.slice(3) : entry.kind === "status" && entry.moment === "pr_opened" && entry.key.startsWith("status:pr_opened#") ? entry.key.slice("status:pr_opened#".length) : undefined);
+
+/** The log as timeline events. A pull request is one line, "Pull request opened: <link>", however many times its milestone was heard (a retry, a resumed delivery): its moment and its links become one line, and a link already said is not said again. A new pull request has its own line. */
+function logEvents(logged: readonly TaskLogEntry[]): DeveloperTaskEvent[] {
+  const linked = new Set(logged.filter((entry) => entry.kind === "pr").flatMap((entry) => prSetOf(entry) ?? []));
+  const said = new Set<string>();
+  return logged.flatMap((entry): DeveloperTaskEvent[] => {
+    if (entry.kind === "pr") {
+      const urls = entry.urls.filter((url) => !said.has(url));
+      urls.forEach((url) => said.add(url));
+      return urls.length === 0 ? [] : [{ at: entry.at, kind: "status", text: line(`${MOMENT_WORDS["pr_opened"]}: ${urls.join(" ")}`) }];
+    }
+    const set = prSetOf(entry);
+    const event = set !== undefined && linked.has(set) ? undefined : logEvent(entry);
+    return event === undefined ? [] : [event];
+  });
+}
+
 /** The core task's timeline: its log and its workflow's decisions, the newest `limit`, oldest first. A log that cannot be read leaves only the decisions (never an error for a read). */
 export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number, revealMoney = false): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
@@ -159,7 +178,7 @@ export async function coreTimeline(store: Pick<DocumentStore, "query">, companyI
   // A task that started from the queue under a per-task limit lowered while it waited says so: the limit is never cut without a word.
   const lowered = (task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued;
   const limitLine: DeveloperTaskEvent[] = lowered === undefined ? [] : [{ at: lowered.at, kind: "status", text: line(revealMoney ? limitLoweredWords(lowered.limitMicros) : limitLoweredPlainWords) }];
-  const events = [...logged.flatMap((entry) => logEvent(entry) ?? []), ...decisions, ...limitLine].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
+  const events = [...logEvents(logged), ...decisions, ...limitLine].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
   // Oldest first; the newest `limit` of them.
   events.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
   return events.slice(-limit);

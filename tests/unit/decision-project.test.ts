@@ -232,6 +232,21 @@ describe("the evidence detail a medium card shows (I4)", () => {
   });
 });
 
+describe("why a card with no particular risk reason still needs a look", () => {
+  const why = (kind: DecisionKind) => projectDecisionCards([ITEMS[kind]]).details[`${kind}:${ITEMS[kind].subjectId}`]!.find((group) => group.title === "Why this needs a look")!.lines;
+  it("says what approving unlocks, in plain words, for a design, requirements and a coding plan", () => {
+    expect(why("approve_design")).toEqual(["Designs always need a person's approval before the coding plan is written."]);
+    expect(why("approve_requirements")).toEqual(["Requirements always need a person's approval before the design and the coding plan are written."]);
+    expect(why("approve_plan")).toEqual(["A coding plan always needs a person's approval before Rovara writes any code."]);
+  });
+  it("never says the vague sentence, whatever the kind", () => {
+    for (const kind of DECISION_KINDS) {
+      const groups = projectDecisionCards([ITEMS[kind]]).details[`${kind}:${ITEMS[kind].subjectId}`] ?? [];
+      for (const group of groups) for (const line of group.lines) expect(line).not.toContain("kind of decision that always gets a look");
+    }
+  });
+});
+
 describe("a high card opens the confirmation page (I5)", () => {
   it("refuses a confirmation path that is not a confirmation page", () => {
     expect(cardOfItem({ ...(ITEMS.approve_setting), confirmPath: "/app/sessions/ses_x" })).toBeUndefined();
