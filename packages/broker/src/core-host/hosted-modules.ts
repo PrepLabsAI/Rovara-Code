@@ -181,6 +181,20 @@ export function hostedTaskCapUsd(deps: { store: DocumentStore; companyId: string
   };
 }
 
+/**
+ * LIMIT-001: the figures the worker checks each model call against: the cap the task is held to (`taskCapOf`, whether it is the project's own limit) and the spend booked on it so far, read fresh for ONE company. A spend or a
+ * cap that cannot be read, or a task of another company: throws (no limit is stated, and the call is left to the gateway and the per-run stop).
+ */
+export function hostedTaskLimitFigures(deps: { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; companyId: string; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<{ capMicros: number; spentMicros: number; project: boolean }> {
+  return async (task) => {
+    if (deps.settings === undefined || task.companyId !== deps.companyId) throw new Error("the task limit is unavailable");
+    const spent = estimatedTaskSpend(await deps.ledger.taskCost(deps.companyId, task.taskId));
+    if (spent.unknown) throw new Error("the task's spend is unavailable");
+    const cap = await taskCapOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, task.taskId, task.project);
+    return { capMicros: cap.micros, spentMicros: spent.micros, project: cap.project };
+  };
+}
+
 export { UNKNOWN_CALL_HOLD_MICROS };
 
 /** The most the task's limit may be (`taskMaximumOf`, in dollars), for the plan to derive its limit under: the same read as `hostedTaskCapUsd` but before the task's own limit. */

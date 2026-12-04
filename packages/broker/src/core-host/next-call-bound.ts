@@ -1,7 +1,7 @@
 // The most the NEXT model call of a task can cost, for the pre-call spend check (LIMIT-001): a task is stopped with its limit's reason BEFORE a call that could carry it past the limit, instead of after the booking
 // of a call that did. It is the worker governors' own estimate (`estimateNextTurnCents`: the whole context at the dearest input rate, plus the full output cap at the output rate) over the rates the gateway quotes
 // the company's models at. A figure that cannot be had is undefined, and the check then does not run (the post-booking stop is the backstop either way).
-import { estimateNextTurnCents, type InvocationModelRoute, type DocumentStore } from "@agentx/contracts";
+import { NEXT_CALL_FIRST_INPUT_TOKENS, NEXT_CALL_MARGIN_TOKENS, NEXT_CALL_MAX_OUTPUT_TOKENS, estimateNextTurnCents, type InvocationModelRoute, type DocumentStore } from "@agentx/contracts";
 import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
 import type { PreviewRateReader } from "./start-estimates-rate-read.js";
 import { hostedPreviewContext } from "./start-estimates.js";
@@ -11,9 +11,8 @@ import { gatewayModelAccessFromEnvironment, gatewayModelRoute } from "./gateway-
 import type { TokenSigner } from "../developer/tokens.js";
 
 /** The context a call is bounded at when the broker does not know it: a first turn's size (the setup meter's own default, 20,000) plus the margin it adds for the turn's growth. */
-export const NEXT_CALL_INPUT_TOKENS = 21_024;
-/** The most output tokens one call is bounded at: the setup agent's cap (`SETUP_AGENT_MAX_OUTPUT_TOKENS`). */
-export const NEXT_CALL_MAX_OUTPUT_TOKENS = 8_192;
+export const NEXT_CALL_INPUT_TOKENS = NEXT_CALL_FIRST_INPUT_TOKENS + NEXT_CALL_MARGIN_TOKENS;
+export { NEXT_CALL_MAX_OUTPUT_TOKENS };
 const MICROS_PER_CENT = 10_000;
 const MEMO_MS = 60_000;
 

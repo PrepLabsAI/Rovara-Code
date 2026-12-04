@@ -7,8 +7,10 @@ export { ROUTE_PROVIDER };
 import { TRANSPORTS, carriesUnsignedReasoning, requestCompat } from "./transport.js";
 import { TOOL_DECLARATIONS_MISSING_WORDS, toolBlocksWithoutTools } from "./tool-history.js";
 import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker, budgetFiguresOfProxyBody, budgetOverOfProxyBody, budgetScopeOfProxyBody, modelNotAllowedMarker, type ModelBudgetScope, type TaskFiguresRead } from "./budget.js";
+export { CallLimitGuard, type TaskCallLimit, type TaskCallLimitReader } from "./call-limit.js";
 export { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedFromMarker, modelNotAllowedFromMarker, type ModelBudgetScope } from "./budget.js";
 import { markFailedBeforeResponse } from "./failed-before-response.js";
+import { CallLimitGuard, type TaskCallLimitReader } from "./call-limit.js";
 export { MODEL_CALL_FAILED_BEFORE_RESPONSE, failedBeforeResponse, type FailedBeforeResponse } from "./failed-before-response.js";
 export { readOpenRouterKey, readProviderKey, openRouterRouting, openRouterModel, requireKeyedModel } from "./config.js";
 // The governed e2e model route (M1.4): its own surface, never reached through the coding-task fallback above.
@@ -67,6 +69,8 @@ export interface ModelProxyOptions {
    * what the gateway settles; without it the catalog row of the model's name stands (a laptop run, an older broker).
    */
   gatewayPricing?: () => Promise<{ rateQuote?: RateQuote | undefined; runPrice?: RunPrice | undefined } | undefined>;
+  /** LIMIT-001: the limit the task is held to, from the same model-access answer: every call is checked against it BEFORE it is made (call-limit.ts). Absent: no check here (the gateway and the broker still hold the task). */
+  taskLimit?: TaskCallLimitReader;
   /** Set only by the local worker launcher path, never task payloads. */
   localCatalogPricing?: boolean;
   /** The proxy's origin, without a path: Pi adds /v1/messages. */
@@ -282,11 +286,12 @@ async function createProxiedModelRuntime(selected: ModelIdentifier & { thinkingL
     throw proxyKeyUnavailable(error);
   });
   const api = "anthropic-messages";
+  const guard = proxy.taskLimit === undefined ? undefined : new CallLimitGuard(proxy.taskLimit);
   runtime.registerProvider(selected.provider, {
     baseUrl: proxy.baseUrl, api,
     models: runtime.getModels(selected.provider).filter((entry) => served.has(entry.id))
       .map((entry) => ({ ...entry, api, baseUrl: proxy.baseUrl, compat: requestCompat("anthropic", undefined) })),
-    streamSimple: (entry, context, streamOptions) => safeProviderStream("anthropic", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy)),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream("anthropic", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy), undefined, guard),
   });
   try { await runtime.setRuntimeApiKey(selected.provider, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -351,6 +356,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
     throw proxyKeyUnavailable(error);
   });
   const origin = proxy.baseUrl.replace(/\/+$/u, "");
+  const guard = proxy.taskLimit === undefined ? undefined : new CallLimitGuard(proxy.taskLimit);
   // Pi's Anthropic client adds /v1/messages itself; the OpenAI clients add /responses and /chat/completions to a base that ends in /v1.
   const baseUrl = route.api === "anthropic-messages" ? proxy.baseUrl : `${origin}/v1`;
   const identity = routeUsageIdentity(route);
@@ -367,7 +373,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
       compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog, isGatewayChatModel(route)),
     }],
-    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy) }),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy) }, guard),
   });
   try { await runtime.setRuntimeApiKey(ROUTE_PROVIDER, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -460,7 +466,8 @@ async function installPauseOf(response: Response, routed: boolean, chatgpt: bool
 
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
-  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean> }) {
+  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean> },
+  /** LIMIT-001: the task limit, checked before every call (call-limit.ts); only a proxied runtime has one. */ guard?: CallLimitGuard) {
   model = { ...model };
   const output = createAssistantMessageEventStream();
   const chatgpt = plan !== undefined;
@@ -567,6 +574,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
     try {
       // DEC 243c: a routed model may be served through Converse, which refuses tool calls and results without declared tools. Such a call is refused here, before a key is asked for or anything is sent.
       if (route !== undefined && toolBlocksWithoutTools(context)) throw new ToolDeclarationsMissing();
+      // LIMIT-001: before a key is asked for or anything is sent, a call that could carry the task past its limit is refused with the limit's own stop (a limit smaller than one call makes no call).
+      await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens });
       if (plan?.fallback?.reason !== undefined) return await fallBack(plan.fallback, plan.fallback.reason);
       // A ChatGPT task's token is asked for each time, so a refreshed one replaces an expiring one. A token the
       // control plane will not give (the connection was revoked) sends the request to the fallback.
@@ -608,6 +617,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         }
         if (event.type === "done" || event.type === "error") {
           const message = event.type === "done" ? event.message : event.error;
+          guard?.observe(message.usage);
           // Pi retains the response in the transcript. This record also identifies the serving model
           // and, through OpenRouter, the upstream provider, without treating catalog prices as billed cost.
           const priced = message.usage.cost.total > 0;
