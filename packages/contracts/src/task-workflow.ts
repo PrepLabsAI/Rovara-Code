@@ -139,6 +139,17 @@ export const isPlanUnreadableBlockReason = (reason: string | undefined): boolean
   reason === WORKFLOW_BLOCK_REASONS.planUnreadable || reason === PLAN_UNREADABLE_LEGACY_REASON;
 
 /**
+ * Words stored before the product was renamed, as they read now ("AgentX couldn't capture ..." is "Rovara couldn't capture ..."). A reader that matches a stored block reason, or a stored error text, against one
+ * of the fixed sentences compares this, so a task that was already blocked when the rename was deployed keeps its actions and still passes validation; no data migration. A text that is not one of those sentences
+ * stays different either way, and nothing is shown through this.
+ */
+export function rovaraWords(text: string): string;
+export function rovaraWords(text: string | undefined): string | undefined;
+export function rovaraWords(text: string | undefined): string | undefined {
+  return text?.replaceAll("AgentX", "Rovara");
+}
+
+/**
  * A block reason as a sentence for a person: its first letter a capital and one full stop (or `!` or `?`) at the end. The one formatter every place that shows a reason uses, so a reason stored in
  * lower case before the wording changed (`the checks couldn't run`, `Rovara stopped while planning: <error>`) reads as a sentence too, with no data migration. A reason that is already a sentence comes
  * back unchanged, and a full stop is never doubled. Quotes or brackets closing a sentence (`... "x".`, `... (x).`) count as its end.
@@ -1211,7 +1222,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
   // Ready, or blocked only because AgentX gave up opening the draft pull request on its own (the owner retries it), or
   // running only while a fix is pushed to the pull requests already open.
   if (workflow.stage === "PULL_REQUEST" && workflow.state !== "READY"
-    && !(workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE || isStepNotRunReason(workflow.blockReason)))
+    && !(workflow.state === "BLOCKED" && (rovaraWords(workflow.blockReason) === WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE || isStepNotRunReason(workflow.blockReason)))
     && !(workflow.state === "RUNNING" && (workflow.pullRequests ?? []).length > 0)) {
     context.addIssue({ code: "custom", path: ["state"], message: "pull request stage must be ready" });
   }

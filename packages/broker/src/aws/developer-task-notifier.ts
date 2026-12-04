@@ -16,7 +16,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient, SendMessageBatchCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { INDEX_EXPIRY_ATTRIBUTE, isPlanUnreadableBlockReason, NUDGE_WINDOW_MS, sameJsonContent, AdminChangePendingRecordSchema, planClaimCount, planSummaryLines, PullRequestResultSchema, SHARE_DELIVERY_WINDOW_MS, adminChangeKey, indexExpiresAt, lastAssistantResponse, sharedTaskKey, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, workflowPublicationRetryable, taskGraphDigest, type PendingChange, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowCanvasLineage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, isPlanUnreadableBlockReason, rovaraWords, NUDGE_WINDOW_MS, sameJsonContent, AdminChangePendingRecordSchema, planClaimCount, planSummaryLines, PullRequestResultSchema, SHARE_DELIVERY_WINDOW_MS, adminChangeKey, indexExpiresAt, lastAssistantResponse, sharedTaskKey, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, workflowPublicationRetryable, taskGraphDigest, type PendingChange, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowCanvasLineage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { adminChangeExpiredMessage, adminChangeMessage, adminChangeOutcomeMessage } from "../developer/change-messages.js";
 import { loadWorkflowDocument } from "../developer/plan-artifacts.js";
 import { planCheckSummary } from "../developer/plan-check-summary.js";
@@ -822,7 +822,7 @@ async function replyText(deps: NotifierDependencies, task: DeveloperTaskRecord &
         if (ended.kind !== "publish" || ended.status === "SUCCEEDED" || !workflowPublicationRetryable(workflow)) return undefined;
         const message = workflowMessage({ taskId: task.taskId, ownerSlackUserId: task.slackUserId, workflow, publishFailure: {
           category: failureCategory(ended.kind, ended.status, ended.error),
-          codeChanged: ended.error?.includes(WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE) === true,
+          codeChanged: rovaraWords(ended.error)?.includes(WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE) === true,
         } });
         // Blocked by the refused publication, the step's own notice offers the same retry: the two post once.
         return message === undefined ? undefined : { ...message, ...(workflow.state === "BLOCKED" ? { sameAs: `revision:${workflow.revision}` } : {}) };

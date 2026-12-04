@@ -73,7 +73,11 @@ export function hasEscapedQuoteOutsideString(text: string, language: Language): 
     if (step.hit) return true;
     open = step.open;
     index = step.index;
-    if (open === undefined) previous = rememberedAfter(previous, lastSignificant(previous, text[index] ?? "\n"), language);
+    if (open === undefined) {
+      const read = text[index] ?? "\n";
+      // A blank keeps what came before it; only a character just read can end an operand (`++`), so `a + /x/` still starts a regular expression.
+      previous = read.trim() === "" ? lastSignificant(previous, read) : rememberedAfter(previous, read, language);
+    }
   }
   return false;
 }

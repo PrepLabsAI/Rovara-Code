@@ -377,7 +377,7 @@ describe("pull request maintenance", () => {
         invocation: failingReadiness(fixture.invocation, reviewedTree, { workflowBaseCommit: fixture.baseCommit }),
         credentialProvider: async () => ({}),
         pullRequestUpdateSink: update,
-      })).rejects.toThrow("the code changed after its checks and reviews; AgentX did not publish it");
+      })).rejects.toThrow("the code changed after its checks and reviews; Rovara did not publish it");
       expect(update).not.toHaveBeenCalled();
       expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
     });
@@ -476,7 +476,7 @@ describe("pull request maintenance", () => {
         invocation: failingReadiness(fixture.invocation, reviewedTree, { workflowBaseCommit: unrelated }),
         credentialProvider: async () => ({}),
         pullRequestUpdateSink: sink(),
-      })).rejects.toThrow("the code changed after its checks and reviews; AgentX did not publish it");
+      })).rejects.toThrow("the code changed after its checks and reviews; Rovara did not publish it");
       expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
     });
 
@@ -704,7 +704,7 @@ describe("a plain maintenance fetches its push credential only after the cleanup
       sweepWorkspaceContainers: async () => ({ removed: 1 }),
       stopWorkspaceProcesses: async () => ({ stopped: 0 }),
       pullRequestUpdateSink: updateSink(),
-    })).rejects.toThrow("AgentX kept finding programs or containers started from the workspace, so it did not push");
+    })).rejects.toThrow("Rovara kept finding programs or containers started from the workspace, so it did not push");
     expect(credential).not.toHaveBeenCalled();
   });
 

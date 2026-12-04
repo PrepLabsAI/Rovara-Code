@@ -3,7 +3,7 @@ import { E2E_PROJECT_CHECK_ID } from "./e2e.js";
 import {
   E2E_APPLICATION_SEND_BACK_CODES, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_EVIDENCE_INCOMPLETE_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX,
   WORKFLOW_APPLICATION_ROUND_REFUSED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_RENEWED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_AUTO_ACTION_LIMIT,
-  WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE,
+  rovaraWords, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_AUTO_RETRY_LIMIT, WORKFLOW_AUTO_SEND_BACK_LIMIT, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE,
   WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, BASE_MERGED_RETRIES_PER_DAY, baseMergedRetriesToday, blockingFindings, isCandidateCaptureBlockReason, workflowApplicationEvidenceCodes, workflowAutoFixCounts, workflowAutoSpendRefusal, workflowCheckResultBroken,
   type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "./task-workflow-node.js";
@@ -184,7 +184,7 @@ function failedCheckSignal(checkId: string, facts: AutoFixFacts): Signal {
 
 /** The block reasons the worker words itself that only a person can resolve (the same workspace gives the same answer; new code does not fix it): leftover programs, a setup that changed files, a snapshot it could not take. */
 function fixedPersonCode(reason: string | undefined): AutoFixCode | undefined {
-  if (reason === WORKFLOW_BLOCK_REASONS.leftoverProcesses) return "leftover-processes";
+  if (rovaraWords(reason) === WORKFLOW_BLOCK_REASONS.leftoverProcesses) return "leftover-processes";
   if (reason === WORKFLOW_BLOCK_REASONS.setupChangedFiles) return "setup-changed-files";
   return isCandidateCaptureBlockReason(reason) ? "snapshot-failed" : undefined;
 }
@@ -199,7 +199,7 @@ function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[
   const signals: Signal[] = [];
   const reason = workflow.blockReason;
   const current = workflow.candidate?.digest;
-  if (reason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) signals.push(person("history-rewritten"));
+  if (rovaraWords(reason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) signals.push(person("history-rewritten"));
   else if (reason?.startsWith(WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX) === true) signals.push(person("runtime-unusable"));
   else if (reason?.startsWith(WORKFLOW_APPLICATION_RUNTIME_RENEWED_PREFIX) === true) signals.push(workflow.e2e?.required === true ? transient("runtime-renewed") : person("unreadable"));
   else if (reason?.startsWith(WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX) === true) signals.push(person("selection-changed"));
@@ -208,7 +208,7 @@ function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[
   else if (reason?.startsWith(WORKFLOW_APPLICATION_ROUND_REFUSED_PREFIX) === true) signals.push(workflow.e2e?.required === true ? code("round-refused") : person("unreadable"));
   else if (fixedPersonCode(reason) !== undefined) signals.push(person(fixedPersonCode(reason)!));
   else if (fixedCodeFault(reason) !== undefined) signals.push(code(fixedCodeFault(reason)!));
-  else if (reason === WORKFLOW_BLOCK_REASONS.checkRunnerFailed) signals.push(transient("check-runner-failed"));
+  else if (rovaraWords(reason) === WORKFLOW_BLOCK_REASONS.checkRunnerFailed) signals.push(transient("check-runner-failed"));
   else if (reason?.startsWith(WORKFLOW_APPLICATION_EVIDENCE_INCOMPLETE_PREFIX) === true) {
     const groupCodes = workflow.e2e?.required === true ? workflowApplicationEvidenceCodes(reason) : undefined;
     if (workflow.e2e?.required !== true) signals.push(person("unreadable"));
@@ -240,9 +240,9 @@ const TRANSIENT_REVIEW_FAILURES: readonly string[] = ["TIMEOUT", "SESSION_FAILED
 function reviewSignals(workflow: WorkflowSnapshot): Signal[] {
   const signals: Signal[] = [];
   const current = workflow.candidate?.digest;
-  if (workflow.blockReason === WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE || workflow.blockReason === WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE) signals.push(transient("review-not-run"));
+  if (rovaraWords(workflow.blockReason) === WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE || workflow.blockReason === WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE) signals.push(transient("review-not-run"));
   // The base rule files did not match their ids: the same workspace gives the same answer, so a retry is a person's choice, never automatic.
-  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.ruleFilesUnverified) signals.push(person("rule-files-unverified"));
+  if (rovaraWords(workflow.blockReason) === WORKFLOW_BLOCK_REASONS.ruleFilesUnverified) signals.push(person("rule-files-unverified"));
   // Programs that earlier work left running could not be stopped, or the worker could not take a snapshot of the code even after it repaired what it can: the same workspace gives the same answer, so a retry is a person's choice, never automatic.
   if (workflow.blockReason !== WORKFLOW_BLOCK_REASONS.setupChangedFiles && fixedPersonCode(workflow.blockReason) !== undefined) signals.push(person(fixedPersonCode(workflow.blockReason)!));
   if (current === undefined) return signals;

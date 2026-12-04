@@ -2,7 +2,7 @@
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
-  CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, type PlanUnreadableCategory } from "@agentx/contracts";
@@ -153,7 +153,7 @@ export function plainBlockReason(blockReason: string | undefined): string {
   const browserRunner = browserRunnerSentenceOf(blockReason);
   if (browserRunner !== undefined) return browserRunner;
   // The worker could not take a snapshot of the changed code: the reason is one of its fixed sentences (a phrase table, no Git text or path), so it is shown as it is.
-  if (isCandidateCaptureBlockReason(blockReason)) return slackText(blockReason);
+  if (isCandidateCaptureBlockReason(blockReason)) return slackText(rovaraWords(blockReason));
   const visible = visibleBlockReason(blockReason);
   if (visible !== undefined) return slackText(blockReasonSentence(visible));
   const reworded = REWORDED_REASONS.get(blockReason);
@@ -163,7 +163,9 @@ export function plainBlockReason(blockReason: string | undefined): string {
   if (stopped !== null) return `${STOPPED_STEP_NAME[stopped[1]!]!} was stopped before it finished. Choose Retry to run it again.`;
   if (/operation ended (failed|interrupted|cancelled)$/.test(blockReason)) return "The run stopped unexpectedly.";
   if (/ was invalid, incomplete, or stale$/.test(blockReason)) return "The result couldn't be trusted, so nothing moved forward.";
-  return PLAIN_REASONS.has(blockReason) ? slackText(blockReasonSentence(blockReason)) : GENERIC_REASON;
+  // A fixed sentence stored before "AgentX" became "Rovara" in it reads as it does now.
+  const now = rovaraWords(blockReason);
+  return PLAIN_REASONS.has(now) ? slackText(blockReasonSentence(now)) : GENERIC_REASON;
 }
 
 /** PLANREADMSG: an unreadable plan says why in a fixed category sentence (never the validator's words) and what to do. */
@@ -584,7 +586,7 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
     return { text: `${what} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
   }
   // Rewritten history can't be checked again: a new task is the way on.
-  if (workflow.blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {
+  if (rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {
     return { text: `The code is written, but I couldn't run the checks. ${plainBlockReason(workflow.blockReason)}`, buttons: [exits.close] };
   }
   if (workflow.e2e?.required === true && workflow.e2e.currentRoundId !== undefined
@@ -607,7 +609,7 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   }
   // Review only: no check runs, so the way on is coding again, or a check the owner chooses when the project has one.
   if (workflowIsReviewOnly(workflow.checkPolicy)) {
-    const reason = REVIEW_ONLY_VERIFY_REASONS[workflow.blockReason ?? ""] ?? plainBlockReason(workflow.blockReason);
+    const reason = REVIEW_ONLY_VERIFY_REASONS[rovaraWords(workflow.blockReason) ?? ""] ?? plainBlockReason(workflow.blockReason);
     return { text: `The code is written, but I couldn't pass it to review. ${reason} Send it back to coding, or close the task.`,
       buttons: [...exits.sendBack(), ...exits.retryChecks(), exits.close] };
   }
@@ -838,7 +840,7 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
       : stoppedByOwner(workflow.blockReason) ? plainBlockReason(workflow.blockReason)
       : `Coding stopped before it finished. ${plainBlockReason(workflow.blockReason)}`,
       // Rewritten history can't be coded on again: a new task is the way on.
-      buttons: workflow.blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE ? [exits.close] : [exits.button("agentx_workflow_retry_implementation", "Retry coding"), exits.close] };
+      buttons: rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE ? [exits.close] : [exits.button("agentx_workflow_retry_implementation", "Retry coding"), exits.close] };
     case "VERIFY/RUNNING": return plain(`Running the selected checks${checksRunBefore(workflow) ? " again" : ""} on the current code. No code is being changed.`);
     case "VERIFY/BLOCKED": return withAutoFix(context, verifyBlocked(context, exits));
     case "REVIEW/WAITING": return plain(`${allPassed} Starting the code and security reviews.`);

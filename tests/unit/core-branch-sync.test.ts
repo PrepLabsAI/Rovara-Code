@@ -366,6 +366,13 @@ describe("every open pull request already holds the candidate (a merge of the ba
     expect(fixed.fixSource).toBeUndefined();
   });
 
+  it("still takes the owner's retry from a publication block stored before the rename, and still reads the task as valid", () => {
+    const stored = WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE.replace("Rovara", "AgentX");
+    expect(stored).not.toBe(WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE);
+    const blocked = holdWorkflowCandidateOnPullRequests(atPullRequest({ state: "BLOCKED", blockReason: stored }), at);
+    expect(blocked).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+  });
+
   it("is refused when any open pull request holds other code, when a merge of the base is marked, when none is open, or when the step is not a publication", () => {
     const other = { ...PULL_REQUEST, candidateDigest: "7".repeat(64) };
     expect(() => holdWorkflowCandidateOnPullRequests(atPullRequest({ pullRequests: [other] }), at)).toThrow(WorkflowTransitionError);

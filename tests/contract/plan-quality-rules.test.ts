@@ -601,6 +601,10 @@ describe("CHECK-QUOTING-1202: an inline script never carries a backslash before 
     expect(lint("node", ["-e", "/x/.test(1); // ok\nconsole.log(\\'hi\\')"])).toMatchObject([{ lint: "script-escaped-quote" }]);
     expect(lint("awk", ['/a/{print} {print \\"x\\"}', "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
     expect(lint("awk", ["{n = a / b; print \\\"x\\\"}", "README.md"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    // `++` and `--` end an operand, so the slash after them divides; a blank after `+` or `-` keeps the operator, so the slash after it still starts a regular expression.
+    expect(lint("node", ["-e", "let i=1; i++ / 2; console.log(\\'hi\\')"])).toMatchObject([{ lint: "script-escaped-quote" }]);
+    expect(lint("node", ["-e", 'console.log(1 + /\\"/.test("x"))'])).toEqual([]);
+    expect(lint("node", ["-e", 'console.log(1 - /"/.test("x"), \\\'hi\\\')'])).toMatchObject([{ lint: "script-escaped-quote" }]);
   });
 
   it("tells the planner what to write and the owner what is wrong", () => {
