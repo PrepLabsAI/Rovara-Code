@@ -124,6 +124,15 @@ const SOURCE_WORDS: Record<string, string> = { GATE: "", SEND_BACK: " (sent back
 const DEFAULT_REASONS: ReadonlySet<string> = new Set(["approved.", "rejected.", "changes requested."]);
 const sayReason = (reason: string): boolean => !DEFAULT_REASONS.has(reason.trim().toLowerCase());
 
+/** The first sentence of the fixed words Rovara records when it sends a task back or retries a step by itself ("Rovara retried the reviews by itself." comes first and the line already says it). */
+const AUTO_LEAD = /^Rovara (?:retried the (?:reviews|checks)|sent this back to coding) by itself\.\s*/u;
+/** The one-line reason of Rovara's own decision, so "Changes requested (Rovara retried a step)" says what was asked for (G1204-102): the first sentence of the reason it recorded (fixed words, never what a check's output said). Undefined when there is none. */
+function autoReasonWords(decision: WorkflowSnapshot["decisions"][number]): string | undefined {
+  if (decision.actorRole !== "AGENTX" || (decision.source !== "AUTO_FIX" && decision.source !== "AUTO_RETRY") || !sayReason(decision.reason)) return undefined;
+  const first = decision.reason.replace(AUTO_LEAD, "").trim().split(/(?<=[.!?])\s+/u)[0]?.trim();
+  return first === undefined || first === "" ? undefined : first;
+}
+
 /** One log entry as a timeline event. An approval is left out: the workflow's own decisions say it (once). */
 function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
   switch (entry.kind) {
@@ -145,7 +154,7 @@ async function mayReadMoney(deps: DeveloperTaskRouteDependencies, task: Develope
 export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number, revealMoney = false): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
   const decisions = (task.workflow?.decisions ?? []).map((decision): DeveloperTaskEvent => ({
-    at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" || !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
+    at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" ? (autoReasonWords(decision) === undefined ? "" : `: ${autoReasonWords(decision)}`) : !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
   }));
   // A task that started from the queue under a per-task limit lowered while it waited says so: the limit is never cut without a word.
   const lowered = (task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued;

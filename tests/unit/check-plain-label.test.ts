@@ -89,3 +89,25 @@ describe("plainCheckLabel", () => {
     expect(plainCheckLabel({ executable: "sh", args: ["-c", "grep -q x y", "sh", "x", "y"] })).toBeUndefined();
   });
 });
+
+// G1204-103: a fixed-string grep of one file reads as what it checks, not as the command.
+describe("plainCheckLabel of a fixed-string grep", () => {
+  it("names a whole-line grep by the file and the line, a plain fixed-string grep by the text", () => {
+    expect(plainCheckLabel({ executable: "grep", args: ["-qxF", "# sample-agent-py", "README.md"] })).toBe('README.md has the line "# sample-agent-py"');
+    expect(plainCheckLabel({ executable: "grep", args: ["-q", "-x", "-F", "--", "# sample-agent-py", "README.md"] })).toBe('README.md has the line "# sample-agent-py"');
+    expect(plainCheckLabel({ executable: "grep", args: ["-qF", "Beta check", "docs/a.md"] })).toBe('docs/a.md contains "Beta check"');
+    expect(plainCheckLabel({ executable: "grep", args: ["-F", "--", "-dash first", "a.md"] })).toBe('a.md contains "-dash first"');
+  });
+
+  it("keeps the command as the name for any grep it cannot say exactly", () => {
+    const unnamed = (args: string[]) => expect(plainCheckLabel({ executable: "grep", args }), args.join(" ")).toBeUndefined();
+    unnamed(["-q", "needle", "README.md"]); // a pattern, not a fixed string
+    unnamed(["-qxF", "a", "b.md", "c.md"]); // two files
+    unnamed(["-rqF", "a", "."]); // another option
+    unnamed(["-qF", "-v", "a", "b.md"]);
+    unnamed(["-qF", "-needle", "b.md"]); // a text that starts with a dash and no `--`
+    unnamed(["-qF", "", "b.md"]);
+    unnamed(["-qF", "two  spaces", "b.md"]); // the label would read differently from what grep gets
+    unnamed(["-qF", "a", "-b.md"]);
+  });
+});

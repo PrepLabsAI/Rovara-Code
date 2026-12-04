@@ -22,12 +22,33 @@ const quotedText = (text: string): string => cut(oneLine(text).replaceAll('"', "
 
 /**
  * The plain name of a check's command: `README.md contains "the text"` or `README.md does not contain "the text"` for a built-in file check (the text cut at `PLAIN_CHECK_LABEL_TEXT_MAX`, one line, double quotes shown as single),
- * `README.md ends with the line "the line"` for the awk last-line check the planner writes, and a sentence for a `git diff` against the task's base commit. Undefined for any other command.
+ * `README.md ends with the line "the line"` for the awk last-line check the planner writes, `README.md has the line "the line"` or `README.md contains "the text"` for a fixed-string `grep` of one file, and a sentence for a
+ * `git diff` against the task's base commit. Undefined for any other command.
  */
 export function plainCheckLabel(command: { executable: string; args: readonly string[] }): string | undefined {
   const builtin = builtinFileCheckOf(command);
   if (builtin !== undefined) return `${cut(oneLine(builtin.path), 80)} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} "${quotedText(builtin.text)}"`;
-  return awkLastLineLabel(command.executable, command.args) ?? gitBaseDiffLabel(command.executable, command.args);
+  return awkLastLineLabel(command.executable, command.args) ?? grepFixedLabel(command.executable, command.args) ?? gitBaseDiffLabel(command.executable, command.args);
+}
+
+/** A grep option group made only of `q` (quiet), `x` (whole line) and `F` (fixed string): the only options whose meaning the label can say exactly. */
+const GREP_FLAGS = /^-[qxF]+$/u;
+/**
+ * `README.md has the line "# title"` for `grep -qxF <text> <file>` and `README.md contains "text"` for `grep -qF <text> <file>`: a fixed string (`-F`, so no pattern) looked for in exactly one file, `--` allowed before the
+ * text. Any other grep (a pattern, another option, several files, a text that starts with `-` without `--`) keeps its own command as its name (G1204-103).
+ */
+function grepFixedLabel(executable: string, args: readonly string[]): string | undefined {
+  if (executable !== "grep") return undefined;
+  const flags: string[] = [];
+  let at = 0;
+  while (at < args.length && GREP_FLAGS.test(args[at]!)) flags.push(args[at++]!.slice(1));
+  if (args[at] === "--") at += 1;
+  const rest = args.slice(at);
+  const letters = flags.join("");
+  if (rest.length !== 2 || !letters.includes("F") || !isPlainText(rest[0]!) || rest[0] === "" || !isAwkFile(rest[1]!) || !isPlainText(rest[1]!)) return undefined;
+  // Without `--` a text that starts with a dash would have been read as an option, so it is only named when it does not.
+  if (rest[0]!.startsWith("-") && !args.includes("--")) return undefined;
+  return `${cut(rest[1]!, 80)} ${letters.includes("x") ? "has the line" : "contains"} "${quotedText(rest[0]!)}"`;
 }
 
 /** The awk program the planner is told to write to compare a file's last line with a text: the text has no quote and no backslash, so it reaches awk exactly as it reads here. */
