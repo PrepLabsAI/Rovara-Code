@@ -257,7 +257,9 @@ describe("the real GitHub client under the adapters", () => {
     const { cr } = model.reconcile({ sourceBranch: WORKING_BRANCH(1), targetBranch: "main", title: "Add a", draft: true });
     // GitHub still refusing the write-scoped token (an org policy, an App whose grant was narrowed): HTTP 200 with a FORBIDDEN error.
     const refusing: typeof fetch = async (input, init) => {
-      if (String(input) === "https://api.github.com/graphql" && /markPullRequestReadyForReview/u.test(String(init?.body))) {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (url === "https://api.github.com/graphql" && /markPullRequestReadyForReview/u.test(body)) {
         return new Response(JSON.stringify({ data: { markPullRequestReadyForReview: null }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }), { status: 200, headers: { "content-type": "application/json" } });
       }
       return api.fetch(input, init);
