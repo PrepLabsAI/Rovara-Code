@@ -264,13 +264,24 @@ function worktreeStateLints(commands: readonly SimpleCommand[]): PlanQualityLint
 }
 
 /**
+ * Whether a git word list (the subcommand first) holds a typed 40-character commit id. `git grep` is left out: its pattern is text searched for (a pinned dependency or action id in a file), not a revision.
+ */
+function typesCommitId(words: readonly string[]): boolean {
+  let at = 0;
+  while (at < words.length && words[at]!.startsWith("-")) at += GIT_OPTIONS_WITH_VALUE.has(words[at]!) ? 2 : 1;
+  return words[at] !== "grep" && words.some(hasShaLiteral);
+}
+
+/**
  * Whether a check types a 40-character commit id into a git command (as the command's own arguments, in a shell script's `git ...` command, or in the `git ...` text of a script a runner is given). The plan cannot know
- * the task's base commit, so a typed id is a guess; the check names the base with `$ROVARA_BASE_SHA` instead. A 40-character id in a command that is not git (a pinned dependency checked with grep) is not this.
+ * the task's base commit, so a typed id is a guess; the check names the base with `$ROVARA_BASE_SHA` instead. A 40-character id in a command that is not git (a pinned dependency checked with grep), or searched for with
+ * `git grep`, is not this.
  */
 function baseShaLiteralLints(commands: readonly SimpleCommand[]): PlanQualityLint[] {
   const typed = commands.some((item) =>
-    ((item.executable === "git" || item.executable.startsWith("git ")) && item.args.some(hasShaLiteral))
-    || item.args.some((arg) => [...arg.matchAll(SCRIPT_RUNNERS.has(item.executable) ? GIT_TEXT : GIT_SUBSTITUTION_TEXT)].some((match) => hasShaLiteral(match[1]!))));
+    (item.executable.startsWith("git ") && typesCommitId([item.executable.slice(4), ...item.args]))
+    || (item.executable === "git" && typesCommitId(item.args))
+    || item.args.some((arg) => [...arg.matchAll(SCRIPT_RUNNERS.has(item.executable) ? GIT_TEXT : GIT_SUBSTITUTION_TEXT)].some((match) => typesCommitId(match[1]!.split(/\s+/u).filter((word) => word !== "")))));
   return typed ? ["base-sha-literal"] : [];
 }
 

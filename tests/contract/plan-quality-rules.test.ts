@@ -522,6 +522,9 @@ describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which Agen
       lint("sh", ["-c", `git diff --name-only ${BASE_SHA} HEAD | wc -l | grep -qx 1`]),
       lint("awk", [`BEGIN{c=0; while(("git diff --name-only ${BASE_SHA} HEAD" | getline l)>0) c++; exit c==1?0:1}`]),
     ];
+    // The other ways a plan names a revision: ranges, parents, a path at a commit, a lookup.
+    for (const args of [["log", "--oneline", `${BASE_SHA}..`], ["log", `${BASE_SHA}..HEAD`], ["rev-parse", BASE_SHA], ["show", `${BASE_SHA}:README.md`], ["diff", `${BASE_SHA}^`, "HEAD"], ["diff", "--stat", `${BASE_SHA}~1`], ["merge-base", "--is-ancestor", BASE_SHA, "HEAD"], ["cat-file", "-e", BASE_SHA]]) flagged.push(lint("git", args));
+    flagged.push(lint("bash", ["-c", `set -e; git rev-parse ${BASE_SHA} && git diff --quiet ${BASE_SHA} HEAD`]));
     for (const findings of flagged) expect(findings).toMatchObject([{ lint: "base-sha-literal" }]);
     const [finding] = flagged[0]!;
     expect(finding?.plannerLine).toContain("$ROVARA_BASE_SHA");
@@ -537,6 +540,10 @@ describe("PLAN-CHECK-GITSTATUS: a check never reads the working tree, which Agen
     expect(lint("sh", ["-c", `test "$(git diff --name-only $ROVARA_BASE_SHA HEAD)" = README.md`])).toEqual([]);
     // A pinned dependency or action is a 40-character id too, and checking for it is not naming the base.
     expect(lint("grep", ["-q", `uses: actions/checkout@${BASE_SHA}`, ".github/workflows/ci.yml"])).toEqual([]);
+    // Searching for a pinned id with git grep is not naming the base, in a git check or in a script.
+    expect(lint("git", ["grep", "-q", BASE_SHA, "--", "package-lock.json"])).toEqual([]);
+    expect(lint("git", ["grep", "-q", `uses: actions/checkout@${BASE_SHA}`, "HEAD", "--", ".github"])).toEqual([]);
+    expect(lint("sh", ["-c", `git grep -q ${BASE_SHA} -- package-lock.json`])).toEqual([]);
     // Not a commit id: longer or shorter runs of hex digits.
     expect(lint("git", ["diff", "--name-only", `${BASE_SHA}0`, "HEAD"])).toEqual([]);
     expect(lint("git", ["diff", "--name-only", BASE_SHA.slice(0, 12), "HEAD"])).toEqual([]);

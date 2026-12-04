@@ -304,18 +304,23 @@ describe("a check names the task's base commit with a variable, never with a typ
     };
     const OTHER = "89abcdef0123456789abcdef0123456789abcdef";
     const bases = repositoryBasesOf("/work", [{ directory: "/work/api", baseCommitSha: BASE }, { directory: "/work/web", baseCommitSha: OTHER }, { directory: "/work/none" }]);
-    expect(bases).toEqual([{ path: "api", commit: BASE }, { path: "web", commit: OTHER }]);
+    expect(bases).toEqual([{ path: "api", commit: BASE }, { path: "web", commit: OTHER }, { path: "none", commit: undefined }]);
     const wrapped = withCheckBaseCommit(inner, bases);
     const command = (cwd: string) => ({ cwd, executable: "git", args: diffArgs(CHECK_BASE_SHA_PLACEHOLDER), timeoutSeconds: 60 });
     const signal = new AbortController().signal;
     await wrapped.runProjectCommand(command("api"), signal);
     await wrapped.runProjectCommand(command("web/src"), signal);
-    await wrapped.runProjectCommand(command("elsewhere"), signal);
+    // A command outside every repository of a workspace with several, and one in a repository whose base is unknown, are not run: left as written the variable would reach a shell as an empty word and the check could pass on nothing.
+    for (const cwd of ["elsewhere", "none/src"]) {
+      await expect(wrapped.runProjectCommand(command(cwd), signal), cwd).rejects.toMatchObject({ name: "CheckNotRunError", message: expect.stringContaining("could not find that commit") });
+      await expect(wrapped.runProjectCommand({ ...command(cwd), executable: "sh", args: ["-c", 'git diff --quiet "$ROVARA_BASE_SHA" HEAD'] }, signal), cwd).rejects.toMatchObject({ name: "CheckNotRunError" });
+    }
+    // A command that does not name the base still runs there.
+    await wrapped.runProjectCommand({ cwd: "elsewhere", executable: "true", args: [], timeoutSeconds: 60 }, signal);
     await wrapped.scopeRound!({ source: "none" }, signal, (scoped) => scoped.runProjectCommand(command("web"), signal) as never, () => 1_000);
     expect(seen.map((entry) => [entry.cwd, entry.args[2], (entry.env as Record<string, string> | undefined)?.[CHECK_BASE_SHA_VARIABLE]])).toEqual([
       ["api", BASE, BASE], ["web/src", OTHER, OTHER],
-      // A command outside every repository of a workspace with several gets no base: it fails on the unfilled variable, never on another repository's commit.
-      ["elsewhere", CHECK_BASE_SHA_PLACEHOLDER, undefined],
+      ["elsewhere", undefined, undefined],
       ["web", OTHER, OTHER],
     ]);
     // A member assigned to the runners after they were wrapped is still seen through the wrapper (the multi-repository supplier sets `reportRoot` that way), and a spread of the wrapper keeps every member.
@@ -328,6 +333,10 @@ describe("a check names the task's base commit with a variable, never with a typ
     // With no known base the runners are the very same object.
     expect(withCheckBaseCommit(inner, [])).toBe(inner);
     expect(baseCommitFor([{ path: "repo", commit: BASE }], ".")).toBe(BASE);
+    // A repository with no known base is never given another one's, even when it is the only one with a base.
+    expect(baseCommitFor([{ path: "api", commit: BASE }, { path: "none", commit: undefined }], "none")).toBeUndefined();
+    // A task whose only repository has no resolved base refuses the check too.
+    await expect(withCheckBaseCommit(inner, [{ path: ".", commit: undefined }]).runProjectCommand(command("."), signal)).rejects.toMatchObject({ name: "CheckNotRunError" });
   });
 
   it("a check round (the run on the change and the run on the original code alike) runs the plan's check with the base filled in, and reports it as the plan wrote it", async () => {
