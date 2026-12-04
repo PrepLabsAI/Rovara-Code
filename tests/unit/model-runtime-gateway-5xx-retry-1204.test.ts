@@ -1,5 +1,6 @@
 // G1204-87: one Bedrock 500 (the gateway's `provider_error` 502) failed a whole planning step. A gateway 5xx (500, 502, 503, 504) is now sent again, at most twice, after a short wait. A failed call has no output and uses nothing, so the
-// retry adds no spend; a 4xx, a budget stop, a refused key, a rate limit and a company's own Anthropic key (the one source the gateway books a 5xx on) are never sent again.
+// retry adds no spend; a 4xx, a budget stop, a refused key and a rate limit are never sent again.
+// RETRY-PARITY-1204: the rule is the SAME for every source: the gateway releases the hold of a 5xx on Rovara AI and on a company's own Anthropic, Bedrock, OpenAI or OpenRouter key alike (it once booked an own Anthropic key's 5xx at the hold, which is why #1873 left that key out).
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import { readFileSync } from "node:fs";
@@ -83,10 +84,12 @@ describe("nothing else is sent again", () => {
     expect(message.stopReason).toBe("error");
   });
 
-  it("a company's own Anthropic key is never sent a 5xx again (the gateway books that failure at the call's hold)", async () => {
-    const { message, calls } = await call([() => refused(502), ok], "company_key");
-    expect(calls()).toBe(1);
-    expect(message.stopReason).toBe("error");
+  it("a quote that names a source but carries no signed run price is one send, on any source (a retry never moves a call to another key)", async () => {
+    for (const pricing of [stated("company_key", "anthropic", false), stated("rovara_ai", "bedrock", false), stated("company_key", "anthropic", { sourceId: "source-2" })]) {
+      const { message, calls } = await call([() => refused(502), ok], pricing);
+      expect(calls()).toBe(1);
+      expect(message.stopReason).toBe("error");
+    }
   });
 
   it("a quote that is missing says nothing about who is billed, so an Anthropic model is one send (the exclusion fails closed)", async () => {
@@ -99,19 +102,31 @@ describe("nothing else is sent again", () => {
     ["a company's own OpenAI key", 2, stated("company_key", "openai")],
     ["a company's own OpenRouter key", 2, stated("company_key", "openrouter")],
     ["a company's own Bedrock connection", 2, stated("company_key", "bedrock")],
-    // An endpoint is quoted under its catalog model's provider: one quoted "anthropic" cannot be told apart from an own Anthropic key.
-    ["a company key quoted under \"anthropic\" (an own or install Anthropic key, or an endpoint that stands for one)", 1, stated("company_key", "anthropic")],
-    ["a company key of a provider the rule does not know", 1, stated("company_key", "gemini")],
+    // RETRY-PARITY-1204: an own Anthropic key (or an endpoint quoted under it) is retried like every other source: the gateway releases its 5xx hold.
+    ["a company's own Anthropic key (or an endpoint quoted under it)", 2, stated("company_key", "anthropic")],
+    ["a company key of another provider", 2, stated("company_key", "gemini")],
     // Only a signed run price pins every call to the quoted source; without one a saved fallback could put the call on the company's own Anthropic key.
     ["Rovara AI with no signed run price", 1, stated("rovara_ai", "bedrock", false)],
     ["an OpenAI key with no signed run price", 1, stated("company_key", "openai", false)],
     ["Rovara AI with a run price for another source", 1, stated("rovara_ai", "bedrock", { sourceId: "source-2" })],
     ["an OpenAI key with a run price for another provider", 1, stated("company_key", "openai", { provider: "anthropic" })],
     ["a quote with no source id", 1, { rateQuote: { source: { kind: "rovara_ai", provider: "bedrock" } }, runPrice: { sourceId: "source-1", provider: "bedrock" } }],
-  ] as Array<[string, number, Stated]>)("who pays decides, not the model's name: %s gets %i send(s) for a 5xx then an answer", async (_name, sends, pricing) => {
+  ] as Array<[string, number, Stated]>)("the source is read from the quote and its run price, not the model's name: %s gets %i send(s) for a 5xx then an answer", async (_name, sends, pricing) => {
     const { message, calls } = await call([() => refused(502), ok], pricing);
     expect(calls()).toBe(sends);
     expect(message.stopReason).toBe(sends === 2 ? "stop" : "error");
+  });
+
+  it("an own Anthropic key: an error AFTER usage was reported (the answer began) is one send, and its partial text reaches the caller once", async () => {
+    const broken = () => new Response(sse([
+      { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "par" } },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+      { type: "error", error: { type: "api_error", message: "Internal server error" } },
+    ]), { headers: { "Content-Type": "text/event-stream" } });
+    const { calls } = await call([broken, ok], stated("company_key", "anthropic"));
+    expect(calls()).toBe(1);
   });
 
   it("an answer that began and then broke is not sent again, and its partial text reaches the caller once", async () => {
@@ -145,6 +160,80 @@ describe("a call stopped during the wait is not sent again", () => {
       expect(mints()).toBe(mintsAtStop);
     } finally {
       GATEWAY_5XX_RETRY.delaysMs = [0, 0];
+    }
+  });
+});
+
+// RETRY-PARITY-1204: one rule for every source. The same replies, on each of the five sources a run can be billed on, give the same sends.
+describe("the retry rule is the same for every source", () => {
+  beforeAll(() => { GATEWAY_5XX_RETRY.delaysMs = [0, 0]; });
+  const SOURCES_UNDER_TEST: Array<[string, Stated]> = [
+    ["Rovara AI", stated("rovara_ai", "bedrock")],
+    ["a company's own Anthropic key", stated("company_key", "anthropic")],
+    ["a company's own OpenAI key", stated("company_key", "openai")],
+    ["a company's own OpenRouter key", stated("company_key", "openrouter")],
+    ["a company's own Bedrock connection", stated("company_key", "bedrock")],
+  ];
+  const began = () => new Response(sse([
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "par" } },
+    { type: "error", error: { type: "api_error", message: "Internal server error" } },
+  ]), { headers: { "Content-Type": "text/event-stream" } });
+  // reply script, how many sends, and how it ends
+  const TABLE: Array<[string, Array<() => Response>, number, string]> = [
+    ["a 502 then an answer", [() => refused(502), ok], 2, "stop"],
+    ["a 503 then a 500 then an answer", [() => refused(503), () => refused(500), ok], 3, "stop"],
+    ["a 504 that never clears", [() => refused(504)], 3, "error"],
+    ["a 429", [() => refused(429), ok], 1, "error"],
+    ["a 422 (a spend limit or a refused request)", [() => refused(422), ok], 1, "error"],
+    ["a 403 (a refused key)", [() => refused(403), ok], 1, "error"],
+    ["an answer that began and then broke", [began, ok], 1, "error"],
+  ];
+
+  it.each(SOURCES_UNDER_TEST)("%s: the sends and the ending are the table's", async (_name, pricing) => {
+    for (const [name, replies, sends, ending] of TABLE) {
+      const { message, calls } = await call(replies, pricing);
+      expect(calls(), name).toBe(sends);
+      expect(message.stopReason, name).toBe(ending);
+    }
+  });
+
+  it("every source gives the same sends for every row of the table (nothing is special-cased)", async () => {
+    const seen = new Set<string>();
+    for (const [, pricing] of SOURCES_UNDER_TEST) {
+      const row: number[] = [];
+      for (const [, replies] of TABLE) row.push((await call(replies, pricing)).calls());
+      seen.add(JSON.stringify(row));
+    }
+    expect([...seen]).toHaveLength(1);
+  });
+
+  it.each(SOURCES_UNDER_TEST)("%s: a call the caller stopped is not sent again, and a stop during the wait opens nothing more", async (_name, pricing) => {
+    const stopped = new AbortController();
+    stopped.abort();
+    expect((await call([() => refused(502), ok], pricing, stopped.signal)).calls()).toBeLessThanOrEqual(1);
+    GATEWAY_5XX_RETRY.delaysMs = [10_000, 10_000];
+    try {
+      const controller = new AbortController();
+      const started = Date.now();
+      setTimeout(() => controller.abort(), 100);
+      const { message, calls } = await call([() => refused(502), ok], pricing, controller.signal);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(calls()).toBe(1);
+      expect(message.stopReason).toBe("aborted");
+    } finally {
+      GATEWAY_5XX_RETRY.delaysMs = [0, 0];
+    }
+  });
+
+  it("a retry never moves the call to another key or source: every send uses the run's one quote and run price (a missing or different grant is one send, on every source)", async () => {
+    for (const [name, pricing] of SOURCES_UNDER_TEST) {
+      const source = (pricing as { rateQuote: { source: { kind: string; provider: string } } }).rateQuote.source;
+      for (const grant of [false, { sourceId: "another-source" }, { provider: "another-provider" }] as const) {
+        const { calls } = await call([() => refused(502), ok], stated(source.kind, source.provider, grant));
+        expect(calls(), `${name} ${JSON.stringify(grant)}`).toBe(1);
+      }
     }
   });
 });

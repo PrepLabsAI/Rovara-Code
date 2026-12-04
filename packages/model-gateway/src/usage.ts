@@ -18,6 +18,8 @@ export class UsageCollector {
   #started = false;
   #output = false;
   #stopped = false;
+  /** The provider's own `error` event came (an Anthropic stream that fails after it began). It ends the stream; it is not corruption, so usage read BEFORE it stays readable through `reported()`. */
+  #errored = false;
   #usage: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   #actualInput: number | undefined;
   #events = 0; #outputBytes = 0;
@@ -70,15 +72,22 @@ export class UsageCollector {
     else { const d = record(event.delta); this.#outputBytes += Math.max(1, bytes(d?.text) + bytes(d?.partial_json) + bytes(d?.thinking)); }
   }
   /** Start zero can be adapter-synthetic. Only positive provider input evidence survives a cut-off. */
-  actualInputTokens(): number | undefined { return this.#failed ? undefined : this.#actualInput; }
+  actualInputTokens(): number | undefined { return this.#failed || this.#errored ? undefined : this.#actualInput; }
+  /** The two events that carry usage: the start (input counts) and the delta (the cumulative output counts, the final usage). */
+  #usageEvent(event: Record<string, unknown>): void {
+    const start = event.type === "message_start";
+    if (start ? this.#started : !this.#started) this.#failed = true;
+    this.#events++;
+    if (start) { this.#started = true; this.#merge(record(event.message)?.usage, true); } else { this.#output = true; this.#merge(event.usage, false); }
+  }
   #frame(): void {
     if (this.#data.length === 0) return;
     try {
       const event = record(JSON.parse(this.#data.join("\n")) as unknown);
-      if (event === undefined || typeof event.type !== "string" || this.#stopped) this.#failed = true;
+      if (event === undefined || typeof event.type !== "string" || this.#stopped || this.#errored) this.#failed = true;
+      else if (event.type === "error") this.#errored = true;
       else if (event.type === "content_block_start" || event.type === "content_block_delta") { this.#events++; this.#content(event); }
-      else if (event.type === "message_start") { if (this.#started) this.#failed = true; this.#started = true; this.#events++; this.#merge(record(event.message)?.usage, true); }
-      else if (event.type === "message_delta") { if (!this.#started) this.#failed = true; this.#output = true; this.#events++; this.#merge(event.usage, false); }
+      else if (event.type === "message_start" || event.type === "message_delta") this.#usageEvent(event);
       else if (event.type === "message_stop") this.#stopped = true;
       else if (!["content_block_stop", "ping"].includes(event.type)) this.#failed = true;
       else this.#events++;
@@ -88,9 +97,17 @@ export class UsageCollector {
   whole(value: unknown): void {
     const usage = record(value)?.usage; this.#merge(usage, true); this.#merge(usage, false); this.#started = true; this.#output = true; this.#stopped = true;
   }
+  /**
+   * The usage the provider REPORTED as final, for a call that failed after it was reported (RETRY-PARITY-1204): a `message_start` and then a `message_delta` (Anthropic's cumulative final counts), read cleanly, whether or not `message_stop`
+   * followed (the provider's own `error` event, or a connection that broke, after that point does not matter). Undefined before the final usage event: the output is then unknowable (hidden reasoning is never streamed), so a failure before it is
+   * not counted from the start event alone. Read-only: it never changes what `finish()` answers.
+   */
+  reported(): TokenUsage | undefined {
+    return !this.#failed && this.#started && this.#output ? { ...this.#usage } : undefined;
+  }
   finish(): TokenUsage | undefined {
     try { this.#pending += this.#decoder.decode(); } catch { this.#failed = true; }
-    const complete = !this.#failed && this.#pending.trim() === "" && this.#data.length === 0 && this.#started && this.#output && this.#stopped;
+    const complete = !this.#failed && !this.#errored && this.#pending.trim() === "" && this.#data.length === 0 && this.#started && this.#output && this.#stopped;
     this.#pending = ""; this.#data = [];
     return complete ? { ...this.#usage } : undefined;
   }

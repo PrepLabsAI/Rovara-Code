@@ -373,7 +373,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
       compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog, isGatewayChatModel(route)),
     }],
-    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy), serverFaultFree: () => isServerFaultFree(proxy) }, guard),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy), pinnedToSource: () => isPinnedToQuotedSource(proxy) }, guard),
   });
   try { await runtime.setRuntimeApiKey(ROUTE_PROVIDER, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -424,23 +424,17 @@ async function isCompanyKeySource(proxy: ModelProxyOptions): Promise<boolean> {
 }
 
 /**
- * The company-key providers whose 5xx the gateway settles at zero (an error answer carries no output): a company's own Bedrock connection, OpenAI key or OpenRouter key. An own Anthropic key (company or install) is booked at the call's hold,
- * and a company endpoint is quoted under its catalog model's provider, so one quoted "anthropic" cannot be told apart from that key: neither is here.
+ * Whether this run's calls are pinned to ONE source, read from what pays for the run (the quote's source), never from the model's name. The gateway settles a 5xx at zero on EVERY source (Rovara AI, a company's own Anthropic, Bedrock, OpenAI or
+ * OpenRouter key, an endpoint: RETRY-PARITY-1204), so who pays no longer decides whether a send is safe. What still decides is the signed run price: only a run price for the same source and provider pins every call to the quoted source (the gateway
+ * refuses a call admitted on any other, `runPriceDenial`); without one a company's saved fallback could put a send on another key or source. A quote or run price that is missing, partial or does not match is not a yes (see `transientGatewayFault`).
  */
-const SERVER_FAULT_FREE_COMPANY_PROVIDERS: readonly string[] = Object.freeze(["bedrock", "openai", "openrouter"]);
-
-/**
- * Whether the gateway settles a 5xx of THIS run's calls at zero, read from what pays for the run (the quote's source), never from the model's name: Rovara AI, or a company key of a provider in SERVER_FAULT_FREE_COMPANY_PROVIDERS. A yes also
- * needs the signed run price for that same source and provider: only a run price pins every call to the quoted source (the gateway refuses a call admitted on any other, `runPriceDenial`); without one a company's saved fallback could put a
- * call on its own Anthropic key. A quote or run price that is missing, partial or unreadable is not a yes (see `transientGatewayFault`).
- */
-async function isServerFaultFree(proxy: ModelProxyOptions): Promise<boolean> {
+async function isPinnedToQuotedSource(proxy: ModelProxyOptions): Promise<boolean> {
   try {
     const stated = await proxy.gatewayPricing?.();
     const source = stated?.rateQuote?.source;
     const grant = stated?.runPrice;
     if (source === undefined || grant === undefined || typeof source.id !== "string" || grant.sourceId !== source.id || typeof source.provider !== "string" || grant.provider !== source.provider) return false;
-    return source.kind === "rovara_ai" || (source.kind === "company_key" && SERVER_FAULT_FREE_COMPANY_PROVIDERS.includes(source.provider));
+    return source.kind === "rovara_ai" || source.kind === "company_key";
   } catch { return false; }
 }
 
@@ -483,14 +477,14 @@ const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 5
 
 /**
  * Whether a failed call is a transient gateway fault to send again. Only an answer with one of `TRANSIENT_GATEWAY_STATUSES`, on the hosted gateway route (not a ChatGPT plan, not a direct provider key), before any of the answer began.
- * COST: a call that failed with a 5xx has no output and nothing was used, so a second send adds no spend. The gateway settles it at zero on Rovara AI (`rovaraProviderFailure`, model-gateway/rovara-ai-call.ts), on a company's own Bedrock
- * connection, on its OpenAI or OpenRouter key and on its own endpoint (`providerFailure` in model-gateway/server.ts). The exception is an OWN Anthropic key (a company's, or an install's), whose 5xx the gateway books at the call's hold
- * (`base.providerFailure` in server.ts), so a retry there could add a charge: it is never sent again. Who pays is read from the run's quote and run price (`isServerFaultFree`), never from the model's name (any model can be quoted on an
- * Anthropic key), and it fails closed: a quote or run price that is missing or does not match is one send.
+ * COST: a call that failed with a 5xx has no output and nothing was used, so a second send adds no spend. The gateway releases the hold of a 5xx on EVERY source alike: Rovara AI (`rovaraProviderFailure`, model-gateway/rovara-ai-call.ts), a
+ * company's own Bedrock connection, OpenAI key, OpenRouter key, endpoint and own Anthropic key (`providerFailure` in model-gateway/server.ts; the own Anthropic key was the one source that booked its hold before RETRY-PARITY-1204). So the rule is
+ * the same for every source; the only source check left is that the run is pinned to the one source its quote names (`isPinnedToQuotedSource`), so a retry never moves the call to another key or source, and it fails closed: a quote or run price
+ * that is missing or does not match is one send. A failure AFTER any token or tool call came (`began`) is never sent again: its reported usage is counted once by the gateway.
  */
-async function transientGatewayFault(input: { routed: { serverFaultFree?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean }): Promise<boolean> {
+async function transientGatewayFault(input: { routed: { pinnedToSource?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean }): Promise<boolean> {
   if (input.routed === undefined || input.plan || input.began || input.status === undefined || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
-  return await input.routed.serverFaultFree?.() === true;
+  return await input.routed.pinnedToSource?.() === true;
 }
 
 /** Waits `ms` or until the caller stops the call, whichever is first. */
@@ -547,7 +541,7 @@ function markOutputCapped(message: AssistantMessage, cap: CallOutputCap | undefi
 }
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
-  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean>; /** Whether the gateway settles a 5xx of this run at zero (see isServerFaultFree). */ serverFaultFree?: () => Promise<boolean> },
+  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean>; /** Whether the gateway settles a 5xx of this run at zero (see isPinnedToQuotedSource). */ pinnedToSource?: () => Promise<boolean> },
   /** LIMIT-001: the task limit, checked before every call (call-limit.ts); only a proxied runtime has one. */ guard?: CallLimitGuard) {
   model = { ...model };
   const output = createAssistantMessageEventStream();

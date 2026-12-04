@@ -329,7 +329,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
             // Any other 400, 404 (unknown model) or 422 is rejected before any generation (as on the product route): nothing was spent.
             if (status === 400 || status === 404 || status === 422) return { charged: false, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
           }
-          // Otherwise the agent route's rule: 429/529 explicit rejections are free, the rest keep the hold.
+          // Otherwise (this route is never sent again, so nothing is counted twice): 429/529 explicit rejections are free, the rest keep the hold. The agent route also frees every 5xx (RETRY-PARITY-1204); this route keeps its own rule.
           return { charged: !(status === 429 || status === 529), refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
         },
         ...(provider === "vertex" ? { alsoPricedAs: (model: string) => [{ provider: "vertex", model }, { provider: "vertex", model: `vertex_ai/${model}` }] } : {}),
