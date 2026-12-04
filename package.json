@@ -13,6 +13,7 @@
   "scripts": {
     "gateway:image": "tsx scripts/model-gateway-image.ts",
     "gateway-client:pack": "tsx scripts/gateway-client-pack.ts",
+    "contracts:pack": "tsx scripts/contracts-pack.ts",
     "gateway-client:version": "tsx scripts/gateway-client-version.ts",
     "gateway:release": "tsx scripts/model-gateway-release/cli.ts",
     "build": "tsc -b",
