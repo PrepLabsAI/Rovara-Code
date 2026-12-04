@@ -7,6 +7,7 @@ import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../../core/build-step/plan-input.js";
 import { waitingDocumentDigest } from "../../core/decisions/workflow-subject.js";
 import type { TaskView } from "../../core/task-flow/reads.js";
+import { queueStoppedWithoutAmounts } from "../../core/task-flow/task-queue-read.js";
 import { withoutDesignReviewMoney } from "../../core/task-flow/money-view.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 
@@ -35,6 +36,14 @@ export function queueForReader(queue: TaskView["queue"], readerIsStarter: boolea
 export const readsOwnQueue = (task: Pick<TaskRecord, "developerId" | "provider">, principal: { personId: string; provider: string }): boolean =>
   task.developerId === principal.personId && task.provider === principal.provider;
 
+/** The queue words that carry money: the stop reason (the limit and the estimate in dollars) without its amounts, and the lowered limit only for a reader who may see the task's money (as `money` and `runEstimate`). */
+function queueMoneyFields(view: TaskView, revealMoney: boolean): { queueStopped?: string; limitLoweredWhileQueued?: TaskView["limitLoweredWhileQueued"] } {
+  return {
+    ...(view.queueStopped === undefined ? {} : { queueStopped: revealMoney ? view.queueStopped : queueStoppedWithoutAmounts(view.queueStopped) }),
+    ...(!revealMoney || view.limitLoweredWhileQueued === undefined ? {} : { limitLoweredWhileQueued: view.limitLoweredWhileQueued }),
+  };
+}
+
 export async function developerTaskView(task: TaskRecord, view: TaskView, blobs: ObjectStorage, secondReview?: SecondReviewViewPart, money?: TaskMoneyV1, revealMoney = false, readerIsStarter = false): Promise<Record<string, unknown>> {
   const workflow = task.workflow;
   let planContent: string | undefined;
@@ -51,7 +60,8 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
     ...(view.closing ? { closing: true } : {}),
-    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart, queueStopped: view.queueStopped, limitLoweredWhileQueued: view.limitLoweredWhileQueued, // undefined drops out below
+    queue: queueForReader(view.queue, readerIsStarter), queuedStart: view.queuedStart,
+    ...queueMoneyFields(view, revealMoney),
     createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),
     ...(view.failure === undefined ? {} : { failure: view.failure }),

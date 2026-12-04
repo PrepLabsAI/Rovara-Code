@@ -31,6 +31,7 @@ import type { ArtifactReader } from "../core/task-flow/deps.js";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import type { QueueRecordFields } from "../core/task-flow/records.js";
 import { limitLoweredWords } from "../core/task-flow/task-queue.js";
+import { limitLoweredPlainWords } from "../core/task-flow/task-queue-read.js";
 import { readTaskLog } from "../core/task-log/store.js";
 import { coreTaskRuleOf } from "../core-host/task-rule-paths.js";
 
@@ -135,15 +136,20 @@ function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
   }
 }
 
+/** Whether the reader may see this task's money (the rule the task view uses); a deployment with no such rule, or a rule that cannot answer, reads as no. */
+async function mayReadMoney(deps: DeveloperTaskRouteDependencies, task: DeveloperTaskRecord): Promise<boolean> {
+  return deps.taskMoneyVisible === undefined ? false : deps.taskMoneyVisible(task).catch(() => false);
+}
+
 /** The core task's timeline: its log and its workflow's decisions, the newest `limit`, oldest first. A log that cannot be read leaves only the decisions (never an error for a read). */
-export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number): Promise<DeveloperTaskEvent[]> {
+export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number, revealMoney = false): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
   const decisions = (task.workflow?.decisions ?? []).map((decision): DeveloperTaskEvent => ({
     at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" || !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
   }));
   // A task that started from the queue under a per-task limit lowered while it waited says so: the limit is never cut without a word.
   const lowered = (task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued;
-  const limitLine: DeveloperTaskEvent[] = lowered === undefined ? [] : [{ at: lowered.at, kind: "status", text: line(limitLoweredWords(lowered.limitMicros)) }];
+  const limitLine: DeveloperTaskEvent[] = lowered === undefined ? [] : [{ at: lowered.at, kind: "status", text: line(revealMoney ? limitLoweredWords(lowered.limitMicros) : limitLoweredPlainWords) }];
   const events = [...logged.flatMap((entry) => logEvent(entry) ?? []), ...decisions, ...limitLine].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
   // Oldest first; the newest `limit` of them.
   events.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
@@ -254,7 +260,8 @@ export function createCoreTaskRuleRoutes(depsFor: (person: { developerId: string
       if (document !== undefined) return document;
       // Readers and the timeline: the one read rule says who may (the task's own person, or a reader it is shared with who is still a project member; anyone else reads no such task, in the old owner check's words).
       const decision = await input.authorize(rest === "events" ? "events" : "share");
-      if (rest === "events") return json({ events: await coreTimeline(input.store, input.companyId, task, whole(url.searchParams.get("limit"), DEVELOPER_EVENTS_DEFAULT, 1, DEVELOPER_EVENTS_MAX, "limit")) });
+      // The timeline's lowered-limit line carries dollar amounts: only a reader who may see the task's money gets them (`taskMoneyVisible`, the rule the task view uses; unknown reads as no).
+      if (rest === "events") return json({ events: await coreTimeline(input.store, input.companyId, task, whole(url.searchParams.get("limit"), DEVELOPER_EVENTS_DEFAULT, 1, DEVELOPER_EVENTS_MAX, "limit"), await mayReadMoney(deps, task)) });
       if (!mayNameReaders(decision.mode)) throw agentXError("FORBIDDEN", "only the task's owner can share it");
       if (rest === "readers") return json(await listTaskReaders(deps, task));
       const developerId = safeDecode(rest.slice("readers/".length));
