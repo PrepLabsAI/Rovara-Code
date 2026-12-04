@@ -37,6 +37,8 @@ export async function* queuedPeoplePages(deps: Pick<TaskFlowDeps, "store" | "com
   do {
     const page = await listQueuedPeople(deps, cursor);
     if (page.people.length > 0) yield page.people;
+    // A store that hands back the cursor it was given would never end the walk: stop there (the next sweep starts again from the first page).
+    if (page.cursor !== undefined && page.cursor === cursor) return;
     cursor = page.cursor;
   } while (cursor !== undefined);
 }

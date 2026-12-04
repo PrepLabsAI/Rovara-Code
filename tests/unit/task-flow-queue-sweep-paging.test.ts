@@ -55,6 +55,18 @@ describe("the sweep reaches every person who has a line, however many there are"
     expect(await isWaiting(h, waiting[6]!)).toBe(true);
   }, 120_000);
 
+  it("a store that hands back the same cursor ends the walk after that page instead of looping", async () => {
+    const { h } = await crowd(3);
+    const query = h.deps.store.query.bind(h.deps.store);
+    let calls = 0;
+    // Every answer is the first page again with the cursor "same", whatever cursor it was asked with.
+    const stuck = { companyId: h.deps.companyId, store: { query: async (request: Parameters<typeof query>[0]) => { calls += 1; return { ...(await query({ ...request, cursor: undefined })), cursor: "same" }; } } as unknown as typeof h.deps.store };
+    const pages: string[][] = [];
+    for await (const page of queuedPeoplePages(stuck)) { pages.push(page); if (pages.length > 5) break; }
+    expect(calls).toBe(2);
+    expect(pages.length).toBe(2);
+  });
+
   it("a page holds at most 200 markers and hands on a cursor; the last page has none", async () => {
     const { h } = await crowd(201);
     const first = await listQueuedPeople(h.deps);
