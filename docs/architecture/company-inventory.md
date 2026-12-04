@@ -1,4 +1,4 @@
-483 record kinds: 156 company-scoped, 19 install-wide, 308 needs-company. 260 routes: 115 company-scoped, 8 install-wide, 137 needs-company.
+484 record kinds: 157 company-scoped, 19 install-wide, 308 needs-company. 260 routes: 115 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -374,6 +374,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:PROJECT_MODEL_SELECTION | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:PROJECT_OWNERSHIP_TAKEOVER | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:PROJECT_PLAYBOOK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:PROJECT_RULES | company-scoped | State table | no | - | PER-REPO-RULES (core/playbook/app-rules.ts): one row per project holding the rules kept in the app, in the partition companyScoped(company, PROJECTRULES#<project>), built from the caller's company; every read checks the row's company and project, and a row that does not read strictly is unreadable, never half-read. |
 | record | entity:PROJECT_SETUP_APPROVAL | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:PROJECT_SETUP_EVIDENCE_UPLOAD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:PROJECT_SETUP_EXECUTION | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
