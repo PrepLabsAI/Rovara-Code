@@ -312,7 +312,8 @@ describe("a check names the task's base commit with a variable, never with a typ
     await wrapped.runProjectCommand(command("web/src"), signal);
     // A command outside every repository of a workspace with several, and one in a repository whose base is unknown, are not run: left as written the variable would reach a shell as an empty word and the check could pass on nothing.
     for (const cwd of ["elsewhere", "none/src"]) {
-      await expect(wrapped.runProjectCommand(command(cwd), signal), cwd).rejects.toMatchObject({ name: "CheckNotRunError", message: expect.stringContaining("could not find that commit") });
+      await expect(wrapped.runProjectCommand(command(cwd), signal), cwd).rejects.toMatchObject({ name: "CheckNotRunError" });
+      await expect(wrapped.runProjectCommand(command(cwd), signal), cwd).rejects.toThrow("could not find that commit");
       await expect(wrapped.runProjectCommand({ ...command(cwd), executable: "sh", args: ["-c", 'git diff --quiet "$ROVARA_BASE_SHA" HEAD'] }, signal), cwd).rejects.toMatchObject({ name: "CheckNotRunError" });
     }
     // A command that does not name the base still runs there.
