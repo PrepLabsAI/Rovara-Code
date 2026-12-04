@@ -105,6 +105,49 @@ describe("withCorrectedRanges", () => {
   });
 });
 
+describe("withCorrectedRanges in a json fence", () => {
+  it("writes the corrected ranges into the json fence the plan was read from, keeping its label", async () => {
+    const plan = cite({ startLine: 221, endLine: 236, anchor: "## License" });
+    const answer = planAnswer(plan).replace(`\`\`\`${PLAN_DOCUMENT_INFO_STRING}`, "```json");
+    const corrected = (await check(plan)).plan;
+    const next = withCorrectedRanges(answer, corrected);
+    expect(next).not.toBe(answer);
+    expect(next).toContain("```json\n");
+    expect(next).toContain('"startLine": 256');
+  });
+});
+
+describe("withCorrectedRanges with several fences", () => {
+  const fenced = (label: string, value: unknown) => `\`\`\`${label}\n${JSON.stringify(value, null, 2)}\n\`\`\`\n`;
+  const snippet = { name: "app", scripts: { test: "vitest" } };
+
+  it("edits only the json fence the plan was read from and leaves an example fence after it untouched", async () => {
+    const plan = cite({ startLine: 221, endLine: 236, anchor: "## License" });
+    const answer = `Notes.\n${fenced("json", snippet)}\nThe plan:\n${fenced("json", plan)}\nExample:\n${fenced("json", snippet)}`;
+    const corrected = (await check(plan)).plan;
+    const next = withCorrectedRanges(answer, corrected);
+    expect(next.startsWith(`Notes.\n${fenced("json", snippet)}\nThe plan:\n`)).toBe(true);
+    expect(next.endsWith(`\nExample:\n${fenced("json", snippet)}`)).toBe(true);
+    expect(next).toContain('"startLine": 256');
+    expect(next.split('"startLine"')).toHaveLength(2);
+  });
+
+  it("edits the agentx-plan fence, not a json fence, when both are there", async () => {
+    const plan = cite({ startLine: 221, endLine: 236, anchor: "## License" });
+    const other = cite({ startLine: 5, endLine: 6, anchor: "## License" });
+    const answer = `${fenced("json", other)}\n${fenced(PLAN_DOCUMENT_INFO_STRING, plan)}`;
+    const next = withCorrectedRanges(answer, (await check(plan)).plan);
+    expect(next.startsWith(`${fenced("json", other)}\n`)).toBe(true);
+    expect(next).toContain('"startLine": 256');
+  });
+
+  it("changes nothing when the only json fence is not a plan", async () => {
+    const plan = cite({ startLine: 221, endLine: 236, anchor: "## License" });
+    const answer = `Here:\n${fenced("json", snippet)}`;
+    expect(withCorrectedRanges(answer, (await check(plan)).plan)).toBe(answer);
+  });
+});
+
 describe("citedFileReader", () => {
   async function workspace() {
     const root = await mkdtemp(join(tmpdir(), "agentx-citations-"));

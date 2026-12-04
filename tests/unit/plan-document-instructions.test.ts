@@ -6,6 +6,13 @@ import { planDocument } from "../support/plan-documents.js";
 import type { FeatureE2EPlanningContext } from "../../packages/broker/src/e2e/feature-plan-planning-context.js";
 
 describe("planDocumentInstructions", () => {
+  it("shows the shape in an agentx-plan fence and names the literal opening line, never a ts fence", () => {
+    const text = planDocumentInstructions({ kind: "plan", path: "FULL" });
+    expect(text).toContain("its opening line is exactly ```agentx-plan (three backticks, then agentx-plan, never json)");
+    expect(text).toContain("\n\n```agentx-plan\n");
+    expect(text).not.toContain("```ts");
+  });
+
 
   it("shows a quote of an earlier step's comment as 'an earlier comment' (its ref means another comment now), and keeps one credited by comment ID", () => {
     const id = "6e0f4b0a-7c1d-4f7e-9a52-0c3f1f3b2a10";
