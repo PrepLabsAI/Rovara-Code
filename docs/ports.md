@@ -510,7 +510,10 @@ review, item. A caller reads an adapter's `capabilities` and never branches on i
   a write for a read; every request refuses redirects and has a timeout, and a redirect is never followed to another host; GitHub's rate limit is the neutral error; an unsafe branch or
   path never reaches an address. The suite found five Cloud requests (create, update and read of a pull request, a commit tree, the open-pull-request lookup) with no redirect refusal
   and no timeout; `client.ts` now has both there (marked `L7a`; the suite fails with any one of the five removed), and Cloud should take the same fix. It also pins the exact
-  permission set each method may mint a token with, so a widened scope (not only a write) fails, and fails when a method never reaches the repository (a path it cannot see).
+  permission set each method may mint a token with, so a widened scope (not only a write) fails, and fails when a method never reaches the repository (a path it cannot see). Taking a draft pull request out of draft
+  (GraphQL `markPullRequestReadyForReview`) is pinned at `contents: write` and `pull_requests: write`: GitHub answers FORBIDDEN to that mutation when an installation token has `pull_requests: write`
+  without `contents: write`, and the fake GitHub does the same, so a token that goes back to `contents: read` fails the suite. The hold the person sees then says that Rovara's GitHub app did not have the access it needed
+  and that the pull request can be marked ready on GitHub (`refusalDetailOf`).
 - **The merge core calls the routing.** `core/merge/` (lane L7a) reaches a repository through `registryRepositoryResolver(registry, ...)`, which picks the code host by the
   repository record's `host.kind` (`codeHostForRecord`). The task flow's other calls to `github-app.ts` move in their own lanes.
 - **Untrusted text** from a code host or tracker (comments, logs, item bodies) is data: it reaches a model only inside a labelled block, and

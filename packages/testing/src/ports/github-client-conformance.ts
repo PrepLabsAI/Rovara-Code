@@ -187,7 +187,7 @@ function operations(): Operation[] {
     op("listPullRequestFiles", true, ["contents:read,pull_requests:read"], (w, f, s) => w.client.listPullRequestFiles(w.repositoryUrl, f.number, { page: 1 }, s)),
     op("getPullRequestFeedback", true, ["contents:read,issues:read,pull_requests:read"], (w, f, s) => w.client.getPullRequestFeedback(w.repositoryUrl, f.number, s)),
     op("replyToReviewThread", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.replyToReviewThread(w.repositoryUrl, f.number, f.commentId, "Fixed in the latest push.", s, budget())),
-    op("markPullRequestReady", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.markPullRequestReady(w.repositoryUrl, f.number, s, budget())),
+    op("markPullRequestReady", false, ["contents:write,pull_requests:write"], (w, f, s) => w.client.markPullRequestReady(w.repositoryUrl, f.number, s, budget())),
     op("requestReviewers", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.requestReviewers(w.repositoryUrl, f.number, ["priya"], s, budget())),
     op("mergePullRequest", false, ["contents:write,pull_requests:write"], (w, f, s) => w.client.mergePullRequest(w.repositoryUrl, f.number, { sha: f.headSha, method: "squash" }, s)),
     op("getJobLogTail", true, ["actions:read"], (w, _f, s) => w.client.getJobLogTail(w.repositoryUrl, "4321", s, budget())),

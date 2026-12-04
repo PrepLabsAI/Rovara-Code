@@ -182,7 +182,7 @@ export class GitHubFixtureApi {
     const token = authorization.slice("Bearer ".length);
     if (personal === undefined && !this.tokens.some((entry) => entry.token === token)) return json(401, { message: "Bad credentials" });
 
-    if (method === "POST" && path === "/graphql") return json(200, this.graphql(body as { query: string; variables: Record<string, unknown> }));
+    if (method === "POST" && path === "/graphql") return json(200, this.graphql(body as { query: string; variables: Record<string, unknown> }, personal === undefined ? this.tokens.find((entry) => entry.token === token)?.permissions : undefined));
     if (method === "GET" && path === ROOT) return json(200, this.repositoryJson());
     const checkRuns = this.checkRunRoute(method, path, url, body, token);
     if (checkRuns !== undefined) return checkRuns;
@@ -459,9 +459,12 @@ export class GitHubFixtureApi {
     return { ...common, html_url: `${this.prUrl(cr.id)}#discussion_r${comment.id}`, pull_request_url: `${API}${ROOT}/pulls/${cr.id}`, path: comment.path, line: comment.line ?? null };
   }
 
-  private graphql(request: { query: string; variables: Record<string, unknown> }): Record<string, unknown> {
+  /** `permissions` are the ones an installation token was minted with (undefined for a personal token, which carries its owner's access). */
+  private graphql(request: { query: string; variables: Record<string, unknown> }, permissions?: Record<string, string>): Record<string, unknown> {
     const page = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
     if (/markPullRequestReadyForReview/.test(request.query)) {
+      // GitHub answers this mutation to an installation token without `contents: write` with HTTP 200 and a FORBIDDEN error (the token's `pull_requests: write` alone is not enough).
+      if (permissions !== undefined && permissions["contents"] !== "write") return { data: { markPullRequestReadyForReview: null }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] };
       const cr = this.model.changeRequests.find((entry) => `PR_node_${entry.id}` === request.variables.id);
       if (cr === undefined) return { errors: [{ message: "Could not resolve to a node" }] };
       this.model.markReady(cr.id);

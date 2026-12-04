@@ -224,8 +224,9 @@ describe("GitHub refusing to mark ready is surfaced and tried again", () => {
     expect(stored).toHaveProperty("readyAt");
   });
   it("a GraphQL error type is kept as a fixed word; an error with nothing to say reads 'it returned an error'", async () => {
-    expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (FORBIDDEN)"))).toBe("it answered FORBIDDEN");
-    expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (NOT_FOUND, FORBIDDEN)"))).toBe("it answered NOT_FOUND, FORBIDDEN");
+    expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (FORBIDDEN)"))).toBe("the Rovara GitHub app does not have the access it needs");
+    expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (NOT_FOUND, FORBIDDEN)"))).toBe("the Rovara GitHub app does not have the access it needs");
+    expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (NOT_FOUND, RATE_LIMITED)"))).toBe("it answered NOT_FOUND, RATE_LIMITED");
     expect(refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub did not take the pull request out of draft"))).toBe("it left the pull request a draft");
     // Three long types would pass the schema's 120 characters and make the stored item unreadable: only the first is kept, and the hold still parses.
     const long = `${"A".repeat(40)}, ${"B".repeat(40)}, ${"C".repeat(40)}`;
@@ -267,6 +268,9 @@ describe("the words and the job's log", () => {
       expect(mergeReadiness(input(facts({ readyHold: hold })))).toEqual({ ready: false, message: M.readyHeld(hold) });
       expect(M.readyHeld(hold)).not.toMatch(/—|–/u);
     }
+    // GitHub's FORBIDDEN reads in plain words: Rovara's GitHub app lacked the access, and the person may mark it ready on GitHub.
+    const forbidden = { reason: "mark_ready_refused", detail: refusalDetailOf(agentXError("RUNTIME_UNAVAILABLE", "GitHub feedback read refused: thread lookup incomplete (FORBIDDEN)")) } as const;
+    expect(M.readyHeld(forbidden)).toBe("Rovara tried to mark the pull request ready but GitHub refused: the Rovara GitHub app does not have the access it needs. You can mark it ready on GitHub.");
     // A pull request a person marked ready is not held: the stored hold is only read for a draft.
     expect(mergeReadiness(input(facts({ draft: false, ci: "passing", readyHold: { reason: "autonomy_suggest" } }))).ready).toBe(true);
   });
