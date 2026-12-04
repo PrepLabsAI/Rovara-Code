@@ -1,7 +1,7 @@
 // Decisions D1: the pure card projector and the deterministic risk tiers. Every touchpoint row of the design becomes a card; tiers only go up; friction follows the tier; links are same-origin.
 import { describe, expect, it } from "vitest";
 import { DecisionCardSchema, DECISION_KINDS, estimateMoneyWords, estimateWords, type DecisionKind, type DecisionRisk } from "@agentx/contracts";
-import { projectDecisionCards, cardOfItem, type DecisionItem, type ItemBase } from "../../packages/broker/src/core/decisions/project.js";
+import { projectDecisionCards, cardOfItem, alwaysLookWords, type DecisionItem, type ItemBase } from "../../packages/broker/src/core/decisions/project.js";
 import { isInfraPath, riskTierOf } from "../../packages/broker/src/core/decisions/risk-tier.js";
 
 const TASK = "11111111-1111-4111-8111-111111111111";
@@ -238,6 +238,9 @@ describe("why a card with no particular risk reason still needs a look", () => {
     expect(why("approve_design")).toEqual(["Designs always need a person's approval before the coding plan is written."]);
     expect(why("approve_requirements")).toEqual(["Requirements always need a person's approval before the design and the coding plan are written."]);
     expect(why("approve_plan")).toEqual(["A coding plan always needs a person's approval before Rovara writes any code."]);
+  });
+  it("gives every other kind a general sentence that claims no approval (a question or a notice is not one)", () => {
+    for (const kind of DECISION_KINDS.filter((candidate) => !["approve_design", "approve_requirements", "approve_plan"].includes(candidate))) expect(alwaysLookWords(kind)).toBe("A person always looks at this kind of card; Rovara does not decide it on its own.");
   });
   it("never says the vague sentence, whatever the kind", () => {
     for (const kind of DECISION_KINDS) {

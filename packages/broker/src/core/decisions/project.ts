@@ -571,7 +571,7 @@ const ALWAYS_LOOK_WORDS: Partial<Record<DecisionKind, string>> = {
   approve_design: "Designs always need a person's approval before the coding plan is written.",
   approve_plan: "A coding plan always needs a person's approval before Rovara writes any code.",
 };
-export const alwaysLookWords = (kind: DecisionKind): string => ALWAYS_LOOK_WORDS[kind] ?? "This decision always needs a person's approval before the task goes on.";
+export const alwaysLookWords = (kind: DecisionKind): string => ALWAYS_LOOK_WORDS[kind] ?? "A person always looks at this kind of card; Rovara does not decide it on its own.";
 
 /**
  * The evidence a medium card makes the person open: names, which the front does not carry. From the item's own `details`, the files a plan or design changes and the reasons behind a merge's
