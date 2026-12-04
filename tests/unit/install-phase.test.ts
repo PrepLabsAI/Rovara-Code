@@ -183,7 +183,10 @@ describe("the install phase", () => {
     expect(view).toMatchObject({ status: "FAILED", failure: { category: "setup_failed" } });
     expect(JSON.stringify(view)).toContain("the install ran out of disk space");
     expect(await w.h.store.get(prepareWatchKey(w.company, install.operation.createdAt, w.workspaceId))).toBeUndefined();
-    expect(((await taskOf(w)) as unknown as { releasedAt?: string }).releasedAt, "the slot is given back, as for a failed preparation").toBeDefined();
+    // The place is given back once, whichever comes first: the failed preparation's release, or the parking of a task that waits on a person (this one waits for the owner's plan).
+    const gone = (await taskOf(w)) as unknown as { releasedAt?: string; placeParkedAt?: string };
+    expect(gone.releasedAt ?? gone.placeParkedAt, "the slot is given back, as for a failed preparation").toBeDefined();
+    expect((await w.h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.["count"], "and only once").toBe(0);
     await approvePlan(w);
     await w.h.flow.sweepOnce();
     expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "nothing runs on a workspace that never installed").toEqual([]);

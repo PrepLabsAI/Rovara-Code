@@ -40,8 +40,8 @@ describe("a start made while every place is taken waits in line", () => {
     expect(admission.asked).toHaveLength(1);
     const second = await start(h, "second task");
     const third = await start(h, "third task");
-    expect(second.queued).toEqual({ position: 1, aheadOf: [] });
-    expect(third.queued).toEqual({ position: 2, aheadOf: ["second task"] });
+    expect(second.queued).toMatchObject({ position: 1, aheadOf: [] });
+    expect(third.queued).toMatchObject({ position: 2, aheadOf: ["second task"] });
     // Nothing was asked of the allowance, no workspace or counter place was taken, no preparation was dispatched.
     expect(admission.asked).toHaveLength(1);
     expect(await memberCount(h)).toBe(1);
@@ -49,7 +49,7 @@ describe("a start made while every place is taken waits in line", () => {
     expect(queued.queued).toBeDefined();
     expect(await h.store.get(workspaceKey(h.deps.companyId, queued.workspaceId))).toBeUndefined();
     expect(await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${second.task.taskId}` })).toBeUndefined();
-    expect((await h.flow.get(h.owner, third.task.taskId)).queue).toEqual({ position: 2, aheadOf: ["second task"] });
+    expect((await h.flow.get(h.owner, third.task.taskId)).queue).toMatchObject({ position: 2, aheadOf: ["second task"] });
     expect((await h.flow.list(h.owner)).tasks.map((row) => row.taskId)).toEqual(expect.arrayContaining([second.task.taskId, third.task.taskId]));
   });
 
@@ -72,7 +72,7 @@ describe("a start made while every place is taken waits in line", () => {
     const two = await h.flow.start(h.owner, body);
     expect(two.task.taskId).toBe(one.task.taskId);
     expect(two.duplicate).toBe(true);
-    expect(two.queued).toEqual({ position: 1, aheadOf: [] });
+    expect(two.queued).toMatchObject({ position: 1, aheadOf: [] });
     expect(await queueLength(h)).toBe(1);
   });
 
@@ -85,7 +85,7 @@ describe("a start made while every place is taken waits in line", () => {
     await h.flow.close(h.owner, running.task.taskId);
     expect((await readTask(h.deps, a.task.taskId))?.queued).toBeUndefined();
     expect((await readTask(h.deps, b.task.taskId))?.queued).toBeDefined();
-    expect((await h.flow.get(h.owner, b.task.taskId)).queue).toEqual({ position: 1, aheadOf: [] });
+    expect((await h.flow.get(h.owner, b.task.taskId)).queue).toMatchObject({ position: 1, aheadOf: [] });
     expect(await memberCount(h)).toBe(1);
     // The task that started holds its place for real: a workspace and a marker.
     expect((await h.flow.get(h.owner, a.task.taskId)).queuedStart).toBeDefined();
@@ -123,7 +123,7 @@ describe("a start made while every place is taken waits in line", () => {
     ]);
     const fresh = await start(h, "fresh");
     expect((await readTask(h.deps, waiting.task.taskId))?.queued).toBeUndefined();
-    expect(fresh.queued).toEqual({ position: 1, aheadOf: [] });
+    expect(fresh.queued).toMatchObject({ position: 1, aheadOf: [] });
   });
 });
 
@@ -139,7 +139,7 @@ describe("cancelling a queued task", () => {
     expect(cancelled.status).toBe("CLOSED");
     expect((await readTask(h.deps, a.task.taskId))?.queued).toBeUndefined();
     expect(await queueLength(h)).toBe(1);
-    expect((await h.flow.get(h.owner, b.task.taskId)).queue).toEqual({ position: 1, aheadOf: [] });
+    expect((await h.flow.get(h.owner, b.task.taskId)).queue).toMatchObject({ position: 1, aheadOf: [] });
     expect(await memberCount(h)).toBe(1);
     expect(admission.asked).toHaveLength(1);
     // Cancelling again changes nothing, and a place given back starts the next one, not the cancelled one.
@@ -401,11 +401,11 @@ describe("the queue under races and re-checks", () => {
     const waiting = await start(h, "waiting");
     const record = (await readTask(h.deps, waiting.task.taskId))!;
     const view = await taskViewOf(h.deps, record);
-    expect(view.queue).toEqual({ position: 2, aheadOf: ["private elsewhere"] });
+    expect(view.queue).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
     const blobs = {} as never;
     expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, aheadOf: [] });
     expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, aheadOf: [] });
-    expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toEqual({ position: 2, aheadOf: ["private elsewhere"] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
   });
 });
 

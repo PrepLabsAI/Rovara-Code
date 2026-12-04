@@ -9,6 +9,7 @@ import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
 import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
+import { syncParkedPlaces } from "./parked-places.js";
 import { limitReached } from "./limits.js";
 import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
 import { readTask, taskViewOf } from "./reads.js";
@@ -145,6 +146,8 @@ export interface LimitGateInput {
  */
 export async function limitGate(deps: TaskFlowDeps, input: LimitGateInput) {
   const { charge, limits, fromQueue } = input;
+  // Tasks that wait on a person hold no place: the count is brought in step with what the person's tasks do now before it is judged.
+  await syncParkedPlaces(deps, charge);
   let full = await limitReached(deps.store, charge, limits);
   if (fromQueue !== undefined) return full === undefined ? undefined : stillQueued(deps, fromQueue.taskId);
   full = await freeRoom(deps, charge, limits, full, input.facts.caller.principal.personId);
@@ -266,6 +269,7 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
   const developerId = developerOfCharge(charge);
   try {
     const limits = await limitsOf(deps);
+    await syncParkedPlaces(deps, charge);
     for (let started = 0; started <= QUEUE_PER_PERSON_MAX; started += 1) {
       if (await limitReached(deps.store, charge, limits) !== undefined) return;
       const [entry] = await listQueue(deps, developerId, 1);

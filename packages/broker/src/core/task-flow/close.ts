@@ -46,7 +46,8 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
   const holdsSlot = task.releasedAt === undefined && await deps.store.get(chargeMarkerKey(task.charge, task.taskId)) !== undefined;
   if (!holdsSlot && task.releasedAt === undefined && task.placeFreedAt === undefined) log(deps, { event: "task_flow.close_without_slot", taskId: task.taskId });
   const items: TransactItem[] = [
-    ...(holdsSlot ? releaseItems(task.charge, task.taskId) : []),
+    // A task read with no marker (parked, freed) must still have none when the close commits: a resume that took a place in between makes the close try again and give that place back.
+    ...(holdsSlot ? releaseItems(task.charge, task.taskId) : [{ kind: "check" as const, key: chargeMarkerKey(task.charge, task.taskId), condition: when.absent() }]),
     // The machine queue: the workspace's machine slot goes back, and a run still in line leaves it, in the close's own transaction.
     ...await closeSlotItems(deps, task.workspaceId, workspace?.activeOperationId),
     { kind: "update", key: location.taskPointerKey(), ops: [change.set("cancelledAt", now), change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")] },

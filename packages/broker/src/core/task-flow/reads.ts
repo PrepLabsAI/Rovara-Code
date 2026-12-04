@@ -189,7 +189,7 @@ async function publicationSummaries(deps: TaskFlowDeps, location: WorkspaceLocat
 /** What the task view says of the queue (after the view, so the view's own lines stay where they are). */
 export interface QueueViewFields {
   /** The task waits in its person's queue: its place in line and the titles ahead of it. */
-  queue?: { position: number; aheadOf: string[] };
+  queue?: { position: number; aheadOf: string[]; holding?: { taskId: string; title: string; needsPerson: boolean }[] };
   /** The task started from the queue (the notice "Your queued task started"). */
   queuedStart?: { queuedAt: string };
   /** A queued task stopped instead of started, with the reason. */

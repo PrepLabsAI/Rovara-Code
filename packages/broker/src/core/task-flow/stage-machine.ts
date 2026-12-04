@@ -1,4 +1,4 @@
-import type { E2EWorkflowAdmissionRef } from "@agentx/contracts"; import { freeAfterWorkflowWrite } from "./finished-slots.js";
+import type { E2EWorkflowAdmissionRef } from "@agentx/contracts"; import { freeAfterWorkflowWrite } from "./finished-slots.js"; import { parkAfterWrite } from "./parked-places.js";
 import { combinedChecks } from "./transaction-checks.js";
 import { workspaceKeys, locateWorkspace } from "./workspace-location.js";
 // Lane L6a, task flow core: the stage machine's driver. The transitions themselves are the pure functions in `@agentx/contracts`
@@ -369,7 +369,7 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   items.push(...flowWorkEventItems({ enabled: deps.workEvents, orgId: deps.companyId, project: task.project, before: current, after: next, room: TRANSACTION_ITEMS_MAX - items.length }));
   const result = await deps.store.transact(items);
   // The write that ends the work (answered, plan rejected, closed) gives the task's open-task place back right then.
-  if (result.applied) await freeAfterWorkflowWrite(deps, task.taskId, task, { workflow: next });
+  if (result.applied) { await freeAfterWorkflowWrite(deps, task.taskId, task, { workflow: next }); await parkAfterWrite(deps, task.taskId, task, { workflow: next }); }
   return result.applied;
 }
 
