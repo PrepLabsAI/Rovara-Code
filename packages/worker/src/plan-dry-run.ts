@@ -248,6 +248,17 @@ export function planDryRunSandboxArgs(input: { name: string; runId: string; crea
     "--entrypoint", input.executable, input.image, ...input.args];
 }
 
+/** Whether a file the command reads, inside the source tree, does not exist on the unchanged code. */
+async function operandMissingOnBase(source: string, base: string, executable: string, args: readonly string[]): Promise<boolean> {
+  for (const file of fileOperandsOf(executable, args)) {
+    if (file.startsWith("/") || file.includes("\0")) continue;
+    const target = resolve(base, file);
+    if (target !== source && !target.startsWith(`${source}${sep}`)) continue;
+    if (await lstat(target).then(() => false, () => true)) return true;
+  }
+  return false;
+}
+
 /** One check in a throwaway container. Everything the command prints is dropped here. */
 async function runOne(input: { docker: DockerCli; config: { executorImage: string }; runId: string; index: number; source: string; repositoryPath: string; check: ProposedCheckToTry;
   timeoutMs: number; signal: AbortSignal; now: () => number; baseSha?: string | undefined }): Promise<PlanDryRunClass | "timeout" | "sandbox-failed"> {
@@ -259,13 +270,7 @@ async function runOne(input: { docker: DockerCli; config: { executorImage: strin
   const info = await stat(inside === "" ? input.source : join(input.source, inside)).catch(() => undefined);
   if (info === undefined || !info.isDirectory()) return "failed";
   // A grep or awk on a file the change will create: the file is not on the unchanged code, so the check fails there (grep itself would exit 2, which reads as broken).
-  const base = inside === "" ? input.source : join(input.source, inside);
-  for (const file of fileOperandsOf(executable, args)) {
-    if (file.startsWith("/") || file.includes("\0")) continue;
-    const target = resolve(base, file);
-    if (target !== input.source && !target.startsWith(`${input.source}${sep}`)) continue;
-    if (await lstat(target).then(() => false, () => true)) return "failed";
-  }
+  if (await operandMissingOnBase(input.source, inside === "" ? input.source : join(input.source, inside), executable, args)) return "failed";
   const name = `rovara-plan-dry-${input.runId}-${input.index}`;
   const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.config.executorImage, source: input.source, repositoryPath: input.repositoryPath, cwd, executable, args, ...(env === undefined ? {} : { environment: env }) });
   let result: { code: number; stderr: string };

@@ -236,6 +236,17 @@ function baseMismatchPlannerLine(input: PlanQualityFindingInput): string {
   return `check-base-mismatch: ${groups.join("; ")}. expectOnBase is the result on the code as it is today, before your change. If a check is right, set its expectOnBase to what it gave; if the check is wrong, fix the check.`;
 }
 
+/** The two sentences for a check whose command a lint refused. */
+function checkCommandLintSentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
+  const lint = LINT_SENTENCES[input.lint ?? "grep-absence"];
+  // A typed commit id is fixed by naming the base with the variable, not by a file check.
+  if (input.lint === "base-sha-literal") return { owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}.`, planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}.` };
+  return {
+    owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}. A file-contains or file-does-not-contain check says it exactly.`,
+    planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}. Use a "file-contains" or "file-not-contains" check (kind, cwd, path, text) instead.`,
+  };
+}
+
 function sentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   switch (input.code) {
     case "mock-missing-for-target":
@@ -289,15 +300,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         planner: `e2e-target-unavailable: ${idList(input.targetIds)} cannot run application scenarios now; do not rely on it.`,
       };
     }
-    case "check-command-lint": {
-      const lint = LINT_SENTENCES[input.lint ?? "grep-absence"];
-      // A typed commit id is fixed by naming the base with the variable, not by a file check.
-      if (input.lint === "base-sha-literal") return { owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}.`, planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}.` };
-      return {
-        owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}. A file-contains or file-does-not-contain check says it exactly.`,
-        planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}. Use a "file-contains" or "file-not-contains" check (kind, cwd, path, text) instead.`,
-      };
-    }
+    case "check-command-lint": return checkCommandLintSentences(input);
     case "check-broken-on-base":
       return {
         owner: `The proposed check ${idList(input.checkIds)} could not run on the current code.`,

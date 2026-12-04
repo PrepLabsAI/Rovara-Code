@@ -1,7 +1,6 @@
 // A check's name in plain words, for the check Rovara itself wrote the command of. The worker names each check it runs by its command; a person reading the Checks panel or the Proof table should read what the check
 // does, never the `sh -c` script that does it. Any other command keeps the program and its arguments as its name (it is the person's own, and the command is the plainest words there are). Generic: nothing here names a
 // project, a language or a program beyond `git`.
-import { checkUsesBaseSha, hasShaLiteral } from "./check-base-sha.js";
 import { builtinFileCheckOf } from "./workflow-check-input.js";
 
 /** The longest text of a file check that its plain name quotes; longer text is cut and ends in "…". */
@@ -11,7 +10,8 @@ export const PLAIN_CHECK_LABEL_ONLY_PLANNED = "Only the planned files changed";
 /** The name of a git check that lists the files changed since the base commit. */
 export const PLAIN_CHECK_LABEL_CHANGED_FILES = "The files changed since the task started";
 
-const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+// Control characters and whitespace become one space; invisible format characters (a bidirectional override, a zero-width joiner) are dropped, so they neither hide text nor split a word.
+const oneLine = (text: string): string => text.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
 const cut = (text: string, max: number): string => {
   const points = Array.from(text);
   return points.length <= max ? text : `${points.slice(0, max - 1).join("").trimEnd()}…`;
@@ -27,10 +27,30 @@ export function plainCheckLabel(command: { executable: string; args: readonly st
     const text = cut(oneLine(builtin.text).replaceAll('"', "'"), PLAIN_CHECK_LABEL_TEXT_MAX);
     return `${cut(oneLine(builtin.path), 80)} ${builtin.kind === "file-contains" ? "contains" : "does not contain"} "${text}"`;
   }
-  const { executable, args } = command;
-  if (executable === "git" && args[0] === "diff" && args.some((arg) => checkUsesBaseSha([arg]) || hasShaLiteral(arg))) {
-    if (args.includes("--quiet")) return PLAIN_CHECK_LABEL_ONLY_PLANNED;
-    if (args.includes("--name-only")) return PLAIN_CHECK_LABEL_CHANGED_FILES;
+  return gitBaseDiffLabel(command.executable, command.args);
+}
+
+const EXCLUDE_PATHSPEC = /^:(?:\((?:[^)]*,)?exclude(?:,[^)]*)?\)|[!^])./u;
+/** Whether an argument is exactly the task's base commit: the variable, or a typed 40-character id. */
+const isBaseRevision = (arg: string): boolean => /^(?:\$ROVARA_BASE_SHA|\$\{ROVARA_BASE_SHA\}|[0-9a-fA-F]{40})$/u.test(arg);
+
+/**
+ * The sentence for a `git diff` of exactly one of the two forms Rovara asks for, and nothing broader: every other option, revision or path (a different range, a `--diff-filter`, a pathspec that narrows the check to a folder, no
+ * excluded file at all) is a different check, so it keeps its own command as its name. `--quiet` with the base commit, `HEAD` and only excluded paths is "only the planned files changed"; `--name-only` with the base commit
+ * (and `HEAD`) and no path is the list of changed files.
+ */
+function gitBaseDiffLabel(executable: string, args: readonly string[]): string | undefined {
+  if (executable !== "git" || args[0] !== "diff") return undefined;
+  const separator = args.indexOf("--");
+  const head = args.slice(1, separator === -1 ? undefined : separator);
+  const paths = separator === -1 ? [] : args.slice(separator + 1);
+  const options = head.filter((arg) => arg.startsWith("-"));
+  const revisions = head.filter((arg) => !arg.startsWith("-"));
+  const baseOnly = revisions.length >= 1 && revisions.length <= 2 && isBaseRevision(revisions[0]!) && (revisions[1] === undefined || revisions[1] === "HEAD");
+  if (!baseOnly || options.length !== 1) return undefined;
+  if (options[0] === "--quiet") {
+    const others = paths.filter((path) => path !== ".");
+    return others.length > 0 && others.every((path) => EXCLUDE_PATHSPEC.test(path)) ? PLAIN_CHECK_LABEL_ONLY_PLANNED : undefined;
   }
-  return undefined;
+  return options[0] === "--name-only" && paths.every((path) => path === ".") ? PLAIN_CHECK_LABEL_CHANGED_FILES : undefined;
 }

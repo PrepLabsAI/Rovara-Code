@@ -812,40 +812,42 @@ async function replyText(deps: NotifierDependencies, task: DeveloperTaskRecord &
     }
     case "workflow": if (notice.id.includes(":autofix:")) return autofixFollowUp(deps, task);
       return task.workflow === undefined ? undefined : workflowReply(deps, task, task.workflow, notice.pullRequestReopened === true ? reopenedOf(notice.reopenedPullRequests) : undefined);
-    case "ended": {
-      const ended = await operation();
-      if (ended === undefined || !ENDED_STATUSES.has(ended.status)) return undefined;
-      const workflow = task.workflow;
-      if (workflow !== undefined) {
-        // A workflow task's steps are said by its workflow notices, never as "the task ended" with the model's words.
-        // The one exception: AgentX's own draft pull request did not open, and the owner retries it from this post.
-        if (ended.kind !== "publish" || ended.status === "SUCCEEDED" || !workflowPublicationRetryable(workflow)) return undefined;
-        const message = workflowMessage({ taskId: task.taskId, ownerSlackUserId: task.slackUserId, workflow, publishFailure: {
-          category: failureCategory(ended.kind, ended.status, ended.error),
-          codeChanged: rovaraWords(ended.error)?.includes(WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE) === true,
-        } });
-        // Blocked by the refused publication, the step's own notice offers the same retry: the two post once.
-        return message === undefined ? undefined : { ...message, ...(workflow.state === "BLOCKED" ? { sameAs: `revision:${workflow.revision}` } : {}) };
-      }
-      const failed = ended.status === "FAILED" || ended.status === "INTERRUPTED";
-      let summary: string | undefined;
-      if (ended.kind === "task") {
-        const events = await deps.documentClient.send(new QueryCommand({
-          TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-          ExpressionAttributeValues: { ":pk": `OPERATION#${ended.id}`, ":prefix": "EVENT#" }, ScanIndexForward: false, Limit: 500, ConsistentRead: true,
-        })) as { Items?: Array<{ entityType?: string; payload: unknown }> };
-        summary = lastAssistantResponse((events.Items ?? []).filter((item) => item.entityType === "EVENT").reverse());
-      }
-      // The reply says the status in plain sentences (no status word in capitals, no category code); the message and summary are redacted and escaped there.
-      return said(endedReply({
-        kind: ended.kind,
-        status: ended.status,
-        ...(failed ? { failure: { category: failureCategory(ended.kind, ended.status, ended.error), message: ended.error === undefined ? operationEndedWords(ended.kind, ended.status) : customerErrorWords(ended.error) } } : {}),
-        ...(summary === undefined ? {} : { summary }),
-      }));
-    }
+    case "ended": return endedNoticeReply(deps, task, await operation());
     default: return undefined;
   }
+}
+
+/** The reply to an `ended` notice: the operation's end said in plain sentences, or nothing when the task is a workflow that says its own steps. */
+async function endedNoticeReply(deps: NotifierDependencies, task: DeveloperTaskRecord & { share: TaskShare }, ended: { id: string; kind: string; status: string; error?: string; result?: unknown } | undefined): Promise<Reply | undefined> {
+  if (ended === undefined || !ENDED_STATUSES.has(ended.status)) return undefined;
+  const workflow = task.workflow;
+  if (workflow !== undefined) {
+    // A workflow task's steps are said by its workflow notices, never as "the task ended" with the model's words.
+    // The one exception: AgentX's own draft pull request did not open, and the owner retries it from this post.
+    if (ended.kind !== "publish" || ended.status === "SUCCEEDED" || !workflowPublicationRetryable(workflow)) return undefined;
+    const message = workflowMessage({ taskId: task.taskId, ownerSlackUserId: task.slackUserId, workflow, publishFailure: {
+      category: failureCategory(ended.kind, ended.status, ended.error),
+      codeChanged: rovaraWords(ended.error)?.includes(WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE) === true,
+    } });
+    // Blocked by the refused publication, the step's own notice offers the same retry: the two post once.
+    return message === undefined ? undefined : { ...message, ...(workflow.state === "BLOCKED" ? { sameAs: `revision:${workflow.revision}` } : {}) };
+  }
+  const failed = ended.status === "FAILED" || ended.status === "INTERRUPTED";
+  let summary: string | undefined;
+  if (ended.kind === "task") {
+    const events = await deps.documentClient.send(new QueryCommand({
+      TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: { ":pk": `OPERATION#${ended.id}`, ":prefix": "EVENT#" }, ScanIndexForward: false, Limit: 500, ConsistentRead: true,
+    })) as { Items?: Array<{ entityType?: string; payload: unknown }> };
+    summary = lastAssistantResponse((events.Items ?? []).filter((item) => item.entityType === "EVENT").reverse());
+  }
+  // The reply says the status in plain sentences (no status word in capitals, no category code); the message and summary are redacted and escaped there.
+  return { text: endedReply({
+    kind: ended.kind,
+    status: ended.status,
+    ...(failed ? { failure: { category: failureCategory(ended.kind, ended.status, ended.error), message: ended.error === undefined ? operationEndedWords(ended.kind, ended.status) : customerErrorWords(ended.error) } } : {}),
+    ...(summary === undefined ? {} : { summary }),
+  }) };
 }
 
 /**
