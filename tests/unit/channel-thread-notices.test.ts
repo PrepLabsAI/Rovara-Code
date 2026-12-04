@@ -682,7 +682,29 @@ describe("a queued task that starts or is stopped tells its thread", () => {
     await noticeOf(w)({ kind: "stopped", task, reason: "the project's limit changed to $0.50, below the estimate you queued with *now*" });
     const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.data.text).toBe(`Your queued task didn't start: the project's limit changed to $0.50, below the estimate you queued with now. Nothing was spent. "Add a retry"\n${PAGE}`);
+    expect(sent[0]!.data.text).toBe(`Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details. "Add a retry"\n${PAGE}`);
+  });
+
+  it("tells the whole channel the plain reason: no dollar sign, no amount, and the task's link", async () => {
+    const w = await world();
+    await noticeOf(w)({ kind: "stopped", task, reason: "the project's limit is now $0.50 per task, below the $0.72 estimate you queued with" });
+    const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
+    expect(sent).toHaveLength(1);
+    const text = sent[0]!.data.text;
+    expect(text).toBe(`Didn't start: the project's limit is now below this task's estimate. Nothing was spent. Open the task to see details. "Add a retry"\n${PAGE}`);
+    expect(text).not.toMatch(/\$|\d\.\d\d/u);
+    expect(text).toContain(PAGE);
+  });
+
+  it("tells no amount whatever form the reason has, and the start notice carries none", async () => {
+    for (const reason of ["the limit fell to $ 1.5 for this person", "estimate $12 is over the $3 limit", "x"]) {
+      const w = await world();
+      await noticeOf(w)({ kind: "stopped", task, reason });
+      const [sent] = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
+      expect(sent!.data.text.replace(PAGE, "")).not.toMatch(/\$|\d/u);
+      expect(sent!.data.text).toContain(PAGE);
+    }
+    expect(QUEUE_STARTED_THREAD_WORDS).not.toContain("$");
   });
 
   it("tells nothing for the queued moment, for a task with no thread, or into a paused or removed link", async () => {

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { IntakeWaitingListSchema, intakeItemIdOf, intakeItemKey, type CodeMilestone, type DocumentStore, type ExternalAccountRef, type OrgId } from "@agentx/contracts";
 import { noteOwnWrite, ownWriteVerdictOf } from "../../../packages/broker/src/core/intake/own-writes.js";
 import { sendTicketUpdate } from "../../../packages/broker/src/core/ticket-updates/index.js";
-import { TICKET_QUEUED_WORDS, noteTicketQueueEnded } from "../../../packages/broker/src/core/ticket-updates/moments.js";
+import { TICKET_QUEUED_WORDS, noteTicketQueueEnded, queueStoppedSharedWords } from "../../../packages/broker/src/core/ticket-updates/moments.js";
 import { createLocalIntake, type LocalIntake } from "../../../packages/broker/src/core-host/app/intake.js";
 import { createLocalMilestones } from "../../../packages/broker/src/core-host/app/tracking.js";
 import { createSessionStartExtras } from "../../../packages/broker/src/core-host/app/session-start.js";
@@ -451,7 +451,38 @@ describe("a ticket's task that waited in its person's queue", () => {
     await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "stopped", reason: "again" });
     const added = textsOf(w).slice(before);
     expect(added).toHaveLength(1);
-    expect(added[0]).toContain("Your queued task didn't start: the project's limit changed to $0.50, below the estimate you queued with now. Nothing was spent.");
+    // Everyone on the ticket reads it: no amount, however the reason was worded.
+    expect(added[0]).toContain("Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details.");
+    expect(added[0]).not.toContain("$");
+  });
+
+  it("tells a ticket the plain reason and the task's link even for a milestone written with an amount", async () => {
+    const { w, item, deps, at } = await started();
+    const withLink = { ...deps, taskUrl: (taskId: string) => `https://app.example.com/tasks/${taskId}` };
+    const before = w.tracker.writes.length;
+    // A milestone that still carries amounts (written before this fix) is told without them.
+    const legacy: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: "Didn't start: the project's limit is now $0.50 per task, below the $0.72 estimate you queued with. Nothing was spent. Open the task to see details." };
+    await sendTicketUpdate(withLink, legacy);
+    const posted = textsOf(w).slice(before);
+    expect(posted).toHaveLength(1);
+    for (const text of posted) {
+      expect(text).not.toMatch(/\$|\d\.\d\d/u);
+      expect(text).toContain("Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details.");
+      expect(text).toContain(`https://app.example.com/tasks/${item.taskId!}`);
+    }
+  });
+
+  it("tells a ticket the plain below-the-estimate sentence and the link", async () => {
+    const { w, item, deps, at } = await started();
+    const withLink = { ...deps, taskUrl: (taskId: string) => `https://app.example.com/tasks/${taskId}` };
+    const before = w.tracker.writes.length;
+    const plain: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: queueStoppedSharedWords("the project's limit is now $0.50 per task, below the $0.72 estimate you queued with") };
+    await sendTicketUpdate(withLink, plain);
+    const posted = textsOf(w).slice(before);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain("Didn't start: the project's limit is now below this task's estimate. Nothing was spent. Open the task to see details.");
+    expect(posted[0]).not.toContain("$");
+    expect(posted[0]).toContain(`https://app.example.com/tasks/${item.taskId!}`);
   });
 
   it("hears the ordinary started line when it starts from the queue, even after the queued line", async () => {

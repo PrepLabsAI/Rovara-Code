@@ -28,6 +28,8 @@ import { hashJson, isConditional } from "./broker-shared.js";
 import { loadWorkflowDocument, shortenMarkdown } from "../developer/plan-artifacts.js";
 import type { DeveloperTaskActions, TransactItems } from "./developer-task-actions.js";
 import type { DeveloperCaller } from "./developer-routes.js";
+import type { QueueRecordFields } from "../core/task-flow/records.js";
+import { limitLoweredFor } from "../core/task-flow/task-queue-read.js";
 
 import { listsAsOwn, type TaskReaderPerson } from "./task-readers.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -583,6 +585,8 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
     ...(money === undefined ? {} : { runLimitUsd: money.runLimitUsd }),
     ...(round === undefined ? {} : { round }),
     ...(workflow?.outcome === undefined ? {} : { outcome: workflow.outcome }),
+    // The lowered-limit line of a task that started from the queue under a limit lowered while it waited: with its amount only where the caller's money read was allowed, else without any.
+    ...((lowered) => (lowered === undefined ? {} : { limitLoweredWhileQueued: limitLoweredFor(lowered, money?.money !== undefined) }))((task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued),
     ...await listRowStatus(deps, caller, task.taskId),
   };
   // Only a detail the contract holds goes out (a stored value outside it is left out whole, never cut).
