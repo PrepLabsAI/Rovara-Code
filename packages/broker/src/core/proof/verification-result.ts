@@ -79,7 +79,7 @@ const ASK: Rule = { kind: "ask" };
  */
 export const RESULT_RULES: Readonly<Record<AutoFixCode, Rule>> = {
   "build-failed": code("app_failed"), "app-exited": code("app_failed"), "app-unhealthy": code("app_failed"), "seed-failed": code("app_failed"),
-  "e2e-assertion-failed": code("e2e_assertion_failed"), "check-failed": code("check_failed"), "new-failing-test": code("new_failing_test"), "regression-found": code("regression_found"), "round-refused": code("round_refused"),
+  "e2e-assertion-failed": code("e2e_assertion_failed"), "check-failed": code("check_failed"), "new-failing-test": code("new_failing_test"), "regression-found": code("regression_found"), "unplanned-test-change": ASK, "round-refused": code("round_refused"),
   "review-findings": { kind: "review" },
   "deadline-exceeded": env("timed_out"), "executor-failed": env("executor_failed"), "executor-result-mismatch": env("executor_failed"), "mock-unavailable": env("mock_unavailable"),
   "check-runner-failed": env("check_runner_failed"), "check-not-started": env("check_could_not_start"), "provider-outage": env("provider_outage"), "runner-busy": env("runner_busy"),

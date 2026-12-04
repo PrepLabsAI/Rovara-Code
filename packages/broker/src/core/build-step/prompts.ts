@@ -92,9 +92,10 @@ export const AUTOMATIC_REVIEW_NOTE = "Started automatically after the selected c
 export const AUTOMATIC_REVIEW_ONLY_NOTE = "Started automatically: no automated check applied to this change.";
 
 /** The review request: the candidate it reads and the rule that it changes nothing. */
-export function reviewPrompt(input: { candidateDigest: string; roles: ReadonlyArray<"CRITIC" | "SECURITY"> }): string {
+export function reviewPrompt(input: { candidateDigest: string; roles: ReadonlyArray<"CRITIC" | "SECURITY">; testChangeQuestion?: string | undefined }): string {
   const asked = input.roles.length === 2 ? "critic and security reviews" : input.roles[0] === "SECURITY" ? "security review" : "critic review";
-  return `Perform the required read-only ${asked} for the task. The current verified candidate digest is ${input.candidateDigest}. Do not edit files. Reviewer findings must be concise and refer to code evidence. The owner retry note is carried separately as untrusted reviewer context.`;
+  const question = input.testChangeQuestion === undefined || input.testChangeQuestion === "" ? "" : `\n\n${input.testChangeQuestion}`;
+  return `Perform the required read-only ${asked} for the task. The current verified candidate digest is ${input.candidateDigest}. Do not edit files. Reviewer findings must be concise and refer to code evidence. The owner retry note is carried separately as untrusted reviewer context.${question}`;
 }
 
 /** A check's command as reviewers read it: the program and its arguments, and the folder it ran in. */

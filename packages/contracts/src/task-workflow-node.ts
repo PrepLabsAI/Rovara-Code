@@ -17,6 +17,7 @@ import { z } from "zod";
 import { WorkflowProposedCheckInputSchema, feedbackReplacementCheckProblem, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } from "./workflow-check-input.js";
 import { E2EQualifiedRoundSchema } from "./e2e.js";
 import { isNoCodeChangedReason, type NoChangeFindings } from "./no-change-findings.js";
+import { unplannedTestChangeProblems } from "./test-changes.js";
 
 export interface WorkflowOwnerAuthority { actorId: string; ownerIds: readonly string[] }
 
@@ -2396,7 +2397,8 @@ export function workflowSendBackOffered(workflow: {
   }
   if (workflow.stage === "VERIFY") {
     // Review only: a rerun of the agent's own tests regressed, and no result was recorded for it.
-    if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.regressionFound) return true;
+    // Plan-checked test changes: the change touched existing tests the plan did not name; sending it back to coding is the way on.
+    if ([WORKFLOW_BLOCK_REASONS.regressionFound, WORKFLOW_BLOCK_REASONS.unplannedTestChanges].includes(workflow.blockReason as never)) return true;
     // The base branch was merged into the pull request and the merged code needs its checks again: a coding run on the workspace that holds the merge may leave the code as it is, and exports it so the checks (a
     // required E2E round included) can run on it. It is the way on where Retry checks cannot.
     if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.baseMergedRecheck) return true;
@@ -2734,8 +2736,10 @@ export function ownerPlanInstructions(workflow: Pick<WorkflowSnapshot, "decision
  */
 export function sendBackProblems(workflow: WorkflowSnapshot, describeApplicationCode?: (code: string) => string | undefined): WorkflowSendBackProblem[] {
   const regressed = (workflow.regressedChecks ?? []).map((test) => ({ source: "check" as const, text: `${test} passed before this change and fails now`, regressed: true as const }));
+  // Plan-checked test changes: the extra turn is told each existing test the plan did not name, in fixed words with the test's own name.
+  const unplanned = unplannedTestChangeProblems(workflow.testChanges);
   const current = workflow.candidate?.digest;
-  if (current === undefined) return regressed;
+  if (current === undefined) return [...regressed, ...unplanned];
   const findings = (workflow.reviews ?? []).filter((review) => review.candidateDigest === current).flatMap((review) => blockingFindings(review, workflow.acceptedFindings)
     .map((finding) => workflowFindingProblem(review.role, finding)));
   // SR-1: the second review's blocking findings the owner has not accepted, as code review problems marked as the second review's.
@@ -2761,7 +2765,7 @@ export function sendBackProblems(workflow: WorkflowSnapshot, describeApplication
     const sentence = describeApplicationCode?.(code);
     return { source: "check" as const, text: `the browser and API checks could not run on this change (${code})${sentence === undefined ? "" : `: ${sentence}`}` };
   });
-  return [...findings, ...secondFindings, ...failed, ...failedE2E, ...refusedRound, ...appFailures, ...regressed];
+  return [...findings, ...secondFindings, ...failed, ...failedE2E, ...refusedRound, ...appFailures, ...regressed, ...unplanned];
 }
 
 /** The problems as plain lines, "- [code review] text (file:line)" and "- check <label> failed", for people to read. */

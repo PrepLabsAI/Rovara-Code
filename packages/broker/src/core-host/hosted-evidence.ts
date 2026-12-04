@@ -62,3 +62,9 @@ export function hostedKeepEvidence(options: HostedEvidenceOptions): NonNullable<
     return result;
   };
 }
+
+/** Plan-checked test changes: the flow's `evidencePackOf` seam for one company (the pack `hostedKeepEvidence` just kept for a task's code; undefined when there is none). */
+export function hostedEvidencePackOf(options: HostedEvidenceOptions): NonNullable<TaskFlowDeps["evidencePackOf"]> {
+  const evidence = createHostedEvidence(options);
+  return (task, candidateDigest) => evidence.packOf(task, candidateDigest);
+}

@@ -434,6 +434,11 @@ export interface TaskFlowDeps {
    */
   reviewEvidence?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
   /**
+   * Plan-checked test changes: the evidence pack kept for a task's code (its tests' ids before and after), read right after `keepEvidence`. A test that ran before and is not in the new report is a change to an existing test. Informational:
+   * a fault or an absent pack leaves the judgement to the diff alone. Absent: no pack is read.
+   */
+  evidencePackOf?: (task: TaskRecord, candidateDigest: string) => Promise<EvidencePack | undefined>;
+  /**
    * TE-C6 (behind `ROVARA_FLAKY_RERUN`): the failed checks of a run that may be recorded as passed because every test that failed in them passed on the worker's one rerun, with those tests' ids, and the base's flaky set
    * (undefined when it is not known: then no test is flaky on the base). Read BEFORE the verification is recorded; a fault, a missing answer or an empty one changes nothing (the check stays failed). Absent: nothing is excused.
    */

@@ -38,6 +38,45 @@ function excludesTests(line: string, path: string): boolean {
   if (name === "makefile" || name === "turbo.json") return option();
   return isTestConfigPath(path) && (EXCLUDE_KEY.test(line) || EXCLUDE_OPTION.test(line));
 }
+/**
+ * An added or removed line that declares one test, in the common frameworks: `def test_x(` (pytest, unittest), `it("x"` / `test("x"` / `describe("x"` (jest, mocha, vitest, rspec), Go's `func TestX(`, a JUnit, xUnit or
+ * Kotlin method (`void testX(`, ``fun `x` ``), and a test annotation (`@Test`, `[Fact]`, `#[test]`) which names nothing. Only a line inside a hunk of a test file is read, and only to tell a removed test from a changed one.
+ */
+const TEST_DEFINITION = [
+  /^[+-]\s*(?:async\s+)?def\s+(?<name>test\w*)\s*\(/u,
+  /^[+-]\s*(?:it|test|describe|context|specify|scenario)(?:\.\w+)*\s*\(?\s*(?<q>['"`])(?<name>.+?)\k<q>/u,
+  /^[+-]\s*func\s+(?<name>Test\w+)\s*\(/u,
+  /^[+-]\s*(?:(?:public|private|protected|internal|static|async|override|final|virtual|open|suspend|void|fun)\s+)+(?<name>test\w*)\s*\(/u,
+  /^[+-]\s*(?:public\s+|internal\s+)?fun\s+`(?<name>[^`]+)`/u,
+];
+const TEST_ANNOTATION = /^[+-]\s*(?:@(?:Test|ParameterizedTest)\b|\[(?:Test|Fact|Theory|TestMethod)\b[^\]]*\]|#\[test\])/u;
+/** What a name stands for when a test is marked but its name is not on a changed line. */
+const UNNAMED_TEST = "a test the diff marks but does not name";
+const TEST_NAMES_MAX = 20;
+
+interface TestDefinitions { removed: Set<string>; added: Set<string>; marks: number }
+
+/** Notes one added (`+`) or removed (`-`) hunk line of a test file if it declares a test. */
+function noteTestDefinition(all: Map<ChangedFileEntry, TestDefinitions>, file: ChangedFileEntry, line: string): void {
+  if (!isTestPath(file.path)) return;
+  const here = all.get(file) ?? { removed: new Set<string>(), added: new Set<string>(), marks: 0 };
+  all.set(file, here);
+  const removal = line.startsWith("-");
+  if (TEST_ANNOTATION.test(line)) here.marks += removal ? 1 : -1;
+  for (const pattern of TEST_DEFINITION) {
+    const name = pattern.exec(line)?.groups?.["name"];
+    if (name !== undefined) { (removal ? here.removed : here.added).add(name.trim().slice(0, 200)); break; }
+  }
+}
+
+/** Sets the names of the tests the file's diff takes out and does not put back; a marked test that cannot be named stands as one unnamed test. */
+function applyRemovedTestNames(file: ChangedFileEntry, found: TestDefinitions | undefined): void {
+  if (found === undefined) return;
+  const gone = [...found.removed].filter((name) => !found.added.has(name));
+  if (gone.length === 0 && found.marks > 0) gone.push(UNNAMED_TEST);
+  if (gone.length > 0) file.testNamesRemoved = gone.slice(0, TEST_NAMES_MAX);
+}
+
 /** A line of package.json that sets a `test` script (`test`, `test:unit`, ...), added or removed. */
 const TEST_SCRIPT_LINE = /^[+-]\s*"test(?::[\w:.-]+)?"\s*:/u;
 /** TE-B3: a line of package.json that sets another script CI runs (`pretest`, `posttest`, `ci`, `coverage`, `verify`, `check`, ...), added or removed: a flag, never the fix-mode high rule of the `test` script. */
@@ -127,6 +166,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   const apiRoute = new Set<ChangedFileEntry>();
   const excluded = new Set<ChangedFileEntry>();
   const created = new Set<ChangedFileEntry>();
+  const definitions = new Map<ChangedFileEntry, TestDefinitions>();
   for (const line of text.split("\n")) {
     const heading = /^## (\S+)$/u.exec(line);
     if (heading !== null) {
@@ -166,7 +206,11 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       current.added = (current.added ?? 0) + 1;
       if (SKIP_MARKER.test(line)) skipped.add(current);
       if (COVERAGE_PRAGMA.test(line) || excludesTests(line, current.path)) excluded.add(current);
-    } else if (line.startsWith("-")) current.removed = (current.removed ?? 0) + 1;
+      noteTestDefinition(definitions, current, line);
+    } else if (line.startsWith("-")) {
+      current.removed = (current.removed ?? 0) + 1;
+      noteTestDefinition(definitions, current, line);
+    }
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
     if (CI_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) ciScript.add(current);
     if ((line.startsWith("+") || line.startsWith("-")) && API_ROUTE_LINE.test(line)) apiRoute.add(current);
@@ -182,6 +226,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (!isTestPath(file.path) && !wasTest) continue;
     if (deleted.has(file) || (wasTest && !isTestPath(file.path)) || (file.removed ?? 0) > (file.added ?? 0)) file.testsRemoved = true;
     if (skipped.has(file)) file.testsSkipped = true;
+    applyRemovedTestNames(file, definitions.get(file));
   }
   const known = new Set(tracked.map((file) => `${file.repository}\u0000${file.path}`));
   const all = [...tracked, ...untracked.filter((file) => !known.has(`${file.repository}\u0000${file.path}`))];

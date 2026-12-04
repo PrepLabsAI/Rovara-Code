@@ -10,8 +10,8 @@ import { designPanelOf, designQuestionsOf } from "../../packages/broker/src/core
 import { loadDesignProof } from "../../packages/broker/src/core/design-review/design-proof.js";
 import { designProofLine } from "../../packages/broker/src/core/design-review/proof-line.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
-import { NO_LESSONS_USED } from "../../packages/broker/src/core/build-step/changed-files.js";
-import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { NO_LESSONS_USED, WORKSPACE_DIFF_ARTIFACT, artifactRowKey } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readWorkspace, runDueDispatches } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { chargeMarkerKey, taskIndexKey, taskPointerKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createDesignChoiceSubject } from "../../packages/broker/src/core/design-review/choice-subject.js";
@@ -273,6 +273,10 @@ describe("the design's approval carries the task on", () => {
     const tree = "d".repeat(40);
     const candidate = [{ repositoryId: "demo", commitSha: commit, treeSha: tree, baseCommitSha: BASE }];
     const checks = { status: "not_verified", notVerifiedReason: "no_checks", source: "none", preambleVersion: "1", preambleSha256: "a".repeat(64), checks: [], extraTry: "not_needed", agentClaim: "none" };
+    // The worker saves the diff of every run (the plan-checked test changes read it; a diff that was not saved is one Rovara cannot read, and goes to the reviewer).
+    const diff = "## demo\n### status\n### diff\n";
+    w.blobs.set("diffs/coding.diff", diff);
+    await w.h.store.put({ item: { ...artifactRowKey(workspaceKey(w.company, w.workspaceId), coding.operation.id, WORKSPACE_DIFF_ARTIFACT), entityType: "ARTIFACT", id: "coding-diff", workspaceId: w.workspaceId, operationId: coding.operation.id, name: WORKSPACE_DIFF_ARTIFACT, objectKey: "diffs/coding.diff", sha256: sha(diff), createdAt: NOWISO } });
     await finish(w, coding.operation, { kind: "built", result: { conversationId: "conversation", checks, workflowCandidateRepositories: candidate, workflowCheckCandidateRepositories: candidate } });
     const review = await nextJob(w);
     expect(review.invocation.payload).toMatchObject({ workflowMode: "REVIEW" });

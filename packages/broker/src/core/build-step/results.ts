@@ -14,7 +14,7 @@ import {
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
   blockingFindings, change, findingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
-  flakyHoldFactOf, branchConflictStopMessage,
+  flakyHoldFactOf, branchConflictStopMessage, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { testStrengthFact } from "./mutation-check.js";
 import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict-progress.js";
@@ -30,6 +30,7 @@ import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
+import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
 import type { E2EVerificationDiagnostic } from "../e2e/authority.js";
 import { SOURCE_TOO_LARGE_BLOCK_REASON, SOURCE_TOO_LARGE_CODE, readCandidateSourceExport, type CandidateSourceRef } from "../e2e/uploads.js";
@@ -146,6 +147,13 @@ async function withApplicationDisplay(deps: TaskFlowDeps, task: TaskRecord & { w
   return displayRef === undefined ? next : WorkflowSnapshotSchema.parse({ ...next, e2e: { ...next.e2e, displayRef } });
 }
 
+/** An ordered run that stopped marks the item it was on as unknown, so a retry resumes only from what was acknowledged as done. */
+function withStoppedRunProgress(blocked: WorkflowSnapshot, run: { workflow: WorkflowSnapshot; operation: OperationRecord; mode: "CHECKS" | "IMPLEMENT"; now: string }): WorkflowSnapshot {
+  const { workflow, operation, mode, now } = run;
+  const marked = mode === "IMPLEMENT" ? progressAfterStoppedRun(workflow, operation, now) : workflow.workflowDependenciesProgress ?? [];
+  return marked.length > (workflow.workflowDependenciesProgress ?? []).length ? WorkflowSnapshotSchema.parse({ ...blocked, workflowDependenciesProgress: marked }) : blocked;
+}
+
 /**
  * After a coding run or a rerun of the checks ended. Failed: the step blocks with a reason the owner reads. Succeeded: the code it ended on is the candidate; its checks are read against the
  * plan's policy and, when every selected check passed on that very code, the reviews are due. Anything the report does not prove blocks the step with its own reason.
@@ -162,10 +170,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   if (ended.status !== "SUCCEEDED") {
     // A coding run that left the code as it was reports what it found (redacted and bounded again here); it is kept only with that stop.
     const reason = blockReasonOfFailedRun(mode, ended, workflow);
-    let blocked = blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]) });
-    // An ordered run that stopped marks the item it was on as unknown, so a retry resumes only from what was acknowledged as done.
-    const marked = mode === "IMPLEMENT" ? progressAfterStoppedRun(workflow, operation, now) : workflow.workflowDependenciesProgress ?? [];
-    if (marked.length > (workflow.workflowDependenciesProgress ?? []).length) blocked = WorkflowSnapshotSchema.parse({ ...blocked, workflowDependenciesProgress: marked });
+    const blocked = withStoppedRunProgress(blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]) }), { workflow, operation, mode, now });
     // The owner's message ids are kept with the block that offers Revise the plan, in the same transaction, so a card that offers it always has its record.
     const kept = mode === "IMPLEMENT" ? liveSteerChangeItems(task.taskId, blocked, ended.error, now) : [];
     if (kept.length > 0) {
@@ -183,6 +188,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   let failure: string = WORKFLOW_BLOCK_REASONS.checksUnconfirmed;
   let detail: string | undefined;
   let regressedChecks: string[] | undefined;
+  // Plan-checked test changes: what the task keeps about the existing tests this code changed, and whether the coder is given its one extra turn.
+  let testChanges: WorkflowTestChanges | undefined;
   let failedE2ERound: NonNullable<NonNullable<WorkflowSnapshot["e2e"]>["failedRound"]> | undefined;
   let e2eFences: TransactItem[] = [];
   let passedRound = false;
@@ -322,6 +329,11 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     }
     // Proof and evidence (lane L12): the verification is recorded, so the run's evidence is assembled for this code. Informational and bounded; a fault changes nothing.
     await deps.keepEvidence?.({ task, operation, workflow, candidateDigest: candidate.digest, checks: checks.data.checks }).catch((error: unknown) => log(deps, { event: "build_step.evidence_not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
+    // Plan-checked test changes: judged once per code (see `builtTestChanges`). A change the plan did not name, before the coder's one extra turn, blocks here as a code fault: the send-back that follows is that turn.
+    const testJudged = await builtTestChanges(deps, task, workflow, candidate.digest, reported);
+    testChanges = testJudged?.record;
+    if (testJudged?.turn === true) { failure = WORKFLOW_BLOCK_REASONS.unplannedTestChanges; throw new Error("the change touches existing tests the plan did not name"); }
+    next = withTestChanges(next, testChanges);
   } catch (error) {
     log(deps, { event: "build_step.verification_blocked", taskId: task.taskId, operationId: operation.id, errorName: error instanceof Error ? error.name : "unknown", reason: failure, ...(detail === undefined ? {} : { detail }) });
     if (failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing && workflow.fixSource === "ci") {
@@ -330,6 +342,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     } else {
       next = failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? blockWorkflow(workflow, failure, now)
         : blockWorkflow(verifying, failure, now, { ...(regressedChecks === undefined ? {} : { regressedChecks }), ...(failedE2ERound === undefined ? {} : { failedE2ERound }) });
+      next = withTestChanges(next, testChanges);
     }
     // PR-SYNC-3: a conflict fix that failed the project's checks the second time is given up (no third paid try).
     next = await conflictFixStop(deps, task.taskId, workflow, failure, now, next);
@@ -401,11 +414,14 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     if (workflow.candidate?.digest !== candidate.digest) throw new Error("review result is stale, incomplete, or came from another operation");
     // What the workflow keeps of a report: neither the same-model flag (the broker's own record of the dispatch, never the worker's say) nor the model-failure sentence. The workflow's review
     // record is strict, so a key a build that does not know it would fail after a rollback.
-    const kept = reviews.map((review) => {
+    const reportsAsGiven = reviews.map((review) => {
       const { sameModelAsBuild: _reported, modelFailure: _failure, ...report } = recordOf(review);
       void _reported; void _failure;
       return report;
     });
+    // Plan-checked test changes: when the code review was asked about test changes the plan did not name, its answers are read and its findings set right here (a no, or no answer, is a blocking finding).
+    const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven);
+    const kept = answered.reports;
     // A new review of this code starts without the earlier second review's block (the new opinion sets it again if it blocks).
     const { blockReason: _earlier, secondReviewBlock: _earlierSecond, ...base } = workflow;
     void _earlier; void _earlierSecond;
@@ -437,6 +453,7 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       });
     }
     if (flow !== undefined) next = { ...next, flow };
+    next = withTestChanges(next, answered.record);
     const blockedReport = opinion?.opinion.blocked === true ? opinion.opinion.report : undefined;
     if (blockedReport !== undefined) {
       // The block is kept IN the workflow (secondReviewBlock), so accepting the first review's findings can never clear it.
