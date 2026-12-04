@@ -7,7 +7,7 @@ import { WorkflowCheckSchema, WORKFLOW_PROPOSED_CHECKS_MAX, type WorkflowCheck }
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import { builtinFileCheckOf } from "./workflow-check-input.js";
 import { readerChecksShapeIssues } from "./workflow-check-shape-issues.js";
-import { WorkflowCheckExpectOnBaseSchema, extractProposedChecks, hasControlCharacter, isNotChangingReference, lastFencedBlock, notChangingReference, proposedCheckProblem, proposedCheckTextIssues, replaceLastFencedBlock } from "./workflow-proposed-checks.js";
+import { WorkflowCheckExpectOnBaseSchema, extractProposedChecks, hasControlCharacter, isNotChangingReference, lastFencedBlockOrJson, notChangingReference, proposedCheckProblem, proposedCheckTextIssues, replaceLastFencedBlockOrJson } from "./workflow-proposed-checks.js";
 import { TaskGraphV1Schema, taskGraphOrder, type TaskGraphV1 } from "./workflow-dependencies-node.js";
 import { E2EFeaturePlanIntentAnySchema, type E2EApplicationPlanIntent } from "./e2e-application.js";
 import type { E2EFeaturePlanIntent } from "./e2e-node.js";
@@ -465,25 +465,58 @@ function capErrors(errors: string[]): string[] {
   return [...clipped.slice(0, PLAN_ERRORS_MAX - 1), `and ${clipped.length - (PLAN_ERRORS_MAX - 1)} more problems`];
 }
 
-/**
- * Reads the planner's answer: prose around the last `agentx-plan` fence is ignored, and the JSON inside must be a plan
- * document. Every problem found is reported (at most 20, in plain English) so the planner can fix them in one go.
- *
- * A coding plan's `checks` member is read only when `input.checks` is given (the proposed-checks way, all or nothing:
- * unreadable checks leave a note and do not fail the plan); without it the member is only checked to be an object and
- * left out of the result. On a requirements or design document a `checks` member is always an error.
- */
-export function parsePlanDocument(answer: string, input: {
+/** The opening line of a plan's fence, written out for a planner that used another label. */
+export const PLAN_DOCUMENT_OPENING_FENCE = `\`\`\`${PLAN_DOCUMENT_INFO_STRING}`;
+
+/** What the plan reader is told besides the answer. */
+export interface PlanReadInput {
   kind: PlanDocumentKind;
   /** `listRequired` (Rovara Code version 2): the plan's Checks section also lists the project's required checks, which always run. */
   checks?: { repositoryPaths: string[]; required: WorkflowCheck[]; optionalCount?: number; listRequired?: boolean };
   retiredClaimIds?: ReadonlySet<string>;
   /** The task's repositories, for a reader that does not read the checks itself (`checks` absent): each proposed check's folder must be one of them, or inside one. */
   repositoryPaths?: readonly string[];
-}): PlanParseResult {
-  const block = lastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING);
-  if (block === undefined) return { ok: false, errors: [`Your answer has no ${PLAN_DOCUMENT_INFO_STRING} block. End it with a fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}.`] };
+}
+const PLAN_KINDS: readonly PlanDocumentKind[] = ["plan", "design", "requirements"];
+
+/**
+ * Whether fence content is a plan document the reader accepts, for the fallback when the answer has no `agentx-plan` fence. With the reader's own input it is exactly the reader's verdict; a caller
+ * that only rewrites a block it already read has no input, and then the content must be a valid plan document of some kind.
+ */
+function acceptsAsPlan(input: PlanReadInput | undefined): (content: string) => boolean {
+  return (content) => (input === undefined ? PLAN_KINDS.some((kind) => readPlanJson(content, { kind }).ok) : readPlanJson(content, input).ok);
+}
+
+/**
+ * The content of the answer's plan block: the last `agentx-plan` fence; null when it is not closed; undefined when there is none. With no `agentx-plan` fence at all, the last fence labelled `json`
+ * (or not labelled) whose content is a valid plan document stands in for it, so a plan written under the wrong label is read. That fallback never takes invalid JSON or a plan the reader would refuse.
+ * One reading for every place that reads the plan block (the reader, the checks count, the CI checks and the corrected ranges).
+ */
+export function lastPlanBlock(answer: string, input?: PlanReadInput): string | null | undefined {
+  return lastFencedBlockOrJson(answer, PLAN_DOCUMENT_INFO_STRING, acceptsAsPlan(input));
+}
+
+/** The answer with the plan block `lastPlanBlock` reads replaced by `content`; unchanged when there is none. */
+export function replaceLastPlanBlock(answer: string, content: string, input?: PlanReadInput): string {
+  return replaceLastFencedBlockOrJson(answer, PLAN_DOCUMENT_INFO_STRING, acceptsAsPlan(input), content);
+}
+
+/**
+ * Reads the planner's answer: prose around the plan block (the last `agentx-plan` fence, or a valid plan in a `json` fence when there is none) is ignored, and the JSON inside must be a plan
+ * document. Every problem found is reported (at most 20, in plain English) so the planner can fix them in one go.
+ *
+ * A coding plan's `checks` member is read only when `input.checks` is given (the proposed-checks way, all or nothing:
+ * unreadable checks leave a note and do not fail the plan); without it the member is only checked to be an object and
+ * left out of the result. On a requirements or design document a `checks` member is always an error.
+ */
+export function parsePlanDocument(answer: string, input: PlanReadInput): PlanParseResult {
+  const block = lastPlanBlock(answer, input);
+  if (block === undefined) return { ok: false, errors: [`Your answer has no ${PLAN_DOCUMENT_INFO_STRING} block. Start the block with a line holding exactly ${PLAN_DOCUMENT_OPENING_FENCE} (three backticks, then ${PLAN_DOCUMENT_INFO_STRING}, not json) and end it with a line holding only three backticks.`] };
   if (block === null) return { ok: false, errors: [`Your ${PLAN_DOCUMENT_INFO_STRING} block is not closed. End it with a line holding only three backticks.`] };
+  return readPlanJson(block, input);
+}
+
+function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   let json: unknown;
   try {
     json = JSON.parse(block);
@@ -653,7 +686,7 @@ export function planAnswerMissingParts(answer: string, plan: PlanDocument): stri
  * know the repositories' check rules), so both it and the broker count a check from the answer as written (`planAnswerMissingParts`).
  */
 export function planAnswerProposesChecks(answer: string): boolean {
-  const block = lastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING);
+  const block = lastPlanBlock(answer, { kind: "plan" });
   if (typeof block !== "string") return false;
   try {
     const json: unknown = JSON.parse(block);
@@ -674,7 +707,7 @@ export interface CiCheckInput { label: string; cwd: string; executable: string; 
  */
 export function withCiChecks(answer: string, ci: readonly CiCheckInput[]): string {
   if (ci.length === 0) return answer;
-  const block = lastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING);
+  const block = lastPlanBlock(answer, { kind: "plan" });
   if (typeof block !== "string") return answer;
   let json: unknown;
   try {
@@ -697,7 +730,7 @@ export function withCiChecks(answer: string, ci: readonly CiCheckInput[]): strin
   }
   if (added.length === 0) return answer;
   const merged = { ...json, checks: { ...raw, checks: [...existing, ...added], none_reason: null } };
-  return replaceLastFencedBlock(answer, PLAN_DOCUMENT_INFO_STRING, JSON.stringify(merged, null, 2));
+  return replaceLastPlanBlock(answer, JSON.stringify(merged, null, 2), { kind: "plan" });
 }
 
 const SUMMARY_LINE_MAX_CHARS = 160;

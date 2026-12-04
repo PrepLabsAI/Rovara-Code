@@ -2,7 +2,7 @@
 // re-exports them. Pure text building over contracts and the plan-context helpers, so a Code install builds its planning prompt without loading any cloud client.
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { PLAN_DOCUMENT_INFO_STRING, PLAN_PARTS_SENTENCE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
+import { PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_PARTS_SENTENCE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 export const PLAN_PHASE_LIMITS = "Your document's steps end when the code is changed and the checks to run are named. Do not include steps to push, open a pull request, request approval, or wait for review.";
@@ -290,7 +290,7 @@ export function planDocumentInstructions(input: {
   const shape = planShapeOf({ checks, e2eShapeLine: featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined, codeShape });
   const kindLine = kindLineOf(input.path, input.kind);
   return [
-    `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}. It holds one JSON object of this shape, and Rovara reads nothing else from your answer. Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n\`\`\`ts\n${shape}\n\`\`\``,
+    `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}: its opening line is exactly ${PLAN_DOCUMENT_OPENING_FENCE} (three backticks, then ${PLAN_DOCUMENT_INFO_STRING}, never json), and its closing line is three backticks. It holds one JSON object of this shape, and Rovara reads nothing else from your answer. Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n${PLAN_DOCUMENT_OPENING_FENCE}\n${shape}\n\`\`\``,
     kindLine,
     "Claims: rank them by importance at every level, most important first. Write as many claims as the task needs and no more, and scale the plan to the task: a one-line change gets a tiny plan. Level 1 says what someone can do or see, level 2 says how it works, level 3 says where in the code. How deep the tree goes follows the task. Keep each claim to about 15 words.",
     input.anchors === true ? `${CITE_SENTENCE} ${CODE_ANCHOR_SENTENCE}` : CITE_SENTENCE,

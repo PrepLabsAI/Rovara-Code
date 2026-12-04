@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  PLAN_CLAIMS_MAX, PLAN_DECISIONS_MAX, WORKFLOW_BLOCK_REASONS, WorkflowArtifactSchema, canonicalPlanJson, diffPlanDocuments, lastFencedBlock, parsePlanDocument,
+  PLAN_CLAIMS_MAX, PLAN_DECISIONS_MAX, WORKFLOW_BLOCK_REASONS, WorkflowArtifactSchema, canonicalPlanJson, diffPlanDocuments, lastFencedBlock, parsePlanDocument, planAnswerProposesChecks, withCiChecks,
   planClaimCount, planClaimIds, planDocumentMarkdown, planSummaryLines, readCanonicalPlan, retiredClaimIds, type PlanDocument, type PlanOwnerAnswers, type WorkflowCheck,
 } from "@agentx/contracts";
 import { planAnswer, planDocument, type RawChecksInput } from "../support/plan-documents.js";
@@ -70,6 +70,73 @@ describe("parsePlanDocument", () => {
     const other = `\`\`\`json\n${JSON.stringify(planDocument({ title: "Other" }))}\n\`\`\`\n`;
     const result = parsePlanDocument(`${planAnswer(first)}\n${planAnswer(second)}\n${other}`, { kind: "design" });
     expect(result.ok && result.plan.title).toBe("Second");
+  });
+
+  describe("a plan written in a json fence", () => {
+    const json = (value: unknown, label = "json") => `\`\`\`${label}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}\n\`\`\`\n`;
+    const invalidPlan = { ...planDocument(), claims: [{ id: "1", text: "x".repeat(301) }] };
+
+    it("is accepted when there is no agentx-plan fence, with prose before it", () => {
+      const plan = planDocument({ title: "Fenced as json" });
+      expect(parsePlanDocument(`I will write the plan now.\n\n${json(plan)}\nDone.`, { kind: "design" })).toEqual({ ok: true, plan });
+    });
+
+    it("is accepted in a fence with no label", () => {
+      const plan = planDocument({ title: "Bare fence" });
+      expect(parsePlanDocument(`Plan:\n\n${json(plan, "")}`, { kind: "design" })).toEqual({ ok: true, plan });
+    });
+
+    it("is refused when the plan is invalid, as if there were no block", () => {
+      const result = parsePlanDocument(json(invalidPlan), { kind: "design" });
+      expect(result).toEqual({ ok: false, errors: [expect.stringContaining("Your answer has no agentx-plan block")] });
+    });
+
+    it("is refused when it is not JSON or not an object", () => {
+      for (const body of ["{nope", "[1]", "const x = 1;"]) {
+        expect(errorsOf(json(body))).toEqual([expect.stringContaining("Your answer has no agentx-plan block")]);
+      }
+    });
+
+    it("keeps the checks rules: a plan with a bad check in a json fence is refused as it is in an agentx-plan fence", () => {
+      const bad = { ...planDocument(), checks: { checks: [{ label: "x\ny", cwd: "workspace/payments", executable: "npx", args: [], proves: ["1"] }] } };
+      expect(parsePlanDocument(json(bad), { kind: "plan" }).ok).toBe(false);
+      expect(parsePlanDocument(`\`\`\`agentx-plan\n${JSON.stringify(bad)}\n\`\`\``, { kind: "plan" }).ok).toBe(false);
+    });
+
+    it("prefers an agentx-plan fence, wherever it is, even over a later valid json fence", () => {
+      const preferred = planDocument({ title: "Labelled" });
+      const other = planDocument({ title: "Json" });
+      expect(parsePlanDocument(`${planAnswer(preferred)}\n${json(other)}`, { kind: "design" })).toMatchObject({ ok: true, plan: { title: "Labelled" } });
+      expect(parsePlanDocument(`${json(other)}\n${planAnswer(preferred)}`, { kind: "design" })).toMatchObject({ ok: true, plan: { title: "Labelled" } });
+    });
+
+    it("does not fall back to a json fence when an agentx-plan fence is there but broken", () => {
+      expect(errorsOf(`${json(planDocument())}\n\`\`\`agentx-plan\n{nope\n\`\`\``)).toEqual([expect.stringContaining("not valid JSON")]);
+      expect(errorsOf(`${json(planDocument())}\n\`\`\`agentx-plan\n{"schemaVersion":1`)).toEqual([expect.stringContaining("not closed")]);
+    });
+
+    it("takes the last valid json fence when there are several, skipping an invalid one after it", () => {
+      const first = planDocument({ title: "First" });
+      const second = planDocument({ title: "Second" });
+      expect(parsePlanDocument(`${json(first)}\n${json(second)}`, { kind: "design" })).toMatchObject({ ok: true, plan: { title: "Second" } });
+      expect(parsePlanDocument(`${json(first)}\n${json(second)}\n${json(invalidPlan)}\n${json("{nope")}`, { kind: "design" })).toMatchObject({ ok: true, plan: { title: "Second" } });
+      expect(parsePlanDocument(`${json(first)}\n${json(invalidPlan)}`, { kind: "design" })).toMatchObject({ ok: true, plan: { title: "First" } });
+    });
+
+    it("tells the planner the literal opening fence to use", () => {
+      expect(errorsOf("Just words.")).toEqual([expect.stringContaining("exactly ```agentx-plan (three backticks, then agentx-plan, not json)")]);
+    });
+
+    it("is read by the checks count and the CI checks, the same way", () => {
+      const withChecks = { ...planDocument(), checks: { checks: [{ label: "Tests", cwd: "workspace/payments", executable: "npm", args: ["test"], proves: ["1"] }], none_reason: null } };
+      expect(planAnswerProposesChecks(json(withChecks))).toBe(true);
+      expect(planAnswerProposesChecks(json({ ...withChecks, claims: [] }))).toBe(false);
+      const ci = [{ label: "Lint", cwd: "workspace/payments", executable: "npm", args: ["run", "lint"] }];
+      const merged = withCiChecks(`Plan.\n${json(planDocument())}`, ci);
+      expect(merged.startsWith("Plan.\n```json\n")).toBe(true);
+      expect(planAnswerProposesChecks(merged)).toBe(true);
+      expect(withCiChecks(json(invalidPlan), ci)).toBe(json(invalidPlan));
+    });
   });
 
   it("explains an answer with no block, an unclosed block and invalid JSON", () => {
