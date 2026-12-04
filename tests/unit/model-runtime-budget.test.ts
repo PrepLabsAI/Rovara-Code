@@ -95,7 +95,7 @@ describe("a refusal at the task's own row says what the task spent and its limit
     expect(marker).toBe("AI budget exhausted v1 (task) spent 4980000 of 5000000");
     const error = budgetExhaustedFromMarker(marker);
     expect(error?.stop).toEqual({ limit: "task", spentMicros: 4_980_000, limitMicros: 5_000_000 });
-    expect(error?.message).toContain("this task reached its own spending limit ($4.98 spent of $5.00).");
+    expect(error?.message).toContain("this task reached its own spending limit (about $4.98 spent of $5.00).");
     expect(budgetExhaustedMarker("task", 40_000, { spentMicros: 5_040_000, limitMicros: 5_000_000 })).toBe("AI budget exhausted v1 (task) over 40000 spent 5040000 of 5000000");
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) over 40000 spent 5040000 of 5000000")?.stop).toEqual({ limit: "task", overMicros: 40_000, spentMicros: 5_040_000, limitMicros: 5_000_000 });
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task)")?.message).not.toContain("spent");

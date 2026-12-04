@@ -2,6 +2,7 @@ import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
 import { endpointHostsReader } from "../core-host/endpoint-hosts-http.js";
+import { nextCallReaderFromEnvironment } from "../core-host/next-call-bound.js";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
@@ -500,7 +501,7 @@ export const handler = withCoreDispatch(workflowHandler, {
           });
         },
         // A dispatch decides nothing for a person, so the identity point names nobody here, and the approvers point (lane L2a) gets no proof key: it refuses every proof.
-        extraModules: [...hostedSecurityModules({ env: process.env, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: runStopWiredFrom(process.env), projectTaskCap: dispatcherProjectTaskCapOf() /* L2-5 (b), CORE-DISPATCH-HOOK-SIGNER-20261117: the project's limit through the company rules service, as the broker resolves it (this function's own signer over the policy hook key); unusable: refused */ }), ...gatewayModelKeysModules(process.env)],
+        extraModules: [...hostedSecurityModules({ env: process.env, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: runStopWiredFrom(process.env), nextCall: (store) => nextCallReaderFromEnvironment(process.env, () => taskTokensFromEnvironment(process.env, kms), store, () => new Date()), projectTaskCap: dispatcherProjectTaskCapOf() /* L2-5 (b), CORE-DISPATCH-HOOK-SIGNER-20261117: the project's limit through the company rules service, as the broker resolves it (this function's own signer over the policy hook key); unusable: refused */ }), ...gatewayModelKeysModules(process.env)],
         // The per-run stop's dispatch side (core-money-stop): each model run is admitted and goes only to a worker that reports its usage while it runs; a queued cancel is delivered.
         moneyStop: (registry, companyId) => {
           const read = readHostedAdmissionSettings(process.env);

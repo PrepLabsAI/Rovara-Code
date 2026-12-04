@@ -1,0 +1,60 @@
+// The most the NEXT model call of a task can cost, for the pre-call spend check (LIMIT-001): a task is stopped with its limit's reason BEFORE a call that could carry it past the limit, instead of after the booking
+// of a call that did. It is the worker governors' own estimate (`estimateNextTurnCents`: the whole context at the dearest input rate, plus the full output cap at the output rate) over the rates the gateway quotes
+// the company's models at. A figure that cannot be had is undefined, and the check then does not run (the post-booking stop is the backstop either way).
+import { estimateNextTurnCents, type InvocationModelRoute, type DocumentStore } from "@agentx/contracts";
+import type { StageRates, TokenRates } from "../core/cost/token-profile.js";
+import type { PreviewRateReader } from "./start-estimates-rate-read.js";
+import { hostedPreviewContext } from "./start-estimates.js";
+import { previewRateReaderFromEnvironment } from "./start-estimates-rate-read.js";
+import { companyEngineModelRoute, type EngineModelOfferedReader } from "./company-engine-model.js";
+import { gatewayModelAccessFromEnvironment, gatewayModelRoute } from "./gateway-model-access.js";
+import type { TokenSigner } from "../developer/tokens.js";
+
+/** The context a call is bounded at when the broker does not know it: a first turn's size (the setup meter's own default, 20,000) plus the margin it adds for the turn's growth. */
+export const NEXT_CALL_INPUT_TOKENS = 21_024;
+/** The most output tokens one call is bounded at: the setup agent's cap (`SETUP_AGENT_MAX_OUTPUT_TOKENS`). */
+export const NEXT_CALL_MAX_OUTPUT_TOKENS = 8_192;
+const MICROS_PER_CENT = 10_000;
+const MEMO_MS = 60_000;
+
+/** What the next call of a company's task may cost at most, in micro-dollars; undefined when it cannot be worked out. */
+export type NextCallReader = (companyId: string) => Promise<number | undefined>;
+
+/** The rates a call of this many input tokens is charged: the base, or the dearest long-context band it is above. */
+const ratesFor = (rates: StageRates, inputTokens: number): TokenRates =>
+  [...(rates.longContext ?? [])].filter((band) => inputTokens > band.aboveInputTokens).sort((a, b) => a.aboveInputTokens - b.aboveInputTokens).at(-1)?.rates ?? rates;
+
+/** The most one call can cost at these rates (rates are micro-dollars per million tokens), rounded up to the cent like the worker's estimate, in micro-dollars. */
+export function nextCallMaxMicros(rates: StageRates, inputTokens = NEXT_CALL_INPUT_TOKENS, maxOutputTokens = NEXT_CALL_MAX_OUTPUT_TOKENS): number | undefined {
+  const applied = ratesFor(rates, inputTokens);
+  const cents = estimateNextTurnCents({ inputTokens, maxOutputTokens, inputPerMTok: Math.max(applied.input, applied.cacheRead, applied.cacheWrite) / 1_000_000, outputPerMTok: applied.output / 1_000_000 });
+  return Number.isFinite(cents) ? cents * MICROS_PER_CENT : undefined;
+}
+
+/**
+ * The reader over the gateway's rate quotes: the dearest bound among the models the company's stages run on today (a task may run any of them next). Remembered for a minute per company. Without a rate reader: none, and
+ * a company whose stages have no quote reads as undefined (never a guess at a price).
+ */
+export function nextCallReaderOver(input: { store: DocumentStore; now: () => Date; rateQuote: PreviewRateReader | undefined; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined> }): NextCallReader | undefined {
+  if (input.rateQuote === undefined) return undefined;
+  const memo = new Map<string, { at: number; micros: number | undefined }>();
+  return async (companyId) => {
+    const held = memo.get(companyId);
+    if (held !== undefined && input.now().getTime() - held.at < MEMO_MS) return held.micros;
+    const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project: "next-call", now: input.now, rateQuote: input.rateQuote, defaultRoute: () => input.defaultRoute(companyId) });
+    const bounds = Object.values(context.stages).flatMap((stage) => stage.rates === undefined ? [] : [nextCallMaxMicros(stage.rates)]);
+    const micros = bounds.length === 0 || bounds.some((bound) => bound === undefined) ? undefined : Math.max(...(bounds as number[]));
+    memo.set(companyId, { at: input.now().getTime(), micros });
+    return micros;
+  };
+}
+
+/** The reader as an install configures it: the gateway's rate quotes (signed with the task key) and the company's own engine model route. None where the gateway or the task key is not set up. */
+export function nextCallReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, store: DocumentStore, now: () => Date, offered?: EngineModelOfferedReader): NextCallReader | undefined {
+  const settings = gatewayModelAccessFromEnvironment(env);
+  const install = settings === undefined ? undefined : gatewayModelRoute(settings);
+  return nextCallReaderOver({
+    store, now, rateQuote: previewRateReaderFromEnvironment(env, taskTokens),
+    defaultRoute: async (companyId) => install === undefined ? undefined : companyEngineModelRoute({ store, companyId: companyId, install, ...(offered === undefined ? {} : { offered }), now: () => now().getTime() }).route(),
+  });
+}
