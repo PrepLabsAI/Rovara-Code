@@ -35,8 +35,8 @@ describe("the sentences", () => {
   });
 
   it("leave an error code out of the words, and the model monitor's phrase becomes a plain sentence", () => {
-    expect(modelFailureWords(MODEL_ERROR, "implementation")).toBe("The build step stopped: the AI model call didn't go through. Try the step again.");
-    expect(customerErrorWords(MODEL_ERROR)).toBe("The step stopped: the AI model call didn't go through. Try the step again.");
+    expect(modelFailureWords(MODEL_ERROR, "implementation")).toBe("The build step stopped: the AI service had a brief error. Try the step again.");
+    expect(customerErrorWords(MODEL_ERROR)).toBe("The step stopped: the AI service had a brief error. Try the step again.");
     expect(customerErrorWords("the model call failed: key-rejected request req-1 attempt 2; check the model key and its permissions, then retry", "planning"))
       .toBe("The planning step stopped: the AI model call didn't go through. Check the model key and its permissions, then retry.");
     expect(customerErrorWords("the model did not finish: no activity after 240 s, attempt 1; retry the step", "implementation"))
@@ -73,9 +73,9 @@ describe("a task blocked before the wording changed", () => {
     expect(blockReasonSentence(rovaraWords("implementation operation ended failed"))).toBe("The build step failed.");
     expect(blockReasonSentence("implementation operation ended failed")).toBe("The build step failed.");
     expect(blockReasonSentence("Rovara stopped while planning: RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step"))
-      .toBe("The planning step stopped: the AI model call didn't go through. Try the step again.");
+      .toBe("The planning step stopped: the AI service had a brief error. Try the step again.");
     expect(blockReasonSentence("Rovara stopped while reading the request: RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step"))
-      .toBe("The step stopped: the AI model call didn't go through. Try the step again.");
+      .toBe("The step stopped: the AI service had a brief error. Try the step again.");
     expect(blockReasonSentence("Rovara stopped while planning: MODEL_NOT_ALLOWED: The selected model is unavailable.")).toBe("Rovara stopped while planning: The selected model is unavailable.");
   });
 
@@ -104,7 +104,7 @@ describe("a task blocked before the wording changed", () => {
     for (const [stored, shown] of [
       ["implementation operation ended failed", "The build step failed."],
       ["The build step failed.", "The build step failed."],
-      ["Rovara stopped while planning: RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step", "The planning step stopped: the AI model call didn't go through. Try the step again."],
+      ["Rovara stopped while planning: RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step", "The planning step stopped: the AI service had a brief error. Try the step again."],
     ] as const) {
       const world = await mergeWorld({ pullRequests: [] });
       const task = { ...(await world.task()), workflow: { stage: "IMPLEMENT", state: "BLOCKED", revision: 2, definitionVersion: "1", path: "QUICK", blockReason: stored } } as never;
@@ -127,7 +127,7 @@ describe("what the engine writes now", () => {
   it("puts a plain sentence on a failed task, with no code, while the category still reads the stored error", () => {
     const run = (error: string | undefined) => ({ id: "op", kind: "task", status: "FAILED", workflowMode: "IMPLEMENT", error, createdAt: "2026-12-04T10:00:00.000Z" });
     const failed = deriveTaskStatus({ workspaceStatus: "READY", operations: [run(MODEL_ERROR)] });
-    expect(failed.failure).toEqual({ category: "worker_unavailable", message: "The build step stopped: the AI model call didn't go through. Try the step again." });
+    expect(failed.failure).toEqual({ category: "worker_unavailable", message: "The build step stopped: the AI service had a brief error. Try the step again." });
     expect(failureCategory("task", "FAILED", MODEL_ERROR)).toBe("worker_unavailable");
     expect(deriveTaskStatus({ workspaceStatus: "READY", operations: [run(undefined)] }).failure).toEqual({ category: "task_failed", message: "The task failed." });
     expect(deriveTaskStatus({ workspaceStatus: "READY", operations: [{ ...run(undefined), status: "INTERRUPTED" }] }).failure).toEqual({ category: "interrupted", message: "The task was stopped." });
@@ -158,7 +158,7 @@ describe("the shared thread's last message", () => {
     expect(endedReply({ kind: "task", status: "FAILED", failure: failure("implementation operation ended failed") })).toBe("The build step failed.");
     expect(endedReply({ kind: "task", status: "INTERRUPTED", failure: failure("independent review operation ended interrupted", "interrupted") })).toBe("The review step was stopped.");
     expect(endedReply({ kind: "task", status: "FAILED", failure: failure("RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step", "worker_unavailable") }))
-      .toBe("The step stopped: the AI model call didn't go through. Try the step again.");
+      .toBe("The step stopped: the AI service had a brief error. Try the step again.");
     expect(endedReply({ kind: "task", status: "FAILED", failure: failure("RUNTIME_UNAVAILABLE: workspace compute was lost", "worker_unavailable") })).toBe("The task failed: Workspace compute was lost.");
   });
 });

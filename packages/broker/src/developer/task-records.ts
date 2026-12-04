@@ -362,7 +362,8 @@ export function taskEvent(event: StoredEvent): DeveloperTaskEvent | undefined {
     }
     case "error": {
       const message = field(payload, "message");
-      return { at, kind: "error", text: text(typeof message === "string" ? message : "the worker reported an error") };
+      // G1204-88: the worker's error text starts with its code (`RUNTIME_UNAVAILABLE: the model call failed: unknown attempt 1; retry the step`); a person reads the plain sentence, and the stored event keeps the code.
+      return { at, kind: "error", text: text(typeof message === "string" ? customerErrorWords(message) : "the worker reported an error") };
     }
     case "tool_start":
     case "tool_end": {

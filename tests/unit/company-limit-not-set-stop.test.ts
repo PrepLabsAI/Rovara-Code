@@ -4,7 +4,9 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { readFileSync } from "node:fs";
 import { COMPANY_LIMIT_NOT_SET_MESSAGE, GATEWAY_STOPS, GATEWAY_STOP_CODES, ROVARA_AI_NOT_CONFIRMED_MESSAGE, gatewayStopOfText, isCompanyLimitNotSetText } from "../../packages/contracts/src/gateway-stops.js";
 import { SETUP_RUN_CANNOT_REASONS } from "../../packages/contracts/src/setup-run.js";
-import { createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { createConfiguredModelRuntime, GATEWAY_5XX_RETRY } from "../../packages/model-runtime/src/index.js";
+// G1204-87: a gateway 5xx is sent again after a short wait; these tests do not wait.
+GATEWAY_5XX_RETRY.delaysMs = [0, 0];
 import { modelNotAllowedFromMarker } from "../../packages/model-runtime/src/budget.js";
 import { COMPANY_LIMIT_NOT_SET_CODE, COMPANY_LIMIT_NOT_SET_SIGNAL, companyLimitNotSetBody, gatewayStopBody } from "../../packages/model-runtime/src/provider-failure.js";
 import { failedTurn } from "../../packages/worker/src/session-events.js";
@@ -25,7 +27,9 @@ async function runCall(reply: () => Response, options: { api?: "anthropic-messag
   const counted = { fetch: (async () => { calls++; return reply(); }) as unknown as typeof fetch, onUsage: () => undefined };
   const runtime = options.route === false
     ? await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, { ...counted, environment: { AGENTX_ANTHROPIC_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:123456789012:secret:agentx/test/anthropic-AbCdEf" }, readSecret: async () => `not-a-real-key-${"0".repeat(40)}` })
-    : await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, { ...counted, proxy: { baseUrl: "https://gateway.example", apiKey: "one-task-token", route: { alias: MODEL, api: options.api ?? "anthropic-messages", catalog: MODEL } } });
+    : await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, { ...counted, proxy: { baseUrl: "https://gateway.example", apiKey: "one-task-token", route: { alias: MODEL, api: options.api ?? "anthropic-messages", catalog: MODEL },
+      // The run is on Rovara AI (an Anthropic model is sent a 5xx again only when the quote says so: a missing quote is one send).
+      gatewayPricing: async () => ({ rateQuote: { source: { kind: "rovara_ai", id: "rovara-ai", provider: "bedrock" } }, runPrice: { sourceId: "rovara-ai", provider: "bedrock" } }) as never } });
   const model = options.route === false ? runtime.getModel("anthropic", MODEL)! : runtime.getModel("rovara-route", MODEL)!;
   const message = await runtime.completeSimple(model, context, options.providerRetries === undefined ? undefined : { maxRetries: options.providerRetries, maxRetryDelayMs: 0 });
   return { message, calls: () => calls };
@@ -65,8 +69,8 @@ describe("the gateway's 403 company_limit_not_set is a stop", () => {
     expect(modelNotAllowedFromMarker(SENTENCE)?.text).toBe(SENTENCE);
   });
 
-  it("a 503 is still a provider outage, retried as before, with the gateway's words dropped", async () => {
-    const outage = await runCall(() => answered(503), { providerRetries: 2 });
+  it("a 503 is still a provider outage, sent again by the model runtime's own bounded retry (G1204-87: three sends in all), with the gateway's words dropped", async () => {
+    const outage = await runCall(() => answered(503));
     expect(outage.calls()).toBe(3);
     expect(outage.message.errorMessage).toBe("Model source request failed; upstream unavailable; check provider status before retrying");
     expect(outage.message.errorMessage).not.toBe(SENTENCE);
@@ -174,7 +178,7 @@ describe("the gateway's 403 rovara_ai_not_confirmed is the same kind of stop", (
   });
 
   it("a 503 carrying the code is still a retried outage; the own-key route does not read it", async () => {
-    const outage = await runCall(() => answered(503, body), { providerRetries: 2 });
+    const outage = await runCall(() => answered(503, body));
     expect(outage.calls()).toBe(3);
     expect(outage.message.errorMessage).not.toBe(NOT_CONFIRMED);
     expect((await runCall(() => answered(403, body), { route: false })).message.errorMessage).not.toBe(NOT_CONFIRMED);

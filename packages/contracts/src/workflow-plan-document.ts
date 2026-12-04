@@ -14,6 +14,7 @@ import type { E2EFeaturePlanIntent } from "./e2e-node.js";
 import { NoChangeNeededSchema, type NoChangeNeeded } from "./rovara-code.js";
 import { PlanSetupChangesSchema, SETUP_CHANGE_AGENT_WORDS, SETUP_CHANGE_CARD_WORDS, setupChangeLines, type PlanSetupChanges } from "./plan-setup-changes.js";
 import { ExpectedTestChangeSchema, EXPECTED_TEST_CHANGES_MAX, type ExpectedTestChange } from "./test-changes.js";
+import { parsePlanJson, tolerantPlanObject } from "./plan-tolerant-shape.js";
 
 /** The info string of the fenced block that holds a plan document. */
 export const PLAN_DOCUMENT_INFO_STRING = "agentx-plan";
@@ -410,6 +411,22 @@ function describeIssue(raw: unknown, path: ReadonlyArray<PropertyKey>): { subjec
   return { subject, field: field.join(" "), value: node };
 }
 
+/**
+ * The words of a problem the e2e readers re-raise as `custom` (they read a scenario or a step in a wrapper that keeps only the message): zod's own default sentences become the same plain words every other problem has, so the planner is
+ * told the field and what is wrong with it (`e2e scenarios 1 assertions is missing`) and not `Invalid input: expected array, received undefined`. A sentence of Rovara's own (a rule it wrote) is kept as it is.
+ */
+function plainCustomMessage(message: string): string {
+  const received = /^Invalid input: expected (\w+), received (\w+)$/u.exec(message);
+  if (received !== null) return received[2] === "undefined" ? "is missing" : `should be ${expectedType(received[1]!)}`;
+  const unknownKey = /^Unrecognized keys?: "([^"]{1,80})"/u.exec(message);
+  if (unknownKey !== null) return `has an unknown property "${shortLabel(unknownKey[1])}"`;
+  if (/^Invalid option: expected one of\b/u.test(message)) return "has a value that is not allowed";
+  const small = /^Too small: expected (\w+) to have >=(\d+)/u.exec(message);
+  if (small !== null) return small[1] === "string" ? "is empty" : `needs at least ${small[2]!} items`;
+  if (/^Too big: expected (\w+)/u.test(message)) return "is too big";
+  return message === "Invalid input" ? "has a kind Rovara does not know" : message;
+}
+
 function expectedType(expected: string): string {
   const named: Record<string, string> = { string: "text", number: "a number", array: "a list", object: "an object", boolean: "true or false" };
   return named[expected] ?? `a ${expected}`;
@@ -450,7 +467,7 @@ function zodIssueMessages(raw: unknown, error: z.ZodError): string[] {
         message = "is not written the way it should be";
         break;
       case "custom":
-        message = issue.message;
+        message = plainCustomMessage(issue.message);
         break;
       default:
         message = "is not valid";
@@ -518,13 +535,15 @@ export function parsePlanDocument(answer: string, input: PlanReadInput): PlanPar
 }
 
 function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
-  let json: unknown;
+  let written: unknown;
   try {
-    json = JSON.parse(block);
+    written = parsePlanJson(block);
   } catch {
     return { ok: false, errors: [`The ${PLAN_DOCUMENT_INFO_STRING} block is not valid JSON.`] };
   }
-  if (!isRecord(json)) return { ok: false, errors: [`The ${PLAN_DOCUMENT_INFO_STRING} block should hold one JSON object.`] };
+  if (!isRecord(written)) return { ok: false, errors: [`The ${PLAN_DOCUMENT_INFO_STRING} block should hold one JSON object.`] };
+  // G1204-104: the harmless, unambiguous shapes (a single object for a list, snake_case names, an empty list left out) are put right first; the strict reading below is unchanged.
+  const json = tolerantPlanObject(written);
 
   const { checks: rawChecks, ...body } = json;
   const errors: string[] = [];
@@ -690,8 +709,8 @@ export function planAnswerProposesChecks(answer: string): boolean {
   const block = lastPlanBlock(answer);
   if (typeof block !== "string") return false;
   try {
-    const json: unknown = JSON.parse(block);
-    const checks = isRecord(json) ? json["checks"] : undefined;
+    const json: unknown = parsePlanJson(block);
+    const checks = isRecord(json) ? tolerantPlanObject(json)["checks"] : undefined;
     return isRecord(checks) && Array.isArray(checks["checks"]) && checks["checks"].length > 0;
   } catch {
     return false;
@@ -712,12 +731,12 @@ export function withCiChecks(answer: string, ci: readonly CiCheckInput[]): strin
   if (typeof block !== "string") return answer;
   let json: unknown;
   try {
-    json = JSON.parse(block);
+    json = parsePlanJson(block);
   } catch {
     return answer;
   }
   if (!isRecord(json)) return answer;
-  const raw = json["checks"];
+  const raw = tolerantPlanObject(json)["checks"];
   if (raw !== undefined && !(isRecord(raw) && Array.isArray(raw["checks"]))) return answer;
   const existing: unknown[] = raw === undefined ? [] : (raw as { checks: unknown[] }).checks;
   const same = (entry: unknown, check: CiCheckInput): boolean => isRecord(entry) && entry["cwd"] === check.cwd && entry["executable"] === check.executable

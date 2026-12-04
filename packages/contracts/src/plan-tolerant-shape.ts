@@ -1,0 +1,146 @@
+// TOLERANT PLAN SHAPE (G1204-104). A planner's plan block is read strictly, and a plan that failed the format check cost a retry (money and about a minute and a half) for shapes that mean exactly one thing:
+// a single object where a list is expected, a field written in snake_case, an empty list left out, a number where an id is text. This file rewrites ONLY those shapes, before the strict reader runs, and
+// nothing else: the strict schemas (and the allow and deny rules for a check's command) read the rewritten document exactly as they read any other, so a rewrite can never make a plan or a command acceptable that
+// the rules would refuse. A value whose meaning is not clear (an `args` written as one string, an unknown field, a check with no label, a number like 1.1 that could be the id "1.1" or "1.10") is left as written and
+// the reader names it. No I/O, and the input is never changed.
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const CHECK_KEYS = ["label", "cwd", "executable", "args", "timeoutSeconds", "proves", "expectOnBase", "kind", "path", "text"] as const;
+const CHECKS_BOX_KEYS = ["checks", "none_reason"] as const;
+const E2E_KEYS = ["schemaVersion", "requestedTargetIds", "portableOperationRefs", "mockFixtureRefs", "accountContextRefs", "scenarios", "semanticExportDeltas"] as const;
+const SCENARIO_KEYS = ["scenarioId", "requirementId", "requestedTargetIds", "required", "accountProfileId", "minimumEvidence", "requiredRealComponentIds", "steps", "assertions"] as const;
+const FILE_CHECK_KINDS = ["file-contains", "file-not-contains"] as const;
+
+/** For each list read by `parsePlanJson`, the places that hold a whole number whose JSON text is exactly that number's own text (`3`, never `3.0`, `3e0` or `-0`). */
+const WHOLE_NUMBERS_AS_WRITTEN = new WeakMap<object, Set<string>>();
+const writtenAsWholeNumber = (list: readonly unknown[], index: number): boolean => WHOLE_NUMBERS_AS_WRITTEN.get(list)?.has(String(index)) === true;
+
+/**
+ * A plan block's JSON, read as `JSON.parse` reads it, and noting which numbers in a list were written as plain whole numbers. Only those become text in a check's arguments (`normalizeCheck`): a number's value alone does not say how it was
+ * written (1.0 and 1 are the same value), and an argument must be the text that was typed. An object not read here has nothing noted, so no number in it becomes text.
+ */
+export function parsePlanJson(block: string): unknown {
+  return JSON.parse(block, function note(this: unknown, key: string, value: unknown, context?: { source?: string }): unknown {
+    if (Array.isArray(this) && typeof value === "number" && Number.isSafeInteger(value) && context?.source === String(value)) {
+      const places = WHOLE_NUMBERS_AS_WRITTEN.get(this) ?? new Set<string>();
+      places.add(key);
+      WHOLE_NUMBERS_AS_WRITTEN.set(this, places);
+    }
+    return value;
+  });
+}
+
+const compact = (key: string): string => key.toLowerCase().replace(/[_\-\s]/gu, "");
+
+/** The object with each key that is a spelling of an allowed key (snake_case, kebab-case, other capitals) under that key, when it is the one spelling and the allowed key is not there already. */
+function withKeysNamed(entry: Json, allowed: readonly string[]): Json {
+  const out: Json = {};
+  for (const [key, value] of Object.entries(entry)) {
+    const target = allowed.find((name) => name !== key && compact(name) === compact(key));
+    const free = target !== undefined && !Object.hasOwn(entry, target) && !Object.hasOwn(out, target);
+    // A data property, never an assignment: a key written `__proto__` stays an unknown member for the strict reader to name (an assignment would set the object's prototype, drop the member, and let its members read as the check's own).
+    Object.defineProperty(out, free ? target : key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
+
+/** A single object where a list is expected becomes a list of one; anything else is as it was. */
+const listOf = (value: unknown): unknown => (isObject(value) ? [value] : value);
+/** A single text where a list of text is expected becomes a list of one. */
+const textsOf = (value: unknown): unknown => (typeof value === "string" ? [value] : value);
+/** A whole number written where an id (text) is expected is that id; a number with a fraction could be two ids ("1.1", "1.10"), so it stays. */
+const idOf = (value: unknown): unknown => (typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value);
+const idsOf = (value: unknown): unknown => (typeof value === "string" ? [value] : Array.isArray(value) ? value.map(idOf) : idOf(value) === value ? value : [idOf(value)]);
+/** The object without a member whose value is undefined (a member set from a value that was not there stays not there; the e2e reader refuses an undefined). */
+const defined = (entry: Json): Json => Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined));
+const isEmptyValue = (value: unknown): boolean => value === null || (Array.isArray(value) && value.length === 0) || (isObject(value) && Object.keys(value).length === 0);
+
+function normalizeCheck(raw: unknown): unknown {
+  if (!isObject(raw)) return raw;
+  const check = withKeysNamed(raw, CHECK_KEYS);
+  for (const optional of ["timeoutSeconds", "expectOnBase"]) if (check[optional] === null) delete check[optional];
+  if (typeof check["kind"] === "string") {
+    const kind = check["kind"].trim().toLowerCase().replaceAll("_", "-");
+    if ((FILE_CHECK_KINDS as readonly string[]).includes(kind)) check["kind"] = kind;
+  }
+  if (typeof check["timeoutSeconds"] === "string" && /^[1-9][0-9]{0,4}$/u.test(check["timeoutSeconds"].trim())) check["timeoutSeconds"] = Number(check["timeoutSeconds"].trim());
+  if (typeof check["expectOnBase"] === "string" && ["pass", "fail"].includes(check["expectOnBase"].trim().toLowerCase())) check["expectOnBase"] = check["expectOnBase"].trim().toLowerCase();
+  // No `kind`: a command check. No arguments written means none; arguments written as one string are NOT split (a script is one argument, and where to cut is a guess).
+  if (check["kind"] === undefined && typeof check["executable"] === "string" && check["args"] === undefined) check["args"] = [];
+  // A whole number written as an argument is the text it was written as, and only when its text is known to be exactly that (`parsePlanJson`): 1.0, 1e3, 1.10 or -0 read as numbers whose text is not what was typed, so they stay numbers and are refused.
+  if (Array.isArray(check["args"])) { const args = check["args"] as unknown[]; check["args"] = args.map((arg, index) => (typeof arg === "number" && writtenAsWholeNumber(args, index) ? String(arg) : arg)); }
+  // A check that names no claim proves none (the same shape the CI checks are added in).
+  check["proves"] = check["proves"] === undefined ? [] : idsOf(check["proves"]);
+  return defined(check);
+}
+
+const looksLikeCheck = (value: Json): boolean => !Object.hasOwn(value, "checks") && ["executable", "kind"].some((key) => Object.hasOwn(withKeysNamed(value, CHECK_KEYS), key));
+
+/** The `checks` member: a bare list or a single check is the member's `checks` list; a missing list beside a stated reason is an empty one; each check is read by `normalizeCheck`. Undefined: nothing was proposed. */
+function normalizeChecks(raw: unknown): unknown {
+  if (isEmptyValue(raw)) return undefined;
+  if (Array.isArray(raw)) return { checks: raw.map(normalizeCheck) };
+  if (!isObject(raw)) return raw;
+  if (looksLikeCheck(raw)) return { checks: [normalizeCheck(raw)] };
+  const box = withKeysNamed(raw, CHECKS_BOX_KEYS);
+  if (box["checks"] === undefined && Object.keys(box).every((key) => key === "none_reason")) box["checks"] = [];
+  const list = listOf(box["checks"]);
+  box["checks"] = Array.isArray(list) ? list.map(normalizeCheck) : list;
+  return defined(box);
+}
+
+function normalizeScenario(raw: unknown, targets: unknown): unknown {
+  if (!isObject(raw)) return raw;
+  const scenario = withKeysNamed(raw, SCENARIO_KEYS);
+  if (scenario["requestedTargetIds"] === undefined && Array.isArray(targets) && targets.length === 1) scenario["requestedTargetIds"] = [...(targets as unknown[])];
+  else scenario["requestedTargetIds"] = textsOf(scenario["requestedTargetIds"]);
+  if (scenario["requiredRealComponentIds"] === undefined) scenario["requiredRealComponentIds"] = [];
+  else scenario["requiredRealComponentIds"] = textsOf(scenario["requiredRealComponentIds"]);
+  // A scenario that does not say it is optional is required (the stricter reading).
+  if (scenario["required"] === undefined) scenario["required"] = true;
+  else if (scenario["required"] === "true" || scenario["required"] === "false") scenario["required"] = scenario["required"] === "true";
+  if (scenario["steps"] === undefined) scenario["steps"] = [];
+  scenario["steps"] = listOf(scenario["steps"]);
+  scenario["assertions"] = listOf(scenario["assertions"]);
+  return defined(scenario);
+}
+
+/** The `e2e` member. An empty one means there is none (undefined). Version 2 (the application intent) is left as written; version 1 is read by `normalizeScenario` and the list rules. */
+function normalizeE2e(raw: unknown): unknown {
+  if (isEmptyValue(raw)) return undefined;
+  if (!isObject(raw)) return raw;
+  const e2e = withKeysNamed(raw, E2E_KEYS);
+  // Only "1" (the portable intent) is read as the number; a version written as "2" next to version 1's members is a mix whose meaning is not clear, and is refused with the versions named.
+  if (e2e["schemaVersion"] === "1") e2e["schemaVersion"] = 1;
+  if (e2e["schemaVersion"] !== 1) return e2e;
+  e2e["requestedTargetIds"] = textsOf(e2e["requestedTargetIds"]);
+  for (const empty of ["accountContextRefs", "semanticExportDeltas"]) if (e2e[empty] === undefined) e2e[empty] = [];
+  const scenarios = listOf(e2e["scenarios"]);
+  e2e["scenarios"] = Array.isArray(scenarios) ? scenarios.map((scenario) => normalizeScenario(scenario, e2e["requestedTargetIds"])) : scenarios;
+  return defined(e2e);
+}
+
+/**
+ * The plan object the strict reader should read: the planner's object with the harmless shapes above put right. A member that is empty (null, `{}`, `[]`) in `e2e`, `checks`, `scenarioProves` or `workBreakdown` is a member
+ * that is not there. Every other member, and every value inside a check or a scenario step that is not named above, is exactly as the planner wrote it.
+ */
+export function tolerantPlanObject(document: Json): Json {
+  const plan: Json = { ...document };
+  for (const member of ["notChanging", "risks", "filesChanged", "notInPlan"]) if (member in plan) plan[member] = textsOf(plan[member]);
+  for (const member of ["why", "claims", "decisions"]) if (member in plan) plan[member] = listOf(plan[member]);
+  if (plan["decisions"] === undefined) plan["decisions"] = [];
+  for (const member of ["scenarioProves", "workBreakdown"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
+  putRight(plan, "e2e", normalizeE2e);
+  putRight(plan, "checks", normalizeChecks);
+  return defined(plan);
+}
+
+/** The member read by `read`, put back; a member that reads as nothing proposed is taken out. */
+function putRight(plan: Json, member: string, read: (raw: unknown) => unknown): void {
+  if (!(member in plan)) return;
+  const value = read(plan[member]);
+  if (value === undefined) delete plan[member];
+  else plan[member] = value;
+}

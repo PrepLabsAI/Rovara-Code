@@ -320,7 +320,8 @@ describe("parsePlanDocument", () => {
     const result = parsePlanDocument(answerOf(() => undefined, { checks: [rawCheck({ cwd: "elsewhere/x" })] }), { kind: "plan" });
     expect(result).toEqual({ ok: true, plan: planDocument() });
     expect(errorsOf(answerOf(() => undefined, "nope"), "plan")).toEqual([expect.stringMatching(/checks should be an object/)]);
-    expect(errorsOf(answerOf(() => undefined, [1]), "plan")).toEqual([expect.stringMatching(/checks should be an object/)]);
+    // G1204-104: a bare list is read as the member's list of checks, so a number in it is named as a check that is not an object.
+    expect(errorsOf(answerOf(() => undefined, [1]), "plan")).toEqual(["check #1: it should be an object"]);
   });
 
   it("caps the errors at 20, each in plain English and naming the entry", () => {

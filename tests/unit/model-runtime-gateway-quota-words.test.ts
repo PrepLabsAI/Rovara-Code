@@ -2,7 +2,9 @@
 // in its own fixed words, that the AWS quota is used up or 0. Any other 429 keeps today's generic wording.
 import { describe, expect, it, vi } from "vitest";
 import { isRetryableAssistantError, type AssistantMessage, type Context } from "@earendil-works/pi-ai";
-import { GATEWAY_QUOTA_ANSWERS, MODEL_QUOTA_DETAIL, createConfiguredModelRuntime, gatewayQuotaBody } from "../../packages/model-runtime/src/index.js";
+import { GATEWAY_QUOTA_ANSWERS, MODEL_QUOTA_DETAIL, createConfiguredModelRuntime, gatewayQuotaBody, GATEWAY_5XX_RETRY } from "../../packages/model-runtime/src/index.js";
+// G1204-87: a gateway 5xx is sent again after a short wait; these tests do not wait.
+GATEWAY_5XX_RETRY.delaysMs = [0, 0];
 import { sanitizeModelCallEvent, describeModelCallNote, modelFailureNextAction } from "../../packages/worker/src/model-call-monitor.js";
 
 const plain: Context = { messages: [{ role: "user", content: "Say hi", timestamp: 1 }] };

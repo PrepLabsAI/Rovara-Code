@@ -69,7 +69,12 @@ const stageUnits = (rows: Readonly<Record<CallStage, [UnitCalls, UnitCalls]>>): 
 export const PLANNING_CALL_STAGES: readonly CallStage[] = ["understand", "plan", "plan_check"];
 const isPlanning = (stage: CallStage): boolean => PLANNING_CALL_STAGES.includes(stage);
 
-/** Call budgets per stage, typical (the median task) and up to (the 90th-percentile task), by path. */
+/**
+ * Call budgets per stage, typical (the median task) and up to (the 90th-percentile task), by path.
+ * G1204-110: "typical" is the median task, which has no plan-format retry and one review round; the retries and extra rounds of a less ordinary task are what "up to" is for (the plan's up-to is three calls against one typical, the code review's two
+ * against one, the build's about three times). A task that costs between the two, as a Full task with two format retries did ($0.75 between $0.35 and $1.00), is inside the estimate as worded. The figures are not moved for one task: a project's own
+ * history replaces these defaults (`calibration.ts`) once it has completed tasks, which is where retries that really happen are counted. The plan-format retries themselves are rarer now (`tolerantPlanObject` reads the harmless shapes).
+ */
 const UNIT_CALLS: Readonly<Record<ProfilePath, StageUnits>> = {
   FULL: stageUnits({
     understand: [unit(1, 0.25), unit(2, 0.75)], plan: [unit(1, 0.5), unit(3, 1)], plan_check: [unit(1, 0.25), unit(2, 0.5)],
