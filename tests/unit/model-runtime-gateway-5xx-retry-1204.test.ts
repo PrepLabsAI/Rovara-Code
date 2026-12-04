@@ -18,15 +18,17 @@ const ok = () => new Response(sse([
 ]), { headers: { "Content-Type": "text/event-stream" } });
 const refused = (status: number) => Response.json({ error: { type: status === 502 ? "provider_error" : "api_error", message: "provider unavailable" } }, { status });
 
-async function call(replies: Array<() => Response>, source: "company_key" | "rovara_ai" = "rovara_ai", abort?: AbortSignal) {
+async function call(replies: Array<() => Response>, source: "company_key" | "rovara_ai" | "unknown" = "rovara_ai", abort?: AbortSignal, watchMints?: (count: () => number) => void) {
   let calls = 0;
+  let mints = 0;
+  watchMints?.(() => mints);
   const transport = vi.fn(async () => { const reply = replies[Math.min(calls, replies.length - 1)]!; calls += 1; return reply(); }) as unknown as typeof fetch;
   const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, {
     fetch: transport, onUsage: () => undefined,
-    proxy: { baseUrl: "https://gateway.example", apiKey: "one-task-token", route: { alias: MODEL, api: "anthropic-messages", catalog: MODEL }, gatewayPricing: async () => ({ rateQuote: { source: { kind: source } } }) as never },
+    proxy: { baseUrl: "https://gateway.example", apiKey: async () => { mints += 1; return "one-task-token"; }, route: { alias: MODEL, api: "anthropic-messages", catalog: MODEL }, gatewayPricing: async () => (source === "unknown" ? {} : { rateQuote: { source: { kind: source } } }) as never },
   });
   const message = await runtime.completeSimple(runtime.getModel("rovara-route", MODEL)!, context, abort === undefined ? undefined : { signal: abort });
-  return { message, calls: () => calls };
+  return { message, calls: () => calls, mints: () => mints };
 }
 
 describe("a gateway 5xx is sent again, at most twice", () => {
@@ -77,5 +79,45 @@ describe("nothing else is sent again", () => {
     const { message, calls } = await call([() => refused(502), ok], "company_key");
     expect(calls()).toBe(1);
     expect(message.stopReason).toBe("error");
+  });
+
+  it("a quote that is missing says nothing about who is billed, so an Anthropic model is one send (the exclusion fails closed)", async () => {
+    const { message, calls } = await call([() => refused(502), ok], "unknown");
+    expect(calls()).toBe(1);
+    expect(message.stopReason).toBe("error");
+  });
+
+  it("an answer that began and then broke is not sent again, and its partial text reaches the caller once", async () => {
+    const broken = () => new Response(sse([
+      { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "par" } },
+      { type: "error", error: { type: "api_error", message: "Internal server error" } },
+    ]), { headers: { "Content-Type": "text/event-stream" } });
+    const { message, calls } = await call([broken, ok]);
+    expect(calls()).toBe(1);
+    expect(message.stopReason).toBe("error");
+    expect(JSON.stringify(message.content).match(/par/gu) ?? []).toHaveLength(1);
+  });
+});
+
+describe("a call stopped during the wait is not sent again", () => {
+  it("the wait ends at once, the call ends as stopped, and no second send is made", async () => {
+    GATEWAY_5XX_RETRY.delaysMs = [10_000, 10_000];
+    try {
+      const controller = new AbortController();
+      const started = Date.now();
+      let mintsAtStop = -1;
+      let seen: () => number = () => 0;
+      setTimeout(() => { mintsAtStop = seen(); controller.abort(); }, 100);
+      const { message, calls, mints } = await call([() => refused(502), ok], "rovara_ai", controller.signal, (count) => { seen = count; });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(calls()).toBe(1);
+      expect(message.stopReason).toBe("aborted");
+      // No key is asked for after the stop: a stopped call opens nothing more.
+      expect(mints()).toBe(mintsAtStop);
+    } finally {
+      GATEWAY_5XX_RETRY.delaysMs = [0, 0];
+    }
   });
 });

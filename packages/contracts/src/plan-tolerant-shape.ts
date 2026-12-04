@@ -21,7 +21,8 @@ function withKeysNamed(entry: Json, allowed: readonly string[]): Json {
   for (const [key, value] of Object.entries(entry)) {
     const target = allowed.find((name) => name !== key && compact(name) === compact(key));
     const free = target !== undefined && !Object.hasOwn(entry, target) && !Object.hasOwn(out, target);
-    out[free ? target : key] = value;
+    // A data property, never an assignment: a key written `__proto__` stays an unknown member for the strict reader to name (an assignment would set the object's prototype, drop the member, and let its members read as the check's own).
+    Object.defineProperty(out, free ? target : key, { value, enumerable: true, writable: true, configurable: true });
   }
   return out;
 }
@@ -49,7 +50,8 @@ function normalizeCheck(raw: unknown): unknown {
   if (typeof check["expectOnBase"] === "string" && ["pass", "fail"].includes(check["expectOnBase"].trim().toLowerCase())) check["expectOnBase"] = check["expectOnBase"].trim().toLowerCase();
   // No `kind`: a command check. No arguments written means none; arguments written as one string are NOT split (a script is one argument, and where to cut is a guess).
   if (check["kind"] === undefined && typeof check["executable"] === "string" && check["args"] === undefined) check["args"] = [];
-  if (Array.isArray(check["args"])) check["args"] = (check["args"] as unknown[]).map((arg) => (typeof arg === "number" && Number.isFinite(arg) ? String(arg) : arg));
+  // A whole number written as an argument is the text it was written as; one with a fraction or an exponent (1.10 is 1.1 once read, 1e21 is not what was typed) could be several texts, so it stays a number and is refused.
+  if (Array.isArray(check["args"])) check["args"] = (check["args"] as unknown[]).map((arg) => (typeof arg === "number" && Number.isSafeInteger(arg) && !Object.is(arg, -0) ? String(arg) : arg));
   // A check that names no claim proves none (the same shape the CI checks are added in).
   check["proves"] = check["proves"] === undefined ? [] : idsOf(check["proves"]);
   return defined(check);
@@ -111,11 +113,15 @@ export function tolerantPlanObject(document: Json): Json {
   for (const member of ["why", "claims", "decisions"]) if (member in plan) plan[member] = listOf(plan[member]);
   if (plan["decisions"] === undefined) plan["decisions"] = [];
   for (const member of ["scenarioProves", "workBreakdown"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
-  for (const [member, read] of [["e2e", normalizeE2e], ["checks", normalizeChecks]] as const) {
-    if (!(member in plan)) continue;
-    const value = read(plan[member]);
-    if (value === undefined) delete plan[member];
-    else plan[member] = value;
-  }
+  putRight(plan, "e2e", normalizeE2e);
+  putRight(plan, "checks", normalizeChecks);
   return defined(plan);
+}
+
+/** The member read by `read`, put back; a member that reads as nothing proposed is taken out. */
+function putRight(plan: Json, member: string, read: (raw: unknown) => unknown): void {
+  if (!(member in plan)) return;
+  const value = read(plan[member]);
+  if (value === undefined) delete plan[member];
+  else plan[member] = value;
 }

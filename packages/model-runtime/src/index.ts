@@ -373,7 +373,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
       compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog, isGatewayChatModel(route)),
     }],
-    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy) }, guard),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy), rovaraAi: () => isRovaraAiSource(proxy) }, guard),
   });
   try { await runtime.setRuntimeApiKey(ROUTE_PROVIDER, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -423,6 +423,11 @@ async function isCompanyKeySource(proxy: ModelProxyOptions): Promise<boolean> {
   try { return (await proxy.gatewayPricing?.())?.rateQuote?.source.kind === "company_key"; } catch { return false; }
 }
 
+/** Whether the quote positively says the run is on Rovara AI. A quote that is missing or cannot be read is not a yes (the retry of a gateway 5xx on an Anthropic model needs a yes: see `transientGatewayFault`). */
+async function isRovaraAiSource(proxy: ModelProxyOptions): Promise<boolean> {
+  try { return (await proxy.gatewayPricing?.())?.rateQuote?.source.kind === "rovara_ai"; } catch { return false; }
+}
+
 /** A call through the model proxy that failed before ANY response: no status, no stream begun, and not stopped by the caller (the gateway cut it, or the connection broke). */
 function cutBeforeAnswerOf(reason: string, viaProxy: boolean, status: number | undefined, began: boolean): boolean {
   return viaProxy && reason !== "aborted" && status === undefined && !began;
@@ -464,11 +469,11 @@ const TRANSIENT_GATEWAY_STATUSES: readonly number[] = Object.freeze([500, 502, 5
  * Whether a failed call is a transient gateway fault to send again. Only an answer with one of `TRANSIENT_GATEWAY_STATUSES`, on the hosted gateway route (not a ChatGPT plan, not a direct provider key), before any of the answer began.
  * COST: a call that failed with a 5xx has no output and nothing was used, so a second send adds no spend. The gateway settles it at zero on Rovara AI (`rovaraProviderFailure`, model-gateway/rovara-ai-call.ts), on a company's own Bedrock
  * connection, on its OpenAI or OpenRouter key and on its own endpoint (`providerFailure` in model-gateway/server.ts). The one exception is a company's OWN Anthropic key, whose 5xx the gateway books at the call's hold (`base.providerFailure`
- * in server.ts), so a retry there could add a charge: it is never sent again.
+ * in server.ts), so a retry there could add a charge: it is never sent again. The exclusion fails closed: an Anthropic model is sent again only when the quote positively says Rovara AI, so a quote that is missing or unreadable is one send.
  */
-async function transientGatewayFault(input: { routed: { identity: ModelIdentifier; companyKey?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean }): Promise<boolean> {
+async function transientGatewayFault(input: { routed: { identity: ModelIdentifier; rovaraAi?: () => Promise<boolean> } | undefined; plan: boolean; status: number | undefined; began: boolean }): Promise<boolean> {
   if (input.routed === undefined || input.plan || input.began || input.status === undefined || !TRANSIENT_GATEWAY_STATUSES.includes(input.status)) return false;
-  return !(input.routed.identity.provider === "anthropic" && await input.routed.companyKey?.() === true);
+  return input.routed.identity.provider !== "anthropic" || await input.routed.rovaraAi?.() === true;
 }
 
 /** Waits `ms` or until the caller stops the call, whichever is first. */
@@ -525,7 +530,7 @@ function markOutputCapped(message: AssistantMessage, cap: CallOutputCap | undefi
 }
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
-  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean> },
+  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean>; /** Whether the quote says the run is on Rovara AI (see isRovaraAiSource). */ rovaraAi?: () => Promise<boolean> },
   /** LIMIT-001: the task limit, checked before every call (call-limit.ts); only a proxied runtime has one. */ guard?: CallLimitGuard) {
   model = { ...model };
   const output = createAssistantMessageEventStream();
@@ -671,7 +676,11 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         if (event.type !== "error" || stopped()) return false;
         if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan })) return true;
         return retried === 0 && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() === true;
-      }, (retried) => waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal));
+      }, async (retried) => {
+        await waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal);
+        // Stopped during the wait: nothing more is asked for or sent (the catch below ends the call as stopped).
+        if (stopped()) throw new Error("the call was stopped");
+      });
       let started = false;
       for await (const event of replayed(first, events)) {
         // Pi's first event comes only once OpenAI accepted the request, so an error first means nothing reached Pi yet.

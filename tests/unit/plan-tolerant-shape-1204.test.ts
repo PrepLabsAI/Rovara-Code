@@ -99,6 +99,36 @@ describe("the checks part: what is not clear, and every rule for a command, is r
   });
 });
 
+describe("the checks part: a spelling of a field never lets in a field the rules do not allow, or replaces one that was written", () => {
+  const forbidden: Array<[string, Record<string, unknown>]> = [["run_as", { run_as: "root" }], ["runAs", { runAs: "root" }], ["env", { env: { A: "b" } }], ["ENV", { ENV: { A: "b" } }], ["shell", { shell: true }], ["Shell", { Shell: "sh" }], ["working_dir", { working_dir: "/" }]];
+  it.each(forbidden)("%s is still an unknown property", (name, extra) => {
+    expect(errorsOf({ ...BODY, checks: { checks: [{ ...COMMAND_CHECK, ...extra }] } }).join("\n")).toContain(`unknown property "${name}"`);
+  });
+
+  it("a field written twice (snake_case and camelCase, in either order) is refused, never merged: the safe one is not overridden", () => {
+    const pairs: Array<[string, string]> = [["cwd", "Cwd"], ["timeoutSeconds", "timeout_seconds"], ["expectOnBase", "expect_on_base"], ["executable", "EXECUTABLE"]];
+    for (const [camel, other] of pairs) {
+      const value = camel === "cwd" ? "../elsewhere" : camel === "executable" ? "sh" : camel === "expectOnBase" ? "fail" : 5;
+      const first = { ...COMMAND_CHECK, [other]: value, [camel]: COMMAND_CHECK[camel as "cwd"] ?? (camel === "timeoutSeconds" ? 10 : "pass") };
+      const entries = Object.entries(first);
+      const reversed = Object.fromEntries([...entries].reverse());
+      for (const check of [first, reversed]) expect(errorsOf({ ...BODY, checks: { checks: [check] } }).join("\n"), `${camel} / ${other}`).toContain(`unknown property "${other}"`);
+    }
+  });
+
+  it("a member written `__proto__` does not set the check's prototype or supply its `kind`: a check that needs it is refused", () => {
+    const answer = answerOf({ ...BODY, checks: { checks: ["CHECK"] } }).replace('"CHECK"', `{"label":"L","cwd":"repo","path":"README.md","text":"x","proves":["1"],"__proto__":{"kind":"file-contains"}}`);
+    expect(parsePlanDocument(answer, worker).ok).toBe(false);
+    const read = tolerantPlanObject(JSON.parse(`{"checks":{"checks":[{"label":"L","__proto__":{"kind":"file-contains"}}]}}`) as Record<string, unknown>);
+    expect(Object.keys((read["checks"] as { checks: Array<Record<string, unknown>> }).checks[0]!).sort()).toEqual(["__proto__", "label", "proves"]);
+  });
+
+  it("a number with a fraction or an exponent written as an argument is not turned into text (1.10 would read as 1.1)", () => {
+    for (const arg of [1.1, 1e21, Number("12345678901234567890"), 0.5]) expect(refusedBy({ ...BODY, checks: { checks: [{ ...COMMAND_CHECK, args: ["--v", arg] }] } }), String(arg)).toMatchObject({ ok: false });
+    expect(refusedBy({ ...BODY, checks: { checks: [{ ...COMMAND_CHECK, args: ["--n", -3, 0] }] } })).toMatchObject({ ok: true });
+  });
+});
+
 describe("the browser and API checks part: harmless shapes are read", () => {
   it("a null, an empty object or an empty list is no e2e at all", () => {
     for (const e2e of [null, {}, []]) {
