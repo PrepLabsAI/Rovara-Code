@@ -41,3 +41,20 @@ An agent task's call (`holdTask`, set by the agent route, never by the product r
 | R2 same line | the reserve applied to the project row instead of the task row | 26 of 79 | restored |
 | R3 `server.ts` `taskHold` | the agent route does not ask for the task hold | 22 of 79 | restored |
 | R4 `dynamo-meter.ts`, the conditional write | at the old one-micro fit (check and write disagree) | 1 of 79 (the parallel calls on the deployed meter) | restored |
+
+## Senior money review (2026-12-04): budget-based thinking inside the cap
+
+Pi's Anthropic `streamSimple` ADDS the thinking budget to `max_tokens` for a model without adaptive thinking (claude-sonnet-4-5 and older): a call the guard capped at 6,000 tokens went out at 6,000 + 16,384. The guard now counts the budget in what a call asks for, splits a tightened cap (budget, then the rest as `maxTokens`), and needs room for 2,048 output tokens (a 1,024 budget plus a 1,024 answer) on such a call. Mutants run against `task-limit-percall`, `task-limit-precall`, `model-gateway-spend-first-meter` and `model-gateway-spend-first-journey` (118 tests):
+
+| Mutant / location | Mutation | Result |
+|---|---|---|
+| T1 `call-limit.ts` tokens | `Math.floor(room / rate)` to `Math.ceil` | killed (8) |
+| T2 the floor | `maxTokens >= 1` | killed (4) |
+| T3 the thinking floor | 1,024 instead of 2,048 | killed (1) |
+| T4 `index.ts` `withOutputCap` | the thinking split skipped | killed (3) |
+| T5 what a thinking call asks | `maxTokens` without the budget | killed (1) |
+| T6 input cost | rounded down | killed (1, new fractional-rate test; survived before it) |
+| T7 observed cost | rounded down | killed (1) |
+| T8 the lagging answer | own calls forgotten on a fresh answer | killed (1) |
+| T9 room | spend ignored | killed (6) |
+| T10 `meter.ts` settleV2 | the unused hold never released | killed (1, model-gateway-charge-receipts / byo-money) |

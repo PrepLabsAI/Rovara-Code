@@ -12,8 +12,31 @@ export type TaskCallLimitReader = () => Promise<TaskCallLimit | undefined>;
 
 /** The fewest output tokens a call is worth making with: a room that holds fewer stops the task with its limit's reason instead of sending a call that could only be cut short. */
 export const OUTPUT_FLOOR_TOKENS = 1_024;
-/** What `check` decides for a call that may go: the output cap to send (`max_tokens`), the cap the call would have had without the limit, and whether the limit tightened it. */
-export interface CallOutputCap { maxTokens: number; wantedMaxTokens: number; limited: boolean }
+/**
+ * What `check` decides for a call that may go: the output cap to send (`max_tokens` on the wire), the cap the call would have had without the limit, and whether the limit tightened it. For a call with budget-based
+ * thinking `thinkingTokens` is the part of `maxTokens` the thinking budget gets (set only when the limit tightened the call): Pi ADDS the budget to the request's maxTokens, so the request asks for the difference.
+ */
+export interface CallOutputCap { maxTokens: number; wantedMaxTokens: number; limited: boolean; thinkingTokens?: number }
+/**
+ * Pi's thinking budgets per level (pi-ai simple-options `DEFAULT_THINKING_BUDGETS`; xhigh and max are budgeted as high). With budget-based thinking (an Anthropic Messages model without adaptive thinking) Pi sends
+ * `max_tokens` = min(maxTokens + the level's budget, the model's maximum), and the thinking is billed as output: the bound must count it, and a tightened cap must split it, or the call asks for more than the room.
+ */
+const PI_THINKING_BUDGETS = { minimal: 1_024, low: 2_048, medium: 8_192, high: 16_384 } as const;
+type BudgetLevel = keyof typeof PI_THINKING_BUDGETS;
+/** The fewest thinking tokens a budget may have (Anthropic refuses a smaller `budget_tokens`). */
+export const MIN_THINKING_TOKENS = 1_024;
+/** The level whose budget Pi applies for a reasoning setting, or undefined when it sends no budget. */
+export function thinkingBudgetLevel(reasoning: unknown): BudgetLevel | undefined {
+  if (reasoning === "xhigh" || reasoning === "max") return "high";
+  return typeof reasoning === "string" && reasoning in PI_THINKING_BUDGETS ? reasoning as BudgetLevel : undefined;
+}
+/** The thinking budget Pi adds to `max_tokens` for this level (the caller's own budgets first). */
+export function thinkingBudgetOf(reasoning: unknown, custom?: Partial<Record<BudgetLevel, number>>): number | undefined {
+  const level = thinkingBudgetLevel(reasoning);
+  if (level === undefined) return undefined;
+  const budget = custom?.[level] ?? PI_THINKING_BUDGETS[level];
+  return Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : PI_THINKING_BUDGETS[level];
+}
 /**
  * The bound of a call whose rates are not known (not finite, or all zero: a model no catalog or gateway prices): the broker's own hold for a call it cannot price ($1, `UNKNOWN_CALL_HOLD_MICROS`). Never "no bound": an
  * unpriced call is still held to the limit, conservatively.
@@ -73,14 +96,17 @@ export class CallLimitGuard {
    * Throws the limit's stop when the room left holds fewer than `OUTPUT_FLOOR_TOKENS` output tokens after the call's input; otherwise returns the output cap to send. No limit stated: undefined (the call is left as it is).
    * Rates that are not known bound the call at `UNKNOWN_RATES_CALL_MICROS`, never at nothing.
    */
-  async check(call: { rates: Rates; maxTokens?: number | undefined; modelMaxTokens?: number | undefined; context?: unknown }): Promise<CallOutputCap | undefined> {
+  async check(call: { rates: Rates; maxTokens?: number | undefined; modelMaxTokens?: number | undefined; context?: unknown; /** Budget-based thinking: the budget Pi adds to `maxTokens` (thinkingBudgetOf). */ thinkingBudget?: number | undefined }): Promise<CallOutputCap | undefined> {
     const limit = await this.read().catch(() => undefined);
     if (limit === undefined) return undefined;
     if (limit !== this.seen) { this.seen = limit; this.since = 0; }
     this.first ??= limit.spentMicros;
     const spent = Math.max(limit.spentMicros + this.since, this.first + this.own);
     const stop = (): never => { throw new ModelBudgetExhaustedError(limit.project ? "project_task" : "task", undefined, { spentMicros: spent, limitMicros: limit.capMicros }); };
-    const asked = call.maxTokens ?? call.modelMaxTokens;
+    // Budget-based thinking: Pi sends maxTokens plus the budget (never above the model's maximum), so that is what the call asks for. No maxTokens: Pi sends the model's maximum, the budget inside it.
+    const thinking = call.thinkingBudget !== undefined && Number.isFinite(call.thinkingBudget) && call.thinkingBudget > 0 ? call.thinkingBudget : undefined;
+    const model = typeof call.modelMaxTokens === "number" && Number.isFinite(call.modelMaxTokens) && call.modelMaxTokens >= 1 ? call.modelMaxTokens : Number.POSITIVE_INFINITY;
+    const asked = thinking !== undefined && call.maxTokens !== undefined ? Math.min(call.maxTokens + thinking, model) : call.maxTokens ?? call.modelMaxTokens;
     const wanted = typeof asked === "number" && Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : NEXT_CALL_MAX_OUTPUT_TOKENS;
     const rates = dearestRates(call.rates);
     if (rates === undefined) {
@@ -92,7 +118,11 @@ export class CallLimitGuard {
     const room = limit.capMicros - spent - inputMicros;
     const fits = rates.output > 0 ? Math.floor(room / rates.output) : Number.POSITIVE_INFINITY;
     const maxTokens = Math.min(wanted, fits);
-    if (!(maxTokens >= Math.min(OUTPUT_FLOOR_TOKENS, wanted))) stop();
-    return { maxTokens, wantedMaxTokens: wanted, limited: maxTokens < wanted };
+    // A thinking call needs room for the smallest budget AND the floor's answer.
+    const floor = thinking === undefined ? OUTPUT_FLOOR_TOKENS : MIN_THINKING_TOKENS + OUTPUT_FLOOR_TOKENS;
+    if (!(maxTokens >= Math.min(floor, wanted))) stop();
+    if (maxTokens >= wanted) return { maxTokens, wantedMaxTokens: wanted, limited: false };
+    // Tightened: the thinking gets its budget, but never more than leaves the floor's answer; the request then asks for the rest, so Pi's sum is exactly the cap.
+    return { maxTokens, wantedMaxTokens: wanted, limited: true, ...(thinking === undefined ? {} : { thinkingTokens: Math.max(MIN_THINKING_TOKENS, Math.min(thinking, maxTokens - OUTPUT_FLOOR_TOKENS)) }) };
   }
 }

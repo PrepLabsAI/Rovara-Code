@@ -10,7 +10,7 @@ import { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedMarker,
 export { CallLimitGuard, type TaskCallLimit, type TaskCallLimitReader } from "./call-limit.js";
 export { ModelBudgetExhaustedError, ModelNotAllowedError, budgetExhaustedFromMarker, modelNotAllowedFromMarker, type ModelBudgetScope } from "./budget.js";
 import { markFailedBeforeResponse } from "./failed-before-response.js";
-import { CallLimitGuard, type CallOutputCap, type TaskCallLimitReader } from "./call-limit.js";
+import { CallLimitGuard, thinkingBudgetLevel, thinkingBudgetOf, type CallOutputCap, type TaskCallLimitReader } from "./call-limit.js";
 export { MODEL_CALL_FAILED_BEFORE_RESPONSE, failedBeforeResponse, type FailedBeforeResponse } from "./failed-before-response.js";
 export { readOpenRouterKey, readProviderKey, openRouterRouting, openRouterModel, requireKeyedModel } from "./config.js";
 // The governed e2e model route (M1.4): its own surface, never reached through the coding-task fallback above.
@@ -464,9 +464,23 @@ async function installPauseOf(response: Response, routed: boolean, chatgpt: bool
   return isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536));
 }
 
-/** LIMIT-001: the request with its output cap tightened to the room the task's limit leaves (a call with room to spare is left as it is). */
+/**
+ * LIMIT-001: the thinking budget Pi ADDS to `max_tokens` for this call: an Anthropic Messages call with a reasoning level on a model without adaptive thinking (pi-ai anthropic-messages `streamSimple`, which only
+ * looks at `options.reasoning` and the model's `forceAdaptiveThinking`). Adaptive thinking and the OpenAI APIs count reasoning inside `max_tokens`: none.
+ */
+function budgetThinkingOf(provider: KeyedModelProvider, model: Model<Api>, options: SimpleStreamOptions | undefined): number | undefined {
+  if (provider !== "anthropic" || !options?.reasoning || (model.compat as { forceAdaptiveThinking?: unknown } | undefined)?.forceAdaptiveThinking === true) return undefined;
+  return thinkingBudgetOf(options.reasoning, options.thinkingBudgets);
+}
+/**
+ * LIMIT-001: the request with its output cap tightened to the room the task's limit leaves (a call with room to spare is left as it is). With budget-based thinking the cap is split: the budget gets `thinkingTokens` and
+ * the request asks for the rest, so the `max_tokens` Pi sends (their sum) is the cap, never the cap plus a budget.
+ */
 function withOutputCap(options: SimpleStreamOptions | undefined, cap: CallOutputCap | undefined): SimpleStreamOptions | undefined {
-  return cap?.limited === true ? { ...options, maxTokens: cap.maxTokens } : options;
+  if (cap?.limited !== true) return options;
+  const level = cap.thinkingTokens === undefined ? undefined : thinkingBudgetLevel(options?.reasoning);
+  if (level === undefined || cap.thinkingTokens === undefined) return { ...options, maxTokens: cap.maxTokens };
+  return { ...options, maxTokens: cap.maxTokens - cap.thinkingTokens, thinkingBudgets: { ...options?.thinkingBudgets, [level]: cap.thinkingTokens } };
 }
 /** The cap's figures for the usage record, when the limit tightened it. */
 const cappedRecord = (cap: CallOutputCap | undefined): { outputCap?: { maxTokens: number; wantedMaxTokens: number } } =>
@@ -586,7 +600,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       // DEC 243c: a routed model may be served through Converse, which refuses tool calls and results without declared tools. Such a call is refused here, before a key is asked for or anything is sent.
       if (route !== undefined && toolBlocksWithoutTools(context)) throw new ToolDeclarationsMissing();
       // LIMIT-001: before a key is asked for or anything is sent, a call that could carry the task past its limit is refused with the limit's own stop (a limit smaller than one call makes no call).
-      const outputCap = await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens, modelMaxTokens: model.maxTokens, context });
+      const outputCap = await guard?.check({ rates: model.cost, maxTokens: options?.maxTokens, modelMaxTokens: model.maxTokens, context, thinkingBudget: budgetThinkingOf(provider, model, options) });
       // Near the limit the call's output is capped to the room left, so what it can cost is within the room (never above what the call would have had).
       options = withOutputCap(options, outputCap);
       if (plan?.fallback?.reason !== undefined) return await fallBack(plan.fallback, plan.fallback.reason);

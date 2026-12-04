@@ -23,6 +23,8 @@ const { mintTaskToken } = await import("../../packages/broker/src/core/model-gat
 
 const A = COMPANY_A_ID as OrgId;
 const MODEL = "claude-sonnet-4-6";
+/** A Claude model with budget-based thinking (no adaptive thinking): Pi sends max_tokens = maxTokens + the thinking budget for it. */
+const BUDGET_THINKING_MODEL = "claude-sonnet-4-5";
 const at = new Date(Date.now() - 60_000).toISOString();
 /** $3 in, $6 for a 1-hour cache write (the dearest input rate), $15 out per million: the first call's input is 21,024 tokens x $6 = 126,144 micro-dollars, and each output token is 15. */
 const quote: RateQuoteV1 = RateQuoteV1Schema.parse({
@@ -42,24 +44,27 @@ const reply = (input: number, output: number, stop = "end_turn") => () => new Re
 ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
 
 /** The whole chain: the broker's route answers the worker's key request (with the task's limit figures), the worker's key source reads it, and the runtime calls a gateway that counts what reaches it. */
-async function chain(figures: { capMicros: number; spentMicros: number; project: boolean } | undefined, answer = reply(10, 5)) {
-  vi.mocked(mintTaskToken).mockResolvedValue({ token: "task-key", expiresAt: Date.now() + 900_000, companyId: A, models: [MODEL] });
+async function chain(figures: { capMicros: number; spentMicros: number; project: boolean } | undefined, answer = reply(10, 5), callOptions?: Parameters<Awaited<ReturnType<typeof createConfiguredModelRuntime>>["completeSimple"]>[2], modelId = MODEL) {
+  vi.mocked(mintTaskToken).mockResolvedValue({ token: "task-key", expiresAt: Date.now() + 900_000, companyId: A, models: [modelId] });
+  const rateQuote = async () => RateQuoteV1Schema.parse({ ...quote, model: { ...quote.model, modelId } });
   const controlPlane = vi.fn(async () => {
     const response = await handleModelAccess({ now: () => new Date(), log: () => undefined, ...(figures === undefined ? {} : { taskLimitFigures: async () => figures }) } as never, {} as never,
-      { signer: {} as never, issuer: "i", describer: {} as never, gatewayUrl: "https://gateway.example", rateQuote: async () => quote }, { method: "GET", path: "/v1/internal/model-access", headers: {} });
+      { signer: {} as never, issuer: "i", describer: {} as never, gatewayUrl: "https://gateway.example", rateQuote }, { method: "GET", path: "/v1/internal/model-access", headers: {} });
     return Response.json(JSON.parse(response.body));
   });
   const source = modelAccessSource({ controlPlaneUrl: "https://control.example", capability: "cap", fetch: controlPlane });
   const gateway = vi.fn((...[, init]: [unknown, { body?: string }?]) => { void init; return Promise.resolve(answer()); });
-  const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: MODEL }, {
+  const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId }, {
     fetch: gateway as unknown as typeof fetch, onUsage: () => undefined,
-    proxy: { ...lazyModelProxy({ baseUrl: "https://gateway.example", source }), route: { alias: MODEL, api: "anthropic-messages", catalog: MODEL } },
+    proxy: { ...lazyModelProxy({ baseUrl: "https://gateway.example", source }), route: { alias: modelId, api: "anthropic-messages", catalog: modelId } },
   });
-  const model = runtime.getModel("rovara-route", MODEL)!;
-  const call = () => runtime.completeSimple(model, plain);
+  const model = runtime.getModel("rovara-route", modelId)!;
+  const call = () => runtime.completeSimple(model, plain, callOptions);
   /** The `max_tokens` the nth call sent to the gateway. */
   const sentMax = (n = 0) => (JSON.parse(gateway.mock.calls[n]![1]!.body!) as { max_tokens: number }).max_tokens;
-  return { call, gateway, controlPlane, modelMax: model.maxTokens, sentMax };
+  /** The thinking budget the nth call sent (budget-based thinking), if any. */
+  const sentThinking = (n = 0) => (JSON.parse(gateway.mock.calls[n]![1]!.body!) as { thinking?: { type: string; budget_tokens?: number } }).thinking;
+  return { call, gateway, controlPlane, modelMax: model.maxTokens, sentMax, sentThinking };
 }
 
 describe("the model-access answer states the task's limit", () => {
@@ -134,6 +139,42 @@ describe("every model call is checked against the task's limit BEFORE it is made
     expect(spent + FIRST_INPUT_MICROS + sentMax() * OUT).toBeLessThanOrEqual(cap);
     expect(spent + FIRST_INPUT_MICROS + (sentMax() + 1) * OUT).toBeGreaterThan(cap);
   });
+  it("a thinking model's budget is inside the cap: Pi adds the thinking budget to max_tokens, so the cap is split, never exceeded (reasoning tokens are billed as output)", async () => {
+    const probe = await chain({ capMicros: 1, spentMicros: 0, project: true }, reply(10, 5), undefined, BUDGET_THINKING_MODEL);
+    const tokens = 6_000, spent = 1_234;
+    const cap = spent + FIRST_INPUT_MICROS + tokens * OUT + 7;
+    for (const reasoning of ["minimal", "low", "medium", "high", "xhigh"] as const) {
+      const { call, sentMax, sentThinking } = await chain({ capMicros: cap, spentMicros: spent, project: true }, reply(10, 5), { reasoning }, BUDGET_THINKING_MODEL);
+      expect((await call()).stopReason, reasoning).toBe("stop");
+      expect(sentMax(), reasoning).toBeLessThanOrEqual(tokens);
+      expect(spent + FIRST_INPUT_MICROS + sentMax() * OUT).toBeLessThanOrEqual(cap);
+      const thinking = sentThinking();
+      if (thinking?.type === "enabled") { expect(thinking.budget_tokens!).toBeGreaterThanOrEqual(1_024); expect(thinking.budget_tokens!).toBeLessThan(sentMax()); }
+    }
+    expect(probe.modelMax).toBeGreaterThan(tokens);
+  });
+  it("a thinking model with room for fewer than 2,048 output tokens (a 1,024 thinking minimum plus a 1,024 answer) makes no call", async () => {
+    const at = (tokens: number) => FIRST_INPUT_MICROS + tokens * OUT;
+    const below = await chain({ capMicros: at(2_048) - 1, spentMicros: 0, project: true }, reply(10, 5), { reasoning: "high" }, BUDGET_THINKING_MODEL);
+    expect((await below.call()).stopReason).toBe("error");
+    expect(below.gateway).not.toHaveBeenCalled();
+    const exact = await chain({ capMicros: at(2_048), spentMicros: 0, project: true }, reply(10, 5), { reasoning: "high" }, BUDGET_THINKING_MODEL);
+    expect((await exact.call()).stopReason).toBe("stop");
+    expect(exact.sentMax()).toBe(2_048);
+    expect(exact.sentThinking()).toMatchObject({ type: "enabled", budget_tokens: 1_024 });
+  });
+  it("a thinking call with room to spare asks for no more than was checked: an explicit maxTokens plus the budget is what the bound covers", async () => {
+    const tokens = 3_000, spent = 0;
+    // Room for exactly maxTokens + the medium budget (8,192): sent as Pi would, nothing tightened.
+    const cap = spent + FIRST_INPUT_MICROS + (tokens + 8_192) * OUT;
+    const { call, sentMax } = await chain({ capMicros: cap, spentMicros: spent, project: true }, reply(10, 5), { reasoning: "medium", maxTokens: tokens }, BUDGET_THINKING_MODEL);
+    expect((await call()).stopReason).toBe("stop");
+    expect(sentMax()).toBe(tokens + 8_192);
+    // One micro-dollar less: the call is capped, and what it sends stays within the room.
+    const tight = await chain({ capMicros: cap - 1, spentMicros: spent, project: true }, reply(10, 5), { reasoning: "medium", maxTokens: tokens }, BUDGET_THINKING_MODEL);
+    expect((await tight.call()).stopReason).toBe("stop");
+    expect(FIRST_INPUT_MICROS + tight.sentMax() * OUT).toBeLessThanOrEqual(cap - 1);
+  });
   it("below the floor of 1,024 output tokens no call is made; at the floor it is, capped to it", async () => {
     const at = (tokens: number) => FIRST_INPUT_MICROS + tokens * OUT;
     const below = await chain({ capMicros: at(OUTPUT_FLOOR_TOKENS) - 1, spentMicros: 0, project: true });
@@ -205,6 +246,11 @@ describe("the guard's own count and output cap", () => {
     expect(await guardOver(200_000).check({ rates, modelMaxTokens: 64_000, maxTokens: 100 })).toEqual({ maxTokens: 100, wantedMaxTokens: 100, limited: false });
     // With plenty of room nothing is tightened.
     expect(await guardOver(100_000_000).check({ rates, modelMaxTokens: 64_000 })).toEqual({ maxTokens: 64_000, wantedMaxTokens: 64_000, limited: false });
+  });
+  it("a fractional input cost is rounded UP to the micro-dollar before the room is worked out", async () => {
+    // 21,024 tokens x $0.0001 = 2.1024 micro-dollars, counted as 3: a cap of 3 + 1,024 x 1 holds exactly the floor; rounded down (2) it would hold 1,025.
+    const fractional = { input: 0.0001, output: 1, cacheRead: 0, cacheWrite: 0 };
+    expect(await guardOver(3 + 1_024).check({ rates: fractional, modelMaxTokens: 64_000 })).toEqual({ maxTokens: 1_024, wantedMaxTokens: 64_000, limited: true });
   });
   it("makes no call when the room holds fewer output tokens than the floor, and does at the floor", async () => {
     const at = (tokens: number) => FIRST_INPUT + tokens * 15;
