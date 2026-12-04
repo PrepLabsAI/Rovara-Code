@@ -57,8 +57,8 @@ export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: 
 /** The words a ticket hears of a task that waits in its person's queue (the update handler writes these exact sentences for a `started` milestone that carries one; any other text is the ordinary started line). */
 export const TICKET_QUEUED_WORDS = "Queued: starts when one of your tasks finishes.";
 export const TICKET_QUEUE_STOPPED_PREFIX = "Didn't start";
-/** The closing line of a "didn't start" post: the amounts and the rest are on the task's page, for the people who may see them. */
-export const QUEUE_STOPPED_OPEN_TASK = "Open the task to see details.";
+/** The closing words of a "didn't start" post: that nothing was spent (not an amount, so safe for everyone), and where the rest is (the amounts are on the task's page, for the people who may see them). */
+export const QUEUE_STOPPED_OPEN_TASK = "Nothing was spent. Open the task to see details.";
 /** Code's reason a queued task was stopped, as a line may carry it: no control characters or markup, one space between words, at most 300 characters, no closing full stop. Undefined when nothing is left. */
 export function cleanQueueReason(reason: string | undefined): string | undefined {
   if (reason === undefined) return undefined;

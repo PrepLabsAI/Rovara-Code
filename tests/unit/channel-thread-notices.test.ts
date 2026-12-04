@@ -682,7 +682,7 @@ describe("a queued task that starts or is stopped tells its thread", () => {
     await noticeOf(w)({ kind: "stopped", task, reason: "the project's limit changed to $0.50, below the estimate you queued with *now*" });
     const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.data.text).toBe(`Didn't start: a spending limit changed while it waited. Open the task to see details. "Add a retry"\n${PAGE}`);
+    expect(sent[0]!.data.text).toBe(`Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details. "Add a retry"\n${PAGE}`);
   });
 
   it("tells the whole channel the plain reason: no dollar sign, no amount, and the task's link", async () => {
@@ -691,7 +691,7 @@ describe("a queued task that starts or is stopped tells its thread", () => {
     const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
     expect(sent).toHaveLength(1);
     const text = sent[0]!.data.text;
-    expect(text).toBe(`Didn't start: the project's limit is now below this task's estimate. Open the task to see details. "Add a retry"\n${PAGE}`);
+    expect(text).toBe(`Didn't start: the project's limit is now below this task's estimate. Nothing was spent. Open the task to see details. "Add a retry"\n${PAGE}`);
     expect(text).not.toMatch(/\$|\d\.\d\d/u);
     expect(text).toContain(PAGE);
   });

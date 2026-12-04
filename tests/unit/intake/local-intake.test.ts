@@ -452,7 +452,7 @@ describe("a ticket's task that waited in its person's queue", () => {
     const added = textsOf(w).slice(before);
     expect(added).toHaveLength(1);
     // Everyone on the ticket reads it: no amount, however the reason was worded.
-    expect(added[0]).toContain("Didn't start: a spending limit changed while it waited. Open the task to see details.");
+    expect(added[0]).toContain("Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details.");
     expect(added[0]).not.toContain("$");
   });
 
@@ -461,13 +461,13 @@ describe("a ticket's task that waited in its person's queue", () => {
     const withLink = { ...deps, taskUrl: (taskId: string) => `https://app.example.com/tasks/${taskId}` };
     const before = w.tracker.writes.length;
     // A milestone that still carries amounts (written before this fix) is told without them.
-    const legacy: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: "Didn't start: the project's limit is now $0.50 per task, below the $0.72 estimate you queued with. Open the task to see details." };
+    const legacy: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: "Didn't start: the project's limit is now $0.50 per task, below the $0.72 estimate you queued with. Nothing was spent. Open the task to see details." };
     await sendTicketUpdate(withLink, legacy);
     const posted = textsOf(w).slice(before);
     expect(posted).toHaveLength(1);
     for (const text of posted) {
       expect(text).not.toMatch(/\$|\d\.\d\d/u);
-      expect(text).toContain("Didn't start: a spending limit changed while it waited. Open the task to see details.");
+      expect(text).toContain("Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details.");
       expect(text).toContain(`https://app.example.com/tasks/${item.taskId!}`);
     }
   });
@@ -480,7 +480,7 @@ describe("a ticket's task that waited in its person's queue", () => {
     await sendTicketUpdate(withLink, plain);
     const posted = textsOf(w).slice(before);
     expect(posted).toHaveLength(1);
-    expect(posted[0]).toContain("Didn't start: the project's limit is now below this task's estimate. Open the task to see details.");
+    expect(posted[0]).toContain("Didn't start: the project's limit is now below this task's estimate. Nothing was spent. Open the task to see details.");
     expect(posted[0]).not.toContain("$");
     expect(posted[0]).toContain(`https://app.example.com/tasks/${item.taskId!}`);
   });
