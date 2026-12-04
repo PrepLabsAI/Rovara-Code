@@ -36,6 +36,15 @@ export const HOW_WE_WORK_REVIEWER_NOTE = "Project rules apply to Understand, Pla
 /** What the pull request stage says about rules written for it (nothing reads them yet); also the words a process layer's write of them is refused with. */
 export const HOW_WE_WORK_UNUSED_STAGE_NOTE = "Rules for this stage aren't used yet.";
 
+/** A project repository's name, and a project rule's id, as the view says them. */
+const HOW_WE_WORK_REPO = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u);
+const HOW_WE_WORK_RULE_ID = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/u);
+/** Where a project rule is from on a hosted project: the repository's own file ("repo") or a rule saved in the app ("app"). Absent where the project's rules are only the file's (as before). */
+export const HowWeWorkRuleOriginSchema = z.enum(["repo", "app"]);
+export type HowWeWorkRuleOrigin = z.infer<typeof HowWeWorkRuleOriginSchema>;
+/** What the page says where the repository's file and the app both give instructions in the same place: both are told to the agent, so a person should check they agree. */
+export const HOW_WE_WORK_OVERLAP_NOTE = "The repository's file and Rovara both give instructions here. The agent is told both; check they agree.";
+
 /** A value and where it comes from. `lockedBy` is there exactly when `locked` is true. */
 function marked<T extends z.ZodType>(value: T) {
   return z
@@ -44,10 +53,23 @@ function marked<T extends z.ZodType>(value: T) {
     .refine((entry) => entry.locked === (entry.lockedBy !== undefined), { message: "lockedBy is there exactly when locked is true", path: ["lockedBy"] });
 }
 
+/**
+ * A value that may be for one repository of the project (per-repository scoping): `repo` is the project repository's name, absent for the whole project. `id` is a project rule's own id (the rule the app keeps), absent
+ * for everything else. `from` says where a project rule is from, on a hosted project (see `HowWeWorkRuleOriginSchema`). A reader that does not know them ignores them: absent reads as before.
+ */
+function markedScoped<T extends z.ZodType>(value: T) {
+  return z
+    .object({ value, source: HowWeWorkSourceSchema, locked: z.boolean(), lockedBy: HowWeWorkLockerSchema.optional(), repo: HOW_WE_WORK_REPO.optional(), id: HOW_WE_WORK_RULE_ID.optional(), from: HowWeWorkRuleOriginSchema.optional() })
+    .strict()
+    .refine((entry) => entry.locked === (entry.lockedBy !== undefined), { message: "lockedBy is there exactly when locked is true", path: ["lockedBy"] });
+}
+
 const LineSchema = z.string().max(HOW_WE_WORK_LINE_MAX);
 const InstructionSchema = z.string().max(HOW_WE_WORK_INSTRUCTION_MAX);
 const StepIdSchema = z.string().min(1).max(24);
 const markedLines = z.array(marked(LineSchema)).max(HOW_WE_WORK_ITEMS_MAX);
+/** The lines of the check stage: a check the project's rules list may be for one repository. */
+const markedScopedLines = z.array(markedScoped(LineSchema)).max(HOW_WE_WORK_ITEMS_MAX);
 
 export const HowWeWorkStageSchema = z
   .object({
@@ -66,7 +88,7 @@ export const HowWeWorkStageSchema = z
     knows: z
       .object({
         /** The instruction layers this stage is given, in order. */
-        instructions: z.array(marked(InstructionSchema)).max(HOW_WE_WORK_LAYERS_MAX),
+        instructions: z.array(markedScoped(InstructionSchema)).max(HOW_WE_WORK_LAYERS_MAX),
         /** Set on a stage that checks work: what the project's rules do not reach. */
         note: z.string().max(HOW_WE_WORK_NOTE_MAX).optional(),
       })
@@ -77,7 +99,7 @@ export const HowWeWorkStageSchema = z
         readOnly: z.boolean(),
       })
       .strict(),
-    checked: z.object({ items: markedLines }).strict(),
+    checked: z.object({ items: markedScopedLines }).strict(),
     evidence: z.object({ items: markedLines }).strict(),
     approves: z.object({ items: markedLines }).strict(),
     /**
@@ -118,14 +140,16 @@ export const HowWeWorkViewSchema = z
       .strict(),
     stages: z.array(HowWeWorkStageSchema).max(HOW_WE_WORK_STAGES_MAX),
     /** The project-wide rules (instruction layers that apply to the whole process), if any. */
-    rules: z.array(marked(InstructionSchema)).max(HOW_WE_WORK_LAYERS_MAX),
+    rules: z.array(markedScoped(InstructionSchema)).max(HOW_WE_WORK_LAYERS_MAX),
     /** Choosing a model for one stage waits for the company's model settings. */
     modelsEditable: z.literal(false),
+    /** Hosted: the places (the whole project, or a stage) where the repository's file and the rules saved in the app both give instructions. Both are told to the agent; neither is dropped. Absent: none. */
+    overlaps: z.array(z.object({ scope: z.string().min(1).max(24), note: z.string().max(HOW_WE_WORK_NOTE_MAX) }).strict()).max(HOW_WE_WORK_STAGES_MAX + 1).optional(),
   })
   .strict();
 export type HowWeWorkView = z.infer<typeof HowWeWorkViewSchema>;
 /** A value of the view with its source: what a row shows. */
-export type Marked<T> = { value: T; source: HowWeWorkSource; locked: boolean; lockedBy?: "company" | "rovara" };
+export type Marked<T> = { value: T; source: HowWeWorkSource; locked: boolean; lockedBy?: "company" | "rovara"; repo?: string; id?: string; from?: HowWeWorkRuleOrigin };
 
 /** How a client reads that answer: the gateway's `requestId` beside the fields is kept, not refused (as `ProjectPlaybookResponseReaderSchema`). */
 export const HowWeWorkViewReaderSchema = forwardReader(HowWeWorkViewSchema);

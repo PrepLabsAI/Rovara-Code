@@ -567,6 +567,8 @@ export function deployedPlaybook(options: { runtime: CoreRuntime; registry: Adap
   const projects = createStoreProjectSource(deps.store, runtime.companyId);
   return createPlaybookService({
     companyId: runtime.companyId, store: deps.store, audit: deps.audit, projects, codeSettings, now: () => deps.now?.() ?? new Date(), scans: options.scans,
+    // The rules kept in the app are shown on How we work beside the repository's file and are what the rules route reads and writes (the file is only read, never written).
+    appRules: true,
     source: createCodeHostPlaybookSource({ companyId: runtime.companyId, projects, codeHosts: registry, now: () => (deps.now?.() ?? new Date()).getTime() }),
   });
 }

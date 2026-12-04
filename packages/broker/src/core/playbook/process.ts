@@ -18,7 +18,7 @@ export const PLAYBOOK_LAYER_NAME = ".rovara/playbook.yaml";
 /** The layer's id in the recipe's chain. A file is not an agent, so this id belongs to no agent record; it is the same for every project and never stored. */
 export const PLAYBOOK_LAYER_AGENT_ID = "agt_playbookfile00000000";
 
-const LAYER: RecipeLayer = { agentId: PLAYBOOK_LAYER_AGENT_ID, name: PLAYBOOK_LAYER_NAME, version: 1, builtin: false, process: true };
+const layerOf = (name: string): RecipeLayer => ({ agentId: PLAYBOOK_LAYER_AGENT_ID, name, version: 1, builtin: false, process: true });
 
 /** The process the project runs: the recipe, the built-in it is built on, and the overlay the file wrote (none for no file). */
 export interface RunningProcess {
@@ -27,11 +27,13 @@ export interface RunningProcess {
   overlay: RecipeOverlay | undefined;
 }
 
-/** Rovara Code at its newest released version, with the file's layer on top when there is one. */
-export function runningProcessOf(file: PlaybookFile | undefined): RunningProcess {
+/**
+ * Rovara Code at its newest released version, with the file's layer on top when there is one. `layerName`: what the layer is called where the block prints it (the file's name by default; the rules kept in the app say "the project's rules" and name no file).
+ */
+export function runningProcessOf(file: PlaybookFile | undefined, layerName: string = PLAYBOOK_LAYER_NAME): RunningProcess {
   const base = builtinRecipe(ROVARA_CODE_AGENT_ID, currentBuiltinVersion(ROVARA_CODE_AGENT_ID));
   if (file === undefined) return { recipe: base, base, overlay: undefined };
   const overlay = overlayOfPlaybook(file);
   if (overlay.instructions === undefined && overlay.steps === undefined) return { recipe: base, base, overlay: undefined };
-  return { recipe: applyOverlay(base, overlay, LAYER), base, overlay };
+  return { recipe: applyOverlay(base, overlay, layerOf(layerName)), base, overlay };
 }

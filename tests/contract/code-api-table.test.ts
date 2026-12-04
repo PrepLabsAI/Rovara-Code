@@ -34,9 +34,10 @@ describe("the one route table", () => {
     // PR-SYNC-2: one app row for "Update now", POST /v1/app/tasks/{taskId}/merge/update, after the merge press row (103 became 104). Only its scope: no schema, no version bump.
     // SETUP-AGENT-REMOVAL: one developer row (PUT .../setup-status/eval-none) and nineteen app rows (the old setup agent: start, view, stop, confirm, discard, decide, updates x3, limits x2, the setup-check rows x3 and the eval card, approve, wrapper, decide and health rows) are deleted, and one app row is added: POST .../ci-eval-check/approve, after the eval check's PUT (203/121 became 202/103 on top of the batch's rows). The address list's two rows stay: GET .../setup-agent/journal and POST .../setup-agent/host-decide (NETWORK-B Allow, live on prod)..
     // What Rovara may do: two app rows for the company's maximum autonomy, GET and PUT /v1/app/org/agent-guardrails, before the package registries' rows (104 became 106). Only their scope: no schema, no version bump.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 106]);
+    // PER-REPO-RULES: two app rows (GET and PUT /v1/app/projects/{project}/rules), after the Slack channel rows (106 became 108).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 108]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("75486f79d599e61c2d84cf88ef55d90a4692208c86713cd5857bb8e2388ebfcf");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("0dda3775c421b74d62ecd6c1fc6c3c70297a4ad203c957d17887a5734984863c");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("711356ec947dc809c888dcc3e42fd64b60a8068669be9934773a881e54d775bb");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
@@ -53,6 +54,7 @@ describe("the one route table", () => {
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
       "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
       "slack.channels.list", "slack.channel.read",
+      "project.rules.read", "project.rules.save",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });

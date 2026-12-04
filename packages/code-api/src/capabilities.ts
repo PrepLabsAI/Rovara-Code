@@ -113,6 +113,8 @@ const ROWS = {
   "project.environment.save": { company: OWNER_ADMIN, project: ["project_admin"], words: "Save a project's environment" },
   // SECRETS: a project's secrets. Names and status are read by anyone who may read the project (`project.read`); no row ever reads a value.
   "project.secrets.write": { company: OWNER_ADMIN, project: ["project_admin"], words: "Set, replace or delete a project's secrets" },
+  // PER-REPO RULES: a project's own rules, kept in the app. Read by anyone who may read the project (`project.read`); changed by the project's administrator or a company owner or admin.
+  "project.rules.set": { company: OWNER_ADMIN, project: ["project_admin"], words: "Change a project's rules" },
   "project.known_failing": { company: OWNER_ADMIN, project: ["project_admin"], words: "Mark a check as already failing, or undo the mark" },
   "project.setup.skip": { company: OWNER_ADMIN, project: ["project_admin"], words: "Set a setup row aside, or say the project runs no evals" },
   // A company owner or admin who is not the project's administrator may change only the per-task budget (aws/project-settings.ts keeps that field check).
