@@ -1,8 +1,9 @@
 // Lane L10, the build step: the approved coding plan, read back and checked against the digest the approval recorded (Cloud's `approvedCodingPlan`). The structured plan reader is the
 // public `loadWorkflowDocument` (it takes a read function, so it needs no object store of its own): a structured plan is given as its Markdown copy, a Markdown plan as it was saved.
-import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type ExpectedTestChange, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type ExpectedTestChange, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
+import type { ProofContext } from "../proof/proof-section.js";
 import type { ArtifactReader } from "../task-flow/deps.js";
 
 export interface ApprovedPlan {
@@ -10,6 +11,8 @@ export interface ApprovedPlan {
   sha256: string;
   /** The plan's "Not changing" list (a structured plan only). */
   notChanging?: string[];
+  /** The structured plan itself, with its claims and the checks that prove them (none for a Markdown plan). */
+  structured?: PlanDocument;
   /** The existing tests the plan expects to change (a structured plan only; none when it lists none). */
   expectedTestChanges?: ExpectedTestChange[];
   /** The owner's own request as the plan records it (its first "why" entry), for judging a test change when no plan was approved. A structured plan only. */
@@ -40,10 +43,20 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
   const loaded = await loadWorkflowDocument(textReaderOf(artifacts), plan, { answers });
   if (loaded === undefined) throw agentXError("WORKSPACE_NOT_READY", "the approved coding plan failed its digest check");
   return {
-    text: loaded.markdown, sha256: plan.sha256, ...(loaded.format === "structured" ? { notChanging: loaded.plan.notChanging } : {}),
+    text: loaded.markdown, sha256: plan.sha256, ...(loaded.format === "structured" ? { notChanging: loaded.plan.notChanging, structured: loaded.plan } : {}),
     ...(loaded.format === "structured" && (loaded.plan.expectedTestChanges?.length ?? 0) > 0 ? { expectedTestChanges: loaded.plan.expectedTestChanges! } : {}),
     ...(loaded.format === "structured" && approval !== undefined && loaded.plan.setupChanges !== undefined && loaded.plan.setupChanges.length > 0 ? { setupChanges: loaded.plan.setupChanges } : {}),
   };
+}
+
+/**
+ * G1204-66: the input of the description's Proof table. The design review's context when the task had one (it holds the plan too); otherwise the approved structured plan alone, so a task with no design review (a Quick task)
+ * still says which of the plan's requirements its checks proved, instead of "not matched to individual checks". A Markdown plan, or one with no claims, has no table to make: undefined.
+ */
+export function proofContextOf(fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined): ProofContext | undefined {
+  if (fromDesign !== undefined) return fromDesign;
+  const structured = plan?.structured;
+  return structured === undefined || structured.claims.length === 0 ? undefined : { plan: structured, planOnly: true };
 }
 
 /**

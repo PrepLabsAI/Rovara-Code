@@ -4,7 +4,7 @@
 ## Code failed · High risk · 12 things to check
 
 **Changed** 7 files, +235 -40. 3 tests added.
-**Proven** 0 of 4 requirements proven. 1 failed. 1 passed but is not proven.
+**Proven** 0 of 4 requirements proven. 1 failed. 1 passed but is not proven. 2 passed their checks.
 **Tested against** Postgres (real, the project's image). Stripe (fake made by Rovara, 2 made-up answers).
 **Reviews** Code review passed. Security review passed after the owner accepted its findings. **The owner accepted 1 review finding.** **The second review did not pass.** **Same model as the build.**
 **Risk** High. Changes sensitive paths: src/payments/refund.ts, tests/payments/refund.test.ts.

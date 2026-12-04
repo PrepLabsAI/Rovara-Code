@@ -6,7 +6,7 @@
 import { TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import { isDocsOnlyTier } from "../../developer/plan-quality.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
-import { buildProofTable, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
+import { buildProofTable, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -35,6 +35,8 @@ export interface ProofContext {
   stale?: boolean | undefined;
   /** Design review (DR12): the approved design and how it was reviewed and approved. Absent (design review off, or no approved design): the section is exactly as it was, byte for byte. */
   design?: ProofDesignContext | undefined;
+  /** G1204-66: the context was made from the approved plan alone (no design review ran, so no test proof or evidence was read with it): the table lists the plan's requirements, and nothing else about the description changes. */
+  planOnly?: true | undefined;
 }
 
 /** The whole body of a Proof section whose table is out of date and could not be rebuilt in time. */
@@ -171,6 +173,8 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
  */
 export interface ProofParts {
   table: ReturnType<typeof buildProofTable>;
+  /** G1204-68: the plan's "Not changing" items and how many a check covers; absent when the plan lists none. */
+  notChanging?: ReturnType<typeof notChangingCounts>;
   claimTexts: ReadonlyMap<string, string>;
   stale: boolean;
   render(level: number): { requirements: string[]; notTested: string[]; checksEvidence: string[]; setupEvidence: string[] };
@@ -201,7 +205,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   return {
-    table, claimTexts, stale: false,
+    table, claimTexts, stale: false, notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
     render(level) {
       const requirementMax = level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300;
       const folded = level >= 3 ? table.rows.filter((row) => row.result === "proven" || row.result === "passed") : [];

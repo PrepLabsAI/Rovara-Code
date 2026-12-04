@@ -869,6 +869,16 @@ describe("a pull request's title names no issue", () => {
     expect(pullRequestTitle("ENG-9 login retry", true).startsWith("Rovara: ")).toBe(true);
     expect(pullRequestTitle("a".repeat(400), false)).toHaveLength(256);
   });
+
+  // G1204-67: a task title that already starts with the prefix gets no second one.
+  it("has the prefix once, whatever the title already starts with", () => {
+    for (const rovaraV2 of [false, true]) {
+      expect(pullRequestTitle("Append a line", rovaraV2)).toBe("Rovara: Append a line");
+      expect(pullRequestTitle("Rovara: Append a line", rovaraV2)).toBe("Rovara: Append a line");
+      expect(pullRequestTitle(pullRequestTitle("Append a line", rovaraV2), rovaraV2)).toBe("Rovara: Append a line");
+      expect(pullRequestTitle("Rovara: Rovara: Append a line", rovaraV2)).toBe("Rovara: Append a line");
+    }
+  });
 });
 
 describe("the open pull request's Fixes line follows the binding at once", () => {

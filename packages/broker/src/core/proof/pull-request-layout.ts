@@ -8,7 +8,7 @@
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
 import {
-  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
+  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
@@ -125,6 +125,27 @@ const planRecordedOf = (workflow: WorkflowSnapshot): Pick<PrVerdictInput, "planR
 /** The Test setup drawer's words when nothing was recorded: a clean run needed no special setup; anything else keeps the plain "not recorded". */
 const noSetupWords = (rows: readonly TestingRow[]): string => (rows.length > 0 && rows.every((row) => row.status === "passed") ? "No special test setup was needed." : "No test setup details were recorded for this code.");
 
+/** The requirement table's rows as the verdict counts them; none when there is no table (no plan with claims, a table being updated, or no claim). */
+function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[] | undefined {
+  if (parts === undefined || parts.stale || parts.table.rows.length === 0) return undefined;
+  return parts.table.rows.map((row) => {
+    const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
+    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }) };
+  });
+}
+
+/** G1204-68: the plan's "Not changing" counts, beside the requirements (none when the plan lists no such item). */
+const notChangingOf = (parts: LayoutInput["parts"]): Pick<PrVerdictInput, "notChanging"> => (parts?.notChanging === undefined ? {} : { notChanging: parts.notChanging });
+
+/**
+ * The test proof the weakening note reads, given only when the description has a proof context with a test proof or with claims. A context made from the plan alone (`planOnly`, no design review) has no test proof to read, so it
+ * adds no "could not compare" note: the description is as it was without it.
+ */
+function weakeningProofOf(proof: PullRequestBodyContext["proof"], candidateDigest: string | undefined): { testProof: TestProof | undefined; candidateDigest: string | undefined } | undefined {
+  if (proof === undefined || (proof.testProof === undefined && (proof.planOnly === true || (proof.plan?.claims?.length ?? 0) === 0))) return undefined;
+  return { testProof: proof.testProof, candidateDigest };
+}
+
 export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const { workflow, context } = input;
   const digest = workflow.candidate?.digest;
@@ -134,13 +155,9 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const reviewOnly = nothingRanOf(workflow);
   const rows = context.testing?.rows ?? checkRowsOf(workflow);
   const parts = input.parts;
-  const requirements: VerdictRequirement[] | undefined = parts === undefined || parts.stale || parts.table.rows.length === 0 ? undefined
-    : parts.table.rows.map((row) => {
-      const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
-      return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }) };
-    });
+  const requirements = requirementsOf(parts);
   // Flags and weakened tests: the same facts the Evidence block and the old flags block used (the host's files and the pack's test parts), as words the contracts own.
-  const weakeningProof = context.proof === undefined || (context.proof.testProof === undefined && (context.proof.plan?.claims?.length ?? 0) === 0) ? undefined : { testProof: context.proof.testProof, candidateDigest: digest };
+  const weakeningProof = weakeningProofOf(context.proof, digest);
   const words = weakeningLines(weakeningFactsOf(files, pack));
   const notCompared = weakeningProof === undefined ? [] : notComparedLines(weakeningProof.testProof, weakeningProof.candidateDigest);
   const accepted: VerdictAcceptedFinding[] = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest).map((finding) => ({
@@ -169,7 +186,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...(reviewOnly ? { reviewOnly: { why: workflow.checkPolicy?.noneReason === undefined ? undefined : redactText(workflow.checkPolicy.noneReason) } } : {}),
     ...rerunFieldOf(workflow),
     ...(otherNotTested.length === 0 ? {} : { notTested: otherNotTested }),
-    ...(requirements === undefined ? planRecordedOf(workflow) : { requirements }), ...(parts?.stale === true ? { requirementsPending: true as const } : {}),
+    ...(requirements === undefined ? planRecordedOf(workflow) : { requirements, ...notChangingOf(parts) }), ...(parts?.stale === true ? { requirementsPending: true as const } : {}),
     ...(pack === undefined || pack.environment.dependencies === undefined ? {} : { dependencies: pack.environment.dependencies }),
     ...(pack === undefined ? {} : { testedIn: pack.environment.tier }),
     ...(read === undefined ? {} : {

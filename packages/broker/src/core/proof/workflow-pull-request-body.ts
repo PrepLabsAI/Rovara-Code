@@ -20,7 +20,7 @@ import {
   reviewCleared,
   findingBlocks,
 } from "@agentx/contracts";
-import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
+import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { documentSummaryLines } from "../../developer/workflow-messages.js";
@@ -97,7 +97,8 @@ export function fitPullRequestBody(body: string): string {
 /** The title of the pull request Rovara opens: the task's title made inert, without an email address, and (for Rovara Code) without a Linear issue key. At most 256 characters. */
 export function pullRequestTitle(taskTitle: string, rovaraV2: boolean): string {
   const inert = inertTaskTitle(hideEmailAddresses(taskTitle));
-  return `Rovara: ${rovaraV2 ? breakLinearKeys(inert) : inert}`.slice(0, 256);
+  // The prefix once: a task title that already starts with it (a task made from an earlier pull request's title) gets no second one.
+  return `${ROVARA_TITLE_PREFIX}${(rovaraV2 ? breakLinearKeys(inert) : inert).replace(/^(?:rovara:\s*)+/iu, "")}`.slice(0, 256);
 }
 
 /** The context a version 2 description is built from: the caller's, plus the proof lines and what the task record says (the one place the description and the Check's verdict take it from). */

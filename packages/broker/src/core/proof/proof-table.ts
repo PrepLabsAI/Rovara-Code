@@ -67,6 +67,13 @@ export interface NotTestedItem {
   reason: string;
 }
 
+/** G1204-68: the plan's "Not changing" items and how many of them a passing check covers (a check that proves `nc<N>`); `failed` counts the items a failing check covers. */
+export interface NotChangingCounts {
+  total: number;
+  checked: number;
+  failed: number;
+}
+
 export interface ProofTable {
   rows: ProofRow[];
   notTested: NotTestedItem[];
@@ -352,4 +359,26 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   }
 
   return { rows, notTested };
+}
+
+/**
+ * How many of the plan's "Not changing" items a check proves (`nc1`, `nc2`, ... count the entries from 1): checked by a passing check, or failed by a failing one. The table's rows are the plan's claims only, so these are counted
+ * beside them and the description says both. Undefined when the plan lists none.
+ */
+export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkResults">): NotChangingCounts | undefined {
+  const total = input.plan.notChanging?.length ?? 0;
+  if (total === 0) return undefined;
+  const proves = input.plan.checks?.proves ?? {};
+  const stateOf = (checkId: string): CheckState => {
+    const result = input.checkResults.find((entry) => entry.checkId === checkId);
+    if (result === undefined || result.couldNotRun === true) return "not_checked";
+    return result.status === "PASS" ? "passed" : result.status === "FAILED" ? "failed" : "not_checked";
+  };
+  const counts: NotChangingCounts = { total, checked: 0, failed: 0 };
+  for (let index = 1; index <= total; index += 1) {
+    const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(`nc${String(index)}`)).map(stateOf);
+    if (states.includes("failed")) counts.failed += 1;
+    else if (states.includes("passed")) counts.checked += 1;
+  }
+  return counts;
 }
