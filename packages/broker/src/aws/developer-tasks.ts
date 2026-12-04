@@ -53,7 +53,8 @@ import type { TaskPeopleDisplayAdmission } from "../developer/task-people-displa
 
 import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatExists, serveCoreTaskRoute, startOnCore, taskEntryOperation, type CoreTaskEntry } from "./engine-boundary.js";
 import { missingTaskWords } from "../core-host/task-route-answer.js";
-import { isMembershipReadFailure, membershipReadFailureCause, orIfNotMembershipFailure } from "../core/membership-read.js";
+import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
 import { TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
 import { type WorkflowSnapshot } from "@agentx/contracts";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
@@ -597,12 +598,6 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
 /** A task's mark could not be read because the read failed (not because the mark is garbage). */
 class MarkReadFailed extends Error {}
 
-/**
- * Whether a list page ran out of its read budget: the budget's own error, or a membership (grant) read that failed BECAUSE the budget ran out (`readingMembership` marks every failed membership read as the retryable 503,
- * the one rule everywhere else). Either way it says nothing about the person: the page ends before the row with a cursor, never a row left out and never a 503 for a page that made progress.
- */
-const isListReadBudget = (error: unknown): boolean => isCompanyReadLimit(error) || (isMembershipReadFailure(error) && isCompanyReadLimit(membershipReadFailureCause(error)));
-
 type ListTasksResult = { tasks: Array<DeveloperTaskListItem & DeveloperTaskListDetail>; nextCursor?: string };
 
 interface ListTasksQuery {
@@ -623,9 +618,6 @@ interface ListTasksState {
   /** The first row's own project-grant check, per project, so rows read at the same time wait for one answer instead of each asking it. */
   grantProbes: Map<string, Promise<boolean>>;
 }
-
-/** How many index rows one page examines at the same time. Their reads still draw on the one company read budget (every read goes through the scoped client). */
-const LIST_ROW_CONCURRENCY = 8;
 
 /**
  * Statuses whose list rows carry no detail: the web app shows these rows from the index row alone (it never reads their detail), so the canonical task's money, standing and round reads are skipped for them. The
@@ -728,15 +720,6 @@ async function examineRow(
   return { old: false, item: await examineListedCoreRow(deps, caller, row, query, state) };
 }
 
-/**
- * How many rows the next group reads at the same time: never more than the page can still use (so a page ends after the same rows as when they were read one by one). Until the request has fully examined one row it
- * reads one row alone, so the first row has the whole budget to itself (as when rows were read one by one) and a budget that runs out still leaves a page to resume from.
- */
-function listGroupSize(query: ListTasksQuery, state: ListTasksState, remaining: number): number {
-  const width = state.completed === query.after ? 1 : LIST_ROW_CONCURRENCY;
-  return Math.max(1, Math.min(width, query.limit - state.tasks.length, state.scanMax - state.scanned, remaining));
-}
-
 /** Applies one fully examined row to the page, in index order: the page's answer when the page ends at this row, else undefined. */
 function applyListRow(row: DeveloperTaskIndexRecord, outcome: RowOutcome, more: boolean, query: ListTasksQuery, state: ListTasksState): ListTasksResult | undefined {
   state.completed = row.sk;
@@ -760,21 +743,22 @@ async function processListTaskPage(
   query: ListTasksQuery,
   state: ListTasksState,
 ): Promise<ListTasksResult | undefined> {
-  let next = 0;
-  while (next < rows.length) {
-    // A group of rows is read at the same time and its outcomes are applied in index order below: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that
-    // failed ends the page exactly where reading the rows one by one would have (the rows after it are read again by the next call).
-    const group = rows.slice(next, next + listGroupSize(query, state, rows.length - next));
-    const settled = await Promise.allSettled(group.map((row) => examineRow(deps, caller, row, query, state)));
-    for (const [offset, result] of settled.entries()) {
-      const position = next + offset;
+  let position = 0;
+  let answer: ListTasksResult | undefined;
+  // A group of rows is read at the same time and its outcomes are applied in index order: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed
+  // ends the page exactly where reading the rows one by one would have (the rows after it are read again by the next call). The first row of a request is read alone.
+  await readRowsInOrder(
+    rows,
+    { alone: () => state.completed === query.after, room: () => Math.min(query.limit - state.tasks.length, state.scanMax - state.scanned) },
+    (row) => examineRow(deps, caller, row, query, state),
+    (row, result) => {
       if (result.status === "rejected") throw result.reason;
-      const done = applyListRow(rows[position] as DeveloperTaskIndexRecord, result.value, position < rows.length - 1 || hasMorePages, query, state);
-      if (done !== undefined) return done;
-    }
-    next += group.length;
-  }
-  return undefined;
+      position += 1;
+      answer = applyListRow(row, result.value, position < rows.length || hasMorePages, query, state);
+      return answer !== undefined;
+    },
+  );
+  return answer;
 }
 
 function handleListTasksError(

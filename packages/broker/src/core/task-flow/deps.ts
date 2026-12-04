@@ -151,6 +151,11 @@ export interface TaskAccess {
    * (read-rule.ts) then takes the grant as proved for those two ways in and does not read it a second time. Absent: it is not proved, and the rule asks the host's live-grant seam.
    */
   readonly provesProjectGrant?: true;
+  /**
+   * The same rule for ONE listing that asks it of many tasks for one person: the person's company membership and their grant on a project are read once and shared by every task asked, instead of once per task. The
+   * answers are the live ones of the moment they are first read, never kept past the listing (build one per request and drop it), and a read that failed is not kept. Absent: ask this rule itself, task by task.
+   */
+  forRequest?(): TaskAccess;
 }
 
 /**

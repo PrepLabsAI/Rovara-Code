@@ -6,6 +6,7 @@
 // content beyond that. The read marks only the caller's own rows (the key is built from the caller's company and person, never from the request).
 import { SessionIdSchema, agentXError, change, hideEmailAddresses, sessionTaskStatus, taskStatusText, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { SessionStore } from "../sessions/store.js";
+import { isListReadBudget, readRowsInOrder } from "../ordered-reads.js";
 import { attentionKindOf, oneLine } from "./attention.js";
 import { inboxIdOf, inboxKey, inboxPartition, isInboxKind, parseInboxId, type InboxKind } from "./inbox-rows.js";
 
@@ -96,11 +97,14 @@ async function rowsOf(deps: InboxDeps, who: InboxPerson): Promise<Row[]> {
   return rows.sort(NEWER_FIRST);
 }
 
+/** A read that fails reads as nothing (fail closed), except the read budget running out: that says nothing about the row, so it goes up and the page ends before the row (never a row quietly left out). */
+const asNothing = (error: unknown): undefined => { if (isListReadBudget(error)) throw error; return undefined; };
+
 /** The item for a row if it still holds against its session now; otherwise undefined (shown as nothing). */
 async function checked(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, row: Row): Promise<InboxItem | undefined> {
-  const session = await sessions.get(who.companyId, row.sessionId).catch(() => undefined);
+  const session = await sessions.get(who.companyId, row.sessionId).catch(asNothing);
   if (session === undefined || session.orgId !== who.companyId || session.subject.kind !== "task") return undefined;
-  const access = await deps.access(session).catch(() => undefined);
+  const access = await deps.access(session).catch(asNothing);
   if (access === undefined) return undefined;
   const kind = attentionKindOf(session.summary);
   if (kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return undefined;
@@ -124,19 +128,31 @@ export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limi
   const found: Array<{ row: Row; item: InboxItem }> = [];
   let examined = 0;
   let last: Row | undefined;
-  // The first page keeps checking up to the budget, so the unread count covers the newest rows; later pages stop as soon as one more than the page is found.
-  while (index < all.length && examined < INBOX_CHECK_MAX && (first || found.length <= limit)) {
-    const row = all[index]!;
-    index += 1;
-    examined += 1;
-    last = row;
-    const item = await checked(deps, sessions, who, row);
-    if (item !== undefined) found.push({ row, item });
-  }
+  let cut: unknown;
+  // The first page keeps checking up to the budget, so the unread count covers the newest rows; later pages stop as soon as one more than the page is found. Rows are checked a few at a time (the first one alone) and
+  // applied in index order, so the page holds the same rows, in the same order, as when they were checked one after another; every row is still checked against its own session and access.
+  const rest = all.slice(index, index + INBOX_CHECK_MAX);
+  await readRowsInOrder(
+    rest,
+    { alone: () => examined === 0, room: () => (first ? INBOX_CHECK_MAX : limit + 1 - found.length) },
+    (row) => checked(deps, sessions, who, row),
+    (row, outcome) => {
+      if (outcome.status === "rejected") {
+        // The read budget running out ends the page before this row, as long as the page has something to show (its cursor stays at the last row fully checked); a page with nothing yet, or any other failure, fails.
+        if (isListReadBudget(outcome.reason) && found.length > 0) { cut = outcome.reason; return true; }
+        throw outcome.reason;
+      }
+      index += 1;
+      examined += 1;
+      last = row;
+      if (outcome.value !== undefined) found.push({ row, item: outcome.value });
+      return !first && found.length > limit;
+    },
+  );
   const page = found.slice(0, limit);
   const more = found.length > limit;
   // A page with nothing to show never carries a cursor, so a person who can read none of their rows (lost access) sees exactly what a person with no rows sees.
-  const cursorRow = more ? page[page.length - 1]!.row : index < all.length && found.length > 0 ? last : undefined;
+  const cursorRow = more ? page[page.length - 1]!.row : (index < all.length || cut !== undefined) && found.length > 0 ? last : undefined;
   return {
     items: page.map((entry) => entry.item),
     ...(cursorRow === undefined ? {} : { nextCursor: encodeCursor(cursorRow) }),

@@ -23,7 +23,8 @@ import { DECISION_REFUSALS, routeDecisionCards } from "../../packages/broker/src
 import { decisionCardPath, projectDecisionCards } from "../../packages/broker/src/core/decisions/project.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { taskIndexKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { CompanyReadItemLimit } from "../../packages/broker/src/aws/company-check.js";
 import { environmentRepoRowKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
@@ -1123,5 +1124,134 @@ describe("a plan above $25 says so on its card (owner decision 2026-12-03)", () 
     const done = await approve(t.deps, t.taskId, who);
     expect(JSON.stringify(done)).not.toMatch(/needs_admin|only a company owner/u);
     expect((await t.stored(t.taskId)).stage).not.toBe("PLAN_REVIEW");
+  });
+});
+
+// The decision list must stay fast for a person with many tasks: the tasks of a listing are read a few at a time (never more than eight), the person's membership and project grants are read once for the listing, and
+// the cards come back in the order the tasks are listed. None of this changes who is shown a card: a task of another company, or of another person, in the middle of a batch is never listed, and a read that runs
+// out of its budget fails the listing instead of leaving a card out.
+describe("the deployed decision cards: a listing of many tasks", () => {
+  /** Counts the person's membership and grant reads and the task reads in flight, and lets a test slow or fail one task read. */
+  async function speedWorld(hook: (taskId: string, nth: number) => Promise<void> | void = () => undefined) {
+    const t = await setup({ people: true });
+    const stats = { inFlight: 0, maxInFlight: 0, taskReads: 0, atFirstRead: 0 };
+    const seenReads = new Map<string, number>();
+    const realGet = t.world.store.get.bind(t.world.store);
+    vi.spyOn(t.world.store, "get").mockImplementation(async (key) => {
+      const task = /^DEVTASK#(.+)$/u.exec(key.pk);
+      if (task === null || key.sk !== "META") return realGet(key);
+      const nth = (seenReads.get(task[1]!) ?? 0) + 1;
+      seenReads.set(task[1]!, nth);
+      stats.taskReads += 1; stats.inFlight += 1; stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
+      try { await new Promise((resolve) => setImmediate(resolve)); await hook(task[1]!, nth); return await realGet(key); } finally { stats.inFlight -= 1; }
+    });
+    return { t, stats };
+  }
+  const listed = async (t: Awaited<ReturnType<typeof setup>>, personId = "dev-a") => (await t.deps.sources.list(cardCaller(personId, ORG))).map((item) => (item as { taskId?: string }).taskId);
+  /**
+   * `count` tasks of one person (a person may have only a few waiting to start, so one is started for real and the rest are copies of its records under their own ids): every `waitingEvery`-th waits on a plan, the
+   * others are closed. Answers the ids of the waiting ones, newest first.
+   */
+  async function crowd(t: Awaited<ReturnType<typeof setup>>, personId: string, count: number, waitingEvery: number): Promise<string[]> {
+    const base = await t.waitingTask(personId);
+    const meta = (await t.world.store.get(taskKey(base)))!;
+    const indexRows = (await t.world.store.query({ pk: taskIndexKey(personId, "", "").pk, limit: 100 })).items;
+    const row = indexRows.find((entry) => entry["taskId"] === base)!;
+    const waiting: string[] = [base];
+    for (let n = 1; n < count; n += 1) {
+      const taskId = randomUUID();
+      const createdAt = new Date(Date.parse(meta["createdAt"] as string) + n * 1000).toISOString();
+      const isWaiting = n % waitingEvery === 0;
+      const ownerKey = taskOwnerKey(personId, taskId);
+      const workflow = { ...(meta["workflow"] as Record<string, unknown>), taskId, ownerId: ownerKey } as unknown as JsonValue;
+      await t.world.store.put({ item: { ...meta, ...taskKey(taskId), taskId, createdAt, ownerKey, workflow, ...(isWaiting ? {} : { closedAt: createdAt }) } });
+      await t.world.store.put({ item: { ...row, ...taskIndexKey(personId, createdAt, taskId), taskId, createdAt } });
+      if (isWaiting) waiting.unshift(taskId);
+    }
+    return waiting;
+  }
+
+  it("reads the person's membership and grant once for the listing, not once per task (read count, 30 tasks, 6 of them waiting)", async () => {
+    const { t, stats } = await speedWorld();
+    const waiting = await crowd(t, "dev-a", 30, 5);
+    expect(waiting).toHaveLength(6);
+    vi.mocked(t.people.membershipOf).mockClear();
+    vi.mocked(t.people.projectGrantRole).mockClear();
+    const taskIds = await listed(t);
+    expect(taskIds.slice().sort()).toEqual(waiting.slice().sort());
+    // The owner checks of the 30 tasks share one membership read and one grant read; only what a waiting card's own money and filing checks ask is left (one read each per card, 6), so the reads no longer grow with
+    // the closed tasks. Before this change every one of the 30 tasks' owner checks read both, and every card's manager check read the grant again.
+    expect(vi.mocked(t.people.membershipOf).mock.calls.length).toBeLessThanOrEqual(2 + waiting.length);
+    expect(vi.mocked(t.people.projectGrantRole).mock.calls.length).toBeLessThanOrEqual(2 + waiting.length);
+    expect(stats.maxInFlight).toBeGreaterThan(1);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+  });
+
+  it("keeps the order the tasks are listed in, however long each one takes to read", async () => {
+    // The tasks listed first read slowest, so a listing that kept the order of whichever finished first would put them last.
+    const delay = new Map<string, number>();
+    const { t, stats } = await speedWorld(async (taskId, nth) => { if (nth === 1) for (let turn = 0; turn < (delay.get(taskId) ?? 0); turn += 1) await new Promise((resolve) => setImmediate(resolve)); });
+    await crowd(t, "dev-a", 20, 1);
+    const indexed = (await t.world.store.query({ pk: taskIndexKey("dev-a", "", "").pk, limit: 100, descending: true })).items.map((row) => row["taskId"] as string);
+    expect(indexed).toHaveLength(20);
+    indexed.forEach((taskId, position) => delay.set(taskId, (20 - position) * 2));
+    const first = await listed(t);
+    expect(first).toEqual(indexed);
+    expect(await listed(t)).toEqual(first);
+    expect(stats.maxInFlight).toBeGreaterThan(1);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+  });
+
+  it("reads the very first task alone, so it has the whole read budget to itself", async () => {
+    let inFlightAtFirst = 0;
+    let first = false;
+    const { t, stats } = await speedWorld(async () => { if (first) { first = false; inFlightAtFirst = stats.inFlight; } });
+    await crowd(t, "dev-a", 12, 1);
+    first = true;
+    expect(await listed(t)).toHaveLength(12);
+    expect(inFlightAtFirst).toBe(1);
+  });
+
+  it("never lists a task of another company or of another person that is indexed among the person's own, in the middle of a batch", async () => {
+    const { t, stats } = await speedWorld();
+    const own = await crowd(t, "dev-a", 24, 1);
+    const foreign = await t.waitingTask("dev-x", OTHER);
+    const colleague = await t.waitingTask("dev-b");
+    // dev-a's own index row, copied for those two tasks (a stale or forged index row), so they sit in the middle of dev-a's batch.
+    const personIndex = taskIndexKey("dev-a", "", "").pk;
+    const rows = (await t.world.store.query({ pk: personIndex, limit: 100 })).items;
+    expect(rows).toHaveLength(24);
+    const middle = rows[12]!;
+    for (const [n, taskId] of [foreign, colleague].entries()) {
+      const sk = `${String(middle["sk"]).slice(0, String(middle["sk"]).lastIndexOf("#"))}${"0".repeat(n + 1)}#${taskId}`;
+      await t.world.store.put({ item: { ...middle, sk, taskId, orgId: ORG, companyId: ORG } });
+    }
+    const taskIds = await listed(t);
+    expect(taskIds).not.toContain(foreign);
+    expect(taskIds).not.toContain(colleague);
+    expect(taskIds.slice().sort()).toEqual(own.slice().sort());
+    expect(stats.maxInFlight).toBeGreaterThan(1);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+  });
+
+  it("answers from the live records of each listing: a membership that ends between two listings shows nothing in the second", async () => {
+    const { t } = await speedWorld();
+    await t.waitingTask("dev-a");
+    expect(await listed(t)).toHaveLength(1);
+    t.memberships.delete("dev-a");
+    expect(await listed(t)).toEqual([]);
+    t.memberships.set("dev-a", { companyId: ORG, role: "member" });
+    t.grants.delete("dev-a|payments");
+    expect(await listed(t)).toEqual([]);
+  });
+
+  it("fails the listing when a task's owner check runs out of read budget, and never lists the rest as if that task had no card", async () => {
+    let failing: string | undefined;
+    const { t } = await speedWorld((taskId, nth) => { if (nth === 2 && taskId === failing) throw new CompanyReadItemLimit(); });
+    const ids = await crowd(t, "dev-a", 10, 1);
+    failing = ids[4];
+    await expect(t.deps.sources.list(cardCaller("dev-a", ORG))).rejects.toBeInstanceOf(CompanyReadItemLimit);
+    failing = undefined;
+    expect(await listed(t)).toHaveLength(10);
   });
 });

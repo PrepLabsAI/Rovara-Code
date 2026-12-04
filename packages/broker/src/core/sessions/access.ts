@@ -20,6 +20,7 @@ import {
   type AgentPrincipal, type AgentSessionRecord, type DocumentStore, type OrgId, type Principal, type SessionLevel,
 } from "@agentx/contracts";
 import { roleMay } from "../../developer/role-may.js";
+import { rememberUnlessFailed } from "../request-memo.js";
 import { taskKey } from "../task-flow/keys.js";
 import { developerIdOf } from "./create.js";
 
@@ -50,6 +51,23 @@ export function localOwnerMembers(): SessionMembers {
   return {
     companyRole: (person) => (isOwner(person) ? "owner" : undefined),
     projectGrant: (person) => (isOwner(person) ? "maintainer" : undefined),
+  };
+}
+
+/**
+ * The same members for ONE request (a list that checks many sessions for one person): the person's company role is read once, and their grant on a project once per project, however many rows ask at the same
+ * time. Nothing outlives the request (build one per request, never keep it), the key names the company and the person, so an answer is never shared with another person or company, and a read that failed is
+ * not kept (the next row asks again). Everything else passes through unchanged.
+ */
+export function requestMembers(members: SessionMembers): SessionMembers {
+  const roles = new Map<string, Promise<SessionCompanyRole | undefined>>();
+  const grants = new Map<string, Promise<SessionProjectRole | undefined>>();
+  const personKey = (person: SessionPerson): string => JSON.stringify([person.companyId, person.developerId, person.principal?.personId, person.principal?.roles]);
+  return {
+    companyRole: (person) => rememberUnlessFailed(roles, personKey(person), () => members.companyRole(person)),
+    projectGrant: (person, project) => rememberUnlessFailed(grants, JSON.stringify([personKey(person), project]), () => members.projectGrant(person, project)),
+    ...(members.projectRoleElsewhere === undefined ? {} : { projectRoleElsewhere: (person, project, companyRole) => members.projectRoleElsewhere!(person, project, companyRole) }),
+    ...(members.chainReadAccess === undefined ? {} : { chainReadAccess: (person, session) => members.chainReadAccess!(person, session) }),
   };
 }
 
