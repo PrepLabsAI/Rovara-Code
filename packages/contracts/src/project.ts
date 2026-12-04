@@ -17,6 +17,21 @@ export const RelativeWorkspacePathSchema = z
     // RULING Q3: the segment checks above already reject every POSIX normalization change.
   });
 
+/**
+ * Folder names Rovara keeps for its own caches inside a workspace (`.agentx-cache` for download caches, `.agentx-pkgcache` for private package tarballs). The token scan skips these roots, so a repository
+ * checked out in one would go unscanned. A repository's checkout path may not have one as ANY whole segment, in any letter case (a case-insensitive disk reaches the same folder). A look-alike such as
+ * `.agentx-cache-docs` is a different folder and is allowed.
+ */
+export const RESERVED_CHECKOUT_FOLDER_NAMES: readonly string[] = [".agentx-cache", ".agentx-pkgcache"];
+
+/** A repository's checkout path: a relative workspace path that is not inside, or named after, a folder Rovara reserves for its caches. */
+export const RepositoryCheckoutPathSchema = RelativeWorkspacePathSchema.superRefine((value, context) => {
+  const reserved = value.split("/").find((segment) => RESERVED_CHECKOUT_FOLDER_NAMES.includes(segment.toLowerCase()));
+  if (reserved !== undefined) {
+    context.addIssue({ code: "custom", message: `a repository cannot be checked out in a folder named ${reserved.toLowerCase()}: Rovara keeps its own caches in a folder with that name and does not scan it for secrets. Choose another folder name.` });
+  }
+});
+
 export const PROJECT_COMMAND_ENV_MAX_ENTRIES = 64;
 
 export const PROJECT_COMMAND_ENV_VALUE_MAX = 4_096;
