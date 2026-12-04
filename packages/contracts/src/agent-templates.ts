@@ -243,14 +243,14 @@ const ROVARA_CODE_STEPS: ResolvedStep[] = [
  */
 export const ROVARA_CODE_PLAN_GUIDANCE = [
   "Plan the input rules, the tests and the checks as well as the code.",
-  "- Input: say exactly which values are accepted and which are rejected (empty, padded with spaces, signed, decimal, exponent, hex, below the minimum, above the maximum), and parse strictly. A loose conversion such as Number() or parseInt() accepts values the rule does not.",
+  "- Input: say exactly which values are accepted and which are rejected (empty, padded with spaces, signed, decimal, exponent, hex, below the minimum, above the maximum), and parse strictly. A loose built-in conversion accepts values the rule does not.",
   "- Tests: for each new option, plan a test alone, one combined with each existing option it can meet (such as filters), and one at each boundary: the minimum, the maximum, one past each, and a value above the number of available items.",
   "- Checks: list every check the repository's CI requires. Read its workflow files, and do not stop at lint.",
 ].join("\n");
 
 export const ROVARA_CODE_BUILD_GUIDANCE = [
   "Validate input strictly: accept only the documented form and reject everything else with a clear error before doing any work.",
-  "Do not rely on a loose conversion such as Number() or parseInt(), which accepts padding, exponents, hex and decimals.",
+  "Do not rely on a loose built-in conversion: it accepts padded, signed, decimal, exponent and hex values that the documented form does not.",
   "Write tests for each new option alone, combined with the existing options, and at its boundaries (the minimum, the maximum, one past each, and above the number of available items).",
   "Run the plan's checks and the repository's own test command before you finish.",
 ].join("\n");

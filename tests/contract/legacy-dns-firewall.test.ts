@@ -4,7 +4,7 @@
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
-import { DNS_FIREWALL_CONTEXT_KEY, dnsFirewallMode } from "../../infra/lib/agent-dns-firewall.js";
+import { DNS_FIREWALL_CONTEXT_KEY, dnsFirewallMode, installAwsAllowDomains } from "../../infra/lib/agent-dns-firewall.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
@@ -84,6 +84,16 @@ describe("the legacy production install's DNS firewall", () => {
       return copy;
     };
     expect(strip(foundation({ [DNS_FIREWALL_CONTEXT_KEY]: "watch" }))).toEqual(strip(foundation({ [DNS_FIREWALL_CONTEXT_KEY]: "block" })));
+  });
+});
+
+describe("the Systems Manager agent's channels (INFRA-BETA-1130)", () => {
+  // In block mode the beta machine image bake never started: the build machine's agent asked ec2messages 278 times and got NXDOMAIN, so Image Builder's command stayed Pending.
+  it("allows the agent's two message endpoints and Image Builder's own endpoint of the install's region, as exact names", () => {
+    const list = installAwsAllowDomains("us-east-1");
+    expect(list).toEqual(expect.arrayContaining(["ssm.us-east-1.amazonaws.com", "ec2messages.us-east-1.amazonaws.com", "ssmmessages.us-east-1.amazonaws.com", "imagebuilder.us-east-1.amazonaws.com"]));
+    expect(installAwsAllowDomains("eu-west-1")).toEqual(expect.arrayContaining(["ec2messages.eu-west-1.amazonaws.com", "ssmmessages.eu-west-1.amazonaws.com"]));
+    expect(list.filter((name) => /messages\./u.test(name)).every((name) => !name.startsWith("*"))).toBe(true);
   });
 });
 
