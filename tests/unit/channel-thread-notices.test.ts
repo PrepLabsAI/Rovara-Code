@@ -64,6 +64,8 @@ interface WorldOptions {
   /** The thread's chat takes the task action registry's presses and the host serves it: the plan card is the registry's. */
   registry?: boolean;
   log?: (event: string, fields: Record<string, unknown>) => void;
+  /** The plan's document (a Canvas in Slack): what a plan card asks the host to make. */
+  document?: NonNullable<Parameters<typeof channelThreadHandler>[0]>["document"];
 }
 
 async function world(options: WorldOptions = {}) {
@@ -98,6 +100,7 @@ async function world(options: WorldOptions = {}) {
     ...(options.withGate === false ? {} : { plan: { gate } }), ...(options.leavesOut === undefined ? {} : { leavesOut: options.leavesOut }),
     ...(options.registry === true ? { taskActions: { plan: true } } : {}),
     ...(options.log === undefined ? {} : { log: options.log }),
+    ...(options.document === undefined ? {} : { document: options.document }),
   });
   return { store, adapter, deliveries, risk, gate, sink, handler, deps };
 }
@@ -610,6 +613,23 @@ describe("a thread whose channel link is paused or removed is told nothing", () 
     await w.handler.on(milestone("closed"));
     expect(w.deliveries).toEqual([]);
     expect(logs).toContainEqual(["channel_thread.link_held", { channel: "examplechat", reason: "paused" }]);
+  });
+
+  it("makes no plan document (Canvas) and sends no card for a paused or removed link; a serving link makes the document once", async () => {
+    const made = vi.fn(async () => ({ url: "https://canvas.example/1", summary: ["one"] }));
+    const w = await world({ document: made });
+    await pause(w);
+    await w.handler.on(milestone("plan_ready"));
+    expect(made).not.toHaveBeenCalled();
+    expect(w.deliveries).toEqual([]);
+    const gone = await world({ document: made });
+    await unbindChannelSpace(gone.deps, spaceRef);
+    await gone.handler.on(milestone("plan_ready"));
+    expect(made).not.toHaveBeenCalled();
+    const serving = await world({ document: made });
+    await serving.handler.on(milestone("plan_ready"));
+    expect(made).toHaveBeenCalledTimes(1);
+    expect(ofType(serving.deliveries, "approval_request")).toHaveLength(1);
   });
 
   it("sends nothing into a channel that is no longer linked", async () => {
