@@ -382,6 +382,8 @@ export const DeveloperTaskListDetailSchema = z.object({
   standing: TaskRowStandingSchema.optional(),
   /** M1 STATUS: the person-free status line of the same rule (`taskStatusText` says it), as the task read's `statusView`. */
   statusView: TaskStatusSchema.optional(),
+  /** A task that started from the queue under a per-task limit lowered while it waited, as the task read serves it: for a reader who may see the task's money the limit and the card's line with the amount, for any other reader the same line without amounts. Absent on every other task. */
+  limitLoweredWhileQueued: DeveloperTaskViewSchema.shape.limitLoweredWhileQueued,
 }).strict();
 export type DeveloperTaskListDetail = z.infer<typeof DeveloperTaskListDetailSchema>;
 

@@ -93,6 +93,14 @@ export const limitLoweredWords = (limitMicros: number): string => `The limit cha
 /** The short line for the task's card. */
 export const limitLoweredCardWords = (limitMicros: number): string => `Limit lowered to ${dollars(limitMicros)} while it waited`;
 
+/** The short line for the task's card, for a reader who may not see the task's money: the same line without the amount. */
+export const limitLoweredCardPlainWords = "Limit lowered while it waited";
+/** The lowered-limit member for a reader who may not see the task's money: the two sentences without amounts, and no limit. */
+export const limitLoweredPlain = (at: string): { at: string; words: string; cardWords: string } => ({ at, words: limitLoweredPlainWords, cardWords: limitLoweredCardPlainWords });
+/** The lowered-limit member of a list row: the limit and both sentences with amounts for a reader who may see the task's money, else the plain form. */
+export const limitLoweredFor = (lowered: { at: string; limitMicros: number }, revealMoney: boolean): { at: string; limitMicros?: number; words: string; cardWords: string } =>
+  revealMoney ? { at: lowered.at, limitMicros: lowered.limitMicros, words: limitLoweredWords(lowered.limitMicros), cardWords: limitLoweredCardWords(lowered.limitMicros) } : limitLoweredPlain(lowered.at);
+
 /** The Activity line of a task that started under a lowered limit, for a reader who may not see the task's money: the same sentence without the amounts. */
 export const limitLoweredPlainWords = "The limit changed while it waited; it runs under the new limit.";
 /** Why a queued task was stopped when the per-task limit fell below its estimate, without the amounts (for a reader who may not see the task's money). */
