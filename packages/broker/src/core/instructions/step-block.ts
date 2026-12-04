@@ -7,6 +7,7 @@
 import { STANDING_INSTRUCTIONS_MAX_BYTES, agentXError, type CompanyInstructionsSource, type OrgId, type StandingInstructionsPayload } from "@agentx/contracts";
 import { playbookLayersOf, stepForMode, type PlaybookMode, type PlaybookService } from "../playbook/service.js";
 import { playbookIsEmpty } from "../playbook/file.js";
+import { PROJECT_RULES_LAYER_NAME, playbookFileOfRules } from "../playbook/app-rules.js";
 import { runningProcessOf } from "../playbook/process.js";
 import { isReviewingStage } from "../playbook/process-reviewers.js";
 import { readCompanyInstructions } from "./company-source.js";
@@ -29,6 +30,11 @@ export interface StandingOperation {
   playbookCommit?: string | undefined;
   /** The files the step works on, when it knows them: a team rule scoped to other paths is then left out. Absent: every rule of the step's stage goes, each saying where it applies. */
   files?: readonly string[] | undefined;
+  /**
+   * The repositories the step works in (the ones its workspace pinned). Where the project's rules are the app's, a rule for a repository that is not one of these is left out; a rule of the whole project is always told.
+   * Absent: not known, so no rule is left out (each rule for a repository still says which one).
+   */
+  repos?: readonly string[] | undefined;
   /**
    * What the task pinned at its start (hosted: read from the task's workspace record). Present: the company's rules and the project's How we work come from it ONLY, never from a live read, so one
    * task runs under one set of rules and the caller needs no code host and no company store. Absent (a laptop's task, or a hosted task that started before this was kept): read live, as before.
@@ -59,7 +65,7 @@ export interface StandingInstructionsOptions {
   /** The company's rules. Absent: none (the Code default). */
   company?: CompanyInstructionsSource | undefined;
   /** The project's How we work. Absent: no project rules. */
-  playbook?: Pick<PlaybookService, "layersFor" | "pin" | "current"> | undefined;
+  playbook?: Pick<PlaybookService, "layersFor" | "pin" | "current" | "projectRules"> | undefined;
   /** The project's team rules, read after the playbook's layers. Absent: none. */
   teamRules?: TeamRulesSource | undefined;
   /** True on the hosted broker: the task's rules are copied at its start (`pinContent`) so a dispatcher can build the block from the task's own record. Never set on a laptop. */
@@ -71,8 +77,32 @@ export const TEAM_RULES_UNREADABLE = "The project's team rules can't be read rig
 export const STANDING_BLOCK_TOO_LONG = "The standing instructions for this step are too long to send to the worker. Shorten the company rules, the project's How we work file or the project's team rules.";
 
 /** The layers of a pinned file. A file that parses but fails the recipe's own guards is a fixed refusal (it will not pass by waiting), never a raw error that retries until the queue gives up. */
-function pinnedLayersOf(file: Parameters<typeof playbookLayersOf>[0], mode: PlaybookMode | undefined): StandingLayer[] {
-  try { return playbookLayersOf(file, mode); } catch { throw agentXError("CONFIG_INVALID", PINNED_STANDING_UNREADABLE); }
+function pinnedLayersOf(file: Parameters<typeof playbookLayersOf>[0], mode: PlaybookMode | undefined, layerName?: string): StandingLayer[] {
+  try { return playbookLayersOf(file, mode, layerName); } catch { throw agentXError("CONFIG_INVALID", PINNED_STANDING_UNREADABLE); }
+}
+
+/** The project's layers from what a task pinned: the app's rules (scoped to the repositories the step works in), or an older pin's file. */
+function pinnedProjectLayers(pinned: NonNullable<ReturnType<typeof readPinnedStanding>>, mode: PlaybookMode | undefined, repos: readonly string[] | undefined): StandingLayer[] {
+  if (pinned.projectRules === undefined) return pinnedLayersOf(pinned.playbook?.file, mode);
+  return pinnedLayersOf(playbookFileOfRules(pinned.projectRules.rules, repos), mode, PROJECT_RULES_LAYER_NAME);
+}
+
+/** The repository's file as a task pins it (a laptop's rules): the file at the commit `pin` answered; none when it has no rules. */
+async function pinnedFileOf(playbook: Pick<PlaybookService, "current">, project: string, commit: string): Promise<PinnedStanding["playbook"]> {
+  const read = await playbook.current(project, { commit });
+  if (read.file === undefined || playbookIsEmpty(read.file)) return undefined;
+  const pinned = { commit, file: pinnedPlaybookFile(read.file) };
+  // The file must be one every step can build from (the recipe's own guards): checked now, so a start is refused with the reason instead of every step failing later.
+  try { playbookLayersOf(pinned.file, undefined); } catch { throw agentXError("PROCESS_UNAVAILABLE", "This project's How we work file can't be used right now. Fix .rovara/playbook.yaml on the default branch, then try again."); }
+  return pinned;
+}
+
+/** The app's rules as a task pins them (none: nothing is pinned). Rules a step could not be told are refused here, at the start, in fixed words. */
+function pinnedRulesOf(item: { version: number; rules: ReadonlyArray<{ id: string; text: string; stage?: string | undefined; repo?: string | undefined }> }): PinnedStanding["projectRules"] {
+  if (item.rules.length === 0) return undefined;
+  const rules = item.rules.map((rule) => ({ id: rule.id, text: rule.text, ...(rule.stage === undefined ? {} : { stage: rule.stage }), ...(rule.repo === undefined ? {} : { repo: rule.repo }) })) as NonNullable<PinnedStanding["projectRules"]>["rules"];
+  try { playbookLayersOf(playbookFileOfRules(rules), undefined, PROJECT_RULES_LAYER_NAME); } catch { throw agentXError("PROCESS_UNAVAILABLE", "This project's rules can't be used right now. Change them on the website, then try again."); }
+  return { version: item.version, rules };
 }
 
 export function createStandingInstructions(options: StandingInstructionsOptions): StandingInstructions {
@@ -82,8 +112,8 @@ export function createStandingInstructions(options: StandingInstructionsOptions)
       // A pinned task takes both parts from its own record (checked again); any other task reads them live. Team rules are the project's own and are always read at the step.
       const pinned = readPinnedStanding(input.pinned);
       const company = pinned !== undefined ? pinned.company : await readCompanyInstructions(options.company, options.companyId);
-      const playbookLayers = pinned !== undefined ? pinnedLayersOf(pinned.playbook?.file, input.mode)
-        : options.playbook === undefined ? [] : await options.playbook.layersFor(input.project, input.mode, input.playbookCommit);
+      const playbookLayers = pinned !== undefined ? pinnedProjectLayers(pinned, input.mode, input.repos)
+        : options.playbook === undefined ? [] : await options.playbook.layersFor(input.project, input.mode, input.playbookCommit, input.repos);
       let teamLayers: StandingLayer[] = [];
       if (options.teamRules !== undefined) {
         try { teamLayers = await options.teamRules.layersFor({ project: input.project, mode: input.mode, ...(input.files === undefined ? {} : { files: input.files }) }); }
@@ -105,15 +135,14 @@ export function createStandingInstructions(options: StandingInstructionsOptions)
       // The company's rules first (checked against the size limits: a company whose rules cannot be used refuses the start, as a step would be refused), then the file at the commit `pin` answered.
       const company = await readCompanyInstructions(options.company, options.companyId);
       let playbook: PinnedStanding["playbook"];
-      if (options.playbook !== undefined && playbookCommit !== undefined) {
-        const read = await options.playbook.current(project, { commit: playbookCommit });
-        if (read.file !== undefined && !playbookIsEmpty(read.file)) {
-          playbook = { commit: playbookCommit, file: pinnedPlaybookFile(read.file) };
-          // The file must be one every step can build from (the recipe's own guards): checked now, so a start is refused with the reason instead of every step failing later.
-          try { playbookLayersOf(playbook.file, undefined); } catch { throw agentXError("PROCESS_UNAVAILABLE", "This project's How we work file can't be used right now. Fix .rovara/playbook.yaml on the default branch, then try again."); }
-        }
+      let projectRules: PinnedStanding["projectRules"];
+      if (options.playbook?.projectRules !== undefined) {
+        // Hosted, where the project's rules are the app's: the item as it is now (its first read made it from the repository's file, once); never the file.
+        projectRules = pinnedRulesOf(await options.playbook.projectRules(project));
+      } else if (options.playbook !== undefined && playbookCommit !== undefined) {
+        playbook = await pinnedFileOf(options.playbook, project, playbookCommit);
       }
-      return company === undefined && playbook === undefined ? undefined : { ...(playbook === undefined ? {} : { playbook }), ...(company === undefined ? {} : { company }) };
+      return company === undefined && playbook === undefined && projectRules === undefined ? undefined : { ...(playbook === undefined ? {} : { playbook }), ...(projectRules === undefined ? {} : { projectRules }), ...(company === undefined ? {} : { company }) };
     },
   };
 }

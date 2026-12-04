@@ -69,12 +69,13 @@ const pinFor = async (root: Awaited<ReturnType<typeof setup>>["root"], company: 
 
 describe("the hosted broker's core root registers company-instructions from the gateway (L4-HW3c)", () => {
 
-  it("a company with no rules is unchanged: no company part, the file still pinned", async () => {
+  it("a company with no rules is unchanged: no company part, the project's rules still pinned", async () => {
     stubGateway(() => new Response(JSON.stringify({ company: A, version: "0", rules: [] }), { status: 200 }));
     const { root } = await setup();
     const pin = await pinFor(root, A);
     expect(pin?.company).toBeUndefined();
-    expect(pin?.playbook?.file.rules).toBe("HOSTED-RULE");
+    // The project's rules are the app's own item (made once from the repository's file on the first read), so the pin carries the item, not the file.
+    expect(pin?.projectRules?.rules).toMatchObject([{ id: "file-rules", text: "HOSTED-RULE" }]);
   });
 
   it("a gateway that cannot answer (503, its 404, a wrong company, a fault) stops the task start in the core's words; nothing starts without the company's rules", async () => {

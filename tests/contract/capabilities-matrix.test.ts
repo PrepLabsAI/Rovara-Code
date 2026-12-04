@@ -90,6 +90,8 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "project.machine_size":                "YY. Y... .... ... .",
   "project.environment.save":            "YY. Y... .... ... .",
   "project.secrets.write":               "YY. Y... .... ... .",
+  // PER-REPO RULES: a project's own rules, kept in the app: a company owner or admin, or the project's own administrator.
+  "project.rules.set":                   "YY. Y... .... ... .",
   "project.known_failing":               "YY. Y... .... ... .",
   "project.setup.skip":                  "YY. Y... .... ... .",
   "task.feature.move":                   "YY. Y... .... ... .",

@@ -74,6 +74,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { createSessionRoutes } from "./app/session-routes.js"; import { INBOX_PATH, createInboxRoutes, inboxAnswer, inboxOwns } from "./inbox-routes.js";
 import { createLocalPlaybook } from "./app/playbook.js";
 import { isKnownFailingPath, routeKnownFailing } from "./known-failing-routes.js";
+import { isProjectRulesPath, routeProjectRules } from "./project-rules-routes.js";
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
@@ -347,7 +348,7 @@ const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boo
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
-  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath,
+  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath,
 ];
 
 /** Only the methods the core's handlers serve: anything else under these paths stays the old broker's (a playbook PUT is its editor's). */
@@ -963,6 +964,13 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     return await routeHostedEvalCheck({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.evalCheck),
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log, webApp: ctx.caller.webApp === true,
+    });
+  }
+  if (isProjectRulesPath(ctx.path, ctx.request.method)) {
+    // PER-REPO RULES: the company's own runtime and store; the live company role (membership's) and the project grant are read for this request; the request's audit sink names the caller. Served only where the rules are the app's.
+    return await routeProjectRules({
+      flow: ctx.target.runtime.flow.deps, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, members: ctx.target.wiring.members, webApp: ctx.caller.webApp === true,
+      path: ctx.path, request: ctx.request, playbook: ctx.target.wiring.playbook, audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }
   if (isKnownFailingPath(ctx.path, ctx.request.method)) {

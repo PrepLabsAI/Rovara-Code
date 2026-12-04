@@ -798,6 +798,8 @@ async function endOperation(deps: TaskFlowDeps, operation: OperationRecord, stat
 }
 
 
+const pinnedRepos = (workspace: Pick<WorkspaceRecord, "environmentPin">): { repos?: string[] } => (workspace.environmentPin === undefined ? {} : { repos: workspace.environmentPin.map((pin) => pin.repo) });
+
 async function dispatchStanding(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, receiveCount: number): Promise<{ standing?: StandingInstructionsPayload; error?: string; retry?: boolean }> {
   let standing: StandingInstructionsPayload | undefined;
   if (operation.dispatch.kind === "task" && deps.standingInstructions !== undefined) {
@@ -805,6 +807,8 @@ async function dispatchStanding(deps: TaskFlowDeps, operation: OperationRecord, 
       standing = await deps.standingInstructions.forOperation({
         project: workspace.projectName, mode: operation.dispatch.payload["workflowMode"] as PlaybookMode | undefined, ...(workspace.playbookCommit === undefined ? {} : { playbookCommit: workspace.playbookCommit }),
         ...(workspace.standingPin === undefined ? {} : { pinned: workspace.standingPin }),
+        // The repositories this workspace works in (the ones it pinned), so a project rule for another repository is not told to it. Not known (no pin yet): no rule is left out.
+        ...pinnedRepos(workspace),
       });
     } catch (error) {
       const sentence = error instanceof AgentXError ? error.message.replace(/^[A-Z_]+: /u, "") : undefined;

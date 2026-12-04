@@ -161,6 +161,8 @@ export const CODE_AUDIT_ACTIONS = [
   "policy_hook.no_answer",
   "project.archived",
   "project.restored",
+  "project.rules_migrated",
+  "project.rules_set",
   "project.second_review_narrowed",
   "project.settings_changed",
   "project.setup_skip_changed",
