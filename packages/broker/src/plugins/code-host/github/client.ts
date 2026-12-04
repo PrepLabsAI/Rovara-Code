@@ -1192,11 +1192,14 @@ export class GitHubAppCredentialProvider {
     return "posted";
   }
 
-  /** Takes a draft pull request out of draft (GraphQL `markPullRequestReadyForReview`); one that is ready already is left alone. */
+  /**
+   * Takes a draft pull request out of draft (GraphQL `markPullRequestReadyForReview`); one that is ready already is left alone. The token asks for `contents` and `pull_requests` at write on this one
+   * repository: GitHub answers FORBIDDEN to this mutation when the installation token holds `pull_requests: write` without `contents: write` (the same two the merge and the push already ask for).
+   */
   async markPullRequestReady(repositoryUrl: string, number: number, scope: GitHubTokenScope, budget?: GithubMergeReadBudget): Promise<"ready" | "already_ready"> {
     const provider = this.trackingProvider(budget);
     const repository = await provider.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await provider.createInstallationToken(repository, { contents: "read", pull_requests: "write" }, scope);
+    const token = await provider.createInstallationToken(repository, { contents: "write", pull_requests: "write" }, scope);
     const pulled = await provider.trackingJson(pullRequestUrl(repository, number), token);
     if (pulled.status !== 200) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub pull request lookup failed with HTTP ${pulled.status}`);
     const raw = statusRecord(pulled.body);
