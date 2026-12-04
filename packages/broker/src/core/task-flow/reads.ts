@@ -1,4 +1,4 @@
-import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js";
+import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js"; import { queuePlaceOf } from "./task-queue-read.js";
 // Lane L6a, task flow core: reading a task. A task of someone else reads as "not found" (no leak).
 import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type SetupFailureView, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
@@ -12,7 +12,7 @@ import { reportFeatureKey, reportTaskFeatureKey } from "@agentx/contracts";
 import { featureOf, resolveFeature, taskFeatureOf } from "../report/feature-store.js";
 import { fromDocument, type OperationRecord, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
 
-export interface TaskView {
+export interface TaskView extends QueueViewFields {
   taskId: string;
   /** The task's own person (Q7). Absent for a record with no sign-in owner. */
   owner?: TaskOwnerView;
@@ -135,7 +135,7 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
     startingRevision: task.startingRevision,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
-    ...(task.closedAt === undefined ? {} : { closedAt: task.closedAt }),
+    ...(task.closedAt === undefined ? {} : { closedAt: task.closedAt }), ...await queueFieldsOf(deps, task),
     ...(workflow === undefined ? {} : { workflow: workflowViewOf(workflow) }),
     ...(derived.failure === undefined ? {} : { failure: derived.failure }),
     operations: operations.map(operationViewOf),
@@ -184,4 +184,24 @@ async function publicationSummaries(deps: TaskFlowDeps, location: WorkspaceLocat
   const rows = page.items.map(row => ({ repository: row["repository"], number: row["number"], url: row["url"], state: row["state"] }));
   const parsed = PullRequestSummarySchema.array().max(32).safeParse(rows);
   return parsed.success && parsed.data !== undefined && parsed.data.length > 0 ? { pullRequests: parsed.data } : {};
+}
+
+/** What the task view says of the queue (after the view, so the view's own lines stay where they are). */
+export interface QueueViewFields {
+  /** The task waits in its person's queue: its place in line and the titles ahead of it. */
+  queue?: { position: number; aheadOf: string[] };
+  /** The task started from the queue (the notice "Your queued task started"). */
+  queuedStart?: { queuedAt: string };
+  /** A queued task stopped instead of started, with the reason. */
+  queueStopped?: string;
+}
+
+/** Where a waiting task stands, that a task started from the queue, or why a queued task was stopped. */
+async function queueFieldsOf(deps: TaskFlowDeps, task: TaskRecord): Promise<QueueViewFields> {
+  const place = await queuePlaceOf(deps, task);
+  return {
+    ...(place === undefined ? {} : { queue: place }),
+    ...(task.queuedFrom === undefined ? {} : { queuedStart: { queuedAt: task.queuedFrom.at } }),
+    ...(task.queueStopped === undefined ? {} : { queueStopped: task.queueStopped }),
+  };
 }

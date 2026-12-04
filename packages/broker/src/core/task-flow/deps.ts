@@ -3,6 +3,7 @@ import type { LockfileRegenerationEntry, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
+import type { WorkspaceCharge } from "./keys.js";
 import type { TaskSharing } from "./share.js";
 import type { ProjectRegistriesInstall } from "../project-registries/prepare.js";
 import type { MoneyStop } from "./money-stop.js";
@@ -438,6 +439,15 @@ export interface TaskFlowDeps {
   applicationE2E?: ApplicationE2ESeams;
   /** Lane L10: the steps after the plan is approved. `createTaskFlow` fills it with the build step when absent. */
   buildSteps?: BuildSteps;
+  /**
+   * A person's open-task place was given back (a task ended or was closed): start the oldest task they have queued, when there is room. Set by `createTaskFlow` on the object given, so every holder sees it. Best effort: it never throws, and a
+   * queued task that is not started now is started by the next release or the next start.
+   */
+  afterPlaceFreed?: (charge: WorkspaceCharge) => Promise<void>;
+  /**
+   * The host is told when a person's task is queued, when it started from the queue (the notice "Your queued task started") and when it was stopped instead of started (with the reason). Best effort: a failure here changes nothing.
+   */
+  queueNotice?: (event: { kind: "queued" | "started" | "stopped"; task: TaskRecord; reason?: string }) => void | Promise<void>;
   /**
    * Lane L9a / L9-wire: the model a task step calls, through the install's model proxy (the worker holds no key). The route is what the worker is told (`modelRoute`); the capability it
    * gets lists the `model-access` action. Undefined from `route()`: no provider key is set up, and the step gets neither (the worker then has no model access and fails with its own reason).

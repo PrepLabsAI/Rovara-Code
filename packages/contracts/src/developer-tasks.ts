@@ -147,6 +147,12 @@ export const DeveloperTaskViewSchema = z.object({
   client: z.string(),
   shared: z.boolean(),
   closing: z.boolean().optional(),
+  /** The task waits in its person's queue (every open-task place was taken): its place in line (1 is next) and the titles of the tasks ahead of it. It holds no workspace and has spent nothing. Absent on every other task. */
+  queue: z.object({ position: z.number().int().positive(), aheadOf: z.array(z.string().max(320)).max(20) }).strict().optional(),
+  /** The task started from the queue (the notice "Your queued task started"): when it queued. Absent on a task that never queued. */
+  queuedStart: z.object({ queuedAt: z.string().max(40) }).strict().optional(),
+  /** A queued task that was stopped instead of started: the reason in plain words (a limit or a setting changed while it waited). */
+  queueStopped: z.string().max(400).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   events: z.array(DeveloperTaskEventSchema).max(DEVELOPER_EVENTS_MAX),

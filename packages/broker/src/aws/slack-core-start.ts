@@ -54,7 +54,7 @@ export function isOwnSlackStart(row: Readonly<Record<string, unknown>> | undefin
   return row !== undefined && input.companyId !== undefined && row["companyId"] === input.companyId && row["startRequestId"] === input.requestId && row["workflowThread"] === true;
 }
 
-export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined, input: SlackCoreStartInput, log: (entry: Record<string, unknown>) => void = () => undefined): Promise<{ taskId: string } | undefined> {
+export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined, input: SlackCoreStartInput, log: (entry: Record<string, unknown>) => void = () => undefined): Promise<{ taskId: string; queued?: true } | undefined> {
   const started = await withStartFence((extras) => [slackThreadGuardItem(input, extras)], () => startOnCore(entry, {
     method: "POST", path: "/v1/dev/tasks", headers: {}, requestId: input.requestId,
     body: JSON.stringify({ requestId: input.requestId, project: input.project, instructions: input.instructions, client: "slack", workflow: true, workflowPath: input.workflowPath }),
@@ -73,5 +73,6 @@ export async function startSlackWorkflowOnCore(entry: CoreTaskEntry | undefined,
     }) === true;
   } catch { recorded = false; }
   if (!recorded) log({ event: "slack_core_start.thread_not_recorded" });
-  return { taskId };
+  // The core made the task but every open-task place was taken: it waits in line (the thread is told so, not that it started).
+  return { taskId, ...((started.value as { queued?: unknown } | null)?.queued === true ? { queued: true as const } : {}) };
 }

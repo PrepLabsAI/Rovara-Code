@@ -305,7 +305,7 @@ describe("the wiring (guards on the source, beside the behaviour above)", () => 
     // #1650: Slack without its company is refused before the start, so the core is always asked first with the team's company.
     expect(source).toContain("if (dependencies.workspaces === undefined) throw agentXError(\"FORBIDDEN\", SLACK_WEB_SIGNIN_NOTICE);\n  const company = await dependencies.workspaces.requireCompany(thread.teamId);");
     expect(source).toMatch(/const onCore = await startSlackWorkflowOnCore\(dependencies\.developer\.coreTasks, \{ caller, companyId: company, thread, userId, requestId, project: binding\.projectName, instructions, workflowPath: event\.workflowPath \}/u);
-    expect(source).toMatch(/if \(onCore !== undefined\) return \{ task: \{ taskId: onCore\.taskId \} \};\n(?:\s*\/\/[^\n]*\n)*\s+const developer = /u);
+    expect(source).toMatch(/if \(onCore !== undefined\) return \{ task: \{ taskId: onCore\.taskId \}(?:, \.\.\.\(onCore\.queued === true \? \{ queued: true \} : \{\}\))? \};\n(?:\s*\/\/[^\n]*\n)*\s+const developer = /u);
     expect(source).toContain("shareToChannel: true, channel: thread.channelId");
   });
 

@@ -7,6 +7,7 @@
 //
 // Who decides as the task's owner is the host's rule: `workflowSubject` carries it (`ownerProvider`, `collaboratorsMayDecide`, `actorFor`); the defaults are one owner who decides everything. A host adds its own
 // kinds of decision (a test environment, a setup run) with `subjects`.
+import { releaseFinishedPlace } from "../core/task-flow/finished-slots.js";
 import { SubjectRefusal } from "../core/decisions/approval-gate.js";
 import { SPEND_UNKNOWN } from "../core/task-flow/owner-round.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
@@ -125,6 +126,8 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     async decide(attempt) {
       const result = await innerGate.decide(attempt);
       if (flow.taskLog !== undefined && result.status === "decided" && attempt.kind === WORKFLOW_DOCUMENT_KIND) await flow.taskLog.changed(attempt.subjectId);
+      // A plan the owner rejected ends the task's work: its open-task place goes back right then (a decision that does not end the work gives back nothing).
+      if (result.status === "decided" && attempt.kind === WORKFLOW_DOCUMENT_KIND) await releaseFinishedPlace(flow, attempt.subjectId);
       if (result.status === "decided" && result.record.kind === "workflow-document" && result.record.approvalKind === "plan" && result.record.outcome === "approve") {
         await confirmPlanFeature({ store, audit: options.audit, companyId: options.companyId, now: () => (options.now?.() ?? new Date()).getTime(), ...(flow.log === undefined ? {} : { log: flow.log }) }, result.record.subjectId, result.approver.personId);
       }

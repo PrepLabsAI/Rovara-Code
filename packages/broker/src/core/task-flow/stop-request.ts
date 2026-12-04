@@ -27,6 +27,7 @@ import { hashJson, iso, newId } from "./support.js";
 import { STOPPED_BY_ADMIN, pendingRowKey } from "../notify/pending-keys.js";
 import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "./keys.js";
+import { cancelWaitingOnStop } from "./task-queue.js";
 import { locateWorkspace, workspaceKeys } from "./workspace-location.js";
 
 /** The task row's mark of a person's Stop (`TaskRecord.personStop`): when, and the workflow revision it was made at (none for a task with no workflow). */
@@ -99,6 +100,9 @@ export async function stopTaskOnRequest(deps: TaskFlowDeps, caller: StopCaller, 
   if (standing.authority === "reader") throw agentXError("FORBIDDEN", STOP_NOT_YOURS, { reason: "not_yours", writes: "none" });
   const authority: StopAuthority = standing.authority;
   const request = parseBody(DeveloperTaskActionRequestSchema, body());
+  // A task that waits in its person's line has no step to stop: the stop takes it out of the line, free (`cancelWaitingOnStop`).
+  const leftTheLine = await cancelWaitingOnStop(deps, task, caller.principal.personId);
+  if (leftTheLine !== undefined) return { task: leftTheLine, repeated: false, nothingRunning: true, authority };
   const workspace = await readWorkspace(deps, task.workspaceId);
   const location = await workspaceKeys({ store: deps.store, companyId: task.companyId }, task.workspaceId);
   const requestKey = location.operationRequestKey(workspace?.ownerKey ?? task.ownerKey, request.requestId);

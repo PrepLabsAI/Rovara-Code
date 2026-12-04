@@ -66,7 +66,7 @@ import {
   runHandedOffWorkflowStart,
   startWorkflowThroughBroker,
   workflowChoiceRefusal,
-  workflowStartFailureNotice,
+  workflowStartFailureNotice, isChoiceRefusal,
   type BrokerReply,
   type HandedOffWorkflowStart,
   type WorkflowChoiceOutcome,
@@ -1596,7 +1596,7 @@ export function workflowSlackHandlers(deps: {
         if (typeof choiceId !== "string" || !CHANGE_ID.test(choiceId)) throw new WorkflowInteractionRefusal(CHOICE_NOT_WAITING);
         if (deps.answerWorkflowChoice === undefined) throw new Error("Just answer is not configured");
         const outcome = await deps.answerWorkflowChoice({ thread: action.thread, userId: action.userId, choiceId, messageTs: action.messageTs });
-        if (outcome !== "started") throw new WorkflowInteractionRefusal(workflowChoiceRefusal(outcome));
+        if (isChoiceRefusal(outcome)) throw new WorkflowInteractionRefusal(workflowChoiceRefusal(outcome));
         // The card already says so; the chat agent's reply is the answer.
         return;
       }
@@ -1614,7 +1614,7 @@ export function workflowSlackHandlers(deps: {
           if (error instanceof SlackWorkflowStartError) throw new WorkflowInteractionRefusal(workflowStartFailureNotice(error.code, choiceId));
           throw error;
         }
-        if (outcome !== "started") throw new WorkflowInteractionRefusal(workflowChoiceRefusal(outcome));
+        if (isChoiceRefusal(outcome)) throw new WorkflowInteractionRefusal(workflowChoiceRefusal(outcome));
         // The card already reads "Starting this on ..." with no buttons (the choice took it before handing the start
         // over); the start marks it answered, and a start that fails puts the question back with its buttons.
         await acknowledged(action, workflowPath === "FULL" ? "Starting this on Full." : "Starting this on Quick.");

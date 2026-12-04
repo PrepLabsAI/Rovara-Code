@@ -1,6 +1,7 @@
 // F2-A: the facts `stateOf` reads, gathered for one task from what the core already holds: the task record (its workflow, its plan self-check), the merge tracking in the store, and the registry's state-only offers (whether a
 // decision waits). Merge tracking is read from the STORE, never from the task view's optional `mergeTracking` member (the view serves it only on v2 full reads). A host adds the few facts the record does not hold (a prepare that
 // failed, the budget pause, a wait on the system, the review round it serves) through `extra`.
+import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, type DocumentStore, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { DEFAULT_CI_MODE, readyToMerge } from "../merge/merge-tracking.js";
@@ -131,7 +132,19 @@ async function stoppedByPersonOf(deps: Pick<TaskFlowDeps, "store" | "companyId">
   return operations !== undefined && !operations.some((operation) => operation.createdAt > mark.at);
 }
 
+/** The facts of a task that waits in its person's queue: it holds nothing and has done nothing, so only its place in line is read. */
+async function queuedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<StandingFacts> {
+  const place = await queuePlaceOf(deps, task);
+  return { workflow: undefined, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, queued: { position: place?.position ?? 1 } };
+}
+
 export async function standingFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, extra: ExtraFacts = {}): Promise<StandingFacts> {
+  return isWaitingInQueue(task) ? queuedFactsOf(deps, task) : startedFactsOf(deps, task, extra);
+}
+
+const isWaitingInQueue = (task: TaskRecord): boolean => task.queued !== undefined && task.closedAt === undefined;
+
+async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
   const workflow = task.workflow;
   const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
   const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRetry, growthOwed] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task), startRetryOf(deps, task), growthOwedFor(deps.store, deps.companyId, task)]);

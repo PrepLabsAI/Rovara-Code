@@ -1,19 +1,18 @@
-// A task whose work has ended gives its open-task place back. A task that was answered (nothing to build), whose plan was rejected, or that was closed without a merge ends with its
-// workflow COMPLETE in the CLOSED stage, and a merged task in the MERGED stage; none of those has anything left to do, but until now only a person's Close gave the place back, so a start
-// at the limit was refused for tasks that were really done. When a start finds the person at the limit, each such task they still hold a place for is closed as the system (the same close a
-// merged task gets), then the limit is checked again. The limit itself is never raised, and a task that is still working, waiting for a person or stopped is never touched.
+// A task whose work has ended gives its open-task place back right then. A task that was answered (nothing to build), whose plan was rejected, or that was closed without a merge ends with its workflow COMPLETE in the CLOSED
+// stage, and a merged task in the MERGED stage; none of those has anything left to do, so it no longer counts against the person's limit. Nothing is closed: the task stays open, visible and as it was, and only the DEVELOPER_LIMIT
+// counter and the task's marker go back. The give-back is one transaction that holds only while the task is still at the revision that ended it and still holds its marker, so a second call (or a close that finishes at the same moment)
+// gives back nothing more, and a task whose workflow moved on in between keeps its place. The limit itself is never raised. A repair at the next start gives back the places of tasks that ended before this existed.
+import { change, when } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
-import { closeLoadedTask } from "./close.js";
-import { limitReached } from "./limits.js";
-import { chargeMarkerKey, type WorkspaceCharge } from "./keys.js";
+import { releaseItems } from "./limits.js";
+import { chargeMarkerKey, taskKey, type WorkspaceCharge } from "./keys.js";
 import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
-import { log } from "./support.js";
+import { iso, log } from "./support.js";
 
-/** The most finished tasks one refused start closes, so the start stays quick. */
-export const FINISHED_SLOTS_MAX = 10;
-/** The most place markers one refused start reads. */
+/** The most place markers one repair reads. */
 const MARKERS_READ_MAX = 100;
+const GIVE_BACK_TRIES = 2;
 
 /** Whether the task's workflow ended with nothing left to do: every pull request merged, or the workflow ended in its CLOSED stage (answered, plan rejected, closed). */
 export function workflowEnded(task: Pick<TaskRecord, "workflow">): boolean {
@@ -22,32 +21,48 @@ export function workflowEnded(task: Pick<TaskRecord, "workflow">): boolean {
   return workflow.stage === "CLOSED" || (workflow.stage === "MERGED" && workflow.outcome === "MERGED");
 }
 
-/** Closes the finished tasks the person still holds a place for. Answers how many it closed. Best effort: a task that cannot be closed now is left for the next start or a person's Close. */
-export async function closeFinishedTasksOf(deps: TaskFlowDeps, charge: WorkspaceCharge): Promise<number> {
-  const page = await deps.store.query({ pk: chargeMarkerKey(charge, "").pk, sk: { op: "beginsWith", prefix: "TASK#" }, limit: MARKERS_READ_MAX });
-  let closed = 0;
-  for (const row of page.items) {
-    if (closed >= FINISHED_SLOTS_MAX) break;
-    const taskId = typeof row["taskId"] === "string" ? row["taskId"] : undefined;
-    if (taskId === undefined) continue;
-    try {
+/**
+ * Gives the task's place back when its work has ended. False when it is not (or no longer) the case, when the place was already given back, or when the task is closed (the close gave it back). Then the oldest queued task of the
+ * person is started if there is room. Never throws.
+ */
+export async function releaseFinishedPlace(deps: TaskFlowDeps, taskId: string): Promise<boolean> {
+  try {
+    for (let attempt = 1; attempt <= GIVE_BACK_TRIES; attempt += 1) {
       const task = await readTask(deps, taskId);
-      if (task === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined || !workflowEnded(task)) continue;
-      await closeLoadedTask(deps, task, "finished-task-release", "system");
-      closed += 1;
-    } catch (error) {
-      log(deps, { event: "task_flow.close_finished_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+      if (task?.workflow === undefined || task.companyId !== deps.companyId || task.queued !== undefined || task.closedAt !== undefined || task.closeOperationId !== undefined || task.placeFreedAt !== undefined || !workflowEnded(task)) return false;
+      if (await deps.store.get(chargeMarkerKey(task.charge, taskId)) === undefined) return false;
+      const result = await deps.store.transact([
+        {
+          kind: "update", key: taskKey(taskId), ops: [change.set("placeFreedAt", iso(deps))],
+          condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt"), when.notExists("closeOperationId"), when.notExists("placeFreedAt"), when.eq(["workflow", "revision"], task.workflow.revision), when.eq(["workflow", "state"], "COMPLETE")),
+        },
+        ...releaseItems(task.charge, taskId),
+      ]);
+      if (result.applied) {
+        log(deps, { event: "task_flow.place_freed", taskId });
+        await deps.afterPlaceFreed?.(task.charge);
+        return true;
+      }
     }
+    return false;
+  } catch (error) {
+    log(deps, { event: "task_flow.place_free_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+    return false;
   }
-  return closed;
 }
 
-/**
- * Which counter is full, if one is. At the limit, a task of theirs whose work has ended (answered, plan rejected, closed, merged) gives its place back first and the limit is checked again;
- * the limit itself stays as it is.
- */
-export async function limitAfterFinishedTasks(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { member: number; organization: number }): Promise<"member" | "organization" | undefined> {
-  const full = await limitReached(deps.store, charge, limits);
-  if (full === undefined || await closeFinishedTasksOf(deps, charge) === 0) return full;
-  return limitReached(deps.store, charge, limits);
+/** After a workflow write: the place goes back when that write ended the work (and the task's workflow was not already ended). Never throws. */
+export async function freeAfterWorkflowWrite(deps: TaskFlowDeps, taskId: string, before: Pick<TaskRecord, "workflow">, after: Pick<TaskRecord, "workflow">): Promise<void> {
+  if (workflowEnded(after) && !workflowEnded(before)) await releaseFinishedPlace(deps, taskId);
+}
+
+/** The repair at a start: gives back the places of the person's tasks that ended before places were freed on finish. Release only: nothing is closed. Answers how many it gave back. */
+export async function releaseFinishedPlacesOf(deps: TaskFlowDeps, charge: WorkspaceCharge): Promise<number> {
+  const page = await deps.store.query({ pk: chargeMarkerKey(charge, "").pk, sk: { op: "beginsWith", prefix: "TASK#" }, limit: MARKERS_READ_MAX });
+  let freed = 0;
+  for (const row of page.items) {
+    const taskId = typeof row["taskId"] === "string" ? row["taskId"] : undefined;
+    if (taskId !== undefined && await releaseFinishedPlace(deps, taskId)) freed += 1;
+  }
+  return freed;
 }

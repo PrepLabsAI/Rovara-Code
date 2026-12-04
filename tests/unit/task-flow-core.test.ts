@@ -7,6 +7,9 @@ import { AGENTX_PROTOCOL_VERSION, type WorkerInvocation } from "@agentx/contract
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { change } from "@agentx/contracts";
+import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
+import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
+import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { queryAll } from "@agentx/contracts";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { COMPANY, SIGNING_KEY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
@@ -50,62 +53,116 @@ describe("starting a task", () => {
     await h.registerProject();
     const a = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a" });
     await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "b" });
-    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c" })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT", message: (expect.stringContaining("2 open workspaces per person") as string) });
+    // The third start does not fit: it waits in line (it is not refused), holds no place and starts by itself when a place is given back.
+    const waiting = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c" });
+    expect(waiting.queued).toEqual({ position: 1, aheadOf: [] });
+    expect((await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count).toBe(2);
     const closed = await h.flow.close(h.owner, a.task.taskId);
     expect(closed.status).toBe("CLOSED");
     expect((await h.flow.close(h.owner, a.task.taskId)).status).toBe("CLOSED");
-    expect((await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count).toBe(1);
-    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c" });
+    // The close gave one place back once, and the waiting task took it.
+    expect((await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count).toBe(2);
+    expect((await h.flow.get(h.owner, waiting.task.taskId)).queue).toBeUndefined();
   });
 
 });
 
-describe("open-task places held by finished tasks", () => {
-  const ended = (stage: string, outcome: string, state = "COMPLETE") => async (h: Harness, taskId: string) => {
-    const task = (await h.store.get(taskKey(taskId)))!;
-    await h.store.update({ key: taskKey(taskId), ops: [change.set("workflow", { ...(task["workflow"] as object), stage, state, outcome })] });
-  };
+describe("open-task places are freed when a task finishes", () => {
   const memberCount = async (h: Harness) => (await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count;
+  const markerOf = (taskId: string) => h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: `TASK#${taskId}` });
+  let h: Harness;
+  /** The write that ends a task's work, through the flow's own workflow commit (the path an answer takes). */
+  const finish = async (taskId: string, stage: string, outcome: string): Promise<boolean> => {
+    const task = (await readTask(h.deps, taskId))!;
+    const workflow = task.workflow!;
+    return commitWorkflow(h.deps, task, { ...workflow, revision: workflow.revision + 1, stage, state: "COMPLETE", outcome } as typeof workflow);
+  };
+  const started = async (instructions: string) => (await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions, workflow: true })).task.taskId;
 
-  it("gives back the place of a task that was answered, so a start at the limit goes through, and never raises the limit", async () => {
-    const h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+  it.each([["CLOSED", "ANSWERED"], ["CLOSED", "REJECTED"], ["CLOSED", "CLOSED"], ["MERGED", "MERGED"]])("gives the place back the moment a task ends as %s/%s, closes nothing, and keeps the limit", async (stage, outcome) => {
+    h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
     await h.registerProject();
-    const answered = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a question", workflow: true });
-    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "real work", workflow: true });
-    await ended("CLOSED", "ANSWERED")(h, answered.task.taskId);
+    const first = await started("a");
+    await started("b");
     expect(await memberCount(h)).toBe(2);
-    const next = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "next", workflow: true });
-    expect(next.duplicate).toBe(false);
+    expect(await finish(first, stage, outcome)).toBe(true);
+    expect(await memberCount(h)).toBe(1);
+    expect(await markerOf(first)).toBeUndefined();
+    // Nothing was closed: the task is open and visible as it was, and has no close recorded.
+    const view = await h.flow.get(h.owner, first);
+    expect(view.status).not.toBe("CLOSED");
+    expect(view.closedAt).toBeUndefined();
+    expect((await readTask(h.deps, first))?.placeFreedAt).toBeDefined();
+    // The limit is still 2.
+    expect((await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true })).queued).toBeUndefined();
+    expect((await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "d", workflow: true })).queued).toMatchObject({ position: 1 });
     expect(await memberCount(h)).toBe(2);
-    expect((await h.flow.get(h.owner, answered.task.taskId)).status).toBe("CLOSED");
-    // The limit is still 2: a third open task is refused.
-    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "one more", workflow: true })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
   });
 
-  it("gives back the places of plan-rejected and merged tasks too", async () => {
-    const h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+  it("gives a place back once: a second give-back, and then a close of the task, take nothing more", async () => {
+    h = createHarness({ limits: { member: 3, organization: 5 }, understandFirst: true });
     await h.registerProject();
-    const rejected = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a", workflow: true });
-    const merged = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "b", workflow: true });
-    await ended("CLOSED", "REJECTED")(h, rejected.task.taskId);
-    await ended("MERGED", "MERGED")(h, merged.task.taskId);
-    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true });
-    await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "d", workflow: true });
+    const first = await started("a");
+    await started("b");
+    expect(await finish(first, "CLOSED", "ANSWERED")).toBe(true);
+    expect(await releaseFinishedPlace(h.deps, first)).toBe(false);
+    expect(await memberCount(h)).toBe(1);
+    expect((await h.flow.close(h.owner, first)).status).toBe("CLOSED");
+    expect(await memberCount(h)).toBe(1);
+    expect((await h.store.get({ pk: "DEVELOPER_LIMIT#local-owner", sk: "MEMBER" }))?.count).toBeGreaterThanOrEqual(0);
+  });
+
+  it("keeps the place when the task's workflow moved on between the read and the give-back (a reopen)", async () => {
+    h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+    await h.registerProject();
+    const first = await started("a");
+    const task = (await readTask(h.deps, first))!;
+    // The workflow ends; just before the give-back commits, the task is taken up again (its workflow leaves COMPLETE).
+    await h.store.update({ key: taskKey(first), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" })] });
+    const transact = h.store.transact.bind(h.store);
+    let reopened = false;
+    h.store.transact = async (items) => {
+      if (!reopened) {
+        reopened = true;
+        await h.store.update({ key: taskKey(first), ops: [change.set(["workflow", "state"], "RUNNING"), change.set(["workflow", "revision"], task.workflow!.revision + 2)] });
+      }
+      return transact(items);
+    };
+    expect(await releaseFinishedPlace(h.deps, first)).toBe(false);
+    expect(await memberCount(h)).toBe(1);
+    expect(await markerOf(first)).toBeDefined();
+    expect((await readTask(h.deps, first))?.placeFreedAt).toBeUndefined();
+  });
+
+  it("keeps the place of a task that is still working or has failed", async () => {
+    h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+    await h.registerProject();
+    const running = await started("a");
+    const failed = await started("b");
+    const task = (await readTask(h.deps, failed))!;
+    await h.store.update({ key: taskKey(failed), ops: [change.set("workflow", { ...task.workflow!, stage: "BUILD", state: "FAILED" })] });
+    expect(await releaseFinishedPlace(h.deps, running)).toBe(false);
+    expect(await releaseFinishedPlace(h.deps, failed)).toBe(false);
     expect(await memberCount(h)).toBe(2);
   });
 
-  it("keeps the place of a task that is still working, waiting, stopped or failed, and refuses the start", async () => {
-    const h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
+  it("repairs, at the next start, the places of tasks that ended before places were freed, and closes none of them", async () => {
+    h = createHarness({ limits: { member: 2, organization: 5 }, understandFirst: true });
     await h.registerProject();
-    const running = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "a", workflow: true });
-    const failed = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "b", workflow: true });
-    await ended("BUILD", "", "FAILED")(h, failed.task.taskId);
-    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true })).rejects.toMatchObject({ code: "WORKSPACE_LIMIT" });
-    expect((await h.flow.get(h.owner, running.task.taskId)).status).not.toBe("CLOSED");
-    expect((await h.flow.get(h.owner, failed.task.taskId)).status).not.toBe("CLOSED");
+    const old = await started("a");
+    await started("b");
+    // Ended before the give-back existed: the workflow says so, the place is still held.
+    const task = (await readTask(h.deps, old))!;
+    await h.store.update({ key: taskKey(old), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "ANSWERED" })] });
+    expect(await memberCount(h)).toBe(2);
+    const next = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "c", workflow: true });
+    expect(next.queued).toBeUndefined();
+    expect(await markerOf(old)).toBeUndefined();
+    expect((await readTask(h.deps, old))?.closedAt).toBeUndefined();
     expect(await memberCount(h)).toBe(2);
   });
 });
+
 
 describe("results and the sweep", () => {
   async function prepared(h: Harness, request: Record<string, unknown> = { workflow: true }) {

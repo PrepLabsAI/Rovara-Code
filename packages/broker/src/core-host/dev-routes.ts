@@ -1,3 +1,4 @@
+import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner } from "../core/pr-feedback/decide.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
@@ -786,7 +787,7 @@ async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutc
     // same request id answers the first task. The answer is the developer task view, as the old start's.
     const started = await ctx.target.runtime.flow.start({ ...ctx.taskCaller, origin: ctx.caller.client === undefined ? "cli" : "app" }, bodyOf(ctx.request));
     const record = await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, started.task.taskId);
-    return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership) });
+    return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership), ...queuedAnswer(started.queued) });
   }
   const task = TASK_READ.exec(ctx.path);
   if (task !== null) return await handleTaskRead(ctx, task[1]!);

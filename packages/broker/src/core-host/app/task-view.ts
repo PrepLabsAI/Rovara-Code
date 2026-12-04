@@ -39,7 +39,9 @@ export async function developerTaskView(task: TaskRecord, view: TaskView, blobs:
     taskId: task.taskId, ...(!revealMoney || money === undefined ? {} : { money }), ...(view.owner === undefined ? {} : { owner: view.owner }), ...taskPullRequestsView(view), title: task.title, project: task.project, status: view.status, startingRevision: task.startingRevision, client: task.client, ...taskSharingView(task),
     startupReason: view.startupReason,
     ...(view.feature === undefined ? {} : { feature: view.feature }),
-    ...(view.closing ? { closing: true } : {}), createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
+    ...(view.closing ? { closing: true } : {}),
+    queue: view.queue, queuedStart: view.queuedStart, queueStopped: view.queueStopped, // undefined drops out below
+    createdAt: task.createdAt, updatedAt: task.updatedAt, events: [],
     ...(workflow === undefined ? {} : { workflow: withRedactedBlockReason({ ...withoutDesignReviewMoney(workflow, revealMoney), ...(planContent === undefined ? {} : { planContent }) }) }),
     ...(view.failure === undefined ? {} : { failure: view.failure }),
     ...(view.setupRecheck === undefined ? {} : { setupRecheck: view.setupRecheck }),

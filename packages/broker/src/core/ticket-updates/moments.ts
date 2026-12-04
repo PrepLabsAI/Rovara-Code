@@ -44,10 +44,10 @@ async function writeMoment(table: MomentTable, input: { kind: "started" | "plan_
 }
 
 /** Intake started a task from a ticket. */
-export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined }): Promise<void> {
+export async function noteTicketTaskStarted(table: MomentTable, input: { orgId: OrgId; taskId: string; sessionId?: string | undefined; /** The task waits in its person's queue: the ticket hears that, not that work started. */ queued?: boolean | undefined }): Promise<void> {
   try {
     if (!await followsTicket(table, input.orgId, input.sessionId)) return;
-    await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 1, text: "Rovara started work from the ticket." });
+    await writeMoment(table, { kind: "started", orgId: input.orgId, taskId: input.taskId, n: 1, text: input.queued === true ? "Queued: starts when one of your tasks finishes." : "Rovara started work from the ticket." });
   } catch (error) {
     log(table, "ticket_update.started_not_noted", { taskId: input.taskId, error: errorName(error) });
   }

@@ -22,6 +22,7 @@ import type { OperationResult } from "./outcome.js";
 import { runDueDispatches } from "./stage-machine.js";
 import { sweepLostRuns } from "./run-watch.js";
 import { startTask } from "./start.js";
+import { startNextQueued } from "./task-queue.js";
 import { runMachineQueue } from "../machine-queue/pump.js";
 import { WORKSPACE_PROJECT_INDEX } from "@agentx/contracts";
 
@@ -56,6 +57,7 @@ export interface TaskFlow {
 export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
   // The steps after the plan are part of the flow: an install that does not give its own gets the build step. (Set on the object given, so every holder of it sees the same flow.)
   deps.buildSteps ??= createBuildSteps();
+  deps.afterPlaceFreed ??= async (charge) => { await startNextQueued(deps, charge, startTask); };
   deps.resumeAcceptedClose ??= async (operation) => { await resumeAcceptedClose(deps, operation); };
   for (const index of TASK_FLOW_INDEXES) {
     const kept = deps.store.indexes.find((candidate) => candidate.name === index.name);

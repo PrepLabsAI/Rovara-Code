@@ -36,10 +36,10 @@ const PROJECT: ProjectDefinition = {
 };
 const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session-sweep": { pass: async () => ({}) }, "notify-deliver": { pass: async () => ({}) }, "admission-hold-sweep": { pass: async () => ({}) } });
 
-function appOver(world: FakeWorld): CoreHostApp {
+function appOver(world: FakeWorld, limits?: { member: number; organization: number }): CoreHostApp {
   return createCoreHostApp({
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
-    runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI }),
+    runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI, ...(limits === undefined ? {} : { flowOptions: { limits } }) }),
   });
 }
 
@@ -55,11 +55,11 @@ const callerOf = (companyId: string): DeployedCaller => ({ principal: testOwnerP
 const cliOf = (caller: DeployedCaller): DeployedCaller => { const { webApp: _web, ...rest } = caller; void _web; return { ...rest, client: "cli" }; };
 const WIRED: CoreDevWiring = { origin: () => "https://api.example", scriptTokens: { enabled: () => true } };
 
-async function world2() {
+async function world2(limits?: { member: number; organization: number }) {
   const world = createFakeWorld();
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
-  const app = appOver(world);
+  const app = appOver(world, limits);
   const member = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => member.get(caller.principal.personId + caller.principal.companyId));
   const remember = (companyId: string, role: CompanyMembership["role"] = "owner", personId?: string) => {
@@ -833,6 +833,26 @@ describe("a task's start on the deployed API (lane E2 step 6)", () => {
     expect((JSON.parse(again!.body) as { task: { taskId: string } }).task.taskId).toBe(task.taskId);
     // Only POST on the exact path is a start.
     expect(await routes.route(get("/v1/dev/tasks"), own)).toBeUndefined();
+  });
+
+  it("answers a start made while every open-task place is taken with its place in line, and shows the queue on the task (Code API 1.22; the Stop that cancels it is in task-flow-queue.test.ts)", async () => {
+    const { app, companyOf, remember } = await world2({ member: 1, organization: 5 });
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
+    const own = remember(FAKE_COMPANY);
+    const first = JSON.parse((await routes.route(post("/v1/dev/tasks", startBody()), own))!.body) as { task: { taskId: string; title: string }; queued?: unknown };
+    expect(first.queued).toBeUndefined();
+    const secondBody = startBody();
+    const second = await routes.route(post("/v1/dev/tasks", secondBody), own);
+    expect(second?.statusCode).toBe(200);
+    const waiting = JSON.parse(second!.body) as { task: { taskId: string; queue?: unknown }; queued?: unknown; position?: unknown; aheadOf?: unknown };
+    expect(waiting).toMatchObject({ queued: true, position: 1, aheadOf: [] });
+    expect(waiting.task.queue).toEqual({ position: 1, aheadOf: [] });
+    // The same request id answers the same waiting task, still in line.
+    const again = JSON.parse((await routes.route(post("/v1/dev/tasks", secondBody), own))!.body) as { task: { taskId: string }; queued?: unknown };
+    expect(again.task.taskId).toBe(waiting.task.taskId);
+    expect(again.queued).toBe(true);
+    const read = JSON.parse((await routes.route(get("/v1/dev/tasks/" + waiting.task.taskId), own))!.body) as { task: { queue?: unknown; status: string; statusView?: { state: string } } };
+    expect(read.task.queue).toEqual({ position: 1, aheadOf: [] });
   });
 
   it("leaves the start to the old broker for a person with no member company", async () => {

@@ -40,6 +40,9 @@ export interface IntakeWiring {
  * The text a ticket's run input becomes in the task's request: the fixed sentence, then the ticket's own words (under the line that says who wrote them and that they are information only) in one fenced block
  * that nothing in the ticket can close (`ticketRequestText`).
  */
+/** A task that waits in its person's queue says so on the start's answer; one that started says nothing. */
+const queuedFlag = (started: { queued?: unknown }): { queued?: true } => (started.queued ? { queued: true } : {});
+
 export function instructionsOfRunInput(input: RunInput, fenceId: string): string {
   const item = input.context?.[0];
   return ticketRequestText({ lead: input.text ?? "", title: item?.title, body: item?.body ?? "", fenceId });
@@ -126,7 +129,7 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
       // The task follows its ticket (and a ticket follows one task): the binding the engine's lookup, the write-back and the merged milestone read. It was written in the start's own transaction (`startExtras`);
       // for a flow whose start does not carry it, and for a repeat, this binds the same (an already bound ticket answers `already_bound`).
       await bindSessionSurface({ store: wiring.store, now: wiring.now }, { orgId, sessionId, binding: request.binding });
-      return { task: { taskId: started.task.taskId }, sessionId };
+      return { task: { taskId: started.task.taskId }, sessionId, ...queuedFlag(started) };
     },
     sessionOfTicket: async (orgId: OrgId, binding: Extract<SessionBinding, { kind: "tracker_item" }>) => {
       const session = await sessionForSurface(wiring.store, orgId, binding);
@@ -145,8 +148,8 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
     },
     ...(wiring.notifyWaitingFull === undefined ? {} : { notifyWaitingFull: wiring.notifyWaitingFull }),
     // The ticket hears that work started (a `started` milestone; the ticket updates handler decides whether to write).
-    ...(milestones === undefined ? {} : { started: async (orgId: OrgId, started: { taskId: string; sessionId?: string | undefined }) => {
-      await noteTicketTaskStarted({ store: wiring.store, milestones, now: wiring.now, log }, { orgId, taskId: started.taskId, sessionId: started.sessionId });
+    ...(milestones === undefined ? {} : { started: async (orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined }) => {
+      await noteTicketTaskStarted({ store: wiring.store, milestones, now: wiring.now, log }, { orgId, taskId: started.taskId, sessionId: started.sessionId, queued: started.queued });
     } }),
   };
 }
