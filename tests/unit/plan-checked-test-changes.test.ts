@@ -19,7 +19,7 @@ import {
   decideTestChanges, entryFor, judgeTestChanges, kindCovers, observedTestChanges, readReviewerAnswers, recordOfStep, reviewerQuestion, sameTest, settleReviewFindings, testChangeSectionLines,
   type ObservedTestChange,
 } from "../../packages/broker/src/core/proof/test-change-check.js";
-import { applyTestChangeAnswers, judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
+import { applyTestChangeAnswers, builtTestChanges, judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
 import { reviewPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
 import { testChangeSection } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
@@ -239,6 +239,13 @@ describe("what to do about the tests the build changed", () => {
     expect(decideTestChanges({ basis: "plan", expected: [], observed: [UPDATE], previous }).accepted).toEqual([]);
   });
 
+  it("an accepted update of a test file never excuses a removal of a test in it", () => {
+    const previous: WorkflowTestChanges = { turnGiven: true, accepted: [{ test: "tests/test_retry.py", change: "update", why: "Timeouts are now retried." }] };
+    const removedCase: ObservedTestChange = { test: "tests/test_retry.py::test_timeout_throws", change: "remove" };
+    const step = decideTestChanges({ basis: "plan", expected: [], observed: [{ test: "tests/test_retry.py", change: "update" }, removedCase], previous });
+    expect(step).toMatchObject({ step: "review", asked: [removedCase] });
+  });
+
   it("judges a Quick change (no approved plan) against the request: the plan's list is not trusted, with the same turn and question", () => {
     const quick = decideTestChanges({ basis: "request", expected: [ENTRY], observed: [UPDATE] });
     expect(quick.step).toBe("builder_turn");
@@ -448,6 +455,20 @@ describe("a finished build is judged against the approved plan", () => {
     expect(second?.step).toMatchObject({ step: "review", asked: [{ test: "tests/test_importer.py", change: "remove", stated: "The importer is removed by this request." }] });
     expect(second?.record).toMatchObject({ turnGiven: true, asked: [{ test: "tests/test_importer.py" }], candidateDigest: "b".repeat(64) });
     expect(second?.record).not.toHaveProperty("turn");
+  });
+
+  it("asks the reviewer when the coder answers its extra turn with a reason only (the code, and so its digest, is unchanged)", async () => {
+    const first = await judgeBuiltTestChanges(deps, task, approved(), code.digest, {}, factsOf({ files: [deleted] }));
+    expect(first?.record).toMatchObject({ turnGiven: true, candidateDigest: code.digest, turn: [{ test: "tests/test_importer.py" }] });
+    // Same code after the turn: the pending turn means it was not judged yet, so the change goes to the reviewer with what the coder said.
+    const again = await builtTestChanges(
+      deps, task, approved({ testChanges: first!.record }), code.digest, { testChangeReasons: [{ test: "tests/test_importer.py", reason: "The importer is removed by this request." }] }, factsOf({ files: [deleted] }),
+    );
+    expect(again?.turn).toBe(false);
+    expect(again?.record).toMatchObject({ turnGiven: true, candidateDigest: code.digest, asked: [{ test: "tests/test_importer.py", change: "remove", stated: "The importer is removed by this request." }] });
+    expect(again?.record).not.toHaveProperty("turn");
+    // A record already judged for this code (no turn pending) is kept as it is: a rerun of its checks changes nothing.
+    expect(await builtTestChanges(deps, task, approved({ testChanges: again!.record }), code.digest, {}, factsOf({ files: [deleted] }))).toBeUndefined();
   });
 
   it("reads the test ids that are gone from the evidence pack's report", async () => {

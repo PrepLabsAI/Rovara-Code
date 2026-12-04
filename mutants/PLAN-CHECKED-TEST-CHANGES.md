@@ -30,3 +30,16 @@ Each mutant applied singly, then `tests/unit/plan-checked-test-changes.test.ts`,
 | M24 | test-change-gate.ts | the coder's stated reasons ignored | "gives an unplanned delete one extra turn, then asks the reviewer ..." |
 | M25 | applyTestChangeAnswers | a passing review is not turned into findings by a no | "a no turns a passing review into one with a blocking finding ..." |
 | M26 | applyTestChangeAnswers | a review with only an accepted yes stays blocked | "a yes the reviewer forgot to mark advisory ..." |
+
+## Senior review mutants (on 71d6b7d1b)
+
+| # | Location | Mutation | Killed by |
+|---|---|---|---|
+| R1 | build-step/test-change-gate.ts builtTestChanges | a record with a pending turn counts as already judged for the same digest (the pre-fix code) | "asks the reviewer when the coder answers its extra turn with a reason only ..." (new) |
+| R2 | readReviewerAnswers | a yes beats a no for the same test | "a no blocks ..." |
+| R3 | decideTestChanges | a skip with no stated reason is asked | "never allows a skip with no stated reason ..." |
+| R4 | settleReviewFindings | a no the reviewer marked advisory stays advisory | existing |
+| R5 | hasAccepted | an acceptance ignores the kind of change | "an accepted update of a test file never excuses a removal of a test in it" (new; survived before) |
+| R6 | applyTestChangeAnswers | any reviewer role answers, not only the code review | existing |
+| R7 | settleReviewFindings | no answer blocks only for skips | existing (3) |
+| R8 | decideTestChanges | Quick trusts the plan's list | existing (2) |

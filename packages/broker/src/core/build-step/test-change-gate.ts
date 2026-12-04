@@ -68,12 +68,15 @@ export async function judgeBuiltTestChanges(
 /**
  * The build step's judgement of a finished build: undefined when this code was already judged (a rerun of its checks keeps the answer) or for a fix after the pull request opened (its plan was judged when the pull request
  * was made). `turn` is true when the plan did not name a change and the coder has not had its one extra turn: the caller blocks the build as a code fault, and the send-back that follows is that turn.
+ * A record whose extra turn is still pending is never "already judged": a coder that answers its turn only with a stated reason leaves the code (and so its digest) as it was, and that code must still go to the reviewer.
  */
 export async function builtTestChanges(
-  deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, reported: Record<string, unknown>,
+  deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, reported: Record<string, unknown>, facts?: TestChangeFacts,
 ): Promise<{ record: WorkflowTestChanges | undefined; turn: boolean } | undefined> {
-  if (workflow.fixSource !== undefined || workflow.testChanges?.candidateDigest === candidateDigest) return undefined;
-  const judged = await judgeBuiltTestChanges(deps, task, workflow, candidateDigest, reported);
+  const kept = workflow.testChanges;
+  const alreadyJudged = kept?.candidateDigest === candidateDigest && (kept.turn ?? []).length === 0;
+  if (workflow.fixSource !== undefined || alreadyJudged) return undefined;
+  const judged = await judgeBuiltTestChanges(deps, task, workflow, candidateDigest, reported, ...(facts === undefined ? [] : [facts]));
   return judged === undefined ? undefined : { record: judged.record, turn: judged.step.step === "builder_turn" };
 }
 
