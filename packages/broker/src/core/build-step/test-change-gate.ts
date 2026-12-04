@@ -17,7 +17,7 @@ import {
   type ReportFinding, type TestChangeBasis, type TestChangeStep,
 } from "../proof/test-change-check.js";
 import type { ChangedFileEntry } from "../proof/verification-report.js";
-import { reportedChangedFiles } from "./changed-files.js";
+import { reportedDiffRead } from "./changed-files.js";
 import { approvedCodingPlan } from "./plan-input.js";
 
 export interface BuiltTestChanges {
@@ -29,20 +29,22 @@ export interface BuiltTestChanges {
 
 /** Where the facts come from: the approved plan, the files the worker's diff names, and the evidence pack. A test replaces them with fixed answers; the build step reads the task's own. */
 export interface TestChangeFacts {
-  plan: () => Promise<Pick<Awaited<ReturnType<typeof approvedCodingPlan>>, "sha256" | "expectedTestChanges" | "request">>;
-  files: () => Promise<{ files: readonly ChangedFileEntry[] } | undefined>;
+  plan: () => Promise<Pick<Awaited<ReturnType<typeof approvedCodingPlan>>, "sha256" | "expectedTestChanges"> | undefined>;
+  /** The files the worker's diff names and whether the diff was read in full (`complete`); undefined only when no diff reader exists on this host. */
+  files: () => Promise<{ files: readonly ChangedFileEntry[]; complete: boolean } | undefined>;
   pack: () => Promise<EvidencePack | undefined>;
 }
 
 const factsOf = (deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string): TestChangeFacts => ({
-  plan: () => approvedCodingPlan(deps.artifacts, workflow),
-  files: () => reportedChangedFiles(deps, task.workspaceId),
+  plan: () => approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined),
+  files: () => reportedDiffRead(deps, task.workspaceId),
   pack: async () => deps.evidencePackOf?.(task, candidateDigest).catch(() => undefined),
 });
 
 /**
- * Judges the existing tests the build changed. Undefined when it cannot be judged (no plan to read, no diff the worker saved): the build then goes on unchecked and the reason is logged. `reported` is the worker's result
- * (its `testChangeReasons` are what the coder said after its extra turn; untrusted text, bounded and read again here).
+ * Judges the existing tests the build changed. Never silent: a plan that cannot be read leaves no entries to excuse a change (everything is unplanned), and a diff that cannot be read in full (too large, cut, missing,
+ * failing its digest) adds the one change that stands for "every existing test this change touched" (put to the reviewer). Undefined only when this host has no diff reader at all (logged), or on an error (logged).
+ * `reported` is the worker's result (its `testChangeReasons` are what the coder said after its extra turn; untrusted text, bounded and read again here). `request` is the person's own request text.
  */
 export async function judgeBuiltTestChanges(
   deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, reported: Record<string, unknown>, facts: TestChangeFacts = factsOf(deps, task, workflow, candidateDigest),
@@ -50,13 +52,13 @@ export async function judgeBuiltTestChanges(
   try {
     const plan = await facts.plan();
     const read = await facts.files();
-    if (read === undefined) { log(deps, { event: "build_step.test_changes_unjudged", taskId: task.taskId, why: "no_diff" }); return undefined; }
+    if (read === undefined) { log(deps, { event: "build_step.test_changes_unjudged", taskId: task.taskId, why: "no_diff_reader" }); return undefined; }
     const pack = await facts.pack();
-    const observed = observedTestChanges(read.files, weakeningFactsOf(read.files, pack).absentOnNew);
-    const basis: TestChangeBasis = planApprovalSkipped(workflow, plan.sha256) ? "request" : "plan";
+    const observed = observedTestChanges(read.files, weakeningFactsOf(read.files, pack).absentOnNew, read.complete);
+    const basis: TestChangeBasis = plan === undefined || planApprovalSkipped(workflow, plan.sha256) ? "request" : "plan";
     const stated = StatedTestChangeReasonsSchema.safeParse(reported["testChangeReasons"]);
     const step = decideTestChanges({
-      basis, expected: plan.expectedTestChanges ?? [], observed, previous: workflow.testChanges, ...(stated.success ? { stated: stated.data } : {}),
+      basis, expected: plan?.expectedTestChanges ?? [], observed, previous: workflow.testChanges, ...(stated.success ? { stated: stated.data } : {}),
     });
     return { step, basis, record: recordOfStep(step, { previous: workflow.testChanges, basis, candidateDigest }) };
   } catch (error) {
@@ -90,12 +92,10 @@ const recordIsForCode = (workflow: Pick<WorkflowSnapshot, "testChanges" | "candi
   workflow.testChanges?.candidateDigest !== undefined && workflow.testChanges.candidateDigest === workflow.candidate?.digest;
 
 /** The question added to the code review's request: the unplanned changes still open on this code, with the request's words. Empty when none is asked (and for any other code). */
-export async function testChangeQuestionFor(deps: Pick<TaskFlowDeps, "artifacts">, workflow: WorkflowSnapshot): Promise<string> {
+export function testChangeQuestionFor(task: Pick<TaskRecord, "requestText">, workflow: WorkflowSnapshot): string {
   if (!recordIsForCode(workflow)) return "";
-  const asked = workflow.testChanges.asked ?? [];
-  if (asked.length === 0) return "";
-  const request = await approvedCodingPlan(deps.artifacts, workflow).then((plan) => plan.request, () => undefined);
-  return reviewerQuestion({ basis: workflow.testChanges.basis ?? "plan", asked, request });
+  // The request is the person's own words (the task's request text), never the plan's rewording of them.
+  return reviewerQuestion({ basis: workflow.testChanges.basis ?? "plan", asked: workflow.testChanges.asked ?? [], request: task.requestText });
 }
 
 type Report = Record<string, unknown>;

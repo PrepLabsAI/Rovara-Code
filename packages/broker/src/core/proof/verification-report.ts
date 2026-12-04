@@ -64,6 +64,8 @@ export interface ChangedFileEntry {
   testsRemoved?: true | undefined;
   /** A test file in which a line the change adds skips a test (`.skip(`, `xit(`, `@Disabled`, `t.Skip(`, `pytest.mark.skip`, ...). */
   testsSkipped?: true | undefined;
+  /** Plan-checked test changes: the tests a test file's diff takes out (names read from the removed test definitions, not put back by an added one); at most 20. A removal inside a file that also gains lines shows here, test ids or not. */
+  testNamesRemoved?: string[] | undefined;
   /** package.json: a line of the `test` scripts was added or removed (Plan 6 Task 16): what a fix looks like that makes the tests not run. */
   testCommandChanged?: true | undefined;
   /** TE-B3: package.json: a line of another script CI runs (`pretest`, `posttest`, `ci`, `coverage`, `verify`, `check`) was added or removed. */

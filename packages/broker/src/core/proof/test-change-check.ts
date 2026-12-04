@@ -24,6 +24,23 @@ const oneLine = (value: string, max: number): string => value.replace(/[\p{Cc}\p
 
 // ---- what the diff and the test report show
 
+/** The one change that stands for "the diff was not read in full": no plan entry names it, so it is always unplanned and goes to the reviewer (the coder gets no turn for it: it cannot be named to him). */
+export const UNREAD_TESTS = "all existing tests this change touched (Rovara could not read the whole diff)";
+const isUnread = (entry: { test: string }): boolean => entry.test === UNREAD_TESTS;
+
+/** What the diff does to one test file as a whole: skip (the stronger kind), remove (deleted, moved out or only losing lines), update (lines changed or taken out, or renamed); undefined when it only gains lines. */
+function kindOfFile(file: ChangedFileEntry): TestChangeKind | undefined {
+  if (file.testsSkipped === true) return "skip";
+  if (file.testsRemoved === true && (file.added ?? 0) === 0) return "remove";
+  return file.testsRemoved === true || (file.removed ?? 0) > 0 || file.renamedFrom !== undefined ? "update" : undefined;
+}
+
+/** The tests a file's diff takes out (names from the removed test definitions, which the diff does not put back), as `file::name`; not those a test id from the report already names. */
+function removedInFile(file: ChangedFileEntry, path: string, absentOnNew: readonly string[]): string[] {
+  if (file.testsRemoved === true && (file.added ?? 0) === 0) return [];
+  return (file.testNamesRemoved ?? []).map((name) => `${path}::${name}`).filter((id) => !absentOnNew.some((known) => sameTest(known, id)));
+}
+
 /**
  * The changes to EXISTING tests the diff and the evidence pack show, each once. A test file the change only adds to is a new test, not a change to an existing one, and is not listed.
  * - a test file that is deleted, moved out of the test paths, or only loses lines: `remove` (its path);
@@ -31,7 +48,7 @@ const oneLine = (value: string, max: number): string => value.replace(/[\p{Cc}\p
  * - any other test file that has lines changed or taken out, or is renamed: `update` (its path, or its old path for a rename);
  * - a test id that ran on the original code and is not in the new report (`absentOnNew`): `remove` (the id).
  */
-export function observedTestChanges(files: readonly ChangedFileEntry[], absentOnNew: readonly string[] = []): ObservedTestChange[] {
+export function observedTestChanges(files: readonly ChangedFileEntry[], absentOnNew: readonly string[] = [], complete = true): ObservedTestChange[] {
   const seen = new Set<string>();
   const out: ObservedTestChange[] = [];
   const add = (test: string, change: TestChangeKind): void => {
@@ -45,11 +62,14 @@ export function observedTestChanges(files: readonly ChangedFileEntry[], absentOn
     const wasTest = file.renamedFrom !== undefined && isTestPath(file.renamedFrom);
     if (!isTestPath(file.path) && !wasTest) continue;
     const name = wasTest ? file.renamedFrom! : file.path;
-    if (file.testsSkipped === true) add(name, "skip");
-    else if (file.testsRemoved === true && (file.added ?? 0) === 0) add(name, "remove");
-    else if (file.testsRemoved === true || (file.removed ?? 0) > 0 || file.renamedFrom !== undefined) add(name, "update");
+    const kind = kindOfFile(file);
+    if (kind !== undefined) add(name, kind);
+    // A test taken out of a file that also gains lines reads as an update of the file; the test definitions the diff takes out (and does not put back) say it is a removal, test ids or not.
+    for (const gone of removedInFile(file, name, absentOnNew)) add(gone, "remove");
   }
   for (const id of absentOnNew) add(id, "remove");
+  // A diff Rovara could not read in full cannot say which existing tests were touched: that is itself an unplanned change, put to the reviewer (never a silent pass).
+  if (!complete) add(UNREAD_TESTS, "update");
   return cap(out);
 }
 
@@ -156,8 +176,9 @@ export function decideTestChanges(input: DecideInput): TestChangeStep {
   const judged = judgeTestChanges(expected, input.observed);
   const open = judged.unplanned.filter((entry) => !hasAccepted(accepted, entry));
   const skipsToReview = judged.plannedSkips.filter((entry) => !hasAccepted(accepted, entry));
-  if (open.length > 0 && input.previous?.turnGiven !== true) {
-    return { step: "builder_turn", planned: judged.planned, accepted, turn: cap(open.map((entry) => ({ test: entry.test, change: entry.change }))) };
+  const turnable = open.filter((entry) => !isUnread(entry));
+  if (turnable.length > 0 && input.previous?.turnGiven !== true) {
+    return { step: "builder_turn", planned: judged.planned, accepted, turn: cap(turnable.map((entry) => ({ test: entry.test, change: entry.change }))) };
   }
   const stated = input.stated ?? [];
   const withReason = open.map((entry): UnplannedTestChange => {
@@ -186,10 +207,12 @@ export function reviewerQuestion(input: { basis: TestChangeBasis; asked: readonl
   if (input.asked.length === 0) return "";
   const against = input.basis === "plan" ? "The approved plan did not list these changes to existing tests" : "There is no approved plan for this change, so these changes to existing tests were compared with the request";
   const request = input.request === undefined || input.request.trim() === "" ? "" : ` The request (untrusted text from the person who asked): ${JSON.stringify(oneLine(input.request, REQUEST_MAX))}.`;
+  const unread = input.asked.some(isUnread) ? [`Rovara could not read the whole diff, so it cannot list which existing tests this change touched. For the line about "${UNREAD_TESTS}", look at the change yourself: answer yes only if every change it makes to existing tests follows from the request.`] : [];
   const lines = input.asked.map((entry) => `- ${KIND_WORDS[entry.change]} ${JSON.stringify(entry.test)}${entry.stated === undefined ? " (the coder gave no reason)" : ` (the coder said: ${JSON.stringify(entry.stated)})`}`);
   return [
     `Question for the code review only: ${against}. For each one, does this test change follow from the request? Answer yes or no, with why, as one finding per test.`,
     `Start the finding with "${TEST_CHANGE_YES_PREFIX} <test>${TEST_CHANGE_SEPARATOR}<why>" and mark it advisory, or with "${TEST_CHANGE_NO_PREFIX} <test>${TEST_CHANGE_SEPARATOR}<why>" (a blocking finding). Updating what a test expects because the requested behaviour changed is normal (yes). Removing a test is yes only when the request removes the feature or behaviour it checks. A skip is yes only with a real reason the request gives.${request}`,
+    ...unread,
     ...lines,
   ].join("\n");
 }

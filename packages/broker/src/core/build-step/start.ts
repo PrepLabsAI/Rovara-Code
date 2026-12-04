@@ -457,7 +457,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const plan = await reviewPlanOf(deps.artifacts, workflow);
   const checks = reviewChecksOf(workflow);
   // Plan-checked test changes: the existing tests the plan did not name that are still open on this code are put to the code reviewer here (empty for any code with none).
-  const testChangeQuestion = await testChangeQuestionFor(deps, workflow).catch(() => "");
+  const testChangeQuestion = testChangeQuestionFor(task, workflow);
   const reviewFeedback = await feedbackForReview(deps, task);
   // Second review: does this review carry a second reviewer? It runs INSIDE this operation, so there is no second step, hold or row; with the feature off, or the mode `off`, this is nothing.
   const second = deps.secondReview === undefined ? {} : await deps.secondReview.prepare({ task, reviewers: roles });

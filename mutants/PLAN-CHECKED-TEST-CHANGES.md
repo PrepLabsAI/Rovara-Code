@@ -44,3 +44,20 @@ Each mutant applied singly, then `tests/unit/plan-checked-test-changes.test.ts`,
 | R7 | settleReviewFindings | no answer blocks only for skips | existing (3) |
 | R8 | decideTestChanges | Quick trusts the plan's list | existing (2) |
 | R9 | settleReviewFindings | a no keeps the reviewer's `blocking: false` (review-loop PR #1850 note flag) | "a no the reviewer marked as a note ... still blocks" (new) |
+
+## Follow-up: unreadable diffs, the person's own request, removals inside a changed file
+
+Same method and test files, plus `tests/unit/plan-checked-test-changes-diff.test.ts`. 10 of 10 killed (M30 and M32 survived the first run; a test for each was added and both were then killed).
+
+| # | Location | Mutation | Killed by |
+|---|---|---|---|
+| M27 | core/proof/test-change-check.ts observedTestChanges | the "diff not read in full" change is never listed | "observes the one change that stands for every touched test ...", gate test |
+| M28 | decideTestChanges | the unread line gets a coder turn | "goes straight to the reviewer (no coder turn ...)" |
+| M29 | removedInFile | removed test names ignored | "reads a removed test definition ... as a removal", frameworks test |
+| M30 | removedInFile | no dedupe against test ids the report already names | "a test id the report already names is not listed twice" (after adding an id in another form) |
+| M31 | build-step/test-change-gate.ts testChangeQuestionFor | the person's request text is not given to the reviewer | "the reviewer is shown the person's own request text ..." |
+| M32 | build-step/changed-files.ts reportedDiffRead | a diff that fails its digest or is too big falls back to an older run's diff | "an oversized newest diff is never replaced by an older run's readable one" (after adding it) |
+| M33 | core/proof/changed-files.ts applyRemovedTestNames | a test name that is put back still counts as removed | "a test whose own line only changes stays an update", "a test that only moves ..." |
+| M34 | applyRemovedTestNames | a removed test annotation with no name is ignored | "reads the common frameworks' definitions generically" |
+| M35 | test-change-gate.ts | an unreadable plan is trusted as a plan basis | "with no diff reader ... a plan that cannot be read excuses nothing" |
+| M36 | test-change-gate.ts | an incomplete diff is passed as complete | "the gate puts an unreadable diff to the reviewer ..." |

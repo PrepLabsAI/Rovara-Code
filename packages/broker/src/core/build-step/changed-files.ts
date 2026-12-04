@@ -81,6 +81,30 @@ export async function reportedChangedFiles(deps: Pick<TaskFlowDeps, "store" | "a
 }
 
 /**
+ * What the worker's diff says it changed, for the plan-checked test changes, and whether that is the whole diff. Never throws and never reports "nothing" for a diff it could not read: an oversized, cut, missing or
+ * digest-failing diff is `{ files: [], complete: false }`, so the caller can tell the difference. Undefined only when no artifact reader is wired (a host that cannot read diffs at all). It stops at the newest
+ * saved diff: an older run's diff is never read in its place.
+ */
+export async function reportedDiffRead(deps: Pick<TaskFlowDeps, "store" | "artifacts" | "companyId">, workspaceId: string): Promise<ChangedFilesRead | undefined> {
+  if (deps.artifacts === undefined) return undefined;
+  const unreadable = { files: [], complete: false };
+  try {
+    const finished = (await workspaceOperations(deps, workspaceId)).filter((operation) => operation.status === "SUCCEEDED" && (operation.workflowMode === "IMPLEMENT" || operation.workflowMode === "CHECKS")).reverse();
+    const location = await workspaceKeys(deps, workspaceId);
+    for (const operation of finished) {
+      const row = await deps.store.get(artifactRowKey(location.workspaceKey, operation.id, WORKSPACE_DIFF_ARTIFACT));
+      if (row === undefined || typeof row["objectKey"] !== "string" || typeof row["sha256"] !== "string") continue;
+      const bytes = await deps.artifacts.get(row["objectKey"], DIFF_READ_MAX_BYTES);
+      if (bytes === undefined || createHash("sha256").update(bytes).digest("hex") !== row["sha256"]) return unreadable;
+      return parseChangedFiles(new TextDecoder().decode(bytes));
+    }
+  } catch {
+    return unreadable;
+  }
+  return unreadable;
+}
+
+/**
  * The files one change request changes between its base and its head, as the code host reports them (`changedFiles`), in the shape the risk rules read. The host's counts are kept; the flags the risk rules
  * read from the diff (a removed or skipped test, a changed test command, a route) come from the patch the host gave for the file, when it gave one. `complete` is false when the host's list was cut or a file had a path that cannot be listed.
  */

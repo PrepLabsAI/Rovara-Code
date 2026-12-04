@@ -42,7 +42,6 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
   return {
     text: loaded.markdown, sha256: plan.sha256, ...(loaded.format === "structured" ? { notChanging: loaded.plan.notChanging } : {}),
     ...(loaded.format === "structured" && (loaded.plan.expectedTestChanges?.length ?? 0) > 0 ? { expectedTestChanges: loaded.plan.expectedTestChanges! } : {}),
-    ...(loaded.format === "structured" && loaded.plan.why[0] !== undefined ? { request: loaded.plan.why[0].text } : {}),
     ...(loaded.format === "structured" && approval !== undefined && loaded.plan.setupChanges !== undefined && loaded.plan.setupChanges.length > 0 ? { setupChanges: loaded.plan.setupChanges } : {}),
   };
 }
