@@ -4,7 +4,7 @@
 // Two sources, and neither can be forged by the worker: the change tier the workflow recorded from the code host's diff (its kinds are all `docs`, or `docs` plus `install_link`, the kind a document gets when it changes a
 // command or a link), and the list of changed files the code host gave (complete, and every path a plain document on the docs route). A tier that is only an ESTIMATE (a forecast from the files the plan names, made before any
 // code existed) is never read: it says what the plan hoped to change, not what changed. The list sees paths only (a symlink, an executable mode, a document that executes or includes something are the diff tier's to see), so
-// when both are known, both must say documents only; a list with no diff tier is trusted for paths alone. An unread, incomplete or cut list with no diff tier, or any other kind, says no.
+// the diff tier must ALWAYS say documents only (a missing or unknown tier is the strict rule), and a known list must say so too. Proof by reading also needs the list (proof-table.ts): it names the documents a check must read.
 import { builtinFileCheckOf } from "@agentx/contracts";
 import { isDocsPath } from "../decisions/change-tier.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
@@ -36,12 +36,11 @@ function filesSayContentOnly(read: ChangedFilesRead | undefined): boolean {
   return read.files.every((file) => isDocsPath(file.path) && (file.renamedFrom === undefined || isDocsPath(file.renamedFrom)));
 }
 
-/** No runtime behaviour in the change: documents only. With the host's complete file list, both it and any tier read from the diff must say so (neither can be overruled upward); without a list, the diff tier decides. */
+/** No runtime behaviour in the change: documents only. The tier read from the diff must say so (no diff tier: no), and the host's complete file list, when known, must say so too (neither can be overruled upward). */
 export function isContentOnlyChange(workflow: TieredWorkflow, changedFiles?: ChangedFilesRead): boolean {
-  const tierKnown = diffTierOf(workflow) !== undefined;
+  if (!tierSaysContentOnly(workflow)) return false;
   const listKnown = changedFiles !== undefined && changedFiles.complete && changedFiles.files.length > 0;
-  if (listKnown) return filesSayContentOnly(changedFiles) && (!tierKnown || tierSaysContentOnly(workflow));
-  return tierSaysContentOnly(workflow);
+  return !listKnown || filesSayContentOnly(changedFiles);
 }
 
 /** What the proof table is told of a change: whether it is documents only and, with the host's list, which documents (a check must read one of them to prove the change's text). */

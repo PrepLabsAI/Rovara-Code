@@ -25,6 +25,9 @@ const runner = { id: "run", label: "Documented test command works", command: { c
 function planOf(overrides: Partial<PlanDocument>): PlanDocument {
   return { schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], claims: [], notChanging: [], risks: [], decisions: [], ...overrides };
 }
+/** The tier the code host's diff gives a README-only change (verifyPublishedChanges records it beside the list). */
+const DOCS_DIFF_FLOW = { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now } };
+const docsDiff = { flow: { tier: { kinds: ["docs"], source: "diff", level: "small" } } };
 function workflowWith(proposed: Array<{ id: string; label: string; command: unknown }>, statuses: Record<string, "PASS" | "FAILED"> = {}, extra: Record<string, unknown> = {}): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
   return WorkflowSnapshotSchema.parse({
@@ -32,7 +35,7 @@ function workflowWith(proposed: Array<{ id: string; label: string; command: unkn
     stage: "PULL_REQUEST", state: "READY", candidate: CODE,
     checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed },
     verification: { candidateDigest: CODE.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: proposed.map((item) => ({ checkId: item.id, status: statuses[item.id] ?? "PASS" })) },
-    reviews: [review("CRITIC"), review("SECURITY")], ...extra,
+    reviews: [review("CRITIC"), review("SECURITY")], flow: DOCS_DIFF_FLOW, ...extra,
   });
 }
 const readme = { files: [{ repository: "sample", path: "README.md", added: 5, removed: 0 }], complete: true };
@@ -100,10 +103,10 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
       claims: [{ id: "1", text: "README documents running checks", children: [{ id: "1.1", text: "The heading is added" }, { id: "1.2", text: "The command is documented" }] }],
       checks: { proposed: FULL_CHECKS.slice(0, 2), proves: { f1: ["1.1"], f2: ["1.2"] } },
     });
-    const table = buildProofTable({ plan, docsOnly: true, checkResults: [{ checkId: "f1", status: "PASS" }, { checkId: "f2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const table = buildProofTable({ plan, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }, { checkId: "f2", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(table.rows.map((row) => [row.claimId, row.result, row.basis])).toEqual([["1", "proven", "file_content"], ["1.1", "proven", "file_content"], ["1.2", "proven", "file_content"]]);
     // One child with no check: the parent is partly tested, never proven.
-    const partly = buildProofTable({ plan: { ...plan, checks: { proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } } }, docsOnly: true, checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const partly = buildProofTable({ plan: { ...plan, checks: { proposed: FULL_CHECKS.slice(0, 1), proves: { f1: ["1.1"] } } }, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "f1", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(partly.rows.map((row) => [row.claimId, row.result])).toEqual([["1", "partly_tested"], ["1.1", "proven"], ["1.2", "not_tested"]]);
   });
 
@@ -125,13 +128,13 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     expect(failed.table.rows[0]).toMatchObject({ result: "failed" });
     expect(failed.table.rows[0]!.basis).toBeUndefined();
     const behaviour = planOf({ claims: [{ id: "1", text: "The command works" }], checks: { proposed: [runner], proves: { run: ["1"] } } });
-    const table = buildProofTable({ plan: behaviour, docsOnly: true, checkResults: [{ checkId: "run", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const table = buildProofTable({ plan: behaviour, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "run", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(table.rows[0]).toMatchObject({ result: "passed" });
     // A reader that did not run leaves the requirement unproven.
-    const unrun = buildProofTable({ plan: QUICK_PLAN, docsOnly: true, checkResults: [{ checkId: "q1", status: "PASS", couldNotRun: true }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const unrun = buildProofTable({ plan: QUICK_PLAN, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "q1", status: "PASS", couldNotRun: true }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(unrun.rows[0]!.result).not.toBe("proven");
     // A check that reads files behind a Rovara-made mock is never proof.
-    const mocked = buildProofTable({ plan: QUICK_PLAN, docsOnly: true, checkResults: [{ checkId: "q1", status: "PASS" }], checkDependencies: new Map([["q1", [{ dependencyId: "svc", trust: "made_by_rovara" as const }]]]), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    const mocked = buildProofTable({ plan: QUICK_PLAN, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "q1", status: "PASS" }], checkDependencies: new Map([["q1", [{ dependencyId: "svc", trust: "made_by_rovara" as const }]]]), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
     expect(mocked.rows[0]!.result).not.toBe("proven");
   });
 
@@ -155,14 +158,14 @@ describe("provenRequirementCount", () => {
 describe("isContentOnlyChange", () => {
   const tier = (...kinds: string[]) => ({ flow: { tier: { kinds, source: "diff" } } });
   it("accepts documents by the host's complete list, or by a tier of docs and install_link; refuses anything else", () => {
-    expect(isContentOnlyChange({}, readme)).toBe(true);
+    expect(isContentOnlyChange(docsDiff, readme)).toBe(true);
+    expect(isContentOnlyChange({}, readme)).toBe(false);
     expect(isContentOnlyChange(tier("docs"))).toBe(true);
     expect(isContentOnlyChange(tier("docs", "install_link"))).toBe(true);
     expect(isContentOnlyChange(tier("docs", "install_link"), readme)).toBe(true);
     expect(isContentOnlyChange({})).toBe(false);
-    expect(isContentOnlyChange({}, { files: [], complete: true })).toBe(false);
-    expect(isContentOnlyChange({}, { ...readme, complete: false })).toBe(false);
-    expect(isContentOnlyChange({}, readmeAndCode)).toBe(false);
+    expect(isContentOnlyChange(docsDiff, { ...readme, complete: false })).toBe(true);
+    expect(isContentOnlyChange(docsDiff, readmeAndCode)).toBe(false);
     expect(isContentOnlyChange(tier("docs", "code_config"))).toBe(false);
     expect(isContentOnlyChange(tier("ci_file"))).toBe(false);
     // Each source can only lower it: a tier that names code is not overruled by a file list of documents, nor a file list with code by a docs tier.
@@ -170,7 +173,7 @@ describe("isContentOnlyChange", () => {
     expect(isContentOnlyChange(tier("docs"), readmeAndCode)).toBe(false);
     // Documents of a kind that can change behaviour are not documents here.
     for (const path of ["pyproject.toml", ".github/workflows/ci.yml", "CLAUDE.md", "AGENTS.md", "scripts/install.sh", "package.json"]) {
-      expect(isContentOnlyChange({}, { files: [{ repository: "sample", path }], complete: true }), path).toBe(false);
+      expect(isContentOnlyChange(docsDiff, { files: [{ repository: "sample", path }], complete: true }), path).toBe(false);
     }
   });
 });
@@ -183,7 +186,7 @@ describe("what cannot slip through as documents only (pre-review of #1870)", () 
     expect(isContentOnlyChange(tier("estimate", "small", "docs"))).toBe(false);
     expect(isContentOnlyChange(tier("estimate", "small", "docs"), readmeAndCode)).toBe(false);
     // The list alone carries a change whose snapshot holds only the forecast (and the forecast cannot overrule it).
-    expect(isContentOnlyChange(tier("estimate", "small", "code_config"), readme)).toBe(true);
+    expect(isContentOnlyChange(tier("estimate", "small", "code_config"), readme)).toBe(false);
     expect(isContentOnlyChange(tier("diff", "small", "docs"))).toBe(true);
     expect(isContentOnlyChange(tier("merge", "small", "docs"))).toBe(true);
     // A tier with no source at all is not one read from the diff.
@@ -199,17 +202,17 @@ describe("what cannot slip through as documents only (pre-review of #1870)", () 
   it("a list that long may have been cut by the kept-list limit: never read as whole", () => {
     const many = (count: number) => ({ files: Array.from({ length: count }, (_, index) => ({ repository: "sample", path: `docs/page-${String(index)}.md` })), complete: true });
     expect(CHANGED_FILES_LIST_MAX).toBe(VERIFIED_FILES_KEPT_MAX);
-    expect(isContentOnlyChange({}, many(CHANGED_FILES_LIST_MAX - 1))).toBe(true);
-    expect(isContentOnlyChange({}, many(CHANGED_FILES_LIST_MAX))).toBe(false);
+    expect(isContentOnlyChange(docsDiff, many(CHANGED_FILES_LIST_MAX - 1))).toBe(true);
+    expect(isContentOnlyChange(docsDiff, many(CHANGED_FILES_LIST_MAX))).toBe(false);
   });
 
   it("scripts, configuration, CI files, manifests, Dockerfiles, Makefiles and renames out of code are never documents", () => {
     const paths = ["docs/run.sh", "docs/a.js", "docs/Makefile", "docs/Dockerfile", "docs/package.json", "README", "README.md.sh", ".github/workflows/ci.yml", "docs/.github/workflows/x.md", "Makefile", "Dockerfile", "docs/conftest.py", "docs/a.mdx", "docs/skills/x.md", "docs/.husky/pre-commit.md", "docs/CLAUDE.md"];
-    for (const path of paths) expect(isContentOnlyChange({}, { files: [{ repository: "sample", path }], complete: true }), path).toBe(false);
-    expect(isContentOnlyChange({}, { files: [{ repository: "sample", path: "README.md", renamedFrom: "scripts/install.sh" }], complete: true })).toBe(false);
-    expect(isContentOnlyChange({}, { files: [{ repository: "sample", path: "docs/a.md", renamedFrom: "src/index.js" }], complete: true })).toBe(false);
+    for (const path of paths) expect(isContentOnlyChange(docsDiff, { files: [{ repository: "sample", path }], complete: true }), path).toBe(false);
+    expect(isContentOnlyChange(docsDiff, { files: [{ repository: "sample", path: "README.md", renamedFrom: "scripts/install.sh" }], complete: true })).toBe(false);
+    expect(isContentOnlyChange(docsDiff, { files: [{ repository: "sample", path: "docs/a.md", renamedFrom: "src/index.js" }], complete: true })).toBe(false);
     // One script among documents spoils the whole change.
-    expect(isContentOnlyChange({}, { files: [readme.files[0]!, { repository: "sample", path: "docs/build.sh" }], complete: true })).toBe(false);
+    expect(isContentOnlyChange(docsDiff, { files: [readme.files[0]!, { repository: "sample", path: "docs/build.sh" }], complete: true })).toBe(false);
   });
 
   it("a file-reading check proves the change's own text only when it reads a document the change changed", () => {
@@ -218,24 +221,24 @@ describe("what cannot slip through as documents only (pre-review of #1870)", () 
     // Reading source that the change did not touch says nothing about a behaviour claim.
     expect(table(["README.md"]).rows[0]).toMatchObject({ result: "passed" });
     expect(table(["README.md"]).rows[0]!.basis).toBeUndefined();
-    // The same check on the document it reads is the proof the rule allows; with no list (a change judged by its tier alone) every reader counts.
+    // The same check on the document it reads is the proof the rule allows; with no list (a change judged by its tier alone) no reader counts.
     const text = planOf({ claims: [{ id: "1", text: "README.md says it" }], checks: { proposed: [reads("auth", "README says it", "it", "README.md")], proves: { auth: ["1"] } } });
     expect(table(["README.md"], text).rows[0]).toMatchObject({ result: "proven", basis: "file_content" });
     expect(table(["packages/a/README.md"], text).rows[0]).toMatchObject({ result: "proven", basis: "file_content" });
     expect(table(["docs/other.md"], text).rows[0]).toMatchObject({ result: "passed" });
-    expect(table(undefined).rows[0]).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(table(undefined, text).rows[0]).toMatchObject({ result: "passed" });
     // Which arguments count as naming the document.
     expect(commandNamesDocument({ executable: "grep", args: ["-q", "x", "src/app.ts"] }, ["docs/x.md"])).toBe(false);
     expect(commandNamesDocument({ executable: "git", args: ["diff", "--quiet", "A", "HEAD", "--", ":(exclude)README.md"] }, ["README.md"])).toBe(false);
   });
 
-  it("the description and the evidence index agree for a task whose snapshot holds only a forecast and a list of documents, and with code in the list", () => {
+  it("the description and the evidence index agree (nothing proven by reading) for a task whose snapshot holds only a forecast, with or without a list", () => {
     const forecast = workflowWith(QUICK_CHECKS, {}, { flow: { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "estimate", reasons: [], at: now } } });
-    expect(proofLine(bodyOf(forecast, QUICK_PLAN, readme))).toContain("1 of 1 requirements proven.");
+    expect(proofLine(bodyOf(forecast, QUICK_PLAN, readme))).toContain("0 of 1 requirements proven.");
     expect(proofLine(bodyOf(forecast, QUICK_PLAN, undefined))).toContain("0 of 1 requirements proven.");
     expect(proofLine(bodyOf(forecast, QUICK_PLAN, readmeAndCode))).toContain("0 of 1 requirements proven.");
     const summary = (files: unknown) => requirementSummaryOf(proofParts(forecast, { plan: QUICK_PLAN, planOnly: true }, files as never));
-    expect(summary(readme)).toMatchObject({ total: 1, proven: 1 });
+    expect(summary(readme)).toMatchObject({ total: 1, proven: 0 });
     expect(summary(undefined)).toMatchObject({ total: 1, proven: 0 });
     expect(summary(readmeAndCode)).toMatchObject({ total: 1, proven: 0 });
   });
@@ -259,5 +262,30 @@ describe("the headline says whose checks passed, and the Check says it is still 
     const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0, warns: false, reasons: [], relaxed: false }, ci: "passing" });
     expect(done.status).toBe("completed");
     expect(done.text).not.toContain("Still running");
+  });
+});
+
+describe("final review of #1870: no proof by reading without the diff tier AND the host's list", () => {
+  const diffTier = (level: string, ...kinds: string[]) => ({ flow: { tier: { kinds, source: "diff", level } } });
+
+  it("a list of documents with no tier read from the diff is not documents only (a README.md that is a symlink is only seen by the diff tier)", () => {
+    expect(isContentOnlyChange({}, readme)).toBe(false);
+    expect(isContentOnlyChange({ flow: { tier: { kinds: ["code_config"], source: "estimate", level: "small" } } }, readme)).toBe(false);
+    expect(isContentOnlyChange(diffTier("risky", "docs"), readme)).toBe(false);
+    expect(isContentOnlyChange(diffTier("small", "docs"), readme)).toBe(true);
+    // The body says so too: a task with only a forecast and a list of documents proves nothing by reading.
+    const forecast = workflowWith(QUICK_CHECKS, {}, { flow: { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "estimate", reasons: [], at: now } } });
+    expect(proofLine(bodyOf(forecast, QUICK_PLAN, readme))).toContain("0 of 1 requirements proven.");
+  });
+
+  it("a docs tier with no host list never proves by reading, so the task page (list unread) can never count more than the body (list read)", () => {
+    const docs = workflowWith(QUICK_CHECKS, {}, { flow: { rulesVersion: 1, tier: { level: "small", kinds: ["docs"], source: "diff", reasons: [], at: now } } });
+    expect(requirementSummaryOf(proofParts(docs, { plan: QUICK_PLAN, planOnly: true }, undefined))).toMatchObject({ total: 1, proven: 0 });
+    expect(requirementSummaryOf(proofParts(docs, { plan: QUICK_PLAN, planOnly: true }, readme))).toMatchObject({ total: 1, proven: 1 });
+    // A reader of a file the change did not touch proves nothing even when the change is judged by its tier alone.
+    const behaviour = planOf({ claims: [{ id: "1", text: "Login rejects a wrong password" }], checks: { proposed: [reads("auth", "auth source mentions rejection", "reject", "src/auth.ts")], proves: { auth: ["1"] } } });
+    const table = buildProofTable({ plan: behaviour, docsOnly: true, changedDocuments: ["README.md"], checkResults: [{ checkId: "auth", status: "PASS" }], scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest });
+    expect(table.rows[0]).toMatchObject({ result: "passed" });
+    expect(table.rows[0]!.basis).toBeUndefined();
   });
 });

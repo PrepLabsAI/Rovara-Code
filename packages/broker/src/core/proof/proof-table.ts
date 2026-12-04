@@ -92,7 +92,7 @@ export interface ProofTableInput {
   docsOnly?: boolean | undefined;
   /**
    * With `docsOnly`: the documents the change changed (the host's complete list). A check proves a requirement about the change's text only if it reads one of them; a check that reads other files says nothing about the
-   * change, and never makes a requirement "proven by reading the file". Absent (the change was judged by its tier alone, no list): every file-reading check counts.
+   * change, and never makes a requirement "proven by reading the file". Absent (the change was judged by its tier alone, no list): no check proves by reading (the strict rule).
    */
   changedDocuments?: readonly string[] | undefined;
   /** The plan's proposed checks the task's owner removed from the task (the checks it no longer runs): listed as removed, not as checks that could not run. */
@@ -285,6 +285,9 @@ function evidenceProves(contentOnly: boolean, evidence: readonly ProofEvidence[]
   return readsOnly || (childResults.length > 0 && childResults.every((entry) => entry.result === "proven"));
 }
 
+/** A check that only reads files and names one of the changed documents (none when the documents are unknown). */
+const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[0], documents: readonly string[]): boolean => documents.length > 0 && isStaticReaderCommand(command) && commandNamesDocument(command, documents);
+
 /** The row's `basis`: only a row proven by reading alone, with no test that fails on the original code behind it. */
 const fileBasisOf = (result: ProofResult, byReading: boolean, hasTestProof: boolean): Pick<ProofRow, "basis"> => (result === "proven" && byReading && !hasTestProof ? { basis: "file_content" } : {});
 
@@ -315,9 +318,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const titleOfScenario = (scenarioId: string) => rowOfScenario.get(scenarioId)?.title ?? scenarioId.replace(/[-_]+/gu, " ");
 
   const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
-  // The plan's checks that only read files (`grep`, `cat`, `test`): the evidence a change with no runtime behaviour is proven by. A check the plan does not list (no command known) is never taken for a reader.
-  const documents = input.changedDocuments;
-  const readers = new Set(proposed.filter((check) => isStaticReaderCommand(check.command) && (documents === undefined || commandNamesDocument(check.command, documents))).map((check) => check.id));
+  // The plan's checks that only read files (`grep`, `cat`, `test`) a changed document: the evidence a change with no runtime behaviour is proven by. A check the plan does not list (no command known) is never taken for a reader, and
+  // without the host's list of changed documents none is (a check could be reading a file the change never touched).
+  const readers = new Set(proposed.filter((check) => readsChangedDocument(check.command, input.changedDocuments ?? [])).map((check) => check.id));
   const contentOnly = input.docsOnly === true;
   const dropped = new Set(input.droppedCheckIds);
   const rows: ProofRow[] = [];
