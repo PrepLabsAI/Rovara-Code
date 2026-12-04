@@ -318,7 +318,9 @@ describe("a review nobody decided, thirty days after it was parked", () => {
     const workspaceBefore = (await readWorkspace(w.h.deps, w.workspaceId))!;
     const machineId = workspaceBefore.machine?.machineId;
     expect(machineId).toBeDefined();
-    expect(await w.h.store.get(chargeMarkerKey(before.charge, w.taskId))).toBeDefined();
+    // The review waits on a person, so the task's open-task place was given back when it began to wait (parked); the close below must not give it back a second time.
+    expect(await w.h.store.get(chargeMarkerKey(before.charge, w.taskId))).toBeUndefined();
+    expect(before.placeParkedAt).toBeDefined();
     w.h.clock.advance(8 * DAY);
     expect(await sweep(w)).toMatchObject({ parked: 1 });
     w.h.clock.advance(31 * DAY);
@@ -327,8 +329,9 @@ describe("a review nobody decided, thirty days after it was parked", () => {
     expect(task.workflow).toMatchObject({ stage: "CLOSED", state: "COMPLETE" });
     // The task itself: closed, and its active-task slot given back (the marker of the charge is gone, the release is recorded).
     expect(task.closedAt).toBeDefined();
-    expect(task.releasedAt).toBeDefined();
+    expect(task.releasedAt ?? task.placeParkedAt).toBeDefined();
     expect(await w.h.store.get(chargeMarkerKey(before.charge, w.taskId))).toBeUndefined();
+    expect((await w.h.store.get(before.charge.member))?.["count"], "the place is given back once, never twice").toBe(0);
     // Its workspace is closed under a new fence, and no operation is active; its pointer is cancelled and its index row says closed.
     const workspace = (await readWorkspace(w.h.deps, w.workspaceId))!;
     expect(workspace).toMatchObject({ status: "CLOSED", activeOperationId: null });
