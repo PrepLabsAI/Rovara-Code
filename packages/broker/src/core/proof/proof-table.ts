@@ -9,6 +9,7 @@
 import { AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
 import { isStaticReaderCommand, planQualityFindings } from "../../developer/plan-quality.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
+import { commandNamesDocument } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
 import { inertLine } from "./inert-text.js";
 
@@ -89,6 +90,11 @@ export interface ProofTableInput {
    * original code shows it proven). Absent or false: the strict rule for every requirement.
    */
   docsOnly?: boolean | undefined;
+  /**
+   * With `docsOnly`: the documents the change changed (the host's complete list). A check proves a requirement about the change's text only if it reads one of them; a check that reads other files says nothing about the
+   * change, and never makes a requirement "proven by reading the file". Absent (the change was judged by its tier alone, no list): every file-reading check counts.
+   */
+  changedDocuments?: readonly string[] | undefined;
   /** The plan's proposed checks the task's owner removed from the task (the checks it no longer runs): listed as removed, not as checks that could not run. */
   droppedCheckIds?: readonly string[] | undefined;
   checkResults: readonly ProofCheckResult[];
@@ -310,7 +316,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
 
   const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
   // The plan's checks that only read files (`grep`, `cat`, `test`): the evidence a change with no runtime behaviour is proven by. A check the plan does not list (no command known) is never taken for a reader.
-  const readers = new Set(proposed.filter((check) => isStaticReaderCommand(check.command)).map((check) => check.id));
+  const documents = input.changedDocuments;
+  const readers = new Set(proposed.filter((check) => isStaticReaderCommand(check.command) && (documents === undefined || commandNamesDocument(check.command, documents))).map((check) => check.id));
   const contentOnly = input.docsOnly === true;
   const dropped = new Set(input.droppedCheckIds);
   const rows: ProofRow[] = [];

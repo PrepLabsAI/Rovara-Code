@@ -198,9 +198,10 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   if (!written.applied) return "unavailable";
   const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt: iso(deps), files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never };
   await deps.store.put({ item: verifiedRow });
-  // The description says what changed, read from the host. A description a person edited is left as they left it.
+  // The description says what changed, read from the host, with the tier just recorded for it (G1204-100: the old snapshot holds only the forecast, which the proof table never reads, so a documents-only change would be judged
+  // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
-  const { failed } = await updateDescriptions(deps, task, { workflow: judged.risk === undefined ? workflow : { ...workflow, risk: judged.risk }, inputs, hosts, read, location, beforeRequest });
+  const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return "verified";
 }
