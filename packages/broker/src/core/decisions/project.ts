@@ -565,6 +565,14 @@ function completeFixSetupTests(item: Extract<DecisionItem, { kind: "fix_setup" }
     && item.eligibleTests.every((test) => isValidTestId(test.name) && /^[A-Za-z0-9_.:-]{1,64}$/u.test(test.checkId));
 }
 
+/** Why a card with no particular risk reason still needs a person: what approving unlocks, in plain words (never "a kind of decision that always gets a look"). A kind with no words of its own gets the general sentence. */
+const ALWAYS_LOOK_WORDS: Partial<Record<DecisionKind, string>> = {
+  approve_requirements: "Requirements always need a person's approval before the design and the coding plan are written.",
+  approve_design: "Designs always need a person's approval before the coding plan is written.",
+  approve_plan: "A coding plan always needs a person's approval before Rovara writes any code.",
+};
+export const alwaysLookWords = (kind: DecisionKind): string => ALWAYS_LOOK_WORDS[kind] ?? "A person always looks at this kind of card; Rovara does not decide it on its own.";
+
 /**
  * The evidence a medium card makes the person open: names, which the front does not carry. From the item's own `details`, the files a plan or design changes and the reasons behind a merge's
  * risk, then the card's risk reasons. A card with none of these gets one line saying why it needs a look, so the panel is never empty.
@@ -582,7 +590,7 @@ export function detailsOfItem(item: DecisionItem, card: DecisionCard, tab?: Deci
     if (item.review.disagreements.length > 0) groups.push({ title: "Disagreements", lines: listed(item.review.disagreements.map((finding) => `${finding.section}: ${finding.text}`)) });
   }
   for (const group of item.details ?? []) groups.push({ title: plainLine(group.title, 60), lines: listed(group.lines) });
-  const reasons = card.riskReasons.length > 0 ? listed(card.riskReasons) : ["It is a kind of decision that always gets a look first."];
+  const reasons = card.riskReasons.length > 0 ? listed(card.riskReasons) : [alwaysLookWords(item.kind)];
   groups.push({ title: "Why this needs a look", lines: [...reasons, ...(card.planPoints ?? []).map(planCheckPointLine)] });
   return groups.filter((group) => group.lines.length > 0 && group.title !== "").slice(0, 8).map((group) => ({ ...(tab === undefined ? {} : { tab }), title: group.title, lines: group.lines }));
 }
