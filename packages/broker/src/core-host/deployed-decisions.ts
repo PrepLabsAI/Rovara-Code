@@ -57,6 +57,8 @@ import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../developer/plan-self-check.js";
 import { standingBlockingPoints } from "../rovara-code/critique-lines.js";
 import { planCheckPointsOf } from "../core/decisions/plan-points.js";
+import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
+import { rememberUnlessFailed } from "../core/request-memo.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
@@ -159,6 +161,19 @@ export async function liveGrant(people: DeployedPeople, personId: string, projec
   }
 }
 
+/**
+ * The company's people for ONE listing: a person's membership once, and their grant on a project once per project, however many cards ask at the same time. Build one per listing and drop it with the listing;
+ * the keys name the person (and project), a read that failed is not kept, and nothing is answered from an earlier request.
+ */
+function requestPeople(people: DeployedPeople): DeployedPeople {
+  const memberships = new Map<string, Promise<{ companyId: OrgId; role: OrgRole } | undefined>>();
+  const grants = new Map<string, Promise<"developer" | "administrator" | undefined>>();
+  return {
+    membershipOf: (personId) => rememberUnlessFailed(memberships, personId, () => people.membershipOf(personId)),
+    projectGrantRole: (personId, project) => rememberUnlessFailed(grants, JSON.stringify([personId, project]), () => people.projectGrantRole(personId, project)),
+  };
+}
+
 // ---- session levels
 
 /** The company role a session level reads: the membership role as it is (owner, admin, member). An auditor role is not a membership role on the broker, so none is given. */
@@ -222,7 +237,6 @@ const APPROVAL_KIND_OF: Readonly<Partial<Record<string, "plan" | "requirements" 
 /** Most task index rows one listing reads (five pages of a hundred, as the laptop's pending list), and how many tasks it reads at once. */
 export const DECISION_SOURCE_TASKS_MAX = 500;
 const DECISION_SOURCE_PAGE = 100;
-const DECISION_SOURCE_PARALLEL = 20;
 
 /** The caller the card routes pass, checked again here: of this company, the session id of the person the sign-in vouched for. Undefined: not a caller we act for. */
 function personOfCaller(companyId: OrgId, caller: DeployedDecisionCaller): string | undefined {
@@ -256,7 +270,9 @@ async function ownerActingFor(deps: TaskFlowDeps, principal: Principal, task: { 
     if (acting === undefined) return undefined;
     const own = taskOwnerKey(principal.personId, task.taskId);
     return acting.authority === undefined ? (acting.actorId === task.ownerKey && own === task.ownerKey ? acting : undefined) : (acting.actorId === own ? acting : undefined);
-  } catch {
+  } catch (error) {
+    // The read budget running out says nothing about whether the person owns the task: it goes up (the listing fails and is asked again), never a card quietly left out.
+    if (isListReadBudget(error)) throw error;
     return undefined;
   }
 }
@@ -325,9 +341,9 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const log = (entry: Record<string, unknown>): void => { try { options.log?.(entry); } catch { /* a log never changes an answer */ } };
 
   const ownerActingOf = (principal: Principal, task: { taskId: string; developerId: string; project: string; ownerKey: string }) => ownerActingFor(deps, principal, task);
-  const isOwner = async (principal: Principal, task: TaskRecord): Promise<boolean> => (deps.access.ownerActing === undefined
+  const isOwner = async (principal: Principal, task: TaskRecord, flow: TaskFlowDeps = deps): Promise<boolean> => (flow.access.ownerActing === undefined
     ? task.developerId === principal.personId
-    : (await ownerActingOf(principal, { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey })) !== undefined);
+    : (await ownerActingFor(flow, principal, { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey })) !== undefined);
 
   // The approval gate over the company's approvers point (with the policy hook's wrapper the registry was sealed with). The task's own person is the only decider of its documents.
   const decisionOptions: DecisionServiceOptions = {
@@ -360,7 +376,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   };
 
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
-  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }): Promise<DecisionItem | undefined> => {
+  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people): Promise<DecisionItem | undefined> => {
     const waiting = waitingDocument(task);
     if (waiting === undefined) return undefined;
     const { workflow, artifact, type } = waiting;
@@ -381,7 +397,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
       // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.
       const mayFile = await deps.access.canAct(viewer.principal, task).catch(() => false);
-      const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: await liveGrant(people, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)) });
+      const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: await liveGrant(live, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)) });
       const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
       // A plan whose up-to figure is above $25 is approved only by a company owner or admin; the card says so, and for anyone else carries no Approve (the decision refuses them in words anyway).
       return {
@@ -404,62 +420,69 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const sources: DecisionSources<DeployedDecisionCaller> = {
     async list(caller, wantedLater) {
       const personId = personOfCaller(companyId, caller);
-      const memberRole = personId === undefined ? undefined : await liveMemberRole(people, companyId, personId);
+      // One listing's reads of the company's people: the person's membership once and their grant once per project, however many cards ask together (`requestPeople`).
+      const live = requestPeople(people);
+      const memberRole = personId === undefined ? undefined : await liveMemberRole(live, companyId, personId);
       if (personId === undefined || memberRole === undefined) return [];
       const viewer = { principal: caller.principal, role: memberRole };
-      const grants = new Map<string, Promise<boolean>>();
-      const granted = (project: string): Promise<boolean> => {
-        let found = grants.get(project);
-        if (found === undefined) { found = liveGrant(people, personId, project).then((role) => role !== undefined); grants.set(project, found); }
-        return found;
-      };
+      // The owner rule for this listing: the person's membership and project grants are read once for all the tasks asked (`TaskAccess.forRequest`); each task still has its own owner check.
+      const asked: TaskFlowDeps = deps.access.forRequest === undefined ? deps : { ...deps, access: deps.access.forRequest() };
+      const granted = async (project: string): Promise<boolean> => (await liveGrant(live, personId, project)) !== undefined;
       const items: DecisionItem[] = [];
       const seen = new Set<string>();
       /** One task's card, if the task waits on the person's decision now: this company's, waiting, with the grant, and the person an owner of it (read live). */
       const cardOf = async (taskId: string): Promise<DecisionItem | undefined> => {
         const task = await readTask(deps, taskId);
-        if (task === undefined || task.companyId !== companyId || !(await granted(task.project)) || !(await isOwner(caller.principal, task))) return undefined;
+        if (task === undefined || task.companyId !== companyId || !(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
         if (waitsForPlanningMore(task)) return await planningCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
         if (waitingDocument(task) === undefined) return undefined;
-        return await itemOf(task, viewer);
+        return await itemOf(task, viewer, live);
       };
-      let cursor: string | undefined;
-      let read = 0;
-      let calls = 0;
-      do {
-        calls += 1;
-        const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(DECISION_SOURCE_PAGE, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
-        read += page.tasks.length;
-        for (let start = 0; start < page.tasks.length; start += DECISION_SOURCE_PARALLEL) {
-          const drawn = await Promise.all(page.tasks.slice(start, start + DECISION_SOURCE_PARALLEL).map(async (row) => {
-            if (seen.has(row.taskId)) return undefined;
-            seen.add(row.taskId);
-            return await cardOf(row.taskId);
-          }));
-          for (const item of drawn) if (item !== undefined) items.push(item);
-        }
-        cursor = page.cursor;
-      // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
-      } while (cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / DECISION_SOURCE_PAGE);
-      // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
-      if (options.involvedTaskIds !== undefined) {
-        let involved: readonly string[];
-        try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
-        const ids = (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id) && !seen.has(id)).slice(0, INVOLVED_TASKS_MAX);
-        for (let start = 0; start < ids.length; start += DECISION_SOURCE_PARALLEL) {
-          const drawn = await Promise.all(ids.slice(start, start + DECISION_SOURCE_PARALLEL).map(async (id) => { seen.add(id); return await cardOf(id); }));
-          for (const item of drawn) if (item !== undefined) items.push(item);
-        }
-      }
-      // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
-      if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
-      // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects.
-      items.push(...await setupAskItems({
+      // The cards of some tasks, read a few at a time (the very first one alone) and kept in the order the tasks came: a read that failed (the read budget running out too) fails the listing, never a card quietly left out.
+      let drawn = 0;
+      const drawCards = (taskIds: readonly string[]): Promise<void> => readRowsInOrder(
+        taskIds, { alone: () => drawn === 0, room: () => Number.POSITIVE_INFINITY }, cardOf,
+        (_taskId, outcome) => {
+          if (outcome.status === "rejected") throw outcome.reason;
+          drawn += 1;
+          if (outcome.value !== undefined) items.push(outcome.value);
+        },
+      );
+      // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects. It reads nothing the
+      // cards read, so it runs beside them.
+      const setupAsks = setupAskItems({
         store: deps.store, projects: deps.projects, log, wantedLater,
         mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save")
-          || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(people, personId, project).catch(() => undefined) }),
-      }, companyId));
+          || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(live, personId, project).catch(() => undefined) }),
+      }, companyId);
+      /** The ids not drawn yet, each marked drawn (a task listed twice is judged once). */
+      const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
+      const cards = async (): Promise<void> => {
+        let cursor: string | undefined;
+        let read = 0;
+        let calls = 0;
+        do {
+          calls += 1;
+          const page = await listTasks(deps, { principal: caller.principal }, { limit: Math.min(DECISION_SOURCE_PAGE, DECISION_SOURCE_TASKS_MAX - read), ...(cursor === undefined ? {} : { cursor }) });
+          read += page.tasks.length;
+          await drawCards(unseen(page.tasks.map((row) => row.taskId)));
+          cursor = page.cursor;
+        // Bounded by rows AND by index reads: pages of another company's rows (read and dropped by listTasks) never walk the whole index.
+        } while (cursor !== undefined && read < DECISION_SOURCE_TASKS_MAX && calls < DECISION_SOURCE_TASKS_MAX / DECISION_SOURCE_PAGE);
+        // The tasks the person was added to (the involved rows): ids only, each judged like the rest.
+        if (options.involvedTaskIds !== undefined) {
+          let involved: readonly string[];
+          try { involved = await options.involvedTaskIds(caller); } catch { involved = []; }
+          const ids = (Array.isArray(involved) ? involved : []).filter((id): id is string => typeof id === "string" && TASK_ID.test(id) && !seen.has(id)).slice(0, INVOLVED_TASKS_MAX);
+          await drawCards(unseen(ids));
+        }
+        // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
+        if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
+      };
+      // If the cards fail the setup asks are not waited for; their own failures are already answered inside (they list none and log).
+      const [, asks] = await Promise.all([cards(), setupAsks]);
+      items.push(...asks);
       items.push(...await knownFailing.items(companyId, caller.principal));
       return items;
     },

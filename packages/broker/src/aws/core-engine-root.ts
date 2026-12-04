@@ -1,4 +1,5 @@
 import { readingMembership } from "../core/membership-read.js";
+import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
 import type { E2ESourceSnapshot } from "@agentx/contracts";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
@@ -609,6 +610,16 @@ export function hostedTaskAccess(inputs: {
   return {
     // The hotfix's re-check (the stored person holds a task only while the grant is held, as a People entry does) makes `resolve` prove it for every admission: canAct, canRead and ownerActing.
     provesProjectGrant: true,
+    // A listing that asks this rule for many tasks of one person shares the membership and grant reads (per person, and per person and project), for that listing only.
+    forRequest() {
+      const memberships = new Map<string, Promise<{ companyId: OrgId; role: OrgRole } | undefined>>();
+      const grants = new Map<string, Promise<boolean>>();
+      return hostedTaskAccess({
+        ...inputs,
+        membershipOf: (personId) => rememberUnlessFailed(memberships, personId, () => inputs.membershipOf(personId)),
+        projectGrant: (personId, project, checkedCompany) => rememberUnlessFailed(grants, JSON.stringify([personId, project, checkedCompany]), () => inputs.projectGrant(personId, project, checkedCompany)),
+      });
+    },
     async checkStart(principal, project, purpose, origin) {
       // A system owner (by its id shape or its provider) is decided by the system rule alone: it is never a member and never falls through to the member rules.
       if (isSystemPrincipal(principal)) return systemStartVerdict({ companyId: inputs.companyId, systemRunsOn: await settledOn(inputs.systemRunsOn) }, principal, project, purpose, origin).allowed ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SYSTEM_OWNER_NOT_ALLOWED };

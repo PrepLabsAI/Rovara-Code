@@ -8,7 +8,8 @@ import { listInbox, markInboxRead } from "../core/notify/inbox.js";
 import { writeNotifyPrefs } from "../core/notify/prefs.js";
 import { verifyUnsubscribeToken } from "../core/notify/unsubscribe-token.js";
 import { listProjectNotices, type ProjectNoticeDeps } from "../core/notify/project-notices.js";
-import { createSessionAccess, type SessionMembers } from "../core/sessions/access.js";
+import { createSessionAccess, requestMembers, type SessionMembers } from "../core/sessions/access.js";
+import { isListReadBudget } from "../core/ordered-reads.js";
 import { sessionOpenPath } from "../core/decisions/open-path.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import type { TaskCaller } from "../core/task-flow/deps.js";
@@ -40,7 +41,6 @@ export interface InboxRoutesDeps {
 
 export function createInboxRoutes(deps: InboxRoutesDeps): (request: BrokerRequest, caller: TaskCaller) => Promise<BrokerResponse | undefined> {
   const now = deps.now ?? (() => Date.now());
-  const access = createSessionAccess({ store: deps.store, members: deps.members });
   return async (request, caller) => {
     const url = new URL(request.path, "http://core");
     if (!INBOX_PATH.test(url.pathname)) return undefined;
@@ -78,10 +78,13 @@ export function createInboxRoutes(deps: InboxRoutesDeps): (request: BrokerReques
     const cursor = url.searchParams.get("cursor") ?? undefined;
     if (cursor !== undefined && cursor.length > CURSOR_MAX) throw agentXError("CONFIG_INVALID", INBOX_BAD_REQUEST);
     const limit = limitText === null ? undefined : /^[0-9]{1,3}$/u.test(limitText) ? Number(limitText) : Number.NaN;
+    // The rows of one page are checked together, so the person's company role and project grants are read once for the request (`requestMembers`), never kept past it; each row still has its own access check.
+    const access = createSessionAccess({ store: deps.store, members: requestMembers(deps.members) });
     const page = await listInbox({
       store: deps.store, now,
       link: (sessionId) => `${deps.origin()}${sessionOpenPath(sessionId)}`,
-      access: async (session) => { try { const found = await access.of(caller.principal, session, { readOnlyPath: true }); return { owner: found.owner }; } catch { return undefined; } },
+      // A person with no access to a session reads as nothing; the read budget running out says nothing about the person, so it goes up and the page ends before the row.
+      access: async (session) => { try { const found = await access.of(caller.principal, session, { readOnlyPath: true }); return { owner: found.owner }; } catch (error) { if (isListReadBudget(error)) throw error; return undefined; } },
     }, who, { limit, cursor });
     return json(200, page);
   };
