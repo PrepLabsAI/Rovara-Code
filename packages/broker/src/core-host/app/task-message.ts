@@ -212,6 +212,18 @@ const DELIVERED: ReadonlySet<string> = new Set(["steered", "held"]);
  * the next step reads it. Never throws: a message that cannot go live is read by the next step.
  */
 async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messageId: string, text: string, receivedAt: string): Promise<PostTaskMessageResult> {
+  const seenAt = await deliverLive(flow, input, messageId, text, receivedAt);
+  // The chat that sent it hears "Seen" now (a step that reads it later tells it too, once: the receipt is claimed per message). A receipt that fails changes nothing: the message stays seen.
+  if (seenAt !== undefined) await flow.onNotesSeen?.(input.taskId, [{ messageId, channel: input.channel, ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }) }]).catch(() => undefined);
+  const message: TaskMessageView = {
+    messageId, source: input.channel, author: { developerId: input.person.developerId, name: plainName(input.person.name) ?? "A teammate" }, text: redactText(text), at: receivedAt,
+    state: seenAt === undefined ? "sent" : "seen", ...(seenAt === undefined ? {} : { seenAt }),
+  };
+  return { outcome: "saved", message, repeated: false, live: seenAt !== undefined };
+}
+
+/** The claimed live delivery: the time the running step took the message, or undefined when it did not (the claim is then given back). Never throws. */
+async function deliverLive(flow: TaskFlowDeps, input: PostTaskMessageInput, messageId: string, text: string, receivedAt: string): Promise<string | undefined> {
   let seenAt: string | undefined;
   let claim: string | undefined;
   try {
@@ -227,11 +239,5 @@ async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messa
     if (claim !== undefined) await endLiveClaim(flow.store, input.taskId, messageId, claim).catch(() => false);
     seenAt = undefined;
   }
-  // The chat that sent it hears "Seen" now (a step that reads it later tells it too, once: the receipt is claimed per message). A receipt that fails changes nothing: the message stays seen.
-  if (seenAt !== undefined) await flow.onNotesSeen?.(input.taskId, [{ messageId, channel: input.channel, ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }) }]).catch(() => undefined);
-  const message: TaskMessageView = {
-    messageId, source: input.channel, author: { developerId: input.person.developerId, name: plainName(input.person.name) ?? "A teammate" }, text: redactText(text), at: receivedAt,
-    state: seenAt === undefined ? "sent" : "seen", ...(seenAt === undefined ? {} : { seenAt }),
-  };
-  return { outcome: "saved", message, repeated: false, live: seenAt !== undefined };
+  return seenAt;
 }

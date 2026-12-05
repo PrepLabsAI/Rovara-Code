@@ -19,6 +19,7 @@ import { RecordingStore } from "../support/intake-world.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
 import { handleLinearAppWebhook } from "../../packages/broker/src/aws/linear-app-webhook.js";
+import { STOP_NOT_YOURS } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { AGENT_ALREADY, AGENT_COULD_NOT, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
 import { linearActOf } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { INTAKE_WAIT_REASON_WORDS } from "@agentx/contracts";
@@ -802,6 +803,14 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
       ["response", AGENT_PROMPT_NOT_LINKED], ["response", TASK_MESSAGE_WORDS.notYours], ["response", AGENT_PROMPT_NO_TASK], ["response", TASK_MESSAGE_WORDS.closed],
     ]);
     expect(String(said(w)[0]![1])).toContain(`${AGENT_LINK_ACCOUNT} https://app.rovara.example/app/account`);
+  });
+
+  it("S-8d2 prompted: a stop by someone who may not stop the task is told the Stop's own words, not the message's", async () => {
+    const w = await world();
+    recorded(w, ID2, { signal: "stop", body: "" });
+    w.intake.promptAnswer.next = { outcome: "not_yours" };
+    await w.appHook(prompted(ID2, { signal: undefined }));
+    expect(said(w)).toEqual([["response", STOP_NOT_YOURS]]);
   });
 
   it("S-8e prompted: a prompt Linear does not show as a person's prompt in this app's session (another app's session, the app's own activity, another session) is nobody's message", async () => {

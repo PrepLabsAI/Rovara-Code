@@ -25,6 +25,7 @@ import { ingestIntake, type IntakeActor, type IntakeCandidate, type IntakePorts 
 import { ROVARA_TRIGGER_LABEL, admitTrackerStart } from "../core/intake/trigger.js";
 import type { TicketPromptInput, TicketPromptOutcome } from "../core-host/ticket-messages.js";
 import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
+import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
 import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
 import { linearTracker, type LinearTrackerAccess } from "../plugins/tracker/linear/index.js";
 import type { LinearProjectEvent } from "./linear-app-webhook.js";
@@ -232,14 +233,15 @@ function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "resp
 }
 
 /** What a prompt that was not delivered says to the session, in Code's own plain words (never the message). `undefined`: nothing to say. */
-function promptWords(outcome: TicketPromptOutcome, links: AgentLinks | undefined): string | undefined {
+function promptWords(outcome: TicketPromptOutcome, links: AgentLinks | undefined, stop: boolean): string | undefined {
   switch (outcome.outcome) {
     case "saved": case "repeated": return AGENT_PROMPT_HAVE;
     case "stopped": return AGENT_PROMPT_STOPPED;
     case "nothing_running": return AGENT_PROMPT_NOTHING_RUNNING;
     case "no_task": return AGENT_PROMPT_NO_TASK;
     case "not_linked": return withLink(AGENT_PROMPT_NOT_LINKED, AGENT_LINK_ACCOUNT, links?.account);
-    case "not_yours": return TASK_MESSAGE_WORDS.notYours;
+    // A stop is the Stop's own rule and words (the task's owner or an admin); a message is the owner's alone.
+    case "not_yours": return stop ? STOP_NOT_YOURS : TASK_MESSAGE_WORDS.notYours;
     case "refused": return outcome.words;
   }
 }
@@ -277,7 +279,7 @@ async function deliverPrompted(wiring: LinearAppIntakeWiring, ids: Ids, heard: {
     return;
   }
   wiring.log({ event: "linear.prompt_delivered", ...ids, outcome: outcome.outcome, stop: prompt.stop });
-  const words = promptWords(outcome, agentLinksOf(await wiring.app().catch(() => undefined)));
+  const words = promptWords(outcome, agentLinksOf(await wiring.app().catch(() => undefined)), prompt.stop);
   // A message that was taken says so as progress (the session stays open); everything else ends the turn with its words.
   if (words !== undefined) await say1(outcome.outcome === "saved" || outcome.outcome === "repeated" ? "thought" : "response", words);
 }

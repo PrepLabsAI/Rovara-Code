@@ -323,8 +323,8 @@ describe("a ticket's agent session prompt (Linear): the same store, the same rul
   const ACCOUNTS: Record<string, string> = { "linear-owner": OWNER_ID, "linear-coowner": COOWNER_ID, "linear-reader": READER_ID };
 
   /** The running task, with its session bound to a ticket, and Linear accounts linked to the owner, the People co-owner and the reader (nobody else is linked). */
-  async function ticketTask() {
-    const t = await running();
+  async function ticketTask(options: Parameters<typeof running>[0] = {}) {
+    const t = await running(options);
     const sessionId = taskSessionId(t.task.taskId);
     const now = new Date(t.world.clock.now).toISOString();
     const written = await t.world.store.transact(createTaskSessionItems({
@@ -400,6 +400,25 @@ describe("a ticket's agent session prompt (Linear): the same store, the same rul
     const keys = await t.keys();
     expect(await prompt("linear-owner", "activity-9", "", { stop: true })).toEqual({ outcome: "stopped" });
     expect(await t.keys()).toEqual(keys);
+  });
+
+  it("an erased person whose Linear link still resolves is refused on the company's live rule: no message, no Stop, nothing written", async () => {
+    const erased = new Set<string>();
+    const { t, prompt } = await ticketTask({
+      access: (world) => hostedTaskAccess({
+        companyId: FAKE_COMPANY, projectGrant: async () => true, storage: async () => world.store,
+        membershipOf: async (personId) => (erased.has(personId) ? undefined : { companyId: FAKE_COMPANY, role: "member" }),
+      }),
+    });
+    expect(await prompt("linear-owner", "activity-e1")).toEqual({ outcome: "saved" });
+    erased.add(OWNER_ID);
+    const before = await t.keys();
+    t.world.machines.answered.length = 0;
+    expect(await prompt("linear-owner", "activity-e2")).toEqual({ outcome: "not_yours" });
+    expect(await prompt("linear-owner", "activity-e3", "", { stop: true })).toEqual({ outcome: "not_yours" });
+    expect(await t.keys()).toEqual(before);
+    expect(t.world.machines.answered).toHaveLength(0);
+    expect(await t.operationStatus()).toBe("RUNNING");
   });
 
   it("a message never decides an approval or starts a run: only its note, count and token are written", async () => {
