@@ -441,6 +441,8 @@ function cutBeforeAnswerOf(reason: string, viaProxy: boolean, status: number | u
  * TCP and TLS handshake, before any request is written). A reset, a closed socket, a headers or body timeout, `ETIMEDOUT` (also a live connection's), a TLS error and an unknown error are NOT here: the request may have been sent.
  */
 const CONNECTION_NEVER_MADE_CODES: ReadonlySet<string> = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+/** The system calls that can only fail before a connection exists (Node sets `syscall` on the error: `connect`, or `getaddrinfo` for DNS). */
+const NEVER_MADE_SYSCALLS: ReadonlySet<string> = new Set(["connect", "getaddrinfo"]);
 /**
  * Whether a fetch error proves the connection was never made (see CONNECTION_NEVER_MADE_CODES), read from its `code`, then its `cause` chain (Node's `fetch failed` carries the system error as `cause`). A set of attempts (an
  * `AggregateError`, from trying several addresses) counts only when EVERY attempt is such an error. It fails closed: no code, an unknown code or a chain too deep to read is false.
@@ -449,7 +451,11 @@ function connectionNeverMade(error: unknown, depth = 0): boolean {
   if (depth > 4 || error === null || typeof error !== "object") return false;
   const { errors, code, cause } = error as { errors?: unknown; code?: unknown; cause?: unknown };
   if (Array.isArray(errors)) return errors.length > 0 && errors.every((one) => connectionNeverMade(one, depth + 1));
-  if (typeof code === "string") return CONNECTION_NEVER_MADE_CODES.has(code);
+  if (typeof code === "string") {
+    if (!CONNECTION_NEVER_MADE_CODES.has(code)) return false;
+    // A system error counts only when it came from `connect()` or the name lookup: `EHOSTUNREACH` or `ECONNREFUSED` can also be raised by a read or write on a connection that was already made (syscall `read`, `write`). A missing syscall is not proof.
+    return code === "UND_ERR_CONNECT_TIMEOUT" || NEVER_MADE_SYSCALLS.has((error as { syscall?: unknown }).syscall as string);
+  }
   return connectionNeverMade(cause, depth + 1);
 }
 

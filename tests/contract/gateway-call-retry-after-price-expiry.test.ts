@@ -80,7 +80,7 @@ describe("a call the gateway cut at the end of its run price (the company's own 
 
   it("a connection that was never made (the gateway's address did not resolve) is tried once more on a fresh key, and the second answer is the step's answer", { timeout: 30_000 }, async () => {
     const { configured, model, asked, calls } = await runtime((key) => {
-      if (key.includes("key-2")) throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND gateway.example"), { code: "ENOTFOUND" }) });
+      if (key.includes("key-2")) throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND gateway.example"), { code: "ENOTFOUND", syscall: "getaddrinfo" }) });
       return answer();
     });
     const message = await configured.completeSimple(model, context, {});
