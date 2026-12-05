@@ -373,7 +373,7 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
       ...(catalog?.promptCache === undefined ? {} : { promptCache: catalog.promptCache }),
       compat: routeCompat(route.api, catalog?.api === route.api ? catalog.compat : undefined, route.catalog, isGatewayChatModel(route)),
     }],
-    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, companyKey: () => isCompanyKeySource(proxy), pinnedToSource: () => isPinnedToQuotedSource(proxy) }, guard),
+    streamSimple: (entry, context, streamOptions) => safeProviderStream(route.api === "anthropic-messages" ? "anthropic" : "openai", entry, context, streamOptions, undefined, options.fetch, options.onUsage, undefined, proxyRequestKey(proxy, route.api), { api: route.api, identity, pinnedToSource: () => isPinnedToQuotedSource(proxy) }, guard),
   });
   try { await runtime.setRuntimeApiKey(ROUTE_PROVIDER, initialKey); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", "the model proxy key could not be initialized"); }
@@ -412,16 +412,8 @@ function eventModel(data: { model?: unknown; message?: { model?: unknown }; resp
   return data.model ?? data.message?.model ?? data.response?.model;
 }
 
-/** A call on Rovara AI (or any source not known to be the company's own key) that got no answer and no status (the gateway cut it, or the connection broke): not sent again, so it is never charged twice. */
+/** A call, on ANY source, that got no answer and no status (the gateway cut it, or the connection broke) and is not proven unsent (`connectionNeverMade`): not sent again, so it is never charged twice. It ends with these plain words, which Pi's retry list does not match. */
 export const CUT_BEFORE_ANSWER_WORDS = "The connection to the model was cut before it answered. Nothing was lost; retry the step.";
-
-/**
- * Whether the gateway bills this run on the company's own key (own provider key, Bedrock account or endpoint), as its rate quote states for the run (`source.kind`, the same source the gateway settles on). It is the gateway's rule
- * that such a call, cut before any answer, settles at zero (a Rovara AI call settles at its input estimate). An answer with no quote (an older broker, a laptop run) or one that cannot be read is NOT known to be the company's key: false.
- */
-async function isCompanyKeySource(proxy: ModelProxyOptions): Promise<boolean> {
-  try { return (await proxy.gatewayPricing?.())?.rateQuote?.source.kind === "company_key"; } catch { return false; }
-}
 
 /**
  * Whether this run's calls are pinned to ONE source, read from what pays for the run (the quote's source), never from the model's name. The gateway settles a 5xx at zero on EVERY source (Rovara AI, a company's own Anthropic, Bedrock, OpenAI or
@@ -444,11 +436,36 @@ function cutBeforeAnswerOf(reason: string, viaProxy: boolean, status: number | u
 }
 
 /**
+ * NOSTATUS-FAILSAFE-1204: the system errors that prove the connection to the gateway was NEVER MADE, so not one byte of the request left this process and nothing can have reached the provider: DNS did not answer (`ENOTFOUND`,
+ * `EAI_AGAIN`), the connect was refused or the network or host is unreachable (`ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`; all come from `connect()` itself), or undici's connect timed out (`UND_ERR_CONNECT_TIMEOUT`, which covers the
+ * TCP and TLS handshake, before any request is written). A reset, a closed socket, a headers or body timeout, `ETIMEDOUT` (also a live connection's), a TLS error and an unknown error are NOT here: the request may have been sent.
+ */
+const CONNECTION_NEVER_MADE_CODES: ReadonlySet<string> = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+/** The system calls that can only fail before a connection exists (Node sets `syscall` on the error: `connect`, or `getaddrinfo` for DNS). */
+const NEVER_MADE_SYSCALLS: ReadonlySet<string> = new Set(["connect", "getaddrinfo"]);
+/**
+ * Whether a fetch error proves the connection was never made (see CONNECTION_NEVER_MADE_CODES), read from its `code`, then its `cause` chain (Node's `fetch failed` carries the system error as `cause`). A set of attempts (an
+ * `AggregateError`, from trying several addresses) counts only when EVERY attempt is such an error. It fails closed: no code, an unknown code or a chain too deep to read is false.
+ */
+function connectionNeverMade(error: unknown, depth = 0): boolean {
+  if (depth > 4 || error === null || typeof error !== "object") return false;
+  const { errors, code, cause } = error as { errors?: unknown; code?: unknown; cause?: unknown };
+  if (Array.isArray(errors)) return errors.length > 0 && errors.every((one) => connectionNeverMade(one, depth + 1));
+  if (typeof code === "string") {
+    if (!CONNECTION_NEVER_MADE_CODES.has(code)) return false;
+    // A system error counts only when it came from `connect()` or the name lookup: `EHOSTUNREACH` or `ECONNREFUSED` can also be raised by a read or write on a connection that was already made (syscall `read`, `write`). A missing syscall is not proof.
+    return code === "UND_ERR_CONNECT_TIMEOUT" || NEVER_MADE_SYSCALLS.has((error as { syscall?: unknown }).syscall as string);
+  }
+  return connectionNeverMade(cause, depth + 1);
+}
+
+/**
  * Two bounded retries, one function, and the rule for each.
  *
- * INFRA-BETA-1202: the gateway cuts a call still running when its run price expires (no status, nothing came back). The stream is opened and its FIRST event read; when that is an error `retryable` accepts (nothing reached Pi, so the call
- * did not complete), it is opened again on a fresh key and price, and that answer is the step's. `retryable` holds the rule: a cut call is tried once more only on a run the gateway bills on the company's OWN key (`isCompanyKeySource`), where
- * it settles such a cut call at zero; Rovara AI settles it at its input estimate, so a second send would be charged beside it.
+ * NOSTATUS-FAILSAFE-1204: a call that failed with NO HTTP status (a reset, a timeout, DNS, or the gateway cutting a call whose run price expired) is sent again ONLY when the fetch error itself proves the connection was never made
+ * (`connectionNeverMade`: DNS, refused, unreachable, connect timeout), so not a byte of the request left and nothing can have reached the provider or been held. The stream is opened and its FIRST event read; when that is such an error
+ * `retryable` accepts (nothing reached Pi), it is opened ONCE more on a fresh key and price. Every other no-status failure is one send, on every source alike (the company's own key included: the first call may have been billed, and a
+ * second would bill twice), and ends in the plain CUT_BEFORE_ANSWER_WORDS. It once retried a cut call on a company's own key (INFRA-BETA-1202); a reset says nothing about whether the first call was billed, so that retry is gone.
  *
  * G1204-87: a gateway 5xx (500, 502, 503, 504: one Bedrock 500 came back as `provider_error` 502 and failed a whole planning step) is tried again, at most `GATEWAY_5XX_RETRY.retriesMax` more times, waiting `GATEWAY_5XX_RETRY.delaysMs` before each (a test shortens the waits).
  * `transientGatewayFault` holds that rule. A 4xx (a refused key, a budget stop, a refusal of the request), a model the gateway does not offer, a 429 and anything after the answer began are never sent again here.
@@ -546,7 +563,7 @@ function markOutputCapped(message: AssistantMessage, cap: CallOutputCap | undefi
 }
 function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
-  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway bills this run on the company's OWN key (see isCompanyKeySource). */ companyKey?: () => Promise<boolean>; /** Whether the gateway settles a 5xx of this run at zero (see isPinnedToQuotedSource). */ pinnedToSource?: () => Promise<boolean> },
+  route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier; /** Whether the gateway settles a 5xx of this run at zero (see isPinnedToQuotedSource). */ pinnedToSource?: () => Promise<boolean> },
   /** LIMIT-001: the task limit, checked before every call (call-limit.ts); only a proxied runtime has one. */ guard?: CallLimitGuard) {
   model = { ...model };
   const output = createAssistantMessageEventStream();
@@ -556,6 +573,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   let failureCharged = false;
   // The gateway said this 5xx left nothing charged (RELEASED_FAULT_HEADER): the only 5xx that is sent again.
   let failureReleased = false;
+  // The fetch to the gateway threw an error that proves the connection was never made (connectionNeverMade): nothing was sent, so the call is sent once more.
+  let failureNeverSent = false;
   // Set when the proxy answered 422 budget_exceeded. The response is returned to Pi untouched rather than thrown: the
   // Anthropic client retries a thrown fetch error but never a 422, and Pi then reports an error, which safeError words.
   let exhausted: ModelBudgetScope | undefined;
@@ -583,7 +602,8 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   // #1690: set per request from the proxy key's answer: the address's origin, trusting only its own authority. Otherwise the ordinary transport.
   let pinned: typeof fetch | undefined;
   const observedFetch: typeof fetch = async (input, init) => {
-    const response = await (pinned ?? transport)(input, init);
+    let response: Response;
+    try { response = await (pinned ?? transport)(input, init); } catch (error) { failureNeverSent = connectionNeverMade(error); throw error; }
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
     if (!response.ok) { failureStatus = response.status; failureCharged = response.headers.get(CHARGED_FAULT_HEADER) === "1"; failureReleased = response.headers.get(RELEASED_FAULT_HEADER) === "1"; }
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
@@ -675,7 +695,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
       }
       const open = async () => {
         // Each send starts with no failure status: a retry that answers must not carry the status of the send before it.
-        failureStatus = undefined; failureCharged = false; failureReleased = false;
+        failureStatus = undefined; failureCharged = false; failureReleased = false; failureNeverSent = false;
         // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
         if (proxyKey !== undefined) {
           const proxied = await proxyKey(model);
@@ -689,13 +709,13 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         return route?.api === "openai-completions" ? openAICompletionsStream(model as Model<"openai-completions">, context, upstreamOptions)
           : upstreamStream(provider, model, context, upstreamOptions, routing);
       };
-      // INFRA-BETA-1202 (comment at openWithRetry): a call cut before any answer on the company's own key is tried once more; a call on Rovara AI is never sent again (CUT_BEFORE_ANSWER_WORDS).
+      // NOSTATUS-FAILSAFE-1204 (comment at openWithRetry): a call with no status is tried once more only when its connection was provably never made; any other is one send (CUT_BEFORE_ANSWER_WORDS), on every source.
       // G1204-87: a gateway 5xx is tried again, at most GATEWAY_5XX_RETRY.retriesMax times, after a short wait (it costs nothing: see transientGatewayFault).
       const stopped = () => options?.signal?.aborted === true;
       const { upstream, first, events } = await openWithRetry(open, async (event, retried) => {
         if (event.type !== "error" || stopped()) return false;
         if (retried < GATEWAY_5XX_RETRY.retriesMax && await transientGatewayFault({ routed: route, plan: plan !== undefined, status: failureStatus, began: streamBegan, charged: failureCharged, released: failureReleased })) return true;
-        return retried === 0 && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() === true;
+        return retried === 0 && failureNeverSent && cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
       }, async (retried) => {
         await waitUnlessStopped(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0, options?.signal);
         // Stopped during the wait: nothing more is asked for or sent (the catch below ends the call as stopped).
@@ -709,7 +729,7 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         }
         started = true;
         if (event.type === "error") {
-          const cutBeforeAnswer = cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan) && await route?.companyKey?.() !== true;
+          const cutBeforeAnswer = cutBeforeAnswerOf(event.reason, proxyKey !== undefined && plan === undefined, failureStatus, streamBegan);
           event.error.errorMessage = errorText(cutBeforeAnswer ? CUT_BEFORE_ANSWER_WORDS : safeError(provider, event.reason === "aborted", failureStatus, chatgpt, exhausted, route !== undefined, notEnabled, notOffered, quotaUsedUp, exhaustedOver, exhaustedFigures));
           if (event.reason !== "aborted" && !streamBegan) markFailedBeforeResponse(event.error, failureStatus);
         }
