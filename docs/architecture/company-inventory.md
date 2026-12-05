@@ -1460,8 +1460,8 @@ L4-EINT (the stand-in production path): `local/app/app.ts` gained two import lin
 | forwarding | packages/broker/src/core/e2e/publication-fence.ts:52:101:pk | operation.pk | Exact current CHECKS operation in the company workspace; immutable admission/evidence pointers are fenced before publication. | workspaceOperations; existing OPERATION row |
 | forwarding | packages/broker/src/core/e2e/publication-fence.ts:52:119:sk | operation.sk | Exact current CHECKS operation in the company workspace; immutable admission/evidence pointers are fenced before publication. | workspaceOperations; existing OPERATION row |
 
-| forwarding | packages/broker/src/core/task-flow/close-recovery-finish.ts:23:96:pk | op.pk | Loaded accepted close in this company; checks its immutable claim before the destructive effect. | operationKey, readAcceptedClose, closeClaimItems |
-| forwarding | packages/broker/src/core/task-flow/close-recovery-finish.ts:23:107:sk | op.sk | Same accepted operation sort key, no new family. | operationKey, readAcceptedClose |
+| forwarding | packages/broker/src/core/task-flow/close-recovery-finish.ts:24:96:pk | op.pk | Loaded accepted close in this company; checks its immutable claim before the destructive effect. | operationKey, readAcceptedClose, closeClaimItems |
+| forwarding | packages/broker/src/core/task-flow/close-recovery-finish.ts:24:107:sk | op.sk | Same accepted operation sort key, no new family. | operationKey, readAcceptedClose |
 | forwarding | packages/broker/src/core/task-flow/close-recovery-state.ts:44:35:pk | op.pk | Loaded accepted close in this company; phase receipt checks immutable acceptance. | operationKey, readAcceptedClose, closeReceiptItem |
 | forwarding | packages/broker/src/core/task-flow/close-recovery-state.ts:44:46:sk | op.sk | Same accepted operation sort key, no new family. | operationKey, readAcceptedClose |
 | forwarding | packages/broker/src/core/task-flow/close-recovery-state.ts:51:102:computed | [receipt] | Internal fixed phase name in versioned accepted-close receipts; never a caller-supplied key or entity. | saveCloseReceipt, close-recovery phases |
