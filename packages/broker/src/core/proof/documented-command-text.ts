@@ -36,7 +36,8 @@ export function documentedCommandsOfPatch(patch: string): string[] {
     const prompted = /^\s*[$>]\s+(\S.*)$/u.exec(text);
     const command = prompted !== null ? prompted[1]! : fence.shell ? text.trim() : "";
     if (command === "" || command.startsWith("#") || command.endsWith("\\")) continue;
-    if (found.length < 40) found.push(command.slice(0, COMMAND_CHARS_MAX));
+    // A command cut to the limit gets a mark no recorded command has, so the cut text can never equal a project command that is its prefix.
+    if (found.length < 40) found.push(command.length > COMMAND_CHARS_MAX ? `${command.slice(0, COMMAND_CHARS_MAX - 1)}…` : command);
   }
   return found;
 }

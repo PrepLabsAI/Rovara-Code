@@ -241,7 +241,7 @@ function checksExtraLines(workflow: WorkflowSnapshot, context: PullRequestBodyCo
   const added = context.changedFiles === undefined ? undefined : report.testsAdded.map((item) => item.path);
   if (added !== undefined && added.length > 0) lines.push(`- Tests added: ${joined(added, limit)}${context.changedFiles!.complete ? "" : " (the list of changed files may be incomplete)"}`);
   for (const line of testProofBodyLines(workflow, context)) lines.push(`- ${inertLine(line, PROOF_LINE_MAX)}`);
-  lines.push(...documentedCommandLines({ files: context.changedFiles?.files, workflow, setupCommands: context.documentedCommandSetup, setupFailedCommand: context.setupFailure?.command }));
+  lines.push(...documentedCommandLines({ files: context.changedFiles?.files, workflow, setupCommands: context.documentedCommandSetup, setupFailedStep: context.setupFailure?.stage === "setup" ? context.setupFailure.step : undefined }));
   return { lines, testsAdded: added };
 }
 

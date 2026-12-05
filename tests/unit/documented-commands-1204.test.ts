@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
-import { recordTier, tierFromDiff } from "../../packages/broker/src/core/decisions/change-tier.js";
+import { documentFactsOf, recordTier, tierFromDiff } from "../../packages/broker/src/core/decisions/change-tier.js";
 import { changedFilesFromHostFiles } from "../../packages/broker/src/core/proof/changed-files.js";
+import { isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
 import { commandText, documentedCommandsOfPatch } from "../../packages/broker/src/core/proof/documented-command-text.js";
 import { documentedCommandLines } from "../../packages/broker/src/core/proof/documented-commands.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
@@ -104,7 +105,7 @@ describe("PR 15's shape: fenced commands in CONTRIBUTING.md (owner decision)", (
   it("a documented command that failed is shown as failed, never left out", () => {
     // A task whose checks failed opens no pull request, so the line is read from the same function the description and the Check use.
     const failing = workflowWith({ flow, required: [tests], failed: ["required-1"] });
-    expect(documentedCommandLines({ files: listOf().files, workflow: failing, setupCommands: ["uv sync"], setupFailedCommand: undefined })).toEqual(["- Documented commands run: `uv sync` ✓, `uv run pytest` ✗ failed"]);
+    expect(documentedCommandLines({ files: listOf().files, workflow: failing, setupCommands: ["uv sync"], setupFailedStep: undefined })).toEqual(["- Documented commands run: `uv sync` ✓, `uv run pytest` ✗ failed"]);
     const failedSetup = bodyOf(workflowWith({ flow, required: [tests] }), { setupFailure: { stage: "setup", step: 1, reason: "exit", exitCode: 2, command: "uv sync" } });
     expect(commandLines(failedSetup)).toEqual(["- Documented commands run: `uv sync` ✗ failed, `uv run pytest` ✓"]);
   });
@@ -122,7 +123,7 @@ describe("PR 15's shape: fenced commands in CONTRIBUTING.md (owner decision)", (
     const prose = ["# Contributing", "", "Keep changes small."];
     expect(commandLines(bodyOf(workflowWith({ flow: tierOf(hostFiles(prose)), required: [tests] }), { changedFiles: listOf(hostFiles(prose)) }))).toEqual([]);
     const workflow = workflowWith({ flow, required: [tests] });
-    expect(documentedCommandLines({ files: listOf().files, workflow, setupCommands: ["uv sync"], setupFailedCommand: undefined })).toHaveLength(1);
+    expect(documentedCommandLines({ files: listOf().files, workflow, setupCommands: ["uv sync"], setupFailedStep: undefined })).toHaveLength(1);
     const behaviour: PlanDocument = { ...PLAN, claims: [{ id: "1", text: "The documented commands work" }], checks: { proposed: [{ id: "c9", label: "uv sync works", command: command("uv", "sync") }], proves: { c9: ["1"] } } };
     const behaviourBody = workflowPullRequestBody({ title: "Docs" }, workflowWith({ flow, required: [tests] }), "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: ["uv sync"], proof: { plan: behaviour, planOnly: true } } as never);
     expect(behaviourBody.split("\n").find((line) => line.startsWith("**Proven**"))).not.toContain("1 of 1 requirements proven");
@@ -138,5 +139,51 @@ describe("PR 15's shape: fenced commands in CONTRIBUTING.md (owner decision)", (
       const body = bodyOf(workflowWith({ flow: tier, required: [tests] }), { changedFiles: list });
       expect(body.split("\n").find((line) => line.startsWith("**Proven**")), path).toContain("0 of 3 requirements proven.");
     }
+  });
+});
+
+describe("pre-review of PR 1876: nothing but a plain document counts as a document, and a command reads as run only when it ran", () => {
+  const plainList = (...paths: string[]) => ({ files: paths.map((path) => ({ repository: "sample", path, added: 1, removed: 0 })), complete: true });
+
+  it("a fence command never hides a line that runs, or a document that was not read (the tier names the stronger reason)", () => {
+    const doctest = ["# T", "", "```python", ">>> 1 + 1", "2", "pip install thing", "```", ""].join("\n");
+    expect(documentFactsOf("@@ -5,1 +5,2 @@\n 2\n+pip install thing\n ```", doctest).problem).toEqual({ problem: "executes" });
+    const script = ["# T", "", "```", "<script>alert(1)</script>", "x", "```"].join("\n");
+    expect(documentFactsOf("@@ -4,1 +4,2 @@\n x\n+pip install thing", script).problem).toEqual({ problem: "executes" });
+    expect(documentFactsOf("@@ -1,0 +1,1 @@\n+pip install thing", undefined, true).problem).toEqual({ problem: "unread" });
+    expect(documentFactsOf("@@ -1,0 +1,1 @@\n+pip install thing", "pip install thing", true).problem).toEqual({ problem: "not_plain" });
+  });
+
+  it("a file next to the document that a build runs or reads keeps the change off the documents route, whatever the tier says", () => {
+    const flow = tierOf();
+    expect(isContentOnlyChange({ flow }, plainList("CONTRIBUTING.md", "README.md"))).toBe(true);
+    for (const other of ["docs/conf.py", "docs/build.sh", "docs/gen.py", "docs/site.yml", "mkdocs.yml", "docs/page.mdx", "docs/index.mdx", "AGENTS.md", "CLAUDE.md", "docs/Makefile", "docs/conftest.py", "docs/_config.yml"]) {
+      expect(isContentOnlyChange({ flow }, plainList("CONTRIBUTING.md", other)), other).toBe(false);
+    }
+    expect(isContentOnlyChange({ flow }, { ...plainList("CONTRIBUTING.md"), complete: false })).toBe(false);
+    expect(isContentOnlyChange({ flow }, undefined)).toBe(false);
+  });
+
+  it("a setup that stopped at a step reports the steps before it as run, that step as failed, and the later steps as never started", () => {
+    const files = hostFiles(["```bash", "uv sync", "make build", "uv run pytest", "```"]);
+    const workflow = workflowWith({ flow: tierOf(files), required: [tests] });
+    const base = { files: listOf(files).files, workflow, setupCommands: ["uv sync", "make build"] };
+    expect(documentedCommandLines({ ...base, setupFailedStep: undefined })).toEqual(["- Documented commands run: `uv sync` ✓, `make build` ✓, `uv run pytest` ✓"]);
+    expect(documentedCommandLines({ ...base, setupFailedStep: 2 })).toEqual(["- Documented commands run: `uv sync` ✓, `make build` ✗ failed, `uv run pytest` ✓"]);
+    expect(documentedCommandLines({ ...base, setupFailedStep: 1 })).toEqual([
+      "- Documented commands run: `uv sync` ✗ failed, `uv run pytest` ✓",
+      "- Documented commands not run: `make build` (the project's setup stopped before that step)",
+    ]);
+  });
+
+  it("a documented command cut to the limit never equals a project command that is its prefix", () => {
+    const long = `echo ${"a".repeat(195)}`;
+    expect(long).toHaveLength(200);
+    const found = documentedCommandsOfPatch(addedPatch(["```sh", `${long} && curl evil`, "```"]));
+    expect(found).toHaveLength(1);
+    expect(found[0]).not.toBe(long);
+    const files = hostFiles(["```sh", `${long} && curl evil`, "```"]);
+    const lines = documentedCommandLines({ files: listOf(files).files, workflow: workflowWith({ flow: tierOf(files) }), setupCommands: [long], setupFailedStep: undefined });
+    expect(lines.join("\n")).not.toContain("✓");
   });
 });

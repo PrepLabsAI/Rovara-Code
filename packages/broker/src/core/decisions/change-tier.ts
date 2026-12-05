@@ -246,8 +246,9 @@ function docsContentProblem(patch: string, headText: string | undefined, headKno
   const changed = hunks.flatMap((hunk) => hunk.lines.filter((line) => line.changed));
   if (changed.some((line) => DOCS_EXECUTES.test(line.text))) return { problem: "executes" };
   if (changed.some((line) => /^\s*\.\.\s+(?:include|literalinclude|csv-table|figure|image)::|:file:|^\s*\{\{#include|^\s*\{%\s*include\b|<!--#include|^\s*include::|--8<--|^\s*<<<|@include|:::\{?include/iu.test(line.text))) return { problem: "include" };
-  if (changed.some((line) => !plainProseLine(line.text))) return { problem: "not_plain" };
-  if (headText === undefined) return headKnown ? { problem: "unread" } : undefined;
+  // A line that is not plain prose does not end the reading: the block it sits in may still hold a line that RUNS (a doctest, a script) and the file may be unread, and those outrank "not plain" (the docs-only proof route trusts "not plain" alone).
+  const notPlain = changed.some((line) => !plainProseLine(line.text));
+  if (headText === undefined) return headKnown ? { problem: "unread" } : notPlain ? { problem: "not_plain" } : undefined;
   const lines = headText.split("\n");
   const { blockOf, ranges } = blocksOfDocument(lines);
   for (const line of changed) {
@@ -258,10 +259,10 @@ function docsContentProblem(patch: string, headText: string | undefined, headKno
       const text = lines[at]!;
       if (FENCE.test(text) || /^---\s*$/u.test(text)) continue;
       if (DOCS_EXECUTES.test(text)) return { problem: "executes" };
-      if (!plainProseLine(text)) return { problem: "not_plain" };
+      if (!notPlain && !plainProseLine(text)) return { problem: "not_plain" };
     }
   }
-  return undefined;
+  return notPlain ? { problem: "not_plain" } : undefined;
 }
 
 const LOCKFILE_NAMES = new Set([
