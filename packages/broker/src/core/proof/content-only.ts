@@ -13,18 +13,34 @@ import type { ChangedFilesRead } from "./pull-request-body.js";
 const DOCUMENT_KINDS: ReadonlySet<string> = new Set(["docs", "install_link"]);
 
 /** The part of a workflow this reads: the recorded tier (`source` says whether it came from a forecast, the code host's diff or the merge result). */
-type TieredWorkflow = { flow?: { tier?: { kinds: readonly string[]; source?: string | undefined; level?: string | undefined } | undefined } | undefined };
+type TieredWorkflow = { flow?: { tier?: { kinds: readonly string[]; source?: string | undefined; level?: string | undefined; reasons?: ReadonlyArray<{ code: string }> | undefined } | undefined } | undefined };
 
 /** The tier read from the host's diff (or the merge); an estimate is only a forecast and is no tier here. */
-const diffTierOf = (workflow: TieredWorkflow): { kinds: readonly string[]; level?: string | undefined } | undefined => {
+const diffTierOf = (workflow: TieredWorkflow): { kinds: readonly string[]; level?: string | undefined; reasons?: ReadonlyArray<{ code: string }> | undefined } | undefined => {
   const tier = workflow.flow?.tier;
   return tier !== undefined && tier.kinds.length > 0 && (tier.source === "diff" || tier.source === "merge") ? tier : undefined;
 };
 
-/** Whether the workflow's tier, read from the diff, says the change is documents only. A risky tier is not documents only: a document whose text could not be read, or that holds a credential or text written for the reviewer, is no plain document. */
-function tierSaysContentOnly(workflow: TieredWorkflow): boolean {
+/**
+ * The only reason a document may be off the plain-prose route and still be a document here: a line that is not plain prose (a command in a code fence or a code span, a sentence that reads as a command line). Rovara never
+ * runs or builds a document, so what a fence says can make no text requirement about the document false to prove by reading it. Every other reason (code that runs, an include, an unread file, a docs site build, a credential,
+ * text written for the reviewer) keeps the document off this route.
+ */
+const NOT_PLAIN_ONLY: ReadonlySet<string> = new Set(["docs_not_plain"]);
+/** The most reasons a tier keeps: a tier at the cap may have dropped one, so it is never read as having only the reasons it lists. */
+const TIER_REASONS_MAX = 50;
+
+/**
+ * Whether the workflow's tier, read from the diff, says the change is documents only. A risky tier is not documents only: a document whose text could not be read, or that holds a credential or text written for the reviewer, is no plain document.
+ * A document with commands in code fences (`docs_not_plain`, which adds `code_config` beside `docs`) counts when the host's complete list says every changed file is a plain document path (an instruction file, a script or a
+ * configuration file is not) and that is the tier's only reason.
+ */
+function tierSaysContentOnly(workflow: TieredWorkflow, listSaysDocuments: boolean): boolean {
   const tier = diffTierOf(workflow);
-  return tier !== undefined && tier.level !== "risky" && tier.kinds.includes("docs") && tier.kinds.every((kind) => DOCUMENT_KINDS.has(kind));
+  if (tier === undefined || tier.level === "risky") return false;
+  if (tier.kinds.includes("docs") && tier.kinds.every((kind) => DOCUMENT_KINDS.has(kind))) return true;
+  const reasons = tier.reasons ?? [];
+  return listSaysDocuments && tier.kinds.every((kind) => DOCUMENT_KINDS.has(kind) || kind === "code_config") && reasons.length > 0 && reasons.length < TIER_REASONS_MAX && reasons.every((reason) => NOT_PLAIN_ONLY.has(reason.code));
 }
 
 /** The most files a kept list holds (`VERIFIED_FILES_KEPT_MAX` in build-step/changed-files.ts): a list that long may have been cut, so it is never read as whole. */
@@ -38,7 +54,7 @@ function filesSayContentOnly(read: ChangedFilesRead | undefined): boolean {
 
 /** No runtime behaviour in the change: documents only. The tier read from the diff must say so (no diff tier: no), and the host's complete file list, when known, must say so too (neither can be overruled upward). */
 export function isContentOnlyChange(workflow: TieredWorkflow, changedFiles?: ChangedFilesRead): boolean {
-  if (!tierSaysContentOnly(workflow)) return false;
+  if (!tierSaysContentOnly(workflow, filesSayContentOnly(changedFiles))) return false;
   const listKnown = changedFiles !== undefined && changedFiles.complete && changedFiles.files.length > 0;
   return !listKnown || filesSayContentOnly(changedFiles);
 }

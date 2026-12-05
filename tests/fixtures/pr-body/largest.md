@@ -4,7 +4,7 @@
 ## Code failed · High risk · 11 things to check
 
 **Changed** 300 files, +50,850 -600.
-**Proven** 1 of 40 requirements proven. 1 failed. 36 not tested. 2 passed their checks.
+**Proven** 1 of 40 requirements proven. 1 failed. 36 not tested. 2 checked, not proven.
 **Tested against** Service 0 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 1 (fake written by hand, 3 made-up answers). Service 2 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 3 (fake written by hand, 3 made-up answers). Service 4 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 5 (fake written by hand, 3 made-up answers). Service 6 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 7 (fake written by hand, 3 made-up answers). Service 8 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 9 (fake written by hand, 3 made-up answers). Service 10 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 11 (fake written by hand, 3 made-up answers).
 **Reviews** Code review passed after the owner accepted its findings. Security review passed. **The owner accepted 20 review findings.** **The second review did not pass.**
 **Risk** High. Changes sensitive paths: db/migrations/001.sql.
@@ -85,13 +85,13 @@
     - Merge order line four.
 
 <details>
-<summary>Requirements and proof: 1 of 40 proven, 1 failed, 36 not tested</summary>
+<summary>Requirements and proof: 1 of 40 proven, 1 failed, 2 checked, not proven, 36 not tested</summary>
 
 | Requirement | Evidence | Result |
 | --- | --- | --- |
 | 1: The invoice page shows subtotal, tax and total. | Unit tests (passed, fails on the original code) | ✅ proven |
-| 2: The PDF shows the same three lines. | Integration tests (passed) | ✅ passed |
-| 3: An order with no tax shows a zero tax line. | Lint (passed) | ✅ passed |
+| 2: The PDF shows the same three lines. | Integration tests (passed) | Checked, not proven: this kind of check can't prove it |
+| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: this kind of check can't prove it |
 | 4: The tax line follows the customer's region. | Type check (failed) | ❌ failed |
 | 5: Requirement number 5 of the large change holds for every package. | none | ⚠ not tested |
 | 6: Requirement number 6 of the large change holds for every package. | none | ⚠ not tested |

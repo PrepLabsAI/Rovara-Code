@@ -15,6 +15,7 @@ import type { EvidenceRiskSignal } from "./evidence-risk.js";
 import { assessRisk } from "./risk.js";
 import { verificationReport, type ChangedFileEntry, type VerificationProject } from "./verification-report.js";
 import { testChangeSectionLines } from "./test-change-check.js";
+import { documentedCommandLines, type DocumentedCommandSetup } from "./documented-commands.js";
 
 export { ROVARA_STATUS_START, ROVARA_STATUS_END };
 
@@ -59,6 +60,10 @@ export interface PullRequestBodyContext {
   secondReview?: VerdictSecondReview | undefined;
   /** L4-C: the date of the pull request (ISO), for the age of a recorded fake. Absent: the workflow's last update. */
   asOf?: string | undefined;
+  /** The setup THIS task ran (its pinned Environment's install steps and how far they got): a documented command that is one of them (or one of the task's checks), in the document's repository, is reported as run; any other is not run. Absent: none is known. */
+  documentedCommandSetup?: DocumentedCommandSetup | undefined;
+  /** Each repository's folder in the workspace, by repository name: a documented command counts only for a command that ran in the document's own repository. Absent: no documented command is reported as run. */
+  repositoryPaths?: Readonly<Record<string, string>> | undefined;
   /** The approved plan, the browser/API rows and the test proof for the Proof section (Playbook P1). Absent, or without a plan with claims: the description has no Proof section. */
   proof?: ProofContext | undefined;
   /** Proof and evidence P4: a security scan's new high findings on this code (the evidence pack, only while the proof switch is on). It can only raise the risk shown. */
@@ -238,6 +243,7 @@ function checksExtraLines(workflow: WorkflowSnapshot, context: PullRequestBodyCo
   const added = context.changedFiles === undefined ? undefined : report.testsAdded.map((item) => item.path);
   if (added !== undefined && added.length > 0) lines.push(`- Tests added: ${joined(added, limit)}${context.changedFiles!.complete ? "" : " (the list of changed files may be incomplete)"}`);
   for (const line of testProofBodyLines(workflow, context)) lines.push(`- ${inertLine(line, PROOF_LINE_MAX)}`);
+  lines.push(...documentedCommandLines({ files: context.changedFiles?.files, workflow, setup: context.documentedCommandSetup, repositoryPaths: context.repositoryPaths }));
   return { lines, testsAdded: added };
 }
 

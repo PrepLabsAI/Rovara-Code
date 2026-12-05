@@ -156,8 +156,8 @@ describe("rule V2: proven means proven", () => {
   // Mutant X3: a requirement marked proven that carries a not-proven reason (a Rovara-made mock) is counted in "n of m proven". Killed here.
   it("a pass against a Rovara-made mock is counted as passed, never proven, even when the row says proven", () => {
     const v = verdict({ requirements: [{ id: "R1", text: "one", result: "proven" }, { id: "R2", text: "two", result: "proven", notProvenReason: "made_by_rovara" }, { id: "R3", text: "three", result: "passed", notProvenReason: "agent_replies_unconfirmed" }] });
-    expect(v.lines.proven).toBe("1 of 3 requirements proven. 2 passed but are not proven.");
-    expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 3 proven, 2 passed but not proven");
+    expect(v.lines.proven).toBe("1 of 3 requirements proven. 2 checked, not proven.");
+    expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 3 proven, 2 checked, not proven");
     expect(kinds(v)).toContain("requirement_not_proven");
     expect(v.items.find((item) => item.kind === "requirement_not_proven")!.lines.join("\n")).toContain("Rovara-made mock");
   });
@@ -165,22 +165,22 @@ describe("rule V2: proven means proven", () => {
     const v = verdict({ requirements: [
       { id: "R1", text: "a", result: "proven" }, { id: "R2", text: "b", result: "failed" }, { id: "R3", text: "c", result: "partly_tested" }, { id: "R4", text: "d", result: "not_tested" }, { id: "R5", text: "e", result: "passed" },
     ] });
-    expect(v.lines.proven).toBe("1 of 5 requirements proven. 1 failed. 1 only partly tested. 1 not tested. 1 passed its checks.");
-    expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 5 proven, 1 failed, 1 partly tested, 1 not tested");
+    expect(v.lines.proven).toBe("1 of 5 requirements proven. 1 failed. 1 only partly tested. 1 not tested. 1 checked, not proven.");
+    expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 5 proven, 1 failed, 1 checked, not proven, 1 partly tested, 1 not tested");
   });
   // G1204-66: a requirement whose checks passed, with no before-and-after proof, is "passed": the line says it, so "0 of 1 proven" never reads as "no check passed".
   it("says how many requirements passed their checks without being proven", () => {
-    expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }] }).lines.proven).toBe("0 of 1 requirements proven. 1 passed its checks.");
-    expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }, { id: "2", text: "b", result: "passed" }, { id: "3", text: "c", result: "proven" }] }).lines.proven).toBe("1 of 3 requirements proven. 2 passed their checks.");
+    expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }] }).lines.proven).toBe("0 of 1 requirements proven. 1 checked, not proven.");
+    expect(verdict({ requirements: [{ id: "1", text: "a", result: "passed" }, { id: "2", text: "b", result: "passed" }, { id: "3", text: "c", result: "proven" }] }).lines.proven).toBe("1 of 3 requirements proven. 2 checked, not proven.");
     expect(verdict({ requirements: [{ id: "1", text: "a", result: "proven" }] }).lines.proven).toBe("1 of 1 requirements proven.");
   });
   // G1204-68: the plan's "Not changing" items are counted beside the requirements, so the line and the plan card agree on what the plan listed.
   it("counts the plan's Not changing items that a check covers, beside the requirements", () => {
     const one = [{ id: "1", text: "a", result: "passed" as const }];
-    expect(verdict({ requirements: one, notChanging: { total: 1, checked: 1, failed: 0 } }).lines.proven).toBe('0 of 1 requirements proven. 1 passed its checks. 1 of 1 "Not changing" item checked.');
-    expect(verdict({ requirements: one, notChanging: { total: 3, checked: 2, failed: 1 } }).lines.proven).toBe('0 of 1 requirements proven. 1 passed its checks. 2 of 3 "Not changing" items checked. 1 failed.');
+    expect(verdict({ requirements: one, notChanging: { total: 1, checked: 1, failed: 0 } }).lines.proven).toBe('0 of 1 requirements proven. 1 checked, not proven. 1 of 1 "Not changing" item checked.');
+    expect(verdict({ requirements: one, notChanging: { total: 3, checked: 2, failed: 1 } }).lines.proven).toBe('0 of 1 requirements proven. 1 checked, not proven. 2 of 3 "Not changing" items checked. 1 failed.');
     // Nothing covers an item: the line makes no claim about them. No table: nothing to count beside.
-    expect(verdict({ requirements: one, notChanging: { total: 2, checked: 0, failed: 0 } }).lines.proven).toBe("0 of 1 requirements proven. 1 passed its checks.");
+    expect(verdict({ requirements: one, notChanging: { total: 2, checked: 0, failed: 0 } }).lines.proven).toBe("0 of 1 requirements proven. 1 checked, not proven.");
     expect(verdict({ requirements: undefined, planRecorded: true, notChanging: { total: 1, checked: 1, failed: 0 } }).lines.proven).not.toContain("Not changing");
   });
   it("a task with no approved requirements says so and has no requirements drawer", () => {
