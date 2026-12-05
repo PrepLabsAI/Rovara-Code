@@ -21,7 +21,9 @@ const TeamName = z.string().min(1).max(200);
 const validToken = (value: unknown): value is string => typeof value === "string" && value.length <= 4096 && /^xoxb-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value);
 
 /** What Slack's oauth.v2.access answered, already checked (https://docs.slack.dev/reference/methods/oauth.v2.access). */
-export interface SlackInstallGrant { teamId: string; teamName?: string; botToken: string; botUserId: string; installerSlackUserId: string }
+export interface SlackInstallGrant { teamId: string; teamName?: string; botToken: string; botUserId: string; installerSlackUserId: string;
+  /** The bot scopes Slack says the workspace granted (the `scope` field of the same answer; names only, never a token). Absent when Slack's answer named none. */
+  scopes?: readonly string[] }
 export type SlackExchange = { kind: "granted"; grant: SlackInstallGrant } | { kind: "enterprise"; botToken?: string } | { kind: "refused" };
 
 export interface SlackInstallSecrets {
@@ -31,6 +33,15 @@ export interface SlackInstallSecrets {
   readToken(companyId: string, teamId: string): Promise<string | undefined>;
   /** Overwrites the stored token with a value that holds none (the token store then finds none). Missing is fine. */
   dropToken(companyId: string, teamId: string): Promise<void>;
+}
+
+const SCOPES_MAX = 100;
+const scopeName = (value: string): boolean => /^[a-z][a-z0-9_.:]{0,63}$/.test(value);
+/** The granted scopes from oauth.v2.access's comma-separated `scope`: each a plain scope name, no repeat, at most a hundred; anything else in the field is dropped. Absent when none are named. */
+export function grantedScopesOf(scope: unknown): string[] | undefined {
+  if (typeof scope !== "string" || scope.length > 4096) return undefined;
+  const names = [...new Set(scope.split(",").map((name) => name.trim()).filter(scopeName))].slice(0, SCOPES_MAX).sort();
+  return names.length === 0 ? undefined : names;
 }
 
 /** RFC 6749 2.3.1: client id and secret form-encoded inside the Basic header (Slack recommends Basic for oauth.v2.access). */
@@ -51,7 +62,7 @@ export async function exchangeSlackInstallCode(fetchFn: typeof fetch, client: { 
     answer = JSON.parse(text) as unknown;
   } catch { return { kind: "refused" }; }
   if (answer === null || typeof answer !== "object" || Array.isArray(answer)) return { kind: "refused" };
-  const value = answer as { ok?: unknown; token_type?: unknown; access_token?: unknown; bot_user_id?: unknown; is_enterprise_install?: unknown; team?: unknown; authed_user?: unknown };
+  const value = answer as { ok?: unknown; token_type?: unknown; access_token?: unknown; bot_user_id?: unknown; is_enterprise_install?: unknown; team?: unknown; authed_user?: unknown; scope?: unknown };
   if (value.ok !== true) return { kind: "refused" };
   const token = validToken(value.access_token) && value.token_type === "bot" ? value.access_token : undefined;
   if (value.is_enterprise_install === true) return token === undefined ? { kind: "enterprise" } : { kind: "enterprise", botToken: token };
@@ -64,7 +75,13 @@ export async function exchangeSlackInstallCode(fetchFn: typeof fetch, client: { 
   // Team ids only, as today (slackWorkspaceTeam): an Enterprise Grid org (E...) is not a workspace.
   if (!slackWorkspaceTeam(team.id)) return { kind: "enterprise", botToken: token };
   const name = typeof team.name === "string" ? TeamName.safeParse([...team.name].filter((char) => char.charCodeAt(0) > 31 && char.charCodeAt(0) !== 127).join("").trim()) : undefined;
-  return { kind: "granted", grant: { teamId: team.id, ...(name?.success === true ? { teamName: name.data } : {}), botToken: token, botUserId: botUser.data, installerSlackUserId: installerId.data } };
+  return { kind: "granted", grant: { teamId: team.id, ...(name?.success === true ? { teamName: name.data } : {}), botToken: token, botUserId: botUser.data, installerSlackUserId: installerId.data, ...scopesField(value.scope) } };
+}
+
+/** The grant's `scopes`, or nothing when the field names none. */
+function scopesField(scope: unknown): { scopes?: string[] } {
+  const scopes = grantedScopesOf(scope);
+  return scopes === undefined ? {} : { scopes };
 }
 
 /** auth.revoke through the broker's Slack Web API transport (slack-web.ts). Best effort: true when Slack says it is revoked (or was already). */
@@ -319,7 +336,7 @@ const ChannelInfoReply = z.union([z.object({ ok: z.literal(true), found: z.liter
 export class SlackNoToken extends Error { constructor() { super("no token"); this.name = "SlackNoToken"; } }
 
 const ExchangeReply = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("granted"), grant: z.object({ teamId: Team, teamName: TeamName.optional(), botToken: Token, botUserId: SlackUserIdSchema, installerSlackUserId: SlackUserIdSchema }).strict() }).strict(),
+  z.object({ kind: z.literal("granted"), grant: z.object({ teamId: Team, teamName: TeamName.optional(), botToken: Token, botUserId: SlackUserIdSchema, installerSlackUserId: SlackUserIdSchema, scopes: z.array(z.string().refine(scopeName)).max(SCOPES_MAX).optional() }).strict() }).strict(),
   z.object({ kind: z.literal("enterprise"), botToken: Token.optional() }).strict(),
   z.object({ kind: z.literal("refused") }).strict(),
 ]);

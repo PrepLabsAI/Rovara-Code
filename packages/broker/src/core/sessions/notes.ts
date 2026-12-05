@@ -51,7 +51,11 @@ export function promptTagId(task: Pick<TaskRecord, "conversationId">, requestId:
 /** Why a message's note was not saved: the task closed, has no workflow (its steps take no notes), or already keeps as many notes as it may. */
 export type SessionNoteRefusal = "closed" | "no_workflow" | "full";
 
-export interface SessionNoteInput { taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string }
+export interface SessionNoteInput {
+  taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string;
+  /** Where the person sent it from, and the chat's or tracker's own name for it (where the "Seen" receipt goes). Absent: the website's, as before channels. */
+  channel?: "web" | "slack" | "linear"; replyRef?: string;
+}
 
 /**
  * The two writes that save one message as the task's note, for the caller to put in its OWN transaction: the note, and the task's note count going up by one. The note's key is the message's id;
@@ -74,6 +78,7 @@ export function sessionNoteItems(
   const note: AppNote = AppNoteSchema.parse({
     schemaVersion: 1, source: input.source, taskId: task.taskId, developerId: input.developerId, name: input.name, isOwner: input.isOwner, sessionId: input.sessionId, messageId: input.messageId,
     text, truncated: text.length < trimmed.length, receivedAt, workflowRevision: task.workflow.revision,
+    ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }),
   });
   const countCondition: Condition = when.and(
     when.exists("workflow"), when.notExists("closedAt"), when.or(when.notExists("threadNoteCount"), when.lt("threadNoteCount", WORKFLOW_THREAD_NOTES_MAX)),
@@ -144,44 +149,152 @@ export function notesPromptSection(notes: readonly WorkflowThreadNote[], nonce: 
   ].join("\n");
 }
 
-/** What a step is given of the notes: the prompt's suffix, the newest note's time, and the task's note count as read. */
+/** What a step is given of the notes: the prompt's suffix, the newest note it took's time, and the task's note count and live-claim count as read. */
 export interface NotesForStep {
   suffix: string;
   fedThrough?: string;
   noteCount?: number;
   /** The mark the task held when the notes were read: the step's transaction holds only while it still does. */
   mark?: string;
+  /** The task's count of live-delivery claims as read (`threadNoteClaims`): a claim made after the read fails the step's transaction, so a message is never both in the prompt and given live. */
+  claims?: number;
+  /** The people's messages the prompt holds: only these are "seen" when the step starts. */
+  shownMessageIds?: readonly string[];
+  /** The people's messages the prompt had no room for: they wait for the next step (the mark stays before them), and the person is told so. */
+  waitingMessageIds?: readonly string[];
+}
+
+/** How long a live delivery's claim holds a message back from a step's prompt: past it, a claim whose sender never finished is taken as not delivered, so the message is never lost. */
+export const LIVE_CLAIM_TTL_MS = 120_000;
+
+const claimHeld = (note: WorkflowThreadNote, nowMs: number): boolean => isAppNote(note) && note.liveClaim !== undefined && Date.parse(note.liveClaim) > nowMs - LIVE_CLAIM_TTL_MS;
+/** A section holds every note it was given when it has some and says none was left out. */
+const holdsAll = (section: string): boolean => section !== "" && !section.endsWith("left out; see the task page.");
+
+/** The notes a step takes, oldest first: up to the first one a live delivery holds now, and only as many as fit the prompt's section whole. `consumed` counts the notes the mark moves past (answered ones too). */
+function takeNotes(all: readonly WorkflowThreadNote[], nonce: string, skip: readonly string[], nowMs: number): { shown: WorkflowThreadNote[]; consumed: number; waiting: string[] } {
+  const blocked = all.findIndex((note) => claimHeld(note, nowMs));
+  const open = blocked === -1 ? all : all.slice(0, blocked);
+  const shown: WorkflowThreadNote[] = [];
+  let consumed = 0;
+  for (const note of open) {
+    // An answered note is not an instruction, so the prompt skips it; it still counts as given to this step (its time moves the mark).
+    if (note.answeredAt === undefined && !(isAppNote(note) && skip.includes(note.messageId))) {
+      const fits = holdsAll(notesPromptSection([...shown, note], nonce));
+      // A note that can never fit, even alone, is passed (as before) rather than holding every later note back for ever.
+      if (!fits && shown.length > 0) break;
+      if (fits) shown.push(note);
+    }
+    consumed += 1;
+  }
+  const waiting = open.slice(consumed).filter((note): note is AppNote => isAppNote(note) && note.answeredAt === undefined).map((note) => note.messageId);
+  return { shown, consumed, waiting };
 }
 
 /**
- * The notes not yet given to a step, as a prompt suffix, and the newest one's `receivedAt`. The step records that as `threadNotesFedThrough` in the transaction that accepts it, so each note is
- * given once. The task's note count is read with them (from `task`, read before the notes), and the step's transaction holds only while it is unchanged (`notesFedOps`).
+ * The notes not yet given to a step, as a prompt suffix, and the `receivedAt` of the newest one it took. The step records that as `threadNotesFedThrough` in the transaction that accepts it, so each note is given once. The notes are
+ * taken oldest first and only whole: those the section has no room for wait for the next step (the mark stays before them), and so does every note from one a live delivery holds now (it is the running step's, or the next
+ * step's if the delivery is not taken). The task's note count and live-claim count are read with them (from `task`, read before the notes), and the step's transaction holds only while both are unchanged (`notesFedUpdate`).
  */
 export async function stepNotes(
-  store: Pick<DocumentStore, "query">, task: Pick<TaskRecord, "taskId" | "conversationId" | "threadNoteCount" | "threadNotesFedThrough">, requestId: string,
-  options: { skipMessageIds?: readonly string[] } = {},
+  store: Pick<DocumentStore, "query">, task: Pick<TaskRecord, "taskId" | "conversationId" | "threadNoteCount" | "threadNotesFedThrough" | "threadNoteClaims">, requestId: string,
+  options: { skipMessageIds?: readonly string[]; nowMs?: number } = {},
 ): Promise<NotesForStep> {
-  // An answered note is not an instruction, so the prompt skips it; it still counts as given to this step (its time moves the mark), as it counts toward the task's limit.
   const all = await readTaskNotes(store, task.taskId, task.threadNotesFedThrough, { includeAnswered: true });
-  const skip = options.skipMessageIds ?? [];
-  const notes = all.filter((note) => note.answeredAt === undefined && !(isAppNote(note) && skip.includes(note.messageId)));
-  const section = notesPromptSection(notes, promptTagId(task, requestId));
-  const fedThrough = all.at(-1)?.receivedAt;
+  const taken = takeNotes(all, promptTagId(task, requestId), options.skipMessageIds ?? [], options.nowMs ?? Date.now());
+  const section = taken.shown.length === 0 ? "" : notesPromptSection(taken.shown, promptTagId(task, requestId));
+  const fedThrough = taken.consumed === 0 ? undefined : all[taken.consumed - 1]!.receivedAt;
   return {
     suffix: section === "" ? "" : `\n\n${section}`,
     ...(fedThrough === undefined ? {} : { fedThrough }),
     ...(task.threadNoteCount === undefined ? {} : { noteCount: task.threadNoteCount }),
     ...(task.threadNotesFedThrough === undefined ? {} : { mark: task.threadNotesFedThrough }),
+    ...(task.threadNoteClaims === undefined ? {} : { claims: task.threadNoteClaims }),
+    shownMessageIds: taken.shown.filter(isAppNote).map((note) => note.messageId),
+    waitingMessageIds: taken.waiting,
   };
 }
 
 /**
- * The task update that records the notes a step was given, and the condition that the task's note count is still the one read: a note saved between the read and the step's commit fails the
- * step's transaction, so the step is read again with it rather than left behind the mark. Nothing but the mark is written, and it only moves forward.
+ * The task update that records the notes a step was given, and the condition that the task's note count and live-claim count are still the ones read: a note saved, or a message claimed for a live delivery, between the read and the
+ * step's commit fails the step's transaction, so the step is read again rather than left behind the mark or given a message the running step also gets live. Nothing but the mark is written, and it only moves forward.
  */
 export function notesFedUpdate(fed: NotesForStep): { ops: UpdateOp[]; condition: Condition } {
   return {
     ops: fed.fedThrough !== undefined && (fed.mark === undefined || fed.fedThrough > fed.mark) ? [change.set("threadNotesFedThrough", fed.fedThrough)] : [],
-    condition: fed.noteCount === undefined ? when.notExists("threadNoteCount") : when.eq("threadNoteCount", fed.noteCount),
+    condition: when.and(
+      fed.noteCount === undefined ? when.notExists("threadNoteCount") : when.eq("threadNoteCount", fed.noteCount),
+      fed.claims === undefined ? when.notExists("threadNoteClaims") : when.eq("threadNoteClaims", fed.claims),
+    ),
   };
+}
+
+/**
+ * Claims a saved message for a live delivery to the running step, atomically: the note is marked `liveClaim` only while it is unread, unclaimed and not given live, AND only while no step has taken it (the task's mark is still before
+ * it); the task's live-claim count goes up in the same transaction, so a step that read the notes before the claim fails its commit and reads them again (and then leaves this message, and every later one, to the running step).
+ * Answers the claim's time, or undefined when a step has it (or will): the message is then never given live.
+ */
+export async function claimLiveDelivery(store: Pick<DocumentStore, "transact">, taskId: string, note: { messageId: string; receivedAt: string }, nowMs: number): Promise<string | undefined> {
+  const at = new Date(nowMs).toISOString();
+  const written = await store.transact([
+    {
+      kind: "update", key: noteKey(taskId, note.messageId), ops: [change.set("liveClaim", at)],
+      condition: when.and(when.present(), when.notExists("seenAt"), when.notExists("liveDeliveredAt"), when.or(when.notExists("liveClaim"), when.lt("liveClaim", new Date(nowMs - LIVE_CLAIM_TTL_MS).toISOString()))),
+    },
+    {
+      kind: "update", key: taskKey(taskId), ops: [change.add("threadNoteClaims", 1)],
+      condition: when.and(when.present(), when.notExists("closedAt"), when.or(when.notExists("threadNotesFedThrough"), when.lt("threadNotesFedThrough", note.receivedAt))),
+    },
+  ]);
+  return written.applied ? at : undefined;
+}
+
+/**
+ * Ends this claim (only while it is still this claim): `deliveredAt` given, the running step took the message (it is `liveDeliveredAt` and `seenAt`, so no step takes it as a new message; a step that then fails gives it back with
+ * `clearLiveDeliveredSince`); absent, it was not taken, and the claim is simply removed, so the next step reads it. Answers whether it ended this claim.
+ */
+export async function endLiveClaim(store: Pick<DocumentStore, "update">, taskId: string, messageId: string, claim: string, deliveredAt?: string): Promise<boolean> {
+  const ops = deliveredAt === undefined ? [change.remove("liveClaim")] : [change.set("liveDeliveredAt", deliveredAt), change.set("seenAt", deliveredAt), change.remove("liveClaim")];
+  return (await store.update({ key: noteKey(taskId, messageId), ops, condition: when.and(when.present(), when.eq("liveClaim", claim)) })).applied;
+}
+
+const NOTE_HOUSEKEEPING = new Set(["pk", "sk", "entityType", "orgId", "companyId", INDEX_EXPIRY_ATTRIBUTE]);
+
+/** One unread note: marked seen when the prompt held it (answered, so the caller tells it), or waiting when the prompt had no room for it. */
+async function markOne(store: Pick<DocumentStore, "update">, taskId: string, note: AppNote, messageIds: readonly string[], waitingIds: readonly string[], at: string): Promise<AppNote | undefined> {
+  if (note.seenAt !== undefined) return undefined;
+  const key = noteKey(taskId, note.messageId);
+  if (messageIds.includes(note.messageId)) {
+    const result = await store.update({ key, ops: [change.set("seenAt", at)], condition: when.and(when.present(), when.notExists("seenAt")) });
+    return result.applied ? { ...note, seenAt: at } : undefined;
+  }
+  if (waitingIds.includes(note.messageId) && note.waitingSince === undefined) {
+    await store.update({ key, ops: [change.set("waitingSince", at)], condition: when.and(when.present(), when.notExists("seenAt"), when.notExists("waitingSince")) });
+  }
+  return undefined;
+}
+
+/**
+ * The messages a step's prompt held are now read by Rovara: each of `messageIds` with no `seenAt` gets `seenAt = at` (the step's start), once (the update holds only while `seenAt` is absent, so a repeat or a race changes nothing);
+ * each of `waitingIds` (no room in the prompt) is marked `waitingSince`, once, so the person is told it waits for the next step. A message the prompt did not hold is never marked seen. Best effort and never throws. Answers the
+ * notes it marked seen, so the caller can post the "Seen" receipts of Slack and Linear. No text is logged.
+ */
+export async function markNotesSeen(store: Pick<DocumentStore, "query" | "update">, taskId: string, messageIds: readonly string[], at: string, waitingIds: readonly string[] = []): Promise<AppNote[]> {
+  const marked: AppNote[] = [];
+  if (messageIds.length === 0 && waitingIds.length === 0) return marked;
+  try {
+    let cursor: string | undefined;
+    do {
+      const page = await store.query({ pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: `${NOTE_SK_PREFIX}msg_` }, ...(cursor === undefined ? {} : { cursor }) });
+      for (const item of page.items) {
+        const parsed = AppNoteSchema.safeParse(Object.fromEntries(Object.entries(item).filter(([key]) => !NOTE_HOUSEKEEPING.has(key))));
+        const seen = parsed.success ? await markOne(store, taskId, parsed.data, messageIds, waitingIds, at) : undefined;
+        if (seen !== undefined) marked.push(seen);
+      }
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+  } catch {
+    // A message's "Seen" never costs a step.
+  }
+  return marked;
 }

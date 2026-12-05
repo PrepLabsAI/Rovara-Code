@@ -23,6 +23,9 @@ import { z } from "zod";
 import { AgentXError, INTAKE_WAIT_REASON_WORDS, OrgIdSchema, TrackerSearchError, TrackerWriteRefusedError, agentXError, type IntakeWaitReason, type OrgId, type Tracker } from "@agentx/contracts";
 import { ingestIntake, type IntakeActor, type IntakeCandidate, type IntakePorts } from "../core/intake/engine.js";
 import { ROVARA_TRIGGER_LABEL, admitTrackerStart } from "../core/intake/trigger.js";
+import type { TicketPromptInput, TicketPromptOutcome } from "../core-host/ticket-messages.js";
+import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
+import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
 import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
 import { linearTracker, type LinearTrackerAccess } from "../plugins/tracker/linear/index.js";
 import type { LinearProjectEvent } from "./linear-app-webhook.js";
@@ -93,6 +96,11 @@ export interface LinearAppIntakeWiring {
    * The intake engine's ports for ONE company (`actAt`: the time of the act they are for, so a link made after it is nobody's consent for it). Absent, or undefined for a company: this install has no tracker intake there.
    */
   intakeFor?: ((companyId: OrgId, options?: { actAt?: string | undefined }) => Promise<IntakePorts | undefined>) | undefined;
+  /**
+   * A person's follow-up in an agent session (`prompted`): delivered to the ticket's running task as a message, or as a stop (Linear's own signal), for the account Linear says wrote it
+   * (`core-host/ticket-messages.ts`: the same store, delivery and permission rule as every message). Undefined for a company with no intake here. Absent: follow-ups are told they are not read.
+   */
+  deliverPrompt?: ((companyId: OrgId, input: TicketPromptInput) => Promise<TicketPromptOutcome | undefined>) | undefined;
   /**
    * Whether the core root has been built yet. A delivery that arrives before it (a cold start) is answered 503 so Linear tries again; a company that has no intake once the root IS built is a quiet skip, never a 503
    * (Linear would retry it for ever). Absent: the root is taken to be built.
@@ -194,6 +202,12 @@ export const AGENT_STARTED = "Rovara started a task for this issue. Follow it, a
 export const AGENT_ALREADY = "Rovara already has a task for this issue. Follow it in the Rovara task thread on this issue.";
 export const AGENT_COULD_NOT = "Rovara could not start work from this request.";
 export const AGENT_FOLLOW_UPS = "Rovara does not read follow-up messages sent in this session. Reply in the Rovara task thread on this issue.";
+export const AGENT_PROMPT_HAVE = "Rovara has this message and will read it at its next step.";
+export const AGENT_SEEN = "Seen. Rovara read your message at its next step.";
+export const AGENT_PROMPT_NOT_LINKED = "Rovara did not read this message: your Linear account is not linked to a Rovara member.";
+export const AGENT_PROMPT_NO_TASK = "Rovara has no running task for this issue, so it did not read this message. Start one from the issue first.";
+export const AGENT_PROMPT_STOPPED = "Stopped. Rovara has stopped this task and will not continue until you retry it in Rovara.";
+export const AGENT_PROMPT_NOTHING_RUNNING = "Nothing was running for this task, so there is nothing to stop. It is not working now.";
 export const AGENT_LINK_ACCOUNT = "Link your Linear account in Rovara:";
 export const AGENT_OPEN_TASK = "Open the task:";
 const AGENT_WAITING = "Rovara has not started work yet. ";
@@ -218,6 +232,58 @@ function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "resp
   return { type: "response", body: AGENT_COULD_NOT };
 }
 
+/** What a prompt that was not delivered says to the session, in Code's own plain words (never the message). `undefined`: nothing to say. */
+function promptWords(outcome: TicketPromptOutcome, links: AgentLinks | undefined, stop: boolean): string | undefined {
+  switch (outcome.outcome) {
+    case "saved": case "repeated": return AGENT_PROMPT_HAVE;
+    case "stopped": return AGENT_PROMPT_STOPPED;
+    case "nothing_running": return AGENT_PROMPT_NOTHING_RUNNING;
+    case "no_task": return AGENT_PROMPT_NO_TASK;
+    case "not_linked": return withLink(AGENT_PROMPT_NOT_LINKED, AGENT_LINK_ACCOUNT, links?.account);
+    // A stop is the Stop's own rule and words (the task's owner or an admin); a message is the owner's alone.
+    case "not_yours": return stop ? STOP_NOT_YOURS : TASK_MESSAGE_WORDS.notYours;
+    case "refused": return outcome.words;
+  }
+}
+
+/** One prompt as Linear holds it, read with the company's token: a permanent refusal is said once and read as nothing, a fault that may pass is thrown so Linear retries the delivery. */
+async function readPrompt(wiring: LinearAppIntakeWiring, ids: Ids, activityId: string) {
+  try {
+    return await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentPrompt({ activityId, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+  } catch (error) {
+    const permanent = error instanceof TrackerSearchError && (error.code === "CONNECTION_MISSING" || error.code === "CONNECTION_REFUSED");
+    wiring.log({ event: "linear.intake_failed", ...ids, code: error instanceof TrackerSearchError ? error.code : error instanceof AgentXError ? error.code : "unknown", retry: !permanent });
+    if (permanent) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * `prompted`: a person's follow-up in the session. Its text, author and signal are read back from Linear (the body is only a name). Delivered to the ticket's task as a message, or as a stop when it is Linear's own stop signal, as
+ * the person the Linear account is linked to (`wiring.deliverPrompt`); the outcome is told to the session in plain words, once (activity ids are made from the prompt's id, so a redelivery posts nothing twice and, for a message,
+ * saves nothing twice). A person who is not linked, or may not message the task, is told so and nothing is delivered.
+ */
+async function deliverPrompted(wiring: LinearAppIntakeWiring, ids: Ids, heard: { connectedWorkspace: string }, activityId: string | undefined, sessionId: string): Promise<void> {
+  wiring.log({ event: "linear.agent_prompted", ...ids });
+  const say1 = async (type: "thought" | "response", body: string): Promise<void> => say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "prompted", activityId ?? "", type), type, body });
+  if (wiring.deliverPrompt === undefined || activityId === undefined) { await say1("response", AGENT_FOLLOW_UPS); return; }
+  const prompt = await readPrompt(wiring, ids, activityId);
+  if (prompt === undefined || prompt.sessionId !== sessionId) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "prompt_unproven" }); return; }
+  const outcome = await wiring.deliverPrompt(ids.companyId, {
+    account: { provider: "linear", tenant: heard.connectedWorkspace, accountId: prompt.authorId }, ticket: { id: prompt.issue.ref, url: prompt.issue.url }, sessionId, activityId, text: prompt.body, stop: prompt.stop,
+  });
+  if (outcome === undefined) {
+    if (wiring.rootBuilt?.() === false) throw agentXError("RUNTIME_UNAVAILABLE", "the core is not built yet");
+    wiring.log({ event: "linear.intake_not_wired", ...ids });
+    await say1("response", AGENT_FOLLOW_UPS);
+    return;
+  }
+  wiring.log({ event: "linear.prompt_delivered", ...ids, outcome: outcome.outcome, stop: prompt.stop });
+  const words = promptWords(outcome, agentLinksOf(await wiring.app().catch(() => undefined)), prompt.stop);
+  // A message that was taken says so as progress (the session stays open); everything else ends the turn with its words.
+  if (words !== undefined) await say1(outcome.outcome === "saved" || outcome.outcome === "repeated" ? "thought" : "response", words);
+}
+
 /**
  * One AgentSessionEvent for the company's project. `created`: acknowledge the session at once (Linear wants an activity within 10 seconds), ring the doorbell for the session's issue, then say what came of it. `prompted`:
  * answer once that follow-ups are read in the task thread (a stop is only logged). The body names the session and the issue and nothing more is believed from it.
@@ -226,13 +292,7 @@ async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   const named = SessionRef.safeParse(event.body);
   if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_session" }); return; }
   const sessionId = named.data.agentSession.id;
-  if (event.action === "prompted") {
-    // A follow-up has no reading path from Linear comments (Comment events are not routed): it is said once, by the prompt's own id, and a stop is not answered.
-    wiring.log({ event: "linear.agent_prompted", ...ids, stop: named.data.agentActivity?.signal === "stop" });
-    if (named.data.agentActivity?.signal === "stop") return;
-    await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "prompted", named.data.agentActivity?.id ?? ""), type: "response", body: AGENT_FOLLOW_UPS });
-    return;
-  }
+  if (event.action === "prompted") { await deliverPrompted(wiring, ids, heard, named.data.agentActivity?.id, sessionId); return; }
   // The acknowledgement goes first, before any read of the issue (a read may take longer than Linear's window).
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "looking"), type: "thought", body: AGENT_LOOKING });
   const issueId = named.data.agentSession.issueId ?? named.data.agentSession.issue?.id;

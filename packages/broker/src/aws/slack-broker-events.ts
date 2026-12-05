@@ -387,6 +387,29 @@ export function isSlackThreadNoteEvent(event: unknown): event is SlackThreadNote
     && typeof value.thread === "object" && value.thread !== null;
 }
 
+/** A direct message to Rovara (Slack's `message.im`), handed on by the ingress once it has checked the signature, that the speaker is a person and a linked member of the workspace's company. The broker's core decides which task it is for. */
+export interface SlackDirectMessageEvent {
+  source: "agentx.slack-ingress"; action: "direct-message";
+  teamId: string; channelId: string; userId: string; eventId: string; messageTs: string; text: string;
+  /** The thread it was typed in, when it is a reply (a task card's thread in this direct message). */
+  threadTs?: string;
+}
+
+const DM_CHANNEL = /^D[A-Z0-9]{2,31}$/u;
+const SLACK_TIME = /^[0-9]{6,12}\.[0-9]{3,8}$/u;
+/** The size the ingress hands on: a Slack message is at most 40,000 characters. */
+export const SLACK_DIRECT_TEXT_MAX = 40_000;
+
+export function isSlackDirectMessageEvent(event: unknown): event is SlackDirectMessageEvent {
+  if (!event || typeof event !== "object") return false;
+  const value = event as Record<string, unknown>;
+  return value.source === "agentx.slack-ingress" && value.action === "direct-message" && value.requestContext === undefined
+    && typeof value.teamId === "string" && /^T[A-Z0-9]{2,31}$/u.test(value.teamId) && typeof value.channelId === "string" && DM_CHANNEL.test(value.channelId)
+    && typeof value.userId === "string" && /^[UW][A-Z0-9]{2,31}$/u.test(value.userId) && typeof value.eventId === "string" && value.eventId.length > 0 && value.eventId.length <= 128
+    && typeof value.messageTs === "string" && SLACK_TIME.test(value.messageTs) && (value.threadTs === undefined || (typeof value.threadTs === "string" && SLACK_TIME.test(value.threadTs)))
+    && typeof value.text === "string" && value.text.trim().length > 0 && value.text.length <= SLACK_DIRECT_TEXT_MAX;
+}
+
 export function isSlackStopTaskEvent(event: unknown): event is SlackStopTaskEvent {
   if (!event || typeof event !== "object") return false;
   const value = event as Record<string, unknown>;

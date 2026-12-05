@@ -375,7 +375,9 @@ To receive replies that do not mention it, the Slack app needs the `channels:his
 manifest `agentx init` generates includes them. **An existing install must reinstall the Slack app**
 (update the app from the new manifest, then reinstall it to the workspace) to receive thread replies;
 until then only `@AgentX` replies are saved. AgentX reads channel messages only to find replies in
-task threads: it ignores, and does not store, any channel message outside a task's thread.
+task threads: it ignores, and does not store, any channel message outside a task's thread. Direct messages to
+Rovara and the eyes reaction that marks a message seen need two more scopes (`im:history`, `reactions:write`), the
+`message.im` event and the app's Messages tab; see [Direct messages and the Seen reaction](slack.md#direct-messages-and-the-seen-reaction).
 
 #### From approval to a draft pull request
 

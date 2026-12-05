@@ -71,7 +71,7 @@ export function createSessionControlHost(deps: TaskFlowDeps, options: { expected
  * The hourly token of a task's messages: a token bucket of `MESSAGES_PER_HOUR`, refilled evenly over the hour (so no burst of twice the limit across an hour boundary). The write is conditioned on the bucket as it was read, so
  * two messages racing cannot both take the last token (the loser's transaction fails and the message is planned again). Undefined: no token left.
  */
-async function takeToken(deps: TaskFlowDeps, taskId: string, nowMs: number): Promise<TransactItem | undefined> {
+export async function takeToken(deps: TaskFlowDeps, taskId: string, nowMs: number): Promise<TransactItem | undefined> {
   const bucketKey = { pk: `DEVTASK#${taskId}`, sk: "MESSAGE_BUCKET" };
   const bucket = await deps.store.get(bucketKey);
   const tokens = bucket === undefined ? MESSAGES_PER_HOUR : Math.min(MESSAGES_PER_HOUR, Number(bucket["tokens"]) + ((nowMs - Number(bucket["at"])) * MESSAGES_PER_HOUR) / 3_600_000);

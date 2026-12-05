@@ -19,10 +19,13 @@ import { RecordingStore } from "../support/intake-world.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
 import { handleLinearAppWebhook } from "../../packages/broker/src/aws/linear-app-webhook.js";
-import { AGENT_ALREADY, AGENT_COULD_NOT, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
+import { STOP_NOT_YOURS } from "../../packages/broker/src/core/task-flow/stop-request.js";
+import { AGENT_ALREADY, AGENT_COULD_NOT, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
 import { linearActOf } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { INTAKE_WAIT_REASON_WORDS } from "@agentx/contracts";
 import type { IntakePorts } from "../../packages/broker/src/core/intake/engine.js";
+import type { TicketPromptInput, TicketPromptOutcome } from "../../packages/broker/src/core-host/ticket-messages.js";
+import { TASK_MESSAGE_WORDS } from "../../packages/broker/src/core-host/app/task-message.js";
 import { TRACKER_STARTS_PER_PERSON_HOUR } from "../../packages/broker/src/core/intake/trigger.js";
 import { COMPANY_A_ID as A, COMPANY_B_ID as B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyProjectRow } from "../support/company-layout-projects.js";
@@ -52,6 +55,9 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
   const ended = new Set<string>();
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const asks: Array<{ companyId: string; actAt: string | undefined }> = [];
+  /** A person's follow-up as the intake handed it on (`deliverPrompt`), and what the core answers next (default: the message was saved). */
+  const prompts: Array<{ companyId: string; input: TicketPromptInput }> = [];
+  const promptAnswer: { next: TicketPromptOutcome | undefined } = { next: undefined };
   const portsFor = (asked: OrgId, actAt?: string): IntakePorts => ({
     table: { store, now: () => T },
     log: (event, fields) => logs.push({ event, fields }),
@@ -76,6 +82,8 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
     store, started, logs, asks, links, endTask: (orgId: string, id: string) => ended.add(`${orgId}:linear:${id}`),
     intakeFor: async (companyId: OrgId, intakeOptions?: { actAt?: string | undefined }) => { asks.push({ companyId, actAt: intakeOptions?.actAt }); return options.noIntake === true ? undefined : portsFor(companyId, intakeOptions?.actAt); },
     rootBuilt: () => options.rootBuilt !== false,
+    prompts, promptAnswer,
+    deliverPrompt: async (companyId: OrgId, input: TicketPromptInput): Promise<TicketPromptOutcome | undefined> => { prompts.push({ companyId, input }); return options.noIntake === true ? undefined : promptAnswer.next ?? { outcome: input.stop ? "stopped" : "saved" }; },
     portsFor,
   };
 }
@@ -114,7 +122,7 @@ async function world(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
   as(PERSON, A); await connect(WORKSPACE_A); await project("alpha", A, "team-a-eng");
   as(PERSON_B, B); await connect(WORKSPACE_D); await project("bravo", B, "team-a-eng");
   const intake = intakeWorld(options);
-  const deliverInto = linearAppIntakeDeliver({ connections, app: settings, intakeFor: intake.intakeFor, rootBuilt: intake.rootBuilt, now: () => T, fetch: linear.fetch, log: (e) => logs.push(e) });
+  const deliverInto = linearAppIntakeDeliver({ connections, app: settings, intakeFor: intake.intakeFor, deliverPrompt: intake.deliverPrompt, rootBuilt: intake.rootBuilt, now: () => T, fetch: linear.fetch, log: (e) => logs.push(e) });
   /** A delivery to the app's one webhook. */
   const appHook = (body: Record<string, unknown>, raw = JSON.stringify(body)) =>
     handleLinearAppWebhook({ connections, app: settings, now: () => T, deliver: deliverInto, log: (e) => logs.push(e) }, { rawBody: raw, headers: { "linear-signature": sign(raw) } });
@@ -729,20 +737,102 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(w.linear.agentActivities).toEqual([]);
   });
 
-  it("S-8 prompted: a follow-up is answered once that follow-ups go in the task thread; nothing is read from Linear, started or kept; a stop is only logged; a redelivery posts once", async () => {
+  /** Linear's `prompted` delivery: the body names the session and the activity and is believed about nothing else (it says who and what, falsely, here). */
+  const prompted = (activityId: string, extra: Record<string, unknown> = {}) => ({
+    ...sessionBody("issue-none"), action: "prompted", promptContext: undefined, webhookId: `wh-${activityId}`,
+    agentActivity: { id: activityId, agentSessionId: SESSION, content: { type: "prompt", body: "BODY-SAYS-THIS" }, signal: "stop", user: { id: "user-bo" }, ...extra },
+  });
+  /** Linear's own record of the prompt: who wrote it (`author`), what it says, and its signal. */
+  const recorded = (w: World, activityId: string, options: { author?: string; body?: string; signal?: string; session?: string; appUserId?: string } = {}) =>
+    w.linear.agentPrompts.set(activityId, { sessionId: options.session ?? SESSION, authorId: options.author ?? "user-maya", body: options.body ?? "Also cover the 404 case.", ...(options.signal === undefined ? {} : { signal: options.signal }), ...(options.appUserId === undefined ? {} : { appUserId: options.appUserId }), issueId: "issue-ENG-50", identifier: "ENG-50" });
+  const ID1 = "11111111-0000-4000-8000-000000000001";
+  const ID2 = "11111111-0000-4000-8000-000000000002";
+
+  it("S-8 prompted: a person's message is read back from Linear (its text, its author and its signal, never the body's), delivered to the ticket's task as that person's message, and taken in a thought", async () => {
     const w = await world();
-    const prompted = (activityId: string, signal?: string) => ({
-      ...sessionBody("issue-none"), action: "prompted", promptContext: undefined,
-      agentActivity: { id: activityId, agentSessionId: SESSION, content: { type: "prompt", body: "SECRET-FOLLOW-UP" }, ...(signal === undefined ? {} : { signal }) },
-    });
-    expect(await w.appHook(prompted("11111111-0000-4000-8000-000000000001"))).toEqual(OK);
-    expect(await w.appHook({ ...prompted("11111111-0000-4000-8000-000000000001"), webhookId: "wh-again" })).toEqual(OK);
-    expect(await w.appHook(prompted("11111111-0000-4000-8000-000000000002", "stop"))).toEqual(OK);
-    expect(said(w)).toEqual([["response", AGENT_FOLLOW_UPS]]);
-    expect(w.linear.askedReads).toEqual([]);
+    recorded(w, ID1, { author: "user-maya", body: "Also cover the 404 case." });
+    expect(await w.appHook(prompted(ID1))).toEqual(OK);
+    // The body said a stop by another person with other words: none of it was believed.
+    expect(w.intake.prompts).toEqual([{ companyId: A, input: { account: { provider: "linear", tenant: WORKSPACE_A.id, accountId: "user-maya" }, ticket: { id: "ENG-50", url: `https://linear.app/${WORKSPACE_A.urlKey}/issue/ENG-50/x` }, sessionId: SESSION, activityId: ID1, text: "Also cover the 404 case.", stop: false } }]);
+    expect(said(w)).toEqual([["thought", AGENT_PROMPT_HAVE]]);
     expect(w.intake.started).toEqual([]);
-    expect(w.logs.filter((e) => e.event === "linear.agent_prompted")).toHaveLength(3);
-    expect(JSON.stringify(w.logs)).not.toContain("SECRET-FOLLOW-UP");
+    expect(JSON.stringify(w.logs)).not.toContain("BODY-SAYS-THIS");
+    expect(JSON.stringify(w.logs)).not.toContain("Also cover the 404 case.");
+  });
+
+  it("S-8b prompted: Linear's own stop signal is delivered as a stop, and its final response is said once", async () => {
+    const w = await world();
+    recorded(w, ID2, { signal: "stop", body: "" });
+    expect(await w.appHook(prompted(ID2, { signal: undefined }))).toEqual(OK);
+    expect(w.intake.prompts.map((entry) => [entry.input.stop, entry.input.activityId])).toEqual([[true, ID2]]);
+    expect(said(w)).toEqual([["response", AGENT_PROMPT_STOPPED]]);
+    w.intake.promptAnswer.next = { outcome: "nothing_running" };
+    recorded(w, "11111111-0000-4000-8000-000000000003", { signal: "stop", body: "" });
+    await w.appHook(prompted("11111111-0000-4000-8000-000000000003"));
+    expect(said(w)[1]).toEqual(["response", AGENT_PROMPT_NOTHING_RUNNING]);
+  });
+
+  it("S-8c prompted: a redelivery (the webhook retried, or a second copy) delivers once and says once", async () => {
+    const w = await world();
+    recorded(w, ID1);
+    expect(await w.appHook(prompted(ID1))).toEqual(OK);
+    expect(await w.appHook(prompted(ID1))).toEqual(OK);
+    // Past the webhook's own once-only hold (a different delivery id for the same activity): the activity id still says it once.
+    expect(await w.appHook({ ...prompted(ID1), webhookId: "wh-other" })).toEqual(OK);
+    expect(said(w)).toEqual([["thought", AGENT_PROMPT_HAVE]]);
+    expect(w.intake.prompts.every((entry) => entry.input.activityId === ID1)).toBe(true);
+  });
+
+  it("S-8d prompted: an unlinked person, a person who may not message the task, a ticket with no task and a finished task are each told in plain words, privately to the session", async () => {
+    const w = await world();
+    recorded(w, ID1);
+    w.intake.promptAnswer.next = { outcome: "not_linked" };
+    await w.appHook(prompted(ID1));
+    w.intake.promptAnswer.next = { outcome: "not_yours" };
+    recorded(w, ID2);
+    await w.appHook(prompted(ID2));
+    const third = "11111111-0000-4000-8000-000000000004";
+    w.intake.promptAnswer.next = { outcome: "no_task" };
+    recorded(w, third);
+    await w.appHook(prompted(third));
+    const fourth = "11111111-0000-4000-8000-000000000005";
+    w.intake.promptAnswer.next = { outcome: "refused", words: TASK_MESSAGE_WORDS.closed };
+    recorded(w, fourth);
+    await w.appHook(prompted(fourth));
+    expect(said(w).map(([type, body]) => [type, String(body).replace(/ Link your Linear account in Rovara: .*$/u, "")])).toEqual([
+      ["response", AGENT_PROMPT_NOT_LINKED], ["response", TASK_MESSAGE_WORDS.notYours], ["response", AGENT_PROMPT_NO_TASK], ["response", TASK_MESSAGE_WORDS.closed],
+    ]);
+    expect(String(said(w)[0]![1])).toContain(`${AGENT_LINK_ACCOUNT} https://app.rovara.example/app/account`);
+  });
+
+  it("S-8d2 prompted: a stop by someone who may not stop the task is told the Stop's own words, not the message's", async () => {
+    const w = await world();
+    recorded(w, ID2, { signal: "stop", body: "" });
+    w.intake.promptAnswer.next = { outcome: "not_yours" };
+    await w.appHook(prompted(ID2, { signal: undefined }));
+    expect(said(w)).toEqual([["response", STOP_NOT_YOURS]]);
+  });
+
+  it("S-8e prompted: a prompt Linear does not show as a person's prompt in this app's session (another app's session, the app's own activity, another session) is nobody's message", async () => {
+    const w = await world();
+    recorded(w, ID1, { appUserId: "someone-elses-agent" });
+    recorded(w, ID2, { author: ROVARA });
+    await w.appHook(prompted(ID1));
+    await w.appHook(prompted(ID2));
+    const third = "11111111-0000-4000-8000-000000000006";
+    recorded(w, third, { session: "another-session" });
+    await w.appHook(prompted(third));
+    await w.appHook(prompted("11111111-0000-4000-8000-000000000007"));
+    expect(w.intake.prompts).toEqual([]);
+    expect(said(w)).toEqual([]);
+  });
+
+  it("S-8f prompted: where follow-ups are not wired (no core intake for the company), the session is told so, once", async () => {
+    const w = await world({ noIntake: true });
+    recorded(w, ID1);
+    await w.appHook(prompted(ID1));
+    await w.appHook({ ...prompted(ID1), webhookId: "wh-again" });
+    expect(said(w)).toEqual([["response", AGENT_FOLLOW_UPS]]);
   });
 
   it("S-9 an agent event for another app's OAuth client is not Rovara's: ignored, by name", async () => {

@@ -141,7 +141,7 @@
  },
  "admin | GET /": {
   "status": 200,
-  "sha": "5473c37e2b6e3b36"
+  "sha": "14dd9a81c52544c4"
  },
  "admin | GET /answers": {
   "status": 404,
@@ -328,8 +328,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "admin | POST body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "admin | POST body /nope": {
   "status": 404,
@@ -468,8 +468,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "admin | POST no body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "admin | POST no body /nope": {
   "status": 404,
@@ -761,7 +761,7 @@
  },
  "admin | start": {
   "status": 200,
-  "sha": "54880d11a2888339"
+  "sha": "1801b0c3008a9b84"
  },
  "colleague | DELETE /": {
   "status": 404,
@@ -905,7 +905,7 @@
  },
  "colleague | GET /": {
   "status": 200,
-  "sha": "9958a0c107a83bad"
+  "sha": "4d47a732cf56af8f"
  },
  "colleague | GET /answers": {
   "status": 404,
@@ -1092,8 +1092,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "colleague | POST body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "colleague | POST body /nope": {
   "status": 404,
@@ -1232,8 +1232,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "colleague | POST no body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "colleague | POST no body /nope": {
   "status": 404,
@@ -1525,7 +1525,7 @@
  },
  "colleague | start": {
   "status": 200,
-  "sha": "54880d11a2888339"
+  "sha": "1801b0c3008a9b84"
  },
  "colleague, moves unwired | DELETE /": {
   "status": 404,
@@ -1669,7 +1669,7 @@
  },
  "colleague, moves unwired | GET /": {
   "status": 200,
-  "sha": "e5398cfc1200ec82"
+  "sha": "c3a71330c39c187b"
  },
  "colleague, moves unwired | GET /answers": {
   "status": 404,
@@ -2289,7 +2289,7 @@
  },
  "colleague, moves unwired | start": {
   "status": 200,
-  "sha": "a8c48af502f8cb47"
+  "sha": "9b01642129307b34"
  },
  "no company | DELETE /": {
   "status": 404,
@@ -5345,7 +5345,7 @@
  },
  "old task owner | start": {
   "status": 200,
-  "sha": "2d7a9279ff377d26"
+  "sha": "d4f67974ab8ba429"
  },
  "owner | DELETE /": {
   "status": 404,
@@ -5489,7 +5489,7 @@
  },
  "owner | GET /": {
   "status": 200,
-  "sha": "382d2b648fcec94a"
+  "sha": "c623c1322e78580a"
  },
  "owner | GET /answers": {
   "status": 404,
@@ -5676,8 +5676,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "owner | POST body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 400,
+  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"A message needs a request ID (a UUID) and its text. Comments are kept on Rovara's website, not sent here.\"}}"
  },
  "owner | POST body /nope": {
   "status": 404,
@@ -5816,8 +5816,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "owner | POST no body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 400,
+  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"A message needs a request ID (a UUID) and its text. Comments are kept on Rovara's website, not sent here.\"}}"
  },
  "owner | POST no body /nope": {
   "status": 404,
@@ -6109,7 +6109,7 @@
  },
  "owner | start": {
   "status": 200,
-  "sha": "2d7a9279ff377d26"
+  "sha": "d4f67974ab8ba429"
  },
  "owner, moves unwired | DELETE /": {
   "status": 404,
@@ -6253,7 +6253,7 @@
  },
  "owner, moves unwired | GET /": {
   "status": 200,
-  "sha": "3df2a9b82c3d935b"
+  "sha": "076be1d131863ed8"
  },
  "owner, moves unwired | GET /answers": {
   "status": 404,
@@ -6873,7 +6873,7 @@
  },
  "owner, moves unwired | start": {
   "status": 200,
-  "sha": "2ee92c93060c2345"
+  "sha": "a61d28fcdf8f9bd1"
  },
  "script token | DELETE /": {
   "status": 404,
@@ -7017,7 +7017,7 @@
  },
  "script token | GET /": {
   "status": 200,
-  "sha": "4ed36c598f8ff04b"
+  "sha": "ee4b662b35ce16c1"
  },
  "script token | GET /answers": {
   "status": 404,
@@ -7205,7 +7205,7 @@
  },
  "script token | POST body /messages": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "script token | POST body /nope": {
   "status": 404,
@@ -7345,7 +7345,7 @@
  },
  "script token | POST no body /messages": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "script token | POST no body /nope": {
   "status": 404,
@@ -9165,7 +9165,7 @@
  },
  "stranger | start": {
   "status": 200,
-  "sha": "2d7a9279ff377d26"
+  "sha": "d4f67974ab8ba429"
  },
  "stranger, moves unwired | DELETE /": {
   "status": 404,
@@ -9929,7 +9929,7 @@
  },
  "stranger, moves unwired | start": {
   "status": 200,
-  "sha": "2ee92c93060c2345"
+  "sha": "a61d28fcdf8f9bd1"
  },
  "unmapped | DELETE /": {
   "status": 404,

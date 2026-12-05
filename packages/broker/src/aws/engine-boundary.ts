@@ -24,6 +24,7 @@ import { answerTaskRoute } from "../core-host/task-route-answer.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { taskPointerKey } from "../developer/task-records.js";
 import type { ChatThreadInput, ChatThreadInputResult } from "../core-host/chat-thread-input.js";
+import type { ChatDirectMessage, ChatDirectMessageResult } from "../core-host/chat-direct-message.js";
 import type { ChatDecisionPress, ChatDecisionResult } from "../core-host/chat-decision.js";
 
 /** The state table, as every AWS reader holds it. */
@@ -203,6 +204,12 @@ export interface CoreTaskEntry {
    */
   threadInput?(caller: CoreEntryCaller, input: ChatThreadInput): Promise<ChatThreadInputResult>;
   /**
+   * A direct message to Rovara in a chat, for one of the caller's own tasks (`core-host/chat-direct-message.ts`): in the thread of a task's card sent in that direct message, or at the top of it for the caller's only running task. With none or
+   * several the answer is fixed words and nothing is saved; the same owner rule and delivery path as every message to a task. A refusal writes nothing and is an answer, not a throw; a throw means nothing was saved (the chat retries).
+   * Absent: the deployment takes no direct message.
+   */
+  directMessage?(caller: CoreEntryCaller, input: ChatDirectMessage): Promise<ChatDirectMessageResult>;
+  /**
    * Core task web routes (Cloud #188 item 5): what one of the caller's own core tasks has cost and its limit, for the task list's detail. The company is the caller's live membership's and the task must be one they may
    * act on; `undefined` for anything else (and for any failure). Absent: the deployment gives the list no money for core tasks.
    */
@@ -282,6 +289,8 @@ export function coreTaskEntryFrom(
   threadInput?: (deployed: DeployedCaller, input: ChatThreadInput) => Promise<ChatThreadInputResult>,
   /** HW5b: the deployment's chat decision, asked with the caller as the core knows them. Absent: the entry has no `chatDecision`. */
   chatDecision?: (deployed: DeployedCaller, press: ChatDecisionPress) => Promise<ChatDecisionResult>,
+  /** The deployment's direct message, asked with the caller as the core knows them. Absent: the entry has no `directMessage`. */
+  directMessage?: (deployed: DeployedCaller, input: ChatDirectMessage) => Promise<ChatDirectMessageResult>,
 ): CoreTaskEntry {
   const taskMoney = routes.taskMoney?.bind(routes);
   const taskReadable = routes.taskReadable?.bind(routes);
@@ -340,6 +349,14 @@ export function coreTaskEntryFrom(
         const deployed = await deployedCallerOf(caller);
         if (deployed === undefined) return { outcome: "refused", notice: "not_allowed" };
         return await threadInput(deployed, input);
+      },
+    }),
+    ...(directMessage === undefined ? {} : {
+      async directMessage(caller: CoreEntryCaller, input: ChatDirectMessage): Promise<ChatDirectMessageResult> {
+        // No membership is the same refusal as a person who may not: nothing is written.
+        const deployed = await deployedCallerOf(caller);
+        if (deployed === undefined) return { outcome: "task", result: { outcome: "refused", notice: "not_allowed" } };
+        return await directMessage(deployed, input);
       },
     }),
     ...(taskMoney === undefined ? {} : {

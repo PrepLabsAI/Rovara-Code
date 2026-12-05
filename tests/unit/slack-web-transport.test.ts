@@ -1,6 +1,6 @@
 // Spec 062 FR-042: each package calls the Slack Web API through one module, with the token only in the header.
 import { describe, expect, it, vi } from "vitest";
-import { slackWebFetch } from "../../packages/broker/src/aws/slack-web.js";
+import { SlackPostError, reactionsAdd, slackWebFetch } from "../../packages/broker/src/aws/slack-web.js";
 import { SlackApiError, createSlackWebClient } from "../../packages/slack-service/src/slack-web.js";
 
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -35,5 +35,27 @@ describe("the orchestrator service's Slack client", () => {
     expect(error).toBeInstanceOf(SlackApiError);
     expect(error).toMatchObject({ method: "chat.update", code: "channel_not_found" });
     expect(String(error)).not.toContain("xoxb");
+  });
+});
+
+describe("the Seen reaction (reactions.add)", () => {
+  const input = { channel: "C0123456789", timestamp: "1700000000.000100", name: "eyes" };
+  it("adds the named reaction to the very message, with the token only in the header", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => answer({ ok: true }));
+    expect(await reactionsAdd("xoxb-secret", input, fetchFn)).toBe("added");
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe("https://slack.com/api/reactions.add");
+    const sent = typeof init?.body === "string" ? init.body : "";
+    expect(JSON.parse(sent)).toEqual({ channel: input.channel, timestamp: input.timestamp, name: "eyes" });
+    expect(`${typeof url === "string" ? url : ""}${sent}`).not.toContain("xoxb");
+  });
+  it("counts an already-added reaction as done, and names any other refusal by Slack's code only", async () => {
+    expect(await reactionsAdd("xoxb-secret", input, async () => answer({ ok: false, error: "already_reacted" }))).toBe("already");
+    for (const code of ["missing_scope", "not_allowed", "ratelimited", "message_not_found"]) {
+      const failure = await reactionsAdd("xoxb-secret", input, async () => answer({ ok: false, error: code })).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(SlackPostError);
+      expect((failure as SlackPostError).slackError).toBe(code);
+      expect(String((failure as Error).message)).not.toContain("xoxb");
+    }
   });
 });

@@ -7,7 +7,7 @@ import { ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import {
-  companyInstallKey, handleSlackWorkspaceRemoved, routeSlackInstall, SLACK_ADMIN_ONLY, SLACK_COMPANY_HAS_WORKSPACE, SLACK_ENTERPRISE_REFUSED, SLACK_INSTALL_BOT_SCOPES,
+  companyInstallKey, handleSlackWorkspaceRemoved, SLACK_REAPPROVE_NOTICE, routeSlackInstall, SLACK_ADMIN_ONLY, SLACK_COMPANY_HAS_WORKSPACE, SLACK_ENTERPRISE_REFUSED, SLACK_INSTALL_BOT_SCOPES,
   SLACK_NOT_CONNECTED, SLACK_NOT_SET_UP, SLACK_OWNER_ONLY, SLACK_WORKSPACE_TAKEN, START_AGAIN, type SlackInstallWiring,
 } from "../../packages/broker/src/aws/slack-company-install.js";
 import { handleSlackInstallRequest, slackInstallSecretsFromSecretsManager, slackInstallThroughLambda, type SlackInstallIdentityDependencies } from "../../packages/broker/src/aws/slack-install-identity.js";
@@ -27,7 +27,7 @@ const CLIENT_ID = "1234.5678";
 const tokenOf = (name: string) => ["xoxb", "100", name.replace(/[^A-Za-z0-9]/g, "")].join("-");
 
 type Answer = Record<string, unknown> & { error: { code: string; message: string } };
-interface Grant { team?: { id: string; name?: string }; enterprise?: boolean; ok?: boolean; tokenType?: string; installer?: string; status?: number; okFalseWithToken?: boolean }
+interface Grant { team?: { id: string; name?: string }; enterprise?: boolean; ok?: boolean; tokenType?: string; installer?: string; status?: number; okFalseWithToken?: boolean; scope?: string }
 
 function fakeSlack(grants: Record<string, Grant>) {
   const revoked: string[] = [];
@@ -48,7 +48,7 @@ function fakeSlack(grants: Record<string, Grant>) {
       const grant = grants[code];
       if (grant.ok === false) return json({ ok: false, error: "access_denied" });
       const answer = (body: unknown) => grant.status === undefined ? json(body) : new Response(JSON.stringify(body), { status: grant.status });
-      return answer({ ok: grant.okFalseWithToken !== true, access_token: tokenOf(code), token_type: grant.tokenType ?? "bot", scope: SLACK_INSTALL_BOT_SCOPES.join(","), bot_user_id: "UBOT0001", app_id: "A0APP",
+      return answer({ ok: grant.okFalseWithToken !== true, access_token: tokenOf(code), token_type: grant.tokenType ?? "bot", scope: grant.scope ?? SLACK_INSTALL_BOT_SCOPES.join(","), bot_user_id: "UBOT0001", app_id: "A0APP",
         team: grant.team ?? null, enterprise: grant.enterprise === true ? { id: "E0GRID", name: "Grid" } : null, is_enterprise_install: grant.enterprise === true,
         authed_user: { id: grant.installer ?? "U0INSTALL" } });
     }
@@ -161,6 +161,8 @@ describe("start", () => {
   });
   it("asks for the bot scopes Code's bot already uses plus commands, and no user scope", () => {
     expect(SLACK_INSTALL_BOT_SCOPES).toEqual([...SLACK_BOT_SCOPES, "commands"]);
+    // Direct messages to Rovara and the Seen reaction need these two on top of im:write.
+    expect(SLACK_INSTALL_BOT_SCOPES).toEqual(expect.arrayContaining(["im:history", "reactions:write"]));
   });
   it("names the Slack workspace the person signed in with, when their profile records one", async () => {
     const w = world();
@@ -535,9 +537,53 @@ describe("status read", () => {
     await w.connect("acme-code");
     w.as(PERSON, A, "member");
     const answer = await w.read();
-    expect(answer.body.workspace).toEqual({ teamId: "T0ACME", teamName: "Acme", state: "connected", connectedAt: TIME, connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } });
+    expect(answer.body.workspace).toEqual({ teamId: "T0ACME", teamName: "Acme", state: "connected", connectedAt: TIME, scopes: [...SLACK_INSTALL_BOT_SCOPES].sort(), connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } });
     expect(answer.raw).not.toContain("xoxb");
     expect((await w.read(w.b)).body.workspace).toBeNull();
+  });
+});
+
+describe("granted scopes (direct messages and the Seen reaction need a workspace that approved them)", () => {
+  const OLD_SCOPES = SLACK_INSTALL_BOT_SCOPES.filter((scope) => scope !== "im:history" && scope !== "reactions:write").join(",");
+  const grants = { "old-code": { team: ACME, scope: OLD_SCOPES }, "new-code": { team: ACME } };
+  it("records the scopes Slack granted on install, from the OAuth answer's scope field, and never stores the token with them", async () => {
+    const w = world(grants);
+    await w.connect("new-code");
+    const row = w.db.get(companyInstallKey(A).pk, "WORKSPACE");
+    expect(row).toMatchObject({ scopes: [...SLACK_INSTALL_BOT_SCOPES].sort() });
+    expect(JSON.stringify(row)).not.toContain("xoxb");
+    const view = (await w.read()).body.workspace as Record<string, unknown>;
+    expect(view.scopes).toEqual([...SLACK_INSTALL_BOT_SCOPES].sort());
+    expect(view).not.toHaveProperty("reapprove");
+  });
+  it("says the workspace needs to approve Rovara again when it lacks im:history or reactions:write, and the line goes once a reconnect grants them", async () => {
+    const w = world(grants);
+    await w.connect("old-code");
+    expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ scopes: OLD_SCOPES.split(",").sort() });
+    const before = (await w.read()).body.workspace as Record<string, unknown>;
+    expect(before.reapprove).toBe(SLACK_REAPPROVE_NOTICE);
+    expect(SLACK_REAPPROVE_NOTICE).toMatch(/approve Rovara again/);
+    expect(SLACK_REAPPROVE_NOTICE).toMatch(/direct messages/);
+    const again = await w.connect("new-code");
+    expect(again.body).toMatchObject({ status: "connected", alreadyConnected: true });
+    const after = (await w.read()).body.workspace as Record<string, unknown>;
+    expect(after.scopes).toEqual([...SLACK_INSTALL_BOT_SCOPES].sort());
+    expect(after).not.toHaveProperty("reapprove");
+  });
+  it("an install from before scopes were recorded has none on its row and is told to approve again; a disconnected one is not", async () => {
+    const w = world();
+    w.db.set({ ...companyInstallKey(A), entityType: "SLACK_COMPANY_WORKSPACE", companyId: A, teamId: "T0ACME", status: "connected", connectedAt: TIME, connectedBy: PERSON });
+    w.db.set({ pk: "SLACK_TEAM#T0ACME", sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: "T0ACME", companyId: A, boundAt: TIME, boundBy: PERSON });
+    const old = (await w.read()).body.workspace as Record<string, unknown>;
+    expect(old).not.toHaveProperty("scopes");
+    expect(old.reapprove).toBe(SLACK_REAPPROVE_NOTICE);
+    w.db.set({ ...companyInstallKey(A), entityType: "SLACK_COMPANY_WORKSPACE", companyId: A, teamId: "T0ACME", status: "disconnected", connectedAt: TIME, connectedBy: PERSON, disconnectedAt: TIME, disconnectedBy: "slack" });
+    expect(((await w.read()).body.workspace as Record<string, unknown>)).not.toHaveProperty("reapprove");
+  });
+  it("a scope field that is not a list of scope names records none", async () => {
+    const w = world({ "odd-code": { team: ACME, scope: "  ,,A B,xoxb-secret-1,chat:write,chat:write" } });
+    await w.connect("odd-code");
+    expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ scopes: ["chat:write"] });
   });
 });
 

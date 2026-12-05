@@ -13,6 +13,11 @@ export interface ChatThreads {
    * fenced on it (`channelLinkFence`). Absent: the chat takes no decision (a card is the sign-in card).
    */
   personOf?(companyId: OrgId, actor: ActorRef): Promise<{ personId: string; via: "link" | "signin" } | undefined>;
+  /**
+   * Marks a message in a conversation of this company's tenant as seen with a reaction (`name` is the chat's own emoji name). `added`: it is there. `unavailable`: the chat refuses it for want of permission (a workspace that has
+   * not approved the newer scope), so the caller says "Seen" another way. Any other failure throws. Absent: the chat has no reaction.
+   */
+  react?(companyId: OrgId, message: { tenant: string; space: string; messageId: string; name: string }): Promise<"added" | "unavailable">;
   /** HW5: the names of the chats this seam serves (what `registry.names("channel")` says), so the notice service sees them as the company's chats. */
   channels: readonly string[];
   /** The chat service translates its existing message builder output at the adapter boundary. */

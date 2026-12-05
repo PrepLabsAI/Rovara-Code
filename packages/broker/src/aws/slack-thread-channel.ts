@@ -7,7 +7,7 @@ import type { ChatThreads } from "../core-host/chat-threads.js";
 import { slackWeb } from "../plugins/channel/slack/web.js";
 import { SLACK_CAPABILITIES, SlackChannel } from "../plugins/channel/slack/index.js";
 import { slackCallerToken, type SlackCallerWorkspaces } from "./slack-workspace-tokens.js";
-import { createTaskPlanCanvas, deleteTaskPlanCanvas, SlackPostError, postMayHaveLanded } from "./slack-web.js";
+import { createTaskPlanCanvas, deleteTaskPlanCanvas, reactionsAdd, SlackPostError, postMayHaveLanded } from "./slack-web.js";
 import { channelMessageOfSlackBlocks, slackBlocksOf } from "@agentx/contracts";
 import { chatPostMessage } from "./slack-web.js";
 import type { SlackPerson } from "./slack-person.js";
@@ -90,6 +90,18 @@ export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThre
     async companyOf({ channel, tenant }) {
       if (channel !== SLACK_CHANNEL) return undefined;
       try { return await workspaces.requireCompany(tenant); } catch { return undefined; }
+    },
+    // The Seen reaction, as the company's own token for the message's own workspace. A workspace that has not approved `reactions:write` (`missing_scope`) or a message the bot may not react to (`not_allowed`) is `unavailable`;
+    // anything else (a rate limit, a lost connection, a message that is gone) throws and the receipt is told again.
+    async react(companyId, message) {
+      const token = await verifiedToken(companyId, message.tenant);
+      try {
+        await reactionsAdd(token, { channel: message.space, timestamp: message.messageId, name: message.name }, options.fetch);
+        return "added";
+      } catch (error) {
+        if (error instanceof SlackPostError && (error.slackError === "missing_scope" || error.slackError === "not_allowed" || error.slackError === "not_allowed_token_type")) return "unavailable";
+        throw error;
+      }
     },
     adapterFor: (companyId, channel) => (channel === SLACK_CHANNEL ? adapterOf(companyId) : undefined),
     ...(options.person === undefined ? {} : {
