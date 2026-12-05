@@ -46,6 +46,8 @@ export function fakeLinear(now: () => number) {
   const agentAnswer: { next: "ok" | "error" | "forbidden" } = { next: "ok" };
   /** Linear's own record of each agent session (the `agentSession(id)` read): whose agent, which issue (by id), who is responsible, and when it began. */
   const agentSessions = new Map<string, { appUserId: string; issueId: string; creatorId?: string; createdAt: string }>();
+  /** Linear's own record of each prompt activity (the `agentActivity(id)` read): the session, whose app, who wrote it, its text and signal, and the issue by identifier. */
+  const agentPrompts = new Map<string, { sessionId: string; appUserId?: string; authorId: string; body: string; signal?: string; issueId: string; identifier: string }>();
   let refreshGate: Promise<void> | undefined;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const issue = (grant: Grant) => {
@@ -112,6 +114,13 @@ export function fakeLinear(now: () => number) {
         agentActivities.push({ workspace: workspace.id, authorization, id: input.id, sessionId: input.agentSessionId, type: input.content.type, body: input.content.body });
         return json({ data: { agentActivityCreate: { success: true } } });
       }
+      if (query.includes("agentActivity(id: $id)")) {
+        const found = agentPrompts.get(String(variables["id"]));
+        if (found === undefined) return json({ errors: [{ message: "Entity not found: AgentActivity", extensions: { code: "NOT_FOUND" } }] });
+        const viewerId = grant?.user.id ?? "api-key-user";
+        return json({ data: { viewer: { id: viewerId }, agentActivity: { id: String(variables["id"]), signal: found.signal ?? null, content: { body: found.body }, promptAuthor: { id: found.authorId }, user: { id: found.authorId },
+          agentSession: { id: found.sessionId, appUser: { id: found.appUserId ?? viewerId }, issue: { id: found.issueId, identifier: found.identifier, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x` } } } } });
+      }
       if (query.includes("agentSession(id: $id)")) {
         const found = agentSessions.get(String(variables["id"]));
         if (found === undefined) return json({ errors: [{ message: "Entity not found: AgentSession", extensions: { code: "NOT_FOUND" } }] });
@@ -152,7 +161,7 @@ export function fakeLinear(now: () => number) {
     return json({ error: "not linear" }, 404);
   });
   return {
-    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer, agentSessions,
+    fetch, requests, revoked, revokeCalls, grants, comments, askedReads, agentActivities, agentAnswer, agentSessions, agentPrompts,
     /** The issue as stored (a test changes its labels, assignee or history as a person in Linear would). */
     issueOf(workspace: FakeWorkspace, id: string) { return issues.get(`${workspace.id}:${id}`); },
     answerRevokeWith(value: number | "down") { revokeAnswer = value; },

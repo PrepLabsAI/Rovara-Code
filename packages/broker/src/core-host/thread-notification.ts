@@ -10,7 +10,7 @@
 //   doneToldInThread  the thread's own "done" line is told by the thread's milestones, only where those run (the company has milestones).
 import type { AdapterRegistry, DocumentStore, OrgId, WorkflowSnapshot } from "@agentx/contracts";
 import type { OfferCapabilities } from "../core/task-actions/index.js";
-import { channelThreadHandler, planCardPosted, queueThreadNotice, setupPausedPosted } from "../core/channel/thread-notices.js";
+import { channelThreadHandler, messageSeenThreadNotice, planCardPosted, queueThreadNotice, setupPausedPosted } from "../core/channel/thread-notices.js";
 import type { CodeMilestoneHandler } from "../core/milestones/milestones.js";
 import { PendingMilestoneDelivery } from "../core/milestones/pending-delivery.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
@@ -162,5 +162,14 @@ export function hostedQueueNotice(input: Pick<HostedThreadHandlerInputs, "thread
     store: registry.require("storage"), registry: { get: ((point: string, name: string) => (point === "channel" ? threads.adapterFor(companyId, name) : undefined)) as never },
     now: input.now, companyOf: threads.companyOf, isMember: input.isMember, log: input.log,
     taskUrl: (_taskId, task) => (task?.sessionId === undefined ? projectPageUrl(input.origin(), task?.project) : sessionPageUrl(input.origin(), task.sessionId)),
+  });
+}
+
+/** What a hosted company's chat thread is told once Rovara has read a message sent there (`messageSeenThreadNotice`): the company's own chat adapter only, the same thread, member and paused-channel checks. */
+export function hostedSeenNotice(input: Pick<HostedThreadHandlerInputs, "threads" | "registry" | "companyId" | "now" | "isMember" | "log">): ReturnType<typeof messageSeenThreadNotice> {
+  const { threads, registry, companyId } = input;
+  return messageSeenThreadNotice({
+    store: registry.require("storage"), registry: { get: ((point: string, name: string) => (point === "channel" ? threads.adapterFor(companyId, name) : undefined)) as never },
+    now: input.now, companyOf: threads.companyOf, isMember: input.isMember, log: input.log,
   });
 }

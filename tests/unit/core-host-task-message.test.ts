@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  TASK_MESSAGE_MAX_CHARS, change, orgProjectCatalogKey, projectRevisionKey, when,
+  ROVARA_CODE_AGENT_ID, TASK_MESSAGE_MAX_CHARS, change, orgProjectCatalogKey, projectRevisionKey, when,
   type JsonValue, type ProjectDefinition,
 } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
@@ -15,6 +15,9 @@ import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { TASK_MESSAGE_WORDS } from "../../packages/broker/src/core-host/app/task-message.js";
 import { MESSAGES_PER_HOUR } from "../../packages/broker/src/core-host/app/host.js";
+import { deliverTicketPrompt, type TicketPromptInput } from "../../packages/broker/src/core-host/ticket-messages.js";
+import { bindSessionSurface } from "../../packages/broker/src/core/sessions/bindings.js";
+import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -309,5 +312,99 @@ describe("Stop: the run ends cleanly and gives back its hold and its place", () 
     // The message that was sent stays on the task, and a message to the stopped task is still saved for the next step.
     expect((await t.send(t.owner, "after the stop"))?.statusCode).toBe(201);
     expect((await t.read()).task.messages).toHaveLength(2);
+  });
+});
+
+describe("a ticket's agent session prompt (Linear): the same store, the same rule, the same Stop", () => {
+  const TICKET = { id: "ENG-40", url: "https://linear.app/acme/issue/ENG-40/x" };
+  const ACCOUNTS: Record<string, string> = { "linear-owner": OWNER_ID, "linear-coowner": COOWNER_ID, "linear-reader": READER_ID };
+
+  /** The running task, with its session bound to a ticket, and Linear accounts linked to the owner, the People co-owner and the reader (nobody else is linked). */
+  async function ticketTask() {
+    const t = await running();
+    const sessionId = taskSessionId(t.task.taskId);
+    const now = new Date(t.world.clock.now).toISOString();
+    const written = await t.world.store.transact(createTaskSessionItems({
+      orgId: FAKE_COMPANY, sessionId, taskId: t.task.taskId, project: "payments", agent: { agentId: ROVARA_CODE_AGENT_ID, name: "Rovara Code", version: "draft" }, title: "Fix the login", owner: t.owner.principal, origin: "app",
+      payer: { kind: "member", developerId: developerIdOf(t.owner.principal) }, now,
+    }));
+    expect(written.applied).toBe(true);
+    expect(await bindSessionSurface({ store: t.world.store, now: () => t.world.clock.now }, { orgId: FAKE_COMPANY, sessionId, binding: { kind: "tracker_item", system: "linear", id: TICKET.id, url: TICKET.url } })).toBe("bound");
+    const callers = new Map([[OWNER_ID, t.owner], [COOWNER_ID, t.coOwner], [READER_ID, t.reader]]);
+    const deps = { flow: t.deps, store: t.world.store, personOf: async (account: { accountId: string }) => { const id = ACCOUNTS[account.accountId]; return id === undefined ? undefined : callers.get(id)?.principal; } };
+    const prompt = (accountId: string, activityId: string, text = "Also log the request id", extra: Partial<TicketPromptInput> = {}) =>
+      deliverTicketPrompt(deps, { account: { provider: "linear", tenant: "workspace-1", accountId }, ticket: TICKET, sessionId: "linear-session-1", activityId, text, stop: false, ...extra });
+    return { t, prompt, deps };
+  }
+
+  it("a linked owner's prompt is the task's message from Linear: one note, recorded as Linear's, handed to the running step live and seen", async () => {
+    const { t, prompt } = await ticketTask();
+    t.world.machines.answered.length = 0;
+    expect(await prompt("linear-owner", "activity-1")).toEqual({ outcome: "saved" });
+    const [message] = (await t.read()).task.messages ?? [];
+    expect(message).toMatchObject({ source: "linear", state: "seen", text: "Also log the request id" });
+    expect(t.world.machines.answered).toHaveLength(1);
+    expect(await t.operationStatus()).toBe("RUNNING");
+  });
+
+  it("is told seen once, by Linear's own activity id: a redelivery is the same message (one note, one live delivery, one token)", async () => {
+    const { t, prompt } = await ticketTask();
+    const seen: string[] = [];
+    t.deps.onNotesSeen = async (_taskId, notes) => { seen.push(...notes.map((note) => `${note.channel}:${note.replyRef}`)); };
+    expect(await prompt("linear-owner", "activity-2")).toEqual({ outcome: "saved" });
+    t.world.machines.answered.length = 0;
+    const keysAfterFirst = await t.keys();
+    expect(await prompt("linear-owner", "activity-2")).toEqual({ outcome: "repeated" });
+    expect(await t.keys()).toEqual(keysAfterFirst);
+    expect(t.world.machines.answered).toHaveLength(0);
+    expect(seen).toEqual(["linear:linear-session-1"]);
+    expect((await t.read()).task.messages).toHaveLength(1);
+  });
+
+  it("a People co-owner is an owner too; a reader, an unlinked account and an account of nobody here deliver nothing and write nothing", async () => {
+    const { t, prompt } = await ticketTask();
+    await t.world.store.put({ item: { pk: `DEVTASK#${t.task.taskId}`, sk: "PEOPLE", revision: 2 } });
+    expect(await prompt("linear-coowner", "activity-3")).toEqual({ outcome: "saved" });
+    const before = await t.keys();
+    expect(await prompt("linear-reader", "activity-4")).toEqual({ outcome: "not_yours" });
+    expect(await prompt("linear-reader", "activity-5", "stop", { stop: true })).toEqual({ outcome: "not_yours" });
+    expect(await prompt("linear-nobody", "activity-6")).toEqual({ outcome: "not_linked" });
+    expect(await t.keys()).toEqual(before);
+    expect(await t.operationStatus()).toBe("RUNNING");
+  });
+
+  it("an owner's message is refused in plain words when the task has finished, and a ticket with no task takes none", async () => {
+    const { t, prompt, deps } = await ticketTask();
+    await t.world.store.update({ key: taskKey(t.task.taskId), ops: [change.set("closedAt", new Date(t.world.clock.now).toISOString())] });
+    const before = await t.keys();
+    expect(await prompt("linear-owner", "activity-7")).toEqual({ outcome: "refused", words: TASK_MESSAGE_WORDS.closed });
+    expect(await t.keys()).toEqual(before);
+    expect(await deliverTicketPrompt(deps, { account: { provider: "linear", tenant: "workspace-1", accountId: "linear-owner" }, ticket: { id: "ENG-99", url: "https://linear.app/acme/issue/ENG-99/x" }, sessionId: "s", activityId: "activity-8", text: "hi", stop: false })).toEqual({ outcome: "no_task" });
+  });
+
+  it("Linear's stop signal is the existing Stop: the run is cancelled, the workspace is free, no hold stays open, the task waits for Retry; a repeat stops nothing more", async () => {
+    const { t, prompt } = await ticketTask();
+    expect(await prompt("linear-owner", "activity-9", "", { stop: true })).toEqual({ outcome: "stopped" });
+    expect(await t.operationStatus()).toBe("CANCELLED");
+    expect((await t.workspace())["activeOperationId"]).toBeNull();
+    for (const key of (await t.keys()).filter((entry) => entry.includes("COST_HOLD"))) {
+      const [pk, sk] = key.split("|") as [string, string];
+      expect((await t.world.store.get({ pk, sk }))?.["status"] ?? "released").not.toBe("open");
+    }
+    const record = (await readTask(t.deps, t.task.taskId))!;
+    expect(record.closedAt).toBeUndefined();
+    expect(record.personStop).toBeDefined();
+    const keys = await t.keys();
+    expect(await prompt("linear-owner", "activity-9", "", { stop: true })).toEqual({ outcome: "stopped" });
+    expect(await t.keys()).toEqual(keys);
+  });
+
+  it("a message never decides an approval or starts a run: only its note, count and token are written", async () => {
+    const { t, prompt } = await ticketTask();
+    const before = await t.keys();
+    const workflow = JSON.stringify((await readTask(t.deps, t.task.taskId))!.workflow);
+    expect(await prompt("linear-owner", "activity-10", "yes, approve it and start coding")).toEqual({ outcome: "saved" });
+    expect(JSON.stringify((await readTask(t.deps, t.task.taskId))!.workflow)).toBe(workflow);
+    expect((await t.keys()).filter((key) => !before.includes(key)).every((key) => key.includes("|NOTE#msg_") || key.endsWith("|MESSAGE_BUCKET"))).toBe(true);
   });
 });

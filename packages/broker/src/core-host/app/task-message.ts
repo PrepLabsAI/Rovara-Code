@@ -120,6 +120,8 @@ export interface PostTaskMessageInput {
   channel: MessageChannel;
   /** The channel's own stable key for this message (the request id, the Slack timestamp, the Linear activity id): one key is one message. */
   key: string;
+  /** The id the note keeps, when the channel already made one from the same stable key (Slack's thread replies did, before this path was shared). Absent: made from `key`. */
+  messageId?: string;
   /** The chat's or tracker's own name for it, where the "Seen" receipt goes (not shown to a model). */
   replyRef?: string;
   person: { developerId: string; name: string };
@@ -182,7 +184,7 @@ async function trySave(flow: TaskFlowDeps, input: PostTaskMessageInput, messageI
  * same key answers the saved message and writes, charges and delivers nothing. Throws only what the store throws.
  */
 export async function postTaskMessage(flow: TaskFlowDeps, input: PostTaskMessageInput): Promise<PostTaskMessageResult> {
-  const messageId = taskMessageIdOf(flow.companyId, input.taskId, input.channel, input.key);
+  const messageId = input.messageId ?? taskMessageIdOf(flow.companyId, input.taskId, input.channel, input.key);
   // A repeat is answered first: the first send moved the task on, and its repeat must answer the same, never "full" or "closed".
   const earlier = await savedMessage(flow, input.taskId, messageId);
   if (earlier !== undefined) return earlier;
@@ -209,6 +211,8 @@ async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messa
     // Not given live: the next step reads it.
     seenAt = undefined;
   }
+  // The chat that sent it hears "Seen" now (a step that reads it later tells it too, once: the receipt is claimed per message). A receipt that fails changes nothing: the message stays seen.
+  if (seenAt !== undefined) await flow.onNotesSeen?.(input.taskId, [{ messageId, channel: input.channel, ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }) }]).catch(() => undefined);
   const message: TaskMessageView = {
     messageId, source: input.channel, author: { developerId: input.person.developerId, name: plainName(input.person.name) ?? "A teammate" }, text: redactText(text), at: receivedAt,
     state: seenAt === undefined ? "sent" : "seen", ...(seenAt === undefined ? {} : { seenAt }),

@@ -539,7 +539,7 @@ export interface TaskFlowDeps {
   /** Whether the planning, understanding and coding steps read the people's notes (the flip-back setting, default on). Off: notes are saved and no step reads them. */
   stepNotes?: boolean;
   /** Told when a step started with the people's messages in its prompt: those messages are now read by Rovara (`seenAt` is set). The host posts the receipts of Slack and Linear messages here. Never needed for the website, which reads the state. A failure is swallowed. */
-  onNotesSeen?: (taskId: string, notes: readonly AppNote[]) => Promise<void>;
+  onNotesSeen?: (taskId: string, notes: readonly Pick<AppNote, "messageId" | "channel" | "replyRef">[]) => Promise<void>;
   /**
    * The "Lessons used" section of the description of the task's pull request in one repository: what the task was given and, where that repository's readers may read it, which lessons. `undefined`: no section. Absent: the
    * install has no lessons, and the description says so.

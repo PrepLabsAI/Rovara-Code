@@ -382,3 +382,31 @@ export function queueThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "regist
     await send(orgId, sessionId, key, () => adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text } }));
   };
 }
+
+/** What Rovara says in the thread once it has read a message sent there (the Slack form of "Seen"). Fixed words: nothing in them comes from the message. */
+export const SEEN_THREAD_WORDS = "Seen. I read your message at my next step.";
+
+/**
+ * The "Seen" receipt of a message sent from the task's chat thread (`TaskFlowDeps.onNotesSeen`): once a step has read the message (or a running step took it live), the thread is told, once per message (the claim, and an event id
+ * made from the message), through the same checks as every other thread message (`threadSender`). Only a message that came from Slack (`channel: "slack"`) is told; the website reads the state and Linear has its own receipt. A
+ * task with no thread, a thread of another company or a paused link is told nothing. A failure throws: the flow swallows it and the message stays marked.
+ */
+export function messageSeenThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log">): (taskId: string, notes: readonly { messageId: string; channel?: string | undefined }[]) => Promise<void> {
+  const { reach, send } = threadSender(deps);
+  return async (taskId, notes) => {
+    const heard = notes.filter((note) => note.channel === "slack");
+    if (heard.length === 0) return;
+    const task = await deps.store.get(taskKey(taskId));
+    const orgId = (task?.["orgId"] ?? task?.["companyId"]) as OrgId | undefined;
+    if (task === undefined || orgId === undefined) return;
+    const sessionId = typeof task["sessionId"] === "string" ? task["sessionId"] : taskSessionId(taskId);
+    const thread = await readTaskThread(deps.store, orgId, sessionId);
+    if (thread === undefined) return;
+    const adapter = await reach(orgId, thread);
+    if (adapter === undefined) return;
+    for (const note of heard) {
+      const key = `seen#${note.messageId}`;
+      await send(orgId, sessionId, key, () => adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text: SEEN_THREAD_WORDS } }));
+    }
+  };
+}

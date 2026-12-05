@@ -19,6 +19,7 @@ import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import type { DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { MESSAGE_RATE_LIMITED, MESSAGES_PER_HOUR } from "../../packages/broker/src/core-host/app/host.js";
+import { readTaskMessages } from "../../packages/broker/src/core-host/app/task-message.js";
 import { addChatThreadInput, answersFromReply, cleanedReplyText, type ChatThreadInput } from "../../packages/broker/src/core-host/chat-thread-input.js";
 import { THREAD_INPUT_WORDS } from "../../packages/broker/src/aws/slack-thread-input-words.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -72,11 +73,11 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
   await world.store.put({ item: { ...orgProjectCatalogKey(companyId, PROJECT.name), entityType: "PROJECT_CATALOG", latestRevision: PROJECT.revision } });
 }
 
-const conversation = (tenant = TEAM_A, thread = THREAD_TS): ConversationRef => ({ channel: SLACK_CHANNEL, tenant, space: SPACE, thread });
+const conversation = (tenant = TEAM_A, thread = THREAD_TS, space = SPACE): ConversationRef => ({ channel: SLACK_CHANNEL, tenant, space, thread });
 const actor = (tenant = TEAM_A, userId = "U0123456789"): ActorRef => ({ channel: SLACK_CHANNEL, tenant, userId });
 
 /** A hosted core task in company A started from a Slack thread, in the state `state` says: Understand's questions waiting, a plan waiting for review, or running (Understand ready). */
-async function world(options: { state?: "questions" | "plan_review" | "running"; questions?: IntentQuestion[] } = {}) {
+async function world(options: { state?: "questions" | "plan_review" | "running"; questions?: IntentQuestion[]; space?: string } = {}) {
   const w = createFakeWorld();
   await registerProject(w, A);
   await registerProject(w, B);
@@ -104,11 +105,11 @@ async function world(options: { state?: "questions" | "plan_review" | "running";
     expect(await commitWorkflow(deps, record, { ...record.workflow!, revision: record.workflow!.revision + 1, stage: "PLAN_REVIEW", state: "WAITING", updatedAt: iso() } as never)).toBe(true);
   }
   // The thread the task was started from is remembered (the start does this on a hosted install).
-  await recordTaskThread({ store: w.store, orgId: A, now: () => w.clock.now }, { sessionId: (await readTask(deps, task.taskId))!.sessionId ?? taskSessionId(task.taskId), conversation: conversation(), personId: OWNER_ID, actor: actor() });
+  await recordTaskThread({ store: w.store, orgId: A, now: () => w.clock.now }, { sessionId: (await readTask(deps, task.taskId))!.sessionId ?? taskSessionId(task.taskId), conversation: conversation(TEAM_A, THREAD_TS, options.space), personId: OWNER_ID, actor: actor() });
   const chatThreads = { companyOf: ({ channel, tenant }: { channel: string; tenant: string }): OrgId | undefined => (channel !== SLACK_CHANNEL ? undefined : tenant === TEAM_A ? A : tenant === TEAM_B ? B : undefined) };
   const threadDeps = { chatThreads, runtimeFor: (companyId: OrgId) => app.runtimeFor(companyId), now: () => w.clock.now };
   let counter = 0;
-  const reply = (overrides: Partial<ChatThreadInput> = {}): ChatThreadInput => ({ taskId: task.taskId, conversation: conversation(), actor: actor(), messageId: `1700000001.${String(++counter).padStart(6, "0")}`, text: "a note", mention: true, smallTalk: false, ...overrides });
+  const reply = (overrides: Partial<ChatThreadInput> = {}): ChatThreadInput => ({ taskId: task.taskId, conversation: conversation(TEAM_A, THREAD_TS, options.space), actor: actor(), messageId: `1700000001.${String(++counter).padStart(6, "0")}`, text: "a note", mention: true, smallTalk: false, ...overrides });
   const send = (caller: DeployedCaller, overrides: Partial<ChatThreadInput> = {}) => addChatThreadInput(threadDeps, caller, reply(overrides));
   const workflow = async () => (await readTask(deps, task.taskId))!.workflow!;
   const rows = async () => {
@@ -160,7 +161,7 @@ describe("the reply goes by what the task waits for", () => {
     it("a reply saved as a note while the task was working is not also an answer once the questions wait", async () => {
       const t = await world({ state: "running", questions: ONE_QUESTION });
       const messageId = "1700000009.000005";
-      expect(await t.send(t.owner, { text: "/healthz", messageId, mention: false })).toEqual({ outcome: "captured", notice: "note_saved" });
+      expect(await t.send(t.owner, { text: "/healthz", messageId })).toEqual({ outcome: "captured", notice: "note_saved" });
       // Understand now asks its question.
       const record = (await readTask(t.deps, t.task.taskId))!;
       let current = record;
@@ -217,9 +218,28 @@ describe("the reply goes by what the task waits for", () => {
       const messageId = "1700000009.000010";
       expect(await t.send(t.owner, { text: "Also cover the 404 case.", messageId })).toEqual({ outcome: "captured", notice: "note_saved" });
       expect(await t.send(t.owner, { text: "Also cover the 404 case.", messageId })).toEqual({ outcome: "duplicate" });
-      expect(await t.send(t.owner, { text: "Also cover the 404 case.", messageId, mention: false })).toEqual({ outcome: "duplicate" });
+      // The plain copy of the same mention is not a message at all: only the mention is read in a channel thread.
+      expect(await t.send(t.owner, { text: "Also cover the 404 case.", messageId, mention: false })).toEqual({ outcome: "small_talk" });
       expect(await t.notes()).toHaveLength(1);
       expect(await t.noteCount()).toBe(1);
+    });
+
+    it("a plain reply in a channel thread (teammates talking) is not a message to Rovara: nothing is saved, whoever sent it", async () => {
+      const t = await world({ state: "running" });
+      const before = await t.rows();
+      expect(await t.send(t.owner, { text: "Let us ship it on Friday.", mention: false })).toEqual({ outcome: "small_talk" });
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "Use my approach instead.", mention: false })).toEqual({ outcome: "small_talk" });
+      expect(await t.rows()).toBe(before);
+    });
+
+    it("in a direct message with Rovara every reply in the task thread is a message, with no mention, from the same one store", async () => {
+      const t = await world({ state: "running", space: "D0123456789" });
+      expect(await t.send(t.owner, { text: "Also cover the 404 case.", mention: false })).toEqual({ outcome: "captured", notice: "note_saved" });
+      expect(await readTaskMessages(t.w.store, (await readTask(t.deps, t.task.taskId))!)).toMatchObject([{ source: "slack", text: "Also cover the 404 case." }]);
+      // Who may send is the same rule: a stranger's reply in the direct message is refused, nothing written.
+      const before = await t.rows();
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "Use my approach.", mention: false })).toEqual({ outcome: "refused", notice: "not_allowed" });
+      expect(await t.rows()).toBe(before);
     });
 
     it("two deliveries of the same message at once add one note", async () => {
