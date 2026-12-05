@@ -291,6 +291,12 @@ const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[
 /** The row's `basis`: only a row proven by reading alone, with no test that fails on the original code behind it. */
 const fileBasisOf = (result: ProofResult, byReading: boolean, hasTestProof: boolean): Pick<ProofRow, "basis"> => (result === "proven" && byReading && !hasTestProof ? { basis: "file_content" } : {});
 
+/** The requirements above a claim whose checks it may inherit: only in a change with no runtime behaviour, and only a check that reads a changed document. */
+const inheritFrom = (contentOnly: boolean, readers: ReadonlySet<string>, checkId: string, ancestors: readonly string[]): readonly string[] => (contentOnly && readers.has(checkId) ? ancestors : []);
+
+/** Whether a check planned for `planned` covers a claim: it names the claim or one under it (`covered`), or, for a check allowed to (`inheritFrom`: the claim's ancestors), a requirement above it. */
+const checkCoversClaim = (planned: readonly string[], covered: ReadonlySet<string>, inheritFrom: readonly string[]): boolean => planned.some((id) => covered.has(id) || inheritFrom.includes(id));
+
 export function buildProofTable(input: ProofTableInput): ProofTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
@@ -327,14 +333,15 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const notTested: NotTestedItem[] = [];
 
   // A claim's result is no better than its weakest part: computed from the leaves up, so a parent reads the results of its children. Each claim is listed in `notTested` once; its children are listed on their own.
-  const evaluate = (claim: PlanClaim): ProofResult => {
-    const childResults = (claim.children ?? []).map((child) => ({ child, result: evaluate(child) }));
+  const evaluate = (claim: PlanClaim, ancestors: readonly string[] = []): ProofResult => {
+    const childResults = (claim.children ?? []).map((child) => ({ child, result: evaluate(child, [...ancestors, claim.id]) }));
     // The claim's own ID and its descendants': a proof of a child also covers its ancestors, never the reverse.
     const covered = new Set([claim.id, ...flatClaims(claim.children ?? []).map((child) => child.id)]);
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
     for (const checkId of checkOrder) {
-      if (!(proves[checkId] ?? []).some((id) => covered.has(id))) continue;
+      // A check planned for a requirement covers the criteria under it, but only in a change with no runtime behaviour and only a check that reads a changed document: a criterion about behaviour never borrows its parent's pass.
+      if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors))) continue;
       checksUsed.push(checkId);
       const state = stateOfCheck(checkId);
       const madeByRovara = state === "passed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;

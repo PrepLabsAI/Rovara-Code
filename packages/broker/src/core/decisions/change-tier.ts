@@ -1053,6 +1053,10 @@ export interface EstimateInput {
   requestText?: string | undefined;
 }
 
+/** The workspace folder of a repository, `repo/<name>/`: a forecast reads a planned file from the repository's own root (the diff always lists the repository's own paths). The diff decides the tier that counts. */
+const WORKSPACE_REPO_FOLDER = /^repo\/[^/]+\/(.+)$/u;
+const repositoryRelativePath = (path: string): string => WORKSPACE_REPO_FOLDER.exec(path.replaceAll("\\", "/"))?.[1] ?? path;
+
 /**
  * The tier BEFORE the build, from the files the plan names and the words of the request. It cannot see lines, so it never reads size beyond the number of files and modules; it never reads a diff. A plan that names no files is
  * standard. Anything that is risky by its path is risky already. The diff tier replaces the estimate after the build.
@@ -1068,9 +1072,11 @@ export function estimateTier(input: EstimateInput, context: TierContext): Change
   let files = 0;
   const modules = new Set<string>();
   const testModules = new Set<string>();
-  for (const path of paths) {
+  for (const named of paths) {
+    // The plan names a file as the workspace shows it (`repo/<name>/README.md`); the rules read it from the repository's own root, so a repository called `sample-agent-py` is not an agent folder. The reasons keep the path as written.
+    const path = repositoryRelativePath(named);
     const normal = normalizedTierPath(path);
-    const reasonFor = (code: string): TierReason => ({ code, path: path.slice(0, FLOW_REASON_PATH_MAX) });
+    const reasonFor = (code: string): TierReason => ({ code, path: named.slice(0, FLOW_REASON_PATH_MAX) });
     if (hasConfusableLetter(path)) risky.push(reasonFor("confusable_path"));
     if (isHookPath(path)) risky.push(reasonFor("hook_file"));
     if (isInstructionPath(path)) risky.push(reasonFor("instruction_file"));
@@ -1108,10 +1114,13 @@ export function raiseTier(previous: ChangeTier | undefined, next: ChangeTier): C
   // A forecast is replaced by the first real tier, unless a reviewer has already raised it: what the reviewer's questions found stays (the tier's source has no value for it, so its reasons say so).
   if (previous === undefined || (previous.source === "estimate" && !previous.reasons.some((reason) => reason.code.startsWith("reviewer_")))) return next;
   const kinds = [...new Set([...previous.kinds, ...next.kinds])].sort();
+  // A forecast made after a tier was read from the diff (a later plan, a retry) only raises it: it never stamps `estimate` over a real tier, which the proof rules read by its source (the estimate never replaces a real tier).
+  const forecastOverReal = next.source === "estimate" && previous.source !== "estimate";
+  const base: ChangeTier = forecastOverReal ? { ...previous, level: RANK[next.level] > RANK[previous.level] ? next.level : previous.level } : next;
   // The higher level keeps its own reasons first: they say why the tier is where it is.
   return RANK[next.level] >= RANK[previous.level]
-    ? { ...next, kinds, reasons: collect([...next.reasons, ...previous.reasons]) }
-    : { ...next, level: previous.level, kinds, reasons: collect([...previous.reasons, ...next.reasons]) };
+    ? { ...base, kinds, reasons: collect([...next.reasons, ...previous.reasons]) }
+    : { ...base, level: previous.level, kinds, reasons: collect([...previous.reasons, ...next.reasons]) };
 }
 
 /**

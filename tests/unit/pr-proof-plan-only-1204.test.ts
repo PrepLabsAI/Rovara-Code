@@ -62,14 +62,14 @@ describe("the description of a task whose proof context is the plan alone", () =
 
   it("says which requirement its check covered, and never that the plan is not matched to checks", () => {
     const body = bodyWith(planOnly(plan({ unit: ["1"] })));
-    expect(body).toContain("**Proven** 0 of 1 requirements proven. 1 passed its checks.");
+    expect(body).toContain("**Proven** 0 of 1 requirements proven. 1 checked, not proven.");
     expect(body).not.toContain("not matched to individual checks");
     expect(body).toContain("| 1: README.md ends with the line Beta check. |");
-    expect(body).toContain("✅ passed");
+    expect(body).toContain("| Checked, not proven: this kind of check can't prove it |");
   });
   it("counts the Not changing item beside the requirement, as the plan card lists it (G1204-68)", () => {
     const body = bodyWith(planOnly(plan({ unit: ["1"], int: ["nc1"] })));
-    expect(body).toContain('**Proven** 0 of 1 requirements proven. 1 passed its checks. 1 of 1 "Not changing" item checked.');
+    expect(body).toContain('**Proven** 0 of 1 requirements proven. 1 checked, not proven. 1 of 1 "Not changing" item checked.');
     expect(bodyWith(planOnly(plan({ unit: ["1"] })))).not.toContain("Not changing");
   });
   it("adds nothing else to the description: no weakening note, no extra thing to check", () => {
@@ -77,7 +77,8 @@ describe("the description of a task whose proof context is the plan alone", () =
     const withPlan = bodyWith(planOnly(plan({ unit: ["1"], int: ["nc1"] })));
     expect(withPlan).not.toContain("Test weakening");
     const heading = (text: string) => text.split("\n").find((line) => line.startsWith("## "))!;
-    expect(heading(withPlan)).toBe(heading(without));
+    // The plan's requirement is checked but not proven: the heading no longer says "checks passed" beside "0 of 1 proven". Everything after the result words is as it was.
+    expect(heading(withPlan)).toBe(heading(without).replace("Rovara's checks passed", "Rovara's checks ran, but not every requirement is proven"));
   });
   it("keeps the honest words when the plan's requirements really are not matched to checks (a plan that is not structured)", () => {
     const body = bodyWith(undefined);
