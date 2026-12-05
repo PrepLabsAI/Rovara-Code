@@ -8,7 +8,7 @@ import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import { routeNotServed, errorBody, PullRequestResultSchema, rowStandingOf, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
-import { postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
+import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
 import { startManualPublication } from "../core/task-flow/manual-publication.js";
@@ -565,17 +565,22 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue);
       return withDecidedByYou(await isLiveCoOwner(target, record, caller, membership) ? { ...base, money: await moneyOf(target, record) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...await standingMembers(target, record, caller, membership), ...await messageMembers(target, record) };
+  return { ...shown, ...await standingMembers(target, record, caller, membership), ...await messageMembers(target, record, caller) };
 }
 
-/** The messages people sent to Rovara while it worked, each with whether Rovara read it (the optional `messages` member of the task read). None, or a read that fails, leaves the answer as it was. */
-async function messageMembers(target: Mounted, record: TaskRecord): Promise<Record<string, unknown>> {
-  if ((record.threadNoteCount ?? 0) === 0) return {};
+/**
+ * The messages people sent to Rovara while it worked, each with whether Rovara read it (the `messages` member of the task read). A core task always has it, `[]` when there are none: its presence is how the website knows this
+ * install takes messages (older installs omit it, so the contract keeps it optional). A read that fails leaves it out, so a message that exists is never shown as none.
+ */
+async function messageMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {
+  const flow = target.runtime.flow.deps;
+  // Whether THIS caller may message the task now: the very function the POST route judges by (served only with the company's owner rule, as the route is). A read that fails is "no".
+  const can = flow.access.ownerActing === undefined ? {} : { canMessage: await mayMessage(flow, taskCallerOf(caller), record).catch(() => false) };
+  if ((record.threadNoteCount ?? 0) === 0) return { messages: [], ...can };
   try {
-    const messages = await readTaskMessages(target.runtime.flow.deps.store, record);
-    return messages.length === 0 ? {} : { messages };
+    return { messages: await readTaskMessages(flow.store, record), ...can };
   } catch {
-    return {};
+    return can;
   }
 }
 

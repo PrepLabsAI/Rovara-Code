@@ -184,6 +184,7 @@ describe("D1-1: the exact answers of every task route, for every kind of caller"
     // "merging from Rovara is not set up" answer) now answers exactly what a path the router does not serve answers: the `/nope` row of the same caller and shape. Nothing else may differ.
     // DECLARED CHANGE (M1 ERRORS): the router's bare "route not found" (404 NOT_FOUND) keeps its code and words and gains `reason: "route_not_served"`; the 1,596 rows that carried it now carry that body and nothing else moved.
     // DECLARED CHANGE (ENVREC): the task view gains `environment` (the Environment each repository started with), so the 14 rows whose answer is a 200 task view (the owner, colleague, admin and script token reads of a task, and the start answers) were re-recorded; no refusal row moved and no status changed.
+    // DECLARED CHANGE (#1883 messages): a core task's view always carries `messages` (`[]` when none) and the caller's `canMessage`, so the same 14 rows whose answer is a 200 task view were re-recorded; no refusal row moved and no status changed.
     const OLD_ROUTE_NOT_FOUND = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found" } });
     const NEW_ROUTE_NOT_SERVED = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } });
     for (const [key, value] of Object.entries(golden)) if (value.body === OLD_ROUTE_NOT_FOUND) golden[key] = { ...value, body: NEW_ROUTE_NOT_SERVED };
