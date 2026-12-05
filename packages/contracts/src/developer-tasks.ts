@@ -149,6 +149,8 @@ export const DeveloperTaskViewSchema = z.object({
   standing: TaskStandingReaderSchema.optional().catch(undefined),
   /** The messages people sent to Rovara while it worked, oldest first, each with whether Rovara has read it (`state`). Read tolerantly: a value that does not read is left out. Absent when there are none, and from older servers. */
   messages: z.array(TaskMessageViewSchema).max(100).optional().catch(undefined),
+  /** Whether the caller may message Rovara on this task now (the owner or a People owner, while the task is open and building), judged by the same rule as the message route. Absent from older servers. */
+  canMessage: z.boolean().optional().catch(undefined),
   /**
    * UX2 slice 2 item 3: a blocked task's review findings and the two ways on that the task page offers (Resolve findings, Send back to coding), as Slack and the MCP tools offer them. The findings are the
    * blocking ones of the current code not yet accepted (reviewer words, redacted and capped; plain text every reader escapes). The routes re-check who may. Absent unless the task is blocked with one to offer.

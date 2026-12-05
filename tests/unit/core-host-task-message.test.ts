@@ -192,6 +192,16 @@ describe("POST /v1/dev/tasks/{id}/messages on a core task: who may send", () => 
   });
 });
 
+describe("the task read always says this install takes messages", () => {
+  it("a core task with no messages returns `messages: []` (the website reads the field's presence; no probe, no extra route)", async () => {
+    const t = await running();
+    const read = await t.read();
+    expect(read.task.messages).toEqual([]);
+    expect((await t.send(t.owner, "now one"))?.statusCode).toBe(201);
+    expect((await t.read()).task.messages).toHaveLength(1);
+  });
+});
+
 describe("delivery: read at Rovara's next step, without stopping or restarting the run", () => {
   it("hands the message to the running step as a live steer for that very operation; the operation, the workspace and the machine are untouched", async () => {
     const t = await running();
@@ -603,5 +613,69 @@ describe("an erased person is refused: a message or a Stop from them does nothin
     expect(await t.keys()).toEqual(before);
     expect(t.world.machines.answered).toHaveLength(0);
     expect(await t.operationStatus()).toBe("RUNNING");
+  });
+});
+
+describe("canMessage on the task read: the same answer as the message route, for every kind of caller", () => {
+  const PEOPLE_OWNER = "person-people-owner-0001";
+  const COMMENTER = "person-commenter-000001";
+  const VIEWER = "person-viewer-0000000001";
+  const CHANNEL_MEMBER = "person-channel-member-01";
+  const STORED_SHARE = "person-stored-share-0001";
+  const ADMIN = "person-admin-not-owner01";
+  const ERASED = "person-erased-0000000001";
+  const STRANGER = "person-stranger-00000001";
+
+  /** The company's rule with every kind of caller: owners act (the task's person and People owners); People commenters and viewers, a channel share's member, a stored share's viewer and the company admin only read. */
+  function everyCallerRule(world: FakeWorld): TaskFlowDeps["access"] {
+    const owners = new Set([PEOPLE_OWNER]);
+    const readers = new Set([COMMENTER, VIEWER, CHANNEL_MEMBER, STORED_SHARE, ADMIN]);
+    const owns = (personId: string, task: { developerId: string }) => personId !== ERASED && (personId === task.developerId || owners.has(personId));
+    return {
+      ...createOwnerTaskAccess(),
+      async checkStart(principal) { return principal.personId === ERASED ? { allowed: false, code: "FORBIDDEN", message: "not a member" } : { allowed: true }; },
+      async canAct(principal, task) { return owns(principal.personId, task); },
+      async canRead(principal, task) { return owns(principal.personId, task) || readers.has(principal.personId); },
+      async ownerActing(principal, task) {
+        if (!owns(principal.personId, task)) return undefined;
+        if (principal.personId === task.developerId) return { actorId: task.ownerKey };
+        const revision = (await world.store.get({ pk: `DEVTASK#${task.taskId}`, sk: "PEOPLE" }))?.["revision"];
+        return { actorId: `owner:${principal.personId}`, items: [{ kind: "check", key: { pk: `DEVTASK#${task.taskId}`, sk: "PEOPLE" }, condition: when.eq("revision", revision as number) }] };
+      },
+    };
+  }
+
+  const TABLE: ReadonlyArray<[string, string, CompanyMembership["role"] | null, boolean]> = [
+    ["owner", OWNER_ID, "member", true],
+    ["People owner", PEOPLE_OWNER, "member", true],
+    ["People commenter", COMMENTER, "member", false],
+    ["People viewer", VIEWER, "member", false],
+    ["channel-share member", CHANNEL_MEMBER, "member", false],
+    ["stored-share viewer", STORED_SHARE, "member", false],
+    ["company admin who is not the owner", ADMIN, "admin", false],
+    ["erased person (removed: no membership)", ERASED, null, false],
+    ["stranger (another company)", STRANGER, "member", false],
+  ];
+
+  it.each(TABLE)("%s: canMessage and POST agree", async (_label, personId, role, expected) => {
+    const t = await running({ access: everyCallerRule });
+    await t.world.store.put({ item: { pk: `DEVTASK#${t.task.taskId}`, sk: "PEOPLE", revision: 2 } });
+    const caller = personId === OWNER_ID ? t.owner : t.person(personId, personId === STRANGER ? OTHER : FAKE_COMPANY, role);
+    const read = await t.routes.route(get(`/v1/dev/tasks/${t.task.taskId}`), caller);
+    const canMessage = read?.statusCode === 200 ? (JSON.parse(read.body) as { task: { canMessage?: boolean } }).task.canMessage : undefined;
+    const posted = await t.send(caller, "a note");
+    const allowed = posted?.statusCode === 201;
+    expect(allowed).toBe(expected);
+    // Whoever can read the task is told exactly what POST does; whoever cannot read it is told nothing, and POST refuses them too.
+    if (read?.statusCode === 200) expect(canMessage).toBe(allowed);
+    else expect(allowed).toBe(false);
+  });
+
+  it("is true only while the task is open and building: the owner of a finished task reads false and POST refuses", async () => {
+    const t = await running({ access: everyCallerRule });
+    expect((await t.read()).task).toMatchObject({ canMessage: true });
+    await t.world.store.update({ key: taskKey(t.task.taskId), ops: [change.set("closedAt", new Date(t.world.clock.now).toISOString())] });
+    expect(((await t.read()).task as { canMessage?: boolean }).canMessage).toBe(false);
+    expect((await t.send(t.owner, "too late"))?.statusCode).toBe(400);
   });
 });
