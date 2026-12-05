@@ -10,6 +10,7 @@ export const MODEL_DISPLAY_NAME_OVERRIDES: Readonly<Record<string, string>> = Ob
   "openai.gpt-oss-20b": "GPT-OSS 20B",
   "openai.gpt-oss-safeguard-120b": "GPT-OSS Safeguard 120B",
   "openai.gpt-oss-safeguard-20b": "GPT-OSS Safeguard 20B",
+  "amazon.ergo-1.0": "Ergo 1.0",
   "zai.glm-4.7": "GLM 4.7",
   "moonshot.kimi-k2-thinking": "Kimi K2 Thinking",
   "moonshotai.kimi-k2.5": "Kimi K2.5",

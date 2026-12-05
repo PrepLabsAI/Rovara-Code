@@ -8,6 +8,7 @@ import { createSlackAdapterFront } from "../../packages/broker/src/aws/slack-ing
 import { parseDirectMessage, DIRECT_FAILURE_WORDS, DIRECT_UNKNOWN_WORDS, type SlackDirectAnswer, type SlackDirectMessage } from "../../packages/broker/src/aws/slack-direct-front.js";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { isSlackDirectMessageEvent } from "../../packages/broker/src/aws/slack-broker-events.js";
+import { slackRequestWorkspace } from "../../packages/broker/src/aws/slack-person.js";
 import { coreDirectMessage, DIRECT_MESSAGES_UNAVAILABLE_WORDS } from "../../packages/broker/src/aws/slack-core-direct-message.js";
 import { THREAD_INPUT_WORDS } from "../../packages/broker/src/aws/slack-thread-input-words.js";
 import type { CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
@@ -155,6 +156,54 @@ describe("a direct message Rovara could not handle", () => {
     expect((await repeat.send()).statusCode).toBe(200);
     expect(repeat.posted).toEqual([]);
     expect(first.posted).toEqual([THREAD_INPUT_WORDS.note_saved]);
+  });
+
+  describe("when the person cannot be checked", () => {
+    /** The same event against a shared store, where the person check fails when `checking` is false (the company lookup is down) and the hand-off is the given one. */
+    function checked(store: MemoryDocumentStore, nowMs: number, checking: boolean, handOff: (message: SlackDirectMessage) => Promise<SlackDirectAnswer>) {
+      const w = world();
+      const posted: string[] = [];
+      const spy = vi.fn(handOff);
+      // The person check asks for the team's company again, inside the verified workspace's context (after the front's own first read); it is that read that fails.
+      const requireCompany = async (team: string): Promise<string> => { if (!checking && slackRequestWorkspace.getStore() !== undefined) throw new Error("directory down with private words"); return await w.workspaces.requireCompany(team); };
+      const handler = createSlackAdapterFront({ ...w, workspaces: { ...w.workspaces, requireCompany, store }, secrets: async () => ({ signingSecret: SECRET }), now: () => nowMs, isRovaraThread: async () => false, handOff: async () => undefined,
+        direct: { handOff: spy, post: async (input) => { posted.push(input.text); } }, log: () => undefined });
+      const timestamp = String(Math.floor(nowMs / 1000));
+      const body = JSON.stringify({ type: "event_callback", event_id: "EvCHECK0001", team_id: TEAM, event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "words" } });
+      const send = () => handler({ body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}` }, requestContext: { http: { method: "POST" } } });
+      return { handOff: spy, posted, send };
+    }
+    const handled = async (): Promise<SlackDirectAnswer> => ({ outcome: "captured", notice: "note_saved" });
+
+    it("says so once for the event, however often Slack delivers it again, and gives the claim back", async () => {
+      const store = new MemoryDocumentStore();
+      const posted: string[] = [];
+      for (const at of [0, 60_000, 360_000]) {
+        const retry = checked(store, NOW + at, false, handled);
+        expect((await retry.send()).statusCode).toBe(200);
+        posted.push(...retry.posted);
+      }
+      expect(posted).toEqual([FAILURE]);
+      const later = checked(store, NOW + 400_000, true, handled);
+      expect((await later.send()).statusCode).toBe(200);
+      expect(later.handOff).toHaveBeenCalledOnce();
+    });
+
+    it("says nothing while the first delivery is still with the broker (a 500 for Slack to retry), and nothing once the event is handled", async () => {
+      const store = new MemoryDocumentStore();
+      let finish!: (answer: SlackDirectAnswer) => void;
+      const first = checked(store, NOW, true, () => new Promise<SlackDirectAnswer>((resolve) => { finish = resolve; }));
+      const running = first.send();
+      await vi.waitFor(() => expect(first.handOff).toHaveBeenCalledOnce());
+      const pending = checked(store, NOW + 3_000, false, handled);
+      expect((await pending.send()).statusCode).toBe(500);
+      expect(pending.posted).toEqual([]);
+      finish({ outcome: "captured", notice: "note_saved" });
+      expect((await running).statusCode).toBe(200);
+      const done = checked(store, NOW + 60_000, false, handled);
+      expect((await done.send()).statusCode).toBe(200);
+      expect(done.posted).toEqual([]);
+    });
   });
 
   it("writes only inside the event's own claim partition (a marker, sort key REPLY), and says nothing when the marker cannot be written", async () => {

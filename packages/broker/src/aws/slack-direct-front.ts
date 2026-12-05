@@ -171,6 +171,18 @@ async function claimOrAnswer(store: NonNullable<SlackCompanyDependencies["worksp
   return { claimed };
 }
 
+/**
+ * The person could not be checked, so Slack is told it was handled (no retry) and the person is told once. The event's claim is taken first, so an event that is still being handled (a claim in flight: a 500 for Slack to
+ * retry, nothing said) or was already handled (nothing said) is never answered with a failure; only the request that owns the event says it, and gives the claim back so a later delivery is handled as new.
+ */
+async function companyCheckFailed(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], partition: string, eventId: string, nowSeconds: number, say: (text: string) => Promise<void>, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<SlackDirectResult> {
+  const taken = await claimOrAnswer(store, partition, eventId, nowSeconds, log);
+  if ("result" in taken) return taken.result;
+  await sayFailureOnce(store, partition, eventId, nowSeconds, say, log);
+  await store.delete({ key: taken.claimed.key }).catch((deleteError: unknown) => log("direct.claim_release_failed", { eventId, ...failureFields(deleteError) }));
+  return { kind: "ignored", reason: "company_check_failed" };
+}
+
 /** One direct message: the company's workspace, the person, then the broker's core. Never throws what Slack should not retry; a failure before the message was taken is `failed`, and the claim is given back. */
 export async function answerDirectMessage(deps: SlackDirectDependencies, message: SlackDirectMessage, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<SlackDirectResult> {
   if (deps.workspaces === undefined || deps.direct === undefined) return { kind: "ignored", reason: "direct_messages_not_handled" };
@@ -189,7 +201,7 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
   };
   return await slackRequestWorkspace.run({ teamId: message.teamId, companyId, token }, async (): Promise<SlackDirectResult> => {
     let person: Awaited<ReturnType<typeof slackCompanyPerson>>;
-    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); await sayFailureOnce(workspaces.store, partition, message.eventId, nowSeconds, say, log); return { kind: "ignored", reason: "company_check_failed" }; }
+    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return await companyCheckFailed(workspaces.store, partition, message.eventId, nowSeconds, say, log); }
     // Nothing is looked up for, or said to, a person of another workspace.
     if (person.kind === "outsider") return { kind: "ignored", reason: "external_organization_user" };
     const taken = await claimOrAnswer(workspaces.store, partition, message.eventId, nowSeconds, log);

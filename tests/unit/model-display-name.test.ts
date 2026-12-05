@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { MODEL_DISPLAY_NAME_MAX, modelDisplayName, prettyModelName } from "../../packages/contracts/src/model-display-name.js";
-import { prettyModelName as gatewayPretty, gatewayDisplayName } from "../../packages/model-gateway/src/model-display-name.js";
+import { MODEL_DISPLAY_NAME_MAX, MODEL_DISPLAY_NAME_OVERRIDES, modelDisplayName, prettyModelName } from "../../packages/contracts/src/model-display-name.js";
+import { MODEL_DISPLAY_NAME_OVERRIDES as GATEWAY_OVERRIDES, prettyModelName as gatewayPretty, gatewayDisplayName } from "../../packages/model-gateway/src/model-display-name.js";
 
 /** One table both copies of the prettifier must read the same (contracts for Code, model-gateway for the catalog). */
 export const DISPLAY_NAME_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["us.amazon.ergo-1.0", "Ergo 1.0"],
+  ["global.amazon.ergo-1.0", "Ergo 1.0"],
+  ["amazon.ergo-1.0", "Ergo 1.0"],
   ["qwen.qwen3-coder-480b-a35b-v1:0", "Qwen3 Coder 480B"],
   ["zai.glm-4.7", "GLM 4.7"],
   ["moonshot.kimi-k2-thinking", "Kimi K2 Thinking"],
@@ -35,6 +37,12 @@ describe("friendly model names", () => {
     for (const bad of [undefined, "", "   ", "x".repeat(MODEL_DISPLAY_NAME_MAX + 1), "bad\u0007name"]) expect(modelDisplayName("us.amazon.ergo-1.0", bad)).toBe("Ergo 1.0");
     expect(gatewayDisplayName("us.amazon.ergo-1.0", "Amazon Ergo")).toBe("Amazon Ergo");
     expect(gatewayDisplayName("us.amazon.ergo-1.0", "x".repeat(MODEL_DISPLAY_NAME_MAX + 1))).toBe("Ergo 1.0");
+  });
+
+  it("names Ergo from the override map, in both copies, whatever the prettifier would make of it", () => {
+    expect(MODEL_DISPLAY_NAME_OVERRIDES["amazon.ergo-1.0"]).toBe("Ergo 1.0");
+    expect(GATEWAY_OVERRIDES["amazon.ergo-1.0"]).toBe("Ergo 1.0");
+    expect(GATEWAY_OVERRIDES).toEqual(MODEL_DISPLAY_NAME_OVERRIDES);
   });
 
   it("never returns an empty or over-long name", () => {
