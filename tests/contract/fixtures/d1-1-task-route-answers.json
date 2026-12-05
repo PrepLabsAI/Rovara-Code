@@ -328,8 +328,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "admin | POST body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "admin | POST body /nope": {
   "status": 404,
@@ -468,8 +468,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "admin | POST no body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "admin | POST no body /nope": {
   "status": 404,
@@ -1092,8 +1092,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "colleague | POST body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "colleague | POST body /nope": {
   "status": 404,
@@ -1232,8 +1232,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "colleague | POST no body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 403,
+  "body": "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Only the task's owner can message Rovara while it works.\"}}"
  },
  "colleague | POST no body /nope": {
   "status": 404,
@@ -5676,8 +5676,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "owner | POST body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 400,
+  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"A message needs a request ID (a UUID) and its text. Comments are kept on Rovara's website, not sent here.\"}}"
  },
  "owner | POST body /nope": {
   "status": 404,
@@ -5816,8 +5816,8 @@
   "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"merging from Rovara is not set up in this deployment; merge the pull request on the code host\"}}"
  },
  "owner | POST no body /messages": {
-  "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "status": 400,
+  "body": "{\"error\":{\"code\":\"CONFIG_INVALID\",\"message\":\"A message needs a request ID (a UUID) and its text. Comments are kept on Rovara's website, not sent here.\"}}"
  },
  "owner | POST no body /nope": {
   "status": 404,
@@ -7205,7 +7205,7 @@
  },
  "script token | POST body /messages": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "script token | POST body /nope": {
   "status": 404,
@@ -7345,7 +7345,7 @@
  },
  "script token | POST no body /messages": {
   "status": 404,
-  "body": "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"That is not on the core engine on this install yet.\"}}"
+  "body": "{\"error\":{\"code\":\"TASK_NOT_FOUND\",\"message\":\"no task <task> of yours\"}}"
  },
  "script token | POST no body /nope": {
   "status": 404,

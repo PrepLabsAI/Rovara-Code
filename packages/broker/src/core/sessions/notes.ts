@@ -51,7 +51,11 @@ export function promptTagId(task: Pick<TaskRecord, "conversationId">, requestId:
 /** Why a message's note was not saved: the task closed, has no workflow (its steps take no notes), or already keeps as many notes as it may. */
 export type SessionNoteRefusal = "closed" | "no_workflow" | "full";
 
-export interface SessionNoteInput { taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string }
+export interface SessionNoteInput {
+  taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string;
+  /** Where the person sent it from, and the chat's or tracker's own name for it (where the "Seen" receipt goes). Absent: the website's, as before channels. */
+  channel?: "web" | "slack" | "linear"; replyRef?: string;
+}
 
 /**
  * The two writes that save one message as the task's note, for the caller to put in its OWN transaction: the note, and the task's note count going up by one. The note's key is the message's id;
@@ -74,6 +78,7 @@ export function sessionNoteItems(
   const note: AppNote = AppNoteSchema.parse({
     schemaVersion: 1, source: input.source, taskId: task.taskId, developerId: input.developerId, name: input.name, isOwner: input.isOwner, sessionId: input.sessionId, messageId: input.messageId,
     text, truncated: text.length < trimmed.length, receivedAt, workflowRevision: task.workflow.revision,
+    ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }),
   });
   const countCondition: Condition = when.and(
     when.exists("workflow"), when.notExists("closedAt"), when.or(when.notExists("threadNoteCount"), when.lt("threadNoteCount", WORKFLOW_THREAD_NOTES_MAX)),
@@ -184,4 +189,28 @@ export function notesFedUpdate(fed: NotesForStep): { ops: UpdateOp[]; condition:
     ops: fed.fedThrough !== undefined && (fed.mark === undefined || fed.fedThrough > fed.mark) ? [change.set("threadNotesFedThrough", fed.fedThrough)] : [],
     condition: fed.noteCount === undefined ? when.notExists("threadNoteCount") : when.eq("threadNoteCount", fed.noteCount),
   };
+}
+
+/**
+ * The notes a step's prompt took are now read by Rovara: each one received at or before `fedThrough` that has no `seenAt` gets `seenAt = at` (the step's start), once (the update holds only while `seenAt` is absent, so a repeat or a
+ * race changes nothing). Best effort and never throws: a mark that is missed is made by the next step's. Answers the notes it marked, so the caller can post the "Seen" receipts of Slack and Linear. No text is logged.
+ */
+export async function markNotesSeen(store: Pick<DocumentStore, "query" | "update">, taskId: string, fedThrough: string, at: string): Promise<AppNote[]> {
+  const marked: AppNote[] = [];
+  try {
+    let cursor: string | undefined;
+    do {
+      const page = await store.query({ pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: `${NOTE_SK_PREFIX}msg_` }, ...(cursor === undefined ? {} : { cursor }) });
+      for (const item of page.items) {
+        const parsed = AppNoteSchema.safeParse(Object.fromEntries(Object.entries(item).filter(([key]) => !["pk", "sk", "entityType", "orgId", "companyId", INDEX_EXPIRY_ATTRIBUTE].includes(key))));
+        if (!parsed.success || parsed.data.seenAt !== undefined || parsed.data.receivedAt > fedThrough) continue;
+        const result = await store.update({ key: noteKey(taskId, parsed.data.messageId), ops: [change.set("seenAt", at)], condition: when.and(when.present(), when.notExists("seenAt")) });
+        if (result.applied) marked.push({ ...parsed.data, seenAt: at });
+      }
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+  } catch {
+    // The next step marks them; a message's "Seen" never costs a step.
+  }
+  return marked;
 }

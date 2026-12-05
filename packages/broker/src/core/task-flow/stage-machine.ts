@@ -50,7 +50,7 @@ import { estimateTier, recordTier } from "../decisions/change-tier.js";
 import { planFiles } from "../decisions/plan-facts.js";
 import { isReapprovalStop, settleLiveSteerReapproval } from "../sessions/live-steer-reapproval.js";
 import { clearLiveDeliveredSince } from "../sessions/steer.js";
-import { notesFedUpdate, stepNotes, type NotesForStep } from "../sessions/notes.js";
+import { markNotesSeen, notesFedUpdate, stepNotes, type NotesForStep } from "../sessions/notes.js";
 import { textReaderOf } from "../build-step/plan-input.js";
 import { buildOperation, assertPromptFits, applicationAdmissionFields } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
@@ -334,6 +334,16 @@ async function stepRefusal(deps: TaskFlowDeps, input: StepInput, commentsChanged
   return { result: "STALE" };
 }
 
+/** The step started with the people's messages in its prompt: they are "seen" now (a note per message), and the host may post its receipts. Never throws: a message's receipt never costs the step. */
+async function tellNotesSeen(deps: TaskFlowDeps, taskId: string, fedThrough: string): Promise<void> {
+  try {
+    const seen = await markNotesSeen(deps.store, taskId, fedThrough, iso(deps));
+    if (seen.length > 0) await deps.onNotesSeen?.(taskId, seen);
+  } catch {
+    // A receipt that is not posted is posted by nobody twice: the note is already marked.
+  }
+}
+
 /**
  * `acceptStep` for a step that reads the people's messages (understanding, planning, coding): the notes no step has been given are put after the prompt, and the task's mark moves past them in the step's own
  * transaction. A note saved between the read and the commit fails that transaction on the note count, and the step is then read again with it (up to three times); any other refusal is `acceptStep`'s.
@@ -345,6 +355,7 @@ export async function acceptStepWithNotes(deps: TaskFlowDeps, input: StepInput):
   for (let attempt = 1; ; attempt += 1) {
     const notes = await stepNotes(deps.store, task, input.requestId);
     const accepted = await acceptStep(deps, { ...input, task, prompt: `${input.prompt}${notes.suffix}`, notes });
+    if (accepted.result === "STARTED" && notes.fedThrough !== undefined) await tellNotesSeen(deps, task.taskId, notes.fedThrough);
     if (accepted.result !== "STALE" || attempt >= 3) return accepted;
     const fresh = await readTask(deps, task.taskId);
     // Only a note saved meanwhile is worth another read: the workflow is as it was and the count moved.

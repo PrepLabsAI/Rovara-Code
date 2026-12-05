@@ -1,5 +1,5 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { LockfileRegenerationEntry, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
+import type { AppNote, LockfileRegenerationEntry, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
@@ -538,6 +538,8 @@ export interface TaskFlowDeps {
   liveSteer?: boolean;
   /** Whether the planning, understanding and coding steps read the people's notes (the flip-back setting, default on). Off: notes are saved and no step reads them. */
   stepNotes?: boolean;
+  /** Told when a step started with the people's messages in its prompt: those messages are now read by Rovara (`seenAt` is set). The host posts the receipts of Slack and Linear messages here. Never needed for the website, which reads the state. A failure is swallowed. */
+  onNotesSeen?: (taskId: string, notes: readonly AppNote[]) => Promise<void>;
   /**
    * The "Lessons used" section of the description of the task's pull request in one repository: what the task was given and, where that repository's readers may read it, which lessons. `undefined`: no section. Absent: the
    * install has no lessons, and the description says so.

@@ -7,7 +7,9 @@ import type { WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, PullRequestResultSchema, rowStandingOf } from "@agentx/contracts";
+import { routeNotServed, errorBody, PullRequestResultSchema, rowStandingOf, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
+import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
 import { startManualPublication } from "../core/task-flow/manual-publication.js";
 import { shareTask } from "../core/task-flow/share.js";
@@ -143,6 +145,8 @@ const TASK_ACTION = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/(workflow\/send-back|wo
 const TASK_PAGE_FINDINGS = /^\/v1\/app\/tasks\/([0-9a-f-]{36})\/review-findings$/u;
 /** A person's Stop on a core task, on the old cancel route's path (`{ requestId }` in, `{ task }` out), so Cloud's Stop and the AI tools' cancel stop a task of either engine. */
 const TASK_CANCEL = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/cancel$/u;
+/** A message to Rovara while it builds (`{ requestId, kind?: "steer", text }` in, `{ message }` out): the task's owner by the company's owner rule, read at Rovara's next step. The same save and delivery Slack and Linear use. */
+const TASK_MESSAGES = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/messages$/u;
 const TASK_START = "/v1/dev/tasks";
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const DECISIONS = /^\/v1\/app\/decisions(?:\/|$)/u;
@@ -345,7 +349,7 @@ function tokenIdOf(raw: string): string {
 }
 
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
-const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS];
+const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
@@ -561,7 +565,18 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue);
       return withDecidedByYou(await isLiveCoOwner(target, record, caller, membership) ? { ...base, money: await moneyOf(target, record) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...await standingMembers(target, record, caller, membership) };
+  return { ...shown, ...await standingMembers(target, record, caller, membership), ...await messageMembers(target, record) };
+}
+
+/** The messages people sent to Rovara while it worked, each with whether Rovara read it (the optional `messages` member of the task read). None, or a read that fails, leaves the answer as it was. */
+async function messageMembers(target: Mounted, record: TaskRecord): Promise<Record<string, unknown>> {
+  if ((record.threadNoteCount ?? 0) === 0) return {};
+  try {
+    const messages = await readTaskMessages(target.runtime.flow.deps.store, record);
+    return messages.length === 0 ? {} : { messages };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -717,7 +732,7 @@ async function resolveCallerMembership(
 
 function isScriptTokenHiddenTaskRoute(path: string, method: string): boolean {
   return TASK_ANSWERS.test(path) || feedbackOrParity(path, method) || TASK_ACTION.test(path)
-    || TASK_CANCEL.test(path) || TASK_PAGE_FINDINGS.test(path) || isHostedMergePath(path, method)
+    || TASK_CANCEL.test(path) || TASK_MESSAGES.test(path) || TASK_PAGE_FINDINGS.test(path) || isHostedMergePath(path, method)
     || taskEvidenceFileRoute(path, method) !== undefined || coreTaskRuleOf(path, method) !== undefined;
 }
 
@@ -874,6 +889,24 @@ async function handleTaskAnswers(ctx: RouteContext, taskId: string): Promise<Bro
   return json(200, { task: await taskViewFor(ctx.target, answered.task, ctx.caller, ctx.membership) });
 }
 
+/** The body of a message to Rovara: strict, so nothing else is read from the client. `kind` is accepted for the website's own sake (it sends `steer`); a comment is Cloud's own and never comes here. */
+const TaskMessageBodySchema = z.object({ requestId: z.string().uuid(), kind: z.literal("steer").optional(), text: z.string().max(TASK_MESSAGE_MAX_CHARS * 4) }).strict();
+
+async function handleTaskMessage(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
+  // Served only with the company's owner rule (never Code's laptop rule on a hosted company); without it the engine boundary says "not on the core yet" to a reader, and a missing task to anyone else.
+  const flow = ctx.target.runtime.flow.deps;
+  if (flow.access.ownerActing === undefined) return undefined;
+  // The task is read and the sender judged BEFORE the body, so someone who may not see the task learns nothing from what they sent; the same rule as answering the agent.
+  const { task, fence } = await requireMessageStanding(flow, ctx.taskCaller, taskId);
+  const body = TaskMessageBodySchema.safeParse(jsonBodyOf(ctx.request));
+  if (!body.success) throw agentXError("CONFIG_INVALID", "A message needs a request ID (a UUID) and its text. Comments are kept on Rovara's website, not sent here.");
+  const person = { developerId: developerIdOf(ctx.caller.principal), name: ctx.caller.principal.displayName.trim().slice(0, 200) || "Rovara member" };
+  const result = await postTaskMessage(flow, { taskId: task.taskId, channel: "web", key: `${person.developerId}\u0000${body.data.requestId}`, person, text: body.data.text, fence });
+  if (result.outcome === "not_allowed") throw taskNotFound();
+  if (result.outcome === "refused") throw agentXError(result.reason === "rate_limited" ? "TASK_BUSY" : "CONFIG_INVALID", result.words, { writes: "none" });
+  return json(result.repeated ? 200 : 201, { message: result.message });
+}
+
 async function handleTaskControlRoute(ctx: RouteContext): Promise<RouteOutcome> {
   const cancel = TASK_CANCEL.exec(ctx.path);
   if (cancel !== null) return await handleTaskCancel(ctx, cancel[1]!);
@@ -886,6 +919,8 @@ async function handleTaskControlRoute(ctx: RouteContext): Promise<RouteOutcome> 
   if (isHostedMergePath(ctx.path, ctx.request.method)) return await handleHostedMerge(ctx);
   const answers = TASK_ANSWERS.exec(ctx.path);
   if (answers !== null) return await handleTaskAnswers(ctx, answers[1]!);
+  const messages = TASK_MESSAGES.exec(ctx.path);
+  if (messages !== null) return await handleTaskMessage(ctx, messages[1]!);
   return UNMATCHED;
 }
 
