@@ -20,10 +20,11 @@ type Store = Pick<DocumentStore, "get" | "put" | "update" | "query" | "delete">;
 type HideDeps = Pick<InboxDeps, "access" | "link" | "now"> & { store: Store };
 
 /** The distinct ids of a request, parsed; anything that is not 1..50 inbox ids is undefined. */
-function idsOf(ids: readonly unknown[], bad: string): Parsed[] {
+function idsOf(ids: readonly unknown[], bad: string, missing?: string): Parsed[] {
   if (ids.length < 1 || ids.length > INBOX_READ_IDS_MAX) throw agentXError("CONFIG_INVALID", bad);
   const parsed = ids.map((id) => parseInboxId(id));
-  if (parsed.some((entry) => entry === undefined)) throw agentXError("CONFIG_INVALID", bad);
+  // A hide names items the person was shown: a text that is not an inbox id (the form is `<session>.<kind>.<ms>`) is no item of theirs, so it gets the same answer as an item that is not there.
+  if (parsed.some((entry) => entry === undefined)) throw missing !== undefined && ids.every((id) => typeof id === "string") ? agentXError("NOT_FOUND", missing) : agentXError("CONFIG_INVALID", bad);
   return [...new Map(parsed.map((one) => [`${one!.sessionId}.${one!.kind}.${String(one!.atMs)}`, one!])).values()] as Parsed[];
 }
 
@@ -64,7 +65,7 @@ export async function hideInboxItems(deps: HideDeps, who: InboxPerson, input: { 
   const nowMs = deps.now();
   const untilMs = untilOf(input.mode, input.until, nowMs);
   const mode = input.mode as HideMode;
-  const ids = idsOf(input.ids, INBOX_BAD_HIDE);
+  const ids = idsOf(input.ids, INBOX_BAD_HIDE, INBOX_HIDE_NOT_FOUND);
   const fingerprint = JSON.stringify([mode, untilMs ?? null, ids.map((id) => `${id.sessionId}.${id.kind}.${String(id.atMs)}`).sort()]);
   const again = await replay<HideAnswer>(deps.store, who, input.requestId, fingerprint, nowMs);
   if (again !== undefined) return again;

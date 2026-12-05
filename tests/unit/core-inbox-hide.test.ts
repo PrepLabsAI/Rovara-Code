@@ -188,6 +188,31 @@ describe("snooze", () => {
   });
 });
 
+describe("the ids the Inbox read returns", () => {
+  it("hides, snoozes and restores by exactly the id the list returned (the `<session>.needs_you.<ms>` form), and refuses every other id with the missing-item answer", async () => {
+    const { w, task, atMs } = await ownerWithOne();
+    const listed = (await w.list(OWNER)).body.items[0]!;
+    expect(listed.id).toBe(`${task.sessionId}.needs_you.${String(atMs)}`);
+    expect((await w.hide(OWNER, [listed.id])).body).toEqual({ hidden: [{ id: listed.id, mode: "dismiss" }] });
+    expect((await w.list(OWNER, "?view=hidden")).body.items.map((item) => item.id)).toEqual([listed.id]);
+    expect((await w.unhide(OWNER, [listed.id])).body).toEqual({ restored: [listed.id] });
+    const until = new Date(NOW + DAY).toISOString();
+    expect((await w.hide(OWNER, [listed.id], { mode: "snooze", until })).body).toEqual({ hidden: [{ id: listed.id, mode: "snooze", until }] });
+    await w.unhide(OWNER, [listed.id]);
+    const foreign = [`ses_${"f".repeat(20)}.needs_you.${String(atMs)}`, `${task.sessionId}.needs_you.${String(atMs + 1)}`, `${task.sessionId}.ready.${String(atMs)}`, `${task.sessionId}.nonsense.${String(atMs)}`, "nope", `${task.sessionId.toUpperCase()}.needs_you.${String(atMs)}`];
+    for (const id of foreign) {
+      const refused = await w.hide(OWNER, [id]);
+      expect(refused, id).toMatchObject({ status: 404, body: { error: { message: INBOX_HIDE_NOT_FOUND } } });
+      // The same refusal when the foreign id sits beside a real one, and nothing of the real one is written.
+      expect((await w.hide(OWNER, [listed.id, id])).body).toMatchObject({ error: { message: INBOX_HIDE_NOT_FOUND } });
+    }
+    expect(await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"))).toBeUndefined();
+    // What is not an id at all (not text, no ids) stays a bad request.
+    expect((await w.hide(OWNER, [5])).status).toBe(400);
+    expect((await w.hide(OWNER, [])).status).toBe(400);
+  });
+});
+
 describe("snooze limits (the client computes the time, so Code clamps it)", () => {
   it("accepts a time in the future up to 30 days ahead, written with a zone, and nothing else", async () => {
     const { w, task, id } = await ownerWithOne();
