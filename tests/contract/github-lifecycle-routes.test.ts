@@ -301,7 +301,7 @@ describe("tasks stop cleanly", () => {
   });
 });
 
-// Code API 1.30: the connections read says which of Rovara's permissions an installation still lacks (a stored snapshot, no GitHub call), only to an owner or admin; a member sees the account and status.
+// Code API 1.32: the connections read says which of Rovara's permissions an installation still lacks (a stored snapshot, no GitHub call), only to an owner or admin; a member sees the account and status.
 describe("missing permissions", () => {
   const FULL = { contents: "write", pull_requests: "write", issues: "write", metadata: "read", checks: "write" } as const;
   const LACKING = { ...FULL, pull_requests: "read", checks: "read" } as const;

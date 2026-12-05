@@ -1,4 +1,4 @@
-// Code API 1.30: the Slack, Linear and GitHub status reads share `reapprove`, `missing` and `reapproveUrl`; GitHub's come from one list of what the App needs, compared with what each installation holds.
+// Code API 1.32: the Slack, Linear and GitHub status reads share `reapprove`, `missing` and `reapproveUrl`; GitHub's come from one list of what the App needs, compared with what each installation holds.
 import { describe, expect, it } from "vitest";
 import { GITHUB_APP_PERMISSIONS, githubGrantedPermissions, githubInstallationSettingsUrl, githubPermissionGaps, githubReapproveNotice } from "@agentx/contracts";
 import { COMPANY_GITHUB_EXAMPLE, COMPANY_LINEAR_EXAMPLE, COMPANY_SLACK_EXAMPLE, CompanyGithubReadSchema, CompanyLinearReadSchema, CompanySlackReadSchema, ROUTES } from "@preplabsai/rovara-code-api";

@@ -1,4 +1,4 @@
-// Code API 1.30: Slack's `x-oauth-scopes` header on a bot call keeps the install's recorded scopes current. The two places Rovara calls Slack with a bot token tell one observer; the
+// Code API 1.32: Slack's `x-oauth-scopes` header on a bot call keeps the install's recorded scopes current. The two places Rovara calls Slack with a bot token tell one observer; the
 // token reader (slack-workspace-tokens.ts) turns that into at most one write per install in ten minutes, and only for a token it loaded itself.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";

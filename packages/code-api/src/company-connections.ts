@@ -1,4 +1,4 @@
-// The company's three connected-app status reads (Slack, Linear, GitHub) as a client reads them (Code API 1.30). Each says whenever the connected app is missing a permission Rovara needs:
+// The company's three connected-app status reads (Slack, Linear, GitHub) as a client reads them (Code API 1.32). Each says whenever the connected app is missing a permission Rovara needs:
 //   - `reapprove`: one plain sentence, fixed words (nothing in it comes from the app or a person);
 //   - `missing`: the permissions it lacks, as a person reads them ("Pull requests: Read and write");
 //   - `reapproveUrl`: where the permissions are approved. GitHub always gives it with `reapprove` (the installation's own GitHub settings page); Slack and Linear are fixed again from Rovara

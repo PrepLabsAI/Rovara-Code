@@ -155,7 +155,7 @@ describe("complete", () => {
     const withScope = (scope: string | undefined, status = "connected") => { const next: Record<string, unknown> = { ...row(), status }; delete next.scope; w.db.set({ ...next, ...(scope === undefined ? {} : { scope }) }); };
     withScope("read,write,comments:create,issues:create");
     const old = await w.call("GET", BASE);
-    // Code API 1.30: `missing` names each permission it lacks as a person reads it.
+    // Code API 1.32: `missing` names each permission it lacks as a person reads it.
     expect(old.body).toMatchObject({ status: "connected", reapprove: LINEAR_REAPPROVE_NOTICE, missing: ["Be assigned issues", "Be mentioned in issues and comments"] });
     expect(old.body).not.toHaveProperty("reapproveUrl");
     expect(old.raw).not.toMatch(/tok_/);

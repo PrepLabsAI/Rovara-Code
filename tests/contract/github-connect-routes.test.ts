@@ -162,7 +162,7 @@ describe("claim with an installation id", () => {
     }
     expect((await w.read()).body).toEqual({ installations: [{ installationId: 101, accountLogin: "acme", status: "active", accountType: "Organization", connectedAt: TIME, connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } }], requestId: "company-test" });
   });
-  it("Code API 1.30: a claim keeps the permissions GitHub says the installation holds (the App's own read), a later claim refreshes them, and the admin's read says what is missing", async () => {
+  it("Code API 1.32: a claim keeps the permissions GitHub says the installation holds (the App's own read), a later claim refreshes them, and the admin's read says what is missing", async () => {
     const w = world({ "alice-code": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] }, "alice-again": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] } });
     const wiring = w.deps.developer.githubConnect!;
     const real = wiring.github;

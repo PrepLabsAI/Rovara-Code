@@ -295,7 +295,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/company/github/connect", requires: "full" },
   { method: "POST", path: "/v1/dev/company/github/claim", requires: "full" },
   { method: "POST", path: "/v1/dev/company/github/choose", requires: "full" },
-  // Code API 1.30: the three connected-app status reads (GitHub, Slack, Linear) also name `reapprove`, `missing` and `reapproveUrl` whenever the app lacks a permission Rovara needs (GitHub always with `reapproveUrl`), and GitHub gives installation ids and operator records to an owner or admin only. All optional and read tolerantly: an older Code serves none of them.
+  // Code API 1.32: the three connected-app status reads (GitHub, Slack, Linear) also name `reapprove`, `missing` and `reapproveUrl` whenever the app lacks a permission Rovara needs (GitHub always with `reapproveUrl`), and GitHub gives installation ids and operator records to an owner or admin only. All optional and read tolerantly: an older Code serves none of them.
   { id: "company.github.read", method: "GET", path: "/v1/dev/company/github", requires: "full", response: CompanyGithubReadSchema, errors: [{ code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: COMPANY_GITHUB_EXAMPLE } },
   // Guided onboarding PR 3: disconnect one installation (live owner, refused while the company's projects use it).
   { method: "DELETE", path: "/v1/dev/company/github/{installationId}", requires: "full" },

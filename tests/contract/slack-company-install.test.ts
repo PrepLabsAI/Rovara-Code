@@ -589,7 +589,7 @@ describe("granted scopes (direct messages and the Seen reaction need a workspace
   });
 });
 
-describe("Code API 1.30: missing scopes, named, and kept current from Slack's own header", () => {
+describe("Code API 1.32: missing scopes, named, and kept current from Slack's own header", () => {
   const withoutScopes = (...gone: string[]) => SLACK_INSTALL_BOT_SCOPES.filter((scope) => !gone.includes(scope)).join(",");
   const workspaceOf = async (w: ReturnType<typeof world>) => (await w.read()).body.workspace as Record<string, unknown>;
   it("every scope Rovara asks for has a plain name", () => {
