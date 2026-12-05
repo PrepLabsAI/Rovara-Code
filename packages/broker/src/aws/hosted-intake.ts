@@ -12,7 +12,7 @@
 // A company whose new tasks do not start on the core has no intake here (`intakeFor` is undefined, so the webhook logs `linear.intake_not_wired` and nothing starts).
 import { createHash, createHmac } from "node:crypto";
 import {
-  OrgIdSchema, companyLog, type AuditSink, type DocumentStore, type IdentityProvider, type IntakeWaitingList, type OrgId, type Principal, type Tracker,
+  OrgIdSchema, companyLog, type AuditSink, type DocumentStore, type IdentityProvider, type IntakeWaitingList, type OrgId, type OrgRole, type Principal, type Tracker,
 } from "@agentx/contracts";
 import { dismissIntakeItem, intakePortsOf, listWaitingIntakeItems, readIntakeItem, startWaitingIntake, type IntakePorts } from "../core/intake/index.js";
 import type { MomentTable } from "../core/ticket-updates/moments.js";
@@ -44,6 +44,8 @@ export interface HostedIntakeCompany {
   /** The hosted identity point: a member of THIS company, read live (membership and the sign-in record). */
   identity: Pick<IdentityProvider, "getPrincipal">;
   audit: Pick<AuditSink, "record">;
+  /** The person's membership, read live: its role is what lets a company owner or admin stop a ticket's task from Linear, as on the website. Absent: no company role. */
+  membershipOf?: ((personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined>) | undefined;
   /** The company's milestones (where it has a milestones host): the ticket's `started` moment. Absent: none is written. */
   milestones?: MomentTable["milestones"] | undefined;
 }
@@ -144,7 +146,7 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
       const company = await companyOf(companyId);
       if (company === undefined) return undefined;
       const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf: (orgId, personId) => company.identity.getPrincipal(orgId, personId) });
-      return await deliverTicketPrompt({ flow: company.flow.deps, store: company.store, personOf: async (account) => (await linked(companyId, account))?.principal }, input);
+      return await deliverTicketPrompt({ flow: company.flow.deps, store: company.store, personOf: async (account) => (await linked(companyId, account))?.principal, membershipOf: company.membershipOf }, input);
     },
     async mayStart(companyId, project, personId) {
       const company = await companyOf(companyId);

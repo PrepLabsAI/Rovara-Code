@@ -7,10 +7,10 @@
 //   - nobody linked, no access, or no task for the ticket: told so in plain words, privately to the session; nothing is saved or stopped.
 // It never starts a task, dispatches a run or decides an approval. No outcome carries the message's words.
 import { createHash } from "node:crypto";
-import { AgentXError, type DocumentStore, type ExternalAccountRef, type Principal } from "@agentx/contracts";
+import { AgentXError, type DocumentStore, type ExternalAccountRef, type OrgRole, type Principal } from "@agentx/contracts";
 import { sessionForSurface } from "../core/sessions/bindings.js";
 import { developerIdOf } from "../core/sessions/create.js";
-import { LEGACY_CLOSED_TASK, stopTaskOnRequest } from "../core/task-flow/stop-request.js";
+import { LEGACY_CLOSED_TASK, stopTaskOnRequest, type StopCaller } from "../core/task-flow/stop-request.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { messageStandingOf, postTaskMessage, TASK_MESSAGE_WORDS } from "./app/task-message.js";
@@ -38,6 +38,8 @@ export interface TicketPromptDeps {
   store: Pick<DocumentStore, "get">;
   /** The person this account is in this company, read live (undefined: nobody). */
   personOf(account: ExternalAccountRef): Promise<Principal | undefined>;
+  /** The person's membership, read live (the website's Stop reads the same): its role lets a company owner or admin stop from Linear exactly as on the website. Absent or undefined: no company role. */
+  membershipOf?: ((personId: string) => Promise<{ companyId: string; role: OrgRole } | undefined>) | undefined;
 }
 
 /** A request id (UUID shape, version 4) made from Linear's activity id: one stop signal is one stop request, whatever copy of it arrives. */
@@ -48,7 +50,13 @@ const stopRequestIdOf = (companyId: string, activityId: string): string => {
 
 const NOT_YOURS: TicketPromptOutcome = { outcome: "not_yours" };
 
-async function stopOf(deps: TicketPromptDeps, caller: TaskCaller, taskId: string, activityId: string): Promise<TicketPromptOutcome> {
+/** The person's live role in THIS company (the website's Stop's source): a membership of another company, or none, is no role. A read that fails is no role, never more authority. */
+async function companyRoleOf(deps: TicketPromptDeps, person: Principal): Promise<OrgRole | undefined> {
+  const membership = await deps.membershipOf?.(person.personId).catch(() => undefined);
+  return membership !== undefined && membership.companyId === deps.flow.companyId ? membership.role : undefined;
+}
+
+async function stopOf(deps: TicketPromptDeps, caller: StopCaller, taskId: string, activityId: string): Promise<TicketPromptOutcome> {
   try {
     const stopped = await stopTaskOnRequest(deps.flow, caller, taskId, () => ({ requestId: stopRequestIdOf(deps.flow.companyId, activityId) }));
     return { outcome: stopped.nothingRunning === true ? "nothing_running" : "stopped" };
@@ -69,7 +77,7 @@ export async function deliverTicketPrompt(deps: TicketPromptDeps, input: TicketP
   if (person === undefined || person.companyId !== flow.companyId) return { outcome: "not_linked" };
   const caller: TaskCaller = { principal: person };
   const taskId = session.subject.taskId;
-  if (input.stop) return await stopOf(deps, caller, taskId, input.activityId);
+  if (input.stop) return await stopOf(deps, { ...caller, companyRole: await companyRoleOf(deps, person) }, taskId, input.activityId);
   const task = await readTask(flow, taskId);
   const standing = await messageStandingOf(flow, caller, task);
   if (standing?.authority !== "owner") return NOT_YOURS;

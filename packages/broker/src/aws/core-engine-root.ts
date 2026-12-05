@@ -1544,7 +1544,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       const registry = await app.registry();
       const milestones = milestonesByCompany.get(companyId);
       return {
-        store: registry.require("storage"), access: runtime.flow.deps.access, flow: runtime.flow, identity: registry.require("identity"), audit: registry.require("audit-sink"),
+        store: registry.require("storage"), access: runtime.flow.deps.access, flow: runtime.flow, identity: registry.require("identity"), audit: registry.require("audit-sink"), membershipOf,
         ...(milestones === undefined ? {} : { milestones }),
       };
     },

@@ -402,6 +402,25 @@ describe("a ticket's agent session prompt (Linear): the same store, the same rul
     expect(await t.keys()).toEqual(keys);
   });
 
+  it("a company admin who is not the task's owner may stop it from Linear, exactly as on the website (the live role is read); a plain member may not", async () => {
+    const { t, deps } = await ticketTask();
+    const ADMIN_ID = "person-admin-0000000001";
+    const admin = t.person(ADMIN_ID, FAKE_COMPANY, "admin");
+    const roles = new Map<string, "admin" | "member">([[ADMIN_ID, "admin"], [READER_ID, "member"]]);
+    const withRoles = { ...deps, personOf: async (account: { accountId: string }) => (account.accountId === "linear-admin" ? admin.principal : await deps.personOf(account)),
+      membershipOf: async (personId: string) => { const role = roles.get(personId); return role === undefined ? undefined : { companyId: FAKE_COMPANY, role }; } };
+    const stop = (accountId: string, activityId: string) =>
+      deliverTicketPrompt(withRoles, { account: { provider: "linear", tenant: "workspace-1", accountId }, ticket: TICKET, sessionId: "linear-session-1", activityId, text: "", stop: true });
+    // Without its role the admin is nobody to this task (the gap this closes); the reader is a member, not an admin.
+    expect(await stop("linear-reader", "activity-a1")).toEqual({ outcome: "not_yours" });
+    // A role in another company is no role here.
+    const elsewhere = await deliverTicketPrompt({ ...withRoles, membershipOf: async () => ({ companyId: OTHER, role: "admin" as const }) }, { account: { provider: "linear", tenant: "workspace-1", accountId: "linear-admin" }, ticket: TICKET, sessionId: "linear-session-1", activityId: "activity-a0", text: "", stop: true });
+    expect(elsewhere).toEqual({ outcome: "not_yours" });
+    expect(await t.operationStatus()).toBe("RUNNING");
+    expect(await stop("linear-admin", "activity-a2")).toEqual({ outcome: "stopped" });
+    expect(await t.operationStatus()).toBe("CANCELLED");
+  });
+
   it("an erased person whose Linear link still resolves is refused on the company's live rule: no message, no Stop, nothing written", async () => {
     const erased = new Set<string>();
     const { t, prompt } = await ticketTask({
