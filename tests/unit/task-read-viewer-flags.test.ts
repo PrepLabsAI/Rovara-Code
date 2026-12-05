@@ -2,7 +2,9 @@
 // Each flag is computed by the function the action's own route judges with (`mayRetryPrFeedback` is `feedbackOwner`, `mayAnswerQuestions` is `answerStandingOf`), and this table proves it: for every kind of person the flag
 // on the real task read and the real route's own gate (a request with an empty body, which a gate that lets the person through refuses as a bad body, and a gate that does not refuses first) give the same answer.
 import { describe, expect, it } from "vitest";
-import type { WorkflowSnapshot } from "@agentx/contracts";
+import { agentXError, type WorkflowSnapshot } from "@agentx/contracts";
+import { ROUTES } from "../../packages/code-api/src/routes.js";
+import { mayRetryPrFeedback } from "../../packages/broker/src/core/pr-feedback/decide.js";
 import { createPrFeedbackRoutes } from "../../packages/broker/src/core-host/pr-feedback-routes.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -17,8 +19,15 @@ const CALLERS: ReadonlyArray<{ label: string; persona: Persona; retry: boolean; 
   { label: "People viewer", persona: personaOf("viewer"), retry: false, answer: false, reads: true },
   { label: "channel-share member", persona: SHARE_MEMBER, retry: false, answer: false, reads: true },
   { label: "company admin who is not the owner", persona: personaOf("company admin"), retry: false, answer: false, reads: false },
-  { label: "erased person", persona: personaOf("removed member"), retry: false, answer: false, reads: false },
-  { label: "stranger", persona: personaOf("stranger"), retry: false, answer: false, reads: false },
+  { label: "erased person (no live membership)", persona: personaOf("removed member"), retry: false, answer: false, reads: false },
+  { label: "stranger (unmapped: no grant, nothing on the task)", persona: personaOf("stranger"), retry: false, answer: false, reads: false },
+  { label: "project member with nothing on the task", persona: personaOf("project member"), retry: false, answer: false, reads: false },
+  { label: "stored-share reader", persona: personaOf("shared reader"), retry: false, answer: false, reads: true },
+  { label: "stored share with a role the code does not know", persona: personaOf("unknown role"), retry: false, answer: false, reads: false },
+  { label: "stored-share reader who left the project", persona: personaOf("left the project"), retry: false, answer: false, reads: false },
+  { label: "company admin who is also a stored-share reader", persona: personaOf("admin and shared"), retry: false, answer: false, reads: true },
+  { label: "member of another company", persona: personaOf("other company"), retry: false, answer: false, reads: false },
+  { label: "the owner's script token", persona: personaOf("script token"), retry: false, answer: false, reads: true },
 ];
 
 type Flags = { canRetryFeedback?: unknown; canAnswerQuestions?: unknown };
@@ -83,22 +92,56 @@ describe("the task read's per-viewer flags follow the action's own route (Code A
     });
   }
 
-  it("serves neither flag where the action does not apply to the task", async () => {
+  it("serves both flags as false where the action cannot be taken on the task as it is", async () => {
     const w = await world();
     const owner = personaOf("owner");
-    // No feedback round and no questions waiting: nothing to retry or answer, so the read says nothing (a client offers nothing).
+    // No feedback round and no questions waiting: nothing to retry or answer, so the owner is told `false` (a client offers nothing).
     const row = (await w.world.store.get(taskKey(w.taskId)))! as unknown as { workflow: WorkflowSnapshot } & Record<string, unknown>;
     const { fixSource: _source, ...rest } = row.workflow as WorkflowSnapshot & { fixSource?: string };
     void _source;
     await w.world.store.put({ item: { ...row, workflow: { ...rest, stage: "CODE", state: "RUNNING" } } as never });
-    expect(await flagsOf(w, owner)).toMatchObject({ status: 200, retry: undefined, answer: undefined });
+    expect(await flagsOf(w, owner)).toMatchObject({ status: 200, retry: false, answer: false });
     // The same task with its round and its questions back: both are served again for the owner.
     await w.world.store.put({ item: row as never });
     expect(await flagsOf(w, owner)).toMatchObject({ status: 200, retry: true, answer: true });
+    // A closed task: the owner who could act a moment ago can retry and answer nothing now (the answers route refuses a closed task after its body check, `CLOSED_TASK`).
+    await w.world.store.put({ item: { ...row, closedAt: new Date(w.world.clock.now).toISOString() } as never });
+    expect(await flagsOf(w, owner)).toMatchObject({ status: 200, retry: false, answer: false });
   });
 
   it("serves no feedback flag where the deployment does not serve the feedback routes (the answers flag is still served)", async () => {
     const w = await world({ feedbackRoutes: false });
     expect(await flagsOf(w, personaOf("owner"))).toMatchObject({ status: 200, retry: undefined, answer: true });
+  });
+});
+
+describe("mayRetryPrFeedback tells a refusal from a read that failed", () => {
+  it("a person the gate refuses is false; a membership read that failed is thrown, never a false that hides a button from a person who may act", async () => {
+    const w = await world();
+    const runtime = await w.app.runtimeFor(FAKE_COMPANY);
+    const refused = w.caller(personaOf("viewer"));
+    expect(await mayRetryPrFeedback(runtime.flow.deps, { principal: refused.principal }, w.taskId)).toBe(false);
+    const failing = { ...runtime.flow.deps, access: { ...runtime.flow.deps.access, canAct: async () => { throw agentXError("RUNTIME_UNAVAILABLE", "membership read failed"); }, ownerActing: async () => { throw agentXError("RUNTIME_UNAVAILABLE", "membership read failed"); } } };
+    const owner = w.caller(personaOf("owner"));
+    await expect(mayRetryPrFeedback(failing, { principal: owner.principal }, w.taskId)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+  });
+});
+
+describe("the flags are optional in the contract (an older Code, an older client)", () => {
+  it("the task read still reads without them, and a flag that is not a boolean is left out instead of failing the read", async () => {
+    const w = await world();
+    const owner = personaOf("owner");
+    const response = await w.routes.route({ method: "GET", path: `/v1/dev/tasks/${w.taskId}`, headers: {}, body: "" }, w.caller(owner));
+    const body = JSON.parse(response?.body ?? "{}") as { task: Record<string, unknown> };
+    const schema = ROUTES.find((route) => route.id === "tasks.read")!.response!;
+    expect(body.task.canRetryFeedback).toBe(true);
+    const { canRetryFeedback: _retry, canAnswerQuestions: _answer, ...older } = body.task;
+    void _retry; void _answer;
+    const fromOlderCode = schema.parse({ task: older }) as { task: Record<string, unknown> };
+    expect(fromOlderCode.task).not.toHaveProperty("canRetryFeedback");
+    expect(fromOlderCode.task).not.toHaveProperty("canAnswerQuestions");
+    const fromNewerCode = schema.parse({ task: { ...older, canRetryFeedback: "yes", canAnswerQuestions: 1 } }) as { task: Record<string, unknown> };
+    expect(fromNewerCode.task.canRetryFeedback).toBeUndefined();
+    expect(fromNewerCode.task.canAnswerQuestions).toBeUndefined();
   });
 });

@@ -592,18 +592,20 @@ const waitsForAnswers = (workflow: TaskRecord["workflow"]): boolean =>
 
 /**
  * Per-viewer flags on the task read, each from the function the action's own route judges with, so a client draws the button from Code's answer for the person viewing and never from a role it guessed:
- *   - `canRetryFeedback` (only on a task with a PR-feedback round, and only where the deployment serves the feedback routes): `mayRetryPrFeedback`, the gate the feedback retry, decision and Keep take (`feedbackOwner`);
- *   - `canAnswerQuestions` (only while the task waits for answers, and only where the deployment serves them): `mayAnswerQuestions`, the judgement `POST /v1/dev/tasks/{id}/answers` makes (`answerStandingOf`).
- * Absent where the action does not apply to the task. A read that fails leaves the answer as it was (the client then offers nothing), it never fails the task read.
+ *   - `canRetryFeedback` (only where the deployment serves the feedback routes): `mayRetryPrFeedback`, the gate the feedback retry, decision and Keep take (`feedbackOwner`), when the task is open and carries a PR-feedback round;
+ *   - `canAnswerQuestions` (only where the deployment serves them): `mayAnswerQuestions`, the judgement `POST /v1/dev/tasks/{id}/answers` makes (`answerStandingOf`), when the task is open and waits for answers.
+ * `false` where the action cannot be taken on the task as it is (no round, nothing waiting, closed, or a script token); the gate is then not asked. A read that fails leaves the flag out (the client then offers nothing), it never fails the task read.
  */
 async function viewerFlagMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {
   const deps = target.runtime.flow.deps;
   const taskCaller = taskCallerOf(caller);
-  const feedback = target.wiring.prFeedback !== undefined && hasFeedbackRound(record.workflow);
-  const answers = deps.access.ownerActing !== undefined && waitsForAnswers(record.workflow);
+  // A script token reads and starts; both routes refuse it before any gate, so it is told `false` without asking one.
+  const open = record.closedAt === undefined && caller.scriptToken === undefined;
+  const feedbackServed = target.wiring.prFeedback !== undefined;
+  const answersServed = deps.access.ownerActing !== undefined;
   const [retry, answer] = await Promise.all([
-    feedback ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(() => undefined) : undefined,
-    answers ? mayAnswerQuestions(deps, taskCaller, record).catch(() => undefined) : undefined,
+    feedbackServed ? (open && hasFeedbackRound(record.workflow) ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(() => undefined) : false) : undefined,
+    answersServed ? (open && waitsForAnswers(record.workflow) ? mayAnswerQuestions(deps, taskCaller, record).catch(() => undefined) : false) : undefined,
   ]);
   return { ...(retry === undefined ? {} : { canRetryFeedback: retry }), ...(answer === undefined ? {} : { canAnswerQuestions: answer }) };
 }

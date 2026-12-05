@@ -30,14 +30,14 @@ export async function feedbackOwner(deps: TaskFlowDeps, caller: TaskCaller, task
 
 /**
  * Whether this caller may retry the task's PR feedback: the SAME gate (`feedbackOwner`) the retry, the decision and Keep take before anything else, asked on its own. The task read carries it as `canRetryFeedback`, so a client draws
- * Retry fix and Retry review from Code's answer for the person viewing and never from a role it guessed. A refusal (not the task's owner, not a core feedback task, a script token) is `false`; any other failure is thrown.
+ * Retry fix and Retry review from Code's answer for the person viewing and never from a role it guessed. Only the gate's "no such task" (not the task's owner, not a core feedback task, a script token) is `false`; any other failure (a membership read that failed, a store error) is thrown, so a person who may act is never told they may not by a read that failed.
  */
 export async function mayRetryPrFeedback(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<boolean> {
   try {
     await feedbackOwner(deps, caller, taskId);
     return true;
   } catch (error) {
-    if (error instanceof AgentXError) return false;
+    if (error instanceof AgentXError && error.code === "TASK_NOT_FOUND") return false;
     throw error;
   }
 }
