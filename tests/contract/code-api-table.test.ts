@@ -35,9 +35,10 @@ describe("the one route table", () => {
     // SETUP-AGENT-REMOVAL: one developer row (PUT .../setup-status/eval-none) and nineteen app rows (the old setup agent: start, view, stop, confirm, discard, decide, updates x3, limits x2, the setup-check rows x3 and the eval card, approve, wrapper, decide and health rows) are deleted, and one app row is added: POST .../ci-eval-check/approve, after the eval check's PUT (203/121 became 202/103 on top of the batch's rows). The address list's two rows stay: GET .../setup-agent/journal and POST .../setup-agent/host-decide (NETWORK-B Allow, live on prod)..
     // What Rovara may do: two app rows for the company's maximum autonomy, GET and PUT /v1/app/org/agent-guardrails, before the package registries' rows (104 became 106). Only their scope: no schema, no version bump.
     // PER-REPO-RULES: two app rows (GET and PUT /v1/app/projects/{project}/rules), after the Slack channel rows (106 became 108).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 108]);
+    // G1204-168: one app row for "Mark ready for review", POST /v1/app/tasks/{taskId}/merge/ready, after the Update now row (108 became 109). Only its scope: no schema, no version bump.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 109]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("75486f79d599e61c2d84cf88ef55d90a4692208c86713cd5857bb8e2388ebfcf");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("711356ec947dc809c888dcc3e42fd64b60a8068669be9934773a881e54d775bb");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("560ff250b410c2a3fc2f49a6c4417aa0160b01da1b33569a8d87933b3e79c048");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

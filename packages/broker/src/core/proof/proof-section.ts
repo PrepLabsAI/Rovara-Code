@@ -93,6 +93,22 @@ const cut = (text: string, max: number) => {
 const cell = (text: string) => text.replaceAll("|", "¦");
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/**
+ * G1204-177: the ONE rule for what a plan's claim is called and counted as, everywhere a count is said (the verdict's "Proven" line and heading, the evidence index's `requirements`, the folded rows below): a TOP-LEVEL claim is a
+ * requirement; a claim under one (a criterion, and any step under that) is part of its requirement and is counted inside it, never as a requirement of its own. This is the ids of the claims that are not top-level.
+ */
+export function criteriaIdsOf(plan: { claims: readonly PlanClaim[] }): Set<string> {
+  return new Set(plan.claims.flatMap((claim) => flatClaims(claim.children ?? []).map((child) => child.id)));
+}
+
+/** The folded rows, counted by that rule: "2 more requirements" (and the criteria under them when their rows were folded too), never one count of every row. */
+function foldedWords(folded: ReadonlyArray<{ claimId: string }>, criteria: ReadonlySet<string>): string {
+  const under = folded.filter((row) => criteria.has(row.claimId)).length;
+  const requirements = folded.length - under;
+  if (requirements === 0) return `${under} ${under === 1 ? "more criterion" : "more criteria"}`;
+  return `${plural(requirements, "more requirement")}${under === 0 ? "" : ` and ${under} ${under === 1 ? "criterion" : "criteria"} under them`}`;
+}
+
 function evidenceCell(row: ProofRow, level: number): string {
   const design = row.designSections === undefined ? undefined : `design ${row.designSections.join(", ")}`;
   const own = evidenceCellOf(row, level);
@@ -151,7 +167,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
     }
     if (folded.length > 0) {
       const proven = folded.filter((row) => row.result === "proven" && row.basis === undefined).length;
-      lines.push("", `${plural(folded.length, "more requirement")} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
+      lines.push("", `${foldedWords(folded, criteriaIdsOf(plan))} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
     }
     // Proof and evidence P8: counts per kind and coverage (levels 0 and 1 only), then Environment, what was not run and the link, then the mocked and not-selected items under "What wasn't tested".
     const evidence = evidenceLines(proof?.evidence, workflow.candidate?.digest, level, { proven: provenTestNames(proof?.testProof, workflow.candidate?.digest), testProofQualifier: testProofQualifier(proof?.testProof, workflow.candidate?.digest, { recordedCheckIds: recordedCheckIdsOf(workflow), checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun }), alreadyListed: new Set(table.notTested.map((item) => `${item.kind}:${item.id}`)) });
@@ -209,7 +225,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
     ...(designLinks === undefined ? {} : { designLinks }),
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
-  const criteria = new Set(plan.claims.flatMap((claim) => flatClaims(claim.children ?? []).map((child) => child.id)));
+  const criteria = criteriaIdsOf(plan);
   return {
     table, claimTexts, criteria, stale: false, notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
     render(level) {
@@ -224,7 +240,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
       }
       if (folded.length > 0) {
         const proven = folded.filter((row) => row.result === "proven" && row.basis === undefined).length;
-        lines.push("", `${plural(folded.length, "more requirement")} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
+        lines.push("", `${foldedWords(folded, criteria)} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
       }
       const evidence = evidenceFor(level, new Set(table.notTested.map((item) => `${item.kind}:${item.id}`)));
       const notTested = [...evidence.notTested, ...table.notTested.map((item) => {

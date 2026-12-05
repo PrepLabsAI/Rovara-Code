@@ -1,0 +1,147 @@
+// G1204-168 (beta walk, 4 December): a pull request that opened as a draft in a repository with no CI sat for five minutes under "The pull request is still a draft." with Merge locked and nothing to do. Rovara
+// always opens pull requests as drafts (a person merges); the merge card now says WHY it is still a draft and what comes next, and a person who may merge can press "Mark ready for review" (a write Rovara already makes,
+// `markReady`: it takes the pull request out of draft and never merges).
+/* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
+import { describe, expect, it } from "vitest";
+import { MERGE_NOT_READY_MESSAGES as M, change, type AuditEvent, type CodeHost, type OrgId, type OrgRole } from "@agentx/contracts";
+import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
+import { MARK_READY_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
+import { draftStateOf } from "../../packages/broker/src/core/merge/draft-reason.js";
+import { MARK_READY_WORDS } from "../../packages/broker/src/core/merge/mark-ready.js";
+import { taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
+import { ORG, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
+
+type Body = Record<string, any>;
+const OWNER = "owner-1", STRANGER = "stranger-1";
+
+const open = { state: "open" as const, draft: true, ci: "pending" as const, checksEverSeen: false };
+
+describe("why a pull request is a draft (draftStateOf)", () => {
+  it("says nothing for a pull request that is ready or not open", () => {
+    expect(draftStateOf({ ...open, draft: false })).toBeUndefined();
+    expect(draftStateOf({ ...open, state: "closed" })).toBeUndefined();
+  });
+  it("a head no check has reported on yet is Rovara still settling, and offers Mark ready", () => {
+    expect(draftStateOf(open)).toEqual({ code: "settling", words: M.draftSettling, markReady: { offered: true } });
+    expect(M.draftSettling).toContain("mark it ready for review yourself");
+  });
+  it("checks that are running, failing, unreadable or missing each say their own reason", () => {
+    expect(draftStateOf({ ...open, checksEverSeen: true })).toMatchObject({ code: "checks_running", words: M.draftChecksRunning, markReady: { offered: true } });
+    expect(draftStateOf({ ...open, ci: "failing" })).toMatchObject({ code: "checks_failing", words: M.draftChecksFailing, markReady: { offered: false } });
+    expect(draftStateOf({ ...open, ci: "unreadable" })).toMatchObject({ code: "checks_unreadable", words: M.ciNotReadable });
+    expect(draftStateOf({ ...open, ci: "required_missing" })).toMatchObject({ code: "required_missing", words: M.requiredMissing });
+  });
+  it("no CI at all says only Rovara's own checks ran; passing CI with Rovara's own checks still pending says the same", () => {
+    expect(draftStateOf({ ...open, ci: "none" })).toMatchObject({ code: "own_checks", words: M.draftNoCi, markReady: { offered: true } });
+    expect(draftStateOf({ ...open, ci: "passing" })).toMatchObject({ code: "own_checks", words: M.draftOwnChecks });
+  });
+  it("a hold Rovara recorded is said as the hold, and a press GitHub already refused is not offered again", () => {
+    expect(draftStateOf({ ...open, readyHold: { reason: "growth", detail: "x" } as never })).toMatchObject({ code: "held", markReady: { offered: true } });
+    expect(draftStateOf({ ...open, readyHold: { reason: "mark_ready_refused", detail: "x" } as never })).toMatchObject({ code: "held", markReady: { offered: false } });
+  });
+});
+
+async function hosted(options: { draft?: boolean; ci?: "pending" | "none" | "failing"; checksEverSeen?: boolean } = {}) {
+  const fakes: FakeCodeHost[] = [];
+  const world: MergeWorld = await mergeWorld({ allowSelfApproval: true, codeHost: (model: FakeHostModel) => { const fake = new FakeCodeHost(model); fakes.push(fake); return Object.create(fake, { kind: { value: "github" } }) as CodeHost; } });
+  const pr = world.prs[0]!;
+  if (options.draft !== false) pr.model.getChangeRequest(String(pr.number)).draft = true;
+  await world.seedTracking({ draft: options.draft !== false, ci: options.ci ?? "pending", checksEverSeen: options.checksEverSeen ?? false, headByRovara: true });
+  await world.store.update({ key: taskRecordKey(TASK_ID), ops: [change.set(["companyId"], ORG), change.set(["developerId"], OWNER)] });
+  const woken: string[] = [];
+  const audited: AuditEvent[] = [];
+  const audit = { stage: () => [], record: async (event: AuditEvent) => { audited.push(event); } };
+  const flow = { store: world.store, companyId: ORG, access: { canAct: async (principal: { personId: string }, task: { developerId: string }) => principal.personId === task.developerId, canRead: async () => true } } as never;
+  const wiring: HostedMergeWiring = { projectGrantRole: async () => undefined, merge: () => ({ ...world.deps, requirePassingCi: true }), afterMerge: async (taskId) => { woken.push(taskId); } };
+  const call = async (method: "GET" | "POST", who: { person?: string; role?: OrgRole; webApp?: boolean; heads?: unknown; raw?: string; company?: OrgId } = {}, path = `/v1/app/tasks/${TASK_ID}/merge`) => {
+    const answer = await routeHostedMerge({
+      request: { method, path, headers: {}, body: who.raw ?? (method === "POST" ? JSON.stringify({ expectedHeads: who.heads ?? [{ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head }] }) : undefined) } as never,
+      path, principal: { companyId: ORG, personId: who.person ?? OWNER, displayName: "P", roles: [], provider: "rovara" }, companyId: ORG, role: who.role ?? "member", flow, wiring, audit, now: () => world.now.value, webApp: who.webApp ?? true,
+    });
+    return { status: answer.statusCode, body: JSON.parse(answer.body) as Body };
+  };
+  const ready = (who: Parameters<typeof call>[1] = {}) => call("POST", who, `/v1/app/tasks/${TASK_ID}/merge/ready`);
+  return { world, pr, call, ready, woken, audited, draftOf: () => pr.model.getChangeRequest(String(pr.number)).draft };
+}
+
+describe("the merge read says why a draft is a draft", () => {
+  it("carries the reason, the head it was read for, and that Mark ready is offered to the owner (the walk's case: no check has reported)", async () => {
+    const h = await hosted();
+    const { status, body } = await h.call("GET");
+    expect(status).toBe(200);
+    expect(body["draft"]).toEqual([{ repositoryId: "app", number: h.pr.number, headSha: h.pr.head, code: "settling", words: M.draftSettling, canMarkReady: true }]);
+  });
+  it("the Merge card's refusal says the reason instead of 'The pull request is still a draft.'", async () => {
+    const h = await hosted();
+    const { body } = await h.call("GET");
+    expect(body).toMatchObject({ ready: false, message: M.draftSettling });
+    expect(body["message"]).not.toBe(M.draft);
+  });
+  it("a reader who may not merge gets no draft lines (the merge core is never read for them)", async () => {
+    const h = await hosted();
+    const { body } = await h.call("GET", { person: STRANGER });
+    expect(body["mayMerge"]).toBe(false);
+    expect(body["draft"]).toBeUndefined();
+  });
+  it("a failing check says Rovara is working on it and offers no press, with the next step", async () => {
+    const h = await hosted({ ci: "failing" });
+    const { body } = await h.call("GET");
+    expect(body["draft"]).toEqual([expect.objectContaining({ code: "checks_failing", canMarkReady: false })]);
+    expect(JSON.stringify(body["draft"])).toContain("failing checks");
+  });
+  it("a pull request that is ready has no draft line", async () => {
+    const h = await hosted({ draft: false, ci: "pending" });
+    expect((await h.call("GET")).body["draft"]).toBeUndefined();
+  });
+});
+
+describe("Mark ready for review (POST /merge/ready)", () => {
+  it("is a press path, POST only", () => {
+    expect(isHostedMergePath(`/v1/app/tasks/${TASK_ID}/merge/ready`, "POST")).toBe(true);
+    expect(isHostedMergePath(`/v1/app/tasks/${TASK_ID}/merge/ready`, "GET")).toBe(false);
+  });
+  it("takes the draft out of draft, audits first, wakes tracking, and never merges", async () => {
+    const h = await hosted();
+    const answer = await h.ready();
+    expect(answer).toEqual({ status: 200, body: { status: "MARKED_READY", pullRequests: [{ repositoryId: "app", number: h.pr.number }] } });
+    expect(h.draftOf()).toBe(false);
+    expect(h.pr.model.getChangeRequest(String(h.pr.number)).state).toBe("open");
+    expect(h.audited.map((event) => [event.action, event.actor.id])).toEqual([[MARK_READY_PRESSED_AUDIT, OWNER]]);
+    expect(h.woken).toEqual([TASK_ID]);
+  });
+  it("a stranger and the CLI are refused and nothing is written", async () => {
+    const h = await hosted();
+    expect((await h.ready({ person: STRANGER })).status).toBe(403);
+    expect((await h.ready({ webApp: false })).status).toBe(403);
+    expect(h.draftOf()).toBe(true);
+    expect(h.audited).toEqual([]);
+  });
+  it("a head that moved since the page was read is refused, and so is a body that is not the heads", async () => {
+    const h = await hosted();
+    const moved = await h.ready({ heads: [{ repositoryId: "app", number: h.pr.number, headSha: "f".repeat(40) }] });
+    expect(moved.status).toBe(409);
+    expect((await h.ready({ raw: JSON.stringify({ expectedHeads: [], x: 1 }) })).status).toBe(400);
+    expect(h.draftOf()).toBe(true);
+  });
+  it("a head that moved on the host after tracking last read it is refused at the write, not marked", async () => {
+    const h = await hosted();
+    h.pr.model.commit(h.pr.model.getChangeRequest(String(h.pr.number)).sourceBranch, { "other.txt": "a person pushed" });
+    const answer = await h.ready();
+    expect(answer).toMatchObject({ status: 409, body: { error: { message: MARK_READY_WORDS.moved } } });
+    expect(h.draftOf()).toBe(true);
+  });
+  it("is refused with the next step while the checks are failing", async () => {
+    const h = await hosted({ ci: "failing" });
+    const answer = await h.ready();
+    expect(answer.status).toBe(409);
+    expect(JSON.stringify(answer.body)).toContain("failing checks");
+    expect(h.draftOf()).toBe(true);
+  });
+  it("a second press, once it is ready, has nothing to mark and says so", async () => {
+    const h = await hosted();
+    await h.ready();
+    await h.world.seedTracking({ draft: false });
+    const again = await h.ready();
+    expect(again.status).toBe(409);
+  });
+});

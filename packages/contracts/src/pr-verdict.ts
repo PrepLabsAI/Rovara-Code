@@ -226,8 +226,11 @@ function resultOf(input: PrVerdictInput): { kind: VerdictResultKind; words: stri
   // TEST-RESULT-HONESTY: a pass is never "Checks passed" when the checks said they skipped tests: the heading uses the same words as the reply (`TEST_RESULT_WORDS`).
   const said = kind === "checks_passed" ? skippedResultOf(input.testResult) : undefined;
   if (said !== undefined) return said;
-  // The checks passed but a requirement is not proven: the heading does not say "passed" beside "0 of 1 proven" (the kind stays, the Check switches on it).
-  if (kind === "checks_passed" && input.requirements !== undefined && input.requirements.length > 0 && provenRequirementCount(input.requirements).proven < input.requirements.length) return { kind, words: CHECKS_RAN_NOT_PROVEN_WORDS };
+  // The checks passed but a requirement is not proven: the heading says both, with the count the Proven line below it gives ("Rovara's checks passed · 0 of 2 requirements proven"), never "passed" alone above "0 proven" (the kind stays, the Check switches on it).
+  if (kind === "checks_passed" && input.requirements !== undefined && input.requirements.length > 0) {
+    const counts = provenRequirementCount(input.requirements);
+    if (counts.proven < counts.total) return { kind, words: checksPassedProofWords(counts) };
+  }
   return { kind, words: VERDICT_RESULT_WORDS[kind as keyof typeof VERDICT_RESULT_WORDS] };
 }
 
@@ -295,8 +298,13 @@ export function checkedNotProvenRowWords(reason?: keyof typeof NOT_PROVEN_WORDS)
   return `${CHECKED_NOT_PROVEN_WORDS}: ${reason === undefined ? CHECK_CANNOT_PROVE_WORDS : NOT_PROVEN_WORDS[reason]}`;
 }
 
-/** The heading's words when the checks passed but not every requirement is proven: never "checks passed" beside "0 proven". */
-export const CHECKS_RAN_NOT_PROVEN_WORDS = "Rovara's checks ran, but not every requirement is proven";
+/**
+ * G1204-173: the heading's words when the checks passed but not every requirement is proven. The proof is in the headline, with the same count the "Proven" line gives (`provenRequirementCount`), so a reader never sees
+ * "checks passed" above "Proven 0 of 14" with nothing to tell the two apart: "Rovara's checks passed · 0 of 2 requirements proven".
+ */
+export function checksPassedProofWords(counts: { proven: number; total: number }): string {
+  return `${VERDICT_RESULT_WORDS.checks_passed} · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
+}
 
 const NOT_PROVEN_WORDS = {
   made_by_rovara: "it was tested only against a Rovara-made mock", agent_replies_unconfirmed: "it was tested only with scripted AI replies the real model did not confirm", agent_replies_disagreed: "the real model did not agree with the scripted AI replies it was tested with",

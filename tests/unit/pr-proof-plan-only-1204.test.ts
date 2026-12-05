@@ -78,7 +78,7 @@ describe("the description of a task whose proof context is the plan alone", () =
     expect(withPlan).not.toContain("Test weakening");
     const heading = (text: string) => text.split("\n").find((line) => line.startsWith("## "))!;
     // The plan's requirement is checked but not proven: the heading no longer says "checks passed" beside "0 of 1 proven". Everything after the result words is as it was.
-    expect(heading(withPlan)).toBe(heading(without).replace("Rovara's checks passed", "Rovara's checks ran, but not every requirement is proven"));
+    expect(heading(withPlan)).toBe(heading(without).replace("Rovara's checks passed", "Rovara's checks passed · 0 of 1 requirements proven"));
   });
   it("keeps the honest words when the plan's requirements really are not matched to checks (a plan that is not structured)", () => {
     const body = bodyWith(undefined);

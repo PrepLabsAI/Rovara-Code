@@ -20,7 +20,7 @@ const Index = z.object({
   taskId: z.string(), items: z.array(Item).max(PROOF_INDEX_ITEMS_MAX),
   failures: z.array(z.object({ check: z.string(), test: z.string(), cause: z.string().regex(/^(?:likely broken by a change|unknown)/u) }).strict()).min(1).max(PROOF_INDEX_FAILURES_MAX).optional(),
   failuresNotListed: z.number().int().min(1).optional(),
-  requirements: z.object({ total: z.number().int().min(0), proven: z.number().int().min(0), results: z.array(z.object({ id: z.string(), result: z.string(), basis: z.literal("file_content").optional() }).strict()) }).strict().optional(),
+  requirements: z.object({ total: z.number().int().min(0), proven: z.number().int().min(0), results: z.array(z.object({ id: z.string(), title: z.string().min(1).max(200).optional(), result: z.string(), basis: z.literal("file_content").optional() }).strict()) }).strict().optional(),
 }).strict();
 
 const OTHER = "org_aaaaaaaaaaaaaaaaaaaa";

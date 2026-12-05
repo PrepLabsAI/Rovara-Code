@@ -5,6 +5,9 @@
 //   POST /v1/app/tasks/{taskId}/merge   { requestId, expectedHeads, risk }: merges the task's pull requests through the merge core; what the person was shown (heads, risk, both required) must still be what merges
 //   PR-SYNC-2: the GET also carries `branch: [{ repositoryId, number, kind, text, updateNow }]` (the one status line of each open pull request and whether "Update now" is offered), and
 //   POST /v1/app/tasks/{taskId}/merge/update   { expectedHeads }: "Update now" (same WHERE and WHO as a press): asks Rovara to bring the branch up to date at once, at any autonomy
+//   G1204-168: the GET also carries `draft: [{ repositoryId, number, headSha, code, words, canMarkReady, whyNot? }]` (optional; an older client ignores it): why each open draft pull request is still a draft, in plain words,
+//   and whether "Mark ready for review" is offered, and
+//   POST /v1/app/tasks/{taskId}/merge/ready    { expectedHeads }: "Mark ready for review" (same WHERE and WHO as a press): takes the named draft pull requests out of draft, at any autonomy. It NEVER merges.
 //
 // What this file decides, and nothing else (every merge rule is the merge core's, core/merge/merge.ts `pressMergeAsPerson`, which runs every gate of the merge, with no approver proof):
 //   - WHERE: a press comes only from the Rovara website's own sign-in client (`webApp`, set by the broker's sign-in from the client's registration, never from a request; DEC 254zzz91). The CLI's token or an
@@ -32,13 +35,15 @@ import type { TaskRecord } from "../core/task-flow/records.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
-import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
+import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, proofHoldOf, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
 import { readMergeTracking, recoveryRowKey } from "../core/merge/store.js";
 import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
 import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
 import { askForSync } from "../core/branch-sync/human-activity.js";
 import { goAheadOnBranchSync } from "../core/task-flow/retry.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
+import { draftStateOf } from "../core/merge/draft-reason.js";
+import { markReadyAsPerson } from "../core/merge/mark-ready.js";
 import { mergeTaskOf, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { grantMay, roleMay } from "../developer/role-may.js";
 
@@ -48,9 +53,12 @@ const HOSTED_MERGE_PATH = /^\/v1\/app\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
 /** PR-SYNC-2: `/v1/app/tasks/<uuid>/merge/update`, the "Update now" press. */
 const HOSTED_UPDATE_PATH = /^\/v1\/app\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/merge\/update$/u;
 
-/** Whether this method and path is the hosted Merge button's (or the "Update now" press beside it). */
+/** G1204-168: `/v1/app/tasks/<uuid>/merge/ready`, the "Mark ready for review" press. */
+const HOSTED_READY_PATH = /^\/v1\/app\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/merge\/ready$/u;
+
+/** Whether this method and path is the hosted Merge button's (or the "Update now" or "Mark ready for review" press beside it). */
 export function isHostedMergePath(path: string, method: string): boolean {
-  return (HOSTED_MERGE_PATH.test(path) && (method === "GET" || method === "POST")) || (HOSTED_UPDATE_PATH.test(path) && method === "POST");
+  return (HOSTED_MERGE_PATH.test(path) && (method === "GET" || method === "POST")) || ((HOSTED_UPDATE_PATH.test(path) || HOSTED_READY_PATH.test(path)) && method === "POST");
 }
 
 /** The audit actions this route writes. */
@@ -58,6 +66,8 @@ export const MERGE_PRESSED_AUDIT = "task.merge_pressed";
 export const MERGE_RESULT_AUDIT = "task.merge_result";
 /** PR-SYNC-2: a person pressed "Update now" on a pull request's status line. */
 export const MERGE_UPDATE_PRESSED_AUDIT = "task.merge_update_pressed";
+/** G1204-168: a person pressed "Mark ready for review" on a draft pull request. */
+export const MARK_READY_PRESSED_AUDIT = "task.mark_ready_pressed";
 /** The most pull requests one press merges (the workflow's own limit). */
 const MAX_PULL_REQUESTS = 32;
 /** How long a press holds the task's merge lock before another press may take it (a press that died mid-way): every pull request's merge (15 s each at most) plus the reads around them, with room to spare. */
@@ -79,6 +89,9 @@ export const HOSTED_MERGE_WORDS = {
   /** PR-SYNC-2: the ask could not be stored, so nothing was asked and nothing is said to have been. */
   updateNotRecorded: "Rovara couldn't record that, so nothing was asked. Try again in a minute.",
   updateBody: "send the heads you were shown (expectedHeads), and nothing else",
+  /** G1204-168: the "Mark ready for review" press has no draft to mark (it is already ready, or nothing offers it). */
+  nothingToMarkReady: "Rovara has no draft pull request to mark ready here.",
+  readyBody: "send the heads you were shown (expectedHeads), and nothing else",
   /** The core ended in a way that does not say what GitHub did (a lost answer, a fault): neutral words, and tracking reads GitHub again. */
   outcomeUnknown: "We couldn't confirm the result yet; checking GitHub. Reload this page in a moment.",
 } as const;
@@ -330,7 +343,36 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
   return json(200, { status: "UPDATE_REQUESTED", pullRequests });
 }
 
-/** The readiness answer (a page open is a touch): whether this person may merge, whether it would merge now, and the status line of each pull request. */
+/**
+ * G1204-168: why each open draft pull request of the task is a draft (`draftStateOf`, from what tracking last read and the change proof's hold), the head the reason was read for (the page sends it back with the press), and
+ * whether "Mark ready for review" is offered: only to someone who may merge, and only while the task itself allows it (`gate`: not closed, not held on a scope question) and the reason allows it. A read that fails says nothing (the merge card's own words stand).
+ */
+type DraftLine = { repositoryId: string; number: number; headSha: string; code: string; words: string; canMarkReady: boolean; whyNot?: string };
+
+/** One draft's line: the reason, and whether the press is offered to this person now (and when not, the next step: the task's own hold first, then the reason's). */
+function draftLineOf(item: { repositoryId: string; number: number; headSha: string }, state: NonNullable<ReturnType<typeof draftStateOf>>, mayPress: boolean, gate: string | undefined): DraftLine {
+  const canMarkReady = mayPress && gate === undefined && state.markReady.offered;
+  const whyNot = !mayPress || canMarkReady ? undefined : gate ?? (state.markReady.offered ? undefined : state.markReady.why);
+  return { repositoryId: item.repositoryId, number: item.number, headSha: item.headSha, code: state.code, words: state.words, canMarkReady, ...(whyNot === undefined ? {} : { whyNot }) };
+}
+
+async function draftLinesOf(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord, mayPress: boolean, gate: string | undefined): Promise<DraftLine[]> {
+  try {
+    const task = mergeTaskOf(record, input.companyId);
+    if (task === undefined || task.orgId === undefined) return [];
+    const lines: DraftLine[] = [];
+    for (const item of (await readMergeTracking(deps.store, task.taskId, input.companyId)).slice(0, MAX_PULL_REQUESTS)) {
+      if (item.state !== "open" || !item.draft) continue;
+      const state = draftStateOf(item, await proofHoldOf(deps, { taskId: task.taskId, orgId: input.companyId }, item));
+      if (state !== undefined) lines.push(draftLineOf(item, state, mayPress, gate));
+    }
+    return lines;
+  } catch {
+    return [];
+  }
+}
+
+/** The readiness answer (a page open is a touch): whether this person may merge, whether it would merge now, the status line of each pull request, and why each draft is a draft. */
 async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, may: Basis | undefined): Promise<BrokerResponse> {
   await wiring.touch?.(task.taskId).catch(() => undefined);
   const pullRequests = openPullRequestsOf(task);
@@ -339,28 +381,68 @@ async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, ta
   const gate = await updateGateOf(input, deps, task).catch(() => HOSTED_MERGE_WORDS.unavailable);
   const branch = branchLinesOf(await branchStatusesOf(input, task), gate === undefined);
   const view = await readinessView(input, deps, task);
-  return json(200, { mayMerge: true, ...view, pullRequests, branch });
+  const draft = await draftLinesOf(input, deps, task, true, gate);
+  return json(200, { mayMerge: true, ...view, pullRequests, branch, ...(draft.length === 0 ? {} : { draft }) });
+}
+
+const ReadyBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS) }).strict();
+
+/**
+ * G1204-168: "Mark ready for review". A person who may merge this task (the website's own client, the same WHERE and WHO as a press) takes the draft pull requests they were shown out of draft, whatever the autonomy: it is the
+ * person's own act, as "Update now" is. It names the heads it was shown (a head that moved refuses it, in `markReadyAsPerson`) and only a draft that was offered counts. The press is audited BEFORE anything is written; it never
+ * merges, and every merge rule still applies to the next press of Merge. Tracking is woken so the task page reads the pull request as ready at once.
+ */
+async function pressReady(input: HostedMergeInput, wiring: HostedMergeWiring, record: TaskRecord, basis: Basis): Promise<BrokerResponse> {
+  const parsed = ReadyBodySchema.safeParse(bodyOf(input.request));
+  if (!parsed.success) throw agentXError("CONFIG_INVALID", HOSTED_MERGE_WORDS.readyBody);
+  const deps = depsOf(wiring, input.audit);
+  const gate = await updateGateOf(input, deps, record).catch((error: unknown) => (error instanceof AgentXError ? wordsOf(error) : HOSTED_MERGE_WORDS.unavailable));
+  if (gate !== undefined) throw agentXError("MERGE_NOT_READY", gate);
+  const offered = await draftLinesOf(input, deps, record, true, undefined);
+  const named = parsed.data.expectedHeads.map((head) => offered.find((line) => line.repositoryId === head.repositoryId && line.number === head.number && line.headSha === head.headSha));
+  // A pull request that is no longer a draft (a second press, or Rovara got there first) is not in the list: the answer the person wanted already stands.
+  if (named.some((line) => line === undefined)) throw agentXError("MERGE_NOT_READY", HOSTED_MERGE_WORDS.updateMoved);
+  const refused = named.find((line) => line !== undefined && !line.canMarkReady);
+  if (refused !== undefined) throw agentXError("MERGE_NOT_READY", refused.whyNot ?? HOSTED_MERGE_WORDS.nothingToMarkReady);
+  const { companyId, principal } = input;
+  const now = input.now();
+  try {
+    await input.audit.record({
+      eventId: `${MARK_READY_PRESSED_AUDIT}:${companyId}:${record.taskId}:${randomUUID()}`, companyId, at: new Date(now).toISOString(),
+      actor: { type: "person", id: principal.personId }, action: MARK_READY_PRESSED_AUDIT, subject: { type: "task", id: record.taskId },
+      details: { basis, pullRequests: named.map((line) => ({ repository: line!.repositoryId, number: line!.number, why: line!.code })) },
+    });
+  } catch {
+    throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.notRecorded);
+  }
+  const task = mergeTaskOf(record, companyId);
+  if (task === undefined || task.orgId === undefined || task.workflow === undefined) throw agentXError("MERGE_NOT_READY", M.changing);
+  const marked = await markReadyAsPerson(deps, task as typeof task & { orgId: OrgId; workflow: NonNullable<typeof task.workflow> }, parsed.data.expectedHeads);
+  await wiring.afterMerge(record.taskId).catch(() => undefined);
+  return json(200, { status: "MARKED_READY", pullRequests: marked.map((entry) => ({ repositoryId: entry.repositoryId, number: entry.number })) });
 }
 
 /** Which route this is, and that the caller may use it: a press (a POST, which includes "Update now") comes only from the Rovara website; anything else is refused before anything is read. */
-function routeOf(input: HostedMergeInput): { taskId: string; updating: boolean; pressing: boolean } {
+function routeOf(input: HostedMergeInput): { taskId: string; updating: boolean; marking: boolean; pressing: boolean } {
   const updating = HOSTED_UPDATE_PATH.exec(input.path);
-  const match = updating ?? HOSTED_MERGE_PATH.exec(input.path);
+  const marking = HOSTED_READY_PATH.exec(input.path);
+  const match = updating ?? marking ?? HOSTED_MERGE_PATH.exec(input.path);
   const pressing = input.request.method === "POST";
-  if (match === null || (!pressing && input.request.method !== "GET") || (updating !== null && !pressing)) throw routeNotServed();
+  if (match === null || (!pressing && input.request.method !== "GET") || ((updating !== null || marking !== null) && !pressing)) throw routeNotServed();
   if (pressing && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
-  return { taskId: match[1]!, updating: updating !== null, pressing };
+  return { taskId: match[1]!, updating: updating !== null, marking: marking !== null, pressing };
 }
 
 /** One request on the hosted Merge path (`isHostedMergePath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerResponse> {
   try {
-    const { taskId, updating, pressing } = routeOf(input);
+    const { taskId, updating, marking, pressing } = routeOf(input);
     const wiring = input.wiring;
     if (wiring === undefined) throw agentXError("NOT_FOUND", HOSTED_MERGE_WORDS.notSetUp);
     const { task, may } = await standingOf(input, wiring, taskId);
     if (!pressing) return await readAnswer(input, wiring, task, may);
     if (may === undefined) throw agentXError("FORBIDDEN", HOSTED_MERGE_WORDS.notAllowed);
+    if (marking) return await pressReady(input, wiring, task, may);
     return updating ? await pressUpdate(input, wiring, task, may) : await press(input, wiring, taskId, may);
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);

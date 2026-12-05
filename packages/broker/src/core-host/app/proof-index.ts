@@ -38,7 +38,7 @@ export interface ProofIndexResponse {
    * G1204-100/109: how many of the plan's requirements are proven, counted by the description's own table (`requirementProofOf`), and each requirement's result. A client shows THIS count for "criteria proven", never its own from
    * the items: an item that passed proves a requirement about a file, but not one about behaviour, and only the table knows which is which. Absent when Code has no table for the task (no approved plan with claims, or it could not be read).
    */
-  requirements?: { total: number; proven: number; results: Array<{ id: string; result: string; basis?: "file_content" }> };
+  requirements?: { total: number; proven: number; results: Array<{ id: string; title?: string; result: string; basis?: "file_content" }> };
 }
 
 const RESULT_VERDICT: Record<string, ProofIndexVerdict> = { PASS: "pass", FAILED: "fail" };

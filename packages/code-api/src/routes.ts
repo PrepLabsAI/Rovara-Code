@@ -498,6 +498,9 @@ export const ROUTES: readonly Route[] = [
   // PR-SYNC-2: "Update now" beside the pull request's status line: asks Rovara to bring the branch up to date at once (the website's own client, the same who-may-merge rule as the press, at any autonomy). Carries only `requires`, so it rides
   // along unversioned like the press row (the GET merge answer also gains an optional `branch` member, read tolerantly): no new schema, no version bump.
   { method: "POST", path: "/v1/app/tasks/{taskId}/merge/update", requires: "full" },
+  // G1204-168: "Mark ready for review" beside a draft pull request's reason: takes the named draft pull requests out of draft (the website's own client, the same who-may-merge rule as the press, at any autonomy); it never merges. The
+  // GET merge answer also gains an optional `draft` member (why each draft is a draft and whether the press is offered), read tolerantly. Carries only `requires`: no schema, no version bump.
+  { method: "POST", path: "/v1/app/tasks/{taskId}/merge/ready", requires: "full" },
   // RD-2d: the file behind a link of the checks read (core-host/task-evidence-file-routes.ts): one stored file of the task's CURRENT evidence pack (command output as text/plain, a screenshot as image/jpeg), served after the
   // task read's own rule; anyone who may not read the task, and any digest the pack does not name, reads exactly as a missing task. Carries only `requires`, so it rides along unversioned (no schema, no new code).
   { method: "GET", path: "/v1/app/tasks/{taskId}/evidence/{sha}", requires: "tasks:read" },
