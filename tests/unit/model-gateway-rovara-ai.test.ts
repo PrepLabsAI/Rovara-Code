@@ -17,7 +17,7 @@ import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway,
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { AGENT_KEY_MISSING, AGENT_MODEL_NOT_SERVED, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_MODEL_UNPRICED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -549,4 +549,36 @@ it("DEC 328: actual nightly upkeep origin pauses before its budget lookup or any
   expect(limitFor).not.toHaveBeenCalled();
   expect(reserve).not.toHaveBeenCalled();
   expect(g.bedrockSent).toEqual([]);
+});
+
+// A company that chose a model keeps the choice when the model's price later goes missing. Money is never guessed, so the call is refused, free, with a message that says why; the saved choice is
+// untouched (nothing here writes it) and the model runs again the moment its price is back.
+describe("a chosen model that loses its exact price is refused, never guessed (admission)", () => {
+  it("the catalog holds a seed back for want of a price: the same refusal with the saved-choice words, nothing sent, and an unhide does not bring it back", async () => {
+    const g = gateway();
+    g.choices.saved.set(cidA, "rovara");
+    const unpriced = new Set([MODEL]);
+    g.deps.agentAi!.rovaraDisabled = unpriced;
+    g.deps.catalog = { keyModelServed: () => false, rovaraUnpriced: (name: string) => unpriced.has(name), rovaraHidden: () => false };
+    const refused = await call(g.deps);
+    expect(refused.status).toBe(ROVARA_AI_MODEL_UNPRICED.status);
+    expect(error(refused)).toEqual({ type: ROVARA_AI_MODEL_UNPRICED.code, message: ROVARA_AI_MODEL_UNPRICED.message });
+    expect(ROVARA_AI_MODEL_UNPRICED.message).toMatch(/saved choice is kept/u);
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(0);
+    expect(g.choices.saved.get(cidA)).toBe("rovara");
+  });
+  it("an operator's hide stops new calls on the model whatever the saved order, free; un-hidden, it runs again", async () => {
+    let hidden = true;
+    const g = gateway();
+    g.choices.saved.set(cidA, "rovara");
+    g.deps.catalog = { keyModelServed: () => false, rovaraUnpriced: () => false, rovaraHidden: () => hidden };
+    const refused = await call(g.deps);
+    expect(refused.status).toBe(AGENT_MODEL_NOT_SERVED.status);
+    expect(error(refused)).toEqual({ type: AGENT_MODEL_NOT_SERVED.code, message: AGENT_MODEL_NOT_SERVED.message });
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(0);
+    hidden = false;
+    expect((await call(g.deps)).status).toBe(200);
+  });
 });

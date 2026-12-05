@@ -2,11 +2,11 @@
 // background. Nothing here is a copy that can drift: a refresh replaces the whole view, a failed refresh keeps the last good one (and a gateway that has never read one serves exactly
 // the hard-coded seeds it always served), and the same view feeds the offered-models answer, the agent route's admission and the rate quote.
 //
-//   Rovara AI      seeds (the allow-list env, as before) + the catalog's offered models; the deploy's disabled list (as before) changed by the operator's hide and unhide.
-//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden.
-//   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden.
+//   Rovara AI      seeds (the allow-list env, as before) + the catalog's offered models; the deploy's disabled list (as before) changed by the operator's hide and unhide; a seed with no exact price is held back.
+//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed with no exact price.
+//   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed with no exact price.
 //   OpenRouter     its own live list, minus hidden.
-import { modelOffered, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource } from "./model-catalog.js";
+import { modelOffered, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
 import { overlayKey, type CatalogOverlay } from "./model-catalog-store.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
 import type { OpenRouterCatalogEntry } from "./openrouter-catalog.js";
@@ -76,10 +76,26 @@ export class CatalogLive {
     this.#maps.push({ seed, map });
     return map;
   }
-  /** Rovara AI's disabled set: the deploy's list (as before), with the operator's unhide taken off it and the operator's hide put on. */
+  /** Whether a seed of the source has no exact price in the catalog now. No record (a gateway that never read the catalog, a seed newer than its last run) is not unpriced: the constants stand until a run prices it. */
+  #seedUnpriced(source: CatalogSource, name: string): boolean {
+    const found = this.#snapshots[source]?.models.find((m) => m.name === name);
+    return found !== undefined && found.origin === "seed" && found.price === undefined;
+  }
+  /** Whether an operator hid this Rovara AI model (the admission refuses a new call on it whatever the company's saved order). */
+  rovaraHidden(name: string): boolean { return this.hidden("rovara", name) === true; }
+  /** Whether a Rovara AI model the catalog knows has no exact price now (a seed that lost it, or a discovered model not yet priced): it is not offered and a call on it is refused for want of a price. */
+  rovaraUnpriced(name: string): boolean {
+    const found = this.#snapshots.rovara?.models.find((m) => m.name === name);
+    return found !== undefined && found.price === undefined;
+  }
+  /**
+   * Rovara AI's disabled set: the deploy's list (as before), with the operator's unhide taken off it and the operator's hide put on, and every seed with no exact price put on (a price is never guessed:
+   * an unhide does not bring it back; only a price does).
+   */
   #disabledSet(seed: ReadonlySet<string>): ReadonlySet<string> {
     const out = new Set([...seed].filter((name) => this.hidden("rovara", name) !== false));
     for (const [key, entry] of Object.entries(this.#overlay.entries)) if (entry.hidden && key.startsWith("rovara/")) out.add(key.slice("rovara/".length));
+    for (const m of this.#snapshots.rovara?.models ?? []) if (m.origin === "seed" && m.price === undefined) out.add(m.name);
     return out;
   }
   disabled(seed: ReadonlySet<string>): ReadonlySet<string> {
@@ -90,13 +106,13 @@ export class CatalogLive {
 
   /** The names an own-key source offers: its seeds and the catalog's offered models, each minus hidden. One name per model id. */
   keyModelNames(source: KeyCatalogSource, seeds: readonly string[]): string[] {
-    const names = [...seeds.filter((name) => this.hidden(source, name) !== true)];
+    const names = [...seeds.filter((name) => this.hidden(source, name) !== true && !this.#seedUnpriced(source, name))];
     for (const m of this.#live(source)) if (!names.includes(m.name)) names.push(m.name);
     return names;
   }
   /** Whether the agent route serves this model on that own-key source now. */
   keyModelServed(source: KeyCatalogSource, seeds: readonly string[], name: string): boolean {
-    return seeds.includes(name) ? this.hidden(source, name) !== true : this.#live(source).some((m) => m.name === name);
+    return seeds.includes(name) ? this.hidden(source, name) !== true && !this.#seedUnpriced(source, name) : this.#live(source).some((m) => m.name === name);
   }
 
   /** OpenRouter's live rows without the models an operator hid (offer and admission both read the rows through this). */

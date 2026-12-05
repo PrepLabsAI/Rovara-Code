@@ -10,7 +10,7 @@
 //                                (`aws ecs run-task` with the stack's CatalogRunNow* outputs).
 //   probe <source> <model> ...   asks for the model's tool-calling probe again (a few cents at most; counted in the day's probe spend). Answered by the same run.
 // Every command needs a reason. hide, unhide, discover and probe each write one CATALOG#AUDIT row.
-import { isCatalogSource, isHideSource, modelState, type CatalogSnapshot, type CatalogSource, type HideSource } from "./model-catalog.js";
+import { isCatalogSource, isHideSource, modelState, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
 import { overlayKey, validReason, OPERATOR_ARN, type CatalogOverlay, type DynamoCatalogOperatorStore } from "./model-catalog-store.js";
 import { OFFERED_MODEL_NAME } from "./offered-models.js";
 

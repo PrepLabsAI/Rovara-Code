@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { DynamoChunkedItem, PRICES_PARTITION } from "./dynamo-prices.js";
 import { TransactionRefused, type Dynamo, type Item, type Plain } from "./dynamo.js";
 import { record, whole } from "./model-gateway-token.js";
-import { validCatalogSnapshot, type CatalogSnapshot, type CatalogSource, type HideSource } from "./model-catalog.js";
+import { validCatalogSnapshot, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
 import type { ProbeSpend } from "./model-catalog-probe.js";
 import { OFFERED_MODEL_NAME } from "./offered-models.js";
 

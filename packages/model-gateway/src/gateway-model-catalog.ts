@@ -8,8 +8,8 @@
 //
 // `hidden` is an operator overlay that wins at every state (model-catalog-overlay.ts); `failed` is a model whose probe ran and did not pass (it is never offered until an operator
 // re-runs the probe and it passes). A SEED model is one the gateway already offered before the catalog existed (the hard-coded lists: Rovara AI's allow-list, the OpenAI and
-// Anthropic key lists). It is recorded for the operator's view but stays offered exactly as before: no price or probe is asked of it, and a model that later leaves the
-// provider's list stays offered. Only an operator hide changes a seed.
+// Anthropic key lists). It is recorded for the operator's view and stays offered as before: no probe is asked of it (its tool proof was manual), a model that later leaves the
+// provider's list stays offered, but it must still hold an exact price. Only an operator hide, or the loss of its exact price (money is never guessed), takes a seed off the list.
 //
 // One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key). OpenRouter keeps
 // its own live list (openrouter-catalog.ts); it is not repeated here.
@@ -92,12 +92,13 @@ export const toolVerified = (model: CatalogModel): boolean => model.probe?.passe
 export const probeFailed = (model: CatalogModel): boolean => model.probe !== undefined && !model.probe.passed && model.probe.version === model.version;
 
 /**
- * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A seed is offered unless hidden; a discovered model
- * is offered only when it is still listed, priced, tool-verified for its current version, and not hidden.
+ * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A seed is offered while it has an exact price and is not
+ * hidden (its tool proof was manual); a discovered model is offered only when it is still listed, priced, tool-verified for its current version, and not hidden. No price: never offered.
  */
 export function modelState(model: CatalogModel, hidden: boolean | undefined): CatalogState {
   if (hidden === true) return "hidden";
-  if (model.origin === "seed") return "offered";
+  // A seed passed a real tool-calling call by hand before the catalog existed (the one waiver of Gate B); it still needs an exact price (Gate A): never offered, and never run, on a guess.
+  if (model.origin === "seed") return model.price === undefined ? "discovered" : "offered";
   if (probeFailed(model)) return "failed";
   if (model.price === undefined) return "discovered";
   if (!toolVerified(model)) return "priced";

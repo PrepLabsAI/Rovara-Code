@@ -6,7 +6,7 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING
 import { GATEWAY_ENV } from "./deploy.js";
 import type { Dynamo } from "./dynamo.js";
 import { DynamoPriceSnapshotStore } from "./dynamo-prices.js";
-import { CATALOG_SOURCES, isCatalogSource } from "./model-catalog.js";
+import { CATALOG_SOURCES, isCatalogSource } from "./gateway-model-catalog.js";
 import { runCatalogJob, type CatalogJobConfig, type CatalogJobPorts } from "./model-catalog-job.js";
 import { jsonFetcher } from "./model-catalog-ports.js";
 import { CatalogLive } from "./model-catalog-view.js";

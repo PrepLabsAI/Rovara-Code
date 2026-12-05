@@ -9,13 +9,19 @@ import { BEDROCK_CONVERSE_ID } from "./bedrock-converse.js";
 import { geographiesOf } from "./bedrock-byo.js";
 import { parseRovaraAiModels } from "./agent-ai.js";
 import { record } from "./model-gateway-token.js";
-import type { DiscoveredModel } from "./model-catalog.js";
+import type { DiscoveredModel } from "./gateway-model-catalog.js";
 
 /**
- * The Bedrock providers (the id's vendor word) Rovara AI may call. infra/lib/model-gateway.ts repeats this list as its IAM patterns (a contract test holds the two equal): a
- * provider added here needs a deploy that grants it, and one named only in the CDK is never discovered. `anthropic` is reached through `us.` profiles only (DEC 243).
+ * The Bedrock providers (the id's vendor word) Rovara AI may call and how each is reached: through a `<geo>.` profile, directly in this Region, or both. infra/lib/model-gateway.ts repeats this map as
+ * its IAM patterns (a contract test holds the two equal): a provider or a way added here needs a deploy that grants it, and one named only in the CDK is never discovered. Claude is reached through
+ * `us.` profiles only (DEC 243).
  */
-export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(["amazon", "anthropic", "deepseek", "minimax", "mistral", "moonshot", "moonshotai", "openai", "qwen", "zai"]);
+export type RovaraAiAccess = "profile" | "direct";
+export const ROVARA_AI_PROVIDER_ACCESS: Readonly<Record<string, readonly RovaraAiAccess[]>> = Object.freeze({
+  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["direct"], qwen: ["direct"], zai: ["direct"],
+});
+export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(Object.keys(ROVARA_AI_PROVIDER_ACCESS));
+const reachedBy = (provider: string, access: RovaraAiAccess): boolean => ROVARA_AI_PROVIDER_ACCESS[provider]?.includes(access) === true;
 
 const BEDROCK_MODEL_ID = /^([a-z][a-z0-9-]{1,30})\.([a-z0-9][a-z0-9.-]{0,100}(?::\d{1,2})?)$/u;
 const AGENT_CLAUDE_NAME = /^claude-[a-z0-9-]{1,80}$/u;
@@ -43,7 +49,8 @@ function bedrockRoute(c: { modelId: string; provider: string; onDemand: boolean 
     const name = bedrockClaudeName(c.modelId);
     return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile } : undefined;
   }
-  const id = c.onDemand ? c.modelId : profiles.has(profile) ? profile : undefined;
+  // Only a way the grant allows: a direct id for a provider granted directly, a profile for one granted through profiles (a model reachable only the other way is not offered).
+  const id = c.onDemand && reachedBy(c.provider, "direct") ? c.modelId : profiles.has(profile) && reachedBy(c.provider, "profile") ? profile : undefined;
   return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id };
 }
 /** Whether the gateway's own allow-list parser takes the pair (the same check the seed list passes). */

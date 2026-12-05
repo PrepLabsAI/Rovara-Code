@@ -11,7 +11,7 @@ import { toConverse } from "./bedrock-converse.js";
 import { toChatCompletions } from "./agent-openai.js";
 import { BEDROCK_ANTHROPIC_VERSION } from "./rovara-ai-call.js";
 import { record, whole } from "./model-gateway-token.js";
-import type { CatalogModel, CatalogProbe, CatalogSource, ProbeReason, ReasoningSeen } from "./model-catalog.js";
+import type { CatalogModel, CatalogProbe, CatalogSource, ProbeReason, ReasoningSeen } from "./gateway-model-catalog.js";
 import type { JsonAnswer } from "./model-catalog-ports.js";
 
 export const PROBE_TOOL = Object.freeze({ name: "probe_ok", description: "Records that the probe ran.", input_schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } });

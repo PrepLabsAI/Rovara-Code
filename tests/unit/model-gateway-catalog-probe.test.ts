@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type CatalogModel } from "../../packages/model-gateway/src/model-catalog.js";
+import { type CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import { classifyProbe, probeCostMicros, probeDue, probeRequest, probeWorstCaseMicros, PROBE_MAX_OUTPUT_TOKENS, PROBE_TOOL, runProbes, tokensCostMicros, type ProbeSpend } from "../../packages/model-gateway/src/model-catalog-probe.js";
 
 const T = 1_800_000_000_000;

@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoCatalogOperatorStore, DynamoCatalogRequests, DynamoCatalogStore, DynamoProbeSpend, readOverlay } from "../../packages/model-gateway/src/model-catalog-store.js";
-import { mergeDiscovery } from "../../packages/model-gateway/src/model-catalog.js";
+import { mergeDiscovery } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 beforeAll(denyNetwork);
 

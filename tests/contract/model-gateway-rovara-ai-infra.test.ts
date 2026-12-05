@@ -9,7 +9,7 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS as GATEWAY_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS as GATEWAY_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
+import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_PROVIDER_ACCESS, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Statement = { Sid?: string; Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, Record<string, unknown>> };
@@ -50,13 +50,18 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
       expect([...actionsOf(s)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]);
     }
     const bySid: Record<string, Statement> = Object.fromEntries(granted.map((s) => [s.Sid ?? "", s]));
-    const profiles = ROVARA_AI_ALLOWED_PROVIDERS.map((provider) => profileArn(`us.${provider}.*`));
+    // Each provider gets only the way it is reached (ROVARA_AI_PROVIDER_ACCESS): profile-only providers (Claude, Amazon, Moonshot's K3) have profile and profile-model grants, direct-only providers have the in-Region grant.
+    const viaProfile = ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => ROVARA_AI_PROVIDER_ACCESS[provider]!.includes("profile"));
+    const direct = ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => ROVARA_AI_PROVIDER_ACCESS[provider]!.includes("direct"));
+    const profiles = viaProfile.map((provider) => profileArn(`us.${provider}.*`));
     expect(bySid.RovaraAiProfiles!.Resource).toEqual(profiles);
     expect(bySid.RovaraAiProfiles!.Condition).toBeUndefined();
-    expect(bySid.RovaraAiProfileModels!.Resource).toEqual(ROVARA_AI_ALLOWED_PROVIDERS.flatMap((provider) => ["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, `${provider}.*`))));
+    expect(bySid.RovaraAiProfileModels!.Resource).toEqual(viaProfile.flatMap((provider) => ["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, `${provider}.*`))));
     expect(bySid.RovaraAiProfileModels!.Condition).toEqual({ StringLike: { "bedrock:InferenceProfileArn": profiles } });
     // Claude is never granted in-Region directly (DEC 243): the in-Region statement leaves `anthropic` out.
-    expect(bySid.RovaraAiModels!.Resource).toEqual(ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => provider !== "anthropic").map((provider) => modelArn("us-west-2", `${provider}.*`)));
+    expect(bySid.RovaraAiModels!.Resource).toEqual(direct.map((provider) => modelArn("us-west-2", `${provider}.*`)));
+    expect(direct).not.toContain("anthropic");
+    expect(direct).not.toContain("amazon");
     expect(bySid.RovaraAiModels!.Condition).toBeUndefined();
     // Nothing else of Bedrock: no wildcard action, no control plane (the serving role never lists), no Marketplace, no other account or provider.
     const all = statements(on).flatMap(actionsOf);

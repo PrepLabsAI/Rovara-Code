@@ -91,13 +91,6 @@ export const MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY = "rovaraModelGatewayRov
  * account's one-time Marketplace enable), and the template is exactly as without it.
  */
 export const MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY = "rovaraModelGatewayRovaraAiDisabled";
-/** `-c rovaraModelGatewayRovaraAiModelsMax=<n>`: the most allow-list pairs and offered names per source (GATEWAY_ROVARA_AI_MODELS_MAX), 1 to 512. Absent: 64, and the variable is not set. */
-export const MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY = "rovaraModelGatewayRovaraAiModelsMax";
-/** `-c rovaraModelGatewayCatalog=on` (with the Rovara AI context): the live model catalog job (RovaraAiCatalogProps). Its secrets and cap: the three keys below, each optional. */
-export const MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY = "rovaraModelGatewayCatalog";
-export const MODEL_GATEWAY_CATALOG_OPENAI_SECRET_CONTEXT_KEY = "rovaraModelGatewayCatalogOpenAiSecret";
-export const MODEL_GATEWAY_CATALOG_ANTHROPIC_SECRET_CONTEXT_KEY = "rovaraModelGatewayCatalogAnthropicSecret";
-export const MODEL_GATEWAY_CATALOG_PROBE_CAP_CONTEXT_KEY = "rovaraModelGatewayCatalogProbeCap";
 /**
  * DEC 254zzz96 (2): `-c rovaraModelGatewayOfferedPrices=on` publishes each offered model's list price (GATEWAY_OFFERED_PRICES=on) for the company's
  * step models card. Turn it on only once the Code install's release accepts the optional price field. Absent: the template is exactly as without it.
@@ -156,26 +149,40 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
 ].join(",");
 export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({ us: ["us-east-1", "us-east-2", "us-west-2"] });
 /**
- * The Bedrock providers (the vendor word of a model id) Rovara AI's IAM may invoke, as patterns: `inference-profile/<geo>.<provider>.*` and `foundation-model/<provider>.*`. The live catalog
- * (packages/model-gateway/src/model-catalog-discovery.ts ROVARA_AI_ALLOWED_PROVIDERS) discovers only these, and a contract test holds the two lists equal: a model the catalog offers can always
- * be called, and a provider not named here is refused by IAM whatever the catalog says. Claude (`anthropic`) is reached through `us.` profiles only, never in-Region directly (DEC 243).
+ * The Bedrock providers (the vendor word of a model id) Rovara AI's IAM may invoke, and HOW each is reached: through a `<geo>.` system inference profile ("profile") and/or its own model id in this
+ * Region ("direct"). The grant is a pattern per provider and per way, never wider: a provider reached only through a profile gets no in-Region model grant, and one reached only directly gets no profile
+ * grant (a wider grant would let a model the catalog never offers be invoked). Today's list: Claude and Amazon (Nova, Ergo) are profile-only (DEC 243); Moonshot's Kimi K3 is a profile and Kimi K2.5 is
+ * direct; every other provider's models are direct. The live catalog (packages/model-gateway/src/model-catalog-discovery.ts ROVARA_AI_PROVIDER_ACCESS) discovers only a model reached the way the
+ * grant allows, and a contract test holds the two maps equal: a model the catalog offers can always be called. Adding a provider or a way is a code change and a deploy, an owner-reviewed IAM widening.
  */
-export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(["amazon", "anthropic", "deepseek", "minimax", "mistral", "moonshot", "moonshotai", "openai", "qwen", "zai"]);
+export type RovaraAiAccess = "profile" | "direct";
+export const ROVARA_AI_PROVIDER_ACCESS: Readonly<Record<string, readonly RovaraAiAccess[]>> = Object.freeze({
+  amazon: ["profile"], anthropic: ["profile"], deepseek: ["direct"], minimax: ["direct"], mistral: ["direct"], moonshot: ["direct"], moonshotai: ["profile", "direct"], openai: ["direct"], qwen: ["direct"], zai: ["direct"],
+});
+export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(Object.keys(ROVARA_AI_PROVIDER_ACCESS));
+const providersReachedBy = (access: RovaraAiAccess): string[] => ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => ROVARA_AI_PROVIDER_ACCESS[provider]!.includes(access));
 /**
  * The most `<agent model>=<bedrock id>` pairs the seed list may hold (packages/model-gateway/src/agent-ai.ts ROVARA_AI_MODELS_MAX; a test holds them equal) and the most any install may raise it to.
  * Not an IAM or size limit any more: the grant is a pattern per provider (below), and 64 pairs are under 5 KB of the task definition's 64 KB. The offered answer names at most 64 per source unless the install raises it.
  */
 export const ROVARA_AI_MODELS_MAX = 64;
 export const ROVARA_AI_MODELS_MAX_CEILING = 512;
+/**
+ * The most bytes the allow-list variable (GATEWAY_ROVARA_AI_MODELS) may hold. ECS takes a task definition of at most 64 KiB in all, and the variable shares it with the other settings (about 6 KiB), so a
+ * synth stops at 40,000 bytes: the ceiling's 512 pairs fit at the built-in lists' length (about 60 bytes a pair, 31 KB) but not at the longest names the pair rule allows (about 260 bytes a pair), which
+ * would fail at the deploy instead.
+ */
+export const ROVARA_AI_MODELS_ENV_MAX_BYTES = 40_000;
 /** The price job's own catalog environment (empty without Rovara AI or without the catalog switch). */
 const fetchCatalogEnvironment = (rovaraAi: { fetchEnvironment: Record<string, string> } | undefined): Record<string, string> => rovaraAi?.fetchEnvironment ?? {};
 /** The Rovara AI settings a synth accepts: the size limit within the ceiling, every listed model from an allowed provider (a list the IAM would refuse at the first call stops here), the exempt companies and the disabled names well formed. */
 function checkRovaraAiSettings(settings: RovaraAiProps, models: string, region: string): { max: number; exempt: string } {
   const max = settings.modelsMax ?? ROVARA_AI_MODELS_MAX;
-  if (!Number.isInteger(max) || max < 1 || max > ROVARA_AI_MODELS_MAX_CEILING) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY}: give a whole number from 1 to ${ROVARA_AI_MODELS_MAX_CEILING}`);
+  if (!Number.isInteger(max) || max < 1 || max > ROVARA_AI_MODELS_MAX_CEILING) throw new Error(`rovaraAi.modelsMax: give a whole number from 1 to ${ROVARA_AI_MODELS_MAX_CEILING}`);
+  if (Buffer.byteLength(models) > ROVARA_AI_MODELS_ENV_MAX_BYTES) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: the list is over ${String(ROVARA_AI_MODELS_ENV_MAX_BYTES)} bytes, more than a task definition's environment holds`);
   const ids = rovaraAiModelIds(models, region, max);
-  const refused = ids.find((m) => !ROVARA_AI_ALLOWED_PROVIDERS.includes(m.model.split(".", 1)[0]!));
-  if (refused !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: ${refused.id} is not from an allowed provider (ROVARA_AI_ALLOWED_PROVIDERS)`);
+  const refused = ids.find((m) => !(ROVARA_AI_PROVIDER_ACCESS[m.model.split(".", 1)[0]!] ?? []).includes(m.geography === undefined ? "direct" : "profile"));
+  if (refused !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: ${refused.id} is not from an allowed provider, or not reached the way the grant allows (ROVARA_AI_PROVIDER_ACCESS)`);
   const exempt = settings.exempt ?? "";
   const exemptIds = exempt === "" ? [] : exempt.split(",");
   if (exemptIds.length > 10 || exemptIds.some((id) => !ROVARA_AI_COMPANY.test(id)) || new Set(exemptIds).size !== exemptIds.length) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY}: give company ids (org_...), comma-separated`);
@@ -190,22 +197,24 @@ export function rovaraAiInvokeStatements(input: { partition: string; region: str
   const profileArn = (pattern: string) => `arn:${input.partition}:bedrock:${input.region}:${input.account}:inference-profile/${pattern}`;
   const modelArn = (where: string, provider: string) => `arn:${input.partition}:bedrock:${where}::foundation-model/${provider}.*`;
   const statements: iam.PolicyStatement[] = [];
+  const viaProfile = providersReachedBy("profile");
   for (const geography of geographies) {
-    statements.push(new iam.PolicyStatement({ sid: `${input.sidPrefix}Profiles`, actions, resources: ROVARA_AI_ALLOWED_PROVIDERS.map((provider) => profileArn(`${geography}.${provider}.*`)) }));
+    const profiles = viaProfile.map((provider) => profileArn(`${geography}.${provider}.*`));
+    statements.push(new iam.PolicyStatement({ sid: `${input.sidPrefix}Profiles`, actions, resources: profiles }));
     statements.push(new iam.PolicyStatement({
       sid: `${input.sidPrefix}ProfileModels`, actions,
-      resources: ROVARA_AI_ALLOWED_PROVIDERS.flatMap((provider) => ROVARA_AI_PROFILE_REGIONS[geography]!.map((where) => modelArn(where, provider))),
-      conditions: { StringLike: { "bedrock:InferenceProfileArn": ROVARA_AI_ALLOWED_PROVIDERS.map((provider) => profileArn(`${geography}.${provider}.*`)) } },
+      resources: viaProfile.flatMap((provider) => ROVARA_AI_PROFILE_REGIONS[geography]!.map((where) => modelArn(where, provider))),
+      conditions: { StringLike: { "bedrock:InferenceProfileArn": profiles } },
     }));
   }
-  statements.push(new iam.PolicyStatement({ sid: `${input.sidPrefix}Models`, actions, resources: ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => provider !== "anthropic").map((provider) => modelArn(input.region, provider)) }));
+  statements.push(new iam.PolicyStatement({ sid: `${input.sidPrefix}Models`, actions, resources: providersReachedBy("direct").map((provider) => modelArn(input.region, provider)) }));
   return statements;
 }
 const ROVARA_AI_AGENT_MODEL = /^claude-[a-z0-9-]{1,80}$/u;
 const ROVARA_AI_BEDROCK_ID = /^([a-z]{2,4})\.(anthropic\.claude-[a-z0-9-]{1,80}(?::\d{1,3})?)$/u;
 const ROVARA_AI_COMPANY = /^org_[0-9a-z]{20}$/u;
 /**
- * The live model catalog on the daily price job (docs: model-catalog-job.ts): `-c rovaraModelGatewayCatalog=on`. It gives the job Bedrock's two list actions and the same invoke patterns (probes), and sets
+ * The live model catalog on the daily price job (docs: model-catalog-job.ts): `-c rovaraModelGatewayRovaraAi=catalog` (no other context key; its settings are these props, with defaults in code). It gives the job Bedrock's two list actions and the same invoke patterns (probes), and sets
  * GATEWAY_CATALOG_SOURCES. `openAiKeySecretArn` / `anthropicKeySecretArn` name Rovara's OWN discovery keys (never a company's; a secret under the default aws/secretsmanager key, or one whose key policy lets the job's role decrypt):
  * each adds that provider to the job and grants the job GetSecretValue on exactly that ARN.
  */
@@ -979,9 +988,9 @@ export class CloudModelGatewayStack extends Stack {
   private rovaraAiCatalog(catalog: RovaraAiCatalogProps, fetchRole: iam.Role, invoke: { partition: string; region: string; account: string }): Record<string, string> {
     const secretArn = /^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]{1,512}$/u;
     for (const [name, arn] of [["openAiKeySecretArn", catalog.openAiKeySecretArn], ["anthropicKeySecretArn", catalog.anthropicKeySecretArn]] as const) {
-      if (arn !== undefined && (!secretArn.test(arn) || arn.includes("*"))) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY}: ${name} must be one secret's ARN, without wildcards`);
+      if (arn !== undefined && (!secretArn.test(arn) || arn.includes("*"))) throw new Error(`rovaraAi.catalog: ${name} must be one secret's ARN, without wildcards`);
     }
-    if (catalog.probeDailyCapMicros !== undefined && (!Number.isSafeInteger(catalog.probeDailyCapMicros) || catalog.probeDailyCapMicros < 1 || catalog.probeDailyCapMicros > 100_000_000)) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY}: the probe cap is 1 to 100,000,000 micro-dollars`);
+    if (catalog.probeDailyCapMicros !== undefined && (!Number.isSafeInteger(catalog.probeDailyCapMicros) || catalog.probeDailyCapMicros < 1 || catalog.probeDailyCapMicros > 100_000_000)) throw new Error(`rovaraAi.catalog: the probe cap is 1 to 100,000,000 micro-dollars`);
     fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogListBedrock", actions: ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"], resources: ["*"] }));
     for (const statement of rovaraAiInvokeStatements({ ...invoke, sidPrefix: "CatalogProbe" })) fetchRole.addToPolicy(statement);
     const keys = [catalog.openAiKeySecretArn, catalog.anthropicKeySecretArn].filter((arn): arn is string => arn !== undefined);

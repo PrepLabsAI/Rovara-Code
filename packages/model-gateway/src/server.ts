@@ -73,7 +73,7 @@ const PAYER = /^[a-z0-9_]{1,32}$/u;
 export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
-  catalog?: Pick<CatalogLive, "keyModelServed">;
+  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden">>;
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
   rovaraAiSetting?: { enabled(): Promise<boolean> };
   /** OpenRouter's live model list (openrouter-policy.ts): what an OpenRouter-key call is priced, held and admitted from. Absent: no OpenRouter model is served. */
@@ -280,6 +280,8 @@ export const AGENT_KEY_REFUSED: RouteRefusal = Object.freeze({ ok: false as cons
 const NOTHING_SWITCHED_ON: ReadonlySet<string> = new Set();
 const AGENT_UNAVAILABLE: RouteRefusal = Object.freeze({ ok: false as const, status: 503, code: "unavailable", message: "model access unavailable" });
 /** DEC 254zzz84(4): with a saved fallback, a source that does not serve the call's model is passed over; when none in the order serves it and the first refused only for that, this. Fixed words. */
+/** A Rovara AI model with no exact price right now (its price row is gone, an estimate or under review). Money is never guessed, so nothing is held or sent; the company's saved choice is kept. */
+export const ROVARA_AI_MODEL_UNPRICED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "This model has no confirmed price right now, so Rovara's AI will not run it (a price is never guessed). Your saved choice is kept: choose another model, or try again when its price is back." });
 export const AGENT_MODEL_NOT_SERVED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: none of the AI sources your company set up serves this model." });
 /** DEC 240: the company chose its own Bedrock (DEC 238), and this gateway does not offer it. Nothing held or sent; no fallback. */
 export const AGENT_SOURCE_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: your own Bedrock is not available on this install." });
@@ -446,6 +448,9 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       const ai = choice.rovara;
       if (ai === undefined) return soft(ROVARA_AI_OFF);
       // DEC 254zzz263 supersedes round C R2-M2: non-exempt companies use this source billed as customer, under the same caps.
+      // Whatever the saved order: a model with no exact price is never run (a price is never guessed), and one an operator hid takes no new call. The company's saved choice is not changed.
+      if (claims.mdl.some((m) => ai.models.has(m) && deps.catalog?.rovaraUnpriced?.(m) === true)) return soft(ROVARA_AI_MODEL_UNPRICED);
+      if (claims.mdl.some((m) => deps.catalog?.rovaraHidden?.(m) === true)) return soft(AGENT_MODEL_NOT_SERVED);
       if (!serves(checkModel, claims, (m) => ai.models.has(m) && choice.rovaraDisabled?.has(m) !== true)) return soft(AGENT_MODEL_NOT_SERVED);
       // A per-call marker stands in for a key: the transport signs with the task role, and no key exists to leak.
       return { admit() {

@@ -9,7 +9,7 @@
 // log line with counts (no model names, no provider text, no key).
 import type { CredentialSource } from "./aws.js";
 import { OPENAI_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS } from "./offered-models.js";
-import { applyPrices, mergeDiscovery, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./model-catalog.js";
+import { applyPrices, mergeDiscovery, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./gateway-model-catalog.js";
 import { discoverAnthropic, discoverBedrock, discoverOpenAi, withoutDatedTwins } from "./model-catalog-discovery.js";
 import { anthropicMessages, anthropicModels, bedrockControl, bedrockRuntimePost, openAiChat, openAiModels, type JsonAnswer, type JsonFetch } from "./model-catalog-ports.js";
 import { PROBE_DAILY_CAP_MICROS_DEFAULT, runProbes, type ProbeRequest, type ProbeSpend } from "./model-catalog-probe.js";

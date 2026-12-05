@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
 import { offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
-import type { CatalogModel, CatalogSnapshot, CatalogSource } from "../../packages/model-gateway/src/model-catalog.js";
+import type { CatalogModel, CatalogSnapshot, CatalogSource } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { CatalogOverlay } from "../../packages/model-gateway/src/model-catalog-store.js";
 
 const T = 1_800_000_000_000;
@@ -68,6 +68,7 @@ describe("the operator's hide and unhide", () => {
     state.overlay = { version: 2, entries: { ...hide("rovara", "us.amazon.ergo-1.0", true).entries, ...hide("rovara", "qwen.new-v1:0", true).entries, ...hide("openai", "gpt-5", true).entries, ...hide("openai", "gpt-9", true).entries } };
     await view.reload();
     expect(list()).toEqual({ ok: true, models: ["claude-opus-5-5"] });
+    expect(view.rovaraHidden("us.amazon.ergo-1.0")).toBe(true);
     expect(disabled.has("us.amazon.ergo-1.0")).toBe(true);
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5-mini"] });
     expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-5")).toBe(false);
@@ -95,6 +96,47 @@ describe("the operator's hide and unhide", () => {
     expect(wrapped.entry("b/two")).toEqual({ id: "b/two" });
     expect(wrapped.entries().map((e) => e.id)).toEqual(["b/two"]);
     expect(wrapped.other()).toBe("kept");
+  });
+});
+
+describe("a seed with no exact price is held back, and no unhide brings it back (money is never guessed)", () => {
+  const seedRecord = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, ...over });
+  it("Rovara AI: the offered list and admission drop the unpriced seed, the unhide does not undo it, and the refusal can tell why", async () => {
+    const { view, state } = live({ rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), seedRecord("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { price: undefined })]) });
+    const disabled = view.disabled(new Set()); const models = view.rovaraModels(SEED);
+    await view.reload();
+    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5"] });
+    expect(disabled.has("us.amazon.ergo-1.0")).toBe(true);
+    expect(view.rovaraUnpriced("us.amazon.ergo-1.0")).toBe(true);
+    expect(view.rovaraUnpriced("claude-opus-5-5")).toBe(false);
+    state.overlay = hide("rovara", "us.amazon.ergo-1.0", false, 2);
+    await view.reload();
+    expect(disabled.has("us.amazon.ergo-1.0")).toBe(true);
+    // Its price comes back at the next run: offered again.
+    state.snaps = { rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), seedRecord("us.amazon.ergo-1.0", "us.amazon.ergo-1.0")], 2) };
+    await view.reload();
+    expect(disabled.has("us.amazon.ergo-1.0")).toBe(false);
+    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5", "us.amazon.ergo-1.0"] });
+  });
+  it("own-key sources: an unpriced seed is not listed and not served; a priced one is; no record at all leaves the constants as they were", async () => {
+    const { view } = live({ openai: snap("openai", [seedRecord("gpt-5", "gpt-5", { price: undefined }), seedRecord("gpt-5-mini", "gpt-5-mini")]) });
+    await view.reload();
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5-mini"] });
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-5")).toBe(false);
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-5-mini")).toBe(true);
+    expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS[0]!)).toBe(true);
+  });
+  it("a discovery that failed (an older or unreadable catalog) leaves the offered list exactly as it was", async () => {
+    const { view, state } = live({ rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), verified("qwen.new-v1:0")], 3) });
+    const models = view.rovaraModels(SEED); const disabled = view.disabled(new Set());
+    await view.reload();
+    const before = [...models.keys()];
+    state.fail = true;
+    await view.reload();
+    state.fail = false; state.snaps = { rovara: snap("rovara", [], 2) };
+    await view.reload();
+    expect([...models.keys()]).toEqual(before);
+    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5", "us.amazon.ergo-1.0", "qwen.new-v1:0"] });
   });
 });
 

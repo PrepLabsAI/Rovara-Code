@@ -13,13 +13,9 @@ import {
   MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY,
   MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY,
   MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY,
-  MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY,
-  MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY,
-  MODEL_GATEWAY_CATALOG_OPENAI_SECRET_CONTEXT_KEY,
-  MODEL_GATEWAY_CATALOG_ANTHROPIC_SECRET_CONTEXT_KEY,
-  MODEL_GATEWAY_CATALOG_PROBE_CAP_CONTEXT_KEY,
   MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY,
   ModelGatewayImagesStack,
+  type RovaraAiProps,
   CloudModelGatewayStack,
   modelGatewayImagesStackName,
   modelGatewayStackName,
@@ -39,44 +35,26 @@ export function aiSourceKindsContext(value: unknown): { aiSourceKinds?: string }
   return { aiSourceKinds: value };
 }
 
-/** The catalog's optional settings from CDK context (each absent is not set; the switch must be exactly "on"). */
-export function rovaraAiCatalogContext(app: { node: { tryGetContext: (key: string) => unknown } }): { catalog?: CatalogSettings } {
-  const on = app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY);
-  if (on === undefined) return {};
-  if (on !== "on") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY} must be "on" or absent`);
-  const text = (v: unknown, key: string): string | undefined => { if (v !== undefined && typeof v !== "string") throw new Error(`${key} must be text`); return v; };
-  const cap = app.node.tryGetContext(MODEL_GATEWAY_CATALOG_PROBE_CAP_CONTEXT_KEY);
-  const capNumber = cap === undefined ? undefined : Number(cap);
-  const openAi = text(app.node.tryGetContext(MODEL_GATEWAY_CATALOG_OPENAI_SECRET_CONTEXT_KEY), MODEL_GATEWAY_CATALOG_OPENAI_SECRET_CONTEXT_KEY);
-  const anthropic = text(app.node.tryGetContext(MODEL_GATEWAY_CATALOG_ANTHROPIC_SECRET_CONTEXT_KEY), MODEL_GATEWAY_CATALOG_ANTHROPIC_SECRET_CONTEXT_KEY);
-  return { catalog: { ...(openAi === undefined ? {} : { openAiKeySecretArn: openAi }), ...(anthropic === undefined ? {} : { anthropicKeySecretArn: anthropic }), ...(capNumber === undefined ? {} : { probeDailyCapMicros: capNumber }) } };
-}
+/** The value of MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY that means the built-in lists WITH the live catalog (price job lists Bedrock and probes within its caps); no other context key exists for the catalog. */
+export const ROVARA_AI_CATALOG_VALUE = "catalog";
 
-type CatalogSettings = { openAiKeySecretArn?: string; anthropicKeySecretArn?: string; probeDailyCapMicros?: number };
-type RovaraAiSettings = { models: string; exempt?: string; disabled?: string; modelsMax?: number; catalog?: CatalogSettings };
-
-/** The exempt, disabled, size-limit and catalog settings never stand without the allow-list. */
-function refuseWithoutModels(exempt: unknown, disabled: unknown, extra: { modelsMax?: unknown; catalog?: CatalogSettings }): void {
+/** The exempt and disabled lists never stand without the allow-list. */
+function refuseWithoutModels(exempt: unknown, disabled: unknown): void {
   if (exempt !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
   if (disabled !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
-  if (extra.modelsMax !== undefined || extra.catalog !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY} and ${MODEL_GATEWAY_ROVARA_AI_CATALOG_CONTEXT_KEY} need ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
-}
-/** The size limit from context: absent stays absent; anything but a whole number is refused. */
-function modelsMaxOf(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  const max = Number(value);
-  if (!Number.isInteger(max) || max < 1) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY} must be a whole number`);
-  return max;
 }
 
-/** Rovara's AI for agents: absent is off; a non-empty string is the allow-list; the exempt, disabled, size-limit and catalog settings never alone. */
-export function rovaraAiContext(models: unknown, exempt: unknown, disabled?: unknown, extra: { modelsMax?: unknown; catalog?: CatalogSettings } = {}): { rovaraAi?: RovaraAiSettings } {
-  if (models === undefined) { refuseWithoutModels(exempt, disabled, extra); return {}; }
+/**
+ * Rovara's AI for agents: absent is off; a non-empty string is the allow-list; `catalog` is the built-in lists with the live model catalog on the price job (the catalog's settings, the size
+ * limit, the discovery keys and the probe cap, are stack properties with defaults in code, not context: a deploy-time flag read by hand is a setting with no row, settings-lints.ts).
+ */
+export function rovaraAiContext(models: unknown, exempt: unknown, disabled?: unknown): { rovaraAi?: RovaraAiProps } {
+  if (models === undefined) { refuseWithoutModels(exempt, disabled); return {}; }
   if (typeof models !== "string" || models === "") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY} must be <agent model>=<bedrock id> pairs`);
   if (exempt !== undefined && typeof exempt !== "string") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY} must be company ids`);
   if (disabled !== undefined && typeof disabled !== "string") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} must be model names`);
-  const max = modelsMaxOf(extra.modelsMax);
-  return { rovaraAi: { models, ...(exempt === undefined || exempt === "" ? {} : { exempt }), ...(disabled === undefined ? {} : { disabled }), ...(max === undefined ? {} : { modelsMax: max }), ...(extra.catalog === undefined ? {} : { catalog: extra.catalog }) } };
+  const catalog = models === ROVARA_AI_CATALOG_VALUE;
+  return { rovaraAi: { models: catalog ? "on" : models, ...(exempt === undefined || exempt === "" ? {} : { exempt }), ...(disabled === undefined ? {} : { disabled }), ...(catalog ? { catalog: {} } : {}) } };
 }
 
 /** An opt-in switch read from CDK context: absent is off, "on" is on, anything else is refused (never guessed). */
@@ -108,7 +86,7 @@ export function maybeModelGateway(app: App): boolean {
     environmentName: gatewayEnv,
     repository: images.repository,
     ...(productAiOn(app.node.tryGetContext(MODEL_GATEWAY_PRODUCT_CONTEXT_KEY), MODEL_GATEWAY_PRODUCT_CONTEXT_KEY) ? { productAi: true } : {}),
-    ...rovaraAiContext(app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY), { modelsMax: app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY), ...rovaraAiCatalogContext(app) }),
+    ...rovaraAiContext(app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY), app.node.tryGetContext(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY)),
     ...aiSourceKindsContext(app.node.tryGetContext(AI_SOURCE_KINDS_CONTEXT_KEY)),
     ...(productAiOn(app.node.tryGetContext(MODEL_GATEWAY_OFFERED_PRICES_CONTEXT_KEY), MODEL_GATEWAY_OFFERED_PRICES_CONTEXT_KEY) ? { offeredPrices: true } : {}),
     providerSecretNames: providerSecretNamesMode(app.node.tryGetContext(MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY)),

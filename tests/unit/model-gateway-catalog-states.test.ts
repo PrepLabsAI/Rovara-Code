@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPrices, mergeDiscovery, modelOffered, modelState, type CatalogModel } from "../../packages/model-gateway/src/model-catalog.js";
+import { applyPrices, mergeDiscovery, modelOffered, modelState, type CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 
 const T = 1_800_000_000_000;
 const price = { inputMicrosPerMTok: 1_100_000, outputMicrosPerMTok: 3_300_000, origin: "litellm" as const, fetchedAt: T - 1000, pricedAt: T - 1000 };
@@ -23,11 +23,41 @@ describe("a model moves discovered, priced, tool_verified, offered", () => {
     expect(modelState({ ...m, probe: probe(m.version, false) }, undefined)).toBe("failed");
     expect(modelState({ ...m, version: "a.b@2", probe: probe("a.b@1") }, undefined)).toBe("priced");
   });
-  it("a discovered model that left the provider's list is no longer offered; a seed stays offered", () => {
+  it("a discovered model that left the provider's list is no longer offered; a seed with an exact price stays offered, a seed without one does not", () => {
     const m = { ...found("a.b"), price, probe: probe("a.b"), goneAt: T };
     expect(modelState(m, undefined)).toBe("tool_verified");
-    expect(modelState({ ...m, origin: "seed", price: undefined, probe: undefined }, undefined)).toBe("offered");
+    expect(modelState({ ...m, origin: "seed", probe: undefined }, undefined)).toBe("offered");
+    expect(modelState({ ...m, origin: "seed", price: undefined, probe: undefined }, undefined)).toBe("discovered");
     expect(modelState({ ...m, origin: "seed" }, true)).toBe("hidden");
+  });
+});
+
+// The rule in one table: a model is offered only when ALL of (an exact price, a passed probe for its CURRENT version, no operator hide) hold. A seed (offered before the catalog existed) keeps its
+// manual tool proof as the one waiver but still needs the price and no hide. Every other combination is not offered.
+describe("offered only when ALL hold: exact price, passed probe for this version, no hide (table)", () => {
+  type Row = { origin: "seed" | "discovered"; price: boolean; probe: "none" | "passed" | "failed" | "older"; hidden: boolean | undefined; gone: boolean };
+  const rows: Row[] = [];
+  for (const origin of ["discovered", "seed"] as const) for (const priced of [true, false]) for (const probeState of ["none", "passed", "failed", "older"] as const) for (const hidden of [undefined, false, true]) for (const gone of [false, true]) rows.push({ origin, price: priced, probe: probeState, hidden, gone });
+  const expected = (r: Row): boolean => {
+    if (r.hidden === true || !r.price) return false;
+    if (r.origin === "seed") return true;
+    return r.probe === "passed" && !r.gone;
+  };
+  const model = (r: Row): CatalogModel => ({
+    ...found("x.y"), origin: r.origin, version: "x.y@2",
+    ...(r.price ? { price } : {}),
+    ...(r.probe === "none" ? {} : { probe: probe(r.probe === "older" ? "x.y@1" : "x.y@2", r.probe !== "failed") }),
+    ...(r.gone ? { goneAt: T } : {}),
+  });
+  it.each(rows.map((r) => [`${r.origin} price=${String(r.price)} probe=${r.probe} hidden=${String(r.hidden)} gone=${String(r.gone)}`, r] as const))("%s", (_name, r) => {
+    expect(modelOffered(model(r), r.hidden)).toBe(expected(r));
+  });
+  it("covers every combination (no row silently skipped)", () => { expect(rows).toHaveLength(2 * 2 * 4 * 3 * 2); expect(rows.filter(expected).length).toBeGreaterThan(0); expect(rows.filter((r) => !expected(r)).length).toBeGreaterThan(0); });
+  it("a price that is an estimate or under review never reaches the record, so the model is not offered", async () => {
+    const prices = { priceFor: () => ({ inputMicrosPerMTok: 1, outputMicrosPerMTok: 1, estimated: true, origin: { source: "litellm", fetchedAt: T } }) };
+    const [m] = await applyPrices([{ ...found("x.y"), probe: probe("x.y") }], "rovara", prices, T);
+    expect(m!.price).toBeUndefined();
+    expect(modelOffered(m!, undefined)).toBe(false);
   });
 });
 
@@ -47,7 +77,9 @@ describe("mergeDiscovery", () => {
     const seeds = new Map([["claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"], ["old.model", "old.model"]]);
     const merged = mergeDiscovery(undefined, "rovara", [{ name: "claude-haiku-4-5", id: "us.anthropic.claude-haiku-4-5-20251001-v1:0", version: "v" }], seeds, T);
     expect(merged.models.map((m) => [m.name, m.origin])).toEqual([["claude-haiku-4-5", "seed"], ["old.model", "seed"]]);
-    expect(merged.models.every((m) => modelOffered(m, undefined))).toBe(true);
+    // Recorded as seeds; offered once priced (no probe is asked of a seed).
+    expect(merged.models.every((m) => !modelOffered(m, undefined))).toBe(true);
+    expect(merged.models.every((m) => modelOffered({ ...m, price }, undefined))).toBe(true);
   });
   it("a new version of a model is a new probe: the old probe no longer verifies it", () => {
     const first = mergeDiscovery(undefined, "openai", [{ name: "gpt-9", id: "gpt-9", version: "gpt-9@1" }], new Map(), T);

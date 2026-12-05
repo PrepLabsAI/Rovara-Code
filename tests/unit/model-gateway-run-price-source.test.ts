@@ -69,3 +69,24 @@ it("a non-exempt default gets a usable exact operator quote and customer receipt
   expect(f.calls).toHaveLength(1);
   expect(settle.mock.calls[0]![0].receipt).toMatchObject({ billing: "customer", source: { kind: "rovara_ai", id: sourceId }, usage: { state: "available" } });
 });
+
+// Existing companies keep the model they chose, and a model that later loses its exact price is REFUSED, not run on a guess: the signed run price (from the exact quote) no longer matches an
+// unpriced model, so the call stops before any hold or send, with the run-price refusal (the run pauses for fresh authorization). Priced again, the same signed call is not refused for price.
+it("a chosen model whose price row is gone is refused before any reservation or provider call, never run at an estimate", async () => {
+  const w = await world();
+  const grant = ((await w.quote(sourceId)).body as { runPrice: RunPrice }).runPrice;
+  const unpriced = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: {}, savedAt: now }) } as never, { now: () => now });
+  await unpriced.reload();
+  const f = setup({ prices: unpriced, agentKeys: w.keys });
+  f.deps.agentAi = { sources: w.sources, rovara: { ...w.rovara, transport: f.deps.transport } };
+  const reserve = vi.spyOn(f.meter, "reserve");
+  const answer = await call(f.deps, undefined, mint({ runPrice: grant }));
+  expect(answer.status).toBe(409);
+  expect(answer.text()).toContain("run_price_authorization_required");
+  expect(reserve).not.toHaveBeenCalled();
+  expect(f.calls).toEqual([]);
+  // The same signed call against the priced book still runs.
+  const g = setup({ prices: w.prices, agentKeys: w.keys });
+  g.deps.agentAi = { sources: w.sources, rovara: { ...w.rovara, transport: g.deps.transport } };
+  expect((await call(g.deps, undefined, mint({ runPrice: grant }))).status).toBe(200);
+});

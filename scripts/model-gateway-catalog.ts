@@ -10,7 +10,7 @@ import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { credentialsFromEnvironment } from "../packages/model-gateway/src/aws.js";
 import { Dynamo } from "../packages/model-gateway/src/dynamo.js";
-import { CATALOG_SOURCES, isCatalogSource, isHideSource, type CatalogSnapshot } from "../packages/model-gateway/src/model-catalog.js";
+import { CATALOG_SOURCES, isCatalogSource, isHideSource, type CatalogSnapshot } from "../packages/model-gateway/src/gateway-model-catalog.js";
 import { describeCatalog, runOperatorHide, runOperatorRequest, type OperatorPorts } from "../packages/model-gateway/src/model-catalog-operator.js";
 import { DynamoCatalogOperatorStore, DynamoCatalogStore } from "../packages/model-gateway/src/model-catalog-store.js";
 

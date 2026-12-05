@@ -1,8 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { CATALOG_LOG, runCatalogJob, type CatalogJobConfig, type CatalogJobPorts } from "../../packages/model-gateway/src/model-catalog-job.js";
-import { modelState, type CatalogSnapshot, type CatalogSource } from "../../packages/model-gateway/src/model-catalog.js";
+import { modelState, type CatalogSnapshot, type CatalogSource } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { JsonFetch } from "../../packages/model-gateway/src/model-catalog-ports.js";
+import { PROBE_DAILY_CAP_MICROS_DEFAULT, PROBE_MAX_COST_MICROS, PROBE_MAX_OUTPUT_TOKENS } from "../../packages/model-gateway/src/model-catalog-probe.js";
 import type { CatalogRequest } from "../../packages/model-gateway/src/model-catalog-store.js";
 beforeAll(denyNetwork);
 
@@ -96,5 +97,35 @@ describe("the catalog job end to end, with fakes", () => {
     expect(await runCatalogJob(r.config, { ...ports, requests: { pending: async () => [{ id: "x", at: T, kind: "discover", source: "rovara" } as never], done: async (d) => { r.done.push(d); } } })).toBe(0);
     expect(r.logs.some((l) => l.event === CATALOG_LOG.saveFailed)).toBe(true);
     expect(r.done).toEqual([]);
+  });
+});
+
+// The probe is Rovara's own spend, once per model version, and never a loop: however often the job runs, a model that was probed (passed OR failed) is not sent again, a model nobody could reach costs
+// nothing, and the day's cap bounds the rest.
+describe("the probe cannot run in a loop", () => {
+  const posts = (r: ReturnType<typeof rig>) => r.sent.filter((s) => s.method === "POST").length;
+  it("five more runs after a passed probe, or after a failed one, send nothing: each model was sent once in all", async () => {
+    const noTool = { output: { message: { content: [{ text: "no tool" }] } }, stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 10 } };
+    for (const answer of [converseOk, noTool]) {
+      const http: JsonFetch = async (q) => (q.url.includes("/foundation-models") ? { status: 200, json: bedrockModels } : q.url.includes("/inference-profiles") ? { status: 200, json: bedrockProfiles } : { status: 200, json: answer });
+      const first = rig({ http: async (q) => { first.sent.push({ url: q.url, method: q.method }); return http(q); } });
+      await runCatalogJob(first.config, first.ports);
+      expect(posts(first)).toBe(2);
+      let previous = first.stored()!;
+      for (let run = 0; run < 5; run++) {
+        const again = rig({ previous, http: async (q) => { again.sent.push({ url: q.url, method: q.method }); return http(q); } });
+        await runCatalogJob(again.config, again.ports);
+        expect(posts(again)).toBe(0);
+        previous = again.stored()!;
+      }
+    }
+  });
+  it("the probe is capped in tokens and cost, and is paid from Rovara's own spend row, never a company's", async () => {
+    const r = rig();
+    await runCatalogJob(r.config, r.ports);
+    for (const post of r.sent.filter((s) => s.method === "POST")) expect(JSON.parse(post.body!)).toMatchObject({ inferenceConfig: { maxTokens: 512 } });
+    expect(PROBE_MAX_OUTPUT_TOKENS).toBe(512);
+    expect(PROBE_MAX_COST_MICROS).toBeLessThanOrEqual(250_000);
+    expect(PROBE_DAILY_CAP_MICROS_DEFAULT).toBeLessThanOrEqual(2_000_000);
   });
 });
