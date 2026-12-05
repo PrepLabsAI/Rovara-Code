@@ -11,7 +11,7 @@ import {
 } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { RUN_START_ACTION, isSpendStopCode, spendStopReason } from "../../packages/broker/src/core/task-flow/money-stop.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { enginePolicyHook, hostedRoundCap } from "../../packages/broker/src/aws/core-engine-root.js";
+import { enginePolicyHook, hostedRoundCap, hostedTaskLimit } from "../../packages/broker/src/aws/core-engine-root.js";
 import { projectTaskCapReader } from "../../packages/broker/src/aws/project-settings.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { ISSUER, fakeService, makeKey, settingsFor, signerOf } from "./policy-hook-fixture.js";
@@ -192,6 +192,20 @@ describe("races and the task's own project (L2-5 b mutants)", () => {
     await expect(hostedRoundCap(registry, A, () => NOW, SETTINGS, async () => { throw new Error("private-canary"); }, task)).rejects.toThrow();
     await expect(hostedRoundCap(registry, B, () => NOW, SETTINGS, undefined, task)).rejects.toThrow();
     await expect(hostedRoundCap(registry, A, () => NOW, undefined, undefined, task)).rejects.toThrow();
+  });
+
+  it("the task's limit alone (what a task read shows) is the same cap the round check uses, reads no spend, and refuses the same ways", async () => {
+    const w = setup(undefined);
+    const taskId = await w.task(A, "web");
+    await w.book(A, taskId, 500_000);
+    // A meter that fails when asked: a limit read never touches the ledger's spend.
+    const registry = { require: ((point: string) => { if (point === "storage") return w.store; throw new Error(`no ${point} for a limit read`); }) as never };
+    const task = { companyId: A, taskId, project: "web" };
+    expect(await hostedTaskLimit(registry, A, SETTINGS, async () => 1_000_000, task)).toEqual({ limitUsd: 1 });
+    expect(await hostedTaskLimit(registry, A, SETTINGS, undefined, task)).toEqual({ limitUsd: 5 });
+    await expect(hostedTaskLimit(registry, A, SETTINGS, async () => { throw new Error("private-canary"); }, task)).rejects.toThrow();
+    await expect(hostedTaskLimit(registry, B, SETTINGS, undefined, task)).rejects.toThrow();
+    await expect(hostedTaskLimit(registry, A, undefined, undefined, task)).rejects.toThrow();
   });
 
   it("the broker root resolves through the install's rules service when it has one, and an unusable one refuses", () => {

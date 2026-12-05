@@ -34,6 +34,7 @@ import { gatewayChargesMember } from "../../core/cost/task-payer.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 import type { SecondReview } from "../../core/second-review/index.js";
 import { rethrowMembershipReadFailure } from "../../core/membership-read.js";
+import { timed, type ReadTimer } from "../read-timing.js";
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
 /**
@@ -83,7 +84,7 @@ export function sessionPayerMay(companyId: string, task: TaskRecord, you: Sessio
     && caller.principal.companyId === companyId && task.companyId === companyId && payer?.personId === caller.principal.personId;
 }
 
-export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRequest, caller: TaskCaller) => Promise<BrokerResponse | undefined> {
+export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRequest, caller: TaskCaller, timer?: ReadTimer) => Promise<BrokerResponse | undefined> {
   const { flow } = deps;
   const store = flow.deps.store;
   const sessions = new SessionStore(store);
@@ -160,32 +161,39 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
     return { ...tile(session, level, task !== undefined && (maySeeMoney(task, you, caller) || (you.owner && isPayer(task, you, caller, await payerOf(task))))), ...(left === undefined ? {} : { ownerLeft: left }) };
   };
 
-  const view = async (session: AgentSessionRecord, you: SessionAccess, caller: TaskCaller): Promise<Record<string, unknown>> => {
+  const view = async (session: AgentSessionRecord, you: SessionAccess, caller: TaskCaller, timer?: ReadTimer): Promise<Record<string, unknown>> => {
     if (session.subject.kind !== "task") throw noSuchSession();
-    const task = await readTask(flow.deps, session.subject.taskId);
+    const task = await timed(timer, "read_task", () => readTask(flow.deps, session.subject.kind === "task" ? session.subject.taskId : ""));
     if (task === undefined || task.companyId !== deps.companyId) throw noSuchSession();
     const snapshot = sessionSnapshot(session);
-    // The payer is the task's CURRENT owner (what the starter's steps already spent stays with the starter); the starter while nobody has changed it.
-    const payer = await payerOf(task);
+    // None of these reads waits on another (each is one or more round trips to the store): they run together. The payer is the task's CURRENT owner (what the starter's steps already spent stays with the starter); the starter while nobody has changed it.
+    const [payer, viewing, following, left, bindings, taskView] = await Promise.all([
+      timed(timer, "payer", () => payerOf(task)),
+      timed(timer, "viewing_now", () => viewingNow(store, session, (flow.deps.now?.() ?? new Date()).getTime())),
+      you.owner ? Promise.resolve(true) : timed(timer, "following", async () => (await store.get(agentSessionKey(session.orgId, session.sessionId, `FOLLOWER#${developerIdOf(caller.principal)}`))) !== undefined),
+      timed(timer, "owner_left", () => ownerLeft(session, you, task, caller)),
+      timed(timer, "bindings", () => sessionBindingsOf(store, session.orgId, session.sessionId)),
+      timed(timer, "task_view_of", () => taskViewOf(flow.deps, task)),
+    ]);
     const revealMoney = maySeeMoney(task, you, caller) || isPayer(task, you, caller, payer);
     return JSON.parse(JSON.stringify({
       contractVersion: AGENT_SESSION_CONTRACT_VERSION, sessionId: session.sessionId, kind: session.kind, mode: session.mode, title: session.title, project: session.project, agent: session.agent,
       owner: session.owner, startedBy: session.startedBy, where: session.where, status: session.summary.status, step: session.summary.step, peek: session.summary.peek, lastRunFailed: session.summary.lastRunFailed,
       cost: { ...(revealMoney ? { spentUsd: session.summary.costUsd, ...(session.summary.runLimitUsd === undefined ? {} : { runLimitUsd: session.summary.runLimitUsd }) } : {}), payer: { kind: "member", name: payer?.name ?? session.owner.name } },
-      approvals: [], followers: session.followerCount, viewingNow: await viewingNow(store, session, (flow.deps.now?.() ?? new Date()).getTime()),
+      approvals: [], followers: session.followerCount, viewingNow: viewing,
       you: {
-        level: you.level, owner: you.owner, following: you.owner || (await store.get(agentSessionKey(session.orgId, session.sessionId, `FOLLOWER#${developerIdOf(caller.principal)}`))) !== undefined,
-        actions: actionsFor(you, snapshot.actions), ...(await ownerLeft(session, you, task, caller) === undefined ? {} : { ownerLeft: OWNER_LEFT_PROJECT_WORDS }), ...(revealMoney && payer !== undefined ? { chargedTo: chargedToWords(payer.name) } : {}), ...(you.mayAsk && deps.ask !== undefined ? { live: { ask: true } } : {}),
+        level: you.level, owner: you.owner, following,
+        actions: actionsFor(you, snapshot.actions), ...(left === undefined ? {} : { ownerLeft: OWNER_LEFT_PROJECT_WORDS }), ...(revealMoney && payer !== undefined ? { chargedTo: chargedToWords(payer.name) } : {}), ...(you.mayAsk && deps.ask !== undefined ? { live: { ask: true } } : {}),
       },
-      link: `${deps.origin()}/v1/app/sessions/${session.sessionId}`, bindings: await sessionBindingsOf(store, session.orgId, session.sessionId), legs: session.legs, revision: session.revision, createdAt: session.createdAt, updatedAt: session.updatedAt, endedAt: session.endedAt,
-      body: { kind: "task", task: await developerTaskView(task, await taskViewOf(flow.deps, task), deps.blobs, deps.secondReview?.taskView(task, task.workflow?.candidate?.digest), undefined, revealMoney, readsOwnQueue(task, caller.principal)) },
+      link: `${deps.origin()}/v1/app/sessions/${session.sessionId}`, bindings, legs: session.legs, revision: session.revision, createdAt: session.createdAt, updatedAt: session.updatedAt, endedAt: session.endedAt,
+      body: { kind: "task", task: await timed(timer, "developer_view", () => developerTaskView(task, taskView, deps.blobs, deps.secondReview?.taskView(task, task.workflow?.candidate?.digest), undefined, revealMoney, readsOwnQueue(task, caller.principal))) },
     })) as Record<string, unknown>;
   };
 
   const refused = (result: Extract<ControlResult, { status: "refused" }>): BrokerResponse =>
     json(STATUS_OF_REFUSAL[result.reason] ?? 400, errorBody({ code: result.reason === "not_found" ? "NOT_FOUND" : result.reason === "forbidden" ? "SESSION_LEVEL_REQUIRED" : result.reason === "task_access_denied" ? "TASK_ACCESS_DENIED" : "CONFIG_INVALID", message: result.message, ...(result.reason === "not_found" ? { reason: "no_such_session" } : {}) }));
 
-  return async (request, caller) => {
+  return async (request, caller, timer) => {
     const path = request.path.split("?")[0] ?? request.path;
     const asked = ASK_PATH.exec(path);
     if (asked !== null) {
@@ -229,15 +237,15 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
         return json(200, { sessions: rows, ...(listed.cursor === undefined ? {} : { next: listed.cursor }) });
       }
       if (sessionId === undefined || !SessionIdSchema.safeParse(sessionId).success) throw noSuchSession();
-      const session = await sessions.get(orgId, sessionId);
+      const session = await timed(timer, "session", () => sessions.get(orgId, sessionId));
       if (session === undefined) throw noSuchSession();
       // The session levels: no level reads as a missing session; reading needs `view`, which every level holds. Each action checks its own level below (or in the session control).
-      const you = requireLevelOf(await access.of(caller.principal, session), "view", "view it");
+      const you = requireLevelOf(await timed(timer, "access", () => access.of(caller.principal, session)), "view", "view it");
       /** The session as `GET` shows it, for this person, after an action (their access read again). */
       const see = async (after: AgentSessionRecord): Promise<Record<string, unknown>> => view(after, await access.of(caller.principal, after), caller);
-      if (action === undefined && request.method === "GET") return json(200, { session: await view(session, you, caller) });
+      if (action === undefined && request.method === "GET") return json(200, { session: await view(session, you, caller, timer) });
       // The task's log (B5) and, #1548, the agent's saved events for `rovara session watch` and the web app: whoever holds a level on the session reads them (the check above).
-      if (action === "log" || action === "activity") return await taskReadAnswer(flow, orgId, session, request, action);
+      if (action === "log" || action === "activity") return await taskReadAnswer(flow, orgId, session, request, action, timer);
       // Following: the owner follows without an item, so a laptop answers `following: true` and writes nothing; a members adapter's people have items.
       // `DELETE .../follow` is the hosted product's unfollow; this install's HTTP server takes GET and POST only (a hardening choice), so the unfollow is also `POST .../unfollow`.
       if ((action === "follow" && (request.method === "POST" || request.method === "DELETE")) || (action === "unfollow" && request.method === "POST")) {
@@ -320,13 +328,13 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
  * A read of the session's own task: its log, or its agent activity. The task id is the session's, never the request's; a session that is not a task's, or whose task is another company's,
  * reads as the missing session.
  */
-async function taskReadAnswer(flow: TaskFlow, orgId: OrgId, session: AgentSessionRecord, request: BrokerRequest, action: "log" | "activity"): Promise<BrokerResponse> {
+async function taskReadAnswer(flow: TaskFlow, orgId: OrgId, session: AgentSessionRecord, request: BrokerRequest, action: "log" | "activity", timer?: ReadTimer): Promise<BrokerResponse> {
   if (request.method !== "GET") throw routeNotServed();
-  const task = session.subject.kind === "task" ? await readTask(flow.deps, session.subject.taskId) : undefined;
+  const task = session.subject.kind === "task" ? await timed(timer, "read_task", () => readTask(flow.deps, session.subject.kind === "task" ? session.subject.taskId : "")) : undefined;
   if (task === undefined || task.companyId !== orgId) throw noSuchSession();
-  if (action === "log") return json(200, await taskLogViewFor(flow.deps.store, orgId, task.taskId));
+  if (action === "log") return json(200, await timed(timer, "task_log", () => taskLogViewFor(flow.deps.store, orgId, task.taskId)));
   const query = new URL(request.path, "http://local").searchParams;
-  return json(200, await readSessionActivity({ store: flow.deps.store, companyId: orgId }, { workspaceId: task.workspaceId, ended: session.endedAt !== undefined, after: query.get("after"), limit: query.get("limit") }));
+  return json(200, await timed(timer, "activity", () => readSessionActivity({ store: flow.deps.store, companyId: orgId }, { workspaceId: task.workspaceId, ended: session.endedAt !== undefined, after: query.get("after"), limit: query.get("limit") })));
 }
 
 /** The bridge's existing camel-case flag is the same intent, never a replacement digest. */
