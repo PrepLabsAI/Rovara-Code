@@ -14,6 +14,7 @@
 // One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key). OpenRouter keeps
 // its own live list (openrouter-catalog.ts); it is not repeated here.
 import { record, whole } from "./model-gateway-token.js";
+import { MODEL_DISPLAY_NAME_MAX, gatewayDisplayName } from "./model-display-name.js";
 
 export const CATALOG_SOURCES = ["rovara", "openai", "anthropic"] as const;
 export type CatalogSource = typeof CATALOG_SOURCES[number];
@@ -48,6 +49,8 @@ export interface CatalogModel {
   id: string;
   /** The provider's own version stamp of this model when it lists one (OpenAI `created`, Anthropic `created_at`), else the id: a change means a new version to probe. */
   version: string;
+  /** The name people read for the model: the provider's own (Bedrock `modelName`, a profile's `inferenceProfileName`, Anthropic `display_name`) when discovery had one, else the prettified id. Display only; `name` and `id` stay the keys. A seed no list has named has none (the offered list prettifies its id). */
+  displayName?: string;
   origin: "seed" | "discovered";
   discoveredAt: number; seenAt: number;
   /** Set when the latest list no longer shows the model. A discovered model that is gone is no longer offered; a seed stays. */
@@ -58,7 +61,10 @@ export interface CatalogModel {
 export interface CatalogSnapshot { version: number; source: CatalogSource; savedAt: number; models: CatalogModel[] }
 
 /** The provider's model as discovery reports it, before any state. */
-export interface DiscoveredModel { name: string; id: string; version: string }
+export interface DiscoveredModel { name: string; id: string; version: string; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string }
+
+/** The display name stored for a discovered model: the provider's own name when it is a usable one, else the prettified id. */
+export const discoveredDisplayName = (id: string, providerName: unknown): string => gatewayDisplayName(id, typeof providerName === "string" ? providerName : undefined);
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length >= 1 && value.length <= max && ![...value].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
@@ -76,7 +82,7 @@ export function validCatalogProbe(value: unknown): value is CatalogProbe {
 }
 export function validCatalogModel(value: unknown): value is CatalogModel {
   const m = record(value);
-  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.origin === "seed" || m.origin === "discovered")
+  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered")
     && whole(m.discoveredAt) && whole(m.seenAt) && (m.goneAt === undefined || whole(m.goneAt)) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
 }
 export function validCatalogSnapshot(value: unknown): value is CatalogSnapshot {
@@ -111,6 +117,8 @@ function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: Re
   const origin: CatalogModel["origin"] = old?.origin === "seed" || seeds.has(f.name) ? "seed" : "discovered";
   const rest: CatalogModel = { ...(old ?? { name: f.name, id: f.id, version: f.version, origin, discoveredAt: now, seenAt: now }), name: f.name, id: f.id, version: f.version, origin, seenAt: now };
   delete rest.goneAt;
+  // The latest list's name wins (a provider may fix a name); a list that gives none keeps the one held.
+  if (f.displayName !== undefined) rest.displayName = f.displayName;
   return rest;
 }
 /**
