@@ -17,7 +17,7 @@ import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/invol
 import { createCoreHostApp, coreTaskMarkKey, coreTaskMarkOf, type CoreHostApp, type CoreTaskMark } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { setupCheckRecordItem } from "../../packages/broker/src/core/workspace/task-less-check.js";
-import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, isCoreTask, isCoreWorkspace, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
+import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, involvedOnCore, isCoreTask, isCoreWorkspace, serveCoreTaskRoute, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { ROUTES, TaskListRowStatusSchema, routeIdOf } from "@preplabsai/rovara-code-api";
 import { workspaceOwner } from "../../packages/broker/src/aws/admin-reads.js";
 import { MAYA, OMAR, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
@@ -185,6 +185,17 @@ describe("reading the stamp", () => {
       expect(() => coreAnswerValue({ statusCode, headers: {}, body: JSON.stringify({ error: { code: "TASK_BUSY", message: "slow down" } }) }), String(statusCode)).toThrow(expect.objectContaining({ code: "TASK_BUSY" }));
     }
     expect(() => coreAnswerValue({ statusCode: 401, headers: {}, body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Sign in again." } }) })).toThrow(expect.objectContaining({ code: "AUTH_REQUIRED" }));
+  });
+
+  it("a 204 or empty-body success is {} for a task route and for the involved list, never undefined (a caller reads undefined as 'not the core's')", async () => {
+    const caller = { developerId: "x", sessionId: "s", name: "n" };
+    const id = randomUUID();
+    const entry = (statusCode: number): CoreTaskEntry => ({ route: async () => ({ statusCode, headers: {}, body: "" }) });
+    const asked = { method: "POST", path: `/v1/dev/tasks/${id}/workflow/keep-pull-requests`, headers: {}, body: "{}" };
+    for (const statusCode of [200, 201, 204]) {
+      expect(await serveCoreTaskRoute(entry(statusCode), asked, caller, id, async () => "missing"), String(statusCode)).toEqual({});
+      expect(await involvedOnCore(entry(statusCode), { method: "GET", path: "/v1/dev/tasks?involved=1", headers: {} }, caller), String(statusCode)).toEqual({ involved: true, tasks: [] });
+    }
   });
 
   it("reads the core's answer: a value for 200, the closed-list error otherwise, and fixed words for anything it cannot read (never echoed)", () => {

@@ -428,7 +428,8 @@ export function coreAnswerValue(answer: BrokerResponse): unknown {
  */
 export async function serveCoreTaskRoute(entry: CoreTaskEntry | undefined, request: BrokerRequest, caller: CoreEntryCaller, taskId: string, missing: () => Promise<unknown>): Promise<unknown> {
   if (entry === undefined) return await missing();
-  return coreAnswerValue(await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId));
+  // A success with no body (204) answers `{}`, never `undefined`: a caller reads `undefined` as "not the core's" (the Slack keep press falls back to the old handler on it).
+  return coreAnswerValue(await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId)) ?? {};
 }
 
 
@@ -451,7 +452,7 @@ export async function involvedOnCore(entry: CoreTaskEntry | undefined, request: 
   if (entry === undefined) return none;
   const answer = await entry.route(request, caller);
   if (answer === undefined || answer.statusCode === 401 || answer.statusCode === 404) return none;
-  return coreAnswerValue(answer);
+  return coreAnswerValue(answer) ?? none;
 }
 
 /**
