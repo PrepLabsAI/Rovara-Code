@@ -184,6 +184,20 @@ describe("complete", () => {
     expect(other.body).toMatchObject({ status: "disconnected" });
     expect(other.raw).not.toMatch(/Acme|reapprove/u);
   });
+  // Opus review 1205: the refusal of someone with no live membership of the company says nothing about whether it has a connection (same answer connected, needing approval, or not connected).
+  it("a removed member gets one refusal whether the company's Linear is connected and needs approving again, or is not connected", async () => {
+    const answers: string[] = [];
+    for (const connected of [false, true]) {
+      const w = world(); w.as(PERSON, A);
+      if (connected) { await w.connect(WORKSPACE_A); const key = linearConnectionKey(A); w.db.set({ ...(w.db.get(key.pk, "META") as Record<string, unknown>), scope: "read" }); }
+      w.as(PERSON_B, A, "owner");
+      const kept = w.db.get(membershipKey(PERSON_B).pk, membershipKey(PERSON_B).sk) as Record<string, unknown>;
+      w.db.set({ ...kept, revokedAt: TIME });
+      const removed = await w.call("GET", BASE);
+      expect(removed.status).toBe(401); expect(removed.raw).not.toMatch(/Acme|reapprove|scope/u); answers.push(removed.raw);
+    }
+    expect(new Set(answers).size).toBe(1);
+  });
   it("every refusal before the exchange is one answer: member, malformed body, unknown, used, expired, other session, other person, other company", async () => {
     const w = world(); w.as(PERSON, A);
     const first = await w.start();

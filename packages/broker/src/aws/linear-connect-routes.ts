@@ -2,7 +2,7 @@
 //
 //   POST   /v1/dev/company/linear/connect               {}                owner/admin: a single-use state and Linear's consent address (PKCE S256, actor=app)
 //   POST   /v1/dev/company/linear/complete              { state, code }   owner/admin: spend the state, exchange the code, read the workspace, bind it, store the tokens
-//   GET    /v1/dev/company/linear                                         any member: the connection's status, workspace, who connected it and when, and and, for an owner or admin only (connected, scopes recorded, some Rovara asks for missing), `reapprove`: one fixed line (never a token)
+//   GET    /v1/dev/company/linear                                         any member: the connection's status, workspace, who connected it and when, and, for an owner or admin only (connected, scopes recorded, some Rovara asks for missing), `reapprove`: one fixed line (never a token)
 //   DELETE /v1/dev/company/linear                                         owner: revoke, unbind, clear every team pick, remove every member's own Linear link, name the projects that had one
 //   GET    /v1/dev/company/linear/projects/{project}                      owner/admin or the project's admin: the project's team and the teams the company's token can see
 //   PUT    /v1/dev/company/linear/projects/{project}    { teamId }        owner/admin or the project's admin: set the project's team (one the company's token can see)
