@@ -37,9 +37,10 @@ describe("the one route table", () => {
     // PER-REPO-RULES: two app rows (GET and PUT /v1/app/projects/{project}/rules), after the Slack channel rows (106 became 108).
     // G1204-168: one app row for "Mark ready for review", POST /v1/app/tasks/{taskId}/merge/ready, after the Update now row (108 became 109). Only its scope: no schema, no version bump.
     // DOC-COMMENTS (Code API 1.27): one developer row for resolving a comment, POST /v1/dev/tasks/{taskId}/comments/{commentId}/resolve, after the comment POST row (202 became 203). The two comment writes now name themselves and carry schemas.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([203, 109]);
+    // INBOX-HIDE (Code API 1.28): two app rows, POST /v1/app/inbox/hide and /v1/app/inbox/unhide, a full sign-in only, after the inbox read row (109 became 111).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([203, 111]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("d8e977e06d7c2e20316dd2528e0375687a0346297d6026cdcf05846d9c102a59");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("560ff250b410c2a3fc2f49a6c4417aa0160b01da1b33569a8d87933b3e79c048");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("a53e87950fac96c1dc8264ece4e554c1e927e4d3152524f5baa2f96e24d12212");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

@@ -51,6 +51,8 @@ export class MemoryDocumentStore implements DocumentStore {
   readonly ttlAttribute?: string;
   readonly changes?: DocumentChangeFeed;
   readonly #items = new Map<string, StoredDocument>();
+  /** The ids of each partition's documents, so a query reads its own partition and not the whole store (a store with a few thousand documents answered every query by walking all of them). */
+  readonly #partitions = new Map<string, Set<string>>();
   readonly #nowSeconds: () => number;
   readonly #faults: DocumentStoreError[] = [];
   #expiring = false;
@@ -137,8 +139,9 @@ export class MemoryDocumentStore implements DocumentStore {
   async query(request: QueryRequest): Promise<QueryPage> {
     this.#fault();
     if (typeof request.pk !== "string" || request.pk === "") throw new DocumentStoreError("invalid_request", "pk must be a non-empty string");
-    const candidates = [...this.#items.values()]
-      .filter((item) => item.pk === request.pk && sortKeyInRange(item.sk, request.sk))
+    const candidates = [...(this.#partitions.get(request.pk) ?? [])]
+      .map((id) => this.#items.get(id)!)
+      .filter((item) => sortKeyInRange(item.sk, request.sk))
       .sort((a, b) => compareText(a.sk, b.sk));
     if (request.descending === true) candidates.reverse();
     return this.#page(candidates, request, (item) => ({ pk: item.pk, sk: item.sk }));
@@ -215,6 +218,23 @@ export class MemoryDocumentStore implements DocumentStore {
     return more && last !== undefined ? { items, cursor: encodeCursor(positionOf(last)) } : { items };
   }
 
+  #remember(key: DocumentKey, item: StoredDocument): void {
+    const id = idOf(key);
+    this.#items.set(id, item);
+    const ids = this.#partitions.get(key.pk);
+    if (ids === undefined) this.#partitions.set(key.pk, new Set([id]));
+    else ids.add(id);
+  }
+
+  #forget(key: DocumentKey): void {
+    const id = idOf(key);
+    this.#items.delete(id);
+    const ids = this.#partitions.get(key.pk);
+    if (ids === undefined) return;
+    ids.delete(id);
+    if (ids.size === 0) this.#partitions.delete(key.pk);
+  }
+
   /** Checks every condition, then applies every step, or none. Returns what each step held before and after. */
   #commit(steps: readonly TransactItem[]): { applied: true; before: (StoredDocument | undefined)[]; after: (StoredDocument | undefined)[] } | { applied: false; failed: number[] } {
     const failed: number[] = [];
@@ -238,8 +258,8 @@ export class MemoryDocumentStore implements DocumentStore {
       const key = step.kind === "put" ? step.item : step.key;
       const old = before[index];
       const next = after[index];
-      if (next === undefined) this.#items.delete(idOf(key));
-      else this.#items.set(idOf(key), next);
+      if (next === undefined) this.#forget(key);
+      else this.#remember(key, next);
       if (old === undefined && next === undefined) return;
       changes.push({
         kind: old === undefined ? "insert" : next === undefined ? "remove" : "modify",
