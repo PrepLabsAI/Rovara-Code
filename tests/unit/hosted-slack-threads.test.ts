@@ -90,7 +90,7 @@ describe("the hosted Slack adapter's Seen reaction", () => {
     expect(await threadsFor(reactionSlack({ ok: false, error: "already_reacted" }).fetchImpl).react!(COMPANY, message)).toBe("added");
   });
   it("is unavailable, not a failure, for a workspace that has not approved reactions:write or a message the bot may not react to", async () => {
-    for (const error of ["missing_scope", "not_allowed"]) expect(await threadsFor(reactionSlack({ ok: false, error }).fetchImpl).react!(COMPANY, message)).toBe("unavailable");
+    for (const error of ["missing_scope", "not_allowed", "not_allowed_token_type"]) expect(await threadsFor(reactionSlack({ ok: false, error }).fetchImpl).react!(COMPANY, message)).toBe("unavailable");
   });
   it("throws any other refusal, so the receipt is told again", async () => {
     for (const error of ["ratelimited", "message_not_found", "invalid_auth"]) await expect(threadsFor(reactionSlack({ ok: false, error }).fetchImpl).react!(COMPANY, message)).rejects.toThrow();

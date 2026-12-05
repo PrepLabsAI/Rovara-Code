@@ -49,6 +49,7 @@ export const DIRECT_MESSAGE_WORDS = {
 
 /** The words for a person whose running tasks are many: the count, up to five titles (made inert), and the way to say which. */
 export function manyRunningWords(titles: readonly string[]): string {
+  if (titles.length === 1) return [`I can't tell which task you mean, so I haven't passed that on. Reply in the thread of the task's card, or open the task in Rovara. The task you can message:`, `- ${inertTicketTitle(titles[0]!)}`].join("\n");
   const shown = titles.slice(0, DIRECT_LIST_MAX).map((title) => `- ${inertTicketTitle(title)}`);
   const more = titles.length > DIRECT_LIST_MAX ? [`and ${titles.length - DIRECT_LIST_MAX} more`] : [];
   return [`You have ${titles.length} tasks running, and I can't tell which one you mean, so I haven't passed that on. Reply in the thread of the task's card, or open the task in Rovara.`, ...shown, ...more].join("\n");
@@ -91,18 +92,35 @@ export async function addChatDirectMessage(deps: ChatThreadInputDeps, deployed: 
         return { outcome: "task", result: await addChatThreadInput(deps, deployed, { taskId: task.taskId, conversation: input.conversation, actor: input.actor, messageId: input.messageId, text: input.text, mention: true, smallTalk: false }) };
       }
     }
-    return { outcome: "words", words: whichWords(own) };
+    return { outcome: "words", words: await whichWords(flow, caller, own) };
   }
-  const running = own.filter(isRunning);
-  if (running.length === 0) return { outcome: "words", words: DIRECT_MESSAGE_WORDS.none };
-  if (running.length > 1) return { outcome: "words", words: manyRunningWords(running.map((task) => task.title)) };
-  return { outcome: "task", result: await sendToTask(flow, deployed, caller, running[0]!, input) };
+  return await atTop(flow, deployed, caller, own.filter(isRunning), input);
 }
 
-/** The words for a reply in a thread that is no task's card: the running tasks named when there are several, else the plain question. */
-function whichWords(own: readonly TaskRecord[]): string {
+/** The running tasks this person may message (the owner rule, read live), in the order given: only these are ever named in words. */
+async function messageable(flow: TaskFlowDeps, caller: TaskCaller, running: readonly TaskRecord[]): Promise<TaskRecord[]> {
+  const standings = await Promise.all(running.map((task) => messageStandingOf(flow, caller, task)));
+  return running.filter((_, at) => standings[at]?.authority === "owner");
+}
+
+/**
+ * A message at the top of the direct message: it goes to the person's one running task only when there is exactly one AND they may message it (a refusal in words, saving nothing, when they may not). With several, Rovara asks which
+ * task and names (up to five of) the running tasks the person may message, never one they may not; with none that they may message, the refusal.
+ */
+async function atTop(flow: TaskFlowDeps, deployed: DeployedCaller, caller: TaskCaller, running: readonly TaskRecord[], input: ChatDirectMessage): Promise<ChatDirectMessageResult> {
+  if (running.length === 0) return { outcome: "words", words: DIRECT_MESSAGE_WORDS.none };
+  const allowed = await messageable(flow, caller, running);
+  if (allowed.length === 0) return { outcome: "task", result: { outcome: "refused", notice: "not_allowed" } };
+  if (running.length > 1) return { outcome: "words", words: manyRunningWords(allowed.map((task) => task.title)) };
+  return { outcome: "task", result: await sendToTask(flow, deployed, caller, allowed[0]!, input) };
+}
+
+/** The words for a reply in a thread that is no task's card: the running tasks the person may message named when there are several, else the plain question. */
+async function whichWords(flow: TaskFlowDeps, caller: TaskCaller, own: readonly TaskRecord[]): Promise<string> {
   const running = own.filter(isRunning);
-  return running.length > 1 ? manyRunningWords(running.map((task) => task.title)) : DIRECT_MESSAGE_WORDS.which;
+  if (running.length <= 1) return DIRECT_MESSAGE_WORDS.which;
+  const allowed = await messageable(flow, caller, running);
+  return allowed.length > 0 ? manyRunningWords(allowed.map((task) => task.title)) : DIRECT_MESSAGE_WORDS.which;
 }
 
 /** A message at the top of the direct message, for the person's one running task: the same rule and path as every message to a task. */

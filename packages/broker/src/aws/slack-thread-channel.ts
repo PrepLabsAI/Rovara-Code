@@ -99,7 +99,7 @@ export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThre
         await reactionsAdd(token, { channel: message.space, timestamp: message.messageId, name: message.name }, options.fetch);
         return "added";
       } catch (error) {
-        if (error instanceof SlackPostError && (error.slackError === "missing_scope" || error.slackError === "not_allowed")) return "unavailable";
+        if (error instanceof SlackPostError && (error.slackError === "missing_scope" || error.slackError === "not_allowed" || error.slackError === "not_allowed_token_type")) return "unavailable";
         throw error;
       }
     },

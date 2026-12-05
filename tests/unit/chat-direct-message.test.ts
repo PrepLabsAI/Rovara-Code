@@ -31,7 +31,7 @@ const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session
 
 async function setup() {
   /** When set, no one's access to a task stands any more (read live by the owner rule). */
-  const gone = { value: false };
+  const gone = { value: false, tasks: new Set<string>() };
   const world: FakeWorld = createFakeWorld();
   await world.store.put({ item: { ...projectRevisionKey(FAKE_COMPANY, PROJECT.name, PROJECT.revision), entityType: "PROJECT", definition: JSON.parse(JSON.stringify(PROJECT)) as JsonValue } });
   await world.store.put({ item: { ...orgProjectCatalogKey(FAKE_COMPANY, PROJECT.name), entityType: "PROJECT_CATALOG", latestRevision: PROJECT.revision } });
@@ -39,7 +39,7 @@ async function setup() {
     ...createOwnerTaskAccess(),
     async checkStart() { return { allowed: true }; },
     async canAct(principal, task) { return principal.personId === task.developerId; },
-    async ownerActing(principal, task) { return !gone.value && principal.personId === task.developerId ? { actorId: task.ownerKey } : undefined; },
+    async ownerActing(principal, task) { return !gone.value && !gone.tasks.has(task.taskId) && principal.personId === task.developerId ? { actorId: task.ownerKey } : undefined; },
   };
   const app = createCoreHostApp({
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
@@ -123,6 +123,56 @@ describe("a message at the top of the direct message", () => {
     t.gone.value = true;
     expect(await addChatDirectMessage(t.deps, t.owner, t.message())).toEqual({ outcome: "task", result: { outcome: "refused", notice: "not_allowed" } });
     expect(await t.notes(task.taskId)).toEqual([]);
+  });
+});
+
+describe("the tasks a message names, and the one it goes to, are only ones the person may message", () => {
+  it("with several running tasks names only those the person may message, never one they may not", async () => {
+    const t = await setup();
+    const kept = await t.startTask(t.owner, "Kept task");
+    const lost = await t.startTask(t.owner, "Lost task");
+    const third = await t.startTask(t.owner, "Third task");
+    t.gone.tasks.add(lost.taskId);
+    const answer = await addChatDirectMessage(t.deps, t.owner, t.message());
+    expect(answer.outcome).toBe("words");
+    const words = (answer as { words: string }).words;
+    expect(words).toContain("You have 2 tasks running");
+    expect(words).toContain("Kept task");
+    expect(words).toContain("Third task");
+    expect(words).not.toContain("Lost task");
+    for (const task of [kept, lost, third]) expect(await t.notes(task.taskId)).toEqual([]);
+    // The same in a thread that is no task's card.
+    const inThread = await addChatDirectMessage(t.deps, t.owner, t.message({ conversation: { channel: "slack", tenant: TEAM, space: DM, thread: CARD_TS }, messageId: REPLY_TS, inThread: true }));
+    expect((inThread as { words: string }).words).not.toContain("Lost task");
+  });
+
+  it("with several running tasks and one the person may message, asks which task: it is never chosen for them", async () => {
+    const t = await setup();
+    const kept = await t.startTask(t.owner, "Kept task");
+    const lost = await t.startTask(t.owner, "Lost task");
+    t.gone.tasks.add(lost.taskId);
+    const answer = await addChatDirectMessage(t.deps, t.owner, t.message());
+    expect(answer.outcome).toBe("words");
+    expect((answer as { words: string }).words).toContain("Kept task");
+    expect((answer as { words: string }).words).not.toContain("Lost task");
+    expect(await t.notes(kept.taskId)).toEqual([]);
+  });
+
+  it("with several running tasks and none the person may message gives the refusal and saves nothing", async () => {
+    const t = await setup();
+    const first = await t.startTask(t.owner, "First task");
+    const second = await t.startTask(t.owner, "Second task");
+    t.gone.tasks.add(first.taskId);
+    t.gone.tasks.add(second.taskId);
+    expect(await addChatDirectMessage(t.deps, t.owner, t.message())).toEqual({ outcome: "task", result: { outcome: "refused", notice: "not_allowed" } });
+    expect(await t.notes(first.taskId)).toEqual([]);
+    expect(await t.notes(second.taskId)).toEqual([]);
+  });
+
+  it("names a single task in plain words, not as a count of one", () => {
+    const words = manyRunningWords(["Only one"]);
+    expect(words).not.toContain("1 tasks");
+    expect(words).toContain("- Only one");
   });
 });
 

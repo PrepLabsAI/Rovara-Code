@@ -224,10 +224,11 @@ A person can send Rovara a direct message about a task that is running for them.
 which task it is about, and Rovara never guesses:
 
 - A reply in the thread of a task's card that Rovara sent in that direct message goes to that task.
-- A message at the top of the direct message goes to the person's only running task. With none, or with
-  several, Rovara saves nothing and says so in plain words; with several it names up to five of them and asks
-  which one, and the person replies in the thread of the task's card or opens the task in Rovara. Only tasks the
-  person started are looked at.
+- A message at the top of the direct message goes to the person's only running task, when they may message it
+  (if they may not, Rovara says so and saves nothing). With none, or with several, Rovara saves nothing and says
+  so in plain words; with several it names up to five of the ones the person may message (never one they may not)
+  and asks which one, and the person replies in the thread of the task's card or opens the task in Rovara. Only
+  tasks the person started are looked at.
 
 The message goes through the same path and the same rule as a message typed on the task page: only the task's
 owner (the person it runs for, or a People owner) can message it, a task that has finished takes none, and an

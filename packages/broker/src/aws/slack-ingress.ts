@@ -1626,7 +1626,7 @@ export async function invokeBrokerForDirectAnswer(lambda: Pick<LambdaClient, "se
 
 /** Direct messages to Rovara need the broker (its core decides which task they are for); without it they are ignored. The words are posted as the company's own bot. */
 function brokerDirectMessages(company: SlackCompanyDependencies, lambda: Pick<LambdaClient, "send">): { direct?: SlackDirectDependencies["direct"] } {
-  const functionName = process.env.BROKER_FUNCTION_NAME;
+  const functionName = brokerFunctionName();
   if (functionName === undefined || functionName === "") return {};
   return { direct: {
     handOff: (message) => invokeBrokerForDirectAnswer(lambda, functionName, message),
@@ -1634,9 +1634,12 @@ function brokerDirectMessages(company: SlackCompanyDependencies, lambda: Pick<La
   } };
 }
 
+/** The broker's function name, read in this one place for every hand-off. */
+function brokerFunctionName(): string | undefined { return process.env.BROKER_FUNCTION_NAME; }
+
 /** The ingress's hand-offs to the broker, by a direct invoke (it already lets this Lambda invoke it); none without a broker. The one place the broker's name and region are read. */
 function brokerHandOffs(onRemoved?: (teamId: string) => void, lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { workspaceRemoved?: SlackWorkspaceRemovedHandOff; channelShared?: SlackChannelSharedHandOff } {
-  const functionName = process.env.BROKER_FUNCTION_NAME;
+  const functionName = brokerFunctionName();
   if (functionName === undefined || functionName === "") return {};
   return {
     async workspaceRemoved(removal) {
