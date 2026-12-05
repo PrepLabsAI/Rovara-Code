@@ -3,7 +3,7 @@
 // application intent that was not offered), credits the owner's request as the plan's "why" and gives the canonical JSON the digest is made from. The caller stores the bytes, runs the
 // self-check (`self-check.ts`) and submits the artifact. Nothing here names a store, a model or a code host.
 import {
-  PLAN_WHY_REQUEST_MAX_CHARS, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, hideEmailAddresses, parsePlanDocument, planAnswerMissingParts, retiredClaimIds, validateTaskGraph,
+  PLAN_WHY_REQUEST_MAX_CHARS, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, designMissingParts, hideEmailAddresses, parsePlanDocument, planAnswerMissingParts, retiredClaimIds, validateTaskGraph,
   type PlanDocument, type PlanDocumentKind, type WorkflowCheck, type WorkflowCheckProposal, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { TASK_OWNER_LABEL, taskOwnerLabel } from "../../developer/task-records.js";
@@ -78,6 +78,11 @@ export function readPlanAnswer(input: PlanAnswerInput): PlanAnswer {
   // Rovara Code version 2: a coding plan names what changes, which files and how it is tested. The worker asked once more when a part was missing; a plan still missing one is unreadable.
   if (input.workflow.definitionVersion === "1.1.0" && input.kind === "plan") {
     const missing = planAnswerMissingParts(input.content, parsed.plan);
+    if (missing.length > 0) return { ok: false, errors: missing };
+  }
+  // G1204-186: a Rovara Code version 2 design carries the `design` member (the worker asked once more when it was missing); one still without it is unreadable, so the owner never reviews the requirements again as the design.
+  if (input.workflow.definitionVersion === "1.1.0" && input.kind === "design") {
+    const missing = designMissingParts(parsed.plan);
     if (missing.length > 0) return { ok: false, errors: missing };
   }
   // Defense in depth with the worker's own check: a version 2 intent is stored only from a run that negotiated it.

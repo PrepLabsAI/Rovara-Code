@@ -376,6 +376,20 @@ function whatChangedHtml(context: Context): string {
   return `<details class="changes"${input.openWhatChanged ? " open" : ""}><summary>What changed since v${previous.version}</summary>${body === "" ? "<p>Nothing changed in the claims or decisions.</p>" : body}</details>`;
 }
 
+/** A design's own sections (G1204-186): the approach, the changes with their reasons, interfaces and data, alternatives, risks and the requirements covered. Nothing for a document with no design member. */
+function designHtml(design: PlanDocument["design"]): string {
+  if (design === undefined) return "";
+  const rows = (label: string, className: string, items: string[]): string => (items.length === 0 ? "" : list(label, className, items));
+  return [
+    `<section class="design-approach"><h3>Approach</h3><p>${t(design.approach)}</p></section>`,
+    rows("Changes", "design-changes", design.changes.map((entry) => `${entry.area}: ${entry.change} (why: ${entry.why})`)),
+    rows("Interfaces and data", "design-interfaces", (design.interfaces ?? []).map((entry) => `${entry.what}: ${entry.change}`)),
+    rows("Alternatives considered", "design-alternatives", (design.alternatives ?? []).map((entry) => `${entry.option}: not chosen because ${entry.whyNot}`)),
+    rows("Design risks", "design-risks", (design.risks ?? []).map((entry) => `${entry.risk}: ${entry.mitigation}`)),
+    rows("Requirements covered", "design-covers", design.covers.map((entry) => `${entry.requirementId}: ${entry.how}`)),
+  ].join("");
+}
+
 function whyHtml(plan: PlanDocument): string {
   const first = plan.why[0];
   if (first === undefined) return "";
@@ -567,6 +581,7 @@ export async function renderPlanDocument(input: RenderPlanInput): Promise<string
     workBreakdownHtml(input),
     whatChangedHtml(context),
     whyHtml(plan),
+    designHtml(plan.design),
     `<div class="claims">${await claimList(context, plan.claims, 1)}${decisionsBlock}</div>`,
     planSelfCheckHtml(context),
     planChecksAddedHtml(context),

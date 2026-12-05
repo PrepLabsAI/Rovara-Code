@@ -29,6 +29,19 @@ export const PlanDecisionWireSchema = loose({
   recommended: z.string().nullish(),
 });
 
+/**
+ * The design of a Full task's design document (G1204-186): what a person reviews at the design step, beside the claims (which stay, as before). Every member is optional: a design written before this member has none of it.
+ * `changes[].area` is a repository-relative path or a plain name for an area; `covers[].requirementId` is the number of a requirement claim, never a copy of its words.
+ */
+export const PlanDesignWireSchema = loose({
+  approach: z.string().nullish(),
+  changes: z.array(loose({ area: z.string().nullish(), change: z.string().nullish(), why: z.string().nullish() })).nullish(),
+  interfaces: z.array(loose({ what: z.string().nullish(), change: z.string().nullish() })).nullish(),
+  alternatives: z.array(loose({ option: z.string().nullish(), whyNot: z.string().nullish() })).nullish(),
+  risks: z.array(loose({ risk: z.string().nullish(), mitigation: z.string().nullish() })).nullish(),
+  covers: z.array(loose({ requirementId: z.string().nullish(), how: z.string().nullish() })).nullish(),
+});
+
 /** The plan document, whole, as `GET .../plan` and the spec read serve it. Model text: a client shows it as text. */
 export const PlanDocumentWireSchema = loose({
   schemaVersion: z.number().nullish(),
@@ -47,4 +60,6 @@ export const PlanDocumentWireSchema = loose({
   noChangeNeeded: z.unknown().nullish(),
   scenarioProves: z.record(z.string(), z.array(z.string())).nullish(),
   setupChanges: z.unknown().nullish(),
+  /** A design document only (and not one written before this member). */
+  design: PlanDesignWireSchema.nullish(),
 });
