@@ -380,10 +380,14 @@ async function presserAccountsOf(people: MergePeople, orgId: OrgId, personId: st
 const presserOf = (accounts: readonly string[] | undefined): ReadinessInput["presser"] =>
   accounts === undefined || accounts.length === 0 ? { hostUserId: undefined } : { hostUserId: accounts[0], otherHostUserIds: accounts.slice(1) };
 
-/** The change proof's hold on a draft head, read only where it can be the reason (a draft whose checks are done): the words of a held draft say so. A read that fails says nothing (the general words stand). */
-export async function proofHoldOf(deps: Pick<MergeDependencies, "store">, task: { taskId: string; orgId: OrgId }, item: MergeTrackingItem): Promise<ProofHoldFacts | undefined> {
-  if (item.state !== "open" || !item.draft || (item.ci !== "passing" && item.ci !== "none")) return undefined;
-  const found = await readProofHold(deps.store, task, item).catch(() => undefined);
+/**
+ * The change proof's hold on an open draft's head, whatever its checks say now (a hold judged on this head stands while checks re-run on it, and "Mark ready for review" must not release it): the words of a held draft say
+ * so where it is the reason. A read that fails says nothing (the general words stand), except with `failClosed`.
+ */
+export async function proofHoldOf(deps: Pick<MergeDependencies, "store">, task: { taskId: string; orgId: OrgId }, item: MergeTrackingItem, options: { failClosed?: boolean } = {}): Promise<ProofHoldFacts | undefined> {
+  if (item.state !== "open" || !item.draft) return undefined;
+  // `failClosed`: the "Mark ready for review" offer, where a hold that could not be read must not read as no hold (the read's error goes up and nothing is offered).
+  const found = options.failClosed === true ? await readProofHold(deps.store, task, item) : await readProofHold(deps.store, task, item).catch(() => undefined);
   return found === undefined ? undefined : { holds: found.record.holds, overridden: found.override !== undefined, reasons: found.record.reasons };
 }
 

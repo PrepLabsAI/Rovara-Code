@@ -75,6 +75,6 @@ describe("one rule counts requirements, and each has its own words (G1204-177)",
   it("the folded rows say 'requirement' for the requirement and 'criteria' for the rest, never one count of every row", () => {
     const lines = proofSection(workflowWith(CHECKS), { plan: PLAN, planOnly: true }, undefined, readme)!(3).join("\n");
     expect(lines).not.toContain("6 more requirements");
-    if (lines.includes("proven or passed")) expect(lines).toMatch(/1 more requirement and \d criteria under them proven or passed|\d more criteria proven or passed/u);
+    if (lines.includes("proven or passed")) expect(lines).toMatch(/1 more requirement and \d criteria under it proven or passed|\d more criteria proven or passed/u);
   });
 });

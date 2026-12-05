@@ -42,7 +42,7 @@ describe("why a pull request is a draft (draftStateOf)", () => {
   });
 });
 
-async function hosted(options: { draft?: boolean; ci?: "pending" | "none" | "failing" | "passing"; checksEverSeen?: boolean; grant?: "project_admin" } = {}) {
+async function hosted(options: { draft?: boolean; ci?: "pending" | "none" | "failing" | "passing"; checksEverSeen?: boolean; grant?: "administrator" } = {}) {
   const fakes: FakeCodeHost[] = [];
   const world: MergeWorld = await mergeWorld({ allowSelfApproval: true, codeHost: (model: FakeHostModel) => { const fake = new FakeCodeHost(model); fakes.push(fake); return Object.create(fake, { kind: { value: "github" } }) as CodeHost; } });
   const pr = world.prs[0]!;
@@ -151,7 +151,7 @@ describe("who may press, which tasks, and what never happens (pre-review of G120
   it("a company admin and a project admin may press, like a merge decision; an ordinary member who is not the owner may not", async () => {
     const admin = await hosted();
     expect((await admin.ready({ person: STRANGER, role: "admin" })).status).toBe(200);
-    const projectAdmin = await hosted({ grant: "project_admin" });
+    const projectAdmin = await hosted({ grant: "administrator" });
     const pressed = await projectAdmin.ready({ person: STRANGER });
     expect(pressed.status).toBe(200);
     expect(projectAdmin.audited).toHaveLength(1);
@@ -216,6 +216,36 @@ describe("a draft held for the change proof is not released by this press", () =
     const answer = await h.ready();
     expect(answer.status).toBe(409);
     expect(JSON.stringify(answer.body)).toContain("Mark ready anyway");
+    expect(h.draftOf()).toBe(true);
+    expect(h.audited).toEqual([]);
+  });
+});
+
+describe("a proof hold is never released by this press, whatever else holds the draft (Opus review of #1884)", () => {
+  const held = { reasons: ["no_check_failed_before"] as never, holds: true, overridden: false };
+  it("a hold of autonomy, a GitHub refusal, re-running or unreadable checks on the held head: the press is not offered, and the reason's own words stay", () => {
+    for (const item of [{ ...open, readyHold: { reason: "autonomy_suggest" } as never }, { ...open, ci: "pending" as const, checksEverSeen: true }, { ...open, ci: "unreadable" as const }, { ...open, ci: "required_missing" as const }]) {
+      const state = draftStateOf(item, held)!;
+      expect(state.code).not.toBe("proof_held");
+      expect(state.markReady).toMatchObject({ offered: false });
+      expect(JSON.stringify(state.markReady)).toContain("Mark ready anyway");
+    }
+    // Overridden for this head: the press is offered again.
+    expect(draftStateOf({ ...open, readyHold: { reason: "autonomy_suggest" } as never }, { ...held, overridden: true })).toMatchObject({ markReady: { offered: true } });
+  });
+  it("the route reads the hold while checks re-run on the held head, and refuses the press", async () => {
+    const h = await hosted({ ci: "pending", checksEverSeen: true });
+    await h.world.store.put({ item: { ...proofHoldKey(TASK_ID, h.pr.repositoryId, h.pr.number), entityType: "PROOF_HOLD", orgId: ORG, taskId: TASK_ID, repositoryId: h.pr.repositoryId, number: h.pr.number, headSha: h.pr.head, mode: "hold", holds: true, warns: false, relaxed: false, reasons: ["no_check_failed_before"], provenCount: 0, decidedAt: "2026-11-09T00:00:00.000Z" } });
+    expect((await h.call("GET")).body["draft"]).toEqual([expect.objectContaining({ code: "checks_running", canMarkReady: false })]);
+    expect((await h.ready()).status).toBe(409);
+    expect(h.draftOf()).toBe(true);
+    expect(h.audited).toEqual([]);
+  });
+  it("a proof hold that cannot be read offers nothing (fail closed)", async () => {
+    const h = await hosted({ ci: "passing" });
+    const get = h.world.store.get.bind(h.world.store);
+    h.world.store.get = (async (key: { pk: string; sk: string }) => { if (key.sk.startsWith("PROOF_HOLD#")) throw new Error("store down"); return get(key); });
+    expect((await h.ready()).status).toBe(409);
     expect(h.draftOf()).toBe(true);
     expect(h.audited).toEqual([]);
   });

@@ -363,7 +363,7 @@ async function draftLinesOf(input: HostedMergeInput, deps: MergeDependencies, re
     const lines: DraftLine[] = [];
     for (const item of (await readMergeTracking(deps.store, task.taskId, input.companyId)).slice(0, MAX_PULL_REQUESTS)) {
       if (item.state !== "open" || !item.draft) continue;
-      const state = draftStateOf(item, await proofHoldOf(deps, { taskId: task.taskId, orgId: input.companyId }, item));
+      const state = draftStateOf(item, await proofHoldOf(deps, { taskId: task.taskId, orgId: input.companyId }, item, { failClosed: true }));
       if (state !== undefined) lines.push(draftLineOf(item, state, mayPress, gate));
     }
     return lines;

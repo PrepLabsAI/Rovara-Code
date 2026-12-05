@@ -106,7 +106,7 @@ function foldedWords(folded: ReadonlyArray<{ claimId: string }>, criteria: Reado
   const under = folded.filter((row) => criteria.has(row.claimId)).length;
   const requirements = folded.length - under;
   if (requirements === 0) return `${under} ${under === 1 ? "more criterion" : "more criteria"}`;
-  return `${plural(requirements, "more requirement")}${under === 0 ? "" : ` and ${under} ${under === 1 ? "criterion" : "criteria"} under them`}`;
+  return `${plural(requirements, "more requirement")}${under === 0 ? "" : ` and ${under} ${under === 1 ? "criterion" : "criteria"} under ${requirements === 1 ? "it" : "them"}`}`;
 }
 
 function evidenceCell(row: ProofRow, level: number): string {

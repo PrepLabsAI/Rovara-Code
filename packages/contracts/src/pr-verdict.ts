@@ -298,6 +298,9 @@ export function checkedNotProvenRowWords(reason?: keyof typeof NOT_PROVEN_WORDS)
   return `${CHECKED_NOT_PROVEN_WORDS}: ${reason === undefined ? CHECK_CANNOT_PROVE_WORDS : NOT_PROVEN_WORDS[reason]}`;
 }
 
+/** The heading's words before G1204-173. No longer said; kept so the contract only grows (an older reader may still import it). */
+export const CHECKS_RAN_NOT_PROVEN_WORDS = "Rovara's checks ran, but not every requirement is proven";
+
 /**
  * G1204-173: the heading's words when the checks passed but not every requirement is proven. The proof is in the headline, with the same count the "Proven" line gives (`provenRequirementCount`), so a reader never sees
  * "checks passed" above "Proven 0 of 14" with nothing to tell the two apart: "Rovara's checks passed · 0 of 2 requirements proven".

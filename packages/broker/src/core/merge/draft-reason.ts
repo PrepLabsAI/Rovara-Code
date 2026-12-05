@@ -33,6 +33,13 @@ type DraftFacts = Pick<MergeTrackingItem, "state" | "draft" | "ci" | "checksEver
 
 /** Why this pull request is a draft, from what tracking stored. Undefined for a pull request that is not an open draft. A proof hold for this head, when the caller read one, comes before the general words. */
 export function draftStateOf(item: DraftFacts, proof?: ProofHoldFacts): DraftState | undefined {
+  const state = reasonOf(item, proof);
+  // A head the change proof holds (and no one overrode) is released only by "Mark ready anyway", whatever else is also true of it (a hold of autonomy, checks re-running on the same head): this press never stands in for it.
+  if (state === undefined || state.code === "proof_held" || proof === undefined || !proof.holds || proof.overridden) return state;
+  return { ...state, markReady: { offered: false, why: PROOF_HELD } };
+}
+
+function reasonOf(item: DraftFacts, proof: ProofHoldFacts | undefined): DraftState | undefined {
   if (item.state !== "open" || !item.draft) return undefined;
   if (item.readyHold !== undefined) return { code: "held", words: M.readyHeld(item.readyHold), markReady: item.readyHold.reason === "mark_ready_refused" ? { offered: false, why: GITHUB_REFUSED } : OFFERED };
   if (item.ci === "failing") return { code: "checks_failing", words: M.draftChecksFailing, markReady: { offered: false, why: NOT_WHILE_FAILING } };
