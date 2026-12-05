@@ -162,10 +162,12 @@ describe("a README text change can be proven (the beta task's shape)", () => {
     expect(executes.flow?.tier).toMatchObject({ level: "risky", source: "diff" });
     expect(isContentOnlyChange(executes, readme)).toBe(false);
     expect(proofLine(bodyOf(executes, README_PLAN, readme))).toContain("0 of 1 requirements proven.");
-    // A command in a fence is an install or link change: the rule #1870 wrote for it (documents and install_link) is kept as it is, whatever it decides.
+    // A command in a fence is a document that names a command: Rovara never runs the document, so with the host's list saying every file is a document it is documents only (owner decision); the tier alone is not enough.
     const command = flowAfterBuild(hostFile("README.md", fence("pip install thing")));
     expect(command.tier!.kinds).toContain("install_link");
-    expect(isContentOnlyChange({ flow: command }, readme)).toBe(command.tier!.level !== "risky" && command.tier!.kinds.every((kind) => kind === "docs" || kind === "install_link"));
+    expect(isContentOnlyChange({ flow: command }, readme)).toBe(true);
+    expect(isContentOnlyChange({ flow: command })).toBe(false);
+    expect(isContentOnlyChange({ flow: command }, { files: [...readme.files, { repository: "sample", path: "setup.py", added: 1, removed: 0 }], complete: true })).toBe(false);
   });
 });
 
@@ -255,11 +257,16 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
     expect(requirementRows(body)).toHaveLength(8);
   });
 
-  it("a document that puts the commands in a code fence is off the documents route (#1870's rule, kept): nothing is proven by reading it", () => {
+  it("a document that puts the commands in a code fence is still a document: reading proves what it says (owner decision), because Rovara never runs the document", () => {
     const fenced = recordTier(undefined, diffTier(hostFile("CONTRIBUTING.md", FENCED, { status: "added", patch: `@@ -0,0 +1,${FENCED.length} @@\n${FENCED.map((line) => `+${line}`).join("\n")}` }), hostFile("README.md", ["", LINK]))).flow;
-    expect(fenced.tier!.reasons.map((reason) => reason.code)).toContain("docs_not_plain");
-    const body = bodyOf(workflowWith(checks, fenced), { ...PLAN, checks: { proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } } }, files);
-    expect(proofLine(body)).toContain("0 of 4 requirements proven.");
+    expect(fenced.tier!.reasons.map((reason) => reason.code)).toEqual(["docs_not_plain"]);
+    const plan = { ...PLAN, checks: { proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } } };
+    expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, files))).toBe("**Proven** 4 of 4 requirements proven.");
+    // The host's list must say every file is a document, and it must be known: without it the tier alone never proves.
+    expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, undefined))).toContain("0 of 4 requirements proven.");
+    const withScript = { files: [...files.files, { repository: "sample", path: "scripts/setup.sh", added: 1, removed: 0 }], complete: true };
+    expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, withScript))).toContain("0 of 4 requirements proven.");
+    expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, { ...files, complete: false }))).toContain("0 of 4 requirements proven.");
   });
 
   it("keeps the strict rule for behaviour: a criterion about behaviour never borrows its parent's pass, and a forecast tier proves nothing", () => {

@@ -80,6 +80,8 @@ export interface ChangedFileEntry {
   fixtureChanged?: true | undefined;
   /** L4-SC (DEC 254z c): the file is a mock source (an OpenAPI or Swagger description a Rovara-made fake is built from) that the approved plan did not name. Set by the broker from the plan and the project's fakes, never from the diff or the worker. */
   mockUnplanned?: true | undefined;
+  /** A document the change adds fenced shell commands to: the commands (one each, at most 40). Read from the host's patch; the description says which of them the project already runs. */
+  documentedCommands?: string[] | undefined;
   /** The diff changes a route declaration or response model, or a schema, serializer, OpenAPI or protobuf file: the public API or the shape of a response may be different for existing callers. */
   apiShapeChanged?: true | undefined;
 }
