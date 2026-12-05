@@ -231,14 +231,24 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
 ].join(",");
 // The list itself is in the shared client package (the settings screens read it too); re-exported for the gateway's importers.
 export { ROVARA_AI_US_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
-export const ROVARA_AI_MODELS_MAX = 24;
+/**
+ * The most Rovara AI allow-list pairs one install may name in GATEWAY_ROVARA_AI_MODELS (the seed list; models the live catalog offers are not counted, they are bounded by the offered
+ * answer's own limit). It began as 20 (DEC 240, a hand-set bound; nothing measured it) and became 24 as models were added. What the number really bounded was never the count:
+ *   - the IAM grant, which listed every profile and model ARN (three Regions each) and so grew with each model toward the role policy's size limit. The grant is a pattern per allowed
+ *     provider now (infra/lib/model-gateway.ts), so a model costs it nothing;
+ *   - the environment variable's size in the task definition (one pair is about 70 bytes; 64 pairs are under 5 KB of ECS's 64 KB task definition);
+ *   - the offered-models answer, which names at most OFFERED_MODELS_MAX (64) per source (a name past it would be listed in the allow-list and never offered).
+ * So the default is OFFERED_MODELS_MAX, and an install may raise it with GATEWAY_ROVARA_AI_MODELS_MAX up to OFFERED_LIST_MAX (the most one company's whole list holds, 512).
+ */
+export const ROVARA_AI_MODELS_MAX = 64;
+export const ROVARA_AI_MODELS_MAX_CEILING = 512;
 export const ROVARA_AI_EXEMPT_MAX = 10;
 
 /**
  * Default Bedrock model allow-list for standalone (self-hosted) installs (`GATEWAY_ROVARA_AI_MODELS=on`),
  * built for the gateway's own AWS Region geography (`us`, `eu`, `apac`, `ca`, `us-gov`).
  */
-export function standaloneBedrockModels(region: string): Map<string, string> {
+export function standaloneBedrockModels(region: string, max: number = ROVARA_AI_MODELS_MAX): Map<string, string> {
   const geographies = geographiesOf(region);
   const geo = geographies[0];
   const models = new Map<string, string>();
@@ -256,7 +266,7 @@ export function standaloneBedrockModels(region: string): Map<string, string> {
     if (name === undefined || id === undefined) continue;
     const prefix = id.split(".").length > 2 && /^(?:us|eu|apac|jp|au|ca)\./u.test(id) ? id.slice(0, id.indexOf(".")) : undefined;
     if (prefix === undefined || geographies.includes(prefix)) {
-      if (models.size < ROVARA_AI_MODELS_MAX) models.set(name, id);
+      if (models.size < max) models.set(name, id);
     }
   }
   return models;
@@ -268,11 +278,11 @@ export function standaloneBedrockModels(region: string): Map<string, string> {
  * geography (DEC 243: `us.` from a US Region). A plain model id, a `global.` profile or another geography's is refused. Throws on
  * anything else.
  */
-export function parseRovaraAiModels(value: string, region: string): Map<string, string> {
+export function parseRovaraAiModels(value: string, region: string, max: number = ROVARA_AI_MODELS_MAX): Map<string, string> {
   const models = new Map<string, string>();
   const geographies = geographiesOf(region);
   const pairs = value.split(",");
-  if (value.trim() === "" || pairs.length > ROVARA_AI_MODELS_MAX) throw new Error("invalid rovara ai models");
+  if (value.trim() === "" || pairs.length > max) throw new Error("invalid rovara ai models");
   for (const pair of pairs) {
     const [name, id, extra] = pair.trim().split("=");
     if (name === undefined || id === undefined || extra !== undefined || models.has(name)) throw new Error("invalid rovara ai models");

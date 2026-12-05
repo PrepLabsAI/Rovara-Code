@@ -1,4 +1,5 @@
 // Signed company price read. No reservation or provider invocation; sealed endpoint metadata is projected privately.
+import type { CatalogLive } from "./model-catalog-view.js";
 import { openRouterAdmittedPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
@@ -24,6 +25,7 @@ export const RATE_QUOTE_TOKEN_KIND: SignedTokenKind<Claims> = {
     return c as unknown as Claims;
   },
 };
+const keyServed = (options: Pick<RateQuoteOptions, "catalog">, source: "openai" | "anthropic", seeds: readonly string[], model: string): boolean => options.catalog?.keyModelServed(source, seeds, model) ?? seeds.includes(model);
 export interface RateQuoteOptions extends AgentSourcePorts {
   /** OpenRouter's live model list (openrouter-policy.ts). Absent: no OpenRouter model is quoted. */
   openRouter?: OpenRouterRows;
@@ -31,6 +33,8 @@ export interface RateQuoteOptions extends AgentSourcePorts {
   prices: SnapshotPriceSource;
   region: string;
   disabled?: ReadonlySet<string>;
+  /** The live model catalog (model-catalog-view.ts): the own-key sources' offered models beyond their seeds. Absent: the seeds only. */
+  catalog?: Pick<CatalogLive, "keyModelServed">;
   now?: () => number;
   switchedOn: ReadonlySet<string>;
   /** The company's own Bedrock connection (a chosen `bedrock_byo` is quoted from it; never a default, DEC 254zzz525). */
@@ -88,7 +92,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         if (!options.offeredProviders.has(provider)) continue;
         if (provider === "openrouter" && openRouterAdmittedPolicy(options.openRouter, model) === undefined) continue;
         // With a fallback, admission tests whether this source serves this model before moving on.
-        if (order.length > 1 && (provider === "anthropic" ? !ANTHROPIC_KEY_AGENT_MODELS.includes(model) : provider === "openai" ? !OPENAI_KEY_AGENT_MODELS.includes(model) : !model.includes("/"))) continue;
+        if (order.length > 1 && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", OPENAI_KEY_AGENT_MODELS, model) : !model.includes("/"))) continue;
         if (!await options.keys.connected(claims.iss, claims.cid, provider)) continue;
         const identity = await options.keys.identityFor?.(claims.iss, claims.cid, provider);
         if (identity === undefined || !identity.sourceId || !identity.versionId) return unavailable;

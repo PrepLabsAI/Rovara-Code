@@ -40,6 +40,7 @@ import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECON
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
 import { cutCallMicros, errorHeadReleasesHold, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
+import type { CatalogLive } from "./model-catalog-view.js";
 import type { EstimatedSettlement } from "./meter.js";
 import type { TokenUsage } from "./usage.js";
 import { UsageCollector } from "./usage.js";
@@ -71,6 +72,8 @@ export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code 
 const PAYER = /^[a-z0-9_]{1,32}$/u;
 export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
+  /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
+  catalog?: Pick<CatalogLive, "keyModelServed">;
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
   rovaraAiSetting?: { enabled(): Promise<boolean> };
   /** OpenRouter's live model list (openrouter-policy.ts): what an OpenRouter-key call is priced, held and admitted from. Absent: no OpenRouter model is served. */
@@ -313,6 +316,8 @@ export const BYO_BEDROCK_MODEL_NOT_ENABLED: RouteRefusal = Object.freeze({ ok: f
 export const byoBedrockQuota = (region: string): RouteRefusal => Object.freeze({ ok: false as const, status: 429, code: "rate_limit_error", message: `Your AWS account has no Bedrock room for this model in ${region}: its quota is used up or set to 0. Choose another model, or ask AWS to raise the quota (Service Quotas).` });
 /** DEC 240: the company chose Rovara's AI, and this gateway does not offer it. Nothing held or sent; no fallback to its key. */
 export const ROVARA_AI_OFF: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: Rovara's AI is not available on this install." });
+/** Whether an own-key source serves this model: a seed, or (with the live catalog) a model the catalog offers; an operator's hide wins over both. */
+const keyModelServed = (deps: Pick<GatewayDependencies, "catalog">, source: "openai" | "anthropic", seeds: readonly string[], model: string): boolean => deps.catalog?.keyModelServed(source, seeds, model) ?? seeds.includes(model);
 /** The agent route: Anthropic Messages, the R3a behaviour exactly; on the company's own key when `agentKeys` is set (DEC 236). */
 export function agentRoute(deps: GatewayDependencies): GatewayRoute {
   return deps.agentKeys !== undefined ? companyKeyAgentRoute(deps, deps.agentKeys) : installKeyAgentRoute(deps);
@@ -433,7 +438,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       let connected: Connection | undefined;
       try { connected = await connect(claims, provider, signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
       catch { return hard(AGENT_UNAVAILABLE); }
-      if (!serves(checkModel, claims, (m) => provider === "openai" ? OPENAI_KEY_AGENT_MODELS.includes(m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
+      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", OPENAI_KEY_AGENT_MODELS, m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
       const saved = connected;
       return { admit() { bind(saved); chat = { provider, ai }; } };
     }
@@ -453,7 +458,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     let connected: Connection | undefined;
     try { connected = await connect(claims, "anthropic", signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
     catch { return hard(AGENT_UNAVAILABLE); }
-    if (!serves(checkModel, claims, (m) => ANTHROPIC_KEY_AGENT_MODELS.includes(m))) return soft(AGENT_MODEL_NOT_SERVED);
+    if (!serves(checkModel, claims, (m) => keyModelServed(deps, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, m))) return soft(AGENT_MODEL_NOT_SERVED);
     const saved = connected;
     return { admit() { bind(saved); } };
   }

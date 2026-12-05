@@ -1,0 +1,94 @@
+// Discovery: what each provider's own list API shows, as catalog candidates. Pure over the parsed answers (the calls themselves are model-catalog-ports.ts); it spends nothing.
+//
+//   Bedrock   ListFoundationModels (text out, streaming, ACTIVE) + ListInferenceProfiles (SYSTEM_DEFINED, ACTIVE), for the gateway's own Region and its geography (`us.` from a US Region).
+//             Only the providers Rovara AI's IAM names (ROVARA_AI_ALLOWED_PROVIDERS): the same list the CDK pattern grants, so a discovered id can always be called.
+//   OpenAI    GET /v1/models, kept to the families the agent route calls on Chat Completions (`gpt-N...`, `oN...`), no snapshots, no audio, image, search, codex or embedding models.
+//   Anthropic GET /v1/models (paged), `claude-*`.
+import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
+import { BEDROCK_CONVERSE_ID } from "./bedrock-converse.js";
+import { geographiesOf } from "./bedrock-byo.js";
+import { parseRovaraAiModels } from "./agent-ai.js";
+import { record } from "./model-gateway-token.js";
+import type { DiscoveredModel } from "./model-catalog.js";
+
+/**
+ * The Bedrock providers (the id's vendor word) Rovara AI may call. infra/lib/model-gateway.ts repeats this list as its IAM patterns (a contract test holds the two equal): a
+ * provider added here needs a deploy that grants it, and one named only in the CDK is never discovered. `anthropic` is reached through `us.` profiles only (DEC 243).
+ */
+export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(["amazon", "anthropic", "deepseek", "minimax", "mistral", "moonshot", "moonshotai", "openai", "qwen", "zai"]);
+
+const BEDROCK_MODEL_ID = /^([a-z][a-z0-9-]{1,30})\.([a-z0-9][a-z0-9.-]{0,100}(?::\d{1,2})?)$/u;
+const AGENT_CLAUDE_NAME = /^claude-[a-z0-9-]{1,80}$/u;
+/** A Claude profile's agent name: the id without its vendor word, its `-v1:0` suffix and its date (`anthropic.claude-haiku-4-5-20251001-v1:0` is `claude-haiku-4-5`). */
+export const bedrockClaudeName = (modelId: string): string => modelId.replace(/^anthropic\./u, "").replace(/-v\d+(?::\d+)?$/u, "").replace(/-\d{8}$/u, "");
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
+function listed(answer: unknown, key: string): Record<string, unknown>[] {
+  const rows = record(answer)?.[key];
+  return Array.isArray(rows) ? rows.map(record).filter((r): r is Record<string, unknown> => r !== undefined) : [];
+}
+/** One Bedrock summary the gateway could serve at all: text out only, streaming, active, an allowed provider and a plain id. */
+function bedrockCandidate(row: Record<string, unknown>): { modelId: string; provider: string; onDemand: boolean } | undefined {
+  const modelId = row.modelId;
+  const parts = typeof modelId === "string" ? BEDROCK_MODEL_ID.exec(modelId) : null;
+  if (parts === null || typeof modelId !== "string" || !ROVARA_AI_ALLOWED_PROVIDERS.includes(parts[1]!)) return undefined;
+  const out = strings(row.outputModalities);
+  if (out.length !== 1 || out[0] !== "TEXT" || row.responseStreamingSupported !== true || record(row.modelLifecycle)?.status !== "ACTIVE") return undefined;
+  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND") };
+}
+/** The Bedrock id and agent name to call a candidate by, or undefined when there is no way the gateway may (Claude only through a profile; others in-Region or through a profile). */
+function bedrockRoute(c: { modelId: string; provider: string; onDemand: boolean }, profiles: ReadonlySet<string>, geo: string): DiscoveredModel | undefined {
+  const profile = `${geo}.${c.modelId}`;
+  if (c.provider === "anthropic") {
+    const name = bedrockClaudeName(c.modelId);
+    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile } : undefined;
+  }
+  const id = c.onDemand ? c.modelId : profiles.has(profile) ? profile : undefined;
+  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id };
+}
+/** Whether the gateway's own allow-list parser takes the pair (the same check the seed list passes). */
+function parses(model: DiscoveredModel, region: string): boolean {
+  try { parseRovaraAiModels(`${model.name}=${model.id}`, region); return true; } catch { return false; }
+}
+
+/** Bedrock's models for this Region, as Rovara AI would call them. Sorted by id so a run is repeatable; one candidate per name. */
+export function discoverBedrock(modelsAnswer: unknown, profilesAnswer: unknown, region: string): DiscoveredModel[] {
+  const geo = geographiesOf(region)[0];
+  if (geo === undefined) return [];
+  const profiles = new Set(listed(profilesAnswer, "inferenceProfileSummaries").filter((p) => p.status === "ACTIVE" && p.type === "SYSTEM_DEFINED").map((p) => p.inferenceProfileId).filter((id): id is string => typeof id === "string"));
+  const found = new Map<string, DiscoveredModel>();
+  for (const row of listed(modelsAnswer, "modelSummaries")) {
+    const candidate = bedrockCandidate(row);
+    const route = candidate === undefined ? undefined : bedrockRoute(candidate, profiles, geo);
+    if (route !== undefined && parses(route, region) && !found.has(route.name)) found.set(route.name, route);
+  }
+  return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** The OpenAI families the agent route calls on Chat Completions. */
+const OPENAI_FAMILY = /^(?:gpt-\d|o\d)[A-Za-z0-9._-]{0,80}$/u;
+/** Not an agent model: audio, image, search, realtime, speech, embedding, moderation, computer-use, Responses-only codex and deep-research, a dated snapshot of an alias that is listed too. */
+const OPENAI_NOT_AGENT = /(?:audio|realtime|transcribe|tts|image|search|embed|moderation|computer-use|codex|deep-research|instruct|chat-latest|-\d{4}-\d{2}-\d{2}$|-\d{4}$)/u;
+export function discoverOpenAi(answer: unknown): DiscoveredModel[] {
+  const found = new Map<string, DiscoveredModel>();
+  for (const row of listed(answer, "data")) {
+    const id = row.id;
+    if (typeof id !== "string" || !OPENAI_FAMILY.test(id) || OPENAI_NOT_AGENT.test(id) || found.has(id)) continue;
+    found.set(id, { name: id, id, version: typeof row.created === "number" && Number.isSafeInteger(row.created) ? `${id}@${String(row.created)}` : id });
+  }
+  return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+const ANTHROPIC_ID = /^claude-[a-z0-9-]{1,80}$/u;
+export function discoverAnthropic(answer: unknown): DiscoveredModel[] {
+  const found = new Map<string, DiscoveredModel>();
+  for (const row of listed(answer, "data")) {
+    const id = row.id;
+    if (typeof id !== "string" || !ANTHROPIC_ID.test(id) || found.has(id)) continue;
+    found.set(id, { name: id, id, version: typeof row.created_at === "string" ? `${id}@${row.created_at}` : id });
+  }
+  return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+/** A discovered Anthropic id that is only the dated form of a name already offered (`claude-haiku-4-5-20251001` for `claude-haiku-4-5`) is the same model, not a new one. */
+export const withoutDatedTwins = (found: readonly DiscoveredModel[], seeds: ReadonlyMap<string, string>): DiscoveredModel[] =>
+  found.filter((m) => !seeds.has(m.name.replace(/-\d{8}$/u, "")) || seeds.has(m.name));
