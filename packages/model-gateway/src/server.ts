@@ -318,6 +318,18 @@ export const BYO_BEDROCK_MODEL_NOT_ENABLED: RouteRefusal = Object.freeze({ ok: f
 export const byoBedrockQuota = (region: string): RouteRefusal => Object.freeze({ ok: false as const, status: 429, code: "rate_limit_error", message: `Your AWS account has no Bedrock room for this model in ${region}: its quota is used up or set to 0. Choose another model, or ask AWS to raise the quota (Service Quotas).` });
 /** DEC 240: the company chose Rovara's AI, and this gateway does not offer it. Nothing held or sent; no fallback to its key. */
 export const ROVARA_AI_OFF: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: Rovara's AI is not available on this install." });
+/**
+ * Rovara's AI never runs a model on a guessed price, on every route that can reach it (agents, answers, learning), with or without a signed run price and whatever the live catalog last
+ * recorded: an operator-review row, or an estimate (no exact row, the cautious flat rate), is refused before any hold or send. The one estimate kept is the one a signed run price already
+ * covers: a sanity-held row whose token price is known (the dearer of two real prices), checked against the signed ceiling (run-price.ts). Answers and learning are refused earlier
+ * (`rovaraWhy`, a run price is required there); this is what stops an agent call with no run price (an older token) on a model whose price row is gone.
+ */
+export function rovaraUnpricedReason(route: Pick<GatewayRoute, "chargeSource">, claims: Pick<TaskClaims, "runPrice">, providerPrice: ResolvedPrice, price: ResolvedPrice): "price_operator_review" | "price_estimated" | undefined {
+  if (route.chargeSource?.source.kind !== "rovara_ai") return undefined;
+  if (providerPrice.operatorReview === true || price.operatorReview === true) return "price_operator_review";
+  const signedKnown = claims.runPrice !== undefined && price.knownTokenPrice === true && providerPrice.knownTokenPrice === true;
+  return (providerPrice.estimated || price.estimated) && !signedKnown ? "price_estimated" : undefined;
+}
 /** Whether an own-key source serves this model: a seed, or (with the live catalog) a model the catalog offers; an operator's hide wins over both. */
 const keyModelServed = (deps: Pick<GatewayDependencies, "catalog">, source: "openai" | "anthropic", seeds: readonly string[], model: string): boolean => deps.catalog?.keyModelServed(source, seeds, model) ?? seeds.includes(model);
 /** The agent route: Anthropic Messages, the R3a behaviour exactly; on the company's own key when `agentKeys` is set (DEC 236). */
@@ -1005,6 +1017,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const basisWhy: RunPriceRefusedReason | undefined = claims.runPrice === undefined ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : price.estimated && !price.knownTokenPrice && !unpricedOpenRouter ? "price_estimated" : basis === undefined ? "price_basis_missing" : basis.hash !== claims.runPrice.snapshotHash ? "snapshot_mismatch" : basis.version !== claims.runPrice.snapshotVersion ? "snapshot_version_mismatch" : undefined;
     const allowWhy = basisWhy ?? runPriceDenial(claims, route.provider, guarded.model, route.chargeSource, price, now(), deps.openRouter, unpricedOpenRouter);
     if (allowWhy !== undefined) { await priceRefused(allowWhy); return; }
+    const unpricedWhy = rovaraUnpricedReason(route, claims, providerPrice, price);
+    if (unpricedWhy !== undefined) { refusedReason = unpricedWhy; await respond(ROVARA_AI_MODEL_UNPRICED.status, ROVARA_AI_MODEL_UNPRICED.code, ROVARA_AI_MODEL_UNPRICED.message); return; }
     if (claims.runPrice !== undefined) {
       if (guarded.usesPromptCache) {
         // Check the base and every reachable band: derived/missing write rates are not evidence of a price.

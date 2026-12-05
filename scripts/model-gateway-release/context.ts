@@ -33,12 +33,18 @@ export function changeSetNameFor(exec8: string): string {
   return `rovara-pipeline-${exec8}`;
 }
 
+/**
+ * Rovara AI per environment: beta runs the live model catalog (`catalog`: the built-in lists, plus the price job listing Bedrock and probing newly priced models within its daily cap, infra/lib/model-gateway.ts);
+ * production keeps `on` (the built-in lists only, no catalog job) until the owner's production go moves it here. Production's release transition is disabled, so a merge deploys beta alone.
+ */
+export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catalog">> = Object.freeze({ beta: "catalog", production: "on" });
+
 export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string): Record<string, string> {
   return {
     rovaraModelGateway: env,
     agentxRegion: region,
     rovaraModelGatewayProductAi: "on",
-    rovaraModelGatewayRovaraAi: "on",
+    rovaraModelGatewayRovaraAi: MODEL_GATEWAY_ROVARA_AI[env],
     rovaraAiSourceKinds: gatewayAiSourceKinds(env),
     rovaraModelGatewayOfferedPrices: "on",
     rovaraCodeSha: codeSha,

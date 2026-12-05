@@ -9,6 +9,7 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MOD
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { ROVARA_AI_PROVIDER_ACCESS as PROCESS_ACCESS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
+import { MODEL_GATEWAY_ROVARA_AI, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
 import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
@@ -169,5 +170,31 @@ describe("per-provider IAM patterns grant only the way each provider is reached"
     expect(() => synthProps({ models: "us.qwen.m1-v1:0=us.qwen.m1-v1:0" })).toThrow(/ROVARA_AI_PROVIDER_ACCESS/u);
     expect(() => synthProps({ models: "amazon.nova-pro-v1:0=amazon.nova-pro-v1:0" })).toThrow(/ROVARA_AI_PROVIDER_ACCESS/u);
     expect(() => synthProps({ models: "us.amazon.nova-pro-v1:0=us.amazon.nova-pro-v1:0" })).not.toThrow();
+  });
+});
+
+// The release pipeline's own context: beta runs the catalog, production does not until the owner's production go (production's release transition is disabled, so a merge deploys beta alone).
+describe("the release pipeline turns the catalog on for beta only", () => {
+  const pipelineSynth = (env: "beta" | "production"): Synth => Template.fromStack(buildAgentXApp(modelGatewayCdkContext(env, "us-east-1", "a".repeat(40))).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+  it("beta's context is `catalog`, production's stays `on`", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI).toEqual({ beta: "catalog", production: "on" });
+    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
+    expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
+  });
+  it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
+    const beta = pipelineSynth("beta");
+    const production = pipelineSynth("production");
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara");
+    expect(statementsOf(beta, "PriceFetchTaskRole").map((s) => s.Sid)).toContain("CatalogListBedrock");
+    expect(Object.keys(beta.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.rovaraAiModels]).toBeUndefined();
+    expect(statementsOf(production, "PriceFetchTaskRole").flatMap(actions).filter((a) => a.startsWith("bedrock:") || a.startsWith("secretsmanager:"))).toEqual([]);
+    expect(Object.keys(production.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow"))).toEqual([]);
+    expect(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
+    expect(taskEnv(production, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]);
+    // No discovery key on either: the catalog runs for Rovara's own Bedrock only.
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBeUndefined();
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogAnthropicKeySecret]).toBeUndefined();
   });
 });

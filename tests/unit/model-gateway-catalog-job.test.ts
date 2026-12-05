@@ -129,3 +129,20 @@ describe("the probe cannot run in a loop", () => {
     expect(PROBE_DAILY_CAP_MICROS_DEFAULT).toBeLessThanOrEqual(2_000_000);
   });
 });
+
+describe("the probe never spends on a model without an exact price (Opus review)", () => {
+  it("an estimated or operator-review row is not a price: nothing probed, nothing offered", async () => {
+    for (const unexact of [{ ...row, estimated: true }, { ...row, operatorReview: true }]) {
+      const r = rig({ prices: () => unexact });
+      await runCatalogJob(r.config, r.ports);
+      expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(0);
+      expect(r.saved[0]!.models.filter((m) => m.origin === "discovered").every((m) => m.price === undefined && modelState(m, undefined) === "discovered")).toBe(true);
+    }
+  });
+  it("an operator's probe request for an unpriced model sends nothing", async () => {
+    const request = { id: "r1", at: T, kind: "probe", source: "rovara", name: "us.amazon.ergo-1.0", reason: "again", actor: "arn:aws:sts::111111111111:assumed-role/Op/me" } as unknown as CatalogRequest;
+    const r = rig({ prices: () => undefined, requests: [request] });
+    await runCatalogJob(r.config, r.ports);
+    expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(0);
+  });
+});
