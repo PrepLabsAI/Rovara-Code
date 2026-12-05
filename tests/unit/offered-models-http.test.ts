@@ -46,7 +46,7 @@ describe("a live OpenRouter list", () => {
   it("is read whole even at the schema's worst case (512 models with the longest names and ids, every fact, 64 reviewer models), and a body past the limit is refused", async () => {
     const name = (i: number) => `${"a".repeat(62)}/${String(i).padStart(3, "0")}${"b".repeat(59)}:${"c".repeat(31)}`;
     const long = "z".repeat(511);
-    const models = Array.from({ length: OFFERED_AGENT_MODELS_MAX }, (_, i) => ({ model: name(i), price: { inputUsdPerMillion: 9999.123456, outputUsdPerMillion: 9999.123456 }, identity: { provider: "openrouter", sourceId: `s${long}`, connectionRevision: `r${long}`, modelId: name(i) }, free: true, tested: true, limits: { contextWindow: 10_000_000, maxOutputTokens: 10_000_000 } }));
+    const models = Array.from({ length: OFFERED_AGENT_MODELS_MAX }, (_, i) => ({ model: name(i), displayName: "n".repeat(100), price: { inputUsdPerMillion: 9999.123456, outputUsdPerMillion: 9999.123456 }, identity: { provider: "openrouter", sourceId: `s${long}`, connectionRevision: `r${long}`, modelId: name(i) }, free: true, tested: true, limits: { contextWindow: 10_000_000, maxOutputTokens: 10_000_000 } }));
     const reviewerAccess = { companyId: "org_aaaaaaaaaaaaaaaaaaaa", companyLimitUsd: 999999.99, models: models.slice(0, REVIEWER_ACCESS_MODELS_MAX).map(({ model }) => ({ model, provider: "openrouter" })) };
     const worst = { version: 1, models, reviewerAccess };
     expect(OfferedAgentModelsSchema.safeParse(worst).success).toBe(true);

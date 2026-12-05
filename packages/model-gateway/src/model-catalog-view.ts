@@ -60,6 +60,10 @@ export class CatalogLive {
   #live(source: CatalogSource): CatalogModel[] {
     return (this.#snapshots[source]?.models ?? []).filter((m) => m.origin === "discovered" && modelOffered(m, this.hidden(source, m.name)));
   }
+  /** Whether any catalog has been read: a gateway whose table holds none (the catalog is not switched on for it) names no model, so its offered list stays exactly as an older reader takes it. */
+  loaded(): boolean { return Object.keys(this.#snapshots).length > 0; }
+  /** The display name the catalog holds for a model (its own record's, stored when the model was discovered), or undefined (a seed no list has named, a model the catalog does not know). */
+  displayName(source: CatalogSource, name: string): string | undefined { return this.#snapshots[source]?.models.find((m) => m.name === name)?.displayName; }
   /** Every catalog model of a source with its state, for the operator's list. */
   snapshot(source: CatalogSource): CatalogSnapshot | undefined { return this.#snapshots[source]; }
 

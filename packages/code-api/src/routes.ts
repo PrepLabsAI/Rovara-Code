@@ -514,6 +514,7 @@ export const ROUTES: readonly Route[] = [
   // Script tokens are long-lived credentials, and a person erase deletes a removed person's records: full access only (and a live owner or admin to make a token or erase).
   // #1175: the company's per-step agent model choice (core-host/agent-model-routes.ts): full access only, then the core reads the live role (any member reads,
   // an owner or admin changes). Without these rows the broker answered 404 before auth, and Cloud's "AI and spending" step could never finish.
+  // Code API 1.31: the answer (and the engine and learning model reads) also name `displayName` for every model, the name people read beside the id (optional, read tolerantly; the id stays the key).
   { method: "GET", path: "/v1/app/agent-models", requires: "full" },
   { method: "POST", path: "/v1/app/agent-models", requires: "full" },
   { method: "GET", path: "/v1/app/script-tokens", requires: "full" },

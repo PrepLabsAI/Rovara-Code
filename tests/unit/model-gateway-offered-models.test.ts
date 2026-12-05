@@ -587,3 +587,27 @@ describe("OpenRouter's live list is what an OpenRouter-key company is offered (O
 
   it("the gateway's size limit is Code's", () => { expect(OFFERED_BODY_MAX_BYTES).toBe(OFFERED_AGENT_MODELS_BODY_MAX_BYTES); });
 });
+
+// ---- Code API 1.31: each offered model also carries `displayName` (display only, sent only where the gateway's catalog is on) ---------------------------------------
+describe("display names on the offered list", () => {
+  it("with no name source (the catalog is off): the answer carries no displayName, exactly as before", async () => {
+    const out = await get(options().opts, cidA, mintService());
+    expect((out.body as { models: Array<Record<string, unknown>> }).models.some((m) => "displayName" in m)).toBe(false);
+  });
+  it("with a name source: every row carries displayName beside its unchanged id, the source is the one that serves it, and the answer is Code's contract", async () => {
+    const sources = new Set<string | undefined>();
+    const out = await get(options({ displayNameOf: (model, source) => { sources.add(source); return model === "zai.glm-5" ? "GLM 5 (own)" : undefined; } }).opts, cidA, mintService());
+    expect(out.status).toBe(200);
+    const models = (out.body as { models: Array<{ model: string; displayName?: string }> }).models;
+    expect(models.find((m) => m.model === "zai.glm-5")?.displayName).toBe("GLM 5 (own)");
+    expect(models.filter((m) => m.displayName === undefined).length).toBe(models.length - 1);
+    expect(names(out.body)).toEqual([...CLAUDE_OFFERED, ...BEDROCK_17]);
+    expect([...sources]).toEqual(["rovara"]);
+    expect(CodeListSchema.safeParse(out.body).success).toBe(true);
+  });
+  it("a name source that throws leaves the row as it was (never a refusal)", async () => {
+    const out = await get(options({ displayNameOf: () => { throw new Error("boom"); } }).opts, cidA, mintService());
+    expect(out.status).toBe(200);
+    expect(CodeListSchema.safeParse(out.body).success).toBe(true);
+  });
+});

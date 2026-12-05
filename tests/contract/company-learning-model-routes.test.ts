@@ -47,9 +47,17 @@ function world(options: { lists?: Record<string, string[] | "fail" | "malformed"
   return { h, as, call, offered, logs, audits, settingOf };
 }
 
-const viewOf = (body: Answer) => { const { requestId: _r, ...rest } = body; void _r; return CompanyLearningModelViewSchema.parse(rest); };
+const fullViewOf = (body: Answer) => { const { requestId: _r, ...rest } = body; void _r; return CompanyLearningModelViewSchema.parse(rest); };
+/** The view without its `displayNames` (the names are held by their own tests below, so each exact-shape check still says what the ids are). */
+const viewOf = (body: Answer) => { const { displayNames: _names, ...rest } = fullViewOf(body); void _names; return rest; };
 
 describe("GET /v1/dev/company/learning-model", () => {
+  it("names every id of the view in displayNames (the id stays the key)", async () => {
+    const view = fullViewOf((await world({ lists: { [A]: ["zai.glm-5", SONNET, HAIKU] } }).call("GET")).body);
+    expect(view.displayNames).toEqual({ [HAIKU]: "Claude Haiku 5.5", [SONNET]: "Claude Sonnet 5.5" });
+    for (const id of [view.model, view.preselect, ...view.offered]) expect(view.displayNames![id!], String(id)).toBeTruthy();
+  });
+
 
   it("preselects the first offered Claude model when the default is not offered, and null when no Claude model is offered", async () => {
     expect(viewOf((await world({ lists: { [A]: ["zai.glm-5", SONNET] } }).call("GET")).body)).toEqual({ model: HAIKU, source: "install", offered: [SONNET], preselect: SONNET });
