@@ -1,0 +1,69 @@
+// The operator's CLI for the live model catalog (runbook: packages/model-gateway/src/model-catalog-operator.ts).
+//   npx tsx scripts/model-gateway-catalog.ts list
+//   npx tsx scripts/model-gateway-catalog.ts hide|unhide <rovara|openai|anthropic|openrouter> <model> --reason "<why>"
+//   npx tsx scripts/model-gateway-catalog.ts discover <rovara|openai|anthropic> --reason "<why>"
+//   npx tsx scripts/model-gateway-catalog.ts probe <rovara|openai|anthropic> <model> --reason "<why>"
+// Environment: GATEWAY_PRICES_TABLE (the gateway stack's prices table) and the operator's own AWS credentials (AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN).
+// It needs a terminal, shows what it will do and asks for the exact phrase before it writes. It never reads a secret and never calls a model provider.
+import { execFile } from "node:child_process";
+import { createInterface } from "node:readline/promises";
+import { promisify } from "node:util";
+import { credentialsFromEnvironment } from "../packages/model-gateway/src/aws.js";
+import { Dynamo } from "../packages/model-gateway/src/dynamo.js";
+import { CATALOG_SOURCES, isCatalogSource, isHideSource, type CatalogSnapshot } from "../packages/model-gateway/src/gateway-model-catalog.js";
+import { describeCatalog, runOperatorHide, runOperatorRequest, type OperatorPorts } from "../packages/model-gateway/src/model-catalog-operator.js";
+import { DynamoCatalogOperatorStore, DynamoCatalogStore } from "../packages/model-gateway/src/model-catalog-store.js";
+
+const run = promisify(execFile);
+const USAGE = "usage: model-gateway-catalog.ts list | hide|unhide <source> <model> --reason <why> | discover <source> --reason <why> | probe <source> <model> --reason <why>";
+
+function reasonOf(args: readonly string[]): string {
+  const at = args.indexOf("--reason");
+  const reason = at < 0 ? undefined : args[at + 1];
+  if (reason === undefined) throw new Error(`a reason is required (--reason "<why>")\n${USAGE}`);
+  return reason;
+}
+
+type Operator = OperatorPorts & { store: DynamoCatalogOperatorStore };
+
+async function listCatalogs(db: Dynamo, table: string, store: DynamoCatalogOperatorStore): Promise<void> {
+  const snapshots: CatalogSnapshot[] = [];
+  for (const s of CATALOG_SOURCES) { const loaded = await new DynamoCatalogStore(db, table, s).load(); if (loaded !== undefined) snapshots.push(loaded); }
+  console.table(describeCatalog(snapshots, await store.overlay()));
+}
+
+/** hide, unhide, discover or probe, through the same library the tests exercise. */
+async function changeCatalog(argv: readonly string[], ports: Operator): Promise<void> {
+  const [command, source, model] = argv;
+  if ((command === "hide" || command === "unhide") && isHideSource(source) && model !== undefined) {
+    console.log(await runOperatorHide({ source, name: model, hide: command === "hide", reason: reasonOf(argv) }, ports) ? "done" : "not changed");
+    return;
+  }
+  if ((command === "discover" || command === "probe") && isCatalogSource(source) && (command === "probe") === (model !== undefined)) {
+    const id = await runOperatorRequest({ kind: command, source, ...(model === undefined ? {} : { name: model }), reason: reasonOf(argv) }, ports);
+    console.log(id === undefined ? "not requested" : `requested (${id}); the next catalog run answers it, or start the price task by hand (the stack's CatalogRunNow outputs)`);
+    return;
+  }
+  throw new Error(USAGE);
+}
+
+async function main(argv: readonly string[]): Promise<void> {
+  const table = process.env.GATEWAY_PRICES_TABLE;
+  const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+  if (table === undefined || region === undefined) throw new Error("set GATEWAY_PRICES_TABLE and AWS_REGION");
+  const db = new Dynamo({ region, credentials: credentialsFromEnvironment(process.env) });
+  const store = new DynamoCatalogOperatorStore(db, table);
+  if (argv[0] === "list") return listCatalogs(db, table, store);
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    await changeCatalog(argv, {
+      store, interactive: process.stdin.isTTY === true,
+      // The caller's own identity as STS sees it, from the same credentials the table client uses.
+      identity: async () => (await run("aws", ["sts", "get-caller-identity", "--query", "Arn", "--output", "text"], { env: process.env })).stdout.trim(),
+      preview: (value) => { console.log(JSON.stringify(value, null, 2)); },
+      confirm: async (phrase) => (await rl.question(`Type exactly "${phrase}" to continue: `)) === phrase,
+    });
+  } finally { rl.close(); }
+}
+
+main(process.argv.slice(2)).catch((error: unknown) => { console.error(error instanceof Error ? error.message : "failed"); process.exitCode = 1; });

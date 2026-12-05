@@ -28,6 +28,7 @@ import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
 import { validPrice, type PriceSource } from "./price.js";
+import type { CatalogLive } from "./model-catalog-view.js";
 
 export const SERVICE_TOKEN_TYPE = "rovara-service+jwt";
 export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
@@ -105,10 +106,10 @@ export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-5"
 /**
  * What the agent route accepts for a company with this source, now. rovara: every name the gateway's allow-list calls (one name per
  * Bedrock id; a dated alias of the same profile is not a second model), minus the disabled ones. anthropic_key, or nothing saved:
- * Anthropic's models. bedrock_byo: see offeredByoModels. Never empty (a refusal), never more than OFFERED_MODELS_MAX, never a name the
- * contract's pattern rejects.
+ * Anthropic's models. bedrock_byo: see offeredByoModels. Never empty (a refusal), never more than `live.max` (OFFERED_MODELS_MAX unless the install sets
+ * GATEWAY_ROVARA_AI_MODELS_MAX), never a name the contract's pattern rejects. With the live catalog (`live.catalog`), the own-key sources also list the models the catalog offers (model-catalog-view.ts).
  */
-export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { models: ReadonlyMap<string, string> } | undefined, disabled: ReadonlySet<string>): OfferedModelsOutcome {
+export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { models: ReadonlyMap<string, string> } | undefined, disabled: ReadonlySet<string>, live: { catalog?: Pick<CatalogLive, "keyModelNames">; max?: number } = {}): OfferedModelsOutcome {
   let names: string[];
   // bedrock_byo is answered from the company's own connection (offeredByoModels), never here.
   if (source === "bedrock_byo") return OFFERED_BYO_OFF;
@@ -117,16 +118,9 @@ export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { mo
   if (source === "custom_endpoint") return OFFERED_CHAT_OFF;
   if (source === "rovara") {
     if (rovara === undefined) return OFFERED_ROVARA_OFF;
-    const seen = new Set<string>();
-    names = [];
-    for (const [name, id] of rovara.models) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (!disabled.has(name)) names.push(name);
-    }
-  } else if (source === "openai_key") names = [...OPENAI_KEY_AGENT_MODELS];
-  else names = [...ANTHROPIC_KEY_AGENT_MODELS];
-  names = names.filter((name) => OFFERED_MODEL_NAME.test(name)).slice(0, OFFERED_MODELS_MAX);
+    names = rovaraNames(rovara.models, disabled);
+  } else names = keyNames(source === "openai_key" ? "openai" : "anthropic", live.catalog);
+  names = names.filter((name) => OFFERED_MODEL_NAME.test(name)).slice(0, live.max ?? OFFERED_MODELS_MAX);
   return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names };
 }
 
@@ -213,6 +207,10 @@ export interface OfferedModelsHandlerOptions {
   /** The company key source the agent route reads (needed for the default above; without it no company is defaulted). */
   keys?: Pick<LearningKeySource, "connected" | "bedrockConnected"> & { identityFor?(iss: string, cid: string, provider: "openrouter"): Promise<{ sourceId: string; versionId: string } | undefined> };
   disabled: ReadonlySet<string>;
+  /** The live catalog (model-catalog-view.ts): the own-key sources' offered models beyond their seeds. Absent: the seeds only, as before. */
+  catalog?: Pick<CatalogLive, "keyModelNames">;
+  /** The most names one source offers (default OFFERED_MODELS_MAX); the install's GATEWAY_ROVARA_AI_MODELS_MAX. */
+  maxNames?: number;
   /** The company's own Bedrock (DEC 238), when this gateway has it built (as the agent route's `agentAi.byo`). Absent: bedrock_byo is refused. */
   byo?: Pick<ByoBedrock, "connection">;
   /** DEC 254t: the switched-on kinds (as the agent route's `agentAi.switchedOn`). Absent: none. */
@@ -263,6 +261,26 @@ function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly Offer
   while (kept.length > 1 && Buffer.byteLength(JSON.stringify(encode(kept))) > limit) kept = kept.slice(0, Math.max(1, kept.length - Math.max(1, Math.ceil(kept.length / 20))));
   if (kept.length < models.length) { try { options.log?.({ event: "offered_models_trimmed", dropped: models.length - kept.length }); } catch { /* A log never changes the answer. */ } }
   return encode(kept);
+}
+/** Rovara AI's names in list order: one per Bedrock id (the first name wins), none the deploy or an operator holds back. */
+function rovaraNames(models: ReadonlyMap<string, string>, disabled: ReadonlySet<string>): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const [name, id] of models) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (!disabled.has(name)) names.push(name);
+  }
+  return names;
+}
+/** An own-key source's names: its seeds, and with the live catalog the models it offers beyond them (minus the operator's hides). */
+function keyNames(source: "openai" | "anthropic", catalog: Pick<CatalogLive, "keyModelNames"> | undefined): string[] {
+  const seeds = source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS;
+  return catalog === undefined ? [...seeds] : catalog.keyModelNames(source, seeds);
+}
+/** The live-catalog options of the handler, as `offeredModelsFor` takes them. */
+function liveOptions(options: OfferedModelsHandlerOptions): { catalog?: Pick<CatalogLive, "keyModelNames">; max?: number } {
+  return { ...(options.catalog === undefined ? {} : { catalog: options.catalog }), ...(options.maxNames === undefined ? {} : { max: options.maxNames }) };
 }
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
 export async function answerOfferedModels(options: OfferedModelsHandlerOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
@@ -370,7 +388,7 @@ async function offeredForSource(options: OfferedModelsHandlerOptions, source: Ag
     return models.length === 0 ? OFFERED_EMPTY : { ok: true, models };
   }
   if (source === "custom_endpoint") return offeredEndpointModels(options.endpointModels, iss, cid);
-  return source === "bedrock_byo" ? offeredByoModels(options.byo, iss, cid) : offeredModelsFor(source, options.rovara, options.disabled);
+  return source === "bedrock_byo" ? offeredByoModels(options.byo, iss, cid) : offeredModelsFor(source, options.rovara, options.disabled, liveOptions(options));
 }
 
 /** The HTTP handler the serving process mounts for OFFERED_MODELS_PATH (process.ts), only in company-key mode. */

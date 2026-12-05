@@ -1,0 +1,200 @@
+// The live model catalog in the gateway stack: the size limit that replaced the fixed 24 and 32, the price job's own grants for listing and probing, and the settings the process reads.
+// Nothing is deployed: these read the synthesized template only.
+import { App, type Stack } from "aws-cdk-lib";
+import { Template } from "aws-cdk-lib/assertions";
+import { describe, expect, it } from "vitest";
+import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
+import { ROVARA_AI_ALLOWED_PROVIDERS as PROCESS_PROVIDERS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
+import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MODELS_MAX_CEILING as PROCESS_CEILING, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
+import { buildAgentXApp } from "../../infra/lib/app.js";
+import { ROVARA_AI_PROVIDER_ACCESS as PROCESS_ACCESS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
+import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
+import { MODEL_GATEWAY_ROVARA_AI, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
+import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
+
+type Resource = { Type: string; Properties: Record<string, unknown> };
+type Synth = { Resources: Record<string, Resource>; Outputs?: Record<string, unknown> };
+type Statement = { Sid?: string; Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, unknown> };
+const synth = (context: Record<string, string>): Synth => Template.fromStack(buildAgentXApp({ [MODEL_GATEWAY_CONTEXT_KEY]: "staging", agentxRegion: "us-west-2", ...context }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+const productOn = { [MODEL_GATEWAY_PRODUCT_CONTEXT_KEY]: "on", [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" };
+/** The one context value that turns the catalog on: the built-in lists plus the catalog (no other context key exists for it). */
+const catalogOn = { [MODEL_GATEWAY_PRODUCT_CONTEXT_KEY]: "on", [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "catalog" };
+/** The stack built straight from its properties (the catalog's size limit, discovery keys and probe cap are properties with defaults, not context keys). */
+const synthProps = (rovaraAi: RovaraAiProps): Synth => {
+  const app = new App();
+  const images = new ModelGatewayImagesStack(app, "RovaraModelGatewayImages", { env: { region: "us-west-2", account: "111111111111" }, environmentName: "staging" });
+  const stack = new CloudModelGatewayStack(app, "RovaraModelGateway", { env: { region: "us-west-2", account: "111111111111" }, environmentName: "staging", repository: images.repository, productAi: true, rovaraAi });
+  return Template.fromStack(stack).toJSON() as Synth;
+};
+const OPENAI_SECRET = "arn:aws:secretsmanager:us-west-2:111111111111:secret:rovara/catalog-openai-AbCdEf";
+const roleOf = (t: Synth, prefix: string) => Object.keys(t.Resources).find((id) => id.startsWith(prefix) && t.Resources[id]!.Type === "AWS::IAM::Role")!;
+const statementsOf = (t: Synth, rolePrefix: string): Statement[] => {
+  const role = roleOf(t, rolePrefix);
+  return Object.values(t.Resources).filter((r) => (r.Type === "AWS::IAM::Policy" || r.Type === "AWS::IAM::ManagedPolicy") && ((r.Properties.Roles ?? []) as Array<{ Ref: string }>).some((x) => x.Ref === role)).flatMap((r) => (r.Properties.PolicyDocument as { Statement: Statement[] }).Statement);
+};
+const taskEnv = (t: Synth, prefix: string): Record<string, unknown> => {
+  const task = Object.entries(t.Resources).find(([id, r]) => r.Type === "AWS::ECS::TaskDefinition" && id.startsWith(prefix))![1];
+  return Object.fromEntries((task.Properties.ContainerDefinitions as Array<{ Environment: Array<{ Name: string; Value: unknown }> }>)[0]!.Environment.map((e) => [e.Name, e.Value]));
+};
+const actions = (s: Statement) => [s.Action].flat();
+
+describe("no fixed cap of 24 (or 32): one default, configurable, equal in the stack and the process", () => {
+  it("the stack's limits equal the process's, and the built-in list (Ergo included) is far below them", () => {
+    expect(ROVARA_AI_MODELS_MAX).toBe(PROCESS_MAX);
+    expect(ROVARA_AI_MODELS_MAX_CEILING).toBe(PROCESS_CEILING);
+    expect([...ROVARA_AI_ALLOWED_PROVIDERS].sort()).toEqual([...PROCESS_PROVIDERS].sort());
+    expect(ROVARA_AI_PROVIDER_ACCESS).toEqual(PROCESS_ACCESS);
+    expect(ROVARA_AI_MODELS_MAX).toBeGreaterThan(32);
+    expect(rovaraAiModelIds(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`, "us-west-2").length).toBeLessThan(ROVARA_AI_MODELS_MAX);
+  });
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `qwen.m${String(i)}=qwen.m${String(i)}`).join(",");
+  it("a list longer than the old caps synthesizes and is accepted by the process too; one past the default is refused by both", () => {
+    expect(() => synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list(40) })).not.toThrow();
+    expect(parseRovaraAiModels(list(40), "us-west-2").size).toBe(40);
+    expect(() => synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list(ROVARA_AI_MODELS_MAX + 1) })).toThrow();
+    expect(() => parseRovaraAiModels(list(ROVARA_AI_MODELS_MAX + 1), "us-west-2")).toThrow();
+  });
+  it("the limit is raised in the stack and handed to the process (GATEWAY_ROVARA_AI_MODELS_MAX), within the ceiling", () => {
+    const t = synthProps({ models: list(80), modelsMax: 100 });
+    expect(taskEnv(t, "ServeTask")[GATEWAY_ENV.rovaraAiModelsMax]).toBe("100");
+    expect(MODEL_GATEWAY_ENV.rovaraAiModelsMax).toBe(GATEWAY_ENV.rovaraAiModelsMax);
+    expect(() => synthProps({ models: "on", modelsMax: ROVARA_AI_MODELS_MAX_CEILING + 1 })).toThrow();
+    expect(() => synthProps({ models: "on", modelsMax: 0 })).toThrow();
+    expect(taskEnv(synth(productOn), "ServeTask")[GATEWAY_ENV.rovaraAiModelsMax]).toBeUndefined();
+  });
+  // The ceiling of 512 must fit what the platform holds. ECS takes a task definition of at most 64 KiB in all (the allow-list variable shares it with the other settings), so a synth stops a list over
+  // ROVARA_AI_MODELS_ENV_MAX_BYTES; there is no SSM parameter or other store for the list. 512 pairs at the length of the built-in ones pass and the whole task definition stays under the 64 KiB; 512 of
+  // the longest names the pair rule allows would not fit and are refused at synth with a plain message (not at the deploy).
+  it("at the ceiling (512) a list of the built-in names' length fits the task definition; one at the longest names is refused at synth", () => {
+    // The longest built-in pair is `qwen.qwen3-coder-480b-a35b-v1:0` twice (63 bytes); 512 of that length.
+    const atLength = Array.from({ length: ROVARA_AI_MODELS_MAX_CEILING }, (_, i) => { const id = `qwen.${"m".repeat(18)}${String(i).padStart(3, "0")}-v1:0`; return `${id}=${id}`; });
+    const list512 = atLength.join(",");
+    expect(Buffer.byteLength(list512)).toBeLessThan(ROVARA_AI_MODELS_ENV_MAX_BYTES);
+    const t = synthProps({ models: list512, modelsMax: ROVARA_AI_MODELS_MAX_CEILING });
+    const task = Object.entries(t.Resources).find(([id, r]) => r.Type === "AWS::ECS::TaskDefinition" && id.startsWith("ServeTask"))![1];
+    expect(JSON.stringify(task.Properties).length).toBeLessThan(64 * 1024);
+    expect(taskEnv(t, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(list512);
+    const longest = Array.from({ length: ROVARA_AI_MODELS_MAX_CEILING }, (_, i) => { const id = `qwen.${String(i).padStart(3, "0")}${"x".repeat(90)}`; return `${"n".repeat(100)}${String(i).padStart(3, "0")}=${id}`; }).join(",");
+    expect(Buffer.byteLength(longest)).toBeGreaterThan(ROVARA_AI_MODELS_ENV_MAX_BYTES);
+    expect(() => synthProps({ models: longest, modelsMax: ROVARA_AI_MODELS_MAX_CEILING })).toThrow(/bytes/u);
+  });
+  it("the exempt and disabled lists never stand alone, and `catalog` is the built-in lists with the catalog (one context value, no other key)", () => {
+    expect(() => rovaraAiContext(undefined, "org_x")).toThrow(/needs/u);
+    expect(() => rovaraAiContext(undefined, undefined, "claude-opus-5-5")).toThrow(/needs/u);
+    expect(rovaraAiContext("catalog", undefined)).toEqual({ rovaraAi: { models: "on", catalog: {} } });
+    expect(rovaraAiContext("on", undefined)).toEqual({ rovaraAi: { models: "on" } });
+  });
+});
+
+describe("the catalog on the price job", () => {
+  const withCatalog = synth(catalogOn);
+  it("absent: the price job has no Bedrock action, no catalog setting and no run-now output (the template as before)", () => {
+    const without = synth(productOn);
+    expect(statementsOf(without, "PriceFetchTaskRole").flatMap(actions).filter((a) => a.startsWith("bedrock:"))).toEqual([]);
+    expect(taskEnv(without, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
+    expect(Object.keys(without.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow"))).toEqual([]);
+  });
+  it("on: the job may list Bedrock (read-only) and probe through the same patterns, and nothing else of Bedrock", () => {
+    const grants = statementsOf(withCatalog, "PriceFetchTaskRole").filter((s) => actions(s).some((a) => a.startsWith("bedrock:")));
+    const list = grants.find((s) => s.Sid === "CatalogListBedrock")!;
+    expect([...actions(list)].sort()).toEqual(["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
+    expect([list.Resource].flat()).toEqual(["*"]);
+    const probes = grants.filter((s) => s.Sid?.startsWith("CatalogProbe"));
+    expect(probes.map((s) => s.Sid).sort()).toEqual(["CatalogProbeModels", "CatalogProbeProfileModels", "CatalogProbeProfiles"]);
+    for (const s of probes) expect([...actions(s)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]);
+    expect(grants).toHaveLength(4);
+    // The probe grant is the serving grant's patterns: same resources, same condition.
+    const serve = statementsOf(withCatalog, "ServeTaskRole").filter((s) => s.Sid?.startsWith("RovaraAi"));
+    const byKind = (list: Statement[], prefix: string) => Object.fromEntries(list.map((s) => [s.Sid!.slice(prefix.length), [s.Resource, s.Condition]]));
+    expect(byKind(probes, "CatalogProbe")).toEqual(byKind(serve, "RovaraAi"));
+    expect(JSON.stringify(grants)).not.toMatch(/bedrock:\*|Create|Delete|Put|Update|Agent/u);
+  });
+  it("on: the serving role gains no list action and no secret, and the job's environment names the providers and the seeds", () => {
+    expect(statementsOf(withCatalog, "ServeTaskRole").flatMap(actions).filter((a) => /^bedrock:(List|Get)/u.test(a))).toEqual([]);
+    const env = taskEnv(withCatalog, "PriceFetchTask");
+    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara");
+    expect(env[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
+    expect(Object.keys(MODEL_GATEWAY_ENV)).toEqual(expect.arrayContaining(["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "rovaraAiModelsMax"]));
+    for (const key of ["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "rovaraAiModelsMax"] as const) expect(MODEL_GATEWAY_ENV[key]).toBe(GATEWAY_ENV[key]);
+  });
+  it("on: the operator's run-now task is described by outputs (cluster, task definition, network)", () => {
+    expect(Object.keys(withCatalog.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
+  });
+  it("a discovery key is one named secret, read by the job only, and adds its provider; a wildcard or another service is refused", () => {
+    const t = synthProps({ models: "on", catalog: { openAiKeySecretArn: OPENAI_SECRET, probeDailyCapMicros: 500_000 } });
+    const read = statementsOf(t, "PriceFetchTaskRole").find((s) => s.Sid === "CatalogReadDiscoveryKeys")!;
+    expect(read).toMatchObject({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: OPENAI_SECRET });
+    expect(statementsOf(t, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
+    const env = taskEnv(t, "PriceFetchTask");
+    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara,openai");
+    expect(env[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe(OPENAI_SECRET);
+    expect(env[GATEWAY_ENV.catalogProbeDailyCapMicros]).toBe("500000");
+    for (const bad of ["arn:aws:secretsmanager:us-west-2:111111111111:secret:*", "arn:aws:iam::111111111111:role/x", "x"]) {
+      expect(() => synthProps({ models: "on", catalog: { openAiKeySecretArn: bad } })).toThrow();
+    }
+    expect(() => synthProps({ models: "on", catalog: { probeDailyCapMicros: 0 } })).toThrow();
+  });
+  it("the catalog is on only for `catalog`: `on` alone keeps the template as before", () => {
+    expect(taskEnv(synth(productOn), "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
+    expect(taskEnv(withCatalog, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara");
+  });
+});
+
+// Each provider gets exactly the ways it needs, no wider: a profile-only provider has no in-Region model grant, a direct-only provider has no profile grant. The statements are the same for the serving
+// role and the probe job (a probe can reach nothing the serving role cannot).
+describe("per-provider IAM patterns grant only the way each provider is reached", () => {
+  const t = synth(catalogOn);
+  const grant = (sid: string) => statementsOf(t, "ServeTaskRole").find((s) => s.Sid === sid)!;
+  // Resources are CloudFormation joins; the ARN text is what the join renders to.
+  const flat = (s: Statement) => [s.Resource].flat().map((r) => JSON.stringify(r));
+  it("profile grants name only the profile providers; the in-Region model grant names only the direct providers", () => {
+    const viaProfile = ROVARA_AI_ALLOWED_PROVIDERS.filter((p) => ROVARA_AI_PROVIDER_ACCESS[p]!.includes("profile"));
+    const direct = ROVARA_AI_ALLOWED_PROVIDERS.filter((p) => ROVARA_AI_PROVIDER_ACCESS[p]!.includes("direct"));
+    expect(viaProfile.sort()).toEqual(["amazon", "anthropic", "moonshotai"]);
+    const tail = (arn: string, marker: string) => /"([^"]*)"\]\]/u.exec(arn)![1]!.split(marker)[1];
+    expect(flat(grant("RovaraAiProfiles")).map((arn) => tail(arn, "inference-profile/"))).toEqual(viaProfile.map((p) => `us.${p}.*`));
+    expect(flat(grant("RovaraAiModels")).map((arn) => tail(arn, "foundation-model/"))).toEqual(direct.map((p) => `${p}.*`));
+    expect(flat(grant("RovaraAiModels")).every((arn) => arn.includes(":bedrock:us-west-2::"))).toBe(true);
+    expect(flat(grant("RovaraAiModels")).some((arn) => /foundation-model\/(anthropic|amazon)\./u.test(arn))).toBe(false);
+    expect(flat(grant("RovaraAiProfiles")).some((arn) => /inference-profile\/us\.(qwen|mistral|deepseek|minimax|moonshot|openai|zai)\./u.test(arn))).toBe(false);
+  });
+  it("the profile-model grant is only through the named profiles, in the profile's Regions, and never a wildcard provider, action or Region", () => {
+    const s = grant("RovaraAiProfileModels");
+    // Nine pattern ARNs (three providers x three default Regions) and the one Region Ergo's route adds, for that model alone (ROVARA_AI_PROFILE_ROUTES).
+    expect(flat(s).filter((arn) => !/:bedrock:us-west-1::foundation-model\/amazon\.ergo-1\.0"\]\]/u.test(arn)).every((arn) => /:bedrock:(us-east-1|us-east-2|us-west-2)::foundation-model\/(amazon|anthropic|moonshotai)\.\*"\]\]/u.test(arn))).toBe(true);
+    expect(flat(s)).toHaveLength(10);
+    expect(JSON.stringify(s.Condition)).toContain("bedrock:InferenceProfileArn");
+    expect(JSON.stringify(statementsOf(t, "ServeTaskRole").filter((x) => x.Sid?.startsWith("RovaraAi")))).not.toMatch(/bedrock:\*|"\*"|foundation-model\/\*/u);
+  });
+  it("a list naming a provider the way it is not reached is refused at synth", () => {
+    expect(() => synthProps({ models: "us.qwen.m1-v1:0=us.qwen.m1-v1:0" })).toThrow(/ROVARA_AI_PROVIDER_ACCESS/u);
+    expect(() => synthProps({ models: "amazon.nova-pro-v1:0=amazon.nova-pro-v1:0" })).toThrow(/ROVARA_AI_PROVIDER_ACCESS/u);
+    expect(() => synthProps({ models: "us.amazon.nova-pro-v1:0=us.amazon.nova-pro-v1:0" })).not.toThrow();
+  });
+});
+
+// The release pipeline's own context: beta runs the catalog, production does not until the owner's production go (production's release transition is disabled, so a merge deploys beta alone).
+describe("the release pipeline turns the catalog on for beta only", () => {
+  const pipelineSynth = (env: "beta" | "production"): Synth => Template.fromStack(buildAgentXApp(modelGatewayCdkContext(env, "us-east-1", "a".repeat(40))).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+  it("beta's context is `catalog`, production's stays `on`", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI).toEqual({ beta: "catalog", production: "on" });
+    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
+    expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
+  });
+  it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
+    const beta = pipelineSynth("beta");
+    const production = pipelineSynth("production");
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara");
+    expect(statementsOf(beta, "PriceFetchTaskRole").map((s) => s.Sid)).toContain("CatalogListBedrock");
+    expect(Object.keys(beta.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.rovaraAiModels]).toBeUndefined();
+    expect(statementsOf(production, "PriceFetchTaskRole").flatMap(actions).filter((a) => a.startsWith("bedrock:") || a.startsWith("secretsmanager:"))).toEqual([]);
+    expect(Object.keys(production.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow"))).toEqual([]);
+    expect(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
+    expect(taskEnv(production, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]);
+    // No discovery key on either: the catalog runs for Rovara's own Bedrock only.
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBeUndefined();
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogAnthropicKeySecret]).toBeUndefined();
+  });
+});

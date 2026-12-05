@@ -26,7 +26,7 @@ export interface StandaloneSecretsOptions {
   cacheMs?: number;
 }
 
-function secretReader(options: { region: string; credentials: CredentialSource; arn: string; transport?: WireTransport; endpoint?: string; now?: () => number; cacheMs?: number }) {
+export function secretReader(options: { region: string; credentials: CredentialSource; arn: string; transport?: WireTransport; endpoint?: string; now?: () => number; cacheMs?: number }) {
   if (!SECRET_ARN.test(options.arn)) throw new Error("invalid provider key secret");
   const client = new AwsJsonClient({
     region: options.region, service: "secretsmanager", targetPrefix: "secretsmanager", contentType: "application/x-amz-json-1.1",

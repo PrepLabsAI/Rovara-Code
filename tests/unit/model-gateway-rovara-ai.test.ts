@@ -12,12 +12,13 @@ import { CompanyAgentAiSource, parseRovaraAiExempt, parseRovaraAiModels, ROVARA_
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter, HOLD_SWEEP_AGE_MS } from "../../packages/model-gateway/src/dynamo-meter.js";
+import { DynamoPriceSnapshotStore } from "../../packages/model-gateway/src/dynamo-prices.js";
 import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_KEY_MISSING, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { AGENT_KEY_MISSING, AGENT_MODEL_NOT_SERVED, AGENT_SOURCE_NOT_OFFERED, BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_MODEL_UNPRICED, ROVARA_AI_OFF, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { answer, call, caps, claims, jwk, kid, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -474,6 +475,8 @@ describe("gateway process: Rovara's AI from each company's saved choice", () => 
     await db.put(TABLES.companies, { pk: `COMPANY#${cidA}`, sk: "AGENT_AI", companyId: cidA, source: "rovara", version: 1 });
     await db.put(TABLES.companies, { pk: `COMPANY#${cidB}`, sk: "AGENT_AI", companyId: cidB, source: "anthropic_key", version: 1 });
     if (paused) await db.put(TABLES.companies, { pk: "INSTALL#ROVARA_AI", sk: "SETTING", enabled: false });
+    // An exact price row for the Bedrock model: Rovara's AI never runs a model on a guessed price (an empty price table refuses every Rovara AI call).
+    await new DynamoPriceSnapshotStore(db, TABLES.prices).save({ version: 1, sources: { litellm: { fetchedAt: now - 1, count: 1, entries: [{ provider: "bedrock", model: BEDROCK_ID, kind: "chat" as const, inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000 }] } } }, 0);
     const keySent: ProviderRequest[] = []; const bedrockSent: ProviderRequest[] = [];
     const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0, agentKeys: "company", ...(rovaraAi ? { rovaraAi: { models: new Map([[MODEL, BEDROCK_ID]]), exempt: new Set([cidA]) } } : {}) };
     const clock = { now };
@@ -549,4 +552,92 @@ it("DEC 328: actual nightly upkeep origin pauses before its budget lookup or any
   expect(limitFor).not.toHaveBeenCalled();
   expect(reserve).not.toHaveBeenCalled();
   expect(g.bedrockSent).toEqual([]);
+});
+
+// A company that chose a model keeps the choice when the model's price later goes missing. Money is never guessed, so the call is refused, free, with a message that says why; the saved choice is
+// untouched (nothing here writes it) and the model runs again the moment its price is back.
+describe("a chosen model that loses its exact price is refused, never guessed (admission)", () => {
+  it("the catalog holds a seed back for want of a price: the same refusal with the saved-choice words, nothing sent, and an unhide does not bring it back", async () => {
+    const g = gateway();
+    g.choices.saved.set(cidA, "rovara");
+    const unpriced = new Set([MODEL]);
+    g.deps.agentAi!.rovaraDisabled = unpriced;
+    g.deps.catalog = { keyModelServed: () => false, rovaraUnpriced: (name: string) => unpriced.has(name), rovaraHidden: () => false };
+    const refused = await call(g.deps);
+    expect(refused.status).toBe(ROVARA_AI_MODEL_UNPRICED.status);
+    expect(error(refused)).toEqual({ type: ROVARA_AI_MODEL_UNPRICED.code, message: ROVARA_AI_MODEL_UNPRICED.message });
+    expect(ROVARA_AI_MODEL_UNPRICED.message).toMatch(/saved choice is kept/u);
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(0);
+    expect(g.choices.saved.get(cidA)).toBe("rovara");
+  });
+  it("an operator's hide stops new calls on the model whatever the saved order, free; un-hidden, it runs again", async () => {
+    let hidden = true;
+    const g = gateway();
+    g.choices.saved.set(cidA, "rovara");
+    g.deps.catalog = { keyModelServed: () => false, rovaraUnpriced: () => false, rovaraHidden: () => hidden };
+    const refused = await call(g.deps);
+    expect(refused.status).toBe(AGENT_MODEL_NOT_SERVED.status);
+    expect(error(refused)).toEqual({ type: AGENT_MODEL_NOT_SERVED.code, message: AGENT_MODEL_NOT_SERVED.message });
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(0);
+    hidden = false;
+    expect((await call(g.deps)).status).toBe(200);
+  });
+});
+
+// Opus review of the catalog: an agent call on Rovara's AI WITHOUT a signed run price (an older token, a laptop task) used to run an unpriced model at the cautious estimate. Money is never
+// guessed: with no exact price row the call is refused before any hold or send, nothing is billed, the words say why, and the company's saved choice is untouched. These run with NO live catalog
+// (`deps.catalog` absent, as before the catalog is switched on), so the server's own price check is what refuses.
+describe("Rovara's AI agent call with no exact price: refused before the provider, never run at an estimate", () => {
+  const refusedFree = async (g: ReturnType<typeof gateway>) => {
+    const reserve = vi.spyOn(g.meter, "reserve");
+    const refused = await call(g.deps);
+    expect(refused.status).toBe(ROVARA_AI_MODEL_UNPRICED.status);
+    expect(error(refused)).toEqual({ type: ROVARA_AI_MODEL_UNPRICED.code, message: ROVARA_AI_MODEL_UNPRICED.message });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(0);
+    expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
+    expect(g.choices.saved.get(cidA)).toBe("rovara");
+  };
+  it("no price row at all (the cautious flat estimate): refused, nothing held, sent or billed", async () => {
+    const g = gateway({ overrides: { prices: { priceFor: () => undefined } } });
+    g.choices.saved.set(cidA, "rovara");
+    await refusedFree(g);
+  });
+  it("an operator-review row: refused the same way", async () => {
+    const g = gateway({ overrides: { prices: { priceFor: () => undefined, effectiveFor: () => { throw new Error("unreadable"); } } } });
+    g.choices.saved.set(cidA, "rovara");
+    await refusedFree(g);
+  });
+  it("a sanity-held estimate with no signed run price to cover it: refused", async () => {
+    const g = gateway({ overrides: { prices: { priceFor: () => undefined, effectiveFor: () => ({ inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000, estimated: true, knownTokenPrice: true }) } } });
+    g.choices.saved.set(cidA, "rovara");
+    await refusedFree(g);
+  });
+  it("an existing company whose chosen model later loses its price row: ran while priced, refused once unpriced, runs again when the price is back", async () => {
+    let priced = true;
+    const g = gateway({ overrides: { prices: { priceFor: () => (priced ? { inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 15_000_000 } : undefined) } } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(200);
+    expect(g.bedrockSent).toHaveLength(1);
+    priced = false;
+    g.bedrockSent.length = 0;
+    const before = await committed(g.meter);
+    const refused = await call(g.deps);
+    expect(refused.status).toBe(ROVARA_AI_MODEL_UNPRICED.status);
+    expect(error(refused).message).toBe(ROVARA_AI_MODEL_UNPRICED.message);
+    expect(g.bedrockSent).toEqual([]);
+    expect(await committed(g.meter)).toBe(before);
+    expect(g.choices.saved.get(cidA)).toBe("rovara");
+    priced = true;
+    expect((await call(g.deps)).status).toBe(200);
+  });
+  it("the company's own Anthropic key is not Rovara's money: its estimate path is unchanged", async () => {
+    const g = gateway({ overrides: { prices: { priceFor: () => undefined } } });
+    g.choices.saved.set(cidA, "anthropic_key");
+    expect((await call(g.deps)).status).toBe(200);
+    expect(g.keySent).toHaveLength(1);
+  });
 });

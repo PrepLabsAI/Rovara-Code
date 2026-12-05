@@ -39,6 +39,8 @@ import { createTaskEndedHandler, TASK_ENDED_PATH, TASK_ENDED_TOKEN_KIND } from "
 import { COMPANY_RECORDS_PATH, COMPANY_RECORDS_TOKEN_KIND, createCompanyRecordsHandler } from "./company-records-route.js";
 import { CompanyRecords } from "./company-records.js";
 import { COMPANY_INSTRUCTIONS_PATH, COMPANY_INSTRUCTIONS_TOKEN_KIND, CompanyStoredInstructions, createCompanyInstructionsHandler, type CompanyInstructionsSource } from "./company-instructions.js";
+import { catalogJobEntry, liveCatalogOf, maxNamesOf, readRovaraAiModelsMax, rovaraSharedModels, runCatalogIfConfigured, type CatalogJobSettings } from "./model-catalog-wiring.js";
+import type { CatalogLive } from "./model-catalog-view.js";
 import { createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
 import { companyCapReadHandler, createInstallTaskCapReadHandler, isCompanyCapReadPath } from "./task-cap-read.js";
 import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
@@ -114,9 +116,9 @@ export interface ServeConfig {
 /** Bring your own Bedrock (DEC 238): Rovara's broker role and the KMS HMAC key the companies' external ids come from. */
 export interface BedrockByoConfig { brokerRoleArn: string; externalIdKeyArn: string }
 /** Rovara's AI (DEC 240): the allow-list (agent model to Bedrock id, the gateway's own region's geography) and the exempt companies. */
-export interface RovaraAiConfig { sourceId?: string; models: ReadonlyMap<string, string>; exempt: ReadonlySet<string> }
+export interface RovaraAiConfig { sourceId?: string; models: ReadonlyMap<string, string>; exempt: ReadonlySet<string>; /** The most allow-list pairs, and the most names one source offers (GATEWAY_ROVARA_AI_MODELS_MAX). Absent: ROVARA_AI_MODELS_MAX. */ max?: number }
 /** `openRouterList`: fetch OpenRouter's public model list too. Set only when the install switched `openrouter` on (GATEWAY_AI_SOURCE_KINDS), so an install that has not (production) stays quiet. */
-export interface PriceFetchConfig { mode: "price-fetch"; region: string; tables: { prices: string }; openRouterList?: true }
+export interface PriceFetchConfig { mode: "price-fetch"; region: string; tables: { prices: string }; openRouterList?: true; /** The live model catalog job (model-catalog-job.ts). Absent: none. */ catalog?: CatalogJobSettings }
 export type GatewayConfig = ServeConfig | PriceFetchConfig;
 
 /** A setting is missing or malformed. The message names the variable (a name, never a value). */
@@ -151,9 +153,10 @@ function readRovaraAiConfig(env: GatewayEnv, need: NeedEnv, region: string, stan
   }
   if (!standalone && agentKeys !== "company") throw new GatewayConfigError(GATEWAY_ENV.agentKeys);
   const rawModels = need(GATEWAY_ENV.rovaraAiModels, () => true);
+  const max = readRovaraAiModelsMax(env, (variable) => { throw new GatewayConfigError(variable); });
   let models: Map<string, string>;
   try {
-    models = standalone && rawModels === "on" ? standaloneBedrockModels(region) : parseRovaraAiModels(rawModels, region);
+    models = standalone && rawModels === "on" ? standaloneBedrockModels(region, max) : parseRovaraAiModels(rawModels, region, max);
     if (models.size === 0) throw new Error("no bedrock models for region");
   } catch { throw new GatewayConfigError(GATEWAY_ENV.rovaraAiModels); }
   let exempt: Set<string>;
@@ -163,7 +166,7 @@ function readRovaraAiConfig(env: GatewayEnv, need: NeedEnv, region: string, stan
     (/^arn:aws(?:-us-gov|-cn)?:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]+@[a-z0-9-]+$/u.test(value) || (standalone && value === `standalone-bedrock@${region}`))
     && value.endsWith(`@${region}`) && value.length <= 512;
   const sourceId = env[GATEWAY_ENV.rovaraAiSourceId] === undefined ? defaultSourceId : need(GATEWAY_ENV.rovaraAiSourceId, validSourceId);
-  return { models, exempt, ...(sourceId === undefined ? {} : { sourceId }) };
+  return { models, exempt, max, ...(sourceId === undefined ? {} : { sourceId }) };
 }
 
 function readStandaloneProvider(
@@ -208,7 +211,7 @@ function readRouteTables(env: GatewayEnv, names: readonly [string, string, strin
 function priceFetchConfig(env: GatewayEnv, region: string, prices: string): PriceFetchConfig {
   let kinds: ReadonlySet<string>;
   try { kinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
-  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}) };
+  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}), ...catalogJobEntry(env, region, (variable) => { throw new GatewayConfigError(variable); }) };
 }
 
 export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
@@ -352,6 +355,8 @@ export const HOLD_SWEEP_PER_PASS = 50;
 export interface ServeDependencies {
   /** OpenRouter's public model list as the gateway holds it (default: read from the prices table). Loaded at start and every maintenance pass; OpenRouter models are priced, held, admitted and offered from it. */
   openRouterCatalog?: Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows;
+  /** The live model catalog and operator overlay (model-catalog-view.ts); a test gives its own. Default: read from the prices table. */
+  catalogLive?: CatalogLive;
   /** The KMS client the deployed product key store opens keys with (default: aws-kms.ts with the task's credentials). */
   kms?: KmsLike & Partial<MacVerifier> & Partial<MacGenerator>;
   /** The HTTP the Bedrock broker and customer AssumeRole calls use (default: product-vertex-token.ts createTokenHttp, AWS STS hosts only). */
@@ -597,11 +602,15 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // Given meters are checked before anything is read; the deployed ones, built from the configured tables, again after.
   checkMeters(config, deps);
   const priceStore = new DynamoPriceSnapshotStore(db, config.tables.prices);
-  const openRouterCatalog = openRouterCatalogOf(deps, new DynamoOpenRouterCatalogStore(db, config.tables.prices), now);
+  // The live model catalog and the operator's hide overlay (model-catalog-view.ts): read from the prices table; nothing read (or a failed read) serves exactly the hard-coded seeds.
+  const catalogLive: CatalogLive = liveCatalogOf(deps.catalogLive, db, config.tables.prices, now);
+  const openRouterSource = openRouterCatalogOf(deps, new DynamoOpenRouterCatalogStore(db, config.tables.prices), now);
+  const openRouterCatalog = catalogLive.openRouterRows(openRouterSource);
   const prices = new SnapshotPriceSource(priceStore, { now, openRouter: openRouterCatalog });
   await prices.reload();
   // A list that cannot be read never stops the gateway: OpenRouter models are simply not served until one reads, and the last good list stays.
-  await openRouterCatalog.reload().catch(() => undefined);
+  await openRouterSource.reload().catch(() => undefined);
+  await catalogLive.reload();
   const runSeedIfEmpty = () => maybeSeedPrices({
     enabled: config.seedPricesOnStart === true, prices, priceStore, fetchFn: deps.fetch ?? fetch, now, log,
     reloadDelayMs: deps.seedReloadDelayMs ?? SEED_RELOAD_DELAY_MS, sleep: (ms) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }),
@@ -623,9 +632,13 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // DEC 254zzz312: company-billed Rovara AI for learning and answers too; only configured exempt companies are free.
   const agentAiSources = deps.agentAiSources ?? (standalone ? buildStandaloneSourceReader(config) : new CompanyAgentAiSource(db, config.tables.companies!));
   const switchedOn = buildSwitchedOn(config, standalone);
-  const rovaraDisabled = standalone ? (config.agentModelsDisabled ?? new Set<string>()) : (config.agentModelsDisabled ?? parseDisabledAgentModels(undefined));
-  const rovaraBedrock: RovaraAi | undefined = config.rovaraAi === undefined ? undefined : {
-    models: config.rovaraAi.models, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }),
+  // The deploy's disabled list is the seed of the live one: an operator's hide adds to it and an unhide takes a name off it (model-catalog-view.ts).
+  const rovaraDisabled = catalogLive.disabled(standalone ? (config.agentModelsDisabled ?? new Set<string>()) : (config.agentModelsDisabled ?? parseDisabledAgentModels(undefined)));
+  // The allow-list is the seeds (the deploy's pairs) plus the models the catalog offers; one object the routes all hold, replaced under them on each refresh.
+  const rovaraRef = rovaraSharedModels(config.rovaraAi, catalogLive);
+  const rovaraModels = rovaraRef?.models;
+  const rovaraBedrock: RovaraAi | undefined = rovaraRef === undefined ? undefined : {
+    ...rovaraRef,
     transport: deps.bedrockTransport ?? createBedrockTransport({ region: config.region, credentials, now }), maxOutputTokens: (id: string) => prices.maxOutputTokens("bedrock", id),
   };
   const rovaraDefault = companyKeys === undefined || rovaraBedrock === undefined ? {} : { rovaraDefault: { ai: rovaraBedrock, sources: agentAiSources, disabled: rovaraDisabled, switchedOn } };
@@ -648,6 +661,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // The ended-task record: the server reads it on every agent call; the task-ended notice (task-ended-notice.ts) is the only writer.
   const endedTasks = new DynamoEndedTasks(db, config.tables.markers, now);
   const handlerDeps: GatewayDependencies = {
+    catalog: catalogLive,
     ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now) }),
     // Only the route's admitted, revision-bound source can produce a receipt. Older adapters
     // without that evidence keep legacy provisional settlement; nothing is inferred from a token.
@@ -678,13 +692,14 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // The models one company's agents may use (offered-models.ts), signed by the install's broker with its task key: company-key or standalone mode.
   const offeredModels = companyKeys === undefined || handlerDeps.agentAi === undefined ? undefined : createOfferedModelsHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, SERVICE_TOKEN_KIND),
-    sources: handlerDeps.agentAi.sources, disabled: rovaraDisabled,
+    sources: handlerDeps.agentAi.sources, disabled: rovaraDisabled, catalog: catalogLive,
+    ...maxNamesOf(config.rovaraAi),
     keys: companyKeys,
-    ...(config.rovaraAi === undefined ? {} : { rovara: { models: config.rovaraAi.models, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }) } }),
+    ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(config.bedrockByo === undefined || deps.byoBedrock === undefined ? {} : { byo: deps.byoBedrock }), now,
     switchedOn, chat: { openai: true, openrouter: true }, openRouter: openRouterCatalog, log: (event) => log({ ...event }),
     // DEC 254zzz96 (2): list prices on the offered list, only when switched on (display only).
-    ...(config.offeredPrices === true ? { priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, config.rovaraAi?.models) } : {}),
+    ...(config.offeredPrices === true ? { priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, rovaraModels) } : {}),
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
     reviewer: { keys: companyKeys, companyLimitMicros: (iss: string, cid: string) => companyRoomMicros(caps, meter, iss, cid) },
     // The endpoint's registered model names, from the company's sealed endpoint account (this company only).
@@ -722,9 +737,9 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const companyCapRead = companyCapReadHandler(upkeepCapRead, taskCapRead);
   const rateQuote = companyKeys === undefined ? undefined : createRateQuoteHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, RATE_QUOTE_TOKEN_KIND),
-    sources: agentAiSources, keys: companyKeys, prices, region: config.region, now, disabled: rovaraDisabled, switchedOn, openRouter: openRouterCatalog,
+    sources: agentAiSources, keys: companyKeys, prices, region: config.region, now, disabled: rovaraDisabled, switchedOn, openRouter: openRouterCatalog, catalog: catalogLive,
     offeredProviders: new Set(["anthropic", ...(companyKeys === undefined ? [] : ["openai", "openrouter"]), ...(config.rovaraAi === undefined && (config.bedrockByo === undefined || handlerDeps.agentAi?.byo === undefined) ? [] : ["bedrock"])]),
-    ...(config.rovaraAi === undefined ? {} : { rovara: { models: config.rovaraAi.models, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }) } }),
+    ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }),
   });
   // L4-HW3c: the company's approved rules for Code's hosted broker (company-instructions.ts), from Cloud's Companies table (the same read-only grant as the budgets), signed with the task key.
@@ -777,7 +792,8 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     maintaining ??= (async () => {
       try {
         await prices.reload();
-        await openRouterCatalog.reload().catch(() => undefined);
+        await openRouterSource.reload().catch(() => undefined);
+        await catalogLive.reload();
         await runSeedIfEmpty();
         const runId = randomUUID();
         const expiry = await runExpirySweep({ meter, now: now(), runId, log: (line) => log({ ...line }) });
@@ -832,11 +848,13 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   };
   const timer = setInterval(() => { void maintain(); }, deps.maintenanceMs ?? MAINTENANCE_MS);
   timer.unref();
+  // A hide must reach every task within seconds, not a maintenance pass: the catalog view refreshes on its own short timer.
+  const catalogRefresh = catalogLive.start();
 
   let drained: Promise<void> | undefined;
   const drain = (): Promise<void> => {
     drained ??= (async () => {
-      draining = true; clearInterval(timer);
+      draining = true; clearInterval(timer); catalogRefresh.stop();
       log({ event: "draining", open: inFlight.size });
       const closed = new Promise<void>((resolve) => { server.close(() => resolve()); });
       server.closeIdleConnections();
@@ -1017,6 +1035,8 @@ export async function runPriceFetch(config: PriceFetchConfig, deps: PriceFetchDe
     } catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return false; }
   })();
   const catalog = await fetchOpenRouterList(config, db, transport, now, log);
+  // The model catalog (discovery, price gate, tool probe) runs on the fresh prices and never changes the exit code: the last good catalog keeps serving.
+  await runCatalogIfConfigured(config.catalog, { db, table: config.tables.prices, log }, deps);
   return prices && catalog ? 0 : 1;
 }
 

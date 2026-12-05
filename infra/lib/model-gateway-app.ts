@@ -15,6 +15,7 @@ import {
   MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY,
   MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY,
   ModelGatewayImagesStack,
+  type RovaraAiProps,
   CloudModelGatewayStack,
   modelGatewayImagesStackName,
   modelGatewayStackName,
@@ -34,17 +35,26 @@ export function aiSourceKindsContext(value: unknown): { aiSourceKinds?: string }
   return { aiSourceKinds: value };
 }
 
-/** Rovara's AI for agents: absent is off; a non-empty string is the allow-list; the exempt and disabled lists never alone. */
-export function rovaraAiContext(models: unknown, exempt: unknown, disabled?: unknown): { rovaraAi?: { models: string; exempt?: string; disabled?: string } } {
-  if (models === undefined) {
-    if (exempt !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
-    if (disabled !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
-    return {};
-  }
+/** The value of MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY that means the built-in lists WITH the live catalog (price job lists Bedrock and probes within its caps); no other context key exists for the catalog. */
+export const ROVARA_AI_CATALOG_VALUE = "catalog";
+
+/** The exempt and disabled lists never stand without the allow-list. */
+function refuseWithoutModels(exempt: unknown, disabled: unknown): void {
+  if (exempt !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
+  if (disabled !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} needs ${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}`);
+}
+
+/**
+ * Rovara's AI for agents: absent is off; a non-empty string is the allow-list; `catalog` is the built-in lists with the live model catalog on the price job (the catalog's settings, the size
+ * limit, the discovery keys and the probe cap, are stack properties with defaults in code, not context: a deploy-time flag read by hand is a setting with no row, settings-lints.ts).
+ */
+export function rovaraAiContext(models: unknown, exempt: unknown, disabled?: unknown): { rovaraAi?: RovaraAiProps } {
+  if (models === undefined) { refuseWithoutModels(exempt, disabled); return {}; }
   if (typeof models !== "string" || models === "") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY} must be <agent model>=<bedrock id> pairs`);
   if (exempt !== undefined && typeof exempt !== "string") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY} must be company ids`);
   if (disabled !== undefined && typeof disabled !== "string") throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY} must be model names`);
-  return { rovaraAi: { models, ...(exempt === undefined || exempt === "" ? {} : { exempt }), ...(disabled === undefined ? {} : { disabled }) } };
+  const catalog = models === ROVARA_AI_CATALOG_VALUE;
+  return { rovaraAi: { models: catalog ? "on" : models, ...(exempt === undefined || exempt === "" ? {} : { exempt }), ...(disabled === undefined ? {} : { disabled }), ...(catalog ? { catalog: {} } : {}) } };
 }
 
 /** An opt-in switch read from CDK context: absent is off, "on" is on, anything else is refused (never guessed). */
