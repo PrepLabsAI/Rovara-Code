@@ -70,7 +70,7 @@ async function commentCounts(store: SpecReads["store"], taskId: string): Promise
       const key = `${item["document"]}:${String(item["version"])}`;
       const entry = counts.get(key) ?? { count: 0, resolved: 0 };
       entry.count += 1;
-      if (item["lockedBy"] !== undefined) entry.resolved += 1;
+      if (item["lockedBy"] !== undefined || item["resolution"] !== undefined) entry.resolved += 1;
       counts.set(key, entry);
     }
     cursor = page.cursor;

@@ -1,4 +1,5 @@
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { rememberUnlessFailed } from "../core/request-memo.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
@@ -375,6 +376,16 @@ async function reconcileOwner(deps: TaskPeopleDependencies, task: DeveloperTaskR
   return { entry: { ...person, role }, items: [...(row === undefined ? [] : [row]), ...(event === undefined ? [] : [event])] };
 }
 
+/**
+ * The list after a pass's write was refused. `done` when it now holds exactly what the pass was about to write (same revision, orphaned mark and entries): a twin read (the same person's two questions asked together) wrote it
+ * from the same list, so the pass is done and does not spend a retry. Otherwise the pass retries over it. No list: refused.
+ */
+async function racedList(deps: TaskPeopleDependencies, taskId: string, written: TaskPeople): Promise<{ done: boolean; people: TaskPeople }> {
+  const raced = await loadPeople(deps, taskId);
+  if (raced === undefined) return denied();
+  return { done: raced.revision === written.revision && raced.orphaned === written.orphaned && isDeepStrictEqual(raced.people, written.people), people: raced };
+}
+
 async function reconcile(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, original: TaskPeople,
   admission?: TaskPeopleDisplayAdmission): Promise<TaskPeople> {
   let current = original;
@@ -407,9 +418,9 @@ async function reconcile(deps: TaskPeopleDependencies, task: DeveloperTaskRecord
       return next;
     } catch (error) {
       if (!conditional(error)) throw error;
-      const raced = await loadPeople(deps, task.taskId);
-      if (raced === undefined) return denied();
-      current = raced;
+      const raced = await racedList(deps, task.taskId, next);
+      if (raced.done) return raced.people;
+      current = raced.people;
     }
   }
   return stale();
@@ -738,11 +749,23 @@ export function taskAccessFence(tableName: string, taskId: string, peopleRevisio
     : { ConditionCheck: { ...base, ConditionExpression: "#revision = :revision", ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":revision": peopleRevision } } };
 }
 
+/**
+ * One call's own proofs: the same person asked about twice inside ONE call (an owner who is also the reader: the list's owner pass, the reader's role, the take-over proof) is proved once, for that call alone. Built per call and
+ * dropped with it, never kept between calls, so every call still proves everyone live; a proof that failed is not kept (the next ask proves again). A call that passes a display admission is not shortened (its counts are the admission's).
+ */
+function provedOncePerCall(deps: TaskPeopleDependencies): TaskPeopleDependencies {
+  const proof = deps.checkTaskPerson;
+  if (proof === undefined) return deps;
+  const known = new Map<string, Promise<TaskPersonCheck>>();
+  return { ...deps, checkTaskPerson: (task, developerId, admission) => admission !== undefined ? proof(task, developerId, admission) : rememberUnlessFailed(known, developerId, () => proof(task, developerId)) };
+}
+
 export async function resolveTaskPeopleAccess(
   deps: TaskPeopleDependencies,
   task: DeveloperTaskRecord,
   developerId: string,
 ): Promise<{ role: TaskRole; peopleRevision: number; ownerActorIds: readonly string[]; orphaned: boolean; canTakeOwnership: boolean; implicit: boolean } | undefined> {
+  deps = provedOncePerCall(deps);
   const stored = await loadPeople(deps, task.taskId);
   if (stored === undefined) return undefined;
   const people = await reconcile(deps, task, stored);
@@ -899,6 +922,7 @@ export async function getTaskPeopleCapabilities(
   caller: DeveloperCaller,
   taskId: string,
 ): Promise<{ peopleRevision?: number; canManagePeople: boolean; canTakeOwnership: boolean }> {
+  deps = provedOncePerCall(deps);
   const task = await loadTask(deps, taskId);
   const people = await loadPeople(deps, taskId);
   if (people === undefined) return { canManagePeople: false, canTakeOwnership: false };
@@ -915,6 +939,22 @@ export async function getTaskPeopleCapabilities(
     canManagePeople: enabled(deps) && open(task) && role === "owner",
     canTakeOwnership,
   };
+}
+
+/**
+ * Whether taking the task over is RULED OUT for this person right now, from the cheap capability read (the task, its stored list, each owner's live proof and the reader's own: no list of every person, no display reads). True only
+ * when the task has a stored list and that read cleanly says the person cannot take it over (the list has a live owner, the task is closed, changes are off). Anything else (no stored list yet, a refusal, a throw, or "yes, may take over") is false:
+ * the caller then asks the full view exactly as it always did, so a "yes" is still the view's own and a refusal still the view's own. The answer is live (nothing is kept past the call).
+ */
+export async function takeOverRuledOut(deps: TaskPeopleDependencies, caller: DeveloperCaller, taskId: string): Promise<boolean> {
+  try {
+    // A channel-shared task is never ruled out here: its whole view is not served without the display reads, so the old path never reconciled its list on this read, and the cheap read (which reconciles) must not write what that path did not.
+    if ((await loadTask(deps, taskId)).share !== undefined) return false;
+    const found = await getTaskPeopleCapabilities(deps, caller, taskId);
+    return found.peopleRevision !== undefined && !found.canTakeOwnership;
+  } catch {
+    return false;
+  }
 }
 
 /** Snapshot used only to condition an external People effect claim against current authority and lifecycle. */

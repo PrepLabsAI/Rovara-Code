@@ -33,7 +33,7 @@ import { rowInCompany } from "../../developer/company-rows.js";
 import { prefsKey } from "../notify/prefs.js";
 import { unlinkGithubAccount } from "./github-links.js";
 import { unlinkPersonEverywhere } from "./account-links.js";
-import { notifySentKey } from "../notify/attention.js"; import { eraseInboxRows } from "../notify/inbox-rows.js";
+import { notifySentKey } from "../notify/attention.js"; import { eraseInboxRows } from "../notify/inbox-rows.js"; import { eraseHideRows } from "../notify/inbox-hide.js";
 import { eraseInvolvedRows } from "../task-flow/involved.js";
 
 /** A person id as a key part: letters, digits, `_`, `.` and `-`, never `#`, `|`, a space or a newline. */
@@ -173,7 +173,7 @@ export async function erasePerson(deps: PersonEraseDeps, input: PersonEraseInput
     links = await eraseChatLinks(deps.store, companyId, personId);
     // Their notification settings (contact targets, time zone, unsubscribe) and what was last sent to them, in this company.
     await deps.store.delete({ key: prefsKey(companyId, personId) });
-    await deps.store.delete({ key: notifySentKey(companyId, personId) }); await eraseInboxRows(deps.store, companyId, personId);
+    await deps.store.delete({ key: notifySentKey(companyId, personId) }); await eraseInboxRows(deps.store, companyId, personId); await eraseHideRows(deps.store, companyId, personId);
     // Their "tasks I'm involved in" pointers in this company (`ORG#<company>#INVOLVED#<person>`), across every task.
     await eraseInvolvedRows(deps.store, companyId, personId);
     await unlinkGithubAccount(deps.store, companyId, personId);

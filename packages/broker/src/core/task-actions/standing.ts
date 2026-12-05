@@ -7,7 +7,7 @@ import { AgentXError } from "@agentx/contracts";
 import { can, standingOf as capabilityStandingOf } from "@preplabsai/rovara-code-api";
 import { roleMay } from "../../developer/role-may.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import { loadTaskAsOwner } from "../task-flow/owner-round.js";
+import { loadTaskAsOwnerTogether } from "../task-flow/owner-round.js";
 import { decideTaskRead } from "../task-flow/read-rule.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import type { ActionCaller, Standing, WhoRule } from "./types.js";
@@ -20,7 +20,7 @@ export async function standingOf(deps: TaskFlowDeps, caller: ActionCaller, task:
   if (caller.principal.companyId !== deps.companyId || task.companyId !== deps.companyId || caller.scriptToken !== undefined) return undefined;
   const admin = isCompanyAdmin(caller.companyRole);
   try {
-    const owned = await loadTaskAsOwner(deps, caller, task.taskId);
+    const owned = await loadTaskAsOwnerTogether(deps, caller, task.taskId);
     return { kind: "owner", acting: owned.acting, admin };
   } catch (error) {
     if (!(error instanceof AgentXError)) throw error;

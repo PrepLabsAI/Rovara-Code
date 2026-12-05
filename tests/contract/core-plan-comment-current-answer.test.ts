@@ -73,3 +73,41 @@ describe("a core comment answer uses the current document's comment set", () => 
     expect(context).not.toContain("FUTURE_PLAN_COMMENT");
   });
 });
+
+// #1886 (Opus review): a note never reaches a prompt. The legacy ask-answer prompt reads the document's comments, the asked comment and its thread: a note is none of them, and a comment stored before kinds
+// were stored is a note unless its author may review now (the owner or a People member who may comment).
+describe("a note never reaches the ask-answer prompt", () => {
+  const noteOf = (h: Awaited<ReturnType<typeof question>>, commentId: string, change: Record<string, unknown>) => {
+    const row = h.db.get(`DEVTASK#${h.taskId}`, `COMMENT#${commentId}`)!;
+    h.db.set({ ...row, ...change });
+  };
+  const kindless = (h: Awaited<ReturnType<typeof question>>, commentId: string, author: { developerId: string; name: string }) => {
+    const { kind: _kind, ...row } = h.db.get(`DEVTASK#${h.taskId}`, `COMMENT#${commentId}`)!;
+    void _kind;
+    h.db.set({ ...row, author: { kind: "person", developerId: author.developerId, name: author.name, owner: false } });
+  };
+
+  it("a stored note, a note in the thread and an old shared reader's kindless comment are left out; the owner's kindless comment stays", async () => {
+    const h = await question();
+    const note = await h.post("STORED_NOTE_NEVER_IN_A_PROMPT");
+    noteOf(h, note.comment.commentId, { kind: "note" });
+    const threadNote = await h.post("THREAD_NOTE_NEVER_IN_A_PROMPT");
+    noteOf(h, threadNote.comment.commentId, { kind: "note", parentId: h.asked.comment.commentId, createdAt: "2026-10-11T09:00:00.000Z" });
+    const oldReader = await h.post("OLD_READER_COMMENT_NEVER_IN_A_PROMPT");
+    kindless(h, oldReader.comment.commentId, { developerId: "f".repeat(64), name: "Omar Diaz" });
+    const oldOwner = await h.post("OLD_OWNER_COMMENT_STILL_COUNTS");
+    kindless(h, oldOwner.comment.commentId, { developerId: PRIYA.developerId, name: PRIYA.name });
+    const context = (await h.context())!;
+    expect(context).toContain("OLD_OWNER_COMMENT_STILL_COUNTS");
+    for (const text of ["STORED_NOTE_NEVER_IN_A_PROMPT", "THREAD_NOTE_NEVER_IN_A_PROMPT", "OLD_READER_COMMENT_NEVER_IN_A_PROMPT"]) expect(context).not.toContain(text);
+  });
+
+  it("a question that is a note (or an old kindless one by a person not on the task now) has no answer context", async () => {
+    const h = await question();
+    noteOf(h, h.asked.comment.commentId, { kind: "note" });
+    expect(await h.context()).toBeUndefined();
+    const again = await question();
+    kindless(again, again.asked.comment.commentId, { developerId: "f".repeat(64), name: "Omar Diaz" });
+    expect(await again.context()).toBeUndefined();
+  });
+});

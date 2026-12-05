@@ -25,6 +25,9 @@ const Sent = z.object({ message: Message }).strict();
 const PlanComment = z.object({
   commentId: z.string(), document: z.enum(["requirements", "design", "plan"]), author: Author, text: z.string(), at: z.string().datetime(), rev: z.number().int(), resolved: z.boolean(),
   anchor: z.string().optional(), replyTo: z.string().uuid().optional(),
+  // Hosted doc comments (Code API 1.27): the version it was written on, whether Rovara is sent it (review) or it is a note, and how the next version handled it.
+  version: z.number().int().optional(), kind: z.enum(["review", "note"]).optional(),
+  handled: z.object({ outcome: z.enum(["changed", "not_changed", "not_answered"]), reason: z.string(), version: z.number().int() }).strict().optional(),
 }).strict();
 const Comments = z.object({ comments: z.array(PlanComment) }).strict();
 const Created = z.object({ comment: PlanComment }).strict();

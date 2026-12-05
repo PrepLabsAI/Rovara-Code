@@ -17,7 +17,7 @@ import { SLACK_CHANNEL_PICKER_EXAMPLE, SLACK_PROJECT_CHANNEL_EXAMPLE, SlackChann
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
 import { PROJECT_RULES_EXAMPLE, ProjectRulesSaveRequestSchema, ProjectRulesViewSchema } from "./project-rules.js";
-import { TASK_EXISTING_READ_EXAMPLES, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
+import { TASK_EXISTING_READ_EXAMPLES, TaskCommentCreateRequestSchema, TaskCommentResolveRequestSchema, TaskCommentWriteReadSchema, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
 import { TaskListRowStatusSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
 import { TASK_TIMELINE_EXAMPLE, TaskTimelineReadSchema } from "./task-timeline.js";
@@ -199,7 +199,10 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/tasks/{taskId}/answers", requires: "tasks:act" },
   // #644: a comment, or steering the running step (which the route itself keeps to the task's owner).
   { method: "POST", path: "/v1/dev/tasks/{taskId}/messages", requires: "tasks:act" },
-  { method: "POST", path: "/v1/dev/tasks/{taskId}/comments", requires: "tasks:act" },
+  // Hosted doc comments (Code API 1.27): a comment on a criterion or a line of the requirements, design or plan, on any version; and its resolve (the owner and People members only resolve). Plain text up to 2,000 characters. A comment
+  // from the owner or a People member written while its document waits for approval is sent to Rovara with Request changes; any other (a shared reader's, an earlier version, after approval) is a note, never sent.
+  { id: "tasks.comments.create", method: "POST", path: "/v1/dev/tasks/{taskId}/comments", requires: "tasks:act", request: TaskCommentCreateRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { requestId: "33333333-3333-4333-8333-333333333333", document: "plan", text: "Put the banner above", anchor: "claim:1.1", version: 1 }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
+  { id: "tasks.comments.resolve", method: "POST", path: "/v1/dev/tasks/{taskId}/comments/{commentId}/resolve", requires: "tasks:act", request: TaskCommentResolveRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { resolved: true }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
   // Tasks: share (spec 067 readers, and the Slack share).
   { method: "POST", path: "/v1/dev/tasks/{taskId}/share", requires: "tasks:share" },
   { method: "GET", path: "/v1/dev/tasks/{taskId}/readers", requires: "tasks:share" },
@@ -367,6 +370,9 @@ export const ROUTES: readonly Route[] = [
   // The in-app inbox (web task channel C7): the person's own attention rows and marking them read; each row is checked against the person's session access again before it is shown.
   { method: "GET", path: "/v1/app/inbox", requires: "tasks:read" },
   { method: "POST", path: "/v1/app/inbox/read", requires: "tasks:read" },
+  // Dismiss or snooze the person's own items and bring them back (never changes the task); a full sign-in only, like the project notices below.
+  { method: "POST", path: "/v1/app/inbox/hide", requires: "full" },
+  { method: "POST", path: "/v1/app/inbox/unhide", requires: "full" },
   // The signed link of an attention email stops those emails for the signed-in person it names (it changes their own notification setting, not a task read): full access only.
   { method: "POST", path: "/v1/app/notify/unsubscribe", requires: "full" },
   { method: "GET", path: "/v1/app/inbox/project-notices", requires: "full" },
