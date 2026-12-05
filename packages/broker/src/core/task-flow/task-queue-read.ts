@@ -85,6 +85,9 @@ export const ordinal = (n: number): string => {
 /** What a task that waits for an open-task place says, in plain words (the sentence a client shows as sent). */
 export const waitingWords = (position: number): string => `Waiting for a free run slot (${ordinal(position)} in line). Starts automatically.`;
 
+/** The most titles "ahead of" a task one read carries (the nearest ones: the contract holds twenty, and a line can hold more entries than that). */
+const AHEAD_TITLES_MAX = 20;
+
 /** The result a start gives for a task that waits (the same shape a started task has, with where it stands in line). */
 export interface QueuedPlace {
   position: number;
@@ -108,7 +111,7 @@ export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId
   const at = line.findIndex((entry) => entry.taskId === task.taskId);
   if (at < 0) return undefined;
   const holding = task.charge === undefined ? [] : await placeHoldersOf(deps, task.charge).catch(() => []);
-  return { position: at + 1, words: waitingWords(at + 1), aheadOf: line.slice(0, at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
+  return { position: at + 1, words: waitingWords(at + 1), aheadOf: line.slice(Math.max(0, at - AHEAD_TITLES_MAX), at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
 }
 
 

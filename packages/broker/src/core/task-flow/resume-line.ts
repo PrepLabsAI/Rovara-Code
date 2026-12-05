@@ -51,6 +51,17 @@ async function joinLine(deps: TaskFlowDeps, task: TaskRecord, operation: Operati
   return result.applied;
 }
 
+/** The run the task waits with is a newer one: the entry keeps its place in line (first in, first out) and now names the newer run, together with the task's mark, in one transaction. False when either changed meanwhile (the caller reads again). */
+async function takeOverEntry(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord): Promise<boolean> {
+  const waiting = task.placeWaiting!;
+  const result = await deps.store.transact([
+    { kind: "update", key: queueEntryKey(deps.companyId, task.developerId, waiting.at, task.taskId), ops: [change.set("resume", { workspaceId: operation.workspaceId, operationId: operation.id, kind: operation.kind })], condition: when.present() },
+    { kind: "update", key: taskKey(task.taskId), ops: [change.set("placeWaiting", { at: waiting.at, operationId: operation.id }), change.set("updatedAt", iso(deps))], condition: when.and(when.eq(["placeWaiting", "operationId"], waiting.operationId), when.notExists("closedAt"), when.notExists("closeOperationId")) },
+  ]);
+  if (result.applied) log(deps, { event: "task_flow.resume_line_run_replaced", taskId: task.taskId });
+  return result.applied;
+}
+
 /** Takes the place at once when the person has room and nobody is in line ahead. True when taken. */
 async function takeIfRoom(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
   const limits = await limitsOf(deps);
@@ -67,7 +78,12 @@ export async function placeForResume(deps: TaskFlowDeps, operation: OperationRec
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const task = await taskOfRun(deps, operation);
     if (task === undefined || task.workflow === undefined || task.placeParkedAt === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined || waitsOnPerson(task.workflow) || workflowEnded(task)) return "go";
-    if (task.placeWaiting !== undefined) return task.placeWaiting.operationId === operation.id ? "waiting" : "go";
+    if (task.placeWaiting !== undefined) {
+      if (task.placeWaiting.operationId === operation.id) return "waiting";
+      // A newer run of the task (the older one was replaced) takes the older run's place in line, so it never goes on without a place.
+      if (await takeOverEntry(deps, task, operation)) { await deps.afterPlaceFreed?.(task.charge); return "waiting"; }
+      continue;
+    }
     if (await takeIfRoom(deps, task)) return "go";
     if (await joinLine(deps, task, operation)) {
       // A place may have been given back while this run was joining: the head of the line starts now rather than at the next sweep.

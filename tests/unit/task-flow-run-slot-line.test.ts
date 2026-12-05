@@ -1,10 +1,13 @@
 // Run slots: a start or a resume over the person's open-task limit waits in ONE first-in-first-out line and starts by itself, oldest first, when a place is given back (a close, a task finished, or a stuck task parked).
 // A run resumed after its task waited on a person is never refused, failed or dropped, and never runs over the limit. The task says so in plain words and the task read returns its place in line.
 import { describe, expect, it } from "vitest";
-import { change, type JsonValue } from "@agentx/contracts";
+import { change, DeveloperTaskViewSchema, type JsonValue } from "@agentx/contracts";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { chargeMarkerKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { placeForResume } from "../../packages/broker/src/core/task-flow/resume-line.js";
+import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
+import type { OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { blockTaskWorkflow, readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { listQueue, ordinal, waitingWords } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { QUEUE_FULL_WORDS } from "../../packages/broker/src/core/task-flow/task-queue.js";
@@ -224,5 +227,35 @@ describe("a stuck task giving back its place starts the next run", () => {
     await blockTaskWorkflow(h.deps, first.task.taskId, task.workflow!.revision, "the plan was not in the expected format");
     expect((await readTask(h.deps, waiting.task.taskId))?.queued).toBeUndefined();
     expect(await hasPlace(h, waiting.task.taskId)).toBe(true);
+  });
+});
+
+describe("a long line", () => {
+  it("keeps the task read inside the contract however many runs wait ahead", async () => {
+    const { h, parked } = await lineOf(23);
+    const read = await h.flow.get(h.owner, parked[22]!);
+    expect(read.queue).toMatchObject({ position: 23 });
+    expect(DeveloperTaskViewSchema.shape.queue.safeParse(read.queue).error?.issues ?? []).toEqual([]);
+    expect(read.queue?.aheadOf).toHaveLength(20);
+    // The titles kept are the ones nearest the task.
+    expect(read.queue?.aheadOf.at(-1)).toBe("will resume 21");
+  });
+});
+
+describe("a newer run of a task whose older run waits", () => {
+  it("takes the older run's place in line instead of going on without a place", async () => {
+    const { h, parked, holding } = await lineOf(1);
+    const task = (await readTask(h.deps, parked[0]!))!;
+    const [entry] = await listQueue(h.deps, task.developerId);
+    const older = (await readOperation(h.deps, entry!.resume!.workspaceId, entry!.resume!.operationId))!;
+    const newer: OperationRecord = { ...older, id: "operation-newer" };
+    expect(await placeForResume(h.deps, newer)).toBe("waiting");
+    expect(await hasPlace(h, parked[0]!)).toBe(false);
+    expect(await counter(h)).toBe(1);
+    const line = await listQueue(h.deps, task.developerId);
+    expect(line).toHaveLength(1);
+    expect(line[0]?.resume?.operationId).toBe("operation-newer");
+    expect((await readTask(h.deps, parked[0]!))?.placeWaiting?.operationId).toBe("operation-newer");
+    expect(await hasPlace(h, holding[0]!)).toBe(true);
   });
 });
