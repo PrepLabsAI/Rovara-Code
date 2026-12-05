@@ -519,6 +519,7 @@ export * from "./service-contract-mock.js";
 export * from "./standin-writer.js";
 export * from "./general-fakes.js";
 export * from "./plan-setup-changes.js";
+export * from "./plan-design.js";
 export * from "./test-changes.js";
 export * from "./general-fakes-set.js";
 export * from "./openapi-fake.js";

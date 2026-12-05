@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { INTENT_BLOCK_INFO_STRING, PLAN_CRITIQUE_INFO_STRING, projectMetaKey } from "../../../packages/contracts/src/index.js";
 import { saveEnvironment } from "../../../packages/broker/src/core/environment/save.js";
 import { environmentRepositoriesOf } from "../../../packages/broker/src/core/environment/store.js";
-import { planAnswer, planDocument } from "../../support/plan-documents.js";
+import { designMember, planAnswer, planDocument } from "../../support/plan-documents.js";
 import type { JourneyWorld } from "./hosted-core.js";
 
 export const fenced = (info: string, value: unknown): string => `\`\`\`${info}\n${JSON.stringify(value)}\n\`\`\`\n`;
@@ -88,7 +88,9 @@ export async function hostReady(world: JourneyWorld, pullRequest: Awaited<Return
  */
 export async function planFullToImplement(world: JourneyWorld, taskId: string, options: { /** START: the worker lists the two phases: the install phase runs while the requirements wait for their owner, and the design plan waits behind it. */ phased?: boolean } = {}): Promise<{ approvals: string[] }> {
   const phase = () => (world.taskRow(taskId)!.workflow as unknown as { stage: string; reviewPhase?: string }).reviewPhase;
-  const doc = (title: string) => planAnswer(planDocument({ title, claims: [{ id: "1", text: "The service answers /health." }] }));
+  // G1204-186: a design carries its own `design` member (the approach and the changes, with the requirement it covers by number), as the prompt asks of a version 2 task.
+  const design = designMember({ covers: [{ requirementId: "1", how: "the new /health route" }] });
+  const doc = (title: string) => planAnswer(planDocument({ title, claims: [{ id: "1", text: "The service answers /health." }], ...(title === "DESIGN" ? { design } : {}) }));
   await world.prepare(taskId, options.phased === true ? { phased: true } : {});
   const understood = await world.runStep("UNDERSTAND", [fauxAssistantMessage(fenced(INTENT_BLOCK_INFO_STRING, { kind: "ready", path: "FULL", restatement: "Add a health endpoint.", assumptions: [] }))]);
   expect(understood.operation.status, String(understood.operation.error)).toBe("SUCCEEDED");

@@ -67,6 +67,14 @@ function checksInputOf(input: PlanAnswerInput): { repositoryPaths: string[]; req
 }
 
 /**
+ * What a version 2 coding plan is still missing (its three parts). Nothing for a version 1 task or any other document. A design without its `design` member is never unreadable here: the worker asked for it
+ * once (the customer pays for that one try), and a design that still has none is kept in the older shape (G1204-186), not sent back for a second paid run or failed.
+ */
+function missingParts(input: PlanAnswerInput, plan: PlanDocument): string[] {
+  return input.workflow.definitionVersion === "1.1.0" && input.kind === "plan" ? planAnswerMissingParts(input.content, plan) : [];
+}
+
+/**
  * Reads the planner's answer. A readable plan gives its canonical JSON (the bytes the digest and the owner's approval bind); an unreadable one gives the problems, in the document reader's own
  * words, which Retry planning (and the one automatic second run) tell the planner.
  */
@@ -76,10 +84,8 @@ export function readPlanAnswer(input: PlanAnswerInput): PlanAnswer {
   const parsed = parsePlanDocument(input.parsedContent ?? input.content, { kind: input.kind, retiredClaimIds: retiredClaimIds([...input.earlier]), ...(checks === undefined ? {} : { checks }) });
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
   // Rovara Code version 2: a coding plan names what changes, which files and how it is tested. The worker asked once more when a part was missing; a plan still missing one is unreadable.
-  if (input.workflow.definitionVersion === "1.1.0" && input.kind === "plan") {
-    const missing = planAnswerMissingParts(input.content, parsed.plan);
-    if (missing.length > 0) return { ok: false, errors: missing };
-  }
+  const missing = missingParts(input, parsed.plan);
+  if (missing.length > 0) return { ok: false, errors: missing };
   // Defense in depth with the worker's own check: a version 2 intent is stored only from a run that negotiated it.
   if (parsed.plan.e2e?.schemaVersion === 2 && input.applicationPlanNegotiated !== true) {
     return { ok: false, errors: ["the plan: e2e schemaVersion 2 was not offered for this planning step; use the schemaVersion 1 portable intent, or leave e2e out"] };
