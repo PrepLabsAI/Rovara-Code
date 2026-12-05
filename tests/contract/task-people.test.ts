@@ -304,6 +304,28 @@ describe("task people", () => {
     expect(h.db.items).toEqual(before);
   });
 
+  it("with a stored list and changes off, reads the stored list (not a derived one), says changes are off, and writes nothing", async () => {
+    const h = harness({ enabled: true });
+    await getTaskPeople(h.deps, OWNER, TASK_ID);
+    const off = { ...h.deps, taskPeopleConfiguration: { peopleChangesEnabled: false } };
+    const before = structuredClone(h.db.items);
+    const view = await getTaskPeople(off, OWNER, TASK_ID);
+    expect(view).toMatchObject({ revision: 1, canManage: false, canTakeOwnership: false, changesAvailable: false, people: [{ name: OWNER.name, role: "owner", you: true }] });
+    expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toMatchObject({ revision: 1 });
+    expect(h.db.items).toEqual(before);
+  });
+
+  it("derives the starter only from the stored task: a starter whose proof names someone else, or who is not present, yields no list for anyone", async () => {
+    const mismatched = harness({ enabled: false, creator: identity(C, SC, OTHER.name) });
+    const refused = ["TASK_ACCESS_DENIED", "RUNTIME_UNAVAILABLE"];
+    expect(refused).toContain((await errorOf(getTaskPeople(mismatched.deps, OWNER, TASK_ID))).code);
+    expect(refused).toContain((await errorOf(getTaskPeople(mismatched.deps, OTHER, TASK_ID))).code);
+    const absent = harness({ enabled: false });
+    absent.checks.set(A, { ...absent.checks.get(A)!, channelMember: false });
+    expect(refused).toContain((await errorOf(getTaskPeople(absent.deps, OWNER, TASK_ID))).code);
+    for (const h of [mismatched, absent]) expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toBeUndefined();
+  });
+
   it("creates the stored list on the first read, as before, while changes are enabled", async () => {
     const h = harness({ enabled: true });
     const view = await getTaskPeople(h.deps, OWNER, TASK_ID);
