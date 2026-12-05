@@ -76,10 +76,11 @@ async function world() {
   /** A hide; a snooze for a day unless told otherwise (an item waiting on the person can only be snoozed). */
   const hide = (caller: Principal, ids: unknown[], extra: Record<string, unknown> = {}, companyId: OrgId = ORG) => call(caller, "POST", "/v1/app/inbox/hide", { requestId: randomUUID(), ids, ...("mode" in extra ? {} : { mode: "snooze", until: new Date(clock.ms + DAY).toISOString() }), ...extra }, companyId);
   const unhide = (caller: Principal, ids: unknown[], extra: Record<string, unknown> = {}) => call(caller, "POST", "/v1/app/inbox/unhide", { requestId: randomUUID(), ids, ...extra });
+  const read = (caller: Principal, ids: unknown[]) => call(caller, "POST", "/v1/app/inbox/read", { requestId: randomUUID(), ids });
   /** One inbox row for a person, as `queueAttention` writes it. */
   const rowFor = async (developerId: string, sessionId: string, kind: "needs_you" | "paused" | "ready" | "failed" | "done", atMs: number, orgId: OrgId = ORG) =>
     store.put({ item: inboxRow({ orgId, developerId, sessionId, kind, at: new Date(atMs).toISOString(), nowMs: NOW }) });
-  return { store, m, clock, list, hide, unhide, call, rowFor, routeFor };
+  return { store, m, clock, list, hide, unhide, read, call, rowFor, routeFor };
 }
 
 const idOf = (sessionId: string, kind: string, atMs: number): string => inboxIdOf({ sessionId, kind, atMs });
@@ -159,7 +160,8 @@ describe("snooze", () => {
     const until = new Date(NOW + 3 * 3_600_000).toISOString();
     const answer = await w.hide(OWNER, [id], { mode: "snooze", until });
     expect(answer.body).toEqual({ hidden: [{ id, mode: "snooze", until }] });
-    expect((await w.list(OWNER)).body).toEqual({ items: [], unread: 0 });
+    // A snooze hides the row but never reads it: the unread count keeps it (1005 gap 3).
+    expect((await w.list(OWNER)).body).toEqual({ items: [], unread: 1 });
     expect((await w.list(OWNER, "?view=hidden")).body.items[0]).toMatchObject({ id, hidden: { mode: "snooze", until, since: new Date(NOW).toISOString() } });
     const row = await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"));
     expect(row!["expiresAtSec"]).toBe(Math.floor((NOW + 3 * 3_600_000) / 1000) + HIDE_SNOOZE_MARGIN_SECONDS);
@@ -430,15 +432,39 @@ describe("counts and money", () => {
     // An item waiting on the person: no dismiss.
     expect((await w.hide(OWNER, [idA], { mode: "dismiss" })).body.error.message).toBe(INBOX_HIDE_NOT_ALLOWED);
     expect((await w.store.query({ pk: inboxHidePartition(ORG, OWNER_ID) })).items).toEqual([]);
-    // A snooze of it is allowed and takes it out of the inbox count.
+    // A snooze of it is allowed. It hides the row but does not read it, so the unread count does not move.
     expect((await w.hide(OWNER, [idA])).body).toEqual({ hidden: [{ id: idA, mode: "snooze", until: new Date(NOW + DAY).toISOString() }] });
     const list = await w.list(OWNER);
-    expect(list.body.unread).toBe(2);
+    expect(list.body.unread).toBe(3);
     expect(list.body.items.map((item) => item.id)).toEqual([idStop, idB]);
     expect((await w.list(OWNER, "?view=hidden")).body.items.map((item) => item.id)).toEqual([idA]);
     // Undo returns it to the count.
     await w.unhide(OWNER, [idA]);
     expect((await w.list(OWNER)).body.unread).toBe(3);
+  });
+
+  it("a snooze never reads the item: the unread count stays while it is hidden and after it is restored, and only a read mark clears it (a dismiss of a notice still leaves the count)", async () => {
+    const w = await world();
+    const a = await addSession(w.store, 1);
+    const b = await addSession(w.store, 2);
+    await setStatus(w.store, b.sessionId, "failed");
+    await w.rowFor(OWNER_ID, a.sessionId, "needs_you", NOW - 2000);
+    await w.rowFor(OWNER_ID, b.sessionId, "failed", NOW - 1000);
+    const idA = idOf(a.sessionId, "needs_you", NOW - 2000);
+    const idB = idOf(b.sessionId, "failed", NOW - 1000);
+    expect((await w.list(OWNER)).body.unread).toBe(2);
+    await w.hide(OWNER, [idA]);
+    expect((await w.list(OWNER)).body.unread).toBe(2);
+    // The hidden read still carries it as unread, and a read mark on the hidden row clears it from the count.
+    expect((await w.list(OWNER, "?view=hidden")).body.items[0]).toMatchObject({ id: idA, read: false });
+    await w.unhide(OWNER, [idA]);
+    expect((await w.list(OWNER)).body.unread).toBe(2);
+    await w.hide(OWNER, [idA]);
+    await w.read(OWNER, [idA]);
+    expect((await w.list(OWNER)).body.unread).toBe(1);
+    // A dismiss is the person being done with a notice: it leaves the count.
+    await w.hide(OWNER, [idB], { mode: "dismiss" });
+    expect((await w.list(OWNER)).body.unread).toBe(0);
   });
 
   it("ignores a stored hide its kind does not allow, from any path: a limit stop stays shown and counted, and an item waiting on the person is never dismissed", async () => {
