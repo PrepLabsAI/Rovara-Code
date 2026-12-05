@@ -1,6 +1,6 @@
 import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
-import { feedbackOwner } from "../core/pr-feedback/decide.js";
+import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
 import type { WorkflowDecisionRequest } from "@agentx/contracts";
@@ -66,7 +66,7 @@ import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
 import type { SessionMembers } from "../core/sessions/access.js";
-import { answerTaskOnRequest } from "../core/task-flow/answer-request.js";
+import { answerTaskOnRequest, mayAnswerQuestions } from "../core/task-flow/answer-request.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import type { PlaybookService } from "../core/playbook/service.js";
 import { createScriptToken, listScriptTokens, readScriptToken, scriptTokenStatus, revokeScriptToken, scriptTokensEnabled, type ScriptTokenCaller } from "../core/script-tokens/index.js";
@@ -567,11 +567,12 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
 async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer): Promise<Record<string, unknown>> {
   const ownQueue = readsOwnQueue(record, caller.principal);
   const owner = maySeeTaskMoney(target, record, caller, membership);
-  const [view, coOwner, ownerMoney, standing] = await allInOrder([
+  const [view, coOwner, ownerMoney, standing, viewer] = await allInOrder([
     timed(timer, "task_view_of", () => taskViewOf(target.runtime.flow.deps, record)),
     owner ? Promise.resolve(false) : timed(timer, "co_owner", () => isLiveCoOwner(target, record, caller, membership)),
     owner ? timed(timer, "money", () => moneyOf(target, record)) : Promise.resolve(undefined),
     timed(timer, "standing", () => standingMembers(target, record, caller, membership)),
+    timed(timer, "viewer_flags", () => viewerFlagMembers(target, record, caller)),
   ]);
   const shown = owner
     ? await withDecidedByYou(await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, ownerMoney, true, ownQueue)), target, record, caller, membership)
@@ -579,7 +580,32 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...standing };
+  return { ...shown, ...standing, ...viewer };
+}
+
+/** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
+const hasFeedbackRound = (workflow: TaskRecord["workflow"]): boolean =>
+  workflow !== undefined && (workflow.feedbackReview !== undefined || (workflow.feedbackReviewHistory?.length ?? 0) > 0 || workflow.fixSource === "feedback");
+/** Whether the task waits for answers to Understand's questions (the one state `answerIntentQuestions` takes answers in). */
+const waitsForAnswers = (workflow: TaskRecord["workflow"]): boolean =>
+  workflow !== undefined && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" && workflow.intent?.assessment?.kind === "questions";
+
+/**
+ * Per-viewer flags on the task read, each from the function the action's own route judges with, so a client draws the button from Code's answer for the person viewing and never from a role it guessed:
+ *   - `canRetryFeedback` (only on a task with a PR-feedback round, and only where the deployment serves the feedback routes): `mayRetryPrFeedback`, the gate the feedback retry, decision and Keep take (`feedbackOwner`);
+ *   - `canAnswerQuestions` (only while the task waits for answers, and only where the deployment serves them): `mayAnswerQuestions`, the judgement `POST /v1/dev/tasks/{id}/answers` makes (`answerStandingOf`).
+ * Absent where the action does not apply to the task. A read that fails leaves the answer as it was (the client then offers nothing), it never fails the task read.
+ */
+async function viewerFlagMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {
+  const deps = target.runtime.flow.deps;
+  const taskCaller = taskCallerOf(caller);
+  const feedback = target.wiring.prFeedback !== undefined && hasFeedbackRound(record.workflow);
+  const answers = deps.access.ownerActing !== undefined && waitsForAnswers(record.workflow);
+  const [retry, answer] = await Promise.all([
+    feedback ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(() => undefined) : undefined,
+    answers ? mayAnswerQuestions(deps, taskCaller, record).catch(() => undefined) : undefined,
+  ]);
+  return { ...(retry === undefined ? {} : { canRetryFeedback: retry }), ...(answer === undefined ? {} : { canAnswerQuestions: answer }) };
 }
 
 /**

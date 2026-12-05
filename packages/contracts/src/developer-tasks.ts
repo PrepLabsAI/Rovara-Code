@@ -124,6 +124,16 @@ export const DeveloperTaskViewSchema = z.object({
    */
   standing: TaskStandingReaderSchema.optional().catch(undefined),
   /**
+   * Code API 1.29: whether THE PERSON READING may retry the task's PR feedback (Retry fix, Retry review), from the function the feedback routes judge with (`feedbackOwner`: the task's owner or a People owner, never a company admin who is not one).
+   * Present only on a task with a PR-feedback round, where the deployment serves the feedback routes; absent from older servers. The routes check again. Read tolerantly: a value that does not read is left out.
+   */
+  canRetryFeedback: z.boolean().optional().catch(undefined),
+  /**
+   * Code API 1.29: whether THE PERSON READING may answer the task's questions, from the function `POST /v1/dev/tasks/{taskId}/answers` judges with (`answerStandingOf`: the task's owner or a People owner; not a People commenter or viewer, a company
+   * admin who is not an owner, a channel-share member, or a stranger). Present only while the task waits for answers, where the deployment serves them; absent from older servers. The route checks again. Read tolerantly.
+   */
+  canAnswerQuestions: z.boolean().optional().catch(undefined),
+  /**
    * UX2 slice 2 item 3: a blocked task's review findings and the two ways on that the task page offers (Resolve findings, Send back to coding), as Slack and the MCP tools offer them. The findings are the
    * blocking ones of the current code not yet accepted (reviewer words, redacted and capped; plain text every reader escapes). The routes re-check who may. Absent unless the task is blocked with one to offer.
    */
