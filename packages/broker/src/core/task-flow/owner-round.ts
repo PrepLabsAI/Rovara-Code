@@ -72,12 +72,11 @@ export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, ta
  * sequence used it: a throw or a no from `canAct` first, then a throw or a no from `ownerActing`, so the outcome is the same in every case; only the waiting is shorter. A deployment with no `ownerActing` (Code's own rule: no read at all) takes the plain path.
  */
 export async function loadTaskAsOwnerTogether(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing }> {
-  const ownerActing = deps.access.ownerActing;
-  if (ownerActing === undefined || caller.scriptToken !== undefined) return loadTaskAsOwner(deps, caller, taskId);
+  if (deps.access.ownerActing === undefined || caller.scriptToken !== undefined) return loadTaskAsOwner(deps, caller, taskId);
   const task = await readTask(deps, taskId);
   if (caller.principal.companyId !== deps.companyId || task === undefined || task.companyId !== deps.companyId) throw taskNotFound();
   const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey };
-  const [mayAct, acting] = await Promise.allSettled([deps.access.canAct(caller.principal, task), ownerActing.call(deps.access, caller.principal, identity)]);
+  const [mayAct, acting] = await Promise.allSettled([deps.access.canAct(caller.principal, task), deps.access.ownerActing(caller.principal, identity)]);
   if (mayAct.status === "rejected") throw mayAct.reason;
   if (!mayAct.value) throw taskNotFound();
   if (acting.status === "rejected") throw acting.reason;

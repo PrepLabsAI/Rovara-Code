@@ -50,8 +50,8 @@ describe("loadTaskAsOwnerTogether: the same outcome as the questions asked one a
     const script = { ...world.caller, scriptToken: { permission: "task" } } as never;
     expect(await outcomeOf(() => loadTaskAsOwnerTogether(world.h.deps, script, TASK_ID))).toBe(await outcomeOf(() => loadTaskAsOwner(world.h.deps, script, TASK_ID)));
     expect(await outcomeOf(() => loadTaskAsOwnerTogether(world.h.deps, world.caller, "00000000-0000-4000-8000-000000000000"))).toBe("refused:TASK_NOT_FOUND");
-    const { ownerActing: _none, ...plain } = createOwnerTaskAccess();
-    void _none;
+    const plain = { ...createOwnerTaskAccess() };
+    delete plain.ownerActing;
     world.h.deps.access = plain;
     expect(await outcomeOf(() => loadTaskAsOwnerTogether(world.h.deps, world.caller, TASK_ID))).toBe(await outcomeOf(() => loadTaskAsOwner(world.h.deps, world.caller, TASK_ID)));
   });
@@ -107,7 +107,7 @@ describe("the standing's store reads do not grow with the rows around the task",
   async function readsOf(extraRows: number): Promise<number> {
     const world = await seed({ workflow: running() });
     for (let index = 0; index < extraRows; index += 1) {
-      await world.h.store.put({ item: { pk: `DEVTASK#${TASK_ID}`, sk: `OWNER_NOTE#${String(index).padStart(6, "0")}`, entityType: "OWNER_NOTE", taskId: TASK_ID, companyId: world.h.deps.companyId } as never });
+      await world.h.store.put({ item: { pk: `DEVTASK#${TASK_ID}`, sk: `OWNER_NOTE#${String(index).padStart(6, "0")}`, entityType: "OWNER_NOTE", taskId: TASK_ID, companyId: world.h.deps.companyId } });
     }
     const task = await taskOf(world.h);
     let reads = 0;

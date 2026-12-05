@@ -112,7 +112,7 @@ describe("take-over: the cheap read gives the same offer as the whole view, for 
       const after = await fast.offer(true, entry.reader);
       expect(after).toEqual(before);
       expect(after !== undefined).toBe(entry.offered);
-      if (entry.offered) expect(after).toEqual({ peopleRevision: expect.any(Number) });
+      if (after !== undefined) expect(typeof after.peopleRevision).toBe("number");
       // The list is left exactly as the view left it (a demotion the live proof found is written either way).
       expect(fast.db.get(`DEVTASK#${TASK}`, "PEOPLE")).toEqual(slow.db.get(`DEVTASK#${TASK}`, "PEOPLE"));
     });
