@@ -118,15 +118,8 @@ export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { mo
   if (source === "custom_endpoint") return OFFERED_CHAT_OFF;
   if (source === "rovara") {
     if (rovara === undefined) return OFFERED_ROVARA_OFF;
-    const seen = new Set<string>();
-    names = [];
-    for (const [name, id] of rovara.models) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (!disabled.has(name)) names.push(name);
-    }
-  } else if (source === "openai_key") names = live.catalog?.keyModelNames("openai", OPENAI_KEY_AGENT_MODELS) ?? [...OPENAI_KEY_AGENT_MODELS];
-  else names = live.catalog?.keyModelNames("anthropic", ANTHROPIC_KEY_AGENT_MODELS) ?? [...ANTHROPIC_KEY_AGENT_MODELS];
+    names = rovaraNames(rovara.models, disabled);
+  } else names = keyNames(source === "openai_key" ? "openai" : "anthropic", live.catalog);
   names = names.filter((name) => OFFERED_MODEL_NAME.test(name)).slice(0, live.max ?? OFFERED_MODELS_MAX);
   return names.length === 0 ? OFFERED_EMPTY : { ok: true, models: names };
 }
@@ -269,6 +262,26 @@ function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly Offer
   if (kept.length < models.length) { try { options.log?.({ event: "offered_models_trimmed", dropped: models.length - kept.length }); } catch { /* A log never changes the answer. */ } }
   return encode(kept);
 }
+/** Rovara AI's names in list order: one per Bedrock id (the first name wins), none the deploy or an operator holds back. */
+function rovaraNames(models: ReadonlyMap<string, string>, disabled: ReadonlySet<string>): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const [name, id] of models) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (!disabled.has(name)) names.push(name);
+  }
+  return names;
+}
+/** An own-key source's names: its seeds, and with the live catalog the models it offers beyond them (minus the operator's hides). */
+function keyNames(source: "openai" | "anthropic", catalog: Pick<CatalogLive, "keyModelNames"> | undefined): string[] {
+  const seeds = source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS;
+  return catalog === undefined ? [...seeds] : catalog.keyModelNames(source, seeds);
+}
+/** The live-catalog options of the handler, as `offeredModelsFor` takes them. */
+function liveOptions(options: OfferedModelsHandlerOptions): { catalog?: Pick<CatalogLive, "keyModelNames">; max?: number } {
+  return { ...(options.catalog === undefined ? {} : { catalog: options.catalog }), ...(options.maxNames === undefined ? {} : { max: options.maxNames }) };
+}
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
 export async function answerOfferedModels(options: OfferedModelsHandlerOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
   const target = OFFERED_MODELS_PATH.exec(request.url);
@@ -375,7 +388,7 @@ async function offeredForSource(options: OfferedModelsHandlerOptions, source: Ag
     return models.length === 0 ? OFFERED_EMPTY : { ok: true, models };
   }
   if (source === "custom_endpoint") return offeredEndpointModels(options.endpointModels, iss, cid);
-  return source === "bedrock_byo" ? offeredByoModels(options.byo, iss, cid) : offeredModelsFor(source, options.rovara, options.disabled, { ...(options.catalog === undefined ? {} : { catalog: options.catalog }), ...(options.maxNames === undefined ? {} : { max: options.maxNames }) });
+  return source === "bedrock_byo" ? offeredByoModels(options.byo, iss, cid) : offeredModelsFor(source, options.rovara, options.disabled, liveOptions(options));
 }
 
 /** The HTTP handler the serving process mounts for OFFERED_MODELS_PATH (process.ts), only in company-key mode. */

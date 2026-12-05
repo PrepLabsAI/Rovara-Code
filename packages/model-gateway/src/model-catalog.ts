@@ -52,8 +52,8 @@ export interface CatalogModel {
   discoveredAt: number; seenAt: number;
   /** Set when the latest list no longer shows the model. A discovered model that is gone is no longer offered; a seed stays. */
   goneAt?: number;
-  price?: CatalogPrice;
-  probe?: CatalogProbe;
+  price?: CatalogPrice | undefined;
+  probe?: CatalogProbe | undefined;
 }
 export interface CatalogSnapshot { version: number; source: CatalogSource; savedAt: number; models: CatalogModel[] }
 
@@ -105,6 +105,13 @@ export function modelState(model: CatalogModel, hidden: boolean | undefined): Ca
 }
 export const modelOffered = (model: CatalogModel, hidden: boolean | undefined): boolean => modelState(model, hidden) === "offered";
 
+/** One listed model merged over what the catalog already held (price and probe kept, a seed stays a seed, never gone while listed). */
+function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: ReadonlyMap<string, string>, now: number): CatalogModel {
+  const origin: CatalogModel["origin"] = old?.origin === "seed" || seeds.has(f.name) ? "seed" : "discovered";
+  const rest: CatalogModel = { ...(old ?? { name: f.name, id: f.id, version: f.version, origin, discoveredAt: now, seenAt: now }), name: f.name, id: f.id, version: f.version, origin, seenAt: now };
+  delete rest.goneAt;
+  return rest;
+}
 /**
  * The catalog after one discovery. A model in `found` is kept (its price and probe survive; a new version of it drops the old probe's standing, not its record), a new one is added
  * at `discovered` (or as a seed when its name is one of `seeds`), and a model the list no longer shows is marked gone, never deleted (its history stays). Every seed is recorded, listed or not.
@@ -112,12 +119,7 @@ export const modelOffered = (model: CatalogModel, hidden: boolean | undefined): 
 export function mergeDiscovery(previous: CatalogSnapshot | undefined, source: CatalogSource, found: readonly DiscoveredModel[], seeds: ReadonlyMap<string, string>, now: number): CatalogSnapshot {
   const prior = new Map((previous?.models ?? []).map((m) => [m.name, m]));
   const out = new Map<string, CatalogModel>();
-  for (const f of found) {
-    const old = prior.get(f.name);
-    const origin: CatalogModel["origin"] = old?.origin === "seed" || seeds.has(f.name) ? "seed" : "discovered";
-    const { goneAt: _gone, ...rest } = old ?? { name: f.name, id: f.id, version: f.version, origin, discoveredAt: now, seenAt: now };
-    out.set(f.name, { ...rest, name: f.name, id: f.id, version: f.version, origin, seenAt: now });
-  }
+  for (const f of found) out.set(f.name, mergeFound(prior.get(f.name), f, seeds, now));
   for (const [name, old] of prior) if (!out.has(name)) out.set(name, { ...old, ...(old.goneAt === undefined ? { goneAt: now } : {}) });
   for (const [name, id] of seeds) if (!out.has(name)) out.set(name, { name, id, version: id, origin: "seed", discoveredAt: now, seenAt: now, goneAt: now });
   return { version: (previous?.version ?? 0) + 1, source, savedAt: now, models: [...out.values()].slice(0, CATALOG_MODELS_MAX) };
@@ -138,7 +140,8 @@ export async function applyPrices(models: readonly CatalogModel[], source: Catal
   for (const model of models) {
     const [provider, row] = priceRowOf(source, model);
     const price = priceOnly(await prices.priceFor(provider, row), model.price, now);
-    const { price: _old, ...rest } = model;
+    const rest: CatalogModel = { ...model };
+    delete rest.price;
     out.push(price === undefined ? rest : { ...rest, price });
   }
   return out;

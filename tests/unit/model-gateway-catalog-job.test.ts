@@ -27,10 +27,10 @@ function rig(over: { http?: JsonFetch; prices?: (p: string, m: string) => unknow
     return { status: 200, json: converseOk };
   });
   const ports: CatalogJobPorts = {
-    stores: { rovara: { load: async () => stored, save: async (s, v) => { if ((stored?.version ?? 0) !== v) return false; stored = s; saved.push(s); return true; } }, openai: { load: async () => undefined, save: async () => true }, anthropic: { load: async () => undefined, save: async () => true } } as never,
+    stores: { rovara: { load: async () => stored, save: async (s, v) => { if ((stored?.version ?? 0) !== v) return false; stored = s; saved.push(s); return true; } }, openai: { load: async () => undefined, save: async () => true }, anthropic: { load: async () => undefined, save: async () => true } },
     requests: { pending: async () => over.requests ?? [], done: async (r) => { done.push(r); } },
     spend: { reserve: async (m) => { if (m > capLeft) return false; capLeft -= m; return true; }, settle: async (d) => { capLeft -= d; } },
-    prices: { priceFor: over.prices ?? ((p, m) => (p === "bedrock" ? row : undefined)) },
+    prices: { priceFor: over.prices ?? ((p) => (p === "bedrock" ? row : undefined)) },
     http, credentials: CREDS, keys: {}, now: () => T, log: (l) => { logs.push(l); },
   };
   const config: CatalogJobConfig = { sources: ["rovara"] as CatalogSource[], region: "us-east-1", rovaraSeeds: new Map([["claude-opus-5-5", "us.anthropic.claude-opus-5-5"]]) };
@@ -82,7 +82,7 @@ describe("the catalog job end to end, with fakes", () => {
     await runCatalogJob(r.config, r.ports);
     expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(1);
     expect(r.stored()!.models.find((m) => m.name === "us.amazon.ergo-1.0")?.probe).toMatchObject({ by: "operator" });
-    expect(r.done.map((d) => (d as { id: string }).id)).toEqual(["r1"]);
+    expect(r.done.map((d) => (d as unknown as { id: string }).id)).toEqual(["r1"]);
   });
   it("the day's cap leaves models for tomorrow, unprobed and not offered", async () => {
     const r = rig({ capLeft: 1 });

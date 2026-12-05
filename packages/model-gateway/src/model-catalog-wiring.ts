@@ -6,7 +6,7 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING
 import { GATEWAY_ENV } from "./deploy.js";
 import type { Dynamo } from "./dynamo.js";
 import { DynamoPriceSnapshotStore } from "./dynamo-prices.js";
-import { CATALOG_SOURCES, isCatalogSource, type CatalogSource } from "./model-catalog.js";
+import { CATALOG_SOURCES, isCatalogSource } from "./model-catalog.js";
 import { runCatalogJob, type CatalogJobConfig, type CatalogJobPorts } from "./model-catalog-job.js";
 import { jsonFetcher } from "./model-catalog-ports.js";
 import { CatalogLive } from "./model-catalog-view.js";
@@ -31,6 +31,12 @@ export function readCatalogJobConfig(env: EnvReader, region: string, fail: Fail)
   }
   const cap = env[GATEWAY_ENV.catalogProbeDailyCapMicros];
   if (cap !== undefined && (!/^\d{1,12}$/u.test(cap) || Number(cap) < 1)) return fail(GATEWAY_ENV.catalogProbeDailyCapMicros);
+  const keySecrets = readKeySecrets(env, fail);
+  return { sources, region, rovaraSeeds, ...(cap === undefined ? {} : { dailyCapMicros: Number(cap) }), keySecrets };
+}
+
+/** One named secret per key provider (never a wildcard, never the key itself). */
+function readKeySecrets(env: EnvReader, fail: Fail): CatalogJobSettings["keySecrets"] {
   const keySecrets: CatalogJobSettings["keySecrets"] = {};
   for (const [provider, name] of [["openai", GATEWAY_ENV.catalogOpenAiKeySecret], ["anthropic", GATEWAY_ENV.catalogAnthropicKeySecret]] as const) {
     const arn = env[name];
@@ -38,7 +44,35 @@ export function readCatalogJobConfig(env: EnvReader, region: string, fail: Fail)
     if (!SECRET_ARN.test(arn)) return fail(name);
     keySecrets[provider] = arn;
   }
-  return { sources: sources as CatalogSource[], region, rovaraSeeds, ...(cap === undefined ? {} : { dailyCapMicros: Number(cap) }), keySecrets };
+  return keySecrets;
+}
+
+/** The price job's settings as an optional config entry (absent GATEWAY_CATALOG_SOURCES: no entry, no catalog work). */
+export function catalogJobEntry(env: EnvReader, region: string, fail: Fail): { catalog?: CatalogJobSettings } {
+  const catalog = readCatalogJobConfig(env, region, fail);
+  return catalog === undefined ? {} : { catalog };
+}
+
+/** The serving process's catalog view: a test's own, or one read from the prices table. */
+export function liveCatalogOf(given: CatalogLive | undefined, db: Dynamo, table: string, now: () => number): CatalogLive {
+  return given ?? buildCatalogLive(db, table, now);
+}
+
+/** Rovara AI's allow-list as the three routes share it (the seeds plus the catalog's offered models, one live object), with its exempt companies and source id; undefined when Rovara AI is off. */
+export function rovaraSharedModels(config: { models: ReadonlyMap<string, string>; exempt: ReadonlySet<string>; sourceId?: string } | undefined, live: CatalogLive): { models: ReadonlyMap<string, string>; exempt: ReadonlySet<string>; sourceId?: string } | undefined {
+  if (config === undefined) return undefined;
+  return { models: live.rovaraModels(config.models), exempt: config.exempt, ...(config.sourceId === undefined ? {} : { sourceId: config.sourceId }) };
+}
+
+/** The offered-models handler's size limit when the install sets one (GATEWAY_ROVARA_AI_MODELS_MAX). */
+export function maxNamesOf(config: { max?: number } | undefined): { maxNames?: number } {
+  return config?.max === undefined ? {} : { maxNames: config.max };
+}
+
+/** The catalog job after the prices are fresh, when this install runs one. Never throws. */
+export async function runCatalogIfConfigured(settings: CatalogJobSettings | undefined, base: { db: Dynamo; table: string; log: CatalogJobPorts["log"] }, deps: { fetch?: typeof fetch; now?: () => number; credentials?: CredentialSource; env?: EnvReader }): Promise<void> {
+  if (settings === undefined) return;
+  await runCatalogAfterPrices(settings, { ...base, ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }), ...(deps.now === undefined ? {} : { now: deps.now }), ...(deps.credentials === undefined ? {} : { credentials: deps.credentials }), ...(deps.env === undefined ? {} : { env: deps.env }) });
 }
 
 /** GATEWAY_ROVARA_AI_MODELS_MAX: how many allow-list pairs and offered names one source may hold. Default ROVARA_AI_MODELS_MAX; at most the whole list's own limit. */

@@ -20,7 +20,7 @@ export function jsonFetcher(fetchFn: typeof fetch = fetch, limits: { timeoutMs?:
   return async (request) => {
     const url = new URL(request.url);
     if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "" || url.hash !== "" || !HOST.test(url.hostname)) throw new Error("catalog call refused");
-    const { host: _host, ...headers } = request.headers;
+    const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => name !== "host"));
     const response = await fetchFn(url, { method: request.method, headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs), ...(request.body === undefined ? {} : { body: request.body }) });
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.byteLength > maxBytes) throw new Error("catalog answer too large");
@@ -60,7 +60,8 @@ export function bedrockControl(ports: BedrockPorts): BedrockControl {
         const answer = await get("/inference-profiles", `maxResults=1000${token === undefined ? "" : `&nextToken=${enc(token)}`}&type=SYSTEM_DEFINED`);
         const body = record(answer.json);
         if (answer.status !== 200 || body === undefined || !Array.isArray(body.inferenceProfileSummaries)) throw new Error("catalog list refused");
-        rows.push(...body.inferenceProfileSummaries);
+        const page: unknown[] = body.inferenceProfileSummaries;
+        rows.push(...page);
         token = typeof body.nextToken === "string" && body.nextToken !== "" ? body.nextToken : undefined;
         if (token === undefined) return { inferenceProfileSummaries: rows };
       }
@@ -99,7 +100,8 @@ export function anthropicModels(ports: KeyProviderPorts): () => Promise<unknown>
       const answer = await ports.http({ url: `https://api.anthropic.com/v1/models?${query}`, method: "GET", headers: { "x-api-key": await ports.key(), "anthropic-version": "2023-06-01", accept: "application/json" } });
       const body = record(answer.json);
       if (answer.status !== 200 || body === undefined || !Array.isArray(body.data)) throw new Error("catalog list refused");
-      data.push(...body.data);
+      const page: unknown[] = body.data;
+      data.push(...page);
       after = body.has_more === true && typeof body.last_id === "string" ? body.last_id : undefined;
       if (after === undefined) return { data };
     }

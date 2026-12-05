@@ -101,11 +101,11 @@ export class CatalogLive {
 
   /** OpenRouter's live rows without the models an operator hid (offer and admission both read the rows through this). */
   openRouterRows<R extends OpenRouterRows>(rows: R): R {
-    const view = this;
+    const isHidden = (id: string): boolean => this.hidden("openrouter", id) === true;
     return new Proxy(rows, {
-      get(target, property, receiver) {
-        if (property === "entry") return (id: string): OpenRouterCatalogEntry | undefined => (view.hidden("openrouter", id) === true ? undefined : target.entry(id));
-        if (property === "entries") return (): readonly OpenRouterCatalogEntry[] => target.entries().filter((entry) => view.hidden("openrouter", entry.id) !== true);
+      get(target, property) {
+        if (property === "entry") return (id: string): OpenRouterCatalogEntry | undefined => (isHidden(id) ? undefined : target.entry(id));
+        if (property === "entries") return (): readonly OpenRouterCatalogEntry[] => target.entries().filter((entry) => !isHidden(entry.id));
         const value: unknown = Reflect.get(target, property, target);
         return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
       },
@@ -130,9 +130,9 @@ export class CatalogLive {
   }
 
   /** Refreshes on a timer until stopped (the timer never keeps the process alive). */
-  start(options: { everyMs?: number; setTimer?(fn: () => void, ms: number): { unref?(): void }; clearTimer?(timer: { unref?(): void }): void } = {}): { stop(): void } {
-    const set = options.setTimer ?? ((fn, ms) => setInterval(fn, ms));
-    const clear = options.clearTimer ?? ((timer) => { clearInterval(timer as ReturnType<typeof setInterval>); });
+  start(options: { everyMs?: number; setTimer?: (fn: () => void, ms: number) => { unref?(): void }; clearTimer?: (timer: { unref?(): void }) => void } = {}): { stop(): void } {
+    const set = options.setTimer ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
+    const clear = options.clearTimer ?? ((timer: { unref?(): void }) => { clearInterval(timer as ReturnType<typeof setInterval>); });
     this.#timer = set(() => { void this.reload(); }, options.everyMs ?? CATALOG_VIEW_REFRESH_MS);
     this.#timer.unref?.();
     return { stop: () => { if (this.#timer !== undefined) clear(this.#timer); this.#timer = undefined; } };

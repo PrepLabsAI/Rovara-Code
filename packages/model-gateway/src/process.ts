@@ -39,7 +39,7 @@ import { createTaskEndedHandler, TASK_ENDED_PATH, TASK_ENDED_TOKEN_KIND } from "
 import { COMPANY_RECORDS_PATH, COMPANY_RECORDS_TOKEN_KIND, createCompanyRecordsHandler } from "./company-records-route.js";
 import { CompanyRecords } from "./company-records.js";
 import { COMPANY_INSTRUCTIONS_PATH, COMPANY_INSTRUCTIONS_TOKEN_KIND, CompanyStoredInstructions, createCompanyInstructionsHandler, type CompanyInstructionsSource } from "./company-instructions.js";
-import { buildCatalogLive, readCatalogJobConfig, readRovaraAiModelsMax, runCatalogAfterPrices, type CatalogJobSettings } from "./model-catalog-wiring.js";
+import { catalogJobEntry, liveCatalogOf, maxNamesOf, readRovaraAiModelsMax, rovaraSharedModels, runCatalogIfConfigured, type CatalogJobSettings } from "./model-catalog-wiring.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import { createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
 import { companyCapReadHandler, createInstallTaskCapReadHandler, isCompanyCapReadPath } from "./task-cap-read.js";
@@ -211,8 +211,7 @@ function readRouteTables(env: GatewayEnv, names: readonly [string, string, strin
 function priceFetchConfig(env: GatewayEnv, region: string, prices: string): PriceFetchConfig {
   let kinds: ReadonlySet<string>;
   try { kinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
-  const catalog = readCatalogJobConfig(env, region, (variable) => { throw new GatewayConfigError(variable); });
-  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}), ...(catalog === undefined ? {} : { catalog }) };
+  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}), ...catalogJobEntry(env, region, (variable) => { throw new GatewayConfigError(variable); }) };
 }
 
 export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
@@ -604,7 +603,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   checkMeters(config, deps);
   const priceStore = new DynamoPriceSnapshotStore(db, config.tables.prices);
   // The live model catalog and the operator's hide overlay (model-catalog-view.ts): read from the prices table; nothing read (or a failed read) serves exactly the hard-coded seeds.
-  const catalogLive: CatalogLive = deps.catalogLive ?? buildCatalogLive(db, config.tables.prices, now);
+  const catalogLive: CatalogLive = liveCatalogOf(deps.catalogLive, db, config.tables.prices, now);
   const openRouterSource = openRouterCatalogOf(deps, new DynamoOpenRouterCatalogStore(db, config.tables.prices), now);
   const openRouterCatalog = catalogLive.openRouterRows(openRouterSource);
   const prices = new SnapshotPriceSource(priceStore, { now, openRouter: openRouterCatalog });
@@ -636,9 +635,10 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // The deploy's disabled list is the seed of the live one: an operator's hide adds to it and an unhide takes a name off it (model-catalog-view.ts).
   const rovaraDisabled = catalogLive.disabled(standalone ? (config.agentModelsDisabled ?? new Set<string>()) : (config.agentModelsDisabled ?? parseDisabledAgentModels(undefined)));
   // The allow-list is the seeds (the deploy's pairs) plus the models the catalog offers; one object the routes all hold, replaced under them on each refresh.
-  const rovaraModels = config.rovaraAi === undefined ? undefined : catalogLive.rovaraModels(config.rovaraAi.models);
-  const rovaraBedrock: RovaraAi | undefined = config.rovaraAi === undefined || rovaraModels === undefined ? undefined : {
-    models: rovaraModels, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }),
+  const rovaraRef = rovaraSharedModels(config.rovaraAi, catalogLive);
+  const rovaraModels = rovaraRef?.models;
+  const rovaraBedrock: RovaraAi | undefined = rovaraRef === undefined ? undefined : {
+    ...rovaraRef,
     transport: deps.bedrockTransport ?? createBedrockTransport({ region: config.region, credentials, now }), maxOutputTokens: (id: string) => prices.maxOutputTokens("bedrock", id),
   };
   const rovaraDefault = companyKeys === undefined || rovaraBedrock === undefined ? {} : { rovaraDefault: { ai: rovaraBedrock, sources: agentAiSources, disabled: rovaraDisabled, switchedOn } };
@@ -693,9 +693,9 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const offeredModels = companyKeys === undefined || handlerDeps.agentAi === undefined ? undefined : createOfferedModelsHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, SERVICE_TOKEN_KIND),
     sources: handlerDeps.agentAi.sources, disabled: rovaraDisabled, catalog: catalogLive,
-    ...(config.rovaraAi?.max === undefined ? {} : { maxNames: config.rovaraAi.max }),
+    ...maxNamesOf(config.rovaraAi),
     keys: companyKeys,
-    ...(config.rovaraAi === undefined || rovaraModels === undefined ? {} : { rovara: { models: rovaraModels, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }) } }),
+    ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(config.bedrockByo === undefined || deps.byoBedrock === undefined ? {} : { byo: deps.byoBedrock }), now,
     switchedOn, chat: { openai: true, openrouter: true }, openRouter: openRouterCatalog, log: (event) => log({ ...event }),
     // DEC 254zzz96 (2): list prices on the offered list, only when switched on (display only).
@@ -739,7 +739,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, RATE_QUOTE_TOKEN_KIND),
     sources: agentAiSources, keys: companyKeys, prices, region: config.region, now, disabled: rovaraDisabled, switchedOn, openRouter: openRouterCatalog, catalog: catalogLive,
     offeredProviders: new Set(["anthropic", ...(companyKeys === undefined ? [] : ["openai", "openrouter"]), ...(config.rovaraAi === undefined && (config.bedrockByo === undefined || handlerDeps.agentAi?.byo === undefined) ? [] : ["bedrock"])]),
-    ...(config.rovaraAi === undefined || rovaraModels === undefined ? {} : { rovara: { models: rovaraModels, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }) } }),
+    ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }),
   });
   // L4-HW3c: the company's approved rules for Code's hosted broker (company-instructions.ts), from Cloud's Companies table (the same read-only grant as the budgets), signed with the task key.
@@ -1036,7 +1036,7 @@ export async function runPriceFetch(config: PriceFetchConfig, deps: PriceFetchDe
   })();
   const catalog = await fetchOpenRouterList(config, db, transport, now, log);
   // The model catalog (discovery, price gate, tool probe) runs on the fresh prices and never changes the exit code: the last good catalog keeps serving.
-  if (config.catalog !== undefined) await runCatalogAfterPrices(config.catalog, { db, table: config.tables.prices, log, ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }), ...(deps.now === undefined ? {} : { now: deps.now }), ...(deps.credentials === undefined ? {} : { credentials: deps.credentials }), ...(deps.env === undefined ? {} : { env: deps.env }) });
+  await runCatalogIfConfigured(config.catalog, { db, table: config.tables.prices, log }, deps);
   return prices && catalog ? 0 : 1;
 }
 

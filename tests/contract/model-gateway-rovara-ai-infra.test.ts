@@ -121,7 +121,7 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     expect(bySid.RovaraAiModels!.Condition).toBeUndefined();
     expect([bySid.RovaraAiProfiles!.Resource].flat()).toEqual(expect.arrayContaining([profileArn("us.anthropic.*"), profileArn("us.moonshotai.*")]));
     expect([bySid.RovaraAiProfileModels!.Resource].flat()).toEqual(expect.arrayContaining(["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, "moonshotai.*"))));
-    expect(bySid.RovaraAiProfileModels!.Condition).toMatchObject({ StringLike: { "bedrock:InferenceProfileArn": expect.arrayContaining([profileArn("us.moonshotai.*")]) } });
+    expect(bySid.RovaraAiProfileModels!.Condition).toMatchObject({ StringLike: { "bedrock:InferenceProfileArn": expect.arrayContaining([profileArn("us.moonshotai.*")]) as unknown } });
   });
 
   it("allowed for production with product AI (Rovara-cloud#247), with no exempt companies there", () => {

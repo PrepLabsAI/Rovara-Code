@@ -167,6 +167,22 @@ export const ROVARA_AI_ALLOWED_PROVIDERS: readonly string[] = Object.freeze(["am
  */
 export const ROVARA_AI_MODELS_MAX = 64;
 export const ROVARA_AI_MODELS_MAX_CEILING = 512;
+/** The price job's own catalog environment (empty without Rovara AI or without the catalog switch). */
+const fetchCatalogEnvironment = (rovaraAi: { fetchEnvironment: Record<string, string> } | undefined): Record<string, string> => rovaraAi?.fetchEnvironment ?? {};
+/** The Rovara AI settings a synth accepts: the size limit within the ceiling, every listed model from an allowed provider (a list the IAM would refuse at the first call stops here), the exempt companies and the disabled names well formed. */
+function checkRovaraAiSettings(settings: RovaraAiProps, models: string, region: string): { max: number; exempt: string } {
+  const max = settings.modelsMax ?? ROVARA_AI_MODELS_MAX;
+  if (!Number.isInteger(max) || max < 1 || max > ROVARA_AI_MODELS_MAX_CEILING) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY}: give a whole number from 1 to ${ROVARA_AI_MODELS_MAX_CEILING}`);
+  const ids = rovaraAiModelIds(models, region, max);
+  const refused = ids.find((m) => !ROVARA_AI_ALLOWED_PROVIDERS.includes(m.model.split(".", 1)[0]!));
+  if (refused !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: ${refused.id} is not from an allowed provider (ROVARA_AI_ALLOWED_PROVIDERS)`);
+  const exempt = settings.exempt ?? "";
+  const exemptIds = exempt === "" ? [] : exempt.split(",");
+  if (exemptIds.length > 10 || exemptIds.some((id) => !ROVARA_AI_COMPANY.test(id)) || new Set(exemptIds).size !== exemptIds.length) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY}: give company ids (org_...), comma-separated`);
+  const disabled = settings.disabled;
+  if (disabled !== undefined && disabled !== "" && (disabled.split(",").length > 64 || new Set(disabled.split(",").map((name) => name.trim())).size !== disabled.split(",").length || disabled.split(",").some((name) => !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(name.trim())))) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY}: give model names, comma-separated`);
+  return { max, exempt };
+}
 /** The Bedrock invoke grant as patterns (no per-model ARN, so it never grows with the list): the two actions only, allowed providers only, the geography's profiles and, through them only, their models. */
 export function rovaraAiInvokeStatements(input: { partition: string; region: string; account: string; sidPrefix: string }): iam.PolicyStatement[] {
   const actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"];
@@ -764,7 +780,7 @@ export class CloudModelGatewayStack extends Stack {
       readonlyRootFilesystem: true,
       user: "1000:1000",
       logging: ecs.LogDrivers.awsLogs({ logGroup: fetchLogs, streamPrefix: "price-fetch" }),
-      environment: { ...shared, [MODEL_GATEWAY_ENV.mode]: "price-fetch", ...openRouterFetchEnvironment(openRouterEnabled, props.aiSourceKinds), ...(rovaraAi === undefined ? {} : rovaraAi.fetchEnvironment) },
+      environment: { ...shared, [MODEL_GATEWAY_ENV.mode]: "price-fetch", ...openRouterFetchEnvironment(openRouterEnabled, props.aiSourceKinds), ...fetchCatalogEnvironment(rovaraAi) },
     });
     props.repository.grantPull(fetchTask.obtainExecutionRole());
     new events.Rule(this, "PriceFetchSchedule", {
@@ -782,12 +798,7 @@ export class CloudModelGatewayStack extends Stack {
       })],
     });
 
-    // The operator's "run the catalog now": the same task as the daily rule, started by hand (the catalog operator runbook, packages/model-gateway/src/model-catalog-operator.ts). The outputs name exactly what `aws ecs run-task` needs.
-    if (rovaraAi !== undefined && Object.keys(rovaraAi.fetchEnvironment).length > 0) {
-      new CfnOutput(this, "CatalogRunNowCluster", { value: cluster.clusterName, description: "run-task --cluster" });
-      new CfnOutput(this, "CatalogRunNowTaskDefinition", { value: fetchTask.taskDefinitionArn, description: "run-task --task-definition (the daily price and catalog job)" });
-      new CfnOutput(this, "CatalogRunNowNetwork", { value: `subnets=${vpc.publicSubnets.map((subnet) => subnet.subnetId).join(",")};securityGroup=${fetchGroup.securityGroupId}`, description: "run-task --network-configuration (assignPublicIp ENABLED)" });
-    }
+    this.catalogRunNowOutputs(rovaraAi, { cluster, fetchTask, vpc, fetchGroup });
 
     // Alarms, to one topic (subscribe by hand). Gateway events are counted from its JSON log lines.
     const topic = new sns.Topic(this, "Alarms", { displayName: `Rovara Cloud ${env} model gateway alarms`, enforceSSL: true });
@@ -943,26 +954,25 @@ export class CloudModelGatewayStack extends Stack {
     if (!productOn) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY} needs ${MODEL_GATEWAY_PRODUCT_CONTEXT_KEY}=on (the company picks its agents' AI in company-key mode)`);
     const region = this.region;
     const models = settings.models === "on" ? `${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}` : settings.models;
-    const max = settings.modelsMax ?? ROVARA_AI_MODELS_MAX;
-    if (!Number.isInteger(max) || max < 1 || max > ROVARA_AI_MODELS_MAX_CEILING) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_MODELS_MAX_CONTEXT_KEY}: give a whole number from 1 to ${ROVARA_AI_MODELS_MAX_CEILING}`);
-    const ids = rovaraAiModelIds(models, region, max);
-    // Every listed model's provider must be one the patterns grant: a list the IAM would refuse at the first call stops here instead.
-    const refused = ids.find((m) => !ROVARA_AI_ALLOWED_PROVIDERS.includes(m.model.split(".", 1)[0]!));
-    if (refused !== undefined) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: ${refused.id} is not from an allowed provider (ROVARA_AI_ALLOWED_PROVIDERS)`);
-    const exempt = settings.exempt ?? "";
-    const exemptIds = exempt === "" ? [] : exempt.split(",");
-    if (exemptIds.length > 10 || exemptIds.some((id) => !ROVARA_AI_COMPANY.test(id)) || new Set(exemptIds).size !== exemptIds.length) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY}: give company ids (org_...), comma-separated`);
+    const { max, exempt } = checkRovaraAiSettings(settings, models, region);
     // Patterns, not one ARN per model: a model the catalog discovers needs no deploy (and no policy growth). The same patterns serve the price job's probes when the catalog is on.
     const invoke = { partition: this.partition, region, account: this.account };
     for (const statement of rovaraAiInvokeStatements({ ...invoke, sidPrefix: "RovaraAi" })) serveRole.addToPolicy(statement);
     const catalog = settings.catalog === undefined ? undefined : this.rovaraAiCatalog(settings.catalog, fetchRole, invoke);
     const disabled = settings.disabled;
-    if (disabled !== undefined && disabled !== "" && (disabled.split(",").length > 64 || new Set(disabled.split(",").map((name) => name.trim())).size !== disabled.split(",").length || disabled.split(",").some((name) => !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(name.trim())))) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY}: give model names, comma-separated`);
     return {
       environment: { [MODEL_GATEWAY_ENV.rovaraAiSourceId]: `${serveRole.roleArn}@${this.region}`, [MODEL_GATEWAY_ENV.rovaraAiModels]: models, ...(settings.modelsMax === undefined ? {} : { [MODEL_GATEWAY_ENV.rovaraAiModelsMax]: String(max) }), ...(exempt === "" ? {} : { [MODEL_GATEWAY_ENV.rovaraAiExempt]: exempt }), ...(disabled === undefined ? {} : { [MODEL_GATEWAY_ENV.agentModelsDisabled]: disabled }) },
       // The price job's own environment for the catalog: the seeds it must not re-offer, the size limit, the providers it runs for and the day's probe cap.
       fetchEnvironment: catalog === undefined ? {} : { [MODEL_GATEWAY_ENV.rovaraAiModels]: models, ...(settings.modelsMax === undefined ? {} : { [MODEL_GATEWAY_ENV.rovaraAiModelsMax]: String(max) }), ...catalog },
     };
+  }
+
+  /** The operator's "run the catalog now": the same task as the daily rule, started by hand (runbook in packages/model-gateway/src/model-catalog-operator.ts). The outputs name exactly what `aws ecs run-task` needs. */
+  private catalogRunNowOutputs(rovaraAi: { fetchEnvironment: Record<string, string> } | undefined, task: { cluster: ecs.ICluster; fetchTask: ecs.FargateTaskDefinition; vpc: ec2.IVpc; fetchGroup: ec2.SecurityGroup }): void {
+    if (rovaraAi === undefined || Object.keys(rovaraAi.fetchEnvironment).length === 0) return;
+    new CfnOutput(this, "CatalogRunNowCluster", { value: task.cluster.clusterName, description: "run-task --cluster" });
+    new CfnOutput(this, "CatalogRunNowTaskDefinition", { value: task.fetchTask.taskDefinitionArn, description: "run-task --task-definition (the daily price and catalog job)" });
+    new CfnOutput(this, "CatalogRunNowNetwork", { value: `subnets=${task.vpc.publicSubnets.map((subnet) => subnet.subnetId).join(",")};securityGroup=${task.fetchGroup.securityGroupId}`, description: "run-task --network-configuration (assignPublicIp ENABLED)" });
   }
 
   /** The price job's side of the live catalog: list Bedrock (read-only, no resource scope exists), probe through the same invoke patterns, read Rovara's own OpenAI and Anthropic discovery keys. */

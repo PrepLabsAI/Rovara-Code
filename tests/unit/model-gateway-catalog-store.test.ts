@@ -8,6 +8,7 @@ beforeAll(denyNetwork);
 
 const PRICES = "gw-prices";
 const T = 1_800_000_000_000;
+const ANY_NUMBER: unknown = expect.any(Number);
 const ACTOR = "arn:aws:sts::111111111111:assumed-role/RovaraOperator/abhishek";
 let tick = 0;
 function make(now = () => T + tick++) {
@@ -39,10 +40,10 @@ describe("the operator's overlay, audit and requests", () => {
     const { ops, wire } = make();
     expect(await ops.setHidden({ source: "rovara", name: "us.amazon.ergo-1.0", hidden: true, reason: "answers are cut off", actor: ACTOR })).toBe(true);
     const overlay = await ops.overlay();
-    expect(overlay).toMatchObject({ version: 1, entries: { "rovara/us.amazon.ergo-1.0": { hidden: true, reason: "answers are cut off", actor: ACTOR, at: expect.any(Number) } } });
+    expect(overlay).toMatchObject({ version: 1, entries: { "rovara/us.amazon.ergo-1.0": { hidden: true, reason: "answers are cut off", actor: ACTOR, at: ANY_NUMBER } } });
     const audit = await ops.audit();
     expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({ action: "hide", source: "rovara", name: "us.amazon.ergo-1.0", reason: "answers are cut off", actor: ACTOR, at: expect.any(Number) });
+    expect(audit[0]).toMatchObject({ action: "hide", source: "rovara", name: "us.amazon.ergo-1.0", reason: "answers are cut off", actor: ACTOR, at: ANY_NUMBER });
     expect(wire.calls.map((c) => c.operation).filter((op) => op === "DeleteItem")).toEqual([]);
   });
   it("unhide is its own audit row; two operators cannot overwrite each other (the second writes from the version it read)", async () => {

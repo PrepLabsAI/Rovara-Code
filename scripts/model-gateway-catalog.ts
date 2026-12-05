@@ -24,34 +24,45 @@ function reasonOf(args: readonly string[]): string {
   return reason;
 }
 
-async function main(argv: readonly string[]): Promise<void> {
+type Operator = OperatorPorts & { store: DynamoCatalogOperatorStore };
+
+async function listCatalogs(db: Dynamo, table: string, store: DynamoCatalogOperatorStore): Promise<void> {
+  const snapshots: CatalogSnapshot[] = [];
+  for (const s of CATALOG_SOURCES) { const loaded = await new DynamoCatalogStore(db, table, s).load(); if (loaded !== undefined) snapshots.push(loaded); }
+  console.table(describeCatalog(snapshots, await store.overlay()));
+}
+
+/** hide, unhide, discover or probe, through the same library the tests exercise. */
+async function changeCatalog(argv: readonly string[], ports: Operator): Promise<void> {
   const [command, source, model] = argv;
+  if ((command === "hide" || command === "unhide") && isHideSource(source) && model !== undefined) {
+    console.log(await runOperatorHide({ source, name: model, hide: command === "hide", reason: reasonOf(argv) }, ports) ? "done" : "not changed");
+    return;
+  }
+  if ((command === "discover" || command === "probe") && isCatalogSource(source) && (command === "probe") === (model !== undefined)) {
+    const id = await runOperatorRequest({ kind: command, source, ...(model === undefined ? {} : { name: model }), reason: reasonOf(argv) }, ports);
+    console.log(id === undefined ? "not requested" : `requested (${id}); the next catalog run answers it, or start the price task by hand (the stack's CatalogRunNow outputs)`);
+    return;
+  }
+  throw new Error(USAGE);
+}
+
+async function main(argv: readonly string[]): Promise<void> {
   const table = process.env.GATEWAY_PRICES_TABLE;
   const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
   if (table === undefined || region === undefined) throw new Error("set GATEWAY_PRICES_TABLE and AWS_REGION");
   const db = new Dynamo({ region, credentials: credentialsFromEnvironment(process.env) });
   const store = new DynamoCatalogOperatorStore(db, table);
-  if (command === "list") {
-    const snapshots: CatalogSnapshot[] = [];
-    for (const s of CATALOG_SOURCES) { const loaded = await new DynamoCatalogStore(db, table, s).load(); if (loaded !== undefined) snapshots.push(loaded); }
-    console.table(describeCatalog(snapshots, await store.overlay()));
-    return;
-  }
+  if (argv[0] === "list") return listCatalogs(db, table, store);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const ports: OperatorPorts & { store: typeof store } = {
-    store, interactive: process.stdin.isTTY === true,
-    // The caller's own identity as STS sees it, from the same credentials the table client uses.
-    identity: async () => (await run("aws", ["sts", "get-caller-identity", "--query", "Arn", "--output", "text"], { env: process.env })).stdout.trim(),
-    preview: (value) => { console.log(JSON.stringify(value, null, 2)); },
-    confirm: async (phrase) => (await rl.question(`Type exactly "${phrase}" to continue: `)) === phrase,
-  };
   try {
-    if ((command === "hide" || command === "unhide") && isHideSource(source) && model !== undefined) {
-      console.log(await runOperatorHide({ source, name: model, hide: command === "hide", reason: reasonOf(argv) }, ports) ? "done" : "not changed");
-    } else if ((command === "discover" && isCatalogSource(source)) || (command === "probe" && isCatalogSource(source) && model !== undefined)) {
-      const id = await runOperatorRequest({ kind: command, source, ...(command === "probe" ? { name: model! } : {}), reason: reasonOf(argv) }, ports);
-      console.log(id === undefined ? "not requested" : `requested (${id}); the next catalog run answers it, or start the price task by hand (the stack's CatalogRunNow outputs)`);
-    } else throw new Error(USAGE);
+    await changeCatalog(argv, {
+      store, interactive: process.stdin.isTTY === true,
+      // The caller's own identity as STS sees it, from the same credentials the table client uses.
+      identity: async () => (await run("aws", ["sts", "get-caller-identity", "--query", "Arn", "--output", "text"], { env: process.env })).stdout.trim(),
+      preview: (value) => { console.log(JSON.stringify(value, null, 2)); },
+      confirm: async (phrase) => (await rl.question(`Type exactly "${phrase}" to continue: `)) === phrase,
+    });
   } finally { rl.close(); }
 }
 

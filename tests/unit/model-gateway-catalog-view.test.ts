@@ -124,8 +124,6 @@ describe("a failing or older read never makes things worse", () => {
 describe("the size limit is configurable and no longer fixed", () => {
   it("names up to live.max per source; the default stays the offered-models maximum", () => {
     const big = new Map(Array.from({ length: 70 }, (_, i) => [`m${String(i)}`, `qwen.m${String(i)}`] as const));
-    expect(offeredModelsFor("rovara", { models: big }, new Set()))
-      .toMatchObject({ ok: true, models: expect.any(Array) });
     const def = offeredModelsFor("rovara", { models: big }, new Set()) as { models: string[] };
     expect(def.models).toHaveLength(OFFERED_MODELS_MAX);
     expect((offeredModelsFor("rovara", { models: big }, new Set(), { max: 70 }) as { models: string[] }).models).toHaveLength(70);
