@@ -36,8 +36,8 @@ export interface SlackDirectDependencies extends SlackCompanyDependencies {
 
 export type SlackDirectResult = { kind: "ignored"; reason: string } | { kind: "handled" } | { kind: "failed" };
 
-/** What a person the company does not know is told, when no link code can be given (the link notice is claimed once an interval). */
-export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Sign in to Rovara with Slack, then message me again.";
+/** What a person the company does not know is told, when no link code can be given (the link notice is claimed once a code's life): where to link, the Account page, never "sign in with Slack". */
+export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Open Account in Rovara to link your Slack account, or use the link I sent you a moment ago, then message me again.";
 const CLAIM_SECONDS = 14 * 24 * 60 * 60;
 /**
  * How long a claim holds while its event is still being handled (the Slack Lambda times out after 10 seconds). Past it, a claim that was never marked done (the Lambda stopped mid-delivery) lapses, so Slack's

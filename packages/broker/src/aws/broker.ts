@@ -9,7 +9,9 @@ import { listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
 import { createSlackPersonResolver, slackBindingCompany, slackCompanyPerson, slackCompanyProject } from "./slack-person.js";
 import { latestRevisionRowFor } from "./company-layout.js";
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
-import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
+import { slackCompanyDependenciesFromEnvironment, webAppOriginOf, type SlackCompanyWiring } from "./slack-company-wiring.js";
+import { slackLinkSide } from "./slack-link-slack.js";
+import type { SlackPersonLinkWiring } from "./slack-person-link.js";
 import { askSlackAnswerForIdentity } from "./slack-answers.js";
 import { askSlackModelAccessForIdentity } from "./slack-model-access.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
@@ -7223,6 +7225,9 @@ function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["in
       ...(companyEngineModelOffered === undefined ? {} : { companyEngineModel: { offered: companyEngineModelOffered, installModel: () => installEngineModel(process.env), log: brokerLogLine }, companyLearningModel: { offered: companyEngineModelOffered, installModel: () => installLearningModel(process.env), log: brokerLogLine } }),
       // L4-EGR: Rovara's outbound addresses (the stack parameter NatEgressAddresses); an empty or absent value reads as an empty list.
       companyEgress: { addresses: () => process.env[EGRESS_ADDRESSES_VARIABLE] },
+      // Slack account linking in the app (slack-person-link-routes.ts): the company's own bot token and link store; the web app's origin (WEB_APP_ORIGIN) for the notices and the old pages' redirects.
+      ...(slackCompany === undefined ? {} : { slackPersonLink: slackPersonLinkWiring(slackCompany) }),
+      ...(webAppOriginOf(process.env.WEB_APP_ORIGIN) === undefined ? {} : { webAppOrigin: webAppOriginOf(process.env.WEB_APP_ORIGIN)! }),
       // DEC 254w: connected sign-ins, through the same sign-in Lambda (it owns the sign-in table).
       signInLinks: signInLinksThroughLambda((payload) => lambdaClient.send(new InvokeCommand({ FunctionName: functionName, Payload: payload }))),
     signInClients: signInClientsThroughLambda((payload) => lambdaClient.send(new InvokeCommand({ FunctionName: functionName, Payload: payload }))),
@@ -7272,13 +7277,25 @@ const sqs = new SQSClient(awsClientConfiguration);
 
 // L2-2 PR 18c: Slack through each workspace's company (slack-company-wiring.ts); without it, every Slack path refuses (#1650).
 const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager,
-  ...(process.env.DEVELOPER_TOKEN_ISSUER ? { linkOrigin: process.env.DEVELOPER_TOKEN_ISSUER } : {}) });
+  ...(process.env.DEVELOPER_TOKEN_ISSUER ? { linkOrigin: process.env.DEVELOPER_TOKEN_ISSUER } : {}),
+  // The web app's origin (infra WEB_APP_ORIGIN): a Slack link notice then points at the person's Account page in the app.
+  ...(process.env.WEB_APP_ORIGIN ? { webAppOrigin: process.env.WEB_APP_ORIGIN } : {}) });
+
+/** Slack account linking's dependencies: the company's link store and workspace binding, the Slack calls with the company's own token, and the app's origin. */
+function slackPersonLinkWiring(wiring: SlackCompanyWiring): SlackPersonLinkWiring {
+  const origin = webAppOriginOf(process.env.WEB_APP_ORIGIN);
+  return {
+    store: wiring.workspaces.store, workspaces: wiring.workspaces, slack: slackLinkSide({ token: (companyId, teamId) => wiring.workspaces.tokenForCompany(companyId, teamId) }),
+    ...(origin === undefined ? {} : { webAppOrigin: origin }), ...(process.env.DEVELOPER_OIDC_ISSUER === undefined ? {} : { ownOidcIssuer: process.env.DEVELOPER_OIDC_ISSUER }), log: brokerLogLine,
+  };
+}
 
 function brokerSlackAndCoreHeaderWiring() {
   return {
     ...(coreOfferedModels === undefined ? {} : { coreOfferedModels }),
     ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, ...(slackCompany.companies === undefined ? {} : { slackCompanies: slackCompany.companies }) }),
     ...(process.env.SLACK_TEAM_ID === undefined ? {} : { slackInstallTeamId: process.env.SLACK_TEAM_ID }),
+    ...(slackCompany?.companies === undefined ? {} : { slackPerson: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }),
     slackModelAccess: { env: process.env, taskTokens: () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)) },
     ...(slackInstallWiring === undefined ? {} : { slackInstall: slackInstallWiring }),
     ...(slackChannelWiring === undefined ? {} : { slackChannels: slackChannelWiring }),

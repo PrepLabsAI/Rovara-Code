@@ -3,9 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
 import { recordInCompany } from "./company-check.js";
 import { namedCompany } from "./company-layout.js";
-import { LINK_REQUIRED_INTERVAL_SECONDS, orgScoped, when, ChannelLinkSchema, OrgIdSchema, SlackChannelIdSchema, SlackUserIdSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, LINK_CODE_TTL_SECONDS, linkCodeHash, orgScoped, when, ChannelLinkSchema, OrgIdSchema, SlackChannelIdSchema, SlackUserIdSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
-import { linkedPerson, issueChannelLinkCode, previewChannelLinkCode, redeemChannelLinkCode } from "../core/channel/links.js";
+import { linkedPerson, issueChannelLinkCode, linkNoticeClaimKey, previewChannelLinkCode, redeemChannelLinkCode } from "../core/channel/links.js";
 import { developerIdForSlackUser } from "./admin-actions.js";
 import type { CompanyMembershipReader } from "./company-check.js";
 import { SlackWorkspaceRefused, slackWorkspaceTeam, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
@@ -125,10 +125,17 @@ export function createSlackLinkCodes(deps: SlackPersonDependencies) {
         if (input === null || typeof input !== "object" || !slackWorkspaceTeam(input.teamId) || !SlackUserIdSchema.safeParse(input.userId).success) throw new SlackWorkspaceRefused();
         const company = await deps.workspaces.requireCompany(input.teamId);
         if (!OrgIdSchema.safeParse(company).success || now() - started > 10_000) throw new SlackWorkspaceRefused();
-        return await issueChannelLinkCode({ store: slackLinkStore(deps, started), orgId: company, now }, { channel: "slack", tenant: input.teamId, userId: input.userId });
+        const linkDeps = { store: slackLinkStore(deps, started), orgId: company, now };
+        const issued = await issueChannelLinkCode(linkDeps, { channel: "slack", tenant: input.teamId, userId: input.userId });
+        // Which company holds this code, so the app can say "that Slack workspace is another company's" rather than "expired" (slackLinkCodeHome). Written after the code: a miss leaves the plain answer.
+        await linkDeps.store.put({ item: { ...slackLinkCodeHomeKey(issued.code), entityType: "CHANNEL_LINK_CODE_HOME", companyId: company, expiresAt: issued.expiresAt, [INDEX_EXPIRY_ATTRIBUTE]: issued.expiresAt } }).catch(() => undefined);
+        return issued;
       } catch { throw new SlackWorkspaceRefused(); }
     },
-    async preview(personId: string, code: string) { return (await preview(personId, code))?.found; },
+    async preview(personId: string, code: string) {
+      const found = (await preview(personId, code))?.found;
+      return found === undefined ? undefined : { channel: found.channel, tenant: found.tenant, userId: found.userId, maskedUserId: found.maskedUserId };
+    },
     async redeem(personId: string, code: string) {
       const found = await preview(personId, code);
       if (found === undefined) throw expired();
@@ -139,6 +146,18 @@ export function createSlackLinkCodes(deps: SlackPersonDependencies) {
       }
     },
   };
+}
+
+/** The row that names the company a pending Slack link code was issued in (an install-wide key: the code's own row is under the company, which a person of another company cannot read). Only the code's hash is in it. */
+export const slackLinkCodeHomeKey = (code: string): { pk: string; sk: string } => ({ pk: `CHANNEL_LINK_CODE_HOME#${linkCodeHash(code)}`, sk: "META" });
+
+/** The company a still-pending code was issued in, or undefined for an unknown, expired or unreadable one. */
+export async function slackLinkCodeHome(store: Pick<DocumentStore, "get">, code: string, nowSeconds: number): Promise<string | undefined> {
+  try {
+    const row = await store.get(slackLinkCodeHomeKey(code));
+    const company = OrgIdSchema.safeParse(row?.["companyId"]);
+    return row !== undefined && row["entityType"] === "CHANNEL_LINK_CODE_HOME" && company.success && typeof row["expiresAt"] === "number" && row["expiresAt"] > nowSeconds ? company.data : undefined;
+  } catch { return undefined; }
 }
 
 /** Hosted Slack uses the same binding, token and link store as the core. Membership is
@@ -163,7 +182,10 @@ export interface SlackCompanyDependencies {
   onWorkspaceRemoved?: (teamId: string) => void;
 }
 
-export const SLACK_LINK_NOTICE = "link your account: Open in Rovara";
+/** The first sentence of every "link your account" notice and refusal. The link is a labelled Slack link to the person's Account page in the web app (slackLinkNotice). */
+export const SLACK_LINK_NOTICE = "To use Rovara from Slack, link your Slack account to your Rovara account";
+/** For a refusal that has no code to give (a button press, say): where to link. */
+export const SLACK_LINK_ACCOUNT_WORDS = `${SLACK_LINK_NOTICE}: open Account in Rovara, or send me a message here for a link.`;
 export const slackRequestWorkspace = new AsyncLocalStorage<{ teamId: string; companyId: string; token: string }>();
 
 /** No caller identity is cached: queued work re-resolves links and membership on execution. */
@@ -214,14 +236,15 @@ export async function slackLinkNotice(deps: SlackCompanyDependencies, teamId: st
   const now = deps.now ?? Date.now;
   const started = now();
   const company = await deps.workspaces.requireCompany(teamId);
-  const key = { pk: orgScoped(company, `CHANNEL_CLAIM#slack/LINK_NOTICE#${teamId}/${userId}`), sk: "CLAIM" };
+  const key = linkNoticeClaimKey(company, { channel: "slack", tenant: teamId, userId });
   const seconds = Math.floor(now() / 1000);
   const store = slackLinkStore({ workspaces: deps.workspaces, store: deps.workspaces.store, now }, started);
-  const claim = await store.put({ item: { ...key, expiresAt: seconds + LINK_REQUIRED_INTERVAL_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", seconds)) });
+  // F4: the claim holds for exactly the life of the code it went with (not an hour: a person whose code ran out got no new one for the rest of the hour), and a link deletes it (links.ts linkChatAccount).
+  const claim = await store.put({ item: { ...key, expiresAt: seconds + LINK_CODE_TTL_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", seconds)) });
   if (!claim.applied) return undefined;
   const codes = createSlackLinkCodes({ workspaces: deps.workspaces, store, now });
   const { code } = await codes.issue({ teamId, userId });
-  return `${SLACK_LINK_NOTICE}: ${deps.workspaces.linkUrl(code)}`;
+  return `${SLACK_LINK_NOTICE}: <${deps.workspaces.linkUrl(code)}|Link my account> (expires in ${LINK_CODE_TTL_SECONDS / 60} minutes)`;
 }
 
 /** An outsider's mention in a thread is answered once; the claim lasts this long (a thread is quiet by then). */

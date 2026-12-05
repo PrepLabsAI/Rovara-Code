@@ -63,7 +63,11 @@ export type ConnectedSignIn = z.infer<typeof ConnectedSignInSchema>;
  */
 export type SignInLinkRefusal = { ok: false; error: "refused" | "signed_out" | "forbidden" | "last_method" | "not_found" | "not_set_up" | "invalid_request" | "unavailable"; message: string };
 export type SignInLinkStartResponse = { ok: true; authorizeUrl: string; linkId: string } | SignInLinkRefusal;
-export type SignInLinkFinishResponse = { ok: true; method: LinkableSignInMethod } | SignInLinkRefusal;
+/**
+ * Finish's answer. `slack` (a Slack sign-in only): the Slack account the person just connected, for the broker's second step (the same account becomes their company channel link, aws/slack-person-link.ts afterSlackSignIn). `teamId` is
+ * absent for the install's own workspace (the broker knows it). It goes no further than the broker: the route answers `{ method }` and the link's state.
+ */
+export type SignInLinkFinishResponse = { ok: true; method: LinkableSignInMethod; slack?: { userId: string; teamId?: string } } | SignInLinkRefusal;
 export type SignInLinksListResponse = { ok: true; signIns: ConnectedSignIn[] } | SignInLinkRefusal;
 export type SignInUnlinkResponse = { ok: true } | SignInLinkRefusal;
 

@@ -59,7 +59,7 @@ describe("company Slack entry points", () => {
     const h = ingress(); h.members.clear();
     await h.send(text); await h.send(text);
     expect(h.claim).not.toHaveBeenCalled(); expect(h.queue).not.toHaveBeenCalled(); expect(h.pending).not.toHaveBeenCalled(); expect(h.post).not.toHaveBeenCalled();
-    expect(h.notice).toHaveBeenCalledTimes(1); expect(h.notice.mock.calls[0]?.[0].user).toBe(USER); expect(h.notice.mock.calls[0]?.[0].text).toContain("link your account: Open in Rovara");
+    expect(h.notice).toHaveBeenCalledTimes(1); expect(h.notice.mock.calls[0]?.[0].user).toBe(USER); expect(h.notice.mock.calls[0]?.[0].text).toContain("link your Slack account to your Rovara account: <https://example.test/review/link/");
   });
   it("does not ask an unlinked person to link in an ordinary unrelated thread", async () => {
     const h = ingress(); h.members.clear(); h.deps.threadContinuation = async () => undefined as never;
@@ -130,7 +130,7 @@ describe("company link and front boundaries", () => {
       actions: [{ action_id: "agentx_admin_change_confirm", value: "11111111-1111-4111-8111-111111111111" }], response_url: "https://hooks.slack.com/actions/example" }, true);
     await handler(event); await handler(event);
     expect(press).not.toHaveBeenCalled(); expect(notice).toHaveBeenCalledOnce();
-    expect(notice.mock.calls[0]?.[1]).toContain("link your account: Open in Rovara");
+    expect(notice.mock.calls[0]?.[1]).toContain("link your Slack account to your Rovara account: <https://example.test/review/link/");
   });
   it("adapter front refuses unlinked input before handing off", async () => {
     const w = world(); w.members.clear(); const handOff = vi.fn(), notice = vi.fn();
@@ -166,7 +166,7 @@ describe("queued channel actions", () => {
     const run = slackCompanyActionSurface(w, next);
     expect((await run(action, { projectName: "payments" }))?.body).toBe("handled");
     next.mockClear(); w.members.clear();
-    expect((await run(action, { projectName: "payments" }))?.body).toContain("link your account"); expect(next).not.toHaveBeenCalled();
+    expect((await run(action, { projectName: "payments" }))?.body).toContain("link your Slack account to your Rovara account"); expect(next).not.toHaveBeenCalled();
     w.members.set(native, A);
     for (const actionId of ["agentx_admin_change_confirm", "agentx_task_people", "unknown"]) {
       expect((await run({ ...action, actionId }, { projectName: "payments" }))?.body).toContain(WEB);

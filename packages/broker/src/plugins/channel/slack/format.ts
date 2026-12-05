@@ -67,7 +67,7 @@ export function renderEvent(event: ChannelEvent, maxLength: number): Rendered | 
     // Needs `direct`, which this adapter does not declare.
     case "direct": return undefined;
     case "error": return { text: text(event.data.text) };
-    case "link_required": return { text: text(`Link your account to Rovara: ${event.data.linkUrl}`), ephemeralTo: event.data.actor.userId };
+    case "link_required": return { text: text(`To use Rovara from Slack, link your Slack account to your Rovara account: ${event.data.linkUrl}`), ephemeralTo: event.data.actor.userId };
     case "approval_request": {
       // The "Open the task" button only when there is an address to open: with none, the words say where the task is opened.
       const open = event.data.taskUrl === undefined ? [] : [{ type: "button", text: { type: "plain_text", text: "Open the task" }, url: event.data.taskUrl, action_id: "rovara_open_task" }];

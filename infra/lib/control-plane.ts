@@ -1075,7 +1075,12 @@ export class ControlPlaneStack extends Stack {
       // Spec 025 phase 25c: sharing, named environments only (D14).
       const notifier = new DeveloperTaskNotifier(this, "DeveloperTaskNotifier", { naming, coreBroker: broker, controlPlaneUrl: publicApiBase(api), state, artifactBucket: artifacts, slackSecret, taskPeopleChangesEnabled: taskParameters.taskPeopleChangesEnabled, notifyOperator });
       // Migration plan v3.2 lane E2: the core engine's dispatch queue and its scheduled jobs (core-engine.ts), for every install (#1148: the legacy install too, under "production").
-      new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator });
+      const coreEngineJobs = new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator });
+      // The web app's origin for the broker (Slack account linking: a link notice points at the person's Account page in the app, and the old browser pages redirect there). The same value the attention email's
+      // links use, the CoreAttentionEmailHost parameter (the web app's host, no scheme); while it is empty the variable is empty and the broker keeps the API host's own pages and links.
+      const webAppHost = coreEngineJobs.attentionEmail.host;
+      const webAppHostSet = new CfnCondition(this, "WebAppHostIsSet", { expression: Fn.conditionNot(Fn.conditionEquals(webAppHost.valueAsString, "")) });
+      broker.addEnvironment("WEB_APP_ORIGIN", Fn.conditionIf(webAppHostSet.logicalId, Fn.join("", ["https://", webAppHost.valueAsString]), "").toString());
       // EVENTS-2: the event log (events table, audit and usage queues, the one collector, alarms), for every install as the core engine is.
       new EventLog(this, "EventLog", { naming, env: naming.env ?? "production", broker, notifyOperator });
       // Lane T6 (DEFERRED T6-SECRETS-IAM-20261114-v2): the role the broker will assume for one company's secrets; nothing assumes it yet. #1129: the legacy deployment

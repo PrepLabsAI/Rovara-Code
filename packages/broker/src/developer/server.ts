@@ -307,7 +307,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
   const methodUnavailable = () => page(400, "Sign-in method not available", ["Start signing in again."]);
   const companyNotFinished = (request: AuthRequestRecord) => request.browserReturnTo === undefined
     ? toClient(request.clientRedirectUri, { error: "access_denied", error_description: "sign-in is not finished", state: request.clientState })
-    : browserReturn(request.browserReturnTo, false);
+    : browserRefused("your company's sign-in is not finished");
   /**
    * Which provider completes a sign-in, and whether it is the install's own (`install`). DEC 254b (a): a company with no sign-in of its own (every
    * self-serve company) uses the install's methods, the shared sign-in method; a company with its own issuer only ever uses that issuer.
@@ -652,6 +652,15 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     ],
   });
 
+  /**
+   * F2: a browser-return sign-in that is refused shows WHY, in a page of fixed words: never a redirect back to the page that sent the person here (which, signed out, sent them straight to the sign-in chooser again, an
+   * endless loop with no word said). The words are one fixed reason per cause; nothing a provider or a person sent is echoed. The pending sign-in's cookie is cleared as a return would.
+   */
+  const browserRefused = (reason: string | undefined): HttpResult => ({
+    ...page(403, "We couldn't sign you in", [`We couldn't sign you in: ${reason ?? "this sign-in cannot join this company"}.`, "Nothing was linked or changed.", "Close this tab. If a Rovara message in Slack sent you here, go back to Slack and use its link again, or ask a company admin."]),
+    cookies: [`${REVIEW_PKCE_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`],
+  });
+
   async function callback(method: DeveloperSignInMethod, query: URLSearchParams, headers: Record<string, string | undefined>): Promise<HttpResult> {
     // DEC 254w: a connect link's callback (its state is a link id, never a sign-in request's).
     if (deps.company !== undefined && signInLinks.isLinkState(query.get("state"))) {
@@ -680,7 +689,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       }
       if (request.browserReturnTo !== undefined) {
         deps.log({ event: "signin.browser_error", method, error: deps.company === undefined ? errorName(error) : "sign_in_failed" });
-        return browserReturn(request.browserReturnTo, false);
+        return browserRefused("something went wrong on our side");
       }
       return serverError(error, `/v1/auth/callback/${method}`, request.clientRedirectUri, request.clientState);
     }
@@ -712,7 +721,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if (request.browserReturnTo !== undefined && !REVIEW_RETURN_TO.test(request.browserReturnTo)) return page(400, "Invalid review link", ["Open the review from Slack and sign in again."]);
     if (code === null) return request.browserReturnTo === undefined
       ? client({ error: "access_denied", error_description: `the sign-in was cancelled at ${methodLabel(method)}; start signing in again` })
-      : browserReturn(request.browserReturnTo, false);
+      : browserRefused(`the sign-in was cancelled at ${methodLabel(method)}`);
     let result: ProviderResult;
     // Whether the install's own provider completed this sign-in (DEC 254b (a): the shared method), as opposed to a company's own issuer.
     let installProvider: boolean;
@@ -734,10 +743,10 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       }
       if (deps.company !== undefined && request.companyId !== undefined) {
         deps.log({ event: "signin.refused", method, reason: "not_invited" });
-        return request.browserReturnTo === undefined ? client({ error: "access_denied", error_description: "not invited" }) : browserReturn(request.browserReturnTo, false);
+        return request.browserReturnTo === undefined ? client({ error: "access_denied", error_description: "not invited" }) : browserRefused("you haven't been invited to this company");
       }
       deps.log({ event: "signin.refused", method, reason: result.reason });
-      if (request.browserReturnTo !== undefined) return browserReturn(request.browserReturnTo, false);
+      if (request.browserReturnTo !== undefined) return browserRefused(`${methodLabel(method)} did not accept that sign-in`);
       // A provider may quietly reuse the refused account's session on the next try, so say how to switch.
       const reason = result.reason.replaceAll("AgentX", "Rovara").replaceAll("; run agentx login again", "; start signing in again");
       const hint = result.wrongAccount === true ? `. If you signed in with the wrong account, sign out of ${methodLabel(method)} or use a private window, then try again.` : "";
@@ -763,14 +772,14 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       } catch { merged = false; }
       if (!merged) {
         deps.log({ event: "signin.refused", method, reason: "merge_refused", developerId: signedInId });
-        if (request.browserReturnTo !== undefined) return browserReturn(request.browserReturnTo, false);
+        if (request.browserReturnTo !== undefined) return browserRefused("your Rovara sign-in was turned off by an administrator");
         return client({ error: "access_denied", error_description: "your Rovara sign-in was turned off by an administrator; contact an administrator" });
       }
     }
     if (existing?.revoked === true) {
       outcome.cause = "person_revoked";
       deps.log({ event: "signin.refused", method, reason: "developer_revoked", developerId });
-      if (request.browserReturnTo !== undefined) return browserReturn(request.browserReturnTo, false);
+      if (request.browserReturnTo !== undefined) return browserRefused("your Rovara sign-in was turned off by an administrator");
       return client({ error: "access_denied", error_description: "your Rovara sign-in was turned off by an administrator; contact an administrator" });
     }
     let companyId: string | undefined;
@@ -812,7 +821,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       if (ownIssuer) {
         outcome.cause = "company_signin_mismatch";
         deps.log({ event: "signin.refused", reason: "company_own_signin", developerId });
-        return request.browserReturnTo === undefined ? client({ error: "access_denied", error_description: COMPANY_OWN_SIGNIN }) : browserReturn(request.browserReturnTo, false);
+        return request.browserReturnTo === undefined ? client({ error: "access_denied", error_description: COMPANY_OWN_SIGNIN }) : browserRefused(COMPANY_OWN_SIGNIN);
       }
       // DEC 254zzz218: the current provider's verified identity email is mandatory for invite redemption; future methods must use this same guarded path.
       const byInvite = request.inviteHash !== undefined;
@@ -831,7 +840,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
         const refusal = joinRefusal(joined.reason, byInvite);
         outcome.cause = refusal.cause;
         deps.log({ event: "signin.refused", reason: joined.reason, developerId });
-        return request.browserReturnTo === undefined ? client(refusal.params) : browserReturn(request.browserReturnTo, false);
+        return request.browserReturnTo === undefined ? client(refusal.params) : browserRefused(refusal.params.error_description);
       }
       if (joined.ok) companyId = joined.membership.companyId;
       installMethod = installMethod && joined.ok && companyId === candidate;
@@ -864,7 +873,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if (request.browserReturnTo !== undefined) {
       // A membership read that FAILED refuses this NEW sign-in (nothing is created); it ends no earlier session.
       if (!await companyMayMint(developerId, method, request.companyId ?? companyId, undefined, installMethod ? true : undefined).catch((error: unknown) => { if (isMembershipReadFailure(error)) return false; throw error; })) {
-        return browserReturn(request.browserReturnTo, false);
+        return browserRefused("Rovara could not start your session just now");
       }
       // A fixed 30 days from sign-in, with no renewal: the session record ends then, whatever the cookie says.
       const endsAt = Math.floor(deps.now() / 1000) + SESSION_MAX_AGE_SECONDS;

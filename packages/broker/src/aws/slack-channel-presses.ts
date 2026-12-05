@@ -1,4 +1,4 @@
-import { slackCompanyPerson, slackCompanyProject, SLACK_LINK_NOTICE, type SlackCompanyDependencies } from "./slack-person.js";
+import { slackCompanyPerson, slackCompanyProject, SLACK_LINK_ACCOUNT_WORDS, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackActionClass, SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 // Spec 062 Phase 7c3: Slack's button presses run by the channel API for the built-in Slack adapter. The adapter hands a
@@ -154,7 +154,7 @@ export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: 
       if (action.conversation !== undefined && action.conversation.tenant !== team) throw new SlackWorkspaceRefused();
       const person = await slackCompanyPerson(deps, action.conversation?.tenant ?? team, action.actor.userId, team);
       if (person.kind === "outsider") throw new SlackWorkspaceRefused();
-      if (person.kind !== "linked") return refuse(SLACK_LINK_NOTICE);
+      if (person.kind !== "linked") return refuse(SLACK_LINK_ACCOUNT_WORDS);
       if (slackActionClass(action.actionId) !== "member") return refuse(SLACK_WEB_SIGNIN_NOTICE);
       if (context.projectName === undefined || !await slackCompanyProject(deps, team, context.projectName)) throw new SlackWorkspaceRefused();
       return await next(action, context);

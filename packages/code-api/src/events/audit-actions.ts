@@ -64,6 +64,8 @@ export const CODE_AUDIT_ACTIONS = [
   "company.signin_client_set",
   "company.signin_linked",
   "company.signin_unlinked",
+  "company.slack_linked",
+  "company.slack_unlinked",
   "connection.removed",
   "connection.saved",
   "context_source.applied",

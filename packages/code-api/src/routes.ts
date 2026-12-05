@@ -331,6 +331,17 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/me/tracker-accounts/linear/link/claim", requires: "full" },
   { method: "GET", path: "/v1/dev/company/linear/people", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/linear/people/{personId}", requires: "full" },
+  // Code API 1.31, Slack account linking (aws/slack-person-link-routes.ts): a person links their own Slack account in the web app (the app confirms the code Slack sent them), sees and unlinks it; a company owner or admin lists who linked and removes
+  // one person's links. The web app only. A refusal of the pending-code routes is an ANSWER `{ error }` (expired_or_used, wrong_company, no_company, linked_to_other, already_yours, already_have_other, workspace_removed, not_set_up), not an error.
+  { method: "GET", path: "/v1/dev/me/slack-links", requires: "full", webAppOnly: true },
+  { method: "GET", path: "/v1/dev/me/slack-links/pending/{token}", requires: "full", webAppOnly: true },
+  { method: "POST", path: "/v1/dev/me/slack-links/pending/{token}/confirm", requires: "full", webAppOnly: true },
+  { method: "DELETE", path: "/v1/dev/me/slack-links/{teamId}/{linkId}", requires: "full", webAppOnly: true },
+  { method: "GET", path: "/v1/dev/company/slack/people", requires: "full", webAppOnly: true },
+  { method: "DELETE", path: "/v1/dev/company/slack/people/{personId}", requires: "full", webAppOnly: true },
+  // Code API 1.31, the People confirmation in the web app (aws/people-confirm-app-routes.ts): `{token}` is `<taskId>.<requestId>`; the page is the app's, `/app/people-confirm/{token}`. Answers are data too: { status, effect?, expiresAt? } or { error: not_found | changed | unavailable }.
+  { method: "GET", path: "/v1/dev/me/people-confirm/{token}", requires: "full", webAppOnly: true },
+  { method: "POST", path: "/v1/dev/me/people-confirm/{token}", requires: "full", webAppOnly: true },
   // Guided onboarding PR 14 (DEC 254n item 1): the company's own engine model (read: any member; change: live owner/admin, checked against the gateway's live list for the company).
   { method: "GET", path: "/v1/dev/company/engine-model", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/engine-model", requires: "full" },

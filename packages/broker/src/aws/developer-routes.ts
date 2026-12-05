@@ -30,6 +30,10 @@ import { appRouteOf, devRouteOf, type DevRoute } from "./dev-route-scopes.js";
 import { isGithubConnectPath, routeGithubConnect, type GithubConnectWiring } from "./github-connect-routes.js";
 import { isGithubLinkPath, routeGithubLink, type GithubLinkWiring } from "./github-account-link-routes.js";
 import { isLinearAccountLinkPath, routeLinearAccountLink, type LinearLinkWiring } from "./linear-account-link-routes.js";
+import { isPendingPath, isSlackPersonLinkPath, routeSlackPersonLink } from "./slack-person-link-routes.js";
+import { afterSlackSignIn, type SlackPersonLinkWiring } from "./slack-person-link.js";
+import { isPeopleConfirmAppPath, peopleConfirmToken, routePeopleConfirmApp } from "./people-confirm-app-routes.js";
+import { SLACK_LINK_APP_PATH } from "./slack-company-wiring.js";
 import { isLinearConnectPath, routeLinearConnect, type LinearConnectWiring } from "./linear-connect-routes.js";
 import type { HostedIntake } from "./hosted-intake.js";
 import { LESSONS_OFF, type LessonsApi } from "../core-host/lessons-api.js"; import { knowledgeSwitchedOff, type KnowledgeApi } from "../core-host/knowledge-api.js"; import { isScriptTokenHeader } from "../core/script-tokens/token-format.js";
@@ -39,9 +43,10 @@ import type { KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { isCompanyMemberPath, routeCompanyMembers, type CompanyMemberActions, type CompanyMemberRouteContext } from "./company-member-routes.js";
 import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "./slack-company-install.js";
 import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
-import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
+import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { companyRecordName, isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
 import { AgentXNameSchema, AgentXError, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
-import { createChannelLinkWeb } from "./channel-link-web.js";
+import { CHANNEL_LINK_PAGE, createChannelLinkWeb } from "./channel-link-web.js";
+import { safeResponse, type WebResponse } from "./web-session.js";
 import { listDeveloperLinks, previewLinkCode, redeemLinkCode, removeLink, type ChannelLinkDependencies } from "./channel-links.js";
 import { accessDeniedMessage, resolveDeveloperAccess } from "../developer/access.js";
 import { routeCompanyReads, type CompanyReadsConfiguration } from "../developer/company-reads.js";
@@ -73,7 +78,7 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 import { coreAnswerValue, isCoreTaskThatExists, type CoreTaskEntry } from "./engine-boundary.js";
 import type { CoreAppEntry } from "./core-app-routes.js";
 import type { BrokerResponse } from "../handler.js"; import { profileDisplayName } from "../developer/github-profile.js";
-import type { CompanyImportRegistry } from "./company-import-forwarding.js"; import { routeSignInLinks, type SignInLinkForward } from "./sign-in-link-routes.js";
+import type { CompanyImportRegistry } from "./company-import-forwarding.js"; import { routeSignInLinks, type SignInLinkForward, type SlackAfterSignIn } from "./sign-in-link-routes.js";
 import {
   createChannelByNameForwarder,
   createChannelInfoForwarder,
@@ -92,7 +97,7 @@ import {
   type ChannelMembersInvokeResult,
   type SignInClientRegistry,
 } from "./slack-identity-lambda.js";
-import { PEOPLE_CONFIRM_PAGE } from "./people-confirm-web.js";
+import { PEOPLE_CONFIRM_PAGE, type PeopleConfirmActions } from "./people-confirm-web.js";
 import { PEOPLE_CONFIRM_API } from "./people-confirm-web.js";
 import { createPeopleConfirmWeb } from "./people-confirm-web.js";
 import { grantMay, holdsAdministratorGrant, roleMay, taskMay } from "../developer/role-may.js";
@@ -164,6 +169,10 @@ export interface DeveloperApiConfiguration {
   linearConnect?: LinearConnectWiring;
   /** R1 + L1: a member links their own Linear account, and the company's admin lists and removes links (linear-account-link-routes.ts). Absent (or no company layer): those routes are unknown. */
   linearLink?: LinearLinkWiring;
+  /** Slack account linking (slack-person-link-routes.ts): a person links their own Slack account in the web app, and the company's admin lists and removes links. Absent: the pending-link routes answer `not_set_up`, the others are unknown. */
+  slackPersonLink?: SlackPersonLinkWiring;
+  /** The web app's origin (WEB_APP_ORIGIN, a plain https origin). Set: the old browser pages for a Slack link code and a People confirmation answer a 302 to the app's own page; unset: they serve themselves, as before. */
+  webAppOrigin?: string;
   /** L2-4: the company's hosted intake (the first team pick seeds the ticket updates); its waiting-ticket routes are the core's (core-host/intake-routes.ts). Set only where a core is wired and Linear is wired. */
   coreIntake?: HostedIntake;
   /** Guided onboarding PR 14 (DEC 254n item 1): the company engine model route (company-engine-model-routes.ts). Absent (no model gateway, or no company layer): the route is unknown. */
@@ -2603,6 +2612,40 @@ async function githubLinkRoute(deps: DeveloperRouteDependencies, request: Adapte
   return routeGithubLink({ documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, now: deps.now, wiring }, caller, companyId, request, url);
 }
 
+/** The context the Slack link routes read with (the sign-in table for membership, the State store through the wiring). Undefined where the feature is not wired. */
+function slackPersonLinkContext(deps: DeveloperRouteDependencies): Parameters<typeof routeSlackPersonLink>[0] {
+  const wiring = deps.developer.slackPersonLink;
+  return wiring === undefined ? undefined : { documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, now: deps.now, wiring };
+}
+
+/** The caller's live company for a Slack link route, or undefined for a person in none (a refusal that says so, never a guess). Anything else that goes wrong is that error. */
+async function companyOrNone(deps: DeveloperRouteDependencies, personId: string): Promise<string | undefined> {
+  try { return await resolveCompany(deps.companies, personId); } catch (error) {
+    if (error instanceof AgentXError && error.code === "FORBIDDEN") return undefined;
+    throw error;
+  }
+}
+
+/** Connected sign-ins' Slack finish, second step: the same Slack account becomes the person's company channel link (afterSlackSignIn). None where Slack linking is not wired or the person is in no company. */
+function slackAfterSignIn(deps: DeveloperRouteDependencies, caller: DeveloperCaller): SlackAfterSignIn | undefined {
+  const ctx = slackPersonLinkContext(deps);
+  if (ctx === undefined) return undefined;
+  return async (account) => {
+    const company = await companyOrNone(deps, caller.developerId);
+    return company === undefined ? "not_company_workspace" : afterSlackSignIn(ctx, company, caller.developerId, account);
+  };
+}
+
+/** Slack account linking: the person's own routes and the admin's (slack-person-link-routes.ts). The pending-code routes answer their refusals as data; everything else is unknown without the wiring and the company layer. */
+async function slackPersonLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  const pending = isPendingPath(url.pathname);
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw routeNotServed("not found");
+  if (deps.companies === undefined) throw routeNotServed();
+  const caller = await authenticateCaller(deps, request.headers.authorization, route, pending ? { companyless: true } : {});
+  return routeSlackPersonLink(slackPersonLinkContext(deps), caller, await companyOrNone(deps, caller.developerId), request, url);
+}
+
 /** Guided onboarding PR 4: the Add to Slack routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function slackInstallRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.slackInstall;
@@ -2847,7 +2890,17 @@ function makeSessionAuthenticator(deps: DeveloperRouteDependencies): (sessionId:
   };
 }
 
+/** A 302 to the app's own page (the old browser pages, for one release). Never cached, no referrer. */
+function appRedirect(location: string): WebResponse {
+  const redirect = safeResponse(302, "");
+  return { ...redirect, headers: { ...redirect.headers, location, "referrer-policy": "no-referrer" } };
+}
+
 function routeReviewLinkPage(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  // With the web app's origin known, the old page is a redirect to the person's Account page there (a notice sent before the move still works for its ten minutes).
+  const appOrigin = deps.developer.webAppOrigin;
+  const code = CHANNEL_LINK_PAGE.exec(url.pathname)?.[1];
+  if (appOrigin !== undefined && code !== undefined) return Promise.resolve(appRedirect(`${appOrigin}${SLACK_LINK_APP_PATH}/${code}`));
   const links = deps.channelLinks;
   if (links === undefined && deps.channelLinkCodes === undefined) throw agentXError("NOT_FOUND", "channel adapters are not enabled in this deployment");
   return createChannelLinkWeb({
@@ -2858,20 +2911,41 @@ function routeReviewLinkPage(deps: DeveloperRouteDependencies, request: AdaptedH
   })(request, url);
 }
 
-function routeReviewRequest(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
-  // D1 (owner DEC 254zzz511): Code's own HTML task page and the old PR-feedback review page are deleted (they served only the old workflow engine's tasks: a core task was always "no task" there).
-  // The one page that stays is the People confirmation (people-confirm-web.ts): an AI tool or script proposes a role or ownership change and hands a person this link, and confirming it is a
-  // human-in-the-loop security step. Every other /review/ path (besides the channel link page) is a path nobody serves.
-  if (deps.tasks === undefined || !(PEOPLE_CONFIRM_PAGE.test(url.pathname) || PEOPLE_CONFIRM_API.test(url.pathname))) throw routeNotServed();
+/** The reads and the confirmation of a People change as the signed-in caller (what the page and the app's routes both make). */
+function peopleConfirmActions(deps: DeveloperRouteDependencies): PeopleConfirmActions {
   const routeDeps = (caller: DeveloperCaller) => developerTaskRouteDependencies(deps, caller);
-  return createPeopleConfirmWeb({
-    origin: deps.developer.issuer,
-    authenticateSession: makeSessionAuthenticator(deps),
+  return {
     getRequest: (caller, taskId, requestId) => getTaskPeopleProposal(routeDeps(caller), caller, taskId, requestId),
     getMetadata: (caller, taskId, requestId) => getTaskPeopleProposalMetadata(routeDeps(caller), caller, taskId, requestId),
     getPersonName: (_caller, taskId, personId) => taskPersonStoredName(deps, taskId, personId),
     confirm: (caller, taskId, requestId) => confirmTaskPeopleProposal(routeDeps(caller), caller, taskId, requestId),
-  })(request, url);
+  };
+}
+
+/** The People confirmation in the web app (people-confirm-app-routes.ts): the signed-in person's own pending request. Unknown before anyone is authenticated, where no tasks are wired. */
+async function peopleConfirmAppRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  if (deps.tasks === undefined) throw routeNotServed();
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw routeNotServed("not found");
+  const caller = await authenticateCaller(deps, request.headers.authorization, route);
+  const companyName = async (): Promise<string | undefined> => {
+    const company = await companyOrNone(deps, caller.developerId);
+    return company === undefined ? undefined : (await companyRecordName({ documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName }, company)) ?? undefined;
+  };
+  return routePeopleConfirmApp(peopleConfirmActions(deps), caller, request, url, companyName);
+}
+
+function routeReviewRequest(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  // Spec 062 FR-031: the page a link_required event links to. Signed in like the task page, but needs no tasks.
+  if (url.pathname.startsWith("/review/link/")) return routeReviewLinkPage(deps, request, url);
+  // D1 (owner DEC 254zzz511): Code's own HTML task page and the old PR-feedback review page are deleted (they served only the old workflow engine's tasks: a core task was always "no task" there).
+  // The one page that stays is the People confirmation (people-confirm-web.ts): an AI tool or script proposes a role or ownership change and hands a person this link, and confirming it is a
+  // human-in-the-loop security step. Every other /review/ path (besides the channel link page) is a path nobody serves.
+  if (deps.tasks === undefined || !(PEOPLE_CONFIRM_PAGE.test(url.pathname) || PEOPLE_CONFIRM_API.test(url.pathname))) throw routeNotServed();
+  // The page moved to the app (people-confirm-app-routes.ts): with the web app's origin known, its address answers a 302 there. The JSON API under it stays for the page this release still serves elsewhere.
+  const moved = PEOPLE_CONFIRM_PAGE.exec(url.pathname);
+  if (moved !== null && deps.developer.webAppOrigin !== undefined) return Promise.resolve(appRedirect(`${deps.developer.webAppOrigin}/app/people-confirm/${peopleConfirmToken(moved[1]!, moved[2]!)}`));
+  return createPeopleConfirmWeb({ origin: deps.developer.issuer, authenticateSession: makeSessionAuthenticator(deps), ...peopleConfirmActions(deps) })(request, url);
 }
 
 /** The company's own settings and details: its engine and learning models, #1613's details and rename, and Rovara's outbound addresses. */
@@ -2888,6 +2962,8 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   if (isCompanyMemberPath(url.pathname)) return companyAdminRoute(deps, request, url);
   if (isGithubConnectPath(url.pathname)) return githubConnectRoute(deps, request, url);
   if (isGithubLinkPath(url.pathname)) return githubLinkRoute(deps, request, url);
+  if (isSlackPersonLinkPath(url.pathname)) return slackPersonLinkRoute(deps, request, url);
+  if (isPeopleConfirmAppPath(url.pathname)) return peopleConfirmAppRoute(deps, request, url);
   if (isSlackProjectBindingPath(url.pathname)) return slackProjectBindingRoute(deps, request, url);
   if (isSlackChannelLinkPath(url.pathname)) return slackChannelLinkRoute(deps, request, url);
   if (isSlackInstallPath(url.pathname)) return slackInstallRoute(deps, request, url);
@@ -2896,8 +2972,6 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   if (companyOwn !== undefined) return companyOwn;
   if (url.pathname === "/v1/dev/company/preapprovals" || url.pathname.startsWith("/v1/dev/company/preapprovals/")) return companyPreapprovalRoute(deps, request, url);
   if (url.pathname === "/v1/dev/company") return companySelfCreateRoute(deps, request, url);
-  // Spec 062 FR-031: the page a link_required event links to. Signed in like the task page, but needs no tasks.
-  if (url.pathname.startsWith("/review/link/")) return routeReviewLinkPage(deps, request, url);
   if (url.pathname.startsWith("/review/")) return routeReviewRequest(deps, request, url);
   return undefined;
 }
@@ -3085,7 +3159,7 @@ function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, ca
   const addressesResponse = routeAddressesRequest(deps, caller, request, url);
   if (addressesResponse !== undefined) return addressesResponse;
   if (request.method === "PUT" && url.pathname === "/v1/dev/me/name") return setMyName(deps, caller, request);
-  if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
+  if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url, slackAfterSignIn(deps, caller)); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
   const lessonsResponse = routeDeveloperLessonsRequest(deps, caller, request, url);
   if (lessonsResponse !== undefined) return lessonsResponse;
   if (url.pathname === "/v1/dev/tasks" || url.pathname.startsWith("/v1/dev/tasks/")) return routeDeveloperTasksRequest(deps, caller, request, url);

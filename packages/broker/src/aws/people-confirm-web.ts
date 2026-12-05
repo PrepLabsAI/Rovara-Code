@@ -15,17 +15,21 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 export const PEOPLE_CONFIRM_PAGE = new RegExp(`^/review/(${UUID})/task/people/confirm/(${UUID})$`, "i");
 export const PEOPLE_CONFIRM_API = new RegExp(`^/review/(${UUID})/task/api/people/requests/(${UUID})(/confirm)?$`, "i");
 const BODY_MAX_BYTES = 1024;
-const HIDDEN = new Set(["FORBIDDEN", "TASK_NOT_FOUND", "TASK_ACCESS_DENIED", "NOT_FOUND"]);
+export const HIDDEN = new Set(["FORBIDDEN", "TASK_NOT_FOUND", "TASK_ACCESS_DENIED", "NOT_FOUND"]);
 
-export interface PeopleConfirmDependencies {
-  /** The canonical API origin (or issuer URL); only its origin is used. */
-  origin: string;
-  /** Resolves an opaque session ID against the revocable developer sign-in store on every request. */
-  authenticateSession(sessionId: string): Promise<DeveloperCaller | undefined>;
+/** The reads and the confirmation the page and the app's routes (people-confirm-app-routes.ts) both make, as the signed-in caller. */
+export interface PeopleConfirmActions {
   getRequest(caller: DeveloperCaller, taskId: string, requestId: string): Promise<TaskPeopleChangeResult>;
   getMetadata(caller: DeveloperCaller, taskId: string, requestId: string): Promise<TaskPeopleProposal>;
   getPersonName(caller: DeveloperCaller, taskId: string, personId: string): Promise<string | undefined>;
   confirm(caller: DeveloperCaller, taskId: string, requestId: string): Promise<TaskPeopleChangeResult>;
+}
+
+export interface PeopleConfirmDependencies extends PeopleConfirmActions {
+  /** The canonical API origin (or issuer URL); only its origin is used. */
+  origin: string;
+  /** Resolves an opaque session ID against the revocable developer sign-in store on every request. */
+  authenticateSession(sessionId: string): Promise<DeveloperCaller | undefined>;
 }
 
 const ROLE_LABEL: Record<string, string> = { owner: "Owner", commenter: "Commenter", viewer: "Viewer", denied: "Removed access" };
@@ -91,7 +95,10 @@ function refusal(error: unknown): WebResponse {
 const COMPLETE = "This People change is already complete.";
 
 /** What the pending request would do, in words, or `complete` when it already did. Reads what the page may show; a request that is not this caller's is refused by the dependencies. */
-async function pendingEffect(deps: PeopleConfirmDependencies, caller: DeveloperCaller, taskId: string, requestId: string): Promise<"complete" | { expiresAt: string; effect: string }> {
+/** The pending change: its words (`effect`), its parts for a page that draws its own (`change`), and when it ends. */
+export interface PendingEffect { expiresAt: string; effect: string; change: { kind: "takeOwnership" } | { kind: "role"; personName: string; role: string; roleLabel: string } }
+
+export async function pendingEffect(deps: PeopleConfirmActions, caller: DeveloperCaller, taskId: string, requestId: string): Promise<"complete" | PendingEffect> {
   if ((await deps.getRequest(caller, taskId, requestId)).status === "COMMITTED") return "complete";
   let proposal: TaskPeopleProposal;
   try { proposal = await deps.getMetadata(caller, taskId, requestId); }
@@ -99,10 +106,11 @@ async function pendingEffect(deps: PeopleConfirmDependencies, caller: DeveloperC
     if ((await deps.getRequest(caller, taskId, requestId)).status === "COMMITTED") return "complete";
     throw error;
   }
-  if (proposal.kind === "takeOwnership") return { expiresAt: proposal.expiresAt, effect: "Take ownership of this task." };
+  if (proposal.kind === "takeOwnership") return { expiresAt: proposal.expiresAt, effect: "Take ownership of this task.", change: { kind: "takeOwnership" } };
   const personName = proposal.personId === undefined ? undefined : await deps.getPersonName(caller, taskId, proposal.personId);
   if (proposal.role === undefined || personName === undefined) throw Object.assign(new Error("unavailable"), { code: "RUNTIME_UNAVAILABLE" });
-  return { expiresAt: proposal.expiresAt, effect: `Change ${boundedName(personName)} to ${ROLE_LABEL[proposal.role] ?? "a new role"}.` };
+  const roleLabel = ROLE_LABEL[proposal.role] ?? "a new role";
+  return { expiresAt: proposal.expiresAt, effect: `Change ${boundedName(personName)} to ${roleLabel}.`, change: { kind: "role", personName: boundedName(personName), role: proposal.role, roleLabel } };
 }
 
 /** The page: the signed-in person's own pending request, in words, with a Confirm button that does nothing until it is pressed. */

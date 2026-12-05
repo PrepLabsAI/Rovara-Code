@@ -472,6 +472,22 @@ describe("/rovara in Slack", () => {
     expect((await w.slash(w.adminA, "link")).text).toBe(ROVARA_SIGN_IN_FIRST);
   });
 
+  it("F7: /rovara asks the link-aware resolver who the Slack account is: a person linked from the app is known, an account the resolver does not know is not", async () => {
+    const w = world();
+    const person = async ({ userId }: { teamId: string; userId: string }) => userId === "U0LINKED"
+      ? { kind: "linked" as const, companyId: A, personId: w.adminA.personId, via: "link" as const } : { kind: "unlinked" as const, companyId: A };
+    const ask = (userId: string) => handleSlackRovara({ ...w.context(), person }, { source: "agentx.slack-rovara", kind: "command", teamId: ACME, userId, channelId: "C0GENERAL", text: "status" });
+    // A Slack account with no sign-in of its own, linked to the admin, is the admin.
+    expect((await ask("U0LINKED")).text).not.toBe(ROVARA_SIGN_IN_FIRST);
+    // The admin's own Slack sign-in is not enough once the resolver says that account is not linked.
+    expect((await ask("U0ADA")).text).toBe(ROVARA_SIGN_IN_FIRST);
+    // A link to a person of another company is not this company's person.
+    const crossed = await handleSlackRovara({ ...w.context(), person: async () => ({ kind: "linked" as const, companyId: B, personId: w.ownerB.personId, via: "link" as const }) },
+      { source: "agentx.slack-rovara", kind: "command", teamId: ACME, userId: "U0LINKED", channelId: "C0GENERAL", text: "status" });
+    expect(crossed.text).toBe(ROVARA_SIGN_IN_FIRST);
+    expect(ROVARA_SIGN_IN_FIRST).toContain("Link your Slack account");
+  });
+
   it("a press is bound to its team, channel, Slack user, action and 10 minutes", async () => {
     const w = world();
     const fresh = async () => w.buttons(await w.slash(w.adminA, "link web"))[0]!.value;

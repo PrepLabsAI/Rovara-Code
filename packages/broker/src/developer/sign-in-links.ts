@@ -68,6 +68,14 @@ const conditionFailed = (error: unknown) => error instanceof Error && (error.nam
 const refusal = (error: SignInLinkRefusal["error"], message: string): SignInLinkRefusal => ({ ok: false, error, message });
 const REFUSED = () => refusal("refused", SIGN_IN_LINK_TEXT.refused);
 
+/** The Slack account a finished Slack link connected, for the broker's channel-link step: the install's own workspace names its user id alone; another workspace's names its team and puts `<team>:<user>` in the subject. */
+function slackAccountOf(identity: Proved): { slack?: { userId: string; teamId?: string } } {
+  if (identity.method !== "slack") return {};
+  if (identity.slackUserId !== undefined) return { slack: { userId: identity.slackUserId, ...(identity.slackTeamId === undefined ? {} : { teamId: identity.slackTeamId }) } };
+  const [team, user] = identity.subject.split(":");
+  return identity.slackTeamId !== undefined && identity.slackTeamId === team && user !== undefined && /^[UW][A-Z0-9]{2,30}$/u.test(user) ? { slack: { userId: user, teamId: identity.slackTeamId } } : {};
+}
+
 /** The identity a callback proved, as stored on the link row. Only what the link needs: never an email address. */
 const ProvedIdentity = z.object({
   method: z.enum(["slack", "github"]), issuer: z.string().min(1).max(512), subject: z.string().min(1).max(512), displayName: z.string().max(200),
@@ -386,7 +394,7 @@ export function createSignInLinks(options: SignInLinkOptions) {
         throw error;
       }
       options.log({ event: "signin.linked", developerId, method: link.method, ...(claim.kind === "relink" ? { relink: true } : {}), ...(claim.kind === "adopt" ? { adopted: true } : {}) });
-      return { ok: true, method: link.method };
+      return { ok: true, method: link.method, ...slackAccountOf(identity) };
     },
 
     async list(event: unknown): Promise<SignInLinksListResponse> {
