@@ -16,6 +16,7 @@ import {
 } from "../../packages/broker/src/core/people/erase.js";
 import { VersionedBucket } from "../support/versioned-bucket.js";
 import { inboxKey, inboxPartition, inboxRow } from "../../packages/broker/src/core/notify/inbox-rows.js";
+import { inboxHideKey, inboxHidePartition, inboxHideRequestRow, inboxHideRow } from "../../packages/broker/src/core/notify/inbox-hide.js";
 import { involvedPartition, involvedRowPut } from "../../packages/broker/src/core/task-flow/involved.js";
 import { githubLinkOf, linkGithubAccount, linkedGithubPerson } from "../../packages/broker/src/core/people/github-links.js";
 import { accountLinkOf, linkAccount, personAccountLink } from "../../packages/broker/src/core/people/account-links.js";
@@ -134,6 +135,19 @@ describe("person erase: what it removes", () => {
     expect((await w.store.query({ pk: inboxPartition(A, MALLORY) })).items).toEqual([]);
     expect(await w.store.get(inboxKey(B, MALLORY, session, "needs_you"))).toBeDefined();
     expect(await w.store.get(inboxKey(A, "someone-else", session, "needs_you"))).toBeDefined();
+  });
+
+  it("removes the person's inbox hide rows (dismiss, snooze and kept answers) in this company only, and nobody else's", async () => {
+    const w = world();
+    const session = `ses_${"a".repeat(20)}`;
+    const nowMs = Date.parse("2026-11-09T10:00:00.000Z");
+    for (const company of [A, B]) for (const person of [MALLORY, "someone-else"]) await w.store.put({ item: inboxHideRow({ orgId: company, developerId: person, sessionId: session, kind: "needs_you", atMs: nowMs - 1000, mode: "dismiss", nowMs }) });
+    await w.store.put({ item: inboxHideRow({ orgId: A, developerId: MALLORY, sessionId: `ses_${"b".repeat(20)}`, kind: "ready", atMs: nowMs - 2000, mode: "snooze", untilMs: nowMs + 3_600_000, nowMs }) });
+    await w.store.put({ item: inboxHideRequestRow({ orgId: A, developerId: MALLORY, requestId: "5b0d2bd6-60f4-4bc0-8f3e-0d3a8f9c9a11", fingerprint: "f", answer: { hidden: [] }, nowMs }) });
+    await erase(w);
+    expect((await w.store.query({ pk: inboxHidePartition(A, MALLORY) })).items).toEqual([]);
+    expect(await w.store.get(inboxHideKey(B, MALLORY, session, "needs_you"))).toBeDefined();
+    expect(await w.store.get(inboxHideKey(A, "someone-else", session, "needs_you"))).toBeDefined();
   });
 
   it("removes more involved pointers than one page holds", async () => {
