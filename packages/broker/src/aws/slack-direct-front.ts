@@ -1,7 +1,8 @@
 // Direct messages to Rovara (Slack's `message.im`), in the ingress front. A direct message is read only when it is a plain message typed by a person who is a linked member of the workspace's company; everything else is ignored here,
 // before anything is stored or handed on: Rovara's own messages (the bot loop), an edit, a deletion, a file post and every other subtype, a post made through an app, a message from another workspace's person, a message with no text.
 // A person the company does not know is told so in words (never left in silence); one that is linked goes to the broker, whose core decides which task it is for (core-host/chat-direct-message.ts) and says in words when it cannot.
-// Each event is claimed once (a retry of the same event says nothing twice), and the claim is given back when the broker did not take it, so Slack's retry is handled. A workspace that has not approved `im:history` never sends one of
+// Each event is claimed once (a retry of the same event says nothing twice), and the claim is given back when the broker did not take it, so Slack's retry is handled. A retry while the first is still being handled is a 500 (the first may
+// yet fail), and a claim never marked done (the Lambda stopped) lapses in seconds, so no message is lost to a claim. A workspace that has not approved `im:history` never sends one of
 // these events, so nothing here is needed for a workspace that has not re-approved Rovara.
 import { OrgIdSchema, SlackMessageTimestampSchema, SlackTeamIdSchema, SlackUserIdSchema, orgScoped, when } from "@agentx/contracts";
 import { slackCompanyPerson, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
@@ -38,6 +39,11 @@ export type SlackDirectResult = { kind: "ignored"; reason: string } | { kind: "h
 /** What a person the company does not know is told, when no link code can be given (the link notice is claimed once an interval). */
 export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Sign in to Rovara with Slack, then message me again.";
 const CLAIM_SECONDS = 14 * 24 * 60 * 60;
+/**
+ * How long a claim holds while its event is still being handled (the Slack Lambda times out after 10 seconds). Past it, a claim that was never marked done (the Lambda stopped mid-delivery) lapses, so Slack's
+ * next retry (one minute, then five) is handled; the broker saves a message once by its own id, so a delivery that did land is not saved twice.
+ */
+const PENDING_SECONDS = 30;
 
 /**
  * What a failure says about itself, for the log and nothing else: the error's class name, a document store's own code, and the AWS error's name when the store's message carries it (`the put failed: AccessDeniedException`).
@@ -119,11 +125,33 @@ function wordsOf(answer: SlackDirectAnswer): string | undefined {
   return THREAD_INPUT_WORDS[isThreadInputNotice(answer.notice) ? answer.notice : answer.outcome === "captured" ? "note_saved" : "not_saved"];
 }
 
-/** Claims the event for this company once; true for the first. A read or write that fails throws (Slack tries again). */
-async function claim(deps: SlackCompanyDependencies & { workspaces: NonNullable<SlackCompanyDependencies["workspaces"]> }, companyId: string, eventId: string, nowSeconds: number): Promise<{ key: { pk: string; sk: string }; first: boolean }> {
+type DirectClaim = { key: { pk: string; sk: string }; state: "first" | "done" | "in_flight" };
+
+/**
+ * Claims the event for this company once. `first`: this request handles it (the claim holds `PENDING_SECONDS` until it is marked done). `done`: an earlier request handled it (a repeat). `in_flight`: an earlier request
+ * is still handling it, and may yet fail: Slack must try again later, never be told it was handled. Only PutItem: a taken claim is told done from in flight by a put that applies only to a done claim (written back as done).
+ * A read or write that fails throws (Slack tries again).
+ */
+async function claim(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], companyId: string, eventId: string, nowSeconds: number): Promise<DirectClaim> {
   const key = { pk: orgScoped(OrgIdSchema.parse(companyId), `CHANNEL_CLAIM#slack/DIRECT_EVENT#${eventId}`), sk: "CLAIM" };
-  const claimed = await deps.workspaces.store.put({ item: { ...key, expiresAt: nowSeconds + CLAIM_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", nowSeconds)) });
-  return { key, first: claimed.applied };
+  const first = await store.put({ item: { ...key, state: "pending", expiresAt: nowSeconds + PENDING_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", nowSeconds)) });
+  if (first.applied) return { key, state: "first" };
+  const repeat = await store.put({ item: { ...key, state: "done", expiresAt: nowSeconds + CLAIM_SECONDS }, condition: when.eq("state", "done") });
+  return { key, state: repeat.applied ? "done" : "in_flight" };
+}
+
+/** Marks a handled event's claim done, so every later retry is a repeat. A failure is logged only: the pending claim lapses, and a later retry is handed on again (the broker saves a message once). */
+async function markDone(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], claimed: DirectClaim, eventId: string, nowSeconds: number, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<void> {
+  await store.put({ item: { ...claimed.key, state: "done", expiresAt: nowSeconds + CLAIM_SECONDS } }).catch((error: unknown) => log("direct.claim_done_failed", { eventId, ...failureFields(error) }));
+}
+
+/** The claim's answer before anything is said or handed on: undefined to go on (this request has the event), else what Slack gets. */
+async function claimOrAnswer(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], companyId: string, eventId: string, nowSeconds: number, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<{ claimed: DirectClaim } | { result: SlackDirectResult }> {
+  let claimed: DirectClaim;
+  try { claimed = await claim(store, companyId, eventId, nowSeconds); } catch (error) { log("direct.claim_failed", { eventId, ...failureFields(error) }); return { result: { kind: "failed" } }; }
+  if (claimed.state === "done") return { result: { kind: "ignored", reason: "duplicate_event" } };
+  if (claimed.state === "in_flight") { log("direct.claim_in_flight", { eventId }); return { result: { kind: "failed" } }; }
+  return { claimed };
 }
 
 /** One direct message: the company's workspace, the person, then the broker's core. Never throws what Slack should not retry; a failure before the message was taken is `failed`, and the claim is given back. */
@@ -145,14 +173,15 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
     try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return { kind: "ignored", reason: "company_check_failed" }; }
     // Nothing is looked up for, or said to, a person of another workspace.
     if (person.kind === "outsider") return { kind: "ignored", reason: "external_organization_user" };
-    let claimed: Awaited<ReturnType<typeof claim>>;
-    try { claimed = await claim({ ...deps, workspaces }, companyId, message.eventId, nowSeconds); } catch (error) { log("direct.claim_failed", { eventId: message.eventId, ...failureFields(error) }); return { kind: "failed" }; }
-    if (!claimed.first) return { kind: "ignored", reason: "duplicate_event" };
+    const taken = await claimOrAnswer(workspaces.store, companyId, message.eventId, nowSeconds, log);
+    if ("result" in taken) return taken.result;
+    const { claimed } = taken;
     if (person.kind !== "linked") {
       // Words, never silence: the link to sign in when one can be given, else the plain sentence.
       let notice: string | undefined;
       try { notice = await slackLinkNotice(deps, message.teamId, message.userId); } catch (error) { log("direct.link_notice_failed", { eventId: message.eventId, ...failureFields(error) }); notice = undefined; }
       await say(notice === undefined ? DIRECT_UNKNOWN_WORDS : `I don't know yet which Rovara person you are, so I haven't passed that on. ${notice}`);
+      await markDone(workspaces.store, claimed, message.eventId, nowSeconds, log);
       log("direct.unmapped_answered", { eventId: message.eventId });
       return { kind: "handled" };
     }
@@ -163,6 +192,7 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
       log("direct.hand_off_failed", { eventId: message.eventId, ...failureFields(error) });
       return { kind: "failed" };
     }
+    await markDone(workspaces.store, claimed, message.eventId, nowSeconds, log);
     const words = wordsOf(answer);
     if (words !== undefined) await say(words);
     log("direct.handed_off", { eventId: message.eventId, outcome: answer.outcome });
