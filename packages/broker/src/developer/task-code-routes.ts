@@ -18,6 +18,7 @@ import {
 import type { DeveloperCaller } from "../aws/developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "../aws/developer-tasks.js";
 import { isConditional } from "../aws/broker-shared.js";
+import { commentKindsOf, type CommentKindTask } from "./comment-kind.js";
 import { plainName } from "./plain-name.js";
 import { NOTE_KEEP_SECONDS, NOTE_SK_PREFIX, noteKey } from "../core/sessions/notes.js";
 import type { TaskReadDecision } from "../core/task-flow/read-rule.js";
@@ -73,7 +74,11 @@ async function accessFor(deps: RouteDeps, caller: DeveloperCaller, taskId: strin
   return access;
 }
 
-const pageActor = async (deps: RouteDeps, caller: DeveloperCaller, taskId: string): Promise<PageActor> => ({ ...await accessFor(deps, caller, taskId), caller });
+/** The page's actor. A person on the Slack channel share only (not on the People list) comments as a note, as on the core routes. */
+const pageActor = async (deps: RouteDeps, caller: DeveloperCaller, taskId: string): Promise<PageActor> => {
+  const access = await accessFor(deps, caller, taskId);
+  return { ...access, caller, ...(access.viaChannelShare === true ? { sharedOnly: true as const } : {}) };
+};
 
 // ---- input
 
@@ -115,14 +120,14 @@ function shownName(name: string): string {
   return plainName(name) ?? "A teammate";
 }
 
-function planCommentView(comment: TaskComment, handled?: PlanCommentHandled): PlanCommentView {
+function planCommentView(comment: TaskComment, handled?: PlanCommentHandled, kind: "review" | "note" | undefined = comment.kind): PlanCommentView {
   // `resolved`: the comment was sent with a decision (so it can no longer change), a person resolved it, or Rovara handled it in a later version.
   const anchor = anchorOfTarget(comment.target);
   return {
     commentId: comment.commentId, document: comment.document, author: authorOf(comment), text: redactText(comment.text), at: comment.createdAt, rev: comment.rev,
     resolved: comment.lockedBy !== undefined || comment.resolution !== undefined || handled !== undefined,
     ...(anchor === undefined ? {} : { anchor }), ...(comment.parentId === undefined ? {} : { replyTo: comment.parentId }),
-    version: comment.version, ...(comment.kind === undefined ? {} : { kind: comment.kind }), ...(handled === undefined ? {} : { handled }),
+    version: comment.version, ...(kind === undefined ? {} : { kind }), ...(handled === undefined ? {} : { handled }),
   };
 }
 
@@ -159,18 +164,20 @@ function commentFilter(url: URL | undefined): { document?: CommentDocument; vers
   return { ...(document === null ? {} : { document }), ...(version === null ? {} : { version: Number(version) }) };
 }
 
-async function commentViews(deps: RouteDeps, taskId: string, url?: URL): Promise<PlanCommentView[]> {
+/** The list's comments. A comment from before kinds were stored shows the kind it is read as (`comment-kind.ts`), so an old shared reader's comment never reads as sent. */
+async function commentViews(deps: RouteDeps, task: CommentKindTask, url?: URL): Promise<PlanCommentView[]> {
   const filter = commentFilter(url);
-  const handled = await handledOf(deps, taskId);
-  return liveComments(await listTaskComments(deps, taskId))
-    .filter((comment) => (filter.document === undefined || comment.document === filter.document) && (filter.version === undefined || comment.version === filter.version))
-    .map((comment) => planCommentView(comment, handled.get(comment.commentId)));
+  const handled = await handledOf(deps, task.taskId);
+  const shown = liveComments(await listTaskComments(deps, task.taskId))
+    .filter((comment) => (filter.document === undefined || comment.document === filter.document) && (filter.version === undefined || comment.version === filter.version));
+  const kindOf = await commentKindsOf((key) => readRow(deps, key), task, shown);
+  return shown.map((comment) => planCommentView(comment, handled.get(comment.commentId), kindOf(comment)));
 }
 
 /** `GET /v1/dev/tasks/{id}/comments`: the task's plan comments, oldest first (a task holds at most 300). */
 export async function listPlanComments(deps: RouteDeps, caller: DeveloperCaller, taskId: string, url?: URL): Promise<PlanCommentsResponse> {
   const { task } = await accessFor(deps, caller, taskId, "read");
-  return { comments: await commentViews(deps, task.taskId, url) };
+  return { comments: await commentViews(deps, task, url) };
 }
 
 /**
@@ -179,7 +186,7 @@ export async function listPlanComments(deps: RouteDeps, caller: DeveloperCaller,
  */
 export async function listCorePlanComments(deps: RouteDeps, decision: TaskReadDecision, url?: URL): Promise<PlanCommentsResponse> {
   if (!rowInCompany(decision.task, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
-  return { comments: await commentViews(deps, decision.task.taskId, url) };
+  return { comments: await commentViews(deps, decision.task, url) };
 }
 
 /**
@@ -204,7 +211,8 @@ export async function resolveCorePlanComment(deps: RouteDeps, caller: DeveloperC
   if (!z.string().uuid().safeParse(commentId).success) throw pageRefusal("not_here");
   const input = parseInput(ResolveCommentSchema, value ?? {}, "resolve");
   const comment = await resolveTaskComment(deps, actor, { commentId, resolved: input.resolved ?? true });
-  return { comment: planCommentView(comment, (await handledOf(deps, task.taskId)).get(comment.commentId)) };
+  const kindOf = await commentKindsOf((key) => readRow(deps, key), task, [comment]);
+  return { comment: planCommentView(comment, (await handledOf(deps, task.taskId)).get(comment.commentId), kindOf(comment)) };
 }
 
 /**

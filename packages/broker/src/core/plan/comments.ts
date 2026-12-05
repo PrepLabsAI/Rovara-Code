@@ -1,6 +1,7 @@
 // Page comments at planning acceptance, using the retained rows and counter. Never cache an earlier comment's text.
 import { createHash } from "node:crypto";
 import { TASK_COMMENT_ITEMS_MAX, TaskCommentSchema, agentXError, commentIsOpenForRovara, when, type TaskComment, type TransactItem } from "@agentx/contracts";
+import { legacyReviewers } from "../../developer/comment-kind.js";
 import { pageCommentsPrompt, promptComments } from "../../developer/page-comment-prompt.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -15,11 +16,14 @@ export const COMMENT_ANSWERS_INSTRUCTION = "For each comment above, say what you
 /** The step's record of the comments the planner was shown, in the order of their refs (c1, c2 and so on): the planner's answers are read against it. */
 export const planCommentsSentKey = (taskId: string, requestId: string) => ({ pk: `DEVTASK#${taskId}`, sk: `PLANSENT#${requestId}` });
 
-/** The open comments on the version being revised: a person's, written while the document waited for approval, not resolved. A note (written after approval or on an earlier version) is never in this set. */
+/**
+ * The open comments on the version being revised: a person's, written while the document waited for approval, not resolved. A note (written after approval, on an earlier version, or by a person the task is
+ * only shared with) is never in this set; nor is a comment from before kinds were stored whose author is not, now, the owner or a People member who may comment (`legacyReviewers`).
+ */
 async function currentComments(deps: Pick<TaskFlowDeps, "store">, task: TaskRecord): Promise<{ document: TaskComment["document"]; version: number; comments: TaskComment[] }> {
   const document = planDocumentKindOf(task.workflow!);
   const version = task.workflow!.artifacts.filter((artifact) => artifact.type === document).reduce((latest, artifact) => Math.max(latest, artifact.version), 0);
-  const comments: TaskComment[] = [];
+  const candidates: TaskComment[] = [];
   let cursor: string | undefined;
   let read = 0;
   do {
@@ -30,10 +34,12 @@ async function currentComments(deps: Pick<TaskFlowDeps, "store">, task: TaskReco
       const parsed = TaskCommentSchema.safeParse(value);
       if (!parsed.success) continue;
       const comment = parsed.data;
-      if (comment.taskId === task.taskId && commentIsOpenForRovara(comment) && comment.document === document && comment.version === version) comments.push(comment);
+      if (comment.taskId === task.taskId && comment.document === document && comment.version === version) candidates.push(comment);
     }
     cursor = page.cursor;
   } while (cursor !== undefined && read < TASK_COMMENT_ITEMS_MAX);
+  const mayReview = await legacyReviewers((key) => deps.store.get(key), task, candidates);
+  const comments = candidates.filter((comment) => commentIsOpenForRovara(comment, mayReview));
   return { document, version, comments: comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.commentId.localeCompare(b.commentId)) };
 }
 

@@ -52,7 +52,7 @@ export const TaskCommentsReadSchema = loose({
     replyTo: z.string().optional(),
     /** Hosted doc comments (Code API 1.26, all optional): the version of the document the comment is on. */
     version: z.number().optional(),
-    /** `review`: written while its document waited for approval, so Request changes sends it to Rovara. `note`: written after approval or on an earlier version, for teammates only, never sent. Absent: `review`. */
+    /** `review`: written while its document waited for approval, so Request changes sends it to Rovara. `note`: written after approval, on an earlier version or by a person the task is only shared with, for teammates only, never sent. Code always says which; a comment from before kinds were stored is read from its author's access now (never `review` by default). */
     kind: z.string().optional(),
     /** How Rovara handled the comment in the version it wrote next. `outcome`: `changed`, `not_changed` (with its `reason`) or `not_answered`; `version` is the version written in answer. */
     handled: loose({ outcome: z.string().optional(), reason: z.string().optional(), version: z.number().optional() }).optional(),

@@ -89,7 +89,7 @@ export const TaskCommentSchema = z.object({
   replyCount: z.number().int().min(0).max(COMMENT_THREAD_REPLIES_MAX).optional(),
   /**
    * Doc comments (hosted): `review` was written while its document waited for approval, so the next Request changes sends it to Rovara; `note` was written at any other time (after approval, on an earlier
-   * version) and is for teammates only: it is never sent. Absent (a comment from before this field): `review`.
+   * version) and is for teammates only: it is never sent. Absent (a comment from before this field): never trusted as `review`; it is read from its author's access now (`commentKindOf`).
    */
   kind: z.enum(["review", "note"]).optional(),
   /** A person marked the comment resolved (the owner or a People member); it is not sent to Rovara and shows as resolved. */
@@ -100,9 +100,18 @@ export const TaskCommentSchema = z.object({
 });
 export type TaskComment = z.infer<typeof TaskCommentSchema>;
 
-/** Whether a comment is one Rovara is sent on Request changes: a person's, live, written while the document waited, and not resolved. */
-export function commentIsOpenForRovara(comment: TaskComment): boolean {
-  return comment.author.kind === "person" && comment.deletedAt === undefined && comment.kind !== "note" && comment.resolution === undefined;
+/**
+ * The kind a comment is read as. A stored kind stands. A comment stored before kinds were (no `kind`) is a review only when its author may review now (`mayReview`: the task's owner or a People member who
+ * may comment, not erased); anyone else's (a stored-share reader, a Slack channel-share member, a removed or erased person) is a note. A kind the schema does not know never parses, so it is never read.
+ */
+export function commentKindOf(comment: TaskComment, mayReview: (developerId: string) => boolean): "review" | "note" {
+  if (comment.kind !== undefined) return comment.kind;
+  return comment.author.kind === "person" && mayReview(comment.author.developerId) ? "review" : "note";
+}
+
+/** Whether a comment is one Rovara is sent on Request changes: a person's, live, a review (`commentKindOf`), and not resolved. */
+export function commentIsOpenForRovara(comment: TaskComment, mayReview: (developerId: string) => boolean): boolean {
+  return comment.author.kind === "person" && comment.deletedAt === undefined && comment.resolution === undefined && commentKindOf(comment, mayReview) === "review";
 }
 
 /** How Rovara handled one comment in the version it wrote next: changed, not changed (with its reason), or it did not say. */
