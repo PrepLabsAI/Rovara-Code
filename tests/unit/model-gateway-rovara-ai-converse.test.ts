@@ -22,7 +22,7 @@ const MODELS: ReadonlyArray<readonly [string, string]> = [
   ["openai.gpt-oss-120b-1:0", "openai.gpt-oss-120b-1:0"], ["qwen.qwen3-coder-480b-a35b-v1:0", "qwen.qwen3-coder-480b-a35b-v1:0"],
   ["mistral.devstral-2-123b", "mistral.devstral-2-123b"], ["deepseek.v3.2", "deepseek.v3.2"], ["moonshotai.kimi-k2.5", "moonshotai.kimi-k2.5"],
   ["minimax.minimax-m2.5", "minimax.minimax-m2.5"], ["zai.glm-5", "zai.glm-5"], ["us.moonshotai.kimi-k3.1", "us.moonshotai.kimi-k3.1"],
-  ["us.amazon.nova-2-lite-v1:0", "us.amazon.nova-2-lite-v1:0"], ["us.xai.grok-4.7", "us.xai.grok-4.7"],
+  ["us.amazon.nova-2-lite-v1:0", "us.amazon.nova-2-lite-v1:0"], ["us.amazon.ergo-1.0", "us.amazon.ergo-1.0"], ["us.xai.grok-4.7", "us.xai.grok-4.7"],
 ];
 class Choices implements AgentAiSourceReader { saved = new Map<string, AgentAiSource>(); async sourceFor(cid: string) { return this.saved.get(cid); } }
 const noKeys: LearningKeySource = { connected: async () => false, keyFor: async () => undefined };
