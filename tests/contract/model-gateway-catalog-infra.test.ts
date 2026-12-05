@@ -159,8 +159,9 @@ describe("per-provider IAM patterns grant only the way each provider is reached"
   });
   it("the profile-model grant is only through the named profiles, in the profile's Regions, and never a wildcard provider, action or Region", () => {
     const s = grant("RovaraAiProfileModels");
-    expect(flat(s).every((arn) => /:bedrock:(us-east-1|us-east-2|us-west-2)::foundation-model\/(amazon|anthropic|moonshotai)\.\*"\]\]/u.test(arn))).toBe(true);
-    expect(flat(s)).toHaveLength(9);
+    // Nine pattern ARNs (three providers x three default Regions) and the one Region Ergo's route adds, for that model alone (ROVARA_AI_PROFILE_ROUTES).
+    expect(flat(s).filter((arn) => !/:bedrock:us-west-1::foundation-model\/amazon\.ergo-1\.0"\]\]/u.test(arn)).every((arn) => /:bedrock:(us-east-1|us-east-2|us-west-2)::foundation-model\/(amazon|anthropic|moonshotai)\.\*"\]\]/u.test(arn))).toBe(true);
+    expect(flat(s)).toHaveLength(10);
     expect(JSON.stringify(s.Condition)).toContain("bedrock:InferenceProfileArn");
     expect(JSON.stringify(statementsOf(t, "ServeTaskRole").filter((x) => x.Sid?.startsWith("RovaraAi")))).not.toMatch(/bedrock:\*|"\*"|foundation-model\/\*/u);
   });

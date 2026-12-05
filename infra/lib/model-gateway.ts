@@ -190,25 +190,56 @@ function checkRovaraAiSettings(settings: RovaraAiProps, models: string, region: 
   if (disabled !== undefined && disabled !== "" && (disabled.split(",").length > 64 || new Set(disabled.split(",").map((name) => name.trim())).size !== disabled.split(",").length || disabled.split(",").some((name) => !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(name.trim())))) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY}: give model names, comma-separated`);
   return { max, exempt };
 }
-/** The Bedrock invoke grant as patterns (no per-model ARN, so it never grows with the list): the two actions only, allowed providers only, the geography's profiles and, through them only, their models. */
-export function rovaraAiInvokeStatements(input: { partition: string; region: string; account: string; sidPrefix: string }): iam.PolicyStatement[] {
-  const actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"];
+/**
+ * A profile whose routes differ from its geography's default list: its foundation model is granted in exactly the Regions the profile routes to, no more.
+ * Amazon Ergo 1.0's US profile (`us.amazon.ergo-1.0`) routes to four US Regions, us-west-1 included, which the default list lacks: read from AWS itself,
+ * `aws bedrock get-inference-profile --inference-profile-identifier us.amazon.ergo-1.0` in us-east-1 (beta account, 2026-12-05), `models[].modelArn`:
+ * foundation-model/amazon.ergo-1.0 in us-east-1, us-east-2, us-west-1 and us-west-2. A Region left out fails a call that AWS routes there with AccessDenied. In the pattern grant below only the Regions
+ * a route adds to the default list are granted for that ONE model (the provider's pattern covers the default Regions), so us-west-1 is granted for Ergo alone and no other Amazon model gains it.
+ */
+export const ROVARA_AI_PROFILE_ROUTES: Readonly<Record<string, readonly string[]>> = Object.freeze({ "us.amazon.ergo-1.0": ["us-east-1", "us-east-2", "us-west-1", "us-west-2"] });
+/**
+ * The most characters one Rovara's AI statement may take once its ARNs are written out (worst case: the longest partition name, a 12-digit account).
+ * A statement cannot be split between policies, a managed policy holds 6,144 characters, and CloudFormation refuses a larger one only at deploy time,
+ * so a grant that would not fit is refused at synth with a plain message. 5,000 leaves about a fifth of the 6,144 in hand.
+ */
+export const ROVARA_AI_STATEMENT_CHARS_MAX = 5000;
+export function rovaraAiStatementChars(resources: readonly string[], conditionArns: readonly string[] = []): number {
+  return JSON.stringify({ Sid: "RovaraAiProfileModels", Effect: "Allow", Action: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], Resource: resources, ...(conditionArns.length === 0 ? {} : { Condition: { StringLike: { "bedrock:InferenceProfileArn": conditionArns } } }) }).length;
+}
+/** One invoke statement's content: the suffix of its Sid, its resources and (for the profile models) the profile ARN patterns it is conditioned on. */
+interface InvokeGrant { suffix: "Profiles" | "ProfileModels" | "Models"; resources: string[]; conditionArns?: string[] }
+/**
+ * The invoke grants as patterns (no per-model ARN, so they never grow with the list): the two actions only, each provider only the way it is reached (ROVARA_AI_PROVIDER_ACCESS), the geography's
+ * profiles and, through them only, their models (a route that adds a Region, ROVARA_AI_PROFILE_ROUTES, adds it for that one model).
+ */
+function rovaraAiInvokeGrants(input: { partition: string; region: string; account: string }): InvokeGrant[] {
   const geographies = Object.entries(ROVARA_AI_PROFILE_REGIONS).filter(([, regions]) => regions.includes(input.region)).map(([geography]) => geography);
   const profileArn = (pattern: string) => `arn:${input.partition}:bedrock:${input.region}:${input.account}:inference-profile/${pattern}`;
-  const modelArn = (where: string, provider: string) => `arn:${input.partition}:bedrock:${where}::foundation-model/${provider}.*`;
-  const statements: iam.PolicyStatement[] = [];
+  const modelArn = (where: string, model: string) => `arn:${input.partition}:bedrock:${where}::foundation-model/${model}`;
   const viaProfile = providersReachedBy("profile");
+  const grants: InvokeGrant[] = [];
   for (const geography of geographies) {
     const profiles = viaProfile.map((provider) => profileArn(`${geography}.${provider}.*`));
-    statements.push(new iam.PolicyStatement({ sid: `${input.sidPrefix}Profiles`, actions, resources: profiles }));
-    statements.push(new iam.PolicyStatement({
-      sid: `${input.sidPrefix}ProfileModels`, actions,
-      resources: viaProfile.flatMap((provider) => ROVARA_AI_PROFILE_REGIONS[geography]!.map((where) => modelArn(where, provider))),
-      conditions: { StringLike: { "bedrock:InferenceProfileArn": profiles } },
-    }));
+    const defaults = ROVARA_AI_PROFILE_REGIONS[geography]!;
+    const routed = Object.entries(ROVARA_AI_PROFILE_ROUTES).filter(([id]) => id.startsWith(`${geography}.`) && viaProfile.includes(id.slice(geography.length + 1).split(".", 1)[0]!))
+      .flatMap(([id, regions]) => regions.filter((where) => !defaults.includes(where)).map((where) => modelArn(where, id.slice(geography.length + 1))));
+    grants.push({ suffix: "Profiles", resources: profiles });
+    grants.push({ suffix: "ProfileModels", resources: [...viaProfile.flatMap((provider) => defaults.map((where) => modelArn(where, `${provider}.*`))), ...routed], conditionArns: profiles });
   }
-  statements.push(new iam.PolicyStatement({ sid: `${input.sidPrefix}Models`, actions, resources: providersReachedBy("direct").map((provider) => modelArn(input.region, provider)) }));
-  return statements;
+  grants.push({ suffix: "Models", resources: providersReachedBy("direct").map((provider) => modelArn(input.region, `${provider}.*`)) });
+  return grants;
+}
+/** Refuses, at synth, a grant whose statements would not fit once deployed (sized with the longest partition name and a 12-digit account). */
+export function assertRovaraAiStatementsFit(region: string): void {
+  const grants = rovaraAiInvokeGrants({ partition: "aws-us-gov", region, account: "123456789012" });
+  if (grants.some((g) => rovaraAiStatementChars(g.resources, g.conditionArns) > ROVARA_AI_STATEMENT_CHARS_MAX)) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: the Bedrock grant would not fit one IAM statement`);
+}
+/** The Bedrock invoke grant as IAM statements (the serving role's, and the price job's probe). */
+export function rovaraAiInvokeStatements(input: { partition: string; region: string; account: string; sidPrefix: string }): iam.PolicyStatement[] {
+  assertRovaraAiStatementsFit(input.region);
+  const actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"];
+  return rovaraAiInvokeGrants(input).map((g) => new iam.PolicyStatement({ sid: `${input.sidPrefix}${g.suffix}`, actions, resources: g.resources, ...(g.conditionArns === undefined ? {} : { conditions: { StringLike: { "bedrock:InferenceProfileArn": g.conditionArns } } }) }));
 }
 const ROVARA_AI_AGENT_MODEL = /^claude-[a-z0-9-]{1,80}$/u;
 const ROVARA_AI_BEDROCK_ID = /^([a-z]{2,4})\.(anthropic\.claude-[a-z0-9-]{1,80}(?::\d{1,3})?)$/u;

@@ -9,7 +9,7 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS as GATEWAY_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS as GATEWAY_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_PROVIDER_ACCESS, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
+import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_PROFILE_ROUTES, ROVARA_AI_PROVIDER_ACCESS, ROVARA_AI_STATEMENT_CHARS_MAX, ROVARA_AI_US_CONVERSE_MODELS, rovaraAiStatementChars, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Statement = { Sid?: string; Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, Record<string, unknown>> };
@@ -113,6 +113,54 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
       expect((r.Properties.Roles as Array<{ Ref: string }>).map((role) => role.Ref)).toEqual([expect.stringMatching(/^ServeTaskRole/u)]);
       expect(r.Properties.Users).toBeUndefined(); expect(r.Properties.Groups).toBeUndefined();
     }
+  });
+
+  // AWS's own answer (beta account, us-east-1, 2026-12-05, read-only): `aws bedrock get-inference-profile --inference-profile-identifier us.amazon.ergo-1.0`, models[].modelArn.
+  const ERGO_US_PROFILE_MODEL_ARNS = ["arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0", "arn:aws:bedrock:us-east-2::foundation-model/amazon.ergo-1.0", "arn:aws:bedrock:us-west-1::foundation-model/amazon.ergo-1.0", "arn:aws:bedrock:us-west-2::foundation-model/amazon.ergo-1.0"];
+  it("Ergo: its profile (under the Amazon pattern) and its foundation model in exactly the Regions AWS says the US profile routes to (us-west-1 included, for Ergo alone); no Global profile, no in-Region grant", () => {
+    const t = synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" });
+    const ergo = (r: unknown) => JSON.stringify(r).includes("ergo");
+    const bySid: Record<string, Statement> = Object.fromEntries(bedrock(t).map((s) => [s.Sid ?? "", s]));
+    const awsRegions = ERGO_US_PROFILE_MODEL_ARNS.map((arn) => arn.split(":")[3]!);
+    expect(ROVARA_AI_PROFILE_ROUTES).toEqual({ "us.amazon.ergo-1.0": awsRegions });
+    expect([bySid.RovaraAiProfiles!.Resource].flat()).toContainEqual(profileArn("us.amazon.*"));
+    const models = [bySid.RovaraAiProfileModels!.Resource].flat();
+    // Ergo's four Regions = the Amazon pattern in the three default Regions + the one extra Region granted for the Ergo model alone.
+    const grantedForErgo = ["us-east-1", "us-east-2", "us-west-1", "us-west-2"].filter((r) => models.some((m) => JSON.stringify(m) === JSON.stringify(modelArn(r, "amazon.*")) || JSON.stringify(m) === JSON.stringify(modelArn(r, "amazon.ergo-1.0"))));
+    expect(grantedForErgo).toEqual(awsRegions);
+    expect(models.filter(ergo)).toEqual([modelArn("us-west-1", "amazon.ergo-1.0")]);
+    // us-west-1 is granted for Ergo only: no other model gains it.
+    expect(models.filter((r) => JSON.stringify(r).includes("us-west-1")).every(ergo)).toBe(true);
+    expect(JSON.stringify(bedrock(t))).not.toContain("global.");
+    expect([bySid.RovaraAiModels!.Resource].flat().some((r) => JSON.stringify(r).includes("amazon"))).toBe(false);
+    // The other profiles keep all three US Regions.
+    expect(models.filter((r) => JSON.stringify(r).includes("moonshotai.*"))).toHaveLength(3);
+  });
+
+  // WHY THE LIST CAP IS NOT AN IAM LIMIT ANY MORE, AND WHAT STILL BOUNDS THE POLICY. The grant is a pattern per provider and per way each is reached, so its statements do not grow with the list; a statement
+  // cannot be split across policies and a managed policy holds 6,144 characters (CloudFormation refuses a larger one only at deploy), so synth still sizes the statements as deployed (the longest partition
+  // name, a 12-digit account) and refuses a grant over ROVARA_AI_STATEMENT_CHARS_MAX. The tests: the shipped grant is well under, it is the same size for a 64-model list as for the shipped one, and the bound
+  // itself refuses an oversize statement.
+  describe("the IAM statement size", () => {
+    const sizeOf = (t: { Resources: Record<string, Resource> }) => {
+      const wire = (v: unknown): string => typeof v === "string" ? v : (v as { "Fn::Join"?: [string, unknown[]] })["Fn::Join"] !== undefined ? (v as { "Fn::Join": [string, unknown[]] })["Fn::Join"][1].map(wire).join("") : (v as { Ref: string }).Ref === "AWS::Partition" ? "aws-us-gov" : "123456789012";
+      return Object.fromEntries(bedrock(t).map((s) => [s.Sid!, JSON.stringify({ ...s, Resource: [s.Resource].flat().map(wire), ...(s.Condition === undefined ? {} : { Condition: { StringLike: { "bedrock:InferenceProfileArn": [s.Condition.StringLike!["bedrock:InferenceProfileArn"]].flat().map(wire) } } }) }).length]));
+    };
+    const LIMIT = 6144;
+    it("the shipped list: every statement is at most 60% of the 6,144-character managed policy limit, and under the synth bound", () => {
+      const sizes = sizeOf(synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" }));
+      for (const [sid, n] of Object.entries(sizes)) expect([sid, n]).toEqual([sid, expect.toSatisfy((x: number) => x <= LIMIT * 0.6 && x <= ROVARA_AI_STATEMENT_CHARS_MAX)]);
+    });
+    it("a list of 64 models grants the same statements, the same size, as the shipped one (a model costs the policy nothing)", () => {
+      const list = Array.from({ length: 64 }, (_, i) => `qwen.m${String(i).padStart(2, "0")}-v1:0=qwen.m${String(i).padStart(2, "0")}-v1:0`).join(",");
+      expect(sizeOf(synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list }))).toEqual(sizeOf(synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" })));
+    });
+    it("the synth bound refuses an oversize statement and sits under the real limit with margin", () => {
+      const arn = (i: number) => `arn:aws-us-gov:bedrock:us-west-2:123456789012:inference-profile/us.p${String(i).padStart(3, "0")}.${"m".repeat(25)}-v1:0`;
+      expect(rovaraAiStatementChars(Array.from({ length: 10 }, (_, i) => arn(i)))).toBeLessThan(ROVARA_AI_STATEMENT_CHARS_MAX);
+      expect(rovaraAiStatementChars(Array.from({ length: 40 }, (_, i) => arn(i)))).toBeGreaterThan(ROVARA_AI_STATEMENT_CHARS_MAX);
+      expect(ROVARA_AI_STATEMENT_CHARS_MAX).toBeLessThanOrEqual(LIMIT * 0.85);
+    });
   });
 
   it("DEC 243c: the same statements whatever the list holds; a non-Claude model is granted in-Region and, on its us. profile, only through a profile", () => {
