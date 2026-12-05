@@ -376,6 +376,16 @@ async function reconcileOwner(deps: TaskPeopleDependencies, task: DeveloperTaskR
   return { entry: { ...person, role }, items: [...(row === undefined ? [] : [row]), ...(event === undefined ? [] : [event])] };
 }
 
+/**
+ * The list after a pass's write was refused. `done` when it now holds exactly what the pass was about to write (same revision, orphaned mark and entries): a twin read (the same person's two questions asked together) wrote it
+ * from the same list, so the pass is done and does not spend a retry. Otherwise the pass retries over it. No list: refused.
+ */
+async function racedList(deps: TaskPeopleDependencies, taskId: string, written: TaskPeople): Promise<{ done: boolean; people: TaskPeople }> {
+  const raced = await loadPeople(deps, taskId);
+  if (raced === undefined) return denied();
+  return { done: raced.revision === written.revision && raced.orphaned === written.orphaned && isDeepStrictEqual(raced.people, written.people), people: raced };
+}
+
 async function reconcile(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, original: TaskPeople,
   admission?: TaskPeopleDisplayAdmission): Promise<TaskPeople> {
   let current = original;
@@ -408,9 +418,9 @@ async function reconcile(deps: TaskPeopleDependencies, task: DeveloperTaskRecord
       return next;
     } catch (error) {
       if (!conditional(error)) throw error;
-      const raced = await loadPeople(deps, task.taskId);
-      if (raced === undefined) return denied();
-      current = raced;
+      const raced = await racedList(deps, task.taskId, next);
+      if (raced.done) return raced.people;
+      current = raced.people;
     }
   }
   return stale();

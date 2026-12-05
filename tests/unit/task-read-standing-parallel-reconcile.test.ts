@@ -25,7 +25,7 @@ const WREN = idOf("wren");
 const OLA = idOf("ola");
 const NAMES = ["gale", "wren", "ola"];
 
-interface World { gone?: string[]; noGrant?: string[]; owners: string[]; orphaned?: boolean }
+interface World { gone?: string[]; noGrant?: string[]; owners: string[]; orphaned?: boolean; /** A third writer: just before the first write of the read lands, someone else changes the list (Ola becomes a commenter). */ thirdWriter?: boolean }
 
 function world(options: World) {
   const db = new FakeDynamoDb();
@@ -53,10 +53,19 @@ function world(options: World) {
     projectGrant: grant,
   };
   const writes = { attempted: 0, failed: 0 };
+  const third: { release?: () => void } = {};
   const people: TaskPeopleDependencies = {
     documentClient: { send: async (command: unknown) => {
       const write = (command as { constructor: { name: string } }).constructor.name === "TransactWriteCommand";
       if (write) writes.attempted += 1;
+      if (write && options.thirdWriter === true && writes.attempted <= 2) {
+        // The read's first write waits a moment for a twin (none comes in the old order); then the third writer's edit lands, before either.
+        if (writes.attempted === 1) {
+          await new Promise<void>((resolve) => { third.release = resolve; setTimeout(resolve, 30); });
+          const stored = db.get(`DEVTASK#${TASK}`, "PEOPLE")!;
+          db.set({ ...stored, revision: Number(stored["revision"]) + 1, people: (stored["people"] as Array<Record<string, unknown>>).map((entry) => entry["developerId"] === OLA ? { ...entry, role: "commenter" } : entry) });
+        } else third.release?.();
+      }
       // Yield first, so the two questions' reads and writes interleave as they would over a network.
       await new Promise((resolve) => setImmediate(resolve));
       try { return await db.send(command as never); } catch (error) { if (write) writes.failed += 1; throw error; }
@@ -101,6 +110,26 @@ describe("canAct and ownerActing together: the same outcome and the same store a
       expect(after.everything()).toEqual(before.everything());
       // At most one write lands; a racing twin's write is refused by the revision condition and changes nothing.
       expect(after.writes.attempted - after.writes.failed).toBe(before.writes.attempted - before.writes.failed);
+    });
+  }
+});
+
+describe("a third writer racing the two questions: the owner still acts, as in the old order", () => {
+  // The old order: canAct's write loses to the third writer once, its one retry lands, and ownerActing finds nothing to do. Together, both questions lose to the third writer, both retry, and the twin's retry is refused
+  // by the other's: that refusal must not count as a lost race (the list already holds exactly what it was about to write), or the read runs out of retries and the owner loses their actions on this read.
+  for (const entry of [
+    { name: "the starter left; the co-owner reads while someone else edits the list", world: { owners: [GALE, WREN], gone: [GALE], thirdWriter: true }, reader: WREN },
+    { name: "the starter lost the grant; the co-owner reads while someone else edits the list", world: { owners: [GALE, WREN], noGrant: [GALE], thirdWriter: true }, reader: WREN },
+  ]) {
+    it(entry.name, async () => {
+      const before = world(entry.world);
+      const after = world(entry.world);
+      const sequential = await outcomeOf(() => loadTaskAsOwner(before.deps, before.caller(entry.reader), TASK));
+      const together = await outcomeOf(() => loadTaskAsOwnerTogether(after.deps, after.caller(entry.reader), TASK));
+      expect(sequential.startsWith("ok:")).toBe(true);
+      expect(together).toBe(sequential);
+      expect(after.db.get(`DEVTASK#${TASK}`, "PEOPLE")).toEqual(before.db.get(`DEVTASK#${TASK}`, "PEOPLE"));
+      expect(after.everything()).toEqual(before.everything());
     });
   }
 });
