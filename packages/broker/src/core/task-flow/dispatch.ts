@@ -67,6 +67,7 @@ import type { PlaybookMode } from "../playbook/service.js";
 import { invocationTooBigForWiki, wikiContextForStep } from "./wiki-step.js";
 import { chooseStepModel, heldStepModel, type OperationModelChoice, type StepModelOutcome } from "./step-model.js";
 import { backOffForShortage, releaseSlot, requestSlot } from "../machine-queue/queue.js";
+import { placeForResume } from "./resume-line.js";
 
 /** How long a capability the worker is given lives: nine hours, as Cloud's. */
 const CAPABILITY_SECONDS = 32_400;
@@ -447,6 +448,12 @@ async function runStartGate(
 
 /** The slot a run needs before its machine is started: undefined when it has one (go on); when it must wait, it is in line and its message is acknowledged. */
 async function queueUnlessSlot(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord, delivery: DeliveryLog): Promise<Outcome | undefined> {
+  // A run resumed after its task waited on a person needs an open-task place first; over the person's limit it waits in their line (never refused) and its message is acknowledged (`resume-line.ts`).
+  if (await placeForResume(deps, operation) === "waiting") {
+    delivery.decision = "queued";
+    await queue.ack(message.receiptHandle);
+    return "queued";
+  }
   if (deps.capacity === undefined || (await requestSlot(deps, operation, workspace)).kind === "held") return undefined;
   delivery.decision = "queued";
   await queue.ack(message.receiptHandle);

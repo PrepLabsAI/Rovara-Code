@@ -3,13 +3,15 @@
 //   - when one of the person's places is given back (a task finished, was closed, or its preparation failed) the OLDEST queued task of that person is started, by the same start every task goes through,
 //   - a person can cancel a queued task any time (nothing is spent, so nothing is owed), and each person queues at most QUEUE_PER_PERSON_MAX tasks; beyond that the start is refused in words,
 //   - the start of a queued task checks the project, the AI settings and the allowances again: a task that can no longer start is stopped with the reason in plain words, never started over a limit.
-// The queue applies to the person's own limit. When the whole install is full the start is refused as it always was, and a setup run or a wiki build (which are not a person's tasks) is never queued.
+// The queue applies to the person's own limit and to the install's: a start made while the install is full waits in the person's line too (the sweep starts it when a place frees anywhere). A setup run or a wiki build (which are not a person's tasks) is never queued.
+// The same line holds a run resumed after its task waited on a person, when the person is full (`resume-line.ts`): one first-in-first-out line, oldest first.
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
-import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
 import { syncParkedPlaces } from "./parked-places.js";
+import { grantResume } from "./resume-line.js";
 import { limitReached } from "./limits.js";
 import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
 import { readTask, taskViewOf } from "./reads.js";
@@ -92,7 +94,7 @@ async function refuseQueueFull(deps: TaskFlowDeps, facts: QueueFacts): Promise<n
 async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
   const { caller, taskId } = facts;
   const developerId = caller.principal.personId;
-  if ((await listQueue(deps, developerId)).length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
+  if (startsOf(await listQueue(deps, developerId)).length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
   const comparison = await facts.quote();
   const at = iso(deps);
   const task: TaskRecord = {
@@ -123,7 +125,7 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
       return queuedResult(deps, task, false);
     }
     // Lost: the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count above the line is put right and the start tried once more.
-    const waiting = await listQueue(deps, developerId);
+    const waiting = startsOf(await listQueue(deps, developerId));
     if (waiting.length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
     await deps.store.transact([{ kind: "update", key: queueCountKey(deps.companyId, developerId), ops: [change.set("count", waiting.length)], condition: when.gte("count", QUEUE_PER_PERSON_MAX) }]);
   }
@@ -165,7 +167,7 @@ async function freeRoom(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { m
 
 /** Queues the start when it is the person's own limit that is full and it may be queued; otherwise refuses in words. */
 export async function queueOrRefuse(deps: TaskFlowDeps, input: Pick<LimitGateInput, "limits" | "queueable" | "facts" | "refuse">, full: "member" | "organization") {
-  if (full === "member" && input.queueable) return enqueue(deps, input.facts);
+  if (input.queueable) return enqueue(deps, input.facts);
   return input.refuse(limitError(full, input.limits));
 }
 
@@ -270,10 +272,12 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
   try {
     const limits = await limitsOf(deps);
     await syncParkedPlaces(deps, charge);
-    for (let started = 0; started <= QUEUE_PER_PERSON_MAX; started += 1) {
+    for (let started = 0; started <= LINE_READ_MAX; started += 1) {
       if (await limitReached(deps.store, charge, limits) !== undefined) return;
       const [entry] = await listQueue(deps, developerId, 1);
       if (entry === undefined) return;
+      // A run resumed after its task waited on a person: its place is taken and its run sent again (`resume-line.ts`).
+      if (entry.resume !== undefined) { await grantResume(deps, entry, developerId); continue; }
       const task = await readTask(deps, entry.taskId);
       if (task?.queued === undefined || task.closedAt !== undefined) {
         await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);

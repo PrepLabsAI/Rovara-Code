@@ -68,30 +68,47 @@ export async function writeSweepCursor(deps: Pick<TaskFlowDeps, "store" | "compa
   else await deps.store.transact([{ kind: "put", item: { ...key, entityType: "TASK_QUEUE_SWEEP_CURSOR", companyId: deps.companyId, cursor } }]);
 }
 
-export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue }
+/** One place in a person's line: a start that waits (`request` and `caller` are what it starts with) or, when `resume` is set, a run of an open task that waits for a place after its task waited on a person (`resume-line.ts`). */
+export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue; resume?: { workspaceId: string; operationId: string; kind: string } }
+
+/** The most entries of a person's line one read looks at: the starts that may wait and the parked tasks whose runs may wait. */
+export const LINE_READ_MAX = QUEUE_PER_PERSON_MAX + 25 + 1;
+/** The entries that are starts (only these count against `QUEUE_PER_PERSON_MAX`). */
+export const startsOf = (line: readonly QueueEntry[]): QueueEntry[] => line.filter((entry) => entry.resume === undefined);
+
+const ORDINAL_SUFFIX = ["th", "st", "nd", "rd"];
+/** 1st, 2nd, 3rd, 4th, 11th, 12th, 21st. */
+export const ordinal = (n: number): string => {
+  const lastTwo = n % 100;
+  return `${String(n)}${ORDINAL_SUFFIX[lastTwo >= 11 && lastTwo <= 13 ? 0 : (n % 10 < 4 ? n % 10 : 0)]!}`;
+};
+/** What a task that waits for an open-task place says, in plain words (the sentence a client shows as sent). */
+export const waitingWords = (position: number): string => `Waiting for a free run slot (${ordinal(position)} in line). Starts automatically.`;
 
 /** The result a start gives for a task that waits (the same shape a started task has, with where it stands in line). */
 export interface QueuedPlace {
   position: number;
+  /** The plain status: "Waiting for a free run slot (2nd in line). Starts automatically." */
+  words: string;
   aheadOf: string[];
   /** The tasks that hold the person's open-task places now (id, title, and whether the task waits on a person), so a client can say what the task waits for and offer to open or close one. Absent when none can be read. */
   holding?: PlaceHolder[];
 }
 
 /** The person's queue, oldest first. */
-export async function listQueue(deps: Pick<TaskFlowDeps, "store" | "companyId">, developerId: string, limit = QUEUE_PER_PERSON_MAX + 1): Promise<QueueEntry[]> {
+export async function listQueue(deps: Pick<TaskFlowDeps, "store" | "companyId">, developerId: string, limit = LINE_READ_MAX): Promise<QueueEntry[]> {
   const page = await deps.store.query({ pk: queuePartition(deps.companyId, developerId), sk: { op: "beginsWith", prefix: "QUEUED#" }, limit });
   return page.items.filter((item) => item["companyId"] === deps.companyId) as QueueEntry[];
 }
 
 /** Where a queued task stands in its person's line (1 is next) and the titles of the tasks ahead of it. Absent when it is not waiting. */
-export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt"> & Partial<Pick<TaskRecord, "charge">>): Promise<QueuedPlace | undefined> {
-  if (task.queued === undefined || task.closedAt !== undefined) return undefined;
-  const line = await listQueue(deps, task.developerId, QUEUE_PER_PERSON_MAX + 20);
+export async function queuePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "taskId" | "developerId" | "queued" | "closedAt"> & Partial<Pick<TaskRecord, "charge" | "placeWaiting">>): Promise<QueuedPlace | undefined> {
+  if ((task.queued === undefined && task.placeWaiting === undefined) || task.closedAt !== undefined) return undefined;
+  const line = await listQueue(deps, task.developerId);
   const at = line.findIndex((entry) => entry.taskId === task.taskId);
   if (at < 0) return undefined;
   const holding = task.charge === undefined ? [] : await placeHoldersOf(deps, task.charge).catch(() => []);
-  return { position: at + 1, aheadOf: line.slice(0, at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
+  return { position: at + 1, words: waitingWords(at + 1), aheadOf: line.slice(0, at).map((entry) => entry.title), ...(holding.length === 0 ? {} : { holding }) };
 }
 
 

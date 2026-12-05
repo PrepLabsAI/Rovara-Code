@@ -36,7 +36,7 @@ function jsonBody(body: string | undefined): unknown {
  * An error becomes `errorBody(error)` (its code, message and, when it has them, reason and writes) with the error's own status; a fault that is not ours is not described.
  */
 /** The start's answer for a task that waits in the queue: `queued: true`, its place in line, and the titles of the tasks ahead of it. Nothing for a task that started. */
-export const queuedAnswer = (queued: { position: number; aheadOf: string[]; holding?: unknown } | undefined): Record<string, unknown> => (queued === undefined ? {} : { queued: true, position: queued.position, aheadOf: queued.aheadOf, ...(queued.holding === undefined ? {} : { holding: queued.holding }) });
+export const queuedAnswer = (queued: { position: number; words?: string; aheadOf: string[]; holding?: unknown } | undefined): Record<string, unknown> => (queued === undefined ? {} : { queued: true, position: queued.position, ...(queued.words === undefined ? {} : { words: queued.words }), aheadOf: queued.aheadOf, ...(queued.holding === undefined ? {} : { holding: queued.holding }) });
 
 export async function handleTaskRoute(flow: TaskFlow, request: TaskRouteRequest): Promise<TaskRouteResponse | undefined> {
   const path = request.path.split("?")[0] ?? request.path;
