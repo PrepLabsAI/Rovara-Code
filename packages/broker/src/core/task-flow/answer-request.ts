@@ -57,6 +57,14 @@ async function answerStandingOf(deps: TaskFlowDeps, caller: TaskCaller, task: Ta
   return (await deps.access.canAct(caller.principal, task)) ? { authority: "reader" } : undefined;
 }
 
+/**
+ * Whether this caller may answer the task's questions: the SAME judgement `answerTaskOnRequest` makes before it reads a body (`answerStandingOf`), asked on its own. The task read carries it as `canAnswerQuestions`, so a client
+ * draws the form from Code's answer for the person viewing and never from a role it guessed. Reads only; a refusal or a person who may not read the task is `false`.
+ */
+export async function mayAnswerQuestions(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord | undefined): Promise<boolean> {
+  return (await answerStandingOf(deps, caller, task))?.authority === "owner";
+}
+
 /** The body, or the fixed refusal (no field value, no cause). */
 export function parseTaskAnswers(value: unknown): TaskAnswersRequest {
   const parsed = TaskAnswersRequestSchema.safeParse(value);
