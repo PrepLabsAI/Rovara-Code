@@ -44,6 +44,18 @@ describe("the sweep reaches every person who has a line, however many there are"
     expect((await listQueue(h.deps, "person-0001", 5)).length).toBe(1);
   }, 120_000);
 
+  it("a sweep over people whose places are all taken makes a bounded number of store calls for each of them", async () => {
+    const { h } = await crowd(60);
+    const calls = { n: 0 };
+    for (const method of ["get", "getMany", "query", "queryIndex", "transact", "put", "update", "delete"] as const) {
+      const original = h.deps.store[method].bind(h.deps.store) as (...args: unknown[]) => Promise<unknown>;
+      (h.deps.store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { calls.n += 1; return original(...args); };
+    }
+    await h.flow.queueSweepOnce();
+    // Each person costs a few reads (their parked places, their line, their counters); nothing grows with how many people or tasks there are.
+    expect(calls.n).toBeLessThanOrEqual(60 * 7 + 10);
+  });
+
   it("capacity freed for people on every page starts all of them in the same pass", async () => {
     const { h, running, waiting } = await crowd(450);
     const original = h.deps.afterPlaceFreed!;
