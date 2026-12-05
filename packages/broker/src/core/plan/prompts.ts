@@ -3,7 +3,7 @@
 // `planChecksInstructions`; this module only decides which of them a step is asked for and how a revision or the next phase is introduced. The Markdown plan prompt (`step-prompts.ts`) is
 // what a worker that cannot read a structured plan is asked for.
 import { PLAN_PHASE_LIMITS, planChecksInstructions, planDocumentInstructions, previousPlanDocumentBlock } from "../../developer/plan-instructions.js";
-import { canonicalPlanJson, type PlanDocument, type PlanDocumentKind, type PlanOwnerAnswers, type WorkflowCheck } from "@agentx/contracts";
+import { canonicalPlanJson, planDesignLines, type PlanDocument, type PlanDocumentKind, type PlanOwnerAnswers, type WorkflowCheck } from "@agentx/contracts";
 import { ownerAnswersSentence } from "../../developer/owner-answers-text.js";
 
 import type { FeatureE2EPlanningContextResult } from "../../e2e/feature-plan-planning-context.js";
@@ -57,5 +57,8 @@ export function structuredPlanIntro(input: { kind: PlanDocumentKind; previous?: 
     return `Revise the current ${KIND_NAMES[input.kind]}. The owner's requested changes follow the document.${answers}\n\nReturn the complete revised document. Do not edit files.\n\n${previousPlanDocumentBlock({ json: canonicalPlanJson(previous.plan) })}`;
   }
   const next = input.kind === "design" ? "design" : "coding plan";
-  return `Prepare the next owner-review document for this request. The owner approved the ${KIND_NAMES[previous.kind]} (version ${previous.version}) below. Write the ${next} as the planning instructions describe, building on the approved document. Do not edit files.${answers}\n\n${previousPlanDocumentBlock({ json: canonicalPlanJson(previous.plan) })}`;
+  // The `design` member belongs to the design alone (a coding plan that wrote it back would be refused), so the next document is shown the approved design's words beside the claims, not inside the JSON.
+  const { design, ...withoutDesign } = previous.plan;
+  const approvedDesign = design === undefined ? "" : `\n\nThe approved design, in words (information only; do not write a design member):\n${planDesignLines(design).join("\n")}`;
+  return `Prepare the next owner-review document for this request. The owner approved the ${KIND_NAMES[previous.kind]} (version ${previous.version}) below. Write the ${next} as the planning instructions describe, building on the approved document. Do not edit files.${answers}\n\n${previousPlanDocumentBlock({ json: canonicalPlanJson(withoutDesign) })}${approvedDesign}`;
 }

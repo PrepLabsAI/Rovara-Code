@@ -568,7 +568,7 @@ describe("what did not change", () => {
     // RD-2.0 (rule D): the four new task page reads (spec, checks, changes, timeline) are additive, task-read scope; removing exactly those 4 rows gives back the pin below.
     const taskPageReads = ["spec", "checks", "changes", "timeline"].map((read) => `GET /v1/dev/tasks/{taskId}/${read} tasks:read`);
     expect(rows.filter((row) => taskPageReads.includes(row))).toEqual(taskPageReads);
-    // DOC-COMMENTS (Code API 1.26): resolving a comment is one added row; the comment POST row kept its method, path and scope.
+    // DOC-COMMENTS (Code API 1.27): resolving a comment is one added row; the comment POST row kept its method, path and scope.
     const resolveComment = "POST /v1/dev/tasks/{taskId}/comments/{commentId}/resolve tasks:act";
     expect(rows.filter((row) => row === resolveComment)).toEqual([resolveComment]);
     // #1613 (rule D): the company details rows (show and rename) are additive, full access only; removing exactly those 2 rows gives back the pins below.

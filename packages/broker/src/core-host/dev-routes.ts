@@ -122,6 +122,7 @@ import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdates
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
 import { roleMay } from "../developer/role-may.js";
+import { allInOrder, readTimer, timed, type ReadRoute, type ReadTimer } from "./read-timing.js";
 
 async function applicationReadProjection(runtime: CoreRuntime, record: TaskRecord, personId: string) {
   if (record.workflow === undefined) return {};
@@ -216,7 +217,11 @@ export interface CoreDevWiring {
    * spent; a throw, or an unreadable spend, refuses the round). It is required so the deployment says what it holds; `async () => undefined` holds none. Served only when the runtime's
    * `TaskAccess.ownerActing` (the company's owner and co-owner rule) is wired too; otherwise these routes are not the core's yet here.
    */
-  taskActions?: { roundCap: NonNullable<TaskActionsOptions["roundCap"]> };
+  taskActions?: {
+    roundCap: NonNullable<TaskActionsOptions["roundCap"]>;
+    /** The task's limit alone, with no spend read (`moneyOf`): a running task's spend read refuses (its usage is not booked yet) and costs a read of every run, which a figure that shows only the limit never needs. Absent: `roundCap` is asked for the limit. */
+    roundLimit?: (task: TaskRecord) => Promise<{ limitUsd: number }>;
+  };
   /** How we work, read through the company's code host. Served only with `canReadProject`. */
   playbook?: PlaybookService;
   /** Whether this person may read this project (their project grant from the company's own records). A project they may not read answers exactly like a missing one. */
@@ -389,14 +394,14 @@ function bodyOf(request: BrokerRequest): Record<string, unknown> {
 }
 
 /** Dispatch a mounted session request after checking hosted close readiness. */
-async function sessionAnswer(target: Mounted, request: BrokerRequest, caller: TaskCaller, path: string): Promise<BrokerResponse> {
+async function sessionAnswer(target: Mounted, request: BrokerRequest, caller: TaskCaller, path: string, timer?: ReadTimer): Promise<BrokerResponse> {
   if (target.sessions === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   // Readiness follows the production retention provider, never an install switch.
   if (request.method === "POST" && path.endsWith("/close") && target.runtime.flow.deps.closeInspection === undefined) {
     const body = bodyOf(request);
     if (["expectedPreviewDigest", "discard_unpublished", "discardUnpublished"].some((field) => Object.hasOwn(body, field))) throw agentXError("RUNTIME_UNAVAILABLE", "Guarded close and discarding unpublished work are not available yet.");
   }
-  return (await target.sessions(request, caller)) ?? errorAnswer(routeNotServed());
+  return (await target.sessions(request, caller, timer)) ?? errorAnswer(routeNotServed());
 }
 
 
@@ -547,21 +552,32 @@ export const shownLimitUsd = (task: TaskRecord, capUsd: number): number => {
   return typeof planned === "number" && Number.isFinite(planned) && planned >= 0 ? Math.min(capUsd, planned) : capUsd;
 };
 async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd: number }): Promise<TaskMoneyV1> {
-  const cap = knownCap ?? await target.wiring.taskActions?.roundCap?.(task).catch(() => undefined);
+  // Only the limit is used here (the spend is `readTaskMoney`'s own cost-row read), so the limit is asked for alone: a running task then shows its limit, and no run is read to get a spend this never shows.
+  const actions = target.wiring.taskActions;
+  const cap = knownCap ?? await (actions?.roundLimit ?? actions?.roundCap)?.(task).catch(() => undefined);
   const maximum = cap === undefined ? undefined : Math.round(shownLimitUsd(task, cap.limitUsd) * 1_000_000);
   return readTaskMoney({ store: target.runtime.flow.deps.store, companyId: target.runtime.companyId, task, hosted: true, revealPayer: true, ...(maximum === undefined ? {} : { taskMaximumMicros: maximum }) });
 }
-/** The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. */
-async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<Record<string, unknown>> {
-  const view = await taskViewOf(target.runtime.flow.deps, record);
+/**
+ * The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. The reads that do not depend on one another
+ * (the task's own view, the co-owner proof, the money, the standing) run together; each is a round trip or more to the store, and a read that waited for them in turn paid them all.
+ */
+async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer): Promise<Record<string, unknown>> {
   const ownQueue = readsOwnQueue(record, caller.principal);
-  const shown = maySeeTaskMoney(target, record, caller, membership)
-    ? await withDecidedByYou(await developerTaskView(record, view, target.blobs, undefined, await moneyOf(target, record), true, ownQueue), target, record, caller, membership)
+  const owner = maySeeTaskMoney(target, record, caller, membership);
+  const [view, coOwner, ownerMoney, standing] = await allInOrder([
+    timed(timer, "task_view_of", () => taskViewOf(target.runtime.flow.deps, record)),
+    owner ? Promise.resolve(false) : timed(timer, "co_owner", () => isLiveCoOwner(target, record, caller, membership)),
+    owner ? timed(timer, "money", () => moneyOf(target, record)) : Promise.resolve(undefined),
+    timed(timer, "standing", () => standingMembers(target, record, caller, membership)),
+  ]);
+  const shown = owner
+    ? await withDecidedByYou(await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, ownerMoney, true, ownQueue)), target, record, caller, membership)
     : await (async () => {
-      const base = await developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue);
-      return withDecidedByYou(await isLiveCoOwner(target, record, caller, membership) ? { ...base, money: await moneyOf(target, record) } : base, target, record, caller, membership);
+      const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
+      return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...await standingMembers(target, record, caller, membership) };
+  return { ...shown, ...standing };
 }
 
 /**
@@ -672,6 +688,8 @@ interface RouteContext {
   target: Mounted;
   taskCaller: TaskCaller;
   log?: ((entry: Record<string, unknown>) => void) | undefined;
+  /** The read's step timer (task and session reads only; see read-timing.ts). */
+  timer?: ReadTimer | undefined;
 }
 
 type RouteHandler = (ctx: RouteContext) => Promise<RouteOutcome>;
@@ -735,19 +753,26 @@ function scriptTokenPreCheck(caller: DeployedCaller, path: string, method: strin
 
 async function handleInboxOrSessionRoute(ctx: RouteContext): Promise<RouteOutcome> {
   if (INBOX_PATH.test(ctx.path)) return await inboxAnswer(ctx.target.inbox, ctx.request, ctx.taskCaller);
-  if (SESSIONS.test(ctx.path)) return await sessionAnswer(ctx.target, ctx.request, ctx.taskCaller, ctx.path);
+  if (SESSIONS.test(ctx.path)) return await sessionAnswer(ctx.target, ctx.request, ctx.taskCaller, ctx.path, ctx.timer);
   return UNMATCHED;
 }
 
 async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   if (ctx.request.method !== "GET") return undefined;
+  const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
-  const { task: record } = await decideRead(ctx.target, ctx.caller, ctx.membership.role, { read: "task", taskId });
-  await observeHostedBlockedTask(ctx.target.runtime.flow.deps, record, ctx.target.wiring.testEnvironment?.env);
-  const testing = await hostedTestingView(ctx.target.runtime.flow.deps, ctx.target.blobs, record, ctx.target.wiring.testEnvironment?.env);
-  const view = await taskViewFor(ctx.target, record, ctx.caller, ctx.membership);
-  return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...await applicationReadProjection(ctx.target.runtime, record, ctx.caller.principal.personId) } });
+  const { task: record } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
+  // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
+  const [testing, view, e2e] = await allInOrder([
+    timed(timer, "testing", async () => {
+      await observeHostedBlockedTask(target.runtime.flow.deps, record, target.wiring.testEnvironment?.env);
+      return hostedTestingView(target.runtime.flow.deps, target.blobs, record, target.wiring.testEnvironment?.env);
+    }),
+    timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer)),
+    timed(timer, "e2e", () => applicationReadProjection(target.runtime, record, ctx.caller.principal.personId)),
+  ]);
+  return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...e2e } });
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
@@ -1205,6 +1230,22 @@ const ROUTE_HANDLERS: readonly RouteHandler[] = [
   handleScriptTokenRoute,
 ];
 
+const SESSION_READ = /^\/v1\/app\/sessions(?:\/([^/]+)(?:\/([a-z-]+))?)?$/u;
+const SESSION_READ_ACTIONS: Readonly<Record<string, ReadRoute>> = { log: "session_log", activity: "session_activity" };
+/** The fixed label of a task or session read, or undefined for any other path. */
+function readRouteOf(path: string): ReadRoute | undefined {
+  if (TASK_READ.test(path)) return "task";
+  const session = SESSION_READ.exec(path);
+  if (session === null) return undefined;
+  if (session[1] === undefined) return "session_list";
+  return session[2] === undefined ? "session" : SESSION_READ_ACTIONS[session[2]];
+}
+/** The timer of a task or session READ (the reads the task page makes); nothing else is timed. The route's label is a fixed word, never the path. */
+function readTimerFor(log: CoreDevRoutesOptions["log"], path: string, method: string): ReadTimer | undefined {
+  const route = method === "GET" ? readRouteOf(path) : undefined;
+  return route === undefined ? undefined : readTimer(log, route);
+}
+
 export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoutes {
   const mounted = new Map<string, Promise<Mounted>>();
   const mount = (companyId: string): Promise<Mounted> => {
@@ -1290,23 +1331,32 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
     async route(request, caller) {
       const path = request.path.split("?")[0] ?? request.path;
       if (!owns(path, request.method, request.path.split("?")[1] ?? "")) return undefined;
-      const resolved = await resolveCallerMembership(options, caller, path, request.method);
-      if (resolved.kind === "passthrough") return undefined;
-      if (resolved.kind === "response") return resolved.response;
-      const tokenRefusal = scriptTokenPreCheck(caller, path, request.method);
-      if (tokenRefusal !== undefined) return tokenRefusal;
-      const companyId = resolved.membership.companyId;
-      const target: Mounted = await mount(companyId);
-      const ctx: RouteContext = { request, path, caller, membership: resolved.membership, companyId, target, taskCaller: taskCallerOf(caller), log: options.log };
+      const timer = readTimerFor(options.log, path, request.method);
+      let outcome: "ok" | "error" = "ok";
       try {
-        for (const handle of ROUTE_HANDLERS) {
-          const outcome = await handle(ctx);
-          if (outcome !== UNMATCHED) return outcome;
+        const resolved = await timed(timer, "membership", () => resolveCallerMembership(options, caller, path, request.method));
+        if (resolved.kind === "passthrough") return undefined;
+        if (resolved.kind === "response") return resolved.response;
+        const tokenRefusal = scriptTokenPreCheck(caller, path, request.method);
+        if (tokenRefusal !== undefined) return tokenRefusal;
+        const companyId = resolved.membership.companyId;
+        const target: Mounted = await timed(timer, "mount", () => mount(companyId));
+        const ctx: RouteContext = { request, path, caller, membership: resolved.membership, companyId, target, taskCaller: taskCallerOf(caller), log: options.log, timer };
+        try {
+          for (const handle of ROUTE_HANDLERS) {
+            const handled = await handle(ctx);
+            if (handled !== UNMATCHED) return handled;
+          }
+          return undefined;
+        } catch (error) {
+          if (error instanceof AgentXError) return errorAnswer(error);
+          throw error;
         }
-        return undefined;
       } catch (error) {
-        if (error instanceof AgentXError) return errorAnswer(error);
+        outcome = "error";
         throw error;
+      } finally {
+        timer?.done(outcome);
       }
     },
   };

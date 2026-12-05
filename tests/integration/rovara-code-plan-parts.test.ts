@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PLAN_PARTS_SENTENCE, type WorkerInvocation } from "@agentx/contracts";
+import { PLAN_DESIGN_KEPT_OLD_LINE, PLAN_DESIGN_SENTENCE, PLAN_MISSING_DESIGN, PLAN_PARTS_SENTENCE, type WorkerInvocation } from "@agentx/contracts";
 import { fauxAssistantMessage, type FauxResponseStep } from "@earendil-works/pi-ai";
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import type { PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
 import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
 import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
-import { planAnswer, planDocument } from "../support/plan-documents.js";
+import { designPlanDocument, planAnswer, planDocument } from "../support/plan-documents.js";
 
 async function realPi(responses: FauxResponseStep[]) {
   const { modelRuntime, faux } = await fauxModelRuntime();
@@ -161,5 +161,42 @@ describe("a coding plan whose checks are malformed", () => {
     await run(await realPi(steps), planning(ASKING));
     expect(asked).toHaveLength(2);
     expect(asked[1]).toContain("check Unit: cwd must be one of the task's repositories");
+  });
+});
+
+// G1204-186: a Rovara Code version 2 design is asked for its `design` member ONCE (the customer pays for that try); a design that still lacks it is uploaded in the older shape, not failed, and the activity feed says so.
+describe("a version 2 design with no design member", () => {
+  const withMember = planAnswer(designPlanDocument());
+  const without = planAnswer(planDocument());
+  const DESIGN_ASKING = `Planning phase only.\n\n${PLAN_DESIGN_SENTENCE}\n\nRequest:\nadd a retry`;
+  const messages = (events: WorkerEvent[]) => events.filter((event) => event.type === "progress").map((event) => (event.payload as { message?: unknown }).message).filter((message): message is string => typeof message === "string" && /^(The plan|The design|Rovara fixed)/u.test(message));
+
+  it("asks once more with the words to ask for the member, says why in plain words, and uploads the new answer", async () => {
+    const { asked, steps } = planner([without, withMember]);
+    const { uploaded, events } = await run(await realPi(steps), planning(DESIGN_ASKING, "DESIGN"));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain(PLAN_MISSING_DESIGN);
+    expect(uploaded).toEqual([withMember.trim()]);
+    expect(messages(events)).toEqual(["The plan could not be used: the design had no design section (the approach and the changes). The agent is asked to write it again, once.", "Rovara fixed the plan's format and continued."]);
+  });
+
+  it("asks only once: a second miss uploads the older shape (never a third ask) and the feed says it is kept as it is", async () => {
+    const { asked, steps } = planner([without, without, withMember]);
+    const { uploaded, events } = await run(await realPi(steps), planning(DESIGN_ASKING, "DESIGN"));
+    expect(asked).toHaveLength(2);
+    expect(uploaded).toEqual([without.trim()]);
+    expect(messages(events).at(-1)).toBe(PLAN_DESIGN_KEPT_OLD_LINE);
+    expect(messages(events).join("\n")).not.toContain("still could not be used");
+  });
+
+  it("does not ask when the design has the member, or when the prompt does not ask for it", async () => {
+    const own = planner([withMember]);
+    expect((await run(await realPi(own.steps), planning(DESIGN_ASKING, "DESIGN"))).uploaded).toEqual([withMember.trim()]);
+    expect(own.asked).toHaveLength(1);
+    const plain = planner([without]);
+    const { uploaded, events } = await run(await realPi(plain.steps), planning(NOT_ASKING, "DESIGN"));
+    expect(plain.asked).toHaveLength(1);
+    expect(uploaded).toEqual([without.trim()]);
+    expect(messages(events)).toEqual([]);
   });
 });

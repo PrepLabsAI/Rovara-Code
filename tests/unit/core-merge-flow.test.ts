@@ -229,7 +229,7 @@ describe("the press", () => {
     const cases: Array<[string, (world: MergeWorld) => Promise<void> | void, string]> = [
       ["not tracked yet", async () => undefined, M.notTrackedYet],
       ["failing checks", (w) => w.seedTracking({ ci: "failing" }), M.checks],
-      ["a draft", (w) => w.seedTracking({ draft: true }), M.draft],
+      ["a draft", (w) => w.seedTracking({ draft: true }), M.draftOwnChecks],
       ["a conflict", (w) => w.seedTracking({ branch: "conflicted" }), M.conflicted("main")],
       ["no approval", (w) => w.seedTracking({ review: "requested", approval: undefined as never }), M.needsWriteApproval("app")],
       ["changes requested", (w) => w.seedTracking({ review: "changes_requested" }), M.changesRequested],

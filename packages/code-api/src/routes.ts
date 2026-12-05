@@ -199,7 +199,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/tasks/{taskId}/answers", requires: "tasks:act" },
   // #644: a comment, or steering the running step (which the route itself keeps to the task's owner).
   { method: "POST", path: "/v1/dev/tasks/{taskId}/messages", requires: "tasks:act" },
-  // Hosted doc comments (Code API 1.26): a comment on a criterion or a line of the requirements, design or plan, on any version; and its resolve (the owner and People members only resolve). Plain text up to 2,000 characters. A comment
+  // Hosted doc comments (Code API 1.27): a comment on a criterion or a line of the requirements, design or plan, on any version; and its resolve (the owner and People members only resolve). Plain text up to 2,000 characters. A comment
   // from the owner or a People member written while its document waits for approval is sent to Rovara with Request changes; any other (a shared reader's, an earlier version, after approval) is a note, never sent.
   { id: "tasks.comments.create", method: "POST", path: "/v1/dev/tasks/{taskId}/comments", requires: "tasks:act", request: TaskCommentCreateRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { requestId: "33333333-3333-4333-8333-333333333333", document: "plan", text: "Put the banner above", anchor: "claim:1.1", version: 1 }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
   { id: "tasks.comments.resolve", method: "POST", path: "/v1/dev/tasks/{taskId}/comments/{commentId}/resolve", requires: "tasks:act", request: TaskCommentResolveRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { resolved: true }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
@@ -501,6 +501,9 @@ export const ROUTES: readonly Route[] = [
   // PR-SYNC-2: "Update now" beside the pull request's status line: asks Rovara to bring the branch up to date at once (the website's own client, the same who-may-merge rule as the press, at any autonomy). Carries only `requires`, so it rides
   // along unversioned like the press row (the GET merge answer also gains an optional `branch` member, read tolerantly): no new schema, no version bump.
   { method: "POST", path: "/v1/app/tasks/{taskId}/merge/update", requires: "full" },
+  // G1204-168: "Mark ready for review" beside a draft pull request's reason: takes the named draft pull requests out of draft (the website's own client, the same who-may-merge rule as the press, at any autonomy); it never merges. The
+  // GET merge answer also gains an optional `draft` member (why each draft is a draft and whether the press is offered), read tolerantly. Carries only `requires`: no schema, no version bump.
+  { method: "POST", path: "/v1/app/tasks/{taskId}/merge/ready", requires: "full" },
   // RD-2d: the file behind a link of the checks read (core-host/task-evidence-file-routes.ts): one stored file of the task's CURRENT evidence pack (command output as text/plain, a screenshot as image/jpeg), served after the
   // task read's own rule; anyone who may not read the task, and any digest the pack does not name, reads exactly as a missing task. Carries only `requires`, so it rides along unversioned (no schema, no new code).
   { method: "GET", path: "/v1/app/tasks/{taskId}/evidence/{sha}", requires: "tasks:read" },

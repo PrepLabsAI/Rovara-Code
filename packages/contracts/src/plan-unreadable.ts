@@ -1,6 +1,8 @@
 // Why a plan the planner wrote could not be used, in fixed words (never the validator's words, which quote the model's own answer). One place for the owner's message when a plan could not be read
 // (the broker's task card and notices) and for the one line the activity feed says when the planner is asked to write its plan again (the worker's progress), so they never say different things.
 
+import { PLAN_MISSING_DESIGN } from "./plan-design.js";
+
 export const PLAN_UNREADABLE_CATEGORIES = ["e2e-shape", "checks-shape", "claims-shape", "too-long", "wrong-e2e-version", "work-breakdown", "other"] as const;
 export type PlanUnreadableCategory = (typeof PLAN_UNREADABLE_CATEGORIES)[number];
 
@@ -47,10 +49,18 @@ export interface PlanTryProblems {
   tooLong: boolean;
 }
 
+/** The reason when a design had no `design` member and nothing else was wrong (said in its own words: the answer's format was fine). */
+export const PLAN_DESIGN_MISSING_REASON = "the design had no design section (the approach and the changes)";
+
+/** The line the activity feed says when the one more try still gave no `design` member: the design is kept in the older form, and the agent is not asked again. */
+export const PLAN_DESIGN_KEPT_OLD_LINE = "The design still has no design section. It is kept in the older form (the requirements with how they work), and the agent is not asked again.";
+
+const onlyMissingDesign = (errors: readonly string[]): boolean => errors.length > 0 && errors.every((error) => error === PLAN_MISSING_DESIGN);
+
 /** The reasons a try failed, in plain words, most telling first. Empty when nothing was wrong. */
 export function planTryReasons(problems: PlanTryProblems): string[] {
   return [
-    ...(problems.readErrors.length === 0 ? [] : [PLAN_UNREADABLE_SENTENCES[planUnreadableCategory(problems.readErrors)]]),
+    ...(problems.readErrors.length === 0 ? [] : [onlyMissingDesign(problems.readErrors) ? PLAN_DESIGN_MISSING_REASON : PLAN_UNREADABLE_SENTENCES[planUnreadableCategory(problems.readErrors)]]),
     ...(problems.tooLong && planUnreadableCategory(problems.readErrors) !== "too-long" ? [PLAN_UNREADABLE_SENTENCES["too-long"]] : []),
     ...(problems.citationIssues > 0 ? ["the plan cites code that does not match the files"] : []),
   ];

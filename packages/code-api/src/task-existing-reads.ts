@@ -50,7 +50,7 @@ export const TaskCommentsReadSchema = loose({
     resolved: z.boolean().optional(),
     anchor: z.string().optional(),
     replyTo: z.string().optional(),
-    /** Hosted doc comments (Code API 1.26, all optional): the version of the document the comment is on. */
+    /** Hosted doc comments (Code API 1.27, all optional): the version of the document the comment is on. */
     version: z.number().optional(),
     /** `review`: written while its document waited for approval, so Request changes sends it to Rovara. `note`: written after approval, on an earlier version or by a person the task is only shared with, for teammates only, never sent. Code always says which; a comment from before kinds were stored is read from its author's access now (never `review` by default). */
     kind: z.string().optional(),
@@ -60,7 +60,7 @@ export const TaskCommentsReadSchema = loose({
 });
 export type TaskCommentsRead = z.infer<typeof TaskCommentsReadSchema>;
 
-/** `POST /v1/dev/tasks/{taskId}/comments` (Code API 1.26): `anchor` is `claim:<id>`, `decision:<id>`, `check:<id>` or absent (the whole document); `replyTo` a comment this one answers; `version` the document version (default: the latest). Strict. */
+/** `POST /v1/dev/tasks/{taskId}/comments` (Code API 1.27): `anchor` is `claim:<id>`, `decision:<id>`, `check:<id>` or absent (the whole document); `replyTo` a comment this one answers; `version` the document version (default: the latest). Strict. */
 export const TaskCommentCreateRequestSchema = z.object({
   requestId: z.string().min(1).max(128),
   document: z.enum(["requirements", "design", "plan"]),
@@ -70,10 +70,10 @@ export const TaskCommentCreateRequestSchema = z.object({
   version: z.number().int().positive().max(1_000).optional(),
 }).strict();
 
-/** `POST /v1/dev/tasks/{taskId}/comments/{commentId}/resolve` (Code API 1.26): `resolved: false` opens the comment again. Strict. */
+/** `POST /v1/dev/tasks/{taskId}/comments/{commentId}/resolve` (Code API 1.27): `resolved: false` opens the comment again. Strict. */
 export const TaskCommentResolveRequestSchema = z.object({ requestId: z.string().min(1).max(128).optional(), resolved: z.boolean().optional() }).strict();
 
-/** `POST /v1/dev/tasks/{taskId}/comments` and `POST .../comments/{commentId}/resolve` (Code API 1.26): the comment as the list shows it. */
+/** `POST /v1/dev/tasks/{taskId}/comments` and `POST .../comments/{commentId}/resolve` (Code API 1.27): the comment as the list shows it. */
 export const TaskCommentWriteReadSchema = loose({
   comment: loose({
     commentId: z.string().optional(),
