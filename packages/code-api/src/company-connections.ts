@@ -3,7 +3,7 @@
 //   - `missing`: the permissions it lacks, as a person reads them ("Pull requests: Read and write");
 //   - `reapproveUrl`: where the permissions are approved. GitHub always gives it with `reapprove` (the installation's own GitHub settings page); Slack and Linear are fixed again from Rovara
 //     (add Rovara to Slack again, reconnect Linear) and give none.
-// Only a company owner or admin, who can fix a connection, is told (Slack tells every member, as before). GitHub's installation ids, and the records of an installation bound by the install's
+// Only a company owner or admin, who can fix a connection, is told, by all three (Slack's granted `scopes` too); Code decides it from the live role. GitHub's installation ids, and the records of an installation bound by the install's
 // operator, are likewise given only to an owner or admin; any member still sees the account name and status. Readers are tolerant (unknown members pass through). This package imports nothing of Code's.
 import { z } from "zod";
 

@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { GITHUB_APP_PERMISSIONS, githubGrantedPermissions, type GithubPermissionLevel } from "@agentx/contracts";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { githubConnectionsView } from "../../packages/broker/src/aws/github-connection-view.js";
-import { SNAPSHOT_MAX_AGE_MS, SWEEP_INTERVAL_MS, SWEEP_READS_PER_RUN, sweepGithubPermissions } from "../../packages/broker/src/aws/github-permissions-sweep.js";
-import { githubPermissionsSweepFromEnvironment, withGithubPermissionsSweep } from "../../packages/broker/src/aws/github-permissions-sweep-wiring.js";
+import { SNAPSHOT_MAX_AGE_MS, SWEEP_BUDGET_MS, SWEEP_FAILURES_TO_STOP, SWEEP_INTERVAL_MS, SWEEP_READS_PER_RUN, sweepGithubPermissions } from "../../packages/broker/src/aws/github-permissions-sweep.js";
+import { githubInstallationReader, githubPermissionsSweepFromEnvironment, installationReadOnlyFetch, withGithubPermissionsSweep } from "../../packages/broker/src/aws/github-permissions-sweep-wiring.js";
+import { generateKeyPairSync } from "node:crypto";
+import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 
@@ -35,7 +37,7 @@ function scanning(db: FakeDynamoDb) {
   } };
 }
 
-interface Github { permissions?: Record<string, GithubPermissionLevel>; type?: string; fails?: Error }
+interface Github { permissions?: Record<string, GithubPermissionLevel>; type?: string; fails?: Error; takesMs?: number }
 function world(github: Record<number, Github>) {
   const db = new FakeDynamoDb({ seed: 5 });
   let now = START;
@@ -49,6 +51,7 @@ function world(github: Record<number, Github>) {
     installation: async (id) => {
       reads.push(id);
       const answer = github[id];
+      now += answer?.takesMs ?? 0;
       if (answer?.fails !== undefined) throw answer.fails;
       return { ...(answer?.permissions === undefined ? {} : { permissions: answer.permissions }), account: { type: answer?.type ?? "Organization" } };
     },
@@ -62,6 +65,33 @@ function world(github: Record<number, Github>) {
 }
 
 describe("the daily permission snapshot refresh", () => {
+  it("stops a run when GitHub refuses several reads in a row (down, or the rate limit spent), goes on after them in the next run, and reads them again in the next pass", async () => {
+    const down = Object.assign(new Error("GitHub App installation lookup failed with HTTP 403"), { name: "AgentXError" });
+    const github: Record<number, Github> = {};
+    for (let id = 1; id <= 6; id += 1) github[id] = id <= SWEEP_FAILURES_TO_STOP ? { fails: down } : { permissions: FULL };
+    const h = world(github);
+    for (let id = 1; id <= 6; id += 1) await h.bind(id, A, `acct${id}`);
+    expect(await h.run()).toEqual({ state: "more", read: SWEEP_FAILURES_TO_STOP, recorded: 0, failed: SWEEP_FAILURES_TO_STOP });
+    expect(h.reads).toEqual([1, 2, 3]);
+    h.advance(600_000);
+    expect(await h.run()).toEqual({ state: "done", read: 3, recorded: 3, failed: 0 });
+    expect(h.reads).toEqual([1, 2, 3, 4, 5, 6]);
+    for (let id = 1; id <= SWEEP_FAILURES_TO_STOP; id += 1) { expect(h.row(id).permissions).toBeUndefined(); github[id] = { permissions: FULL }; }
+    h.advance(SWEEP_INTERVAL_MS);
+    expect(await h.run()).toEqual({ state: "done", read: 6, recorded: 6, failed: 0 });
+    expect(h.reads.slice(6)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("starts no GitHub read once the run's time is spent, even within one page, and resumes at the installation it did not read", async () => {
+    const github: Record<number, Github> = {};
+    for (let id = 1; id <= 4; id += 1) github[id] = { permissions: FULL, takesMs: SWEEP_BUDGET_MS / 2 };
+    const h = world(github);
+    for (let id = 1; id <= 4; id += 1) await h.bind(id, A, `acct${id}`);
+    expect(await h.run()).toEqual({ state: "more", read: 2, recorded: 2, failed: 0 });
+    expect(await h.run()).toEqual({ state: "done", read: 2, recorded: 2, failed: 0 });
+    expect(h.reads).toEqual([1, 2, 3, 4]);
+  });
+
   it("gives an installation bound before snapshots existed its snapshot, and its account type, without a claim or a webhook; then the connection read says what is missing", async () => {
     const h = world({ 101: { permissions: LACKING, type: "Organization" }, 202: { permissions: FULL, type: "User" } });
     await h.bind(101, A, "acme"); await h.bind(202, B, "beta");
@@ -183,5 +213,61 @@ describe("a snapshot that cannot be trusted to be complete is no snapshot", () =
     // An unreadable entry for a permission the App does not use is simply dropped.
     expect(githubGrantedPermissions({ ...FULL, some_future_permission: "maybe" })).toEqual(FULL);
     expect(githubGrantedPermissions({})).toBeUndefined();
+  });
+});
+
+describe("the sweep's GitHub access: the App's installation read and nothing else", () => {
+  const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const ENV = { GITHUB_APP_CREDENTIAL_REF: "github-app", GITHUB_APP_ID: "12345", GITHUB_APP_PRIVATE_KEY_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:111111111111:secret:agentx/github-app-AbCdEf" };
+  function github() {
+    const requests: Array<{ method: string; url: string; authorization: string }> = [];
+    const secretReads: string[] = [];
+    const fetchImplementation = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push({ method: init?.method ?? "GET", url, authorization: String((init?.headers as Record<string, string> | undefined)?.authorization ?? "") });
+      const id = Number(/installations\/(\d+)$/u.exec(url)?.[1]);
+      return new Response(JSON.stringify({ id, account: { login: `acct${id}`, id: 9, type: "Organization" }, repository_selection: "all", suspended_at: null, permissions: LACKING }), { status: 200 });
+    }) as typeof fetch;
+    const secrets = { send: async (command: { input: { SecretId: string } }) => { secretReads.push(command.input.SecretId); return { SecretString: KEY }; } };
+    return { requests, secretReads, overrides: { fetchImplementation, secrets: secrets as never } };
+  }
+
+  it("reads each installation with GET /app/installations/{id} and the App's JWT only, and reads the key at most once a run, never keeping it for the next", async () => {
+    const db = new FakeDynamoDb({ seed: 5 });
+    const bindings = new GithubInstallationBindings(db, "State");
+    for (const id of [101, 202]) expect(await bindings.claimPerson(A, { installationId: id, accountLogin: `acct${id}` }, PERSON)).toBe("bound");
+    const g = github();
+    const logs: string[] = [];
+    const original = console.log;
+    console.log = (line: unknown) => { logs.push(String(line)); };
+    try {
+      const step = githubPermissionsSweepFromEnvironment(ENV, scanning(db), "State", g.overrides)!;
+      expect(await step()).toMatchObject({ state: "done", read: 2, recorded: 2 });
+      expect(g.requests.map(({ method, url }) => `${method} ${url}`)).toEqual(["GET https://api.github.com/app/installations/101", "GET https://api.github.com/app/installations/202"]);
+      for (const { authorization } of g.requests) expect(authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/u);
+      expect(g.secretReads).toEqual([ENV.GITHUB_APP_PRIVATE_KEY_SECRET_ARN]);
+      // The next pass (here: the marker and the snapshots made due again) is a new run: it reads the key again, so nothing of it was kept from the last run.
+      db.delete("GITHUB_PERMISSIONS_SWEEP", "STATE");
+      for (const id of [101, 202]) { const row = { ...db.get(`GITHUB_INSTALLATION#${id}`, "BINDING")! }; delete row.permissionsAt; db.set(row); }
+      expect(await step()).toMatchObject({ state: "done", read: 2 });
+      expect(g.secretReads).toHaveLength(2);
+    } finally { console.log = original; }
+    expect(logs.join("\n")).not.toContain("PRIVATE KEY");
+    expect(logs.join("\n")).not.toContain(KEY.slice(40, 80));
+  });
+
+  it("refuses an installation token, a repository read or any write before it leaves the process, even if the client is asked for one", async () => {
+    const g = github();
+    const guarded = installationReadOnlyFetch(g.overrides.fetchImplementation);
+    for (const [url, method] of [["https://api.github.com/app/installations/101/access_tokens", "POST"], ["https://api.github.com/repos/acme/app/contents/README.md", "GET"],
+      ["https://api.github.com/app/installations/101", "DELETE"], ["https://api.github.com/app/installations/101?x=1", "GET"], ["https://evil.example/app/installations/101", "GET"]] as const) {
+      await expect(guarded(url, { method }), `${method} ${url}`).rejects.toThrow("reads one installation and nothing else");
+    }
+    // The same guard under the App client: asking it for an installation token (it would POST /app/installations/{id}/access_tokens) fails, and GitHub is never called.
+    const provider = new GitHubAppCredentialProvider({ credentialRef: "github-app", appId: "12345", getPrivateKey: async () => KEY, fetchImplementation: guarded });
+    await expect(provider.organizationMembership(101, "acme", "ada", { system: "install" })).rejects.toThrow();
+    expect(g.requests).toEqual([]);
+    // The reader the sweep is given has the installation read and nothing else.
+    expect(Object.keys(githubInstallationReader(ENV, g.overrides))).toEqual(["installation"]);
   });
 });

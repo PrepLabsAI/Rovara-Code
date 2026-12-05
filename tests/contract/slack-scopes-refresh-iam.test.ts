@@ -17,7 +17,23 @@ skipLambdaBundling();
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Statement = { Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, Record<string, unknown>> };
 type TemplateJson = { Resources: Record<string, Resource> };
-type Operation = { action: string; pk: string };
+/** One State operation as IAM sees it: the action, the partition key, and (for an UpdateItem) every top-level attribute it names (dynamodb:Attributes: the keys, what it sets, what its condition reads) and its ReturnValues. */
+type Operation = { action: string; pk: string; attributes?: string[]; returnValues?: string };
+
+const EXPRESSION_WORDS = new Set(["SET", "REMOVE", "ADD", "DELETE", "AND", "OR", "NOT", "BETWEEN", "IN", "attribute_exists", "attribute_not_exists", "attribute_type", "begins_with", "contains", "size"]);
+/** The top-level attribute names an UpdateCommand's input names, as DynamoDB counts them for dynamodb:Attributes (the table's keys always). */
+function attributesNamed(input: Record<string, unknown>): string[] {
+  const names = (input.ExpressionAttributeNames ?? {}) as Record<string, string>;
+  const found = new Set(Object.keys(input.Key as Record<string, unknown>));
+  for (const expression of [input.UpdateExpression, input.ConditionExpression]) {
+    if (typeof expression !== "string") continue;
+    for (const [token] of expression.matchAll(/[#:]?[A-Za-z_][A-Za-z0-9_]*/gu)) {
+      if (token.startsWith(":") || EXPRESSION_WORDS.has(token)) continue;
+      found.add(token.startsWith("#") ? names[token]! : token);
+    }
+  }
+  return [...found].sort();
+}
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa";
 const TEAM = "T0AAAAAAA";
@@ -53,13 +69,23 @@ function statementsOf(template: TemplateJson, functionId: string): Array<{ polic
 }
 
 /** Whether IAM would allow `action` on the State item with partition key `pk`; a statement with a condition this evaluator does not understand never counts as allowing. */
-function allows(statements: ReadonlyArray<{ statement: Statement }>, action: string, pk: string): boolean {
+function allows(statements: ReadonlyArray<{ statement: Statement }>, action: string, pk: string, attributes?: readonly string[], returnValues?: string): boolean {
   return statements.some(({ statement }) => {
     if (![statement.Action].flat().some((pattern) => glob(pattern, "iu").test(action))) return false;
     const condition = statement.Condition ?? {};
-    if (Object.keys(condition).some((operator) => operator !== "ForAllValues:StringLike" && operator !== "Null")) return false;
+    const understood = new Set(["ForAllValues:StringLike", "ForAllValues:StringEquals", "StringEqualsIfExists", "Null"]);
+    if (Object.keys(condition).some((operator) => !understood.has(operator))) return false;
     const keys = condition["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"];
-    return keys === undefined || [keys].flat().some((pattern) => glob(pattern as string).test(pk));
+    if (keys !== undefined && ![keys].flat().some((pattern) => glob(pattern as string).test(pk))) return false;
+    const allowedAttributes = condition["ForAllValues:StringEquals"]?.["dynamodb:Attributes"];
+    if (Object.keys(condition["ForAllValues:StringEquals"] ?? {}).some((key) => key !== "dynamodb:Attributes")) return false;
+    // Null "false" on dynamodb:Attributes: the request must name its attributes (an UpdateItem always does).
+    if (allowedAttributes !== undefined && (attributes ?? []).some((name) => ![allowedAttributes].flat().includes(name))) return false;
+    if (condition.Null?.["dynamodb:Attributes"] === "false" && attributes === undefined) return false;
+    const ifExists = condition.StringEqualsIfExists ?? {};
+    if (Object.keys(ifExists).some((key) => key !== "dynamodb:ReturnValues")) return false;
+    const returns = ifExists["dynamodb:ReturnValues"];
+    return returns === undefined || returnValues === undefined || [returns].flat().includes(returnValues);
   });
 }
 
@@ -73,7 +99,10 @@ async function operationsOfARefresh(): Promise<{ operations: Operation[]; logs: 
   const binding = { pk: `SLACK_TEAM#${TEAM}`, sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: TEAM, companyId: A, boundAt: "2026-11-01T00:00:00.000Z", boundBy: "a".repeat(64) };
   const documentClient = { async send(command: { constructor: { name: string }; input: Record<string, unknown> }) {
     const key = command.input.Key as { pk: string } | undefined;
-    if (command.constructor.name === "UpdateCommand") { operations.push({ action: "dynamodb:UpdateItem", pk: key!.pk }); return {}; }
+    if (command.constructor.name === "UpdateCommand") {
+      operations.push({ action: "dynamodb:UpdateItem", pk: key!.pk, attributes: attributesNamed(command.input), ...(typeof command.input.ReturnValues === "string" ? { returnValues: command.input.ReturnValues } : {}) });
+      return {};
+    }
     if (command.constructor.name === "GetCommand") { operations.push({ action: "dynamodb:GetItem", pk: key!.pk }); return { Item: key!.pk === binding.pk ? binding : undefined }; }
     return {};
   } };
@@ -102,7 +131,7 @@ beforeAll(async () => {
 describe("the header-driven scopes refresh", () => {
   it("is one UpdateItem on the company's install record (positive control for the checks below)", () => {
     const writes = refresh.operations.filter(({ action }) => action !== "dynamodb:GetItem");
-    expect(writes).toEqual([{ action: "dynamodb:UpdateItem", pk: companyInstallKey(A).pk }]);
+    expect(writes).toEqual([{ action: "dynamodb:UpdateItem", pk: companyInstallKey(A).pk, attributes: ["pk", "scopes", "scopesAt", "sk", "status", "teamId"] }]);
     expect(refresh.logs).toEqual([]);
   });
 
@@ -113,7 +142,7 @@ describe("the header-driven scopes refresh", () => {
       expect(functions.map(logicalId).sort()).toEqual(["Broker", "ChannelApiIngress", "DeveloperSignInFunction", "DeveloperTaskNotifierFunction", "SessionsReconciler", "SlackIngress"]);
       for (const id of functions) {
         const statements = statementsOf(template(), id);
-        const refused = refresh.operations.filter(({ action, pk }) => !allows(statements, action, pk));
+        const refused = refresh.operations.filter(({ action, pk, attributes, returnValues }) => !allows(statements, action, pk, attributes, returnValues));
         expect(refused, `${logicalId(id)}: State operations of the scopes refresh its role does not allow`).toEqual([]);
       }
     });
@@ -126,7 +155,7 @@ describe("the header-driven scopes refresh", () => {
         if (scoped.length === 0) continue;
         needing += 1;
         const without = statements.filter(({ policy }) => !/InstallScopes$/u.test(policy));
-        expect(refresh.operations.filter(({ action, pk }) => !allows(without, action, pk)).map(({ action }) => action), logicalId(id)).toEqual(["dynamodb:UpdateItem"]);
+        expect(refresh.operations.filter(({ action, pk, attributes, returnValues }) => !allows(without, action, pk, attributes, returnValues)).map(({ action }) => action), logicalId(id)).toEqual(["dynamodb:UpdateItem"]);
       }
       // The Slack Lambda, the channel API, the task notifier and the sign-in function; the broker and the reconciler hold the whole table.
       expect(needing).toBe(4);
@@ -136,11 +165,23 @@ describe("the header-driven scopes refresh", () => {
       for (const id of wiringFunctions(template())) {
         for (const { policy, statement } of statementsOf(template(), id).filter(({ policy: name }) => /InstallScopes$/u.test(name))) {
           expect(statement.Action, policy).toBe("dynamodb:UpdateItem");
-          expect(statement.Condition, policy).toStrictEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_INSTALL"] }, Null: { "dynamodb:LeadingKeys": "false" } });
-          expect(allows([{ statement }], "dynamodb:UpdateItem", companyInstallKey("org_demoaaaaaaaaaaaaaaaa").pk)).toBe(true);
-          for (const action of ["dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"]) expect(allows([{ statement }], action, companyInstallKey(A).pk), action).toBe(false);
+          expect(statement.Condition, policy).toStrictEqual({
+            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_INSTALL"] },
+            "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "teamId", "status", "scopes", "scopesAt"] },
+            StringEqualsIfExists: { "dynamodb:ReturnValues": "NONE" },
+            Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" },
+          });
+          const write = refresh.operations.find(({ action }) => action === "dynamodb:UpdateItem")!;
+          expect(allows([{ statement }], "dynamodb:UpdateItem", companyInstallKey("org_demoaaaaaaaaaaaaaaaa").pk, write.attributes)).toBe(true);
+          // The grant writes the scopes and nothing else on the record: no other attribute, and no read-back of the whole record.
+          for (const other of ["connectedBy", "botUserId", "disconnectedAt", "installerSlackUserId", "companyId", "entityType"]) {
+            expect(allows([{ statement }], "dynamodb:UpdateItem", companyInstallKey(A).pk, [...write.attributes!, other]), other).toBe(false);
+          }
+          expect(allows([{ statement }], "dynamodb:UpdateItem", companyInstallKey(A).pk, write.attributes, "ALL_OLD")).toBe(false);
+          expect(allows([{ statement }], "dynamodb:UpdateItem", companyInstallKey(A).pk, undefined)).toBe(false);
+          for (const action of ["dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"]) expect(allows([{ statement }], action, companyInstallKey(A).pk, write.attributes), action).toBe(false);
           for (const key of ["ORG#org_short#SLACK_INSTALL", "ORG#org_demoaaaaaaaaaaaaaaaa#SLACK_WORKSPACES", "ORG#org_demoaaaaaaaaaaaaaaaa#SLACK_BINDING#T0AAAAAAA", "SLACK_TEAM#T0AAAAAAA", "SLACK_INSTALL"]) {
-            expect(allows([{ statement }], "dynamodb:UpdateItem", key), key).toBe(false);
+            expect(allows([{ statement }], "dynamodb:UpdateItem", key, write.attributes), key).toBe(false);
           }
         }
       }

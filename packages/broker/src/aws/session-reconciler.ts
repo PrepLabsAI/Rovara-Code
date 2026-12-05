@@ -567,7 +567,7 @@ const backstop = unwaitedTaskBackstopConfiguration(process.env);
 if (backstop.state === "partial") console.log(JSON.stringify({ component: "session-reconciler", event: "reconciler.unwaited_task_backstop_partial", missing: backstop.missing.join(",") }));
 
 export function createAwsReconcilerHandler(workspaces?: SlackCallerWorkspaces) {
-return withGithubPermissionsSweep(createReconcilerHandler({
+return createReconcilerHandler({
   sessions: new SessionManager({
     documentClient,
     tableName,
@@ -670,11 +670,13 @@ return withGithubPermissionsSweep(createReconcilerHandler({
       ...metrics,
     }));
   },
-}), githubPermissionsSweepFromEnvironment(process.env, documentClient, tableName));
+});
 }
 /** L2-2 PR 18d: the sweeps' notes post with each thread's company's token (slack-company-wiring.ts); with no wiring, none is posted (#1650). */
+// After the run, in the same invocation, one bounded step of the daily GitHub permission refresh (github-permissions-sweep-wiring.ts), where the stack wired it.
 export function reconcilerFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createAwsReconcilerHandler> {
   const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo: new DynamoDBClient(awsClientConfiguration), secrets: new SecretsManagerClient(awsClientConfiguration) });
-  return wiring === undefined ? createAwsReconcilerHandler() : createAwsReconcilerHandler(wiring.workspaces);
+  const run = wiring === undefined ? createAwsReconcilerHandler() : createAwsReconcilerHandler(wiring.workspaces);
+  return withGithubPermissionsSweep(run, githubPermissionsSweepFromEnvironment(env, documentClient, tableName));
 }
 export const handler = reconcilerFromEnvironment(process.env);

@@ -9,6 +9,8 @@
 //     condition on what the run read, so two overlapping runs never rewind each other.
 //   - An installation is read only when it is active and its snapshot is missing or older than SNAPSHOT_MAX_AGE_MS (a little under a day, so the daily pass never skips one it read yesterday).
 //   - A read GitHub refuses, or one that names no permission, leaves the installation's snapshot as it was (unknown stays unknown: nobody is told to approve anything) and is tried in the next pass.
+//     SWEEP_FAILURES_TO_STOP failures in a row (GitHub down, or the App's rate limit spent) end the run there instead of spending its allowance: the next run (ten minutes on) goes on after them
+//     (they are tried in the next pass, so an installation GitHub always refuses never holds the pass up).
 //   - Nothing here fails the reconciler's run: the caller catches, and every failure is logged by its error name (never a token, a key or what GitHub said).
 import { GetCommand, PutCommand, ScanCommand } from "@aws-sdk/lib-dynamodb";
 import type { GithubPermissionLevel } from "@agentx/contracts";
@@ -22,8 +24,10 @@ export const SWEEP_INTERVAL_MS = DAY_MS;
 export const SNAPSHOT_MAX_AGE_MS = 20 * 3_600_000;
 /** GitHub reads one run makes at most. */
 export const SWEEP_READS_PER_RUN = 25;
-/** One run stops starting new pages after this long (the reconciler's own work comes first in its run, and its function has minutes). */
+/** One run starts no new page and no new GitHub read after this long (the reconciler's own work comes first in its run, and its function has minutes; one read times out after 5 s). */
 export const SWEEP_BUDGET_MS = 30_000;
+/** This many GitHub reads failing one after another end the run (GitHub down, or the App's rate limit spent): the rest of the pass waits for the next run instead of spending this one's allowance. */
+export const SWEEP_FAILURES_TO_STOP = 3;
 const PAGE_ITEMS = 200;
 const MARKER = { pk: "GITHUB_PERMISSIONS_SWEEP", sk: "STATE" } as const;
 const BINDING_PK = "GITHUB_INSTALLATION#";
@@ -73,6 +77,13 @@ const installationIdOf = (pk: string): number | undefined => {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 };
 
+/** The installation id of a scanned row that calls for a read now (see `due`), else undefined. */
+function dueInstallation(row: Record<string, unknown>, nowMs: number): number | undefined {
+  const pk = text(row.pk, 200);
+  const id = pk === undefined ? undefined : installationIdOf(pk);
+  return id !== undefined && due(row, nowMs) ? id : undefined;
+}
+
 /** Whether the installation row calls for a read now: active (a row from before states were kept is active) and no snapshot younger than SNAPSHOT_MAX_AGE_MS. */
 function due(row: Record<string, unknown>, nowMs: number): boolean {
   if (row.state !== undefined && row.state !== "active") return false;
@@ -99,54 +110,74 @@ export async function sweepGithubPermissions(deps: GithubPermissionsSweepDepende
   const held = (await deps.client.send(new GetCommand({ TableName: deps.tableName, Key: MARKER, ConsistentRead: true }))) as { Item?: unknown };
   const marker = markerOf(held.Item);
   if (marker.cursor === undefined && marker.nextSweepAt !== undefined && Date.parse(marker.nextSweepAt) > started) return { state: "waiting", read: 0, recorded: 0, failed: 0 };
+  const run: SweepRun = { deps, clock, started, result: { state: "more", read: 0, recorded: 0, failed: 0 }, failuresInARow: 0 };
   let cursor = marker.cursor;
-  const result: GithubPermissionsSweepResult = { state: "more", read: 0, recorded: 0, failed: 0 };
   let finished = false;
-  while (!finished && clock() - started < SWEEP_BUDGET_MS && result.read < SWEEP_READS_PER_RUN) {
-    const page = (await deps.client.send(new ScanCommand({
-      TableName: deps.tableName, Limit: PAGE_ITEMS,
-      FilterExpression: "entityType = :binding AND sk = :sk", ExpressionAttributeValues: { ":binding": "GITHUB_INSTALLATION_BINDING", ":sk": "BINDING" },
-      ExpressionAttributeNames: { "#state": "state" }, ProjectionExpression: "pk, sk, #state, permissionsAt",
-      ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
-    }))) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
-    let resume = cursor;
-    let capped = false;
-    for (const row of page.Items ?? []) {
-      const pk = text(row.pk, 200), sk = text(row.sk, 200), id = pk === undefined ? undefined : installationIdOf(pk);
-      if (id !== undefined && due(row, clock())) {
-        // The run's allowance is spent: the pass resumes at this installation (the scan starts after the one before it).
-        if (result.read >= SWEEP_READS_PER_RUN) { capped = true; break; }
-        await refreshOne(deps, id, result);
-      }
-      if (pk !== undefined && sk !== undefined) resume = keyOf(row);
-    }
-    if (capped) { cursor = resume; break; }
-    const last = page.LastEvaluatedKey;
-    if (last === undefined) { finished = true; break; }
-    cursor = last;
+  while (!finished && !spent(run)) {
+    const page = await scanPage(deps, cursor);
+    const walked = await walkPage(run, page.Items ?? [], cursor);
+    if (walked.stopped) { cursor = walked.resume; break; }
+    if (page.LastEvaluatedKey === undefined) finished = true;
+    else cursor = page.LastEvaluatedKey;
   }
-  const nowMs = clock();
-  if (finished) {
-    result.state = "done";
-    await saveMarker(deps, marker, { nextSweepAt: new Date(nowMs + SWEEP_INTERVAL_MS).toISOString() }, nowMs);
-  } else {
-    await saveMarker(deps, marker, cursor === undefined ? {} : { cursor }, nowMs);
-  }
+  return endRun(run, marker, finished, cursor);
+}
+
+/** Saves the sweep's place (the cursor, or a pass that ended: the next starts a day on) and tells the log what the run did. */
+async function endRun(run: SweepRun, marker: Marker, finished: boolean, cursor: Cursor | undefined): Promise<GithubPermissionsSweepResult> {
+  const { deps, result } = run;
+  const nowMs = run.clock();
+  if (finished) result.state = "done";
+  await saveMarker(deps, marker, finished ? { nextSweepAt: new Date(nowMs + SWEEP_INTERVAL_MS).toISOString() } : cursor === undefined ? {} : { cursor }, nowMs);
   if (result.read > 0) deps.log({ event: "github.permissions_sweep", state: result.state, read: result.read, recorded: result.recorded, failed: result.failed });
   return result;
 }
 
-/** One installation: read from GitHub, kept when it names permissions. A failure is counted and logged by its class, never thrown. */
-async function refreshOne(deps: GithubPermissionsSweepDependencies, installationId: number, result: GithubPermissionsSweepResult): Promise<void> {
+interface SweepRun { deps: GithubPermissionsSweepDependencies; clock: () => number; started: number; result: GithubPermissionsSweepResult; failuresInARow: number }
+
+/** The run's allowance is spent: SWEEP_READS_PER_RUN reads made, or SWEEP_BUDGET_MS gone. */
+const spent = (run: SweepRun): boolean => run.result.read >= SWEEP_READS_PER_RUN || run.clock() - run.started >= SWEEP_BUDGET_MS;
+
+async function scanPage(deps: GithubPermissionsSweepDependencies, cursor: Cursor | undefined): Promise<{ Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> }> {
+  return (await deps.client.send(new ScanCommand({
+    TableName: deps.tableName, Limit: PAGE_ITEMS,
+    FilterExpression: "entityType = :binding AND sk = :sk", ExpressionAttributeValues: { ":binding": "GITHUB_INSTALLATION_BINDING", ":sk": "BINDING" },
+    ExpressionAttributeNames: { "#state": "state" }, ProjectionExpression: "pk, sk, #state, permissionsAt",
+    ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
+  }))) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
+}
+
+/**
+ * One scanned page: each due installation is read, until the run's allowance is spent (the pass resumes at the installation not read: the scan starts after the one before it) or GitHub has
+ * refused SWEEP_FAILURES_TO_STOP reads in a row (the run stops after the last of them, and the next run goes on from the one after it). `resume` is the key to start the next run after.
+ */
+async function walkPage(run: SweepRun, rows: ReadonlyArray<Record<string, unknown>>, cursor: Cursor | undefined): Promise<{ stopped: boolean; resume: Cursor | undefined }> {
+  let resume = cursor;
+  for (const row of rows) {
+    const id = dueInstallation(row, run.clock());
+    if (id !== undefined) {
+      if (spent(run)) return { stopped: true, resume };
+      run.failuresInARow = (await refreshOne(run.deps, id, run.result)) ? 0 : run.failuresInARow + 1;
+    }
+    if (text(row.pk, 200) !== undefined && text(row.sk, 200) !== undefined) resume = keyOf(row);
+    if (run.failuresInARow >= SWEEP_FAILURES_TO_STOP) return { stopped: true, resume };
+  }
+  return { stopped: false, resume };
+}
+
+/** One installation: read from GitHub, kept when it names permissions. A failure is counted and logged by its class, never thrown. False when the read (or keeping it) failed. */
+async function refreshOne(deps: GithubPermissionsSweepDependencies, installationId: number, result: GithubPermissionsSweepResult): Promise<boolean> {
   result.read += 1;
   try {
     const installation = await deps.installation(installationId);
-    if (installation.permissions === undefined) { result.failed += 1; return; }
+    if (installation.permissions === undefined) { result.failed += 1; return true; }
     const type = installation.account.type === "User" || installation.account.type === "Organization" ? installation.account.type : undefined;
     const outcome = await deps.record(installationId, installation.permissions, undefined, type);
     if (outcome.outcome === "recorded") result.recorded += 1;
+    return true;
   } catch (error) {
     result.failed += 1;
     deps.log({ event: "github.permissions_sweep_read_failed", installationId, ...failureFields(error) });
+    return false;
   }
 }

@@ -539,7 +539,8 @@ describe("status read", () => {
     await w.connect("acme-code");
     w.as(PERSON, A, "member");
     const answer = await w.read();
-    expect(answer.body.workspace).toEqual({ teamId: "T0ACME", teamName: "Acme", state: "connected", connectedAt: TIME, scopes: [...SLACK_INSTALL_BOT_SCOPES].sort(), connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } });
+    // A member is given no permission details (the scopes, or a missing-permission line: the banner they feed is for an owner or admin).
+    expect(answer.body.workspace).toEqual({ teamId: "T0ACME", teamName: "Acme", state: "connected", connectedAt: TIME, connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } });
     expect(answer.raw).not.toContain("xoxb");
     expect((await w.read(w.b)).body.workspace).toBeNull();
   });
@@ -600,6 +601,18 @@ describe("Code API 1.32: missing scopes, named, and kept current from Slack's ow
     const w = world({ "old-code": { team: ACME, scope: withoutScopes("im:history", "reactions:write") } });
     await w.connect("old-code");
     expect(await workspaceOf(w)).toMatchObject({ reapprove: SLACK_REAPPROVE_NOTICE, missing: ["Read direct messages to Rovara", "Add the eyes reaction to messages it has seen"] });
+  });
+  it("only a company owner or admin is told: a member gets no scopes, no line and no names, decided by Code from the live role", async () => {
+    const w = world({ "old-code": { team: ACME, scope: withoutScopes("im:history", "canvases:write") } });
+    await w.connect("old-code");
+    for (const role of ["owner", "admin"] as const) {
+      w.as(PERSON, A, role);
+      expect(await workspaceOf(w), role).toMatchObject({ reapprove: SLACK_REAPPROVE_NOTICE, missing: ["Write plans to Slack canvases", "Read direct messages to Rovara"], scopes: withoutScopes("im:history", "canvases:write").split(",").sort() });
+    }
+    w.as(PERSON, A, "member");
+    const member = await workspaceOf(w);
+    expect(member).toMatchObject({ teamId: "T0ACME", state: "connected" });
+    for (const field of ["reapprove", "missing", "reapproveUrl", "scopes"]) expect(member, field).not.toHaveProperty(field);
   });
   it("any other scope missing is told too, with the general line and its name; none missing says nothing; a disconnected one says nothing", async () => {
     const w = world({ "canvas-code": { team: ACME, scope: withoutScopes("canvases:write", "commands") }, "full-code": { team: ACME } });

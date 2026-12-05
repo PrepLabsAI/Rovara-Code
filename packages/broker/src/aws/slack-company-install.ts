@@ -439,8 +439,11 @@ export async function recordObservedScopes(ctx: { documentClient: { send(command
   }
 }
 
-/** Any member: the company's workspace, who connected it and when, and whether it is connected. Never a token. */
-async function readConnection(ctx: SlackInstallContext, companyId: string): Promise<unknown> {
+/**
+ * Any member: the company's workspace, who connected it and when, and whether it is connected. Never a token. Only a company owner or admin (`mayFix`: who can add Rovara to Slack again) is
+ * also given the permission fields (`scopes`, `reapprove`, `missing`), as with GitHub and Linear: the banner they feed is for those who can act on it.
+ */
+async function readConnection(ctx: SlackInstallContext, companyId: string, mayFix: boolean): Promise<unknown> {
   const send: Send = (command) => ctx.documentClient.send(command);
   try {
     const record = await readCompanyWorkspace(send, ctx.tableName, companyId);
@@ -462,7 +465,7 @@ async function readConnection(ctx: SlackInstallContext, companyId: string): Prom
     }
     return { workspace: {
       teamId: record.teamId, ...(record.teamName === undefined ? {} : { teamName: record.teamName }), state: record.status, connectedAt: record.connectedAt,
-      ...grantedScopeFields(record),
+      ...(mayFix ? grantedScopeFields(record) : {}),
       connectedBy: { kind: "person" as const, personId: record.connectedBy, ...(name === undefined ? {} : { name }) },
       ...(record.disconnectedAt === undefined ? {} : { disconnectedAt: record.disconnectedAt, disconnectedBy: record.disconnectedBy }),
     } };
@@ -477,7 +480,7 @@ export async function routeSlackInstall(ctx: SlackInstallContext, caller: Develo
   const member = await liveMembership(ctx, caller, companyId);
   if (url.pathname === SLACK_INSTALL_PATH) {
     if (request.method !== "GET") throw routeNotServed("not found");
-    return readConnection(ctx, member.companyId);
+    return readConnection(ctx, member.companyId, roleMay(member.role, "company.connect"));
   }
   if (request.method !== "POST") throw routeNotServed("not found");
   if (url.pathname === START) {

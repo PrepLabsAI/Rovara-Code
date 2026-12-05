@@ -296,8 +296,12 @@ describe("control-plane infrastructure", () => {
       .flatMap((policy) => (policy as { Properties: { PolicyDocument: { Statement: Array<{ Resource: unknown }> } } })
         .Properties.PolicyDocument.Statement)
       .filter((statement) => JSON.stringify(statement.Resource).includes("GitHubAppPrivateKeySecretArn"));
-    expect(githubSecretGrants).toHaveLength(1);
-    expect(json.match(/GITHUB_APP_PRIVATE_KEY_SECRET_ARN/g)).toHaveLength(1);
+    // The broker's, and the reconciler's for the daily permission refresh (GetSecretValue on that one secret ARN only, never a wildcard).
+    expect(githubSecretGrants).toHaveLength(2);
+    expect(githubSecretGrants.filter((statement) => (statement as { Sid?: string }).Sid === "ReadGithubAppKeyForPermissionSnapshots")).toEqual([
+      { Sid: "ReadGithubAppKeyForPermissionSnapshots", Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: "GitHubAppPrivateKeySecretArn" } },
+    ]);
+    expect(json.match(/GITHUB_APP_PRIVATE_KEY_SECRET_ARN/g)).toHaveLength(2);
     expect(json).toContain("codebuild:StartBuild");
     expect(json).toContain("codebuild:BatchGetBuilds");
     expect(json).toContain(":codebuild:");

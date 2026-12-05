@@ -58,7 +58,10 @@ describe("the unwaited task backstop's infrastructure (#173)", () => {
 
   it("lets the named reconciler read the Slack secret, for the bot token, and the Slack adapter's signing secret (spec 062 Phase 7c), and nothing else", () => {
     const { statements } = reconciler(named);
-    const secrets = statements.filter((statement) => actionsOf([statement]).some((action) => action.startsWith("secretsmanager:")));
+    const all = statements.filter((statement) => actionsOf([statement]).some((action) => action.startsWith("secretsmanager:")));
+    // The daily GitHub permission refresh's own read of the App's key (github-permissions-sweep-wiring.ts): that one secret, read only; pinned in infrastructure.test.ts.
+    expect(all.filter((statement) => statement.Sid === "ReadGithubAppKeyForPermissionSnapshots")).toEqual([{ Sid: "ReadGithubAppKeyForPermissionSnapshots", Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: "GitHubAppPrivateKeySecretArn" } }]);
+    const secrets = all.filter((statement) => statement.Sid !== "ReadGithubAppKeyForPermissionSnapshots");
     expect(secrets).toHaveLength(2);
     expect(secrets[0]).toEqual({ Sid: "PostUnwaitedTaskNote", Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: slackSecretId(named) } });
     // With SlackViaChannel on, its notes go through the adapter's commands, signed with the adapter's secret.

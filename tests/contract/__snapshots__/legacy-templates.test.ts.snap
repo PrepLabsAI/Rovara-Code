@@ -10966,13 +10966,27 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
             {
               "Action": "dynamodb:UpdateItem",
               "Condition": {
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "teamId",
+                    "status",
+                    "scopes",
+                    "scopesAt",
+                  ],
+                },
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "ORG#org_????????????????????#SLACK_INSTALL",
                   ],
                 },
                 "Null": {
+                  "dynamodb:Attributes": "false",
                   "dynamodb:LeadingKeys": "false",
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE",
                 },
               },
               "Effect": "Allow",
@@ -11113,13 +11127,27 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
             {
               "Action": "dynamodb:UpdateItem",
               "Condition": {
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "teamId",
+                    "status",
+                    "scopes",
+                    "scopesAt",
+                  ],
+                },
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "ORG#org_????????????????????#SLACK_INSTALL",
                   ],
                 },
                 "Null": {
+                  "dynamodb:Attributes": "false",
                   "dynamodb:LeadingKeys": "false",
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE",
                 },
               },
               "Effect": "Allow",
@@ -11213,13 +11241,27 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
             {
               "Action": "dynamodb:UpdateItem",
               "Condition": {
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "teamId",
+                    "status",
+                    "scopes",
+                    "scopesAt",
+                  ],
+                },
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "ORG#org_????????????????????#SLACK_INSTALL",
                   ],
                 },
                 "Null": {
+                  "dynamodb:Attributes": "false",
                   "dynamodb:LeadingKeys": "false",
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE",
                 },
               },
               "Effect": "Allow",
@@ -11480,13 +11522,27 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
             {
               "Action": "dynamodb:UpdateItem",
               "Condition": {
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "teamId",
+                    "status",
+                    "scopes",
+                    "scopesAt",
+                  ],
+                },
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "ORG#org_????????????????????#SLACK_INSTALL",
                   ],
                 },
                 "Null": {
+                  "dynamodb:Attributes": "false",
                   "dynamodb:LeadingKeys": "false",
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE",
                 },
               },
               "Effect": "Allow",
