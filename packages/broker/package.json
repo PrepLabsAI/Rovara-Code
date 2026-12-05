@@ -49,6 +49,7 @@
     "@preplabsai/rovara-code-api": "0.1.0",
     "@preplabsai/rovara-gateway-client": "0.5.1",
     "@rovara/aws-adapters": "0.1.0",
+    "aws-xray-sdk-core": "3.12.0",
     "jose": "6.2.12",
     "yaml": "2.9.1",
     "zod": "4.6.6"

@@ -661,7 +661,7 @@ describe("L1a broker environment derivation", () => {
     // #1612 (Rule D): the DeveloperSignInTableName output is asserted and taken out first too (tests/support/install-company-output-template.ts), so every pin below holds as recorded.
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
     // The safety ceiling is taken out and the retired per-task cap put back innermost (Rule D: tests/support/task-safety-cap-template.ts); the live template's new parameter is asserted above.
-    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutTaskSafetyCap(withoutEmergencyStop(structuredClone(legacy.toJSON())))))));
+    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(structuredClone(legacy.toJSON()))))))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     const relayless = () => withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless())));
     const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));
@@ -768,6 +768,7 @@ import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-tem
 import { withoutEventLog } from "../support/event-log-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
 import { withoutEmergencyStop } from "../support/emergency-stop-template.js";
+import { withoutBrokerOperatorSettings } from "../support/broker-operator-settings-template.js";
 
 
 it("exposes only the exact core model-access GET without an authorizer on named installs", () => {

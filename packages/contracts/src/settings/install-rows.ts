@@ -854,6 +854,23 @@ export const INSTALL_ROWS = [
     packed: { key: "publicApiUrl", code: "pu", variable: PUBLIC_API_URL_VARIABLE, order: 32, httpsOrigin: true },
     carriedBy: ["operator-kept"],
   }),
+  // BROKER-OPERATOR-SETTINGS (owner approval 2026-12-04, beta first): two operator settings for the broker Lambda, both carried across upgrades. The memory also sets the CPU a request gets; both keep today's
+  // behaviour at their defaults (512 MB, no SDK tracing), so production changes only when its own operator sets them. Only the tracing flag reaches the broker (packed `bt`); the memory is the function's own size.
+  installRow({
+    part: "control-plane", parameter: "BrokerMemoryMb",
+    type: { kind: "choice", values: ["512", "1024", "1536", "2048"] }, default: "512",
+    words: "The broker function's memory in MB (512, 1024, 1536 or 2048; the default, 512, is today's size). Lambda gives CPU in proportion to memory, so more memory makes each request faster and costs more per second",
+    class: "operator", declaredIn: "both", kept: 49,
+    carriedBy: ["operator-kept"],
+  }),
+  installRow({
+    part: "control-plane", parameter: "BrokerSdkTracing",
+    type: { kind: "choice", values: ["true", "false"] }, default: "false",
+    words: "true: the broker records each of its DynamoDB and S3 calls as an X-Ray subsegment, so a trace shows where a request's time went; false (the default): nothing is recorded and nothing changes",
+    class: "operator", declaredIn: "both", kept: 50,
+    packed: { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING", order: 33 },
+    carriedBy: ["operator-kept"],
+  }),
   // The foundation's copy (the DNS firewall allows the host): its own row, because only the named foundation declares the parameter (the legacy production foundation has no firewall setting).
   installRow({
     part: "foundation", parameter: "PublicApiUrl",

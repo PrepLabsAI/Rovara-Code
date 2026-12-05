@@ -60,13 +60,16 @@ const DELETED_PARAMETERS = {
  *    `slackCompanyWorkspaces` (cw); both codes are reserved.
  *  - CoreAgentModelChoice removal: per-company agent model choice is always active whenever the model gateway is configured. The control plane no longer keeps
  *    CoreAgentModelChoice, and the broker no longer packs `coreAgentModelChoice` (mx); `mx` is reserved.
+ *  - BROKER-OPERATOR-SETTINGS (owner approval 2026-12-04, beta first): the control plane keeps BrokerMemoryMb (the broker function's memory, default 512, a function property the broker is not told) and
+ *    BrokerSdkTracing (default false), after PublicApiUrl in the control plane's list, and the broker gets the second packed as `bt`, after `pu`. Their rows are `install.control-plane.BrokerMemoryMb`
+ *    and `install.control-plane.BrokerSdkTracing`.
  */
 const ON_CODE_NEXT_SINCE_BASE = {
-  keptAdded: { foundation: ["PublicApiUrl"], "control-plane": ["PublicApiUrl"] } as Record<string, string[]>,
+  keptAdded: { foundation: ["PublicApiUrl"], "control-plane": ["PublicApiUrl", "BrokerMemoryMb", "BrokerSdkTracing"] } as Record<string, string[]>,
   deletedFromKept: { "control-plane": ["TaskPersonProofEnabled", "CompanySignIn", "CompanySelfServe", "SlackCompanyWorkspaces", "CoreAgentModelChoice"], slack: ["CompanySignIn", "SlackCompanyWorkspacesState"] } as Record<string, string[]>,
   /** Packed settings deleted since the base (#1614 and CoreAgentModelChoice removal), by key. */
   packedRemoved: ["companySignIn", "slackCompanyWorkspaces", "coreAgentModelChoice"],
-  packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }] as Golden["brokerSettings"],
+  packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }, { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING" }] as Golden["brokerSettings"],
   /** Packed settings that sit in the middle of the list: inserted right after the named key. */
   packedInserted: [{ after: "coreSystemRuns", entry: { key: "coreOutboxStreamRelay", code: "rl", variable: "ROVARA_CORE_OUTBOX_STREAM_RELAY" } }] as Array<{ after: string; entry: Golden["brokerSettings"][number] }>,
 };
@@ -140,11 +143,11 @@ describe("OPERATOR_PARAMETERS is derived from the rows (F1 L1a-0, grown in L1a-1
       ...Object.entries(ON_CODE_NEXT_SINCE_BASE.deletedFromKept).flatMap(([part, names]) => names.map((name) => `${part}/${name}`))].sort());
   });
 
-  it("no longer names TaskPersonProofEnabled (deleted on code/next by 356c3ae57, new since e2344f187), and has the PublicApiUrl row's two kept entries last (515e9d67c)", () => {
+  it("no longer names TaskPersonProofEnabled (deleted on code/next by 356c3ae57, new since e2344f187), and has the PublicApiUrl row's two kept entries (515e9d67c) followed only by the broker's two operator settings", () => {
     expect(Object.values(OPERATOR_PARAMETERS).flat()).not.toContain("TaskPersonProofEnabled");
     expect(INSTALL_ROWS.some((row) => rowStackParameters(row).some((each) => each.parameter === "TaskPersonProofEnabled"))).toBe(false);
     expect(OPERATOR_PARAMETERS.foundation).toEqual(["PublicApiUrl"]);
-    expect(OPERATOR_PARAMETERS["control-plane"].at(-1)).toBe("PublicApiUrl");
+    expect(OPERATOR_PARAMETERS["control-plane"].slice(-3)).toEqual(["PublicApiUrl", "BrokerMemoryMb", "BrokerSdkTracing"]);
   });
 
   it("no longer names the two deleted parameters, which no row, list or template has", () => {
