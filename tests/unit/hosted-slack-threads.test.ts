@@ -64,6 +64,47 @@ function workspaces(map: Record<string, { company: OrgId; token?: string }>) {
 
 const eventOf = (conversation: ConversationRef, text = "hello"): ChannelEvent => ({ version: 1, id: `evt_${"x".repeat(20)}`, channel: SLACK_CHANNEL, conversation, createdAt: new Date().toISOString(), type: "progress", data: { text } });
 
+/** Slack's web API as a fake for the Seen reaction: who the bot is, and the answer to every reactions.add (with what it was asked). */
+function reactionSlack(answer: { ok: boolean; error?: string }, team = TEAM_A) {
+  const added: Array<{ token: string; channel: string; timestamp: string; name: string }> = [];
+  const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+    const method = String(url).replace("https://slack.com/api/", "");
+    const token = String((init?.headers as Record<string, string>)["authorization"]).replace("Bearer ", "");
+    const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, string>;
+    if (method === "auth.test") return new Response(JSON.stringify({ ok: true, team_id: team, user_id: "U0BOT000000" }), { status: 200 });
+    if (method === "reactions.add") { added.push({ token, channel: body["channel"]!, timestamp: body["timestamp"]!, name: body["name"]! }); return new Response(JSON.stringify(answer), { status: 200 }); }
+    return new Response(JSON.stringify({ ok: false, error: "unsupported" }), { status: 200 });
+  }) as unknown as typeof fetch;
+  return { added, fetchImpl };
+}
+
+describe("the hosted Slack adapter's Seen reaction", () => {
+  const message = { tenant: TEAM_A, space: CHANNEL, messageId: TS, name: "eyes" };
+  const threadsFor = (fetchImpl: typeof fetch) => hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: fetchImpl });
+  it("reacts with the company's own token on the message's own workspace", async () => {
+    const slack = reactionSlack({ ok: true });
+    expect(await threadsFor(slack.fetchImpl).react!(COMPANY, message)).toBe("added");
+    expect(slack.added).toEqual([{ token: TOKEN_A, channel: CHANNEL, timestamp: TS, name: "eyes" }]);
+  });
+  it("counts a reaction that is already there as added", async () => {
+    expect(await threadsFor(reactionSlack({ ok: false, error: "already_reacted" }).fetchImpl).react!(COMPANY, message)).toBe("added");
+  });
+  it("is unavailable, not a failure, for a workspace that has not approved reactions:write or a message the bot may not react to", async () => {
+    for (const error of ["missing_scope", "not_allowed"]) expect(await threadsFor(reactionSlack({ ok: false, error }).fetchImpl).react!(COMPANY, message)).toBe("unavailable");
+  });
+  it("throws any other refusal, so the receipt is told again", async () => {
+    for (const error of ["ratelimited", "message_not_found", "invalid_auth"]) await expect(threadsFor(reactionSlack({ ok: false, error }).fetchImpl).react!(COMPANY, message)).rejects.toThrow();
+  });
+  it("reacts in no other company's workspace, and not with a token that belongs to another workspace", async () => {
+    const slack = reactionSlack({ ok: true });
+    await expect(threadsFor(slack.fetchImpl).react!(COMPANY_B, message)).rejects.toThrow();
+    const wrong = reactionSlack({ ok: true }, TEAM_B);
+    await expect(threadsFor(wrong.fetchImpl).react!(COMPANY, message)).rejects.toThrow();
+    expect(slack.added).toEqual([]);
+    expect(wrong.added).toEqual([]);
+  });
+});
+
 describe("the hosted Slack adapter: one company's workspaces, with that company's own token", () => {
   it("maps a workspace to its company (and only Slack's, and a failing lookup is nobody's)", async () => {
     const threads = hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A }, [TEAM_B]: { company: COMPANY_B, token: TOKEN_B } }) });

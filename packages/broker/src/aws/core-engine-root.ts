@@ -120,6 +120,7 @@ import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
 import { hostedChannelView, hostedQueueNotice, hostedSeenNotice, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
 import { addChatThreadInput } from "../core-host/chat-thread-input.js";
+import { addChatDirectMessage } from "../core-host/chat-direct-message.js";
 import { readSetupBrokenNotice } from "../core/setup-agent/repair-view.js";
 import { admissionEnforcesCost } from "../core/automation/run-seam.js";
 import { upkeepPauseHooks } from "../core/upkeep/wiring.js";
@@ -1471,7 +1472,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // The same gate as the web's decision cards (the company's approvers point, with the policy hook's wrapper); it is rebuilt per press, as the card routes' is per company.
           return { store: runtime.flow.deps.store, gate: hostedDecisionService({ deps: runtime.flow.deps, registry, companyId, now, people: { membershipOf, projectGrantRole } }).gate };
         },
-      }, deployed, press));
+      }, deployed, press),
+      // A direct message to Rovara: a reply in a task card's thread, or the person's only running task (core-host/chat-direct-message.ts; the same rule and delivery path as a thread reply).
+      chatThreads === undefined ? undefined : (deployed, input) => addChatDirectMessage({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input));
     // Lane L12: the same routes and caller mapping on /v1/app/*, with the person erase (below) next to them.
     const coreApp = coreAppEntryFrom({
       routes, personErase: { route: async (request, caller) => await personErase(request, caller) }, deployedCallerOf, log, ...notInACompanyCheck(inputs.documentClient, inputs.signInTableName),
@@ -1603,6 +1606,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-U5d: the chat thread's own methods are the entry's (this wrapper once dropped them, so a hosted start never remembered its thread and a later message had nowhere to go).
       ...(entry.recordThread === undefined ? {} : { recordThread: (caller: CoreEntryCaller, input: Parameters<NonNullable<CoreTaskEntry["recordThread"]>>[1]) => entry.recordThread!(caller, input) }),
       ...(entry.threadInput === undefined ? {} : { threadInput: (caller: CoreEntryCaller, input: Parameters<NonNullable<CoreTaskEntry["threadInput"]>>[1]) => entry.threadInput!(caller, input) }),
+      ...(entry.directMessage === undefined ? {} : { directMessage: (caller: CoreEntryCaller, input: Parameters<NonNullable<CoreTaskEntry["directMessage"]>>[1]) => entry.directMessage!(caller, input) }),
       // Cloud #188 item 5: the task list's money read for a core task (the caller's own, in their live company).
       ...(entry.taskMoney === undefined ? {} : { taskMoney: entry.taskMoney.bind(entry) }),
       // The same list's Understand round: whether the core's task read would show the caller the task.

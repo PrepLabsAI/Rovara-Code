@@ -383,15 +383,25 @@ export function queueThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "regist
   };
 }
 
-/** What Rovara says in the thread once it has read a message sent there (the Slack form of "Seen"). Fixed words: nothing in them comes from the message. */
+/** What Rovara says in the thread once it has read a message sent there (the Slack form of "Seen"). Fixed words: nothing in them comes from the message. Said only where the chat cannot show the reaction below. */
 export const SEEN_THREAD_WORDS = "Seen. I read your message at my next step.";
 
+/** The reaction that marks a Slack message Seen (Slack's emoji name for the eyes). */
+export const SEEN_REACTION_NAME = "eyes";
+
+/** A Slack message a note came from: `<team>:<space>:<time>` (the team is left out of an older note's reference; the task's thread then names it), the space a channel (`C`, `G`) or a direct message (`D`). */
+const SLACK_REPLY_REF = /^(?:(T[A-Z0-9]{2,31}):)?([CGD][A-Z0-9]{2,31}):([0-9]{6,12}\.[0-9]{3,8})$/u;
+
+/** Marks a chat message as seen with a reaction: `added`, or `unavailable` when the chat refuses it for want of permission (the caller then says Seen in the thread). Any other failure throws, and the receipt is told again. */
+export type SeenReaction = (orgId: OrgId, message: { tenant: string; space: string; messageId: string; name: string }) => Promise<"added" | "unavailable">;
+
 /**
- * The "Seen" receipt of a message sent from the task's chat thread (`TaskFlowDeps.onNotesSeen`): once a step has read the message (or a running step took it live), the thread is told, once per message (the claim, and an event id
- * made from the message), through the same checks as every other thread message (`threadSender`). Only a message that came from Slack (`channel: "slack"`) is told; the website reads the state and Linear has its own receipt. A
- * task with no thread, a thread of another company or a paused link is told nothing. A failure throws: the flow swallows it and the message stays marked.
+ * The "Seen" receipt of a message sent from Slack (`TaskFlowDeps.onNotesSeen`): once a step has read the message (or a running step took it live), the message gets a reaction (`react`: the eyes), once per message (the claim, and
+ * an event id made from the message). Only where the chat refuses the reaction for want of permission (a workspace that has not approved Rovara's newer scopes) or the host has no reaction, a short line is told in the task's
+ * thread instead, through the same checks as every other thread message (`threadSender`); a message that came from a direct message gets no line in a channel thread. Only a message that came from Slack (`channel: "slack"`)
+ * is told; the website reads the state and Linear has its own receipt. A task with no thread, a thread of another company or a paused link is told nothing in the thread. A failure throws: the flow swallows it and the message stays marked.
  */
-export function messageSeenThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log">): (taskId: string, notes: readonly { messageId: string; channel?: string | undefined }[]) => Promise<void> {
+export function messageSeenThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log"> & { react?: SeenReaction | undefined }): (taskId: string, notes: readonly { messageId: string; channel?: string | undefined; replyRef?: string | undefined }[]) => Promise<void> {
   const { reach, send } = threadSender(deps);
   return async (taskId, notes) => {
     const heard = notes.filter((note) => note.channel === "slack");
@@ -401,12 +411,22 @@ export function messageSeenThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "
     if (task === undefined || orgId === undefined) return;
     const sessionId = typeof task["sessionId"] === "string" ? task["sessionId"] : taskSessionId(taskId);
     const thread = await readTaskThread(deps.store, orgId, sessionId);
-    if (thread === undefined) return;
-    const adapter = await reach(orgId, thread);
-    if (adapter === undefined) return;
+    // A thread that is held (paused, removed, another company's, a person not served) is told nothing, not even a reaction on a message in it.
+    const adapter = thread === undefined ? undefined : await reach(orgId, thread);
+    if (thread !== undefined && adapter === undefined) return;
     for (const note of heard) {
       const key = `seen#${note.messageId}`;
-      await send(orgId, sessionId, key, () => adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text: SEEN_THREAD_WORDS } }));
+      const from = note.replyRef === undefined ? undefined : SLACK_REPLY_REF.exec(note.replyRef) ?? undefined;
+      const tenant = from?.[1] ?? (thread?.conversation.channel === "slack" ? thread.conversation.tenant : undefined);
+      const direct = from?.[2]?.startsWith("D") === true;
+      await send(orgId, sessionId, key, async () => {
+        if (deps.react !== undefined && from !== undefined && tenant !== undefined) {
+          if (await deps.react(orgId, { tenant, space: from[2]!, messageId: from[3]!, name: SEEN_REACTION_NAME }) === "added") return;
+        }
+        // The fallback line is the channel thread's: never said there for a message that was sent in a direct message.
+        if (adapter === undefined || thread === undefined || direct) return;
+        await adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text: SEEN_THREAD_WORDS } });
+      });
     }
   };
 }

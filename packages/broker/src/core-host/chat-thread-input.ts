@@ -192,7 +192,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   const author = { developerId: developerIdOf(deployed.principal), name: deployed.principal.displayName.trim().slice(0, 200) || "Rovara member" };
   const planReview = workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING";
   const posted = await postTaskMessage(flow, {
-    taskId: task.taskId, channel: "slack", key: input.messageId, messageId: noteMessageIdOf(digest), replyRef: `${input.conversation.space}:${input.messageId}`, person: author, text, fence: standing,
+    taskId: task.taskId, channel: "slack", key: input.messageId, messageId: noteMessageIdOf(digest), replyRef: `${input.conversation.tenant}:${input.conversation.space}:${input.messageId}`, person: author, text, fence: standing,
   });
   if (posted.outcome === "not_allowed") return NOT_ALLOWED;
   if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;

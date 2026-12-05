@@ -7,6 +7,7 @@ import { slackChannelSharedOf, type SlackChannelSharedEvent } from "./slack-chan
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { THREAD_INPUT_WORDS, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
+import { answerDirectMessage, isOwnSlackMessage, parseDirectMessage, type SlackDirectAnswer, type SlackDirectDependencies, type SlackDirectMessage } from "./slack-direct-front.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
@@ -28,7 +29,7 @@ import {
   SLACK_CHANNEL_COMMANDS_PATH, SLACK_CHANNEL_EVENTS_PATH, createAwsSlackChannelCommandsHandler, createAwsSlackChannelEventsHandler, rovaraThreads, slackChannelForwarderFromEnvironment,
 } from "./slack-adapter.js";
 import { createAwsSlackInteractivityHandler } from "./slack-interactivity.js";
-import { chatPostEphemeral, chatUpdate, slackWebFetch } from "./slack-web.js";
+import { chatPostEphemeral, chatPostMessage, chatUpdate, slackWebFetch } from "./slack-web.js";
 import { chatGptCommandReply, chatGptSlackCommand, isHandedOffChatGptFinish, readBrokerAnswer, type BrokerAnswer, type ChatGptSlackCommand, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
 import {
   SlackWorkflowStartError,
@@ -369,6 +370,8 @@ export function createSlackAdapterFront(deps: {
   postMessage?: SlackIngressDependencies["postMessage"];
   workspaceRemoved?: SlackWorkspaceRemovedHandOff;
   channelShared?: SlackChannelSharedHandOff;
+  /** Direct messages to Rovara (`message.im`): the broker's hand-off and the words posted back. Absent: a direct message is ignored, as before. */
+  direct?: SlackDirectDependencies["direct"];
 } & SlackCompanyDependencies) {
   const now = deps.now ?? Date.now;
   const log: SlackIngressLog = deps.log ?? (() => undefined);
@@ -390,6 +393,9 @@ export function createSlackAdapterFront(deps: {
     if (payload.type !== "event_callback") return ignore(log, "not_event_callback");
     const handedOn = await answerBrokerEvent(deps, payload, log);
     if (handedOn !== undefined) return handedOn;
+    // A direct message to Rovara (`message.im`) has no channel binding or Rovara thread: it is read here, by the person it is from, and the broker's core decides which task it is for.
+    const directAnswer = await directMessageResponse(deps, payload, log);
+    if (directAnswer !== undefined) return directAnswer;
     const mention = parseMention(payload);
     if ("reason" in mention) return refusedMention(deps, mention, log);
     if (mention.kind === "message") {
@@ -1116,19 +1122,8 @@ export function parseMention(payload: Record<string, unknown>): SlackMention | S
   const botUserId = Array.isArray(payload.authorizations)
     ? asRecord(payload.authorizations[0]).user_id
     : undefined;
-  // AgentX's own bot user under any of the event's authorizations, and AgentX's app named in either app field.
-  // Only a bot authorization (is_bot === true) counts: a user-token installation's authorization can
-  // name a person, and that person's own typed mention must not be dropped as AgentX's own message.
-  const ownBotUsers = new Set(
-    (Array.isArray(payload.authorizations) ? payload.authorizations : [])
-      .filter((authorization) => asRecord(authorization).is_bot === true)
-      .map((authorization) => asRecord(authorization).user_id)
-      .filter((userId): userId is string => typeof userId === "string" && userId.length > 0),
-  );
-  const ownBotUser = typeof event.user === "string" && ownBotUsers.has(event.user);
-  const ownApp = typeof payload.api_app_id === "string"
-    && (event.app_id === payload.api_app_id || asRecord(event.bot_profile).app_id === payload.api_app_id);
-  if (ownBotUser || ownApp) return { reason: "own_message" };
+  // AgentX's own bot user under any of the event's authorizations, and AgentX's app named in either app field (slack-direct-front.ts, shared with the direct messages).
+  if (isOwnSlackMessage(payload, event)) return { reason: "own_message" };
   if (typeof event.user !== "string" || event.user.length === 0) return { reason: "no_user" };
   const teamId = SlackTeamIdSchema.safeParse(payload.team_id);
   const channelId = SlackChannelIdSchema.safeParse(event.channel);
@@ -1265,6 +1260,16 @@ async function companyChecks(workspaces: SlackWorkspaceDelivery, teamId: string,
   let companyId: string;
   try { companyId = await workspaces.requireCompany(teamId); } catch { return { ignored: ignore(log, "workspace_not_connected") }; }
   try { return { workspace: { teamId, companyId, token: await slackWorkspaceToken(workspaces, teamId) } }; } catch { return { ignored: ignore(log, "workspace_token_missing") }; }
+}
+
+/** A direct message to Rovara, answered (the signature is already checked): `undefined` when the payload is not one. Ignored, handled, or a 500 so Slack tries again. */
+async function directMessageResponse(deps: SlackDirectDependencies, payload: Record<string, unknown>, log: SlackIngressLog): Promise<HttpResponse | undefined> {
+  const direct = parseDirectMessage(payload);
+  if (direct === undefined) return undefined;
+  if ("reason" in direct) return ignore(log, direct.reason);
+  const answered = await answerDirectMessage(deps, direct, log);
+  if (answered.kind === "ignored") return ignore(log, answered.reason);
+  return answered.kind === "failed" ? respond(500, { error: "direct message could not be handled" }) : respond(200, { ok: true });
 }
 
 function ignore(log: SlackIngressLog, reason: string, fields: Record<string, string> = {}): HttpResponse {
@@ -1606,6 +1611,29 @@ async function invokeBroker(lambda: Pick<LambdaClient, "send">, functionName: st
   if (reply.statusCode !== 200) throw new Error(failure);
 }
 
+/** A direct message goes to the broker by the same invoke, and the broker's answer (the core's outcome, or fixed words) is read back: anything unreadable throws, and Slack tries again. */
+export async function invokeBrokerForDirectAnswer(lambda: Pick<LambdaClient, "send">, functionName: string, message: SlackDirectMessage): Promise<SlackDirectAnswer> {
+  const payload = { source: "agentx.slack-ingress", action: "direct-message", teamId: message.teamId, channelId: message.channelId, userId: message.userId, eventId: message.eventId, messageTs: message.messageTs,
+    ...(message.threadTs === undefined ? {} : { threadTs: message.threadTs }), text: message.text };
+  const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload)) }));
+  if (response.FunctionError !== undefined || response.Payload === undefined) throw new Error("broker direct message failed");
+  const reply = JSON.parse(Buffer.from(response.Payload).toString("utf8")) as BrokerReply;
+  if (reply.statusCode !== 200) throw new Error("broker direct message failed");
+  const body = asRecord(JSON.parse(reply.body ?? "{}"));
+  if (body.outcome !== "captured" && body.outcome !== "duplicate" && body.outcome !== "refused" && body.outcome !== "small_talk" && body.outcome !== "words") throw new Error("broker direct message failed");
+  return { outcome: body.outcome, ...(isThreadInputNotice(body.notice) ? { notice: body.notice } : {}), ...(typeof body.words === "string" && body.words.length <= 4_000 ? { words: body.words } : {}) };
+}
+
+/** Direct messages to Rovara need the broker (its core decides which task they are for); without it they are ignored. The words are posted as the company's own bot. */
+function brokerDirectMessages(company: SlackCompanyDependencies, lambda: Pick<LambdaClient, "send">): { direct?: SlackDirectDependencies["direct"] } {
+  const functionName = process.env.BROKER_FUNCTION_NAME;
+  if (functionName === undefined || functionName === "") return {};
+  return { direct: {
+    handOff: (message) => invokeBrokerForDirectAnswer(lambda, functionName, message),
+    post: async (input) => { await chatPostMessage(await slackCompanyToken(company), input); },
+  } };
+}
+
 /** The ingress's hand-offs to the broker, by a direct invoke (it already lets this Lambda invoke it); none without a broker. The one place the broker's name and region are read. */
 function brokerHandOffs(onRemoved?: (teamId: string) => void, lambda: Pick<LambdaClient, "send"> = new LambdaClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })): { workspaceRemoved?: SlackWorkspaceRemovedHandOff; channelShared?: SlackChannelSharedHandOff } {
   const functionName = process.env.BROKER_FUNCTION_NAME;
@@ -1659,6 +1687,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
     ...company,
     ...brokerWorkspaceRemoved(company.onWorkspaceRemoved),
     ...brokerChannelShared(),
+    ...brokerDirectMessages(company, lambda),
     postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company), input),
     postMessage: async (input) => { await postSlackMessage(await slackCompanyToken(company), input); },
     secrets,

@@ -167,6 +167,24 @@ export async function chatPostMessage(
   return { ts: result.ts as string, ...(typeof result.channel === "string" ? { channel: result.channel } : {}) };
 }
 
+/**
+ * Adds an emoji reaction to a message (`reactions.add`, scope `reactions:write`). Slack's `already_reacted` is a success (the reaction is there). Any other refusal throws a SlackPostError carrying Slack's code, so a caller can tell
+ * a missing scope (`missing_scope`, `not_allowed_token_type`) or a message the bot may not react to (`not_allowed`) from a failure that may pass (`ratelimited`, a lost connection).
+ */
+export async function reactionsAdd(
+  botToken: string,
+  input: { channel: string; timestamp: string; name: string },
+  fetchImplementation: typeof fetch = fetch,
+): Promise<"added" | "already"> {
+  try {
+    await callSlack("reactions.add", botToken, { channel: input.channel, timestamp: input.timestamp, name: input.name }, fetchImplementation);
+    return "added";
+  } catch (error) {
+    if (error instanceof SlackPostError && error.slackError === "already_reacted") return "already";
+    throw error;
+  }
+}
+
 /** A message only `user` sees, in the channel or one of its threads. Errors carry Slack's code only. */
 export async function chatPostEphemeral(
   botToken: string,

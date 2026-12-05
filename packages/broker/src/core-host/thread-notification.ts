@@ -171,5 +171,6 @@ export function hostedSeenNotice(input: Pick<HostedThreadHandlerInputs, "threads
   return messageSeenThreadNotice({
     store: registry.require("storage"), registry: { get: ((point: string, name: string) => (point === "channel" ? threads.adapterFor(companyId, name) : undefined)) as never },
     now: input.now, companyOf: threads.companyOf, isMember: input.isMember, log: input.log,
+    ...(threads.react === undefined ? {} : { react: (orgId, message) => threads.react!(orgId, message) }),
   });
 }

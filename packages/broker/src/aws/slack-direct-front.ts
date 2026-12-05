@@ -1,0 +1,147 @@
+// Direct messages to Rovara (Slack's `message.im`), in the ingress front. A direct message is read only when it is a plain message typed by a person who is a linked member of the workspace's company; everything else is ignored here,
+// before anything is stored or handed on: Rovara's own messages (the bot loop), an edit, a deletion, a file post and every other subtype, a post made through an app, a message from another workspace's person, a message with no text.
+// A person the company does not know is told so in words (never left in silence); one that is linked goes to the broker, whose core decides which task it is for (core-host/chat-direct-message.ts) and says in words when it cannot.
+// Each event is claimed once (a retry of the same event says nothing twice), and the claim is given back when the broker did not take it, so Slack's retry is handled. A workspace that has not approved `im:history` never sends one of
+// these events, so nothing here is needed for a workspace that has not re-approved Rovara.
+import { OrgIdSchema, SlackMessageTimestampSchema, SlackTeamIdSchema, SlackUserIdSchema, orgScoped, when } from "@agentx/contracts";
+import { slackCompanyPerson, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
+import { THREAD_INPUT_WORDS, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
+
+/** A direct message as the front reads it, checked. `threadTs` is set only for a reply in a thread. */
+export interface SlackDirectMessage {
+  eventId: string;
+  teamId: string;
+  channelId: string;
+  userId: string;
+  messageTs: string;
+  threadTs?: string;
+  text: string;
+  /** The speaker's own workspace as the event names it (`user_team`, else `team`). */
+  userTeamId?: string;
+}
+
+/** What the broker answered for a direct message: the outcome and notice a thread reply gets, or fixed words to say. */
+export interface SlackDirectAnswer { outcome: "captured" | "duplicate" | "refused" | "small_talk" | "words"; notice?: ThreadInputNotice; words?: string }
+
+export interface SlackDirectDependencies extends SlackCompanyDependencies {
+  direct?: {
+    /** Hands the message on to the broker (it reads the core's answer); throws when the broker did not take it, so Slack tries again. */
+    handOff(message: SlackDirectMessage): Promise<SlackDirectAnswer>;
+    /** Says words in the direct message (a thread's reply when `threadTs` is given), with the verified request's workspace token. */
+    post(input: { channel: string; threadTs?: string; text: string }): Promise<void>;
+  } | undefined;
+}
+
+export type SlackDirectResult = { kind: "ignored"; reason: string } | { kind: "handled" } | { kind: "failed" };
+
+/** What a person the company does not know is told, when no link code can be given (the link notice is claimed once an interval). */
+export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Sign in to Rovara with Slack, then message me again.";
+const CLAIM_SECONDS = 14 * 24 * 60 * 60;
+
+const asRecord = (value: unknown): Record<string, unknown> => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {});
+
+/**
+ * Whether the event is Rovara's own message: its bot user under any of the event's authorizations (only a bot authorization counts: a user-token installation's can name a person), or its app named in either app field.
+ * The one check `parseMention` and `parseDirectMessage` share, so Rovara never reads what it said itself.
+ */
+export function isOwnSlackMessage(payload: Record<string, unknown>, event: Record<string, unknown>): boolean {
+  const ownBotUsers = new Set(
+    (Array.isArray(payload.authorizations) ? payload.authorizations : [])
+      .filter((authorization) => asRecord(authorization).is_bot === true)
+      .map((authorization) => asRecord(authorization).user_id)
+      .filter((userId): userId is string => typeof userId === "string" && userId.length > 0),
+  );
+  const ownBotUser = typeof event.user === "string" && ownBotUsers.has(event.user);
+  const ownApp = typeof payload.api_app_id === "string" && (event.app_id === payload.api_app_id || asRecord(event.bot_profile).app_id === payload.api_app_id);
+  return ownBotUser || ownApp;
+}
+
+const DM_CHANNEL = /^D[A-Z0-9]{2,31}$/u;
+const EVENT_ID = /^[A-Za-z0-9._-]{1,128}$/u;
+
+/** `undefined`: not a direct message event (the caller reads it as any other event). A `reason`: a direct message that is not read. */
+export function parseDirectMessage(payload: Record<string, unknown>): SlackDirectMessage | { reason: string } | undefined {
+  const event = asRecord(payload.event);
+  const channel = typeof event.channel === "string" ? event.channel : "";
+  if (event.type !== "message" || !(event.channel_type === "im" || DM_CHANNEL.test(channel))) return undefined;
+  // A plain message from a person only: an edit, a deletion, a file post, a bot post and every other subtype carries a subtype.
+  if (event.subtype !== undefined) return { reason: "bot_or_edited_message" };
+  if (isOwnSlackMessage(payload, event)) return { reason: "own_message" };
+  // Any app field, even null, is a post made through an app, never a person typing here.
+  if ("bot_id" in event || "app_id" in event || "bot_profile" in event) return { reason: "bot_message" };
+  const teamId = SlackTeamIdSchema.safeParse(payload.team_id);
+  const userId = SlackUserIdSchema.safeParse(event.user);
+  const messageTs = SlackMessageTimestampSchema.safeParse(event.ts);
+  const threadTs = event.thread_ts === undefined ? undefined : SlackMessageTimestampSchema.safeParse(event.thread_ts);
+  if (!teamId.success || !userId.success || !messageTs.success || (threadTs !== undefined && !threadTs.success)) return { reason: "malformed_event" };
+  if (userId.data === "USLACKBOT") return { reason: "bot_message" };
+  if (!DM_CHANNEL.test(channel)) return { reason: "not_a_direct_message" };
+  const userTeam = event.user_team ?? event.team;
+  if (userTeam !== undefined && userTeam !== teamId.data) return { reason: "external_organization_user" };
+  if (typeof payload.event_id !== "string" || !EVENT_ID.test(payload.event_id) || typeof event.text !== "string") return { reason: "malformed_event" };
+  if (event.text.trim() === "") return { reason: "empty_message" };
+  return {
+    eventId: payload.event_id, teamId: teamId.data, channelId: channel, userId: userId.data, messageTs: messageTs.data, text: event.text,
+    ...(threadTs?.success === true ? { threadTs: threadTs.data } : {}),
+    ...(typeof userTeam === "string" ? { userTeamId: userTeam } : {}),
+  };
+}
+
+/** The words the broker's answer says back in the direct message; none for a saved, repeated or ignored one beyond the notice a save has. */
+function wordsOf(answer: SlackDirectAnswer): string | undefined {
+  if (answer.outcome === "words") return answer.words;
+  if (answer.outcome === "duplicate" || answer.outcome === "small_talk") return undefined;
+  return THREAD_INPUT_WORDS[isThreadInputNotice(answer.notice) ? answer.notice : answer.outcome === "captured" ? "note_saved" : "not_saved"];
+}
+
+/** Claims the event for this company once; true for the first. A read or write that fails throws (Slack tries again). */
+async function claim(deps: SlackCompanyDependencies & { workspaces: NonNullable<SlackCompanyDependencies["workspaces"]> }, companyId: string, eventId: string, nowSeconds: number): Promise<{ key: { pk: string; sk: string }; first: boolean }> {
+  const key = { pk: orgScoped(OrgIdSchema.parse(companyId), `CHANNEL_CLAIM#slack/DIRECT_EVENT#${eventId}`), sk: "CLAIM" };
+  const claimed = await deps.workspaces.store.put({ item: { ...key, expiresAt: nowSeconds + CLAIM_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", nowSeconds)) });
+  return { key, first: claimed.applied };
+}
+
+/** One direct message: the company's workspace, the person, then the broker's core. Never throws what Slack should not retry; a failure before the message was taken is `failed`, and the claim is given back. */
+export async function answerDirectMessage(deps: SlackDirectDependencies, message: SlackDirectMessage, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<SlackDirectResult> {
+  if (deps.workspaces === undefined || deps.direct === undefined) return { kind: "ignored", reason: "direct_messages_not_handled" };
+  const { direct } = deps;
+  const workspaces = deps.workspaces;
+  let companyId: string;
+  let token: string;
+  try { companyId = await workspaces.requireCompany(message.teamId); } catch { return { kind: "ignored", reason: "workspace_not_connected" }; }
+  try { token = await slackWorkspaceToken(workspaces, message.teamId); } catch { return { kind: "ignored", reason: "workspace_token_missing" }; }
+  const nowSeconds = Math.floor((deps.now ?? Date.now)() / 1_000);
+  const thread = message.threadTs !== undefined && message.threadTs !== message.messageTs ? { threadTs: message.threadTs } : {};
+  const say = async (text: string): Promise<void> => {
+    try { await direct.post({ channel: message.channelId, ...thread, text }); } catch (error) { log("direct.words_failed", { errorName: error instanceof Error ? error.name : "unknown" }); }
+  };
+  return await slackRequestWorkspace.run({ teamId: message.teamId, companyId, token }, async (): Promise<SlackDirectResult> => {
+    let person: Awaited<ReturnType<typeof slackCompanyPerson>>;
+    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch { return { kind: "ignored", reason: "company_check_failed" }; }
+    // Nothing is looked up for, or said to, a person of another workspace.
+    if (person.kind === "outsider") return { kind: "ignored", reason: "external_organization_user" };
+    let claimed: Awaited<ReturnType<typeof claim>>;
+    try { claimed = await claim({ ...deps, workspaces }, companyId, message.eventId, nowSeconds); } catch { return { kind: "failed" }; }
+    if (!claimed.first) return { kind: "ignored", reason: "duplicate_event" };
+    if (person.kind !== "linked") {
+      // Words, never silence: the link to sign in when one can be given, else the plain sentence.
+      let notice: string | undefined;
+      try { notice = await slackLinkNotice(deps, message.teamId, message.userId); } catch { notice = undefined; }
+      await say(notice === undefined ? DIRECT_UNKNOWN_WORDS : `I don't know yet which Rovara person you are, so I haven't passed that on. ${notice}`);
+      log("direct.unmapped_answered", { eventId: message.eventId });
+      return { kind: "handled" };
+    }
+    let answer: SlackDirectAnswer;
+    try { answer = await direct.handOff(message); } catch (error) {
+      // The broker did not take it: the claim goes back so Slack's retry is handled as new.
+      await workspaces.store.delete({ key: claimed.key }).catch(() => undefined);
+      log("direct.hand_off_failed", { eventId: message.eventId, errorName: error instanceof Error ? error.name : "unknown" });
+      return { kind: "failed" };
+    }
+    const words = wordsOf(answer);
+    if (words !== undefined) await say(words);
+    log("direct.handed_off", { eventId: message.eventId, outcome: answer.outcome });
+    return { kind: "handled" };
+  });
+}

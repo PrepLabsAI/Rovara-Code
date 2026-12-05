@@ -24,8 +24,10 @@ const CLOUD_SLACK_CONNECT_CALLBACK_PATH = "/api/connect/slack/callback";
 // `channel add`; users:read.email and im:write serve developer sign-in (spec 025 FR-044).
 // channels:history and groups:history deliver the message.channels and message.groups events: every reply
 // in a Slack-started task's thread is saved as input for its next step (gap 2), and the ingress ignores,
-// without storing, every other channel message. Adding scopes later forces a reinstall (R10).
-export const SLACK_BOT_SCOPES: readonly string[] = ["app_mentions:read", "canvases:write", "channels:history", "channels:join", "channels:read", "chat:write", "files:read", "groups:history", "groups:read", "im:write", "users:read", "users:read.email"];
+// without storing, every other channel message. im:history delivers message.im, the direct messages people send to Rovara, and reactions:write lets Rovara mark a message "Seen" with a
+// 👀 reaction. Both are optional in effect: a workspace that has not re-approved the app keeps working as before (no direct messages arrive, and "Seen" is a thread line).
+// Adding scopes later forces a reinstall (R10).
+export const SLACK_BOT_SCOPES: readonly string[] = ["app_mentions:read", "canvases:write", "channels:history", "channels:join", "channels:read", "chat:write", "files:read", "groups:history", "groups:read", "im:history", "im:write", "reactions:write", "users:read", "users:read.email"];
 /** Invitation scopes are selected independently and remain absent from all default install flows. */
 export function slackBotScopes(input: { publicInvitations?: boolean; privateInvitations?: boolean } = {}): string[] {
   return [
@@ -34,8 +36,8 @@ export function slackBotScopes(input: { publicInvitations?: boolean; privateInvi
     ...(input.privateInvitations === true ? ["groups:write.invites"] : []),
   ];
 }
-/** The Events API subscriptions: mentions, messages in public and private channels the bot is in, and `channel_shared` (a channel already linked that is then shared with another company is paused until an owner or admin confirms it again). */
-export const SLACK_BOT_EVENTS: readonly string[] = ["app_mention", "channel_shared", "message.channels", "message.groups"];
+/** The Events API subscriptions: mentions, messages in public and private channels the bot is in, direct messages to Rovara (`message.im`), and `channel_shared` (a channel already linked that is then shared with another company is paused until an owner or admin confirms it again). */
+export const SLACK_BOT_EVENTS: readonly string[] = ["app_mention", "channel_shared", "message.channels", "message.groups", "message.im"];
 /** Sign in with Slack (OpenID Connect). */
 export const SLACK_USER_SCOPES: readonly string[] = ["email", "openid", "profile"];
 /** What developer sign-in needs of the bot token: users.info, users.lookupByEmail, conversations.members, and 25e's DMs. */
@@ -78,7 +80,7 @@ export function slackValuesFields(input: { client: boolean; secretFlags: SecretF
 
 export interface SlackManifest {
   display_information: { name: string; description: string };
-  features: { bot_user: { display_name: string; always_online: boolean } };
+  features: { bot_user: { display_name: string; always_online: boolean }; app_home: { home_tab_enabled: boolean; messages_tab_enabled: boolean; messages_tab_read_only_enabled: boolean } };
   oauth_config: { redirect_urls: string[]; scopes: { bot: string[]; user: string[] } };
   settings: {
     /** Left out when Add to Slack makes the app: Slack checks the request URL as it saves it, and
@@ -99,7 +101,8 @@ export function slackBotDisplayName(appName: string): string {
 export function slackAppManifest(input: { appName: string; eventsUrl: string; interactivityUrl: string; signInCallbackUrl: string; publicInvitations?: boolean; privateInvitations?: boolean }): SlackManifest {
   return {
     display_information: { name: input.appName, description: "Rovara: ask in Slack, and Rovara works in your repositories and trackers." },
-    features: { bot_user: { display_name: slackBotDisplayName(input.appName), always_online: true } },
+    // The Messages tab, open for people to write in, is what lets a person send Rovara a direct message (the `message.im` event).
+    features: { bot_user: { display_name: slackBotDisplayName(input.appName), always_online: true }, app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false } },
     oauth_config: { redirect_urls: [input.signInCallbackUrl], scopes: { bot: slackBotScopes(input), user: [...SLACK_USER_SCOPES] } },
     settings: {
       event_subscriptions: { request_url: input.eventsUrl, bot_events: [...SLACK_BOT_EVENTS] },

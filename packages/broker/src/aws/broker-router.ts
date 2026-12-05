@@ -41,7 +41,7 @@ import { createSlackWorkspaceBindings, isSlackWorkspaceOperatorEvent, SlackWorks
 import { isSlackWorkspaceRemovedEvent, SlackWorkspaceRemovedEventSchema } from "./slack-workspace-removal.js";
 
 import { channelAdapterDependencies, channelLinkRouteDependencies, json, parseBody } from "./broker-primitives.js";
-import { isSlackIntakeRecordEvent, isSlackStopTaskEvent, isSlackTaskAuthorizationEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackThreadNoteEvent, isSlackWorkflowCloseEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, isSlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowPublishRetryEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowRetryEvent, isSlackWorkflowReviewRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowStartEvent, type SlackIntakeRecordEvent, type SlackStopTaskEvent, type SlackTaskAuthorizationEvent, type SlackThreadNoteEvent, type SlackWorkflowStartEvent, type SlackThread } from "./slack-broker-events.js";
+import { isSlackDirectMessageEvent, isSlackIntakeRecordEvent, isSlackStopTaskEvent, isSlackTaskAuthorizationEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackThreadNoteEvent, isSlackWorkflowCloseEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, isSlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowPublishRetryEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowRetryEvent, isSlackWorkflowReviewRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowStartEvent, type SlackDirectMessageEvent, type SlackIntakeRecordEvent, type SlackStopTaskEvent, type SlackTaskAuthorizationEvent, type SlackThreadNoteEvent, type SlackWorkflowStartEvent, type SlackThread } from "./slack-broker-events.js";
 import { RETIRED_SCHEDULE_ANSWER, isRetiredScheduleEvent } from "./retired-schedules.js";
 import { SLACK_RETIRED_BUTTON_CODE, SLACK_RETIRED_BUTTON_WORDS } from "./slack-retired-buttons.js";
 import type { AwsBrokerDependencies, AwsBrokerInput } from "./broker-types.js";
@@ -70,6 +70,8 @@ export interface SlackIngressHooks {
   dispatchSlackCorePress: (slackView: AwsBrokerDependencies, event: unknown) => Promise<BrokerHttpResponse | undefined>;
   companySlackCaller: (dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string) => Promise<DeveloperCaller>;
   recordSlackThreadNote: (dependencies: AwsBrokerDependencies, event: SlackThreadNoteEvent) => Promise<{ outcome: string; [key: string]: unknown }>;
+  /** A direct message to Rovara: the core decides which task it is for and whether the person may message it (slack-core-direct-message.ts). */
+  recordSlackDirectMessage: (dependencies: AwsBrokerDependencies, event: SlackDirectMessageEvent) => Promise<{ outcome: string; [key: string]: unknown }>;
   /** A press whose task carries the core's mark, answered as before D1; `undefined`: no core mark, so the press is an old workflow card's. */
   answerCoreTaskLegacyPress: (dependencies: AwsBrokerDependencies, event: SlackLegacyPressEvent, awsRequestId: string | undefined) => Promise<BrokerHttpResponse | undefined>;
   answerRetiredSlackPress: (dependencies: AwsBrokerDependencies, event: SlackLegacyPressEvent, awsRequestId: string | undefined) => Promise<BrokerHttpResponse>;
@@ -297,6 +299,15 @@ async function dispatchSlackNotesAndCore(
       return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(result) };
     } catch (error) {
       return hooks.replyNotSavedAnswer(error, event);
+    }
+  }
+  if (isSlackDirectMessageEvent(event)) {
+    try {
+      const result = await hooks.recordSlackDirectMessage(slackView, event);
+      hooks.brokerLogLine({ component: "broker", event: "slack.direct_message", eventId: event.eventId, outcome: result.outcome });
+      return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(result) };
+    } catch (error) {
+      return hooks.replyNotSavedAnswer(error, { taskId: "direct-message", eventId: event.eventId });
     }
   }
   // D1: a PR feedback note for the old engine's review page. The ingress reads a 4xx as an expected refusal (no Slack retry).

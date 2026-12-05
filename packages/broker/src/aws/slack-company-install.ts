@@ -56,7 +56,11 @@ export const SLACK_INSTALL_TTL_SECONDS = 600;
 const STATE_PROVIDER = "slack-install";
 /** The bot scopes Code's bot already uses (cli init/slack-app.ts SLACK_BOT_SCOPES, a test holds them equal) plus `commands` for /rovara (PR 5). No user scopes. */
 export const SLACK_INSTALL_BOT_SCOPES: readonly string[] = ["app_mentions:read", "canvases:write", "channels:history", "channels:join", "channels:read", "chat:write", "files:read",
-  "groups:history", "groups:read", "im:write", "users:read", "users:read.email", "commands"];
+  "groups:history", "groups:read", "im:history", "im:write", "reactions:write", "users:read", "users:read.email", "commands"];
+/** The scopes that turn on direct messages to Rovara (`im:history`) and the Seen reaction (`reactions:write`); a workspace that was approved before they were asked for lacks them and keeps working without. */
+export const SLACK_DIRECT_MESSAGE_SCOPES: readonly string[] = ["im:history", "reactions:write"];
+/** Said in the company's Slack settings when the workspace has not approved the scopes above. Fixed words: nothing in them comes from Slack or a person. */
+export const SLACK_REAPPROVE_NOTICE = "This Slack workspace needs to approve Rovara again to turn on direct messages to Rovara and the eyes reaction that marks a message as seen. Until then Rovara works as before. A company owner or admin can add Rovara to Slack again to approve it.";
 /** The only path Cloud's callback may have (Cloud PR 11). Slack itself refuses a redirect address the app's settings don't list. */
 export const SLACK_INSTALL_CALLBACK_PATH = "/api/connect/slack/callback";
 /** At most this many channel links are removed with one disconnect; more refuses before anything changes. */
@@ -87,6 +91,8 @@ const TeamName = z.string().min(1).max(200);
 const CompanyWorkspace = z.object({
   entityType: z.literal("SLACK_COMPANY_WORKSPACE"), companyId: OrgIdSchema, teamId: SlackTeamIdSchema, teamName: TeamName.optional(),
   botUserId: SlackUserIdSchema.optional(), installerSlackUserId: SlackUserIdSchema.optional(),
+  /** The bot scopes Slack granted at the last install or reconnect (names from the OAuth answer's `scope`; no token). Absent: an install from before they were recorded. */
+  scopes: z.array(z.string().max(64)).max(100).optional(),
   status: z.enum(["connected", "disconnected"]), connectedAt: z.iso.datetime(), connectedBy: PersonId,
   disconnectedAt: z.iso.datetime().optional(), disconnectedBy: z.literal("slack").optional(),
 });
@@ -245,7 +251,7 @@ async function bindTeam(ctx: SlackInstallContext, companyId: string, personId: s
   const existing = await readBinding(send, ctx.tableName, grant.teamId);
   const binding: BindingRow = existing ?? { ...teamKey(grant.teamId), sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: grant.teamId, companyId, boundAt: at, boundBy: personId };
   const record: CompanyWorkspaceRow = { entityType: "SLACK_COMPANY_WORKSPACE", companyId, teamId: grant.teamId, ...(grant.teamName === undefined ? {} : { teamName: grant.teamName }),
-    botUserId: grant.botUserId, installerSlackUserId: grant.installerSlackUserId, status: "connected", connectedAt: at, connectedBy: personId };
+    botUserId: grant.botUserId, installerSlackUserId: grant.installerSlackUserId, ...(grant.scopes === undefined ? {} : { scopes: [...grant.scopes] }), status: "connected", connectedAt: at, connectedBy: personId };
   try {
     await send(new TransactWriteCommand({ TransactItems: [
       existing === undefined
@@ -386,6 +392,12 @@ async function disconnect(ctx: SlackInstallContext, member: z.infer<typeof Membe
   return { status: "disconnected" as const, workspace: { teamId, ...(record?.teamName === undefined ? {} : { teamName: record.teamName }) }, projectsLosingChannel: projects };
 }
 
+/** The scopes Slack granted the workspace, and (only while connected, and only when it has not approved direct messages and reactions: an install from before they were asked for records no scopes) the one fixed line saying so. */
+function grantedScopeFields(record: { status: string; scopes?: readonly string[] | undefined }): { scopes?: readonly string[]; reapprove?: string } {
+  const approved = SLACK_DIRECT_MESSAGE_SCOPES.every((scope) => record.scopes?.includes(scope) === true);
+  return { ...(record.scopes === undefined ? {} : { scopes: record.scopes }), ...(record.status === "connected" && !approved ? { reapprove: SLACK_REAPPROVE_NOTICE } : {}) };
+}
+
 /** Any member: the company's workspace, who connected it and when, and whether it is connected. Never a token. */
 async function readConnection(ctx: SlackInstallContext, companyId: string): Promise<unknown> {
   const send: Send = (command) => ctx.documentClient.send(command);
@@ -409,6 +421,7 @@ async function readConnection(ctx: SlackInstallContext, companyId: string): Prom
     }
     return { workspace: {
       teamId: record.teamId, ...(record.teamName === undefined ? {} : { teamName: record.teamName }), state: record.status, connectedAt: record.connectedAt,
+      ...grantedScopeFields(record),
       connectedBy: { kind: "person" as const, personId: record.connectedBy, ...(name === undefined ? {} : { name }) },
       ...(record.disconnectedAt === undefined ? {} : { disconnectedAt: record.disconnectedAt, disconnectedBy: record.disconnectedBy }),
     } };

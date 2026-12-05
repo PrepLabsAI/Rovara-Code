@@ -63,7 +63,15 @@ describe("Slack app manifest", () => {
 
   it("subscribes to channel_shared, so a linked channel that becomes shared is paused until an owner or admin confirms it again", () => {
     const events = slackAppManifest({ appName: "AgentX", eventsUrl: EVENTS, interactivityUrl: INTERACTIONS, signInCallbackUrl: SIGNIN }).settings.event_subscriptions!.bot_events;
-    expect(events).toEqual(["app_mention", "channel_shared", "message.channels", "message.groups"]);
+    expect(events).toEqual(["app_mention", "channel_shared", "message.channels", "message.groups", "message.im"]);
+  });
+
+  it("asks for im:history and reactions:write, and opens the Messages tab, so people can message Rovara and Rovara can mark a message Seen with a reaction", () => {
+    expect(SLACK_BOT_SCOPES).toEqual(expect.arrayContaining(["im:history", "im:write", "reactions:write"]));
+    const manifest = slackAppManifest({ appName: "AgentX", eventsUrl: EVENTS, interactivityUrl: INTERACTIONS, signInCallbackUrl: SIGNIN });
+    expect(manifest.oauth_config.scopes.bot).toEqual(expect.arrayContaining(["im:history", "reactions:write"]));
+    expect(manifest.settings.event_subscriptions!.bot_events).toContain("message.im");
+    expect(manifest.features.app_home).toEqual({ home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false });
   });
 
   it("derives a valid bot display name from any app name", () => {

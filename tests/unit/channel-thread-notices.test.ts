@@ -12,7 +12,7 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import {
-  bindChannelSpace, unbindChannelSpace, channelThreadHandler, messageSeenThreadNotice, queueThreadNotice, QUEUE_STARTED_THREAD_WORDS, SEEN_THREAD_WORDS, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
+  bindChannelSpace, unbindChannelSpace, channelThreadHandler, messageSeenThreadNotice, SEEN_REACTION_NAME, type SeenReaction, queueThreadNotice, QUEUE_STARTED_THREAD_WORDS, SEEN_THREAD_WORDS, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
   type ChannelCompanyOf, type ChannelMemberRule, type ChannelWork,
 } from "../../packages/broker/src/core/channel/index.js";
 import { createDocumentMilestones } from "../../packages/broker/src/core/milestones/milestones.js";
@@ -781,5 +781,79 @@ describe("a message sent in the task's chat thread is told \"Seen\" once Rovara 
     fail = false;
     await seen(TASK, [heard]);
     expect(w.adapter.delivered.filter((event) => event.type === "progress").map((event) => (event as { data: { text: string } }).data.text)).toEqual([SEEN_THREAD_WORDS]);
+  });
+});
+
+describe("a message sent from Slack is marked Seen with an eyes reaction, and told in the thread only where the reaction is not possible", () => {
+  const spaceRef = { channel: "examplechat", tenant: "team1", space: "room1" };
+  const channelNote = { messageId: "msg_aaaaaaaaaaaaaaaaaaaa", channel: "slack", replyRef: "T0AAAAAAA:C0SHARED00:1700000001.000001" };
+  const directNote = { messageId: "msg_dddddddddddddddddddd", channel: "slack", replyRef: "T0AAAAAAA:D0DIRECT00:1700000002.000002" };
+  const seenWith = (w: Awaited<ReturnType<typeof world>>, react: SeenReaction | undefined) => messageSeenThreadNotice({ store: w.store, registry: { get: (point: string, name: string) => (point === "channel" && name === "examplechat" ? w.adapter : undefined) } as never, now, ...(react === undefined ? {} : { react }) });
+  const lines = (w: Awaited<ReturnType<typeof world>>) => ofType(w.deliveries, "progress");
+
+  it("adds the eyes reaction to the very message (its workspace, channel and time), once however many times the step tells it, and says nothing in the thread", async () => {
+    const w = await world();
+    const react = vi.fn<SeenReaction>(async () => "added");
+    const seen = seenWith(w, react);
+    await seen(TASK, [channelNote]);
+    await seen(TASK, [channelNote]);
+    expect(react).toHaveBeenCalledOnce();
+    expect(react).toHaveBeenCalledWith(ORG, { tenant: "T0AAAAAAA", space: "C0SHARED00", messageId: "1700000001.000001", name: SEEN_REACTION_NAME });
+    expect(SEEN_REACTION_NAME).toBe("eyes");
+    expect(lines(w)).toEqual([]);
+  });
+
+  it("falls back to the thread line when the chat says the reaction is not permitted (a workspace that has not approved the newer scopes), once per message", async () => {
+    const w = await world();
+    const react = vi.fn<SeenReaction>(async () => "unavailable");
+    const seen = seenWith(w, react);
+    await seen(TASK, [channelNote]);
+    await seen(TASK, [channelNote]);
+    expect(lines(w)).toHaveLength(1);
+    expect((lines(w)[0] as { data: { text: string } }).data.text).toBe(SEEN_THREAD_WORDS);
+  });
+
+  it("says the thread line, as before, for a host with no reaction and for a note whose reference names no Slack message", async () => {
+    const w = await world();
+    await seenWith(w, undefined)(TASK, [channelNote]);
+    expect(lines(w)).toHaveLength(1);
+    const odd = await world();
+    const react = vi.fn<SeenReaction>(async () => "added");
+    await seenWith(odd, react)(TASK, [{ messageId: "msg_eeeeeeeeeeeeeeeeeeee", channel: "slack", replyRef: "room1:1700000001.000001" }, { messageId: "msg_ffffffffffffffffffff", channel: "slack" }]);
+    expect(react).not.toHaveBeenCalled();
+    expect(lines(odd)).toHaveLength(2);
+  });
+
+  it("reacts to a message sent in a direct message, and when that is not possible says nothing in a channel thread", async () => {
+    const w = await world();
+    const react = vi.fn<SeenReaction>(async () => "added");
+    await seenWith(w, react)(TASK, [directNote]);
+    expect(react).toHaveBeenCalledWith(ORG, expect.objectContaining({ space: "D0DIRECT00", messageId: "1700000002.000002" }));
+    const refused = await world();
+    await seenWith(refused, async () => "unavailable")(TASK, [directNote]);
+    expect(lines(refused)).toEqual([]);
+  });
+
+  it("reacts to nothing that did not come from Slack, and nothing in a thread that is paused", async () => {
+    const w = await world();
+    const react = vi.fn<SeenReaction>(async () => "added");
+    await seenWith(w, react)(TASK, [{ messageId: "msg_bbbbbbbbbbbbbbbbbbbb", channel: "web", replyRef: channelNote.replyRef }]);
+    expect(react).not.toHaveBeenCalled();
+    await w.store.put({ item: { ...(await w.store.get(orgChannelBindingKey(ORG, spaceRef)))!, pausedAt: "2026-11-12T10:00:00.000Z", pausedReason: "became_shared" } });
+    await seenWith(w, react)(TASK, [channelNote]);
+    expect(react).not.toHaveBeenCalled();
+  });
+
+  it("tells the message again after a failed reaction (it is not lost, and no thread line is said in its place)", async () => {
+    const w = await world();
+    let fail = true;
+    const react = vi.fn<SeenReaction>(async () => { if (fail) throw new Error("slack down"); return "added"; });
+    const seen = seenWith(w, react);
+    await expect(seen(TASK, [channelNote])).rejects.toThrow("slack down");
+    expect(lines(w)).toEqual([]);
+    fail = false;
+    await seen(TASK, [channelNote]);
+    expect(react).toHaveBeenCalledTimes(2);
+    expect(lines(w)).toEqual([]);
   });
 });
