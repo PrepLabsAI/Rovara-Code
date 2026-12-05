@@ -257,6 +257,9 @@ function waitingDocument(task: TaskRecord): { workflow: WorkflowSnapshot; artifa
   return artifact === undefined ? undefined : { workflow, artifact, type };
 }
 
+/** Whether a task can give a listing anything: a card (it waits on a document or on the planning card) or the known-failing observation of a blocked workflow. Every other task is answered with nothing whoever asks. */
+const mayDrawCard = (task: TaskRecord): boolean => task.workflow?.state === "BLOCKED" || waitingDocument(task) !== undefined;
+
 /**
  * Whether the principal is an owner of the task NOW, and as whom the engine records them: the company's live owner rule (`TaskAccess.ownerActing`: the task's own person, or a People owner under the live proof, with the
  * project grant). A throw (People or the proof unreadable) is no owner: nothing is decided on a guess. `authority` and `items` (the People revision fence) go to the decision's transaction. Only meaningful where the host
@@ -433,7 +436,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       /** One task's card, if the task waits on the person's decision now: this company's, waiting, with the grant, and the person an owner of it (read live). */
       const cardOf = async (taskId: string): Promise<DecisionItem | undefined> => {
         const task = await readTask(deps, taskId);
-        if (task === undefined || task.companyId !== companyId || !(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
+        // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
+        if (task === undefined || task.companyId !== companyId || !mayDrawCard(task) || !(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
         if (waitsForPlanningMore(task)) return await planningCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
         if (waitingDocument(task) === undefined) return undefined;
