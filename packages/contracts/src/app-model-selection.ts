@@ -19,7 +19,7 @@ export const ModelStepViewSchema = z.object({
   /** The model the step would run on now. Absent when none can be chosen (`refusal` says why). */
   effective: z.object({
     model: ModelIdentifierSchema,
-    /** Code API 1.30: the name people read for `model` (the id stays the key). */
+    /** Code API 1.31: the name people read for `model` (the id stays the key). */
     displayName: ModelDisplayNameSchema.optional(),
     thinkingLevel: ThinkingLevelSchema.nullable(),
     reason: z.enum(MODEL_STEP_REASONS),
@@ -36,7 +36,7 @@ export type ModelStepView = z.infer<typeof ModelStepViewSchema>;
 
 export const ModelChoiceViewSchema = z.object({
   model: ModelIdentifierSchema,
-  /** Code API 1.30: the name people read for `model` (the provider's own, else a prettified id); `label` stays the raw `provider/id`. */
+  /** Code API 1.31: the name people read for `model` (the provider's own, else a prettified id); `label` stays the raw `provider/id`. */
   displayName: ModelDisplayNameSchema.optional(),
   /** The maker, a fixed word (`anthropic`, `openai`, ...; `other` when unknown). */
   company: z.string().min(1).max(64),

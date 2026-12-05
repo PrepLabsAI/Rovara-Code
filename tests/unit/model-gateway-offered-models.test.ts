@@ -588,7 +588,7 @@ describe("OpenRouter's live list is what an OpenRouter-key company is offered (O
   it("the gateway's size limit is Code's", () => { expect(OFFERED_BODY_MAX_BYTES).toBe(OFFERED_AGENT_MODELS_BODY_MAX_BYTES); });
 });
 
-// ---- Code API 1.30: each offered model also carries `displayName` (display only, sent only where the gateway's catalog is on) ---------------------------------------
+// ---- Code API 1.31: each offered model also carries `displayName` (display only, sent only where the gateway's catalog is on) ---------------------------------------
 describe("display names on the offered list", () => {
   it("with no name source (the catalog is off): the answer carries no displayName, exactly as before", async () => {
     const out = await get(options().opts, cidA, mintService());

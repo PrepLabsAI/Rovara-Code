@@ -6,7 +6,7 @@
   },
   "response": {
     "version": 1,
-    "models": "1 to 512 entries, each { model, displayName? (Code API 1.30: the name people read, 1 to 100 characters on one line; the id stays the key), price?, identity?, priceKnown? (false only, never with price), free? (true only), tested? (true only), limits? { contextWindow, maxOutputTokens } }; slash IDs require exact identity; legacy names have no identity",
+    "models": "1 to 512 entries, each { model, displayName? (Code API 1.31: the name people read, 1 to 100 characters on one line; the id stays the key), price?, identity?, priceKnown? (false only, never with price), free? (true only), tested? (true only), limits? { contextWindow, maxOutputTokens } }; slash IDs require exact identity; legacy names have no identity",
     "modelNamePattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$",
     "modelsMax": 512,
     "identity": {

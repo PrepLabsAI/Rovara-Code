@@ -40,7 +40,7 @@ export const OfferedModelLimitsSchema = z.object({ contextWindow: z.number().int
  * `free` (a `:free` model: rate-limited, and the provider may keep prompts), `tested` (one of the models Rovara proved by hand), `limits`.
  */
 export const OfferedAgentModelSchema = z.object({
-  /** Code API 1.30: the name people read (the provider's own, else a prettified id), beside the id. Display only; `model` stays the key. Absent from a gateway older than 1.30: Code names the model itself (`modelDisplayName`). */
+  /** Code API 1.31: the name people read (the provider's own, else a prettified id), beside the id. Display only; `model` stays the key. Absent from a gateway older than 1.31: Code names the model itself (`modelDisplayName`). */
   displayName: ModelDisplayNameSchema.optional(),
   model: z.string().regex(AGENT_MODEL_NAME), price: OfferedModelPriceSchema.optional(), identity: GatewayModelIdentitySchema.optional(),
   priceKnown: z.literal(false).optional(), free: z.literal(true).optional(), tested: z.literal(true).optional(), limits: OfferedModelLimitsSchema.optional(),

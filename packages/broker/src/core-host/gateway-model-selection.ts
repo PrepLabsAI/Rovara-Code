@@ -56,7 +56,7 @@ export function createOfferedModelsView(input: { reader: OfferedModelsReader; co
         ]);
         const parsed = OfferedAgentModelsSchema.safeParse(answer);
         if (!parsed.success) throw new Error("shape");
-        // Every offered model has a name people read: the gateway's own (Code API 1.30), else Code's reading of the id (a gateway older than 1.30 sends none).
+        // Every offered model has a name people read: the gateway's own (Code API 1.31), else Code's reading of the id (a gateway older than 1.31 sends none).
         held = { at: now, models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
         return held.models;
       } catch { throw new OfferedModelsUnavailable(); }

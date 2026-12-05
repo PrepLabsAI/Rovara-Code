@@ -25,7 +25,7 @@ export type CompanyEngineModelBody = z.infer<typeof CompanyEngineModelBodySchema
  *   source     "company" when the company set its own, "install" otherwise;
  *   defaultNotOffered  only then: the install default the sources cannot run, which `model` replaces (the page says "Rovara is using <model> because your sources can't run <default>");
  *   offered    the model ids the gateway offers THIS company now, in the gateway's order;
- *   displayNames  Code API 1.30: the name people read for every id above (`model`, `defaultNotOffered`, `offered`, `preselect`), by id; the id stays the key;
+ *   displayNames  Code API 1.31: the name people read for every id above (`model`, `defaultNotOffered`, `offered`, `preselect`), by id; the id stays the key;
  *   preselect  what a picker preselects: `model` when it is offered, else the BEST offered model, which is the gateway's first (the gateway lists its preferred model first).
  */
 export const CompanyEngineModelViewSchema = z.object({

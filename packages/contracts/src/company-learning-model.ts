@@ -23,7 +23,7 @@ export type CompanyLearningModelBody = z.infer<typeof CompanyLearningModelBodySc
  *   model      the model the company's lessons learn with now: its own when set, else the install default (null only where the install's setting is broken);
  *   source     "company" when the company chose its own, "install" otherwise;
  *   offered    the CLAUDE model ids the gateway offers THIS company now, in the gateway's order (may be empty: no Claude model offered);
- *   displayNames  Code API 1.30: the name people read for every id above (`model`, `offered`, `preselect`), by id; the id stays the key;
+ *   displayNames  Code API 1.31: the name people read for every id above (`model`, `offered`, `preselect`), by id; the id stays the key;
  *   preselect  what a picker preselects: `model` when it is offered, else the first offered Claude model; null when none is offered.
  */
 export const CompanyLearningModelViewSchema = z.object({
