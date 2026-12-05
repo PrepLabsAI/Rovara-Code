@@ -70,6 +70,10 @@ async function takeIfRoom(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean
   return (await deps.store.transact(retakeItems(task, iso(deps), limits))).applied;
 }
 
+/** Whether the run's task is a parked, open task whose workflow moves again: only such a run needs to take an open-task place before it goes on. */
+const needsPlace = (task: TaskRecord | undefined): task is TaskRecord =>
+  task?.workflow !== undefined && task.placeParkedAt !== undefined && task.closedAt === undefined && task.closeOperationId === undefined && !waitsOnPerson(task.workflow) && !workflowEnded(task);
+
 /**
  * Whether a task's run may go on to its machine. "go": the task holds its place (or is not one the limit counts). "waiting": the run is in the person's line and its message must be acknowledged; the pump sends it again at its
  * turn. A fault throws (the message comes back and nothing is lost).
@@ -77,7 +81,7 @@ async function takeIfRoom(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean
 export async function placeForResume(deps: TaskFlowDeps, operation: OperationRecord): Promise<ResumeAnswer> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const task = await taskOfRun(deps, operation);
-    if (task === undefined || task.workflow === undefined || task.placeParkedAt === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined || waitsOnPerson(task.workflow) || workflowEnded(task)) return "go";
+    if (!needsPlace(task)) return "go";
     if (task.placeWaiting !== undefined) {
       if (task.placeWaiting.operationId === operation.id) return "waiting";
       // A newer run of the task (the older one was replaced) takes the older run's place in line, so it never goes on without a place.

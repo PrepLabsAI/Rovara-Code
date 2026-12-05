@@ -259,3 +259,70 @@ describe("a newer run of a task whose older run waits", () => {
     expect(await hasPlace(h, holding[0]!)).toBe(true);
   });
 });
+
+describe("final review: the line across people when the whole install is full", () => {
+  const person = (h: Harness, personId: string): Harness["owner"] => ({ ...h.owner, principal: { ...h.owner.principal, personId, displayName: personId } });
+  const startAs = (h: Harness, caller: Harness["owner"], instructions: string) => { h.clock.advance(1); return h.flow.start(caller, { requestId: newRequestId(), project: "payments", instructions }); };
+  const waits = async (h: Harness, taskId: string) => (await readTask(h.deps, taskId))?.queued !== undefined;
+
+  it("a freed place goes to the oldest waiting task of anyone, not back to the person who freed it", async () => {
+    const h = createHarness({ limits: { member: 3, organization: 2 } });
+    await h.registerProject();
+    const a = person(h, "person-a"), z = person(h, "person-z");
+    const a1 = await startAs(h, a, "a running");
+    await startAs(h, z, "z running");
+    const z2 = await startAs(h, z, "z waited first");
+    const a2 = await startAs(h, a, "a waited second");
+    expect([await waits(h, z2.task.taskId), await waits(h, a2.task.taskId)]).toEqual([true, true]);
+    await h.flow.close(a, a1.task.taskId);
+    expect(await waits(h, z2.task.taskId)).toBe(false);
+    expect(await waits(h, a2.task.taskId)).toBe(true);
+  });
+
+  it("a person who keeps queueing never starves one who waited longer", async () => {
+    const h = createHarness({ limits: { member: 3, organization: 2 } });
+    await h.registerProject();
+    const a = person(h, "person-a"), m = person(h, "person-m");
+    let running = [(await startAs(h, a, "a running 0")).task.taskId, (await startAs(h, a, "a running 1")).task.taskId];
+    const mWaiting = await startAs(h, m, "m waits");
+    for (let round = 0; round < 3 && await waits(h, mWaiting.task.taskId); round += 1) {
+      const next = await startAs(h, a, `a again ${String(round)}`);
+      await h.flow.close(a, running[0]!);
+      running = [running[1]!, next.task.taskId];
+    }
+    expect(await waits(h, mWaiting.task.taskId)).toBe(false);
+  });
+
+  it("the sweep of the minute starts the oldest across people first, whatever their ids sort as", async () => {
+    const h = createHarness({ limits: { member: 3, organization: 1 } });
+    await h.registerProject();
+    const a = person(h, "person-a"), z = person(h, "person-z");
+    const holder = await startAs(h, a, "holder");
+    const zWaits = await startAs(h, z, "z waited first");
+    const aWaits = await startAs(h, a, "a waited second");
+    const original = h.deps.afterPlaceFreed!;
+    h.deps.afterPlaceFreed = async () => undefined;
+    await h.flow.close(a, holder.task.taskId);
+    h.deps.afterPlaceFreed = original;
+    await h.flow.queueSweepOnce();
+    expect(await waits(h, zWaits.task.taskId)).toBe(false);
+    expect(await waits(h, aWaits.task.taskId)).toBe(true);
+  });
+});
+
+describe("final review: a close that raced the join", () => {
+  it("leaves an entry the pump drops: the closed task takes no place and its run is never dispatched", async () => {
+    const { h, parked, holding } = await lineOf(1);
+    // The close read the task before the join wrote its mark, so it did not take the entry out: the state that race leaves.
+    await h.store.update({ key: taskKey(parked[0]!), ops: [change.remove("placeWaiting")] });
+    await h.flow.close(h.owner, parked[0]!);
+    const developerId = (await readTask(h.deps, parked[0]!))!.developerId;
+    expect(await listQueue(h.deps, developerId)).toHaveLength(1);
+    await h.flow.close(h.owner, holding[0]!);
+    expect(await listQueue(h.deps, developerId)).toHaveLength(0);
+    expect(await hasPlace(h, parked[0]!)).toBe(false);
+    expect(await counter(h)).toBe(0);
+    await h.flow.dispatchOnce({ maxMessages: 10 });
+    expect(await hasMachine(h, parked[0]!)).toBe(false);
+  });
+});

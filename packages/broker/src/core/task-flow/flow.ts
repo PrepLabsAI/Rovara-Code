@@ -60,11 +60,10 @@ export interface TaskFlow {
 export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
   // The steps after the plan are part of the flow: an install that does not give its own gets the build step. (Set on the object given, so every holder of it sees the same flow.)
   deps.buildSteps ??= createBuildSteps();
-  // A place freed (a task finished, stopped or closed, a preparation failed): the person it belonged to starts their oldest waiting task, and then every other line is looked at too, because a place freed here can be the room a
-  // person held up by the whole install being full was waiting for.
+  // A place freed (a task finished, stopped or closed, a preparation failed): every line is looked at, the oldest waiting task of anyone first, because a place freed here can be the room a person held up by the whole install
+  // being full was waiting for, and it goes to whoever has waited longest (the person it belonged to is always looked at). Inside a sweep already running, the person's own line is pumped instead.
   deps.afterPlaceFreed ??= async (charge) => {
-    await startNextQueued(deps, charge, startTask);
-    await sweepQueues(deps, startTask, { except: developerOfCharge(charge) });
+    if (!(await sweepQueues(deps, startTask, { include: developerOfCharge(charge) }))) await startNextQueued(deps, charge, startTask);
   };
   deps.resumeAcceptedClose ??= async (operation) => { await resumeAcceptedClose(deps, operation); };
   for (const index of TASK_FLOW_INDEXES) {
@@ -87,7 +86,7 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
     sweepRunsOnce: (options) => sweepLostRuns(deps, options),
     // The machine queue grants a freed worker to a run waiting for one; the same pass then looks at every line of waiting tasks, so a task held up for want of a worker is started by the next pass at the latest.
     machineQueueOnce: async () => { const report = await runMachineQueue(deps); await sweepQueues(deps, startTask); return report; },
-    queueSweepOnce: (options) => sweepQueues(deps, startTask, options),
+    queueSweepOnce: async (options) => { await sweepQueues(deps, startTask, options); },
     relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }), ...(options?.eventLimit === undefined ? {} : { eventLimit: options.eventLimit }) }),
   };
 }
