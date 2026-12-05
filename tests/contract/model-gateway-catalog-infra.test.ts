@@ -145,7 +145,7 @@ describe("per-provider IAM patterns grant only the way each provider is reached"
   const t = synth(catalogOn);
   const grant = (sid: string) => statementsOf(t, "ServeTaskRole").find((s) => s.Sid === sid)!;
   // Resources are CloudFormation joins; the ARN text is what the join renders to.
-  const flat = (s: Statement) => ([s.Resource].flat() as unknown[]).map((r) => JSON.stringify(r));
+  const flat = (s: Statement) => [s.Resource].flat().map((r) => JSON.stringify(r));
   it("profile grants name only the profile providers; the in-Region model grant names only the direct providers", () => {
     const viaProfile = ROVARA_AI_ALLOWED_PROVIDERS.filter((p) => ROVARA_AI_PROVIDER_ACCESS[p]!.includes("profile"));
     const direct = ROVARA_AI_ALLOWED_PROVIDERS.filter((p) => ROVARA_AI_PROVIDER_ACCESS[p]!.includes("direct"));
