@@ -371,6 +371,9 @@ export const ROUTES: readonly Route[] = [
   // The in-app inbox (web task channel C7): the person's own attention rows and marking them read; each row is checked against the person's session access again before it is shown.
   { method: "GET", path: "/v1/app/inbox", requires: "tasks:read" },
   { method: "POST", path: "/v1/app/inbox/read", requires: "tasks:read" },
+  // Dismiss or snooze the person's own items and bring them back (never changes the task); a full sign-in only, like the project notices below.
+  { method: "POST", path: "/v1/app/inbox/hide", requires: "full" },
+  { method: "POST", path: "/v1/app/inbox/unhide", requires: "full" },
   // The signed link of an attention email stops those emails for the signed-in person it names (it changes their own notification setting, not a task read): full access only.
   { method: "POST", path: "/v1/app/notify/unsubscribe", requires: "full" },
   { method: "GET", path: "/v1/app/inbox/project-notices", requires: "full" },

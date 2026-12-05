@@ -4,5 +4,7 @@ export * from "./schedule.js";
 export * from "./email-text.js";
 export * from "./inbox-rows.js";
 export * from "./inbox.js";
+export * from "./inbox-hide.js";
+export * from "./inbox-hide-actions.js";
 export * from "./unsubscribe-token.js";
 export * from "./project-notices.js";
