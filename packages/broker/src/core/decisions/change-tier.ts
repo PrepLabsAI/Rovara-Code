@@ -253,16 +253,32 @@ function docsContentProblem(patch: string, headText: string | undefined, headKno
   const { blockOf, ranges } = blocksOfDocument(lines);
   for (const line of changed) {
     const block = blockOf[Math.min(line.newLine - 1, lines.length - 1)] ?? -1;
-    if (block < 0) continue;
-    const [start, end] = ranges[block]!;
-    for (let at = start; at <= end; at += 1) {
-      const text = lines[at]!;
-      if (FENCE.test(text) || /^---\s*$/u.test(text)) continue;
-      if (DOCS_EXECUTES.test(text)) return { problem: "executes" };
-      if (!notPlain && !plainProseLine(text)) return { problem: "not_plain" };
-    }
+    const found = block < 0 ? undefined : blockProblem(lines, ranges[block]!, notPlain);
+    if (found !== undefined) return { problem: found };
   }
   return notPlain ? { problem: "not_plain" } : undefined;
+}
+
+/** The problem of one block a changed line sits in: a line that runs anywhere in it, else (unless a changed line already is not plain) a line that is not plain prose. Fence and front-matter markers are not read. */
+function blockProblem(lines: readonly string[], [start, end]: readonly [number, number], notPlain: boolean): "executes" | "not_plain" | undefined {
+  let found: "not_plain" | undefined;
+  for (let at = start; at <= end; at += 1) {
+    const text = lines[at]!;
+    if (FENCE.test(text) || /^---\s*$/u.test(text)) continue;
+    if (DOCS_EXECUTES.test(text)) return "executes";
+    // "Not plain" does not end the reading: a later line of the block may run, and that outranks it (the docs-only proof route trusts "not plain" alone).
+    if (!notPlain && !plainProseLine(text)) found = "not_plain";
+  }
+  return found;
+}
+
+/**
+ * The standard reasons of a document's problem (not one that runs: that is risky). With no head facts the block around a hunk was never read, so a line that is not plain prose may sit in code that runs: "not plain" alone
+ * is trusted as a document by the docs-only proof route (content-only.ts), so without the head it is also unread.
+ */
+function docsProblemCodes(problem: "unread" | "not_plain" | "include" | undefined, headKnown: boolean): string[] {
+  if (problem === "not_plain") return headKnown ? ["docs_not_plain"] : ["docs_not_plain", "docs_unread"];
+  return problem === undefined ? [] : [problem === "include" ? "docs_include" : "docs_unread"];
 }
 
 const LOCKFILE_NAMES = new Set([
@@ -811,9 +827,7 @@ function readFile(file: TierFile, head: HeadFacts | undefined, promptLocations?:
     reading.addedBytes = patch.added.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0);
     const problem = documentFacts().problem;
     if (problem?.problem === "executes") reading.risky.push(here("docs_executes"));
-    else if (problem?.problem === "include") reading.standard.push(here("docs_include"));
-    else if (problem?.problem === "not_plain") reading.standard.push(here("docs_not_plain"));
-    else if (problem?.problem === "unread") reading.standard.push(here("docs_unread"));
+    else reading.standard.push(...docsProblemCodes(problem?.problem, head !== undefined).map(here));
     if (head?.docsSite === true) reading.standard.push(here("docs_site_build"));
     if (hostLines > DOCS_ROUTE_LINES_MAX) reading.standard.push(here("docs_large"));
     routed = problem === undefined && head?.docsSite !== true && hostLines <= DOCS_ROUTE_LINES_MAX && plainEntry;

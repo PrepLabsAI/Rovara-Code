@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { prVerdictOf, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
-import { estimateTier, raiseTier, recordTier, tierFromDiff, type TierFile } from "../../packages/broker/src/core/decisions/change-tier.js";
+import { estimateTier, factKey, raiseTier, recordTier, tierFromDiff, type TierFile } from "../../packages/broker/src/core/decisions/change-tier.js";
 import { isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
 import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
@@ -54,6 +54,20 @@ const hostFile = (path: string, added: string[], extra: Partial<TierFile> = {}):
   path, status: "modified", additions: added.length, deletions: 0, patch: `@@ -1,6 +1,${6 + added.length} @@\n context line\n${added.map((line) => `+${line}`).join("\n")}`, ...extra,
 });
 const diffTier = (...files: TierFile[]) => tierFromDiff(withPlainEntries({ files, complete: true }), { headSha: HEAD, at: now });
+/** The text of a file at the head, rebuilt from its patch (each line the patch shows, at its own line number): the head facts the broker reads from the host before it trusts "not plain" alone. */
+const headTextOf = (patch: string): string => {
+  const lines: string[] = [];
+  let at = 1;
+  for (const line of patch.split("\n")) {
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)/u.exec(line);
+    if (header !== null) { at = Number(header[1]); continue; }
+    if (line.startsWith("-")) continue;
+    lines[at - 1] = line.slice(1);
+    at += 1;
+  }
+  return Array.from(lines, (line) => line ?? "").join("\n");
+};
+const diffTierWithHead = (...files: TierFile[]) => tierFromDiff(withPlainEntries({ files, complete: true }), { headSha: HEAD, at: now, head: { text: new Map(files.map((file) => [factKey(file.repository, file.path), headTextOf(file.patch ?? "")])) } });
 const flowOf = (tier: unknown) => ({ rulesVersion: 1, tier });
 
 describe("the forecast reads a file from the repository's own root, not from the workspace folder", () => {
@@ -125,7 +139,7 @@ describe("a forecast never replaces the tier read from the diff", () => {
 });
 
 describe("a README text change can be proven (the beta task's shape)", () => {
-  const flowAfterBuild = (...files: TierFile[]) => recordTier(recordTier(undefined, estimateTier({ plannedPaths: ["repo/sample-agent-py/README.md"] }, { at: now })).flow, diffTier(...files)).flow;
+  const flowAfterBuild = (...files: TierFile[]) => recordTier(recordTier(undefined, estimateTier({ plannedPaths: ["repo/sample-agent-py/README.md"] }, { at: now })).flow, diffTierWithHead(...files)).flow;
 
   it("a one-line append to README.md, read from the diff, is 1 of 1 proven, and the task page's count is the same", () => {
     const workflow = workflowWith([reads("q1", "README contains the new line", LINE)], flowAfterBuild(hostFile("README.md", [LINE])));
@@ -168,6 +182,9 @@ describe("a README text change can be proven (the beta task's shape)", () => {
     expect(isContentOnlyChange({ flow: command }, readme)).toBe(true);
     expect(isContentOnlyChange({ flow: command })).toBe(false);
     expect(isContentOnlyChange({ flow: command }, { files: [...readme.files, { repository: "sample", path: "setup.py", added: 1, removed: 0 }], complete: true })).toBe(false);
+    // With no head facts the block around the command was never read: never documents only, even with the list.
+    const unread = recordTier(undefined, diffTier(hostFile("README.md", fence("pip install thing")))).flow;
+    expect(isContentOnlyChange({ flow: unread }, readme)).toBe(false);
   });
 });
 
@@ -258,7 +275,7 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
   });
 
   it("a document that puts the commands in a code fence is still a document: reading proves what it says (owner decision), because Rovara never runs the document", () => {
-    const fenced = recordTier(undefined, diffTier(hostFile("CONTRIBUTING.md", FENCED, { status: "added", patch: `@@ -0,0 +1,${FENCED.length} @@\n${FENCED.map((line) => `+${line}`).join("\n")}` }), hostFile("README.md", ["", LINK]))).flow;
+    const fenced = recordTier(undefined, diffTierWithHead(hostFile("CONTRIBUTING.md", FENCED, { status: "added", patch: `@@ -0,0 +1,${FENCED.length} @@\n${FENCED.map((line) => `+${line}`).join("\n")}` }), hostFile("README.md", ["", LINK]))).flow;
     expect(fenced.tier!.reasons.map((reason) => reason.code)).toEqual(["docs_not_plain"]);
     const plan = { ...PLAN, checks: { proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } } };
     expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, files))).toBe("**Proven** 4 of 4 requirements proven.");

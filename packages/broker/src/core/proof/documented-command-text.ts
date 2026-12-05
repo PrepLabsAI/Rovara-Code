@@ -18,28 +18,43 @@ export const squash = (text: string): string => text.trim().replace(/\s+/gu, " "
  */
 export function documentedCommandsOfPatch(patch: string): string[] {
   const found: string[] = [];
-  let fence: { marker: string; shell: boolean } | undefined;
+  let fence: Fence | undefined;
   for (const line of patch.split("\n")) {
     if (line.startsWith("@@")) { fence = undefined; continue; }
-    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("\\")) continue;
-    const kind = line[0];
-    if (kind !== "+" && kind !== " " && kind !== "-") continue;
-    if (kind === "-") continue;
-    const text = line.slice(1);
-    const open = FENCE.exec(text);
-    if (open !== null) {
-      if (fence === undefined) fence = { marker: open[1]![0]!, shell: open[2] === "" ? false : SHELL_LANGUAGES.has(open[2]!.toLowerCase()) };
-      else if (open[1]![0] === fence.marker && open[2] === "") fence = undefined;
-      continue;
-    }
-    if (kind !== "+" || fence === undefined) continue;
-    const prompted = /^\s*[$>]\s+(\S.*)$/u.exec(text);
-    const command = prompted !== null ? prompted[1]! : fence.shell ? text.trim() : "";
-    if (command === "" || command.startsWith("#") || command.endsWith("\\")) continue;
-    // A command cut to the limit gets a mark no recorded command has, so the cut text can never equal a project command that is its prefix.
-    if (found.length < 40) found.push(command.length > COMMAND_CHARS_MAX ? `${command.slice(0, COMMAND_CHARS_MAX - 1)}…` : command);
+    const shown = shownLineOf(line);
+    if (shown === undefined) continue;
+    const open = FENCE.exec(shown.text);
+    if (open !== null) { fence = nextFence(fence, open); continue; }
+    if (!shown.added || fence === undefined) continue;
+    const command = commandOfLine(shown.text, fence);
+    if (command !== undefined && found.length < 40) found.push(keptCommand(command));
   }
   return found;
+}
+
+type Fence = { marker: string; shell: boolean };
+
+/** A command as kept: one cut to the limit gets a mark no recorded command has, so the cut text can never equal a project command that is its prefix. */
+const keptCommand = (command: string): string => (command.length > COMMAND_CHARS_MAX ? `${command.slice(0, COMMAND_CHARS_MAX - 1)}…` : command);
+
+/** A line of the head the patch shows (an added or a context line), or undefined for a removed line, a file header or a marker. */
+function shownLineOf(line: string): { text: string; added: boolean } | undefined {
+  if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("\\")) return undefined;
+  const kind = line[0];
+  return kind === "+" || kind === " " ? { text: line.slice(1), added: kind === "+" } : undefined;
+}
+
+/** The fence state after a fence marker line: it opens a block (shell when its language is one), or closes the open block with the same marker and no language. */
+function nextFence(fence: Fence | undefined, open: RegExpExecArray): Fence | undefined {
+  if (fence === undefined) return { marker: open[1]![0]!, shell: open[2] === "" ? false : SHELL_LANGUAGES.has(open[2]!.toLowerCase()) };
+  return open[1]![0] === fence.marker && open[2] === "" ? undefined : fence;
+}
+
+/** The command an added line inside a fence holds (`$ `/`> ` prompts dropped), or undefined for a blank line, a comment, a continued line, or an unprompted line in a fence that is not a shell's. */
+function commandOfLine(text: string, fence: Fence): string | undefined {
+  const prompted = /^\s*[$>]\s+(\S.*)$/u.exec(text);
+  const command = prompted !== null ? prompted[1]! : fence.shell ? text.trim() : "";
+  return command === "" || command.startsWith("#") || command.endsWith("\\") ? undefined : command;
 }
 
 /** Whether a path is a document the commands are read from. */

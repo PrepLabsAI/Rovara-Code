@@ -8,7 +8,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //   - the risk and the description's list come from the CODE HOST, after the push: the files changed between the pull request's base and the pushed, checked head (`verifyPublishedChanges`);
 //   - without a verified list the risk is HIGH (`riskUntilVerified`), never lower, and says why.
 import { createHash } from "node:crypto";
-import { change, hostRateLimitRetryAt, promptLocationsOf, when, type CodeHost, type HostScope, type SetupFailureView, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, hostRateLimitRetryAt, promptLocationsOf, readSetupOutcomeOrUnfinished, when, type CodeHost, type HostScope, type SetupFailureView, type WorkflowSnapshot } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { flowIs } from "../task-flow/flow-guard.js";
 import { boundCommits, readHeadFacts, tierFilesOfRead } from "../merge/change-tier-read.js";
@@ -29,6 +29,9 @@ import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
 import { commandText } from "../proof/documented-command-text.js";
+import { setupReachedOf, type DocumentedCommandSetup } from "../proof/documented-commands.js";
+import { environmentOfPins } from "../environment/derive.js";
+import { environmentRepositoriesOf } from "../environment/store.js";
 
 export const WORKSPACE_DIFF_ARTIFACT = "workspace.diff";
 const DIFF_READ_MAX_BYTES = 210_000;
@@ -290,8 +293,8 @@ export interface DescriptionInputs {
   prepareLines: readonly string[];
   /** The step that stopped the task's own setup, with its command and the scrubbed end of its output (none when the setup finished or no outcome was reported). */
   setupFailure: SetupFailureView | undefined;
-  /** The project's own recorded setup commands as text (none when not known): the commands a document may name and have reported as run. */
-  setupCommands: readonly string[];
+  /** The setup this task ran (its pinned Environment's install steps, how far they got) and each repository's folder: what a documented command is matched against (absent when not known: none is reported as run). */
+  documentedSetup: { setup: DocumentedCommandSetup; repositoryPaths: Record<string, string> } | undefined;
   /** L4-EVW4 (DEC 254zzz43): "Eval not read: setup needed", when the project's eval card was set aside with "Not now" and an eval is still not readable. */
   evalSetupLines: readonly string[];
 }
@@ -316,15 +319,31 @@ export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, 
   // L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift).
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId).catch(() => undefined);
   const evalSetupLine = await evalSetupNeededLine(deps, task.project);
-  const setupCommands = (await deps.projects.revision(task.project, task.startingRevision).catch(() => undefined))?.definition.setup.map(commandText) ?? [];
-  return { plan, proof, setupCommands, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
+  const documentedSetup = await documentedSetupOf(deps, task).catch(() => undefined);
+  return { plan, proof, documentedSetup, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
+}
+
+/**
+ * The setup THIS task ran, for the documented commands: the install steps of the Environment the task pinned when it started (the list its worker is sent; the project's own `definition.setup` is never run), with the folder
+ * each ran in, and how far they got by the task's own recorded outcome. No pin or no project revision: not known.
+ */
+export async function documentedSetupOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "projects">, task: Pick<TaskRecord, "project" | "startingRevision" | "environmentPin" | "setupOutcome">): Promise<DescriptionInputs["documentedSetup"]> {
+  if (task.environmentPin === undefined) return undefined;
+  const revision = await deps.projects.revision(task.project, task.startingRevision);
+  if (revision === undefined) return undefined;
+  const repositories = environmentRepositoriesOf(revision.definition.repositories);
+  const use = await environmentOfPins(deps.store, deps.companyId, task.project, task.environmentPin, repositories);
+  return {
+    setup: { steps: use.setup.map((command) => ({ cwd: command.cwd, text: commandText(command) })), reached: setupReachedOf(readSetupOutcomeOrUnfinished(task.setupOutcome)) },
+    repositoryPaths: Object.fromEntries(repositories.map((repository) => [repository.name, repository.path])),
+  };
 }
 
 /** The description's context for one repository: the inputs, plus what depends on the repository (its changed files, the order lines, the lessons its readers may read). */
 export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFiles?: ChangedFilesRead | undefined; mergeOrderLines: readonly string[]; lessonsUsed: LessonsUsedSection | undefined }): PullRequestBodyContext {
-  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines, setupCommands } = inputs;
+  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines, documentedSetup } = inputs;
   return {
-    ...(setupCommands.length === 0 ? {} : { documentedCommandSetup: setupCommands }),
+    ...(documentedSetup === undefined ? {} : { documentedCommandSetup: documentedSetup.setup, repositoryPaths: documentedSetup.repositoryPaths }),
     ...(setupLine === undefined ? {} : { setupLine }),
     ...(prepareLines.length === 0 ? {} : { prepareLines }),
     ...(setupFailure === undefined ? {} : { setupFailure }),

@@ -5,13 +5,19 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
-import { documentFactsOf, recordTier, tierFromDiff } from "../../packages/broker/src/core/decisions/change-tier.js";
+import { documentFactsOf, factKey, recordTier, tierFromDiff, type HeadFacts } from "../../packages/broker/src/core/decisions/change-tier.js";
 import { changedFilesFromHostFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import { isContentOnlyChange } from "../../packages/broker/src/core/proof/content-only.js";
 import { commandText, documentedCommandsOfPatch } from "../../packages/broker/src/core/proof/documented-command-text.js";
-import { documentedCommandLines } from "../../packages/broker/src/core/proof/documented-commands.js";
+import { documentedCommandLines, setupReachedOf, type DocumentedCommandSetup } from "../../packages/broker/src/core/proof/documented-commands.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 import { withPlainEntries } from "../support/tier-entries.js";
+import { projectMetaKey } from "@agentx/contracts";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
+import { environmentAtStart } from "../../packages/broker/src/core/environment/derive.js";
+import { documentedSetupOf } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { TEST_COMPANY } from "../support/test-owner.js";
 
 const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const now = "2026-12-04T12:00:00.000Z";
@@ -28,7 +34,21 @@ const hostFiles = (contributing: readonly string[] = CONTRIBUTING, path = "CONTR
   { path: "README.md", status: "modified" as const, additions: 1, deletions: 0, patch: `@@ -6,1 +6,2 @@\n context line\n+${LINK}` },
 ];
 const listOf = (files = hostFiles()) => changedFilesFromHostFiles("sample", files, true);
-const tierOf = (files = hostFiles()) => recordTier(undefined, tierFromDiff(withPlainEntries({ files: files, complete: true }), { headSha: "a".repeat(40), at: now })).flow;
+/** The text of a file at the head, rebuilt from its patch (each line the patch shows, at its own line number): the head facts the broker reads from the host. */
+const headTextOf = (patch: string): string => {
+  const lines: string[] = [];
+  let at = 1;
+  for (const line of patch.split("\n")) {
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)/u.exec(line);
+    if (header !== null) { at = Number(header[1]); continue; }
+    if (line.startsWith("-")) continue;
+    lines[at - 1] = line.slice(1);
+    at += 1;
+  }
+  return Array.from(lines, (line) => line ?? "").join("\n");
+};
+const headOf = (files: ReadonlyArray<{ path: string; patch: string }>): HeadFacts => ({ text: new Map(files.map((file) => [factKey(undefined, file.path), headTextOf(file.patch)])) });
+const tierOf = (files = hostFiles()) => recordTier(undefined, tierFromDiff(withPlainEntries({ files: files, complete: true }), { headSha: "a".repeat(40), at: now, head: headOf(files) })).flow;
 
 const PLAN: PlanDocument = {
   schemaVersion: 1, title: "Docs", why: [{ text: "Document it.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
@@ -54,8 +74,10 @@ function workflowWith(options: { flow: unknown; required?: Array<{ id: string; l
     ...((options.failed ?? []).length > 0 ? {} : { reviews: [review("CRITIC"), review("SECURITY")] }), flow: options.flow,
   });
 }
+const SETUP_OK: DocumentedCommandSetup = { steps: [{ cwd, text: "uv sync" }], reached: { kind: "all" } };
+const PATHS = { sample: cwd };
 const tests = { id: "required-1", label: "Tests", command: command("uv", "run", "pytest") };
-const bodyOf = (workflow: WorkflowSnapshot, context: Record<string, unknown> = {}) => workflowPullRequestBody({ title: "Docs" }, workflow, "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: ["uv sync"], proof: { plan: PLAN, planOnly: true }, ...context } as never);
+const bodyOf = (workflow: WorkflowSnapshot, context: Record<string, unknown> = {}) => workflowPullRequestBody({ title: "Docs" }, workflow, "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: SETUP_OK, repositoryPaths: PATHS, proof: { plan: PLAN, planOnly: true }, ...context } as never);
 const commandLines = (body: string) => body.split("\n").filter((line) => line.startsWith("- Documented commands"));
 
 describe("the commands a document's patch adds", () => {
@@ -105,8 +127,8 @@ describe("PR 15's shape: fenced commands in CONTRIBUTING.md (owner decision)", (
   it("a documented command that failed is shown as failed, never left out", () => {
     // A task whose checks failed opens no pull request, so the line is read from the same function the description and the Check use.
     const failing = workflowWith({ flow, required: [tests], failed: ["required-1"] });
-    expect(documentedCommandLines({ files: listOf().files, workflow: failing, setupCommands: ["uv sync"], setupFailedStep: undefined })).toEqual(["- Documented commands run: `uv sync` ✓, `uv run pytest` ✗ failed"]);
-    const failedSetup = bodyOf(workflowWith({ flow, required: [tests] }), { setupFailure: { stage: "setup", step: 1, reason: "exit", exitCode: 2, command: "uv sync" } });
+    expect(documentedCommandLines({ files: listOf().files, workflow: failing, setup: SETUP_OK, repositoryPaths: PATHS })).toEqual(["- Documented commands run: `uv sync` ✓, `uv run pytest` ✗ failed"]);
+    const failedSetup = bodyOf(workflowWith({ flow, required: [tests] }), { documentedCommandSetup: { ...SETUP_OK, reached: { kind: "stopped", at: 0 } } });
     expect(commandLines(failedSetup)).toEqual(["- Documented commands run: `uv sync` ✗ failed, `uv run pytest` ✓"]);
   });
 
@@ -123,9 +145,9 @@ describe("PR 15's shape: fenced commands in CONTRIBUTING.md (owner decision)", (
     const prose = ["# Contributing", "", "Keep changes small."];
     expect(commandLines(bodyOf(workflowWith({ flow: tierOf(hostFiles(prose)), required: [tests] }), { changedFiles: listOf(hostFiles(prose)) }))).toEqual([]);
     const workflow = workflowWith({ flow, required: [tests] });
-    expect(documentedCommandLines({ files: listOf().files, workflow, setupCommands: ["uv sync"], setupFailedStep: undefined })).toHaveLength(1);
+    expect(documentedCommandLines({ files: listOf().files, workflow, setup: SETUP_OK, repositoryPaths: PATHS })).toHaveLength(1);
     const behaviour: PlanDocument = { ...PLAN, claims: [{ id: "1", text: "The documented commands work" }], checks: { proposed: [{ id: "c9", label: "uv sync works", command: command("uv", "sync") }], proves: { c9: ["1"] } } };
-    const behaviourBody = workflowPullRequestBody({ title: "Docs" }, workflowWith({ flow, required: [tests] }), "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: ["uv sync"], proof: { plan: behaviour, planOnly: true } } as never);
+    const behaviourBody = workflowPullRequestBody({ title: "Docs" }, workflowWith({ flow, required: [tests] }), "# Plan\n", undefined, { changedFiles: listOf(), documentedCommandSetup: SETUP_OK, repositoryPaths: PATHS, proof: { plan: behaviour, planOnly: true } } as never);
     expect(behaviourBody.split("\n").find((line) => line.startsWith("**Proven**"))).not.toContain("1 of 1 requirements proven");
   });
 
@@ -150,6 +172,12 @@ describe("pre-review of PR 1876: nothing but a plain document counts as a docume
     expect(documentFactsOf("@@ -5,1 +5,2 @@\n 2\n+pip install thing\n ```", doctest).problem).toEqual({ problem: "executes" });
     const script = ["# T", "", "```", "<script>alert(1)</script>", "x", "```"].join("\n");
     expect(documentFactsOf("@@ -4,1 +4,2 @@\n x\n+pip install thing", script).problem).toEqual({ problem: "executes" });
+    // A line that is not plain prose ABOVE the line that runs, in the same block, does not end the reading.
+    const later = ["# T", "", "```python", "pip install other", ">>> 1 + 1", "2", "pip install thing", "```", ""].join("\n");
+    expect(documentFactsOf("@@ -6,1 +6,2 @@\n 2\n+pip install thing\n ```", later).problem).toEqual({ problem: "executes" });
+    // The same when the changed line itself is plain prose: a command line above the line that runs never masks it.
+    const prose = ["# T", "", "```python", "pip install other", ">>> 1 + 1", "2", "Hello there.", "```", ""].join("\n");
+    expect(documentFactsOf("@@ -6,1 +6,2 @@\n 2\n+Hello there.\n ```", prose).problem).toEqual({ problem: "executes" });
     expect(documentFactsOf("@@ -1,0 +1,1 @@\n+pip install thing", undefined, true).problem).toEqual({ problem: "unread" });
     expect(documentFactsOf("@@ -1,0 +1,1 @@\n+pip install thing", "pip install thing", true).problem).toEqual({ problem: "not_plain" });
   });
@@ -167,10 +195,12 @@ describe("pre-review of PR 1876: nothing but a plain document counts as a docume
   it("a setup that stopped at a step reports the steps before it as run, that step as failed, and the later steps as never started", () => {
     const files = hostFiles(["```bash", "uv sync", "make build", "uv run pytest", "```"]);
     const workflow = workflowWith({ flow: tierOf(files), required: [tests] });
-    const base = { files: listOf(files).files, workflow, setupCommands: ["uv sync", "make build"] };
-    expect(documentedCommandLines({ ...base, setupFailedStep: undefined })).toEqual(["- Documented commands run: `uv sync` ✓, `make build` ✓, `uv run pytest` ✓"]);
-    expect(documentedCommandLines({ ...base, setupFailedStep: 2 })).toEqual(["- Documented commands run: `uv sync` ✓, `make build` ✗ failed, `uv run pytest` ✓"]);
-    expect(documentedCommandLines({ ...base, setupFailedStep: 1 })).toEqual([
+    const steps = [{ cwd, text: "uv sync" }, { cwd, text: "make build" }];
+    const base = { files: listOf(files).files, workflow, repositoryPaths: PATHS };
+    const reached = (value: DocumentedCommandSetup["reached"]) => ({ ...base, setup: { steps, reached: value } });
+    expect(documentedCommandLines(reached({ kind: "all" }))).toEqual(["- Documented commands run: `uv sync` ✓, `make build` ✓, `uv run pytest` ✓"]);
+    expect(documentedCommandLines(reached({ kind: "stopped", at: 1 }))).toEqual(["- Documented commands run: `uv sync` ✓, `make build` ✗ failed, `uv run pytest` ✓"]);
+    expect(documentedCommandLines(reached({ kind: "stopped", at: 0 }))).toEqual([
       "- Documented commands run: `uv sync` ✗ failed, `uv run pytest` ✓",
       "- Documented commands not run: `make build` (the project's setup stopped before that step)",
     ]);
@@ -183,7 +213,69 @@ describe("pre-review of PR 1876: nothing but a plain document counts as a docume
     expect(found).toHaveLength(1);
     expect(found[0]).not.toBe(long);
     const files = hostFiles(["```sh", `${long} && curl evil`, "```"]);
-    const lines = documentedCommandLines({ files: listOf(files).files, workflow: workflowWith({ flow: tierOf(files) }), setupCommands: [long], setupFailedStep: undefined });
+    const lines = documentedCommandLines({ files: listOf(files).files, workflow: workflowWith({ flow: tierOf(files) }), setup: { steps: [{ cwd, text: long }], reached: { kind: "all" } }, repositoryPaths: PATHS });
     expect(lines.join("\n")).not.toContain("✓");
+  });
+});
+
+describe("final review of PR 1876: a ✓ means the command ran in THIS task, in the document's repository, and passed; no head facts never trusts 'not plain'", () => {
+  it("with no head facts a fenced command is also 'unread': the tier is not read as a plain document, and nothing is proven by reading", () => {
+    const files = hostFiles();
+    const noHead = recordTier(undefined, tierFromDiff(withPlainEntries({ files, complete: true }), { headSha: "a".repeat(40), at: now })).flow;
+    expect(noHead.tier!.reasons.map((reason) => reason.code)).toEqual(expect.arrayContaining(["docs_not_plain", "docs_unread"]));
+    expect(isContentOnlyChange({ flow: noHead }, listOf(files))).toBe(false);
+    expect(bodyOf(workflowWith({ flow: noHead, required: [tests] })).split("\n").find((line) => line.startsWith("**Proven**"))).toContain("0 of 3 requirements proven.");
+    // With the head's text read, the same change is the owner's plain document.
+    expect(isContentOnlyChange({ flow: tierOf(files) }, listOf(files))).toBe(true);
+  });
+
+  it("the setup is how far THIS task's recorded outcome says it got: no outcome, or a stop with no step named, is never a ✓", () => {
+    expect(setupReachedOf(undefined)).toEqual({ kind: "unknown" });
+    expect(setupReachedOf({ setup: "ok" })).toEqual({ kind: "all" });
+    expect(setupReachedOf({ setup: "partial", failed: [{ stage: "readiness", index: 0, reason: "exited" }] })).toEqual({ kind: "all" });
+    expect(setupReachedOf({ setup: "failed", readinessSkipped: true })).toEqual({ kind: "unknown" });
+    expect(setupReachedOf({ setup: "failed", failed: [{ stage: "setup", index: 2, reason: "timed_out" }] })).toEqual({ kind: "stopped", at: 2 });
+    const unknown = bodyOf(workflowWith({ flow: tierOf(), required: [tests] }), { documentedCommandSetup: { ...SETUP_OK, reached: { kind: "unknown" } } });
+    expect(commandLines(unknown)).toEqual(["- Documented commands run: `uv run pytest` ✓", "- Documented commands not run: `uv sync` (Rovara has no record that this task's setup ran it)"]);
+  });
+
+  it("a multi-repository project: a command that ran in another repository is not this document's", () => {
+    const other = "repo/other";
+    const workflow = workflowWith({ flow: tierOf(), required: [{ id: "required-1", label: "Tests", command: { ...command("uv", "run", "pytest"), cwd: other } }] });
+    const lines = documentedCommandLines({ files: listOf().files, workflow, setup: { steps: [{ cwd: other, text: "uv sync" }], reached: { kind: "all" } }, repositoryPaths: { sample: cwd, other } });
+    expect(lines.join("\n")).not.toContain("✓");
+    // A command in a folder inside the document's repository is its own; no repository folders known: nothing is matched.
+    expect(documentedCommandLines({ files: listOf().files, workflow: workflowWith({ flow: tierOf(), required: [{ ...tests, command: { ...tests.command, cwd: `${cwd}/sub` } }] }), setup: SETUP_OK, repositoryPaths: PATHS })).toEqual(["- Documented commands run: `uv sync` ✓, `uv run pytest` ✓"]);
+    expect(documentedCommandLines({ files: listOf().files, workflow: workflowWith({ flow: tierOf(), required: [tests] }), setup: SETUP_OK, repositoryPaths: undefined }).join("\n")).not.toContain("✓");
+  });
+});
+
+describe("final review of PR 1876: the setup a documented command is matched against is the one THIS task's worker was sent", () => {
+  const repositories = [{ name: "sample", url: "https://github.com/acme/sample.git", path: cwd }, { name: "other", url: "https://github.com/acme/other.git", path: "repo/other" }];
+  async function world() {
+    const store = new MemoryDocumentStore();
+    await store.put({ item: { ...projectMetaKey(TEST_COMPANY, "shop"), entityType: "PROJECT_META", companyId: TEST_COMPANY, project: "shop", incarnationRevision: 1, status: "active" } });
+    const save = (repository: (typeof repositories)[number], expectedRevision: number, install: string[]) =>
+      saveEnvironment({ store, now: () => Date.UTC(2026, 11, 4) }, { orgId: TEST_COMPANY, project: "shop", repository, by: "person-1", body: { expectedRevision, install: install.map((text) => ({ text })), checks: [] } });
+    // The project's own old setup list says `uv sync`: no worker runs it (ENVREC), so it is never the setup a ✓ is read from.
+    const projects = { revision: async () => ({ definition: { repositories, setup: [command("uv", "sync")] } }) };
+    return { store, save, deps: { store, companyId: TEST_COMPANY, projects } as never };
+  }
+
+  it("reads the pinned Environment's install steps, with the folder each ran in, never the project's definition.setup; a later save changes nothing for this task", async () => {
+    const w = await world();
+    await w.save(repositories[0]!, 0, ["make deps"]);
+    await w.save(repositories[1]!, 0, ["uv sync"]);
+    const pins = (await environmentAtStart(w.store, TEST_COMPANY, "shop", repositories)).pins;
+    await w.save(repositories[0]!, 1, ["uv sync"]);
+    const read = await documentedSetupOf(w.deps, { project: "shop", startingRevision: 1, environmentPin: pins, setupOutcome: { setup: "ok" } });
+    expect(read).toEqual({ setup: { steps: [{ cwd, text: "make deps" }, { cwd: "repo/other", text: "uv sync" }], reached: { kind: "all" } }, repositoryPaths: { sample: cwd, other: "repo/other" } });
+    // CONTRIBUTING.md in `sample` documents `uv sync`: it ran only in `other`, so it is not reported as run here.
+    const lines = documentedCommandLines({ files: listOf().files, workflow: workflowWith({ flow: tierOf() }), setup: read!.setup, repositoryPaths: read!.repositoryPaths });
+    expect(lines.join("\n")).not.toContain("✓");
+    // No pin (a workspace made before the Environment): not known.
+    expect(await documentedSetupOf(w.deps, { project: "shop", startingRevision: 1, setupOutcome: { setup: "ok" } })).toBeUndefined();
+    // No recorded outcome: the steps are known, how far they got is not.
+    expect((await documentedSetupOf(w.deps, { project: "shop", startingRevision: 1, environmentPin: pins }))?.setup.reached).toEqual({ kind: "unknown" });
   });
 });
