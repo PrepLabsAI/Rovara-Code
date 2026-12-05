@@ -103,6 +103,30 @@ export const DeveloperTaskRunViewSchema = z.object({
   endReason: z.string().optional(),
 }).strict();
 
+/** The longest message a person may send to Rovara while it works (characters). Longer is refused in plain words, never cut. */
+export const TASK_MESSAGE_MAX_CHARS = 2_000;
+/** Where a message stands: `sent` (saved, Rovara has not read it yet), `seen` (Rovara read it at a step: `seenAt`), `answered` (Rovara also replied to it as a question). */
+export const TaskMessageStateSchema = z.enum(["sent", "seen", "answered"]);
+/** The channel a message came from: the website, a Slack thread or a Linear issue. */
+export const TaskMessageSourceSchema = z.enum(["web", "slack", "linear"]);
+/**
+ * A message a person sent to Rovara while it builds, as the task read lists it (optional `messages`, oldest first). Plain text, redacted. `state` says whether Rovara has read it (`seen`, with `seenAt`)
+ * and `source` where it was sent from. A person sees it as "Seen" once `state` is not `sent`.
+ */
+export const TaskMessageViewSchema = z.object({
+  messageId: z.string().min(1).max(64),
+  source: TaskMessageSourceSchema,
+  author: z.object({ developerId: z.string().min(1).max(200), name: z.string().min(1).max(80) }).strict(),
+  text: z.string().max(TASK_MESSAGE_MAX_CHARS),
+  at: z.string().max(40),
+  state: TaskMessageStateSchema,
+  seenAt: z.string().max(40).optional(),
+  answeredAt: z.string().max(40).optional(),
+  /** Plain words about where a message that is not read yet stands (a step started without it because its prompt was full, so it waits for the next step). Never the message. */
+  detail: z.string().max(200).optional(),
+}).strict();
+export type TaskMessageView = z.infer<typeof TaskMessageViewSchema>;
+
 export const DeveloperTaskViewSchema = z.object({
   /** Actual audited fallback history; absent only on older servers. Current broker emits [] when none. */
   modelFallbacks:ModelFallbacksSchema.optional(),
@@ -123,6 +147,8 @@ export const DeveloperTaskViewSchema = z.object({
    * key a newer Code adds still reads (strings, not enums), an action this build does not know is skipped, and a value that does not read at all is left out (`catch`), so it can never fail the whole task answer. Absent from older servers.
    */
   standing: TaskStandingReaderSchema.optional().catch(undefined),
+  /** The messages people sent to Rovara while it worked, oldest first, each with whether Rovara has read it (`state`). Read tolerantly: a value that does not read is left out. Absent when there are none, and from older servers. */
+  messages: z.array(TaskMessageViewSchema).max(100).optional().catch(undefined),
   /**
    * UX2 slice 2 item 3: a blocked task's review findings and the two ways on that the task page offers (Resolve findings, Send back to coding), as Slack and the MCP tools offer them. The findings are the
    * blocking ones of the current code not yet accepted (reviewer words, redacted and capped; plain text every reader escapes). The routes re-check who may. Absent unless the task is blocked with one to offer.

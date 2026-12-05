@@ -12,7 +12,7 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import {
-  bindChannelSpace, unbindChannelSpace, channelThreadHandler, queueThreadNotice, QUEUE_STARTED_THREAD_WORDS, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
+  bindChannelSpace, unbindChannelSpace, channelThreadHandler, messageSeenThreadNotice, queueThreadNotice, QUEUE_STARTED_THREAD_WORDS, SEEN_THREAD_WORDS, createChannelSink, decisionRefusalWords, planCardPosted, CARD_TTL_SECONDS, issueChannelLinkCode, linkedPerson, readApprovalCard, recordTaskThread, redeemChannelLinkCode, threadFollows,
   type ChannelCompanyOf, type ChannelMemberRule, type ChannelWork,
 } from "../../packages/broker/src/core/channel/index.js";
 import { createDocumentMilestones } from "../../packages/broker/src/core/milestones/milestones.js";
@@ -729,5 +729,57 @@ describe("a queued task that starts or is stopped tells its thread", () => {
     const notMember = await world();
     await noticeOf(notMember, { isMember: async () => false })({ kind: "started", task });
     expect(notMember.deliveries).toEqual([]);
+  });
+});
+
+describe("a message sent in the task's chat thread is told \"Seen\" once Rovara has read it", () => {
+  const spaceRef = { channel: "examplechat", tenant: "team1", space: "room1" };
+  const heard = { messageId: "msg_aaaaaaaaaaaaaaaaaaaa", channel: "slack", replyRef: "room1:1700000001.000001" };
+  const noticeOf = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof messageSeenThreadNotice>[0]> = {}) => messageSeenThreadNotice({ store: w.store, registry: { get: (point: string, name: string) => (point === "channel" && name === "examplechat" ? w.adapter : undefined) } as never, now, ...extra });
+
+  it("says Seen in the thread, once per message however many times the step tells it, and says nothing for a website message", async () => {
+    const w = await world();
+    const seen = noticeOf(w);
+    await seen(TASK, [heard]);
+    await seen(TASK, [heard]);
+    await seen(TASK, [{ messageId: "msg_bbbbbbbbbbbbbbbbbbbb", channel: "web" }]);
+    const sent = ofType(w.deliveries, "progress") as Array<ChannelEvent & { data: { text: string } }>;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.data.text).toBe(SEEN_THREAD_WORDS);
+    // A second message is its own receipt.
+    await seen(TASK, [{ ...heard, messageId: "msg_cccccccccccccccccccc" }]);
+    expect(ofType(w.deliveries, "progress")).toHaveLength(2);
+  });
+
+  it("says nothing for a task with no thread, an unknown task, a paused or removed link, or a company or person that is not served", async () => {
+    const w = await world();
+    const seen = noticeOf(w);
+    await seen("11111111-1111-4111-8111-111111111111", [heard]);
+    await w.store.put({ item: { ...(await w.store.get(orgChannelBindingKey(ORG, spaceRef)))!, pausedAt: "2026-11-12T10:00:00.000Z", pausedReason: "became_shared" } });
+    await seen(TASK, [heard]);
+    expect(w.deliveries).toEqual([]);
+    const gone = await world();
+    await unbindChannelSpace(gone.deps, spaceRef);
+    await noticeOf(gone)(TASK, [heard]);
+    expect(gone.deliveries).toEqual([]);
+    const other = await world();
+    await noticeOf(other, { companyOf: async () => OTHER })(TASK, [heard]);
+    expect(other.deliveries).toEqual([]);
+    const notMember = await world();
+    await noticeOf(notMember, { isMember: async () => false })(TASK, [heard]);
+    expect(notMember.deliveries).toEqual([]);
+  });
+
+  it("never carries the message's words, and a failed delivery is sent again, not lost", async () => {
+    const w = await world();
+    expect(SEEN_THREAD_WORDS).not.toMatch(/[$<@]|\d/u);
+    let fail = true;
+    const realDeliver = w.adapter.deliver.bind(w.adapter);
+    w.adapter.deliver = async (event) => { if (fail) throw new Error("chat down"); await realDeliver(event); };
+    const seen = noticeOf(w);
+    await expect(seen(TASK, [heard])).rejects.toThrow("chat down");
+    fail = false;
+    await seen(TASK, [heard]);
+    expect(w.adapter.delivered.filter((event) => event.type === "progress").map((event) => (event as { data: { text: string } }).data.text)).toEqual([SEEN_THREAD_WORDS]);
   });
 });

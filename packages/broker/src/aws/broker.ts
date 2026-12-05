@@ -7170,6 +7170,8 @@ const linear = linearCompanyWiring({ env: process.env, documentClient, tableName
   // L2-4: each company's tracker intake from the core root (built below; asked only at delivery time).
   // Batch 12 (#872 builds the core root on the first request, after the callback key is read): the root built then; no delivery reaches this before it.
   intakeFor: async (companyId, options) => await builtCoreRoot?.intake?.intakeFor(companyId, options),
+  // A person's follow-up in a ticket's agent session reaches the ticket's running task through the same store and path as every message (core-host/ticket-messages.ts).
+  deliverPrompt: async (companyId, input) => await builtCoreRoot?.intake?.deliverPrompt(companyId, input),
   // R1 + L1 6.2b: a delivery before the root is built is answered 503 so Linear tries again; once it is built, a company with no intake is a quiet skip.
   rootBuilt: () => builtCoreRoot !== undefined });
 // Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company; set only where the gateway's origin is.

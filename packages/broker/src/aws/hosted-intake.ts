@@ -12,7 +12,7 @@
 // A company whose new tasks do not start on the core has no intake here (`intakeFor` is undefined, so the webhook logs `linear.intake_not_wired` and nothing starts).
 import { createHash, createHmac } from "node:crypto";
 import {
-  OrgIdSchema, companyLog, type AuditSink, type DocumentStore, type IdentityProvider, type IntakeWaitingList, type OrgId, type Principal, type Tracker,
+  OrgIdSchema, companyLog, type AuditSink, type DocumentStore, type IdentityProvider, type IntakeWaitingList, type OrgId, type OrgRole, type Principal, type Tracker,
 } from "@agentx/contracts";
 import { dismissIntakeItem, intakePortsOf, listWaitingIntakeItems, readIntakeItem, startWaitingIntake, type IntakePorts } from "../core/intake/index.js";
 import type { MomentTable } from "../core/ticket-updates/moments.js";
@@ -29,6 +29,7 @@ import { HOSTED_IDENTITY_PROVIDER } from "../core-host/hosted-modules.js";
 import type { StartExtras, StartExtrasInput, TaskAccess } from "../core/task-flow/deps.js";
 import type { TaskFlow } from "../core/task-flow/flow.js";
 import { waitingViewOf } from "../core-host/app/intake.js";
+import { deliverTicketPrompt, type TicketPromptInput, type TicketPromptOutcome } from "../core-host/ticket-messages.js";
 import { createSessionStartExtras } from "../core-host/app/session-start.js";
 import { isSystemPrincipal } from "../core/system-runs/access.js";
 import { linearLinkResolver } from "./linear-account-links.js";
@@ -43,6 +44,8 @@ export interface HostedIntakeCompany {
   /** The hosted identity point: a member of THIS company, read live (membership and the sign-in record). */
   identity: Pick<IdentityProvider, "getPrincipal">;
   audit: Pick<AuditSink, "record">;
+  /** The person's membership, read live: its role is what lets a company owner or admin stop a ticket's task from Linear, as on the website. Absent: no company role. */
+  membershipOf?: ((personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined>) | undefined;
   /** The company's milestones (where it has a milestones host): the ticket's `started` moment. Absent: none is written. */
   milestones?: MomentTable["milestones"] | undefined;
 }
@@ -71,6 +74,11 @@ export interface HostedIntake {
    * member's consent for that act, so it resolves to nobody (the ticket waits as unlinked).
    */
   intakeFor(companyId: OrgId, options?: { actAt?: string | undefined }): Promise<IntakePorts | undefined>;
+  /**
+   * A person's follow-up in a ticket's agent session (a message to the ticket's running task, or Linear's stop signal), as the account Linear names. Undefined: no intake for this company here. The words of an outcome are
+   * the caller's to say; none carries the message.
+   */
+  deliverPrompt(companyId: OrgId, input: TicketPromptInput): Promise<TicketPromptOutcome | undefined>;
   /** Whether this member, read live, may start work on the project (the engine's `mayStart`): what makes Start available to them. */
   mayStart(companyId: OrgId, project: string, personId: string): Promise<boolean>;
   /** The project's waiting tickets (the laptop's list shape; a hosted project has no polled sources). */
@@ -133,6 +141,12 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
     async intakeFor(companyId, options = {}) {
       const company = await companyOf(companyId);
       return company === undefined ? undefined : portsOf(companyId, company, undefined, options.actAt);
+    },
+    async deliverPrompt(companyId, input) {
+      const company = await companyOf(companyId);
+      if (company === undefined) return undefined;
+      const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf: (orgId, personId) => company.identity.getPrincipal(orgId, personId) });
+      return await deliverTicketPrompt({ flow: company.flow.deps, store: company.store, personOf: async (account) => (await linked(companyId, account))?.principal, membershipOf: company.membershipOf }, input);
     },
     async mayStart(companyId, project, personId) {
       const company = await companyOf(companyId);
