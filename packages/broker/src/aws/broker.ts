@@ -7253,6 +7253,12 @@ function slackRequestQueue(queueUrl: string): SlackRequestQueue {
     },
   };
 }
+// L2-2 PR 18c: Slack through each workspace's company (slack-company-wiring.ts); without it, every Slack path refuses (#1650).
+const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager,
+  ...(process.env.DEVELOPER_TOKEN_ISSUER ? { linkOrigin: process.env.DEVELOPER_TOKEN_ISSUER } : {}),
+  // The web app's origin (infra WEB_APP_ORIGIN): a Slack link notice then points at the person's Account page in the app.
+  ...(process.env.WEB_APP_ORIGIN ? { webAppOrigin: process.env.WEB_APP_ORIGIN } : {}) });
+
 // Spec 064: the legacy deployment's sign-in is for account linking only (DEVELOPER_API_SCOPE=linking, set by infra).
 const signIn = developerConfiguration();
 const linkingOnly = process.env.DEVELOPER_API_SCOPE === "linking";
@@ -7274,12 +7280,6 @@ const chatgpt = chatGptKeyArn === undefined || chatGptKeyArn === "" ? undefined 
 // Spec 025 A13: the health route's probes (health-probes.ts); clients are called only per request.
 const cloudWatch = new CloudWatchClient(awsClientConfiguration);
 const sqs = new SQSClient(awsClientConfiguration);
-
-// L2-2 PR 18c: Slack through each workspace's company (slack-company-wiring.ts); without it, every Slack path refuses (#1650).
-const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager,
-  ...(process.env.DEVELOPER_TOKEN_ISSUER ? { linkOrigin: process.env.DEVELOPER_TOKEN_ISSUER } : {}),
-  // The web app's origin (infra WEB_APP_ORIGIN): a Slack link notice then points at the person's Account page in the app.
-  ...(process.env.WEB_APP_ORIGIN ? { webAppOrigin: process.env.WEB_APP_ORIGIN } : {}) });
 
 /** Slack account linking's dependencies: the company's link store and workspace binding, the Slack calls with the company's own token, and the app's origin. */
 function slackPersonLinkWiring(wiring: SlackCompanyWiring): SlackPersonLinkWiring {

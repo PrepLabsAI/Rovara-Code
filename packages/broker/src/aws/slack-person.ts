@@ -79,8 +79,7 @@ export function createSlackPersonResolver(deps: SlackPersonDependencies): (input
   };
 }
 
-/** Core code paths are fixed: one put for issue, one get for preview, or two gets
- * and one three-item transaction for redemption. They share one response-byte and
+/** Core code paths are fixed: one put for issue, one get for preview, or the link's reads (the account, the person's links) and one transaction for redemption. They share one response-byte and
  * elapsed-time budget. Await each I/O; the host owns its timeout, with no detached writer. */
 function slackLinkStore(deps: SlackPersonDependencies, started: number): DocumentStore {
   const now = deps.now ?? Date.now;
@@ -96,6 +95,8 @@ function slackLinkStore(deps: SlackPersonDependencies, started: number): Documen
   return { ...deps.store,
     get: (key) => checked(() => deps.store.get(key)),
     put: (request) => checked(() => deps.store.put(request)),
+    delete: (request) => checked(() => deps.store.delete(request)),
+    query: (request) => checked(() => deps.store.query(request)),
     transact: (items) => checked(() => deps.store.transact(items)),
   };
 }

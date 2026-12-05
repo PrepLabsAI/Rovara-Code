@@ -18,6 +18,7 @@ import { withoutWorkerEcrScope } from "../support/worker-ecr-scope-template.js";
 import { withoutPublicApiUrl } from "../support/public-api-url-template.js";
 import { withoutLinearWebhookRoute } from "../support/linear-webhook-route-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
+import { withoutWebAppOrigin } from "../support/web-app-origin-template.js";
 import { withoutMachineGone } from "../support/machine-gone-template.js";
 import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitations-template.js";
 import { withoutCanarySession } from "../support/canary-session-template.js";
@@ -119,7 +120,7 @@ describe("legacy production templates", () => {
         // F1 L1a-1: the two deleted invitation switches are put back innermost (Rule D, tests/support/task-people-invitations-template.ts), so this older pin holds as recorded.
         // DEC 254zzz488: the Linear webhook route (asserted and taken out, outermost) is the only change to the pins below besides the public-URL, lessons and RETAIN additions.
         // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-        const beforeBatchF = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutBatchFAdditions(withoutLegacyRuntimeBoundary(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(withoutInstallCompanyOutput(stack.stackName, withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(normalizedTemplate(stack)))))))))), { named: false, sites: PUBLIC_API_SITES })), LEGACY)))))));
+        const beforeBatchF = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutBatchFAdditions(withoutLegacyRuntimeBoundary(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(withoutInstallCompanyOutput(stack.stackName, withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutWebAppOrigin(normalizedTemplate(stack))))))))))), { named: false, sites: PUBLIC_API_SITES })), LEGACY)))))));
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 2e4f4f9d...
         // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 2b28d909...
         // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's PROJECT#* ReadProjectCompany query; the old value was 2f5f5949...
@@ -147,8 +148,10 @@ describe("legacy production templates", () => {
       // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was 3a0d4d65...
       // X86 PR-4 (re-pin): moved for exactly the x86 flip of the stack templates (the worker launch template m6i.large and its x86_64 AMI parameter, the session state machine's one sized launch path, the five m6i types in the IAM allow-list, the pin parameter worker-qualified-ami-x86 and the requalifier's AMI parameter); the old value was 947e091a...
       // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was f869a426...
-      if (stack.stackName === "AgentXControlPlane") expect(createHash("sha256").update(JSON.stringify(withCanary)).digest("hex"), "AgentXControlPlane with the canary session function").toBe("1ace3d2e89441aa0db8361ea5ac943455639b8c8c558eaba251662e8e549772b");
-      const withMachineGone = stack.stackName === "AgentXControlPlane" ? withoutCanarySession(structuredClone(withCanary)) : withCanary;
+      // SLACK-LINK (re-pin): moved for exactly the packed `wo` on the broker (the web app origin, CoreAttentionEmailHost); the old value was 1ace3d2e.... With it taken out (withoutWebAppOrigin) the pins after this one hold.
+      if (stack.stackName === "AgentXControlPlane") expect(createHash("sha256").update(JSON.stringify(withCanary)).digest("hex"), "AgentXControlPlane with the canary session function").toBe("c93f077abda6d8fcd9570ed351356b59997f64a8a9f888a4015131d92fcfba4f");
+      // SLACK-LINK: the packed `wo` (the web app origin the broker reads) is asserted and taken out here (tests/support/web-app-origin-template.ts); the canary pin above is the full pin with it in, and every pin after holds as recorded.
+      const withMachineGone = stack.stackName === "AgentXControlPlane" ? withoutWebAppOrigin(withoutCanarySession(structuredClone(withCanary))) : withCanary;
       // WORKER-DELIVERY-IDENTITY (2026-11-25), Rule D: the control plane's pin (the line above) is taken with the instance state-change handler, its rule and the dispatcher's one Describe statement
       // in; with exactly those taken out (withoutMachineGone, tests/support/machine-gone-template.ts, which asserts they are exactly that) the relay pin recorded before it (2606a006..., the full control plane with the outbox stream relay setting) holds, and with the relay setting out the Linear pin 0340c5f1... holds.
       // F1 L1a-1 (2026-11-25): that full pin moved too, for exactly the two deleted invitation parameters and their two packed settings (tu, tv). Rule D: with them put back (withTaskPeopleInvitationSwitches) the pin recorded

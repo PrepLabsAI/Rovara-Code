@@ -113,10 +113,10 @@ export function withoutCoreEngine(template: unknown): unknown {
   // Core switch-on blocker (2026-11-17): the gateway settings are packed in the broker's settings.
   const settingsJoin = JSON.stringify(variables.AGENTX_SETTINGS);
   for (const [code, parameter] of [["gw", "CoreModelGatewayHost"], ["am", "CoreAgentModel"], ["aa", "CoreAnswersModel"], ["lm", "CoreLearningModel"]] as const) expect(settingsJoin, code).toMatch(new RegExp(`${code}=",\\{"Ref":"${parameter}"\\}`, "u"));
-  // Web task channel C8 (option b): the attention email switch, packed (the web app's host is the sender function's alone).
+  // Web task channel C8 (option b): the attention email switch, packed. Slack account linking: the web app's host is packed too, for the broker's WEB_APP_ORIGIN (wo).
   expect(settingsJoin).toMatch(/ae=",\{"Ref":"CoreAttentionEmail"\}/u);
-  expect(settingsJoin).not.toContain("CoreAttentionEmailHost");
-  removePackedPieces(variables, "AGENTX_SETTINGS", ["aa", "ae", "am", "cd", "cl", "ct", "gw", "lm", "rl", "sy"]);
+  expect(settingsJoin).toMatch(/wo=",\{"Ref":"CoreAttentionEmailHost"\}/u);
+  removePackedPieces(variables, "AGENTX_SETTINGS", ["aa", "ae", "am", "cd", "cl", "ct", "gw", "lm", "rl", "sy", "wo"]);
   delete variables.ROVARA_POLICY_HOOK;
 
   return template;

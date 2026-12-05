@@ -16,7 +16,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient, SendMessageBatchCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { ActorRefSchema, ChannelLinkSchema, OrgIdSchema, orgChannelLinkKey, INDEX_EXPIRY_ATTRIBUTE, isPlanUnreadableBlockReason, rovaraWords, customerErrorWords, operationEndedWords, NUDGE_WINDOW_MS, sameJsonContent, AdminChangePendingRecordSchema, planClaimCount, planSummaryLines, PullRequestResultSchema, SHARE_DELIVERY_WINDOW_MS, adminChangeKey, indexExpiresAt, lastAssistantResponse, sharedTaskKey, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, workflowPublicationRetryable, taskGraphDigest, type PendingChange, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowCanvasLineage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, ActorRefSchema, ChannelLinkSchema, OrgIdSchema, orgChannelLinkKey, isPlanUnreadableBlockReason, rovaraWords, customerErrorWords, operationEndedWords, NUDGE_WINDOW_MS, sameJsonContent, AdminChangePendingRecordSchema, planClaimCount, planSummaryLines, PullRequestResultSchema, SHARE_DELIVERY_WINDOW_MS, adminChangeKey, indexExpiresAt, lastAssistantResponse, sharedTaskKey, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, workflowPublicationRetryable, taskGraphDigest, type PendingChange, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowCanvasLineage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { adminChangeExpiredMessage, adminChangeMessage, adminChangeOutcomeMessage } from "../developer/change-messages.js";
 import { loadWorkflowDocument } from "../developer/plan-artifacts.js";
 import { planCheckSummary } from "../developer/plan-check-summary.js";
@@ -1191,7 +1191,7 @@ async function askerIsOwner(deps: NotifierDependencies, asker: string, teamId: s
     const company = await deps.workspaces.requireCompany(teamId);
     const actor = ActorRefSchema.parse({ channel: "slack", tenant: teamId, userId: asker });
     const row = await deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: orgChannelLinkKey(OrgIdSchema.parse(company), actor), ConsistentRead: true })) as { Item?: Record<string, unknown> };
-    const linked = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row.Item ?? {}).filter(([field]) => !["pk", "sk", "entityType", INDEX_EXPIRY_ATTRIBUTE].includes(field))));
+    const linked = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row.Item ?? {}).filter(([field]) => !["pk", "sk", "entityType"].includes(field))));
     return linked.success && linked.data.developerId === owner;
   } catch { return false; }
 }

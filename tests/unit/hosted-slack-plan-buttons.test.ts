@@ -523,7 +523,7 @@ describe("a signed Slack request through the company interactivity gate", () => 
     const asked = w.calls.length;
     expect((await handler(signed(press(STRANGER, CORE_APPROVE_ACTION)))).statusCode).toBe(200);
     expect(w.calls.length).toBe(asked);
-    expect(notices.at(-1)).toContain("link your account");
+    expect(notices.at(-1)).toContain("link your Slack account to your Rovara account");
     expect(await decisionsOf(w)).toEqual([]);
     expect((await handler(signed(press(OWNER, CORE_APPROVE_ACTION)))).statusCode).toBe(200);
     expect(await decisionsOf(w)).toEqual(["APPROVE"]);
@@ -540,7 +540,7 @@ describe("a signed Slack request through the company interactivity gate", () => 
     expect(await w.snapshot()).toBe(rowsBefore);
     expect(await decisionsOf(w)).toEqual([]);
     expect((await handler(signed(link(STRANGER)))).statusCode).toBe(200);
-    expect(notices.at(-1)).toContain("link your account");
+    expect(notices.at(-1)).toContain("link your Slack account to your Rovara account");
     expect(slackActionClass("rovara_open_task")).toBe("member");
   });
 

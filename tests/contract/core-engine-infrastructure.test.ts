@@ -445,9 +445,10 @@ describe("the attention email (CoreAttentionEmail, default off)", () => {
     expect(Object.keys(variables).filter((name) => /ATTENTION/u.test(name))).toEqual([]);
     const pieces = packedSettings(variables);
     expect(pieces.get("ae")).toStrictEqual({ Ref: "CoreAttentionEmail" });
-    // The web app's host is the sender's alone: the broker never has it.
+    // The web app's host is the sender's, and the broker has it only as the packed WEB_APP_ORIGIN (`wo`, Slack account linking), never as a variable of its own.
     expect([...pieces.keys()].filter((code) => code === "ah")).toEqual([]);
-    expect(JSON.stringify(variables)).not.toContain("CoreAttentionEmailHost");
+    expect(pieces.get("wo")).toStrictEqual({ Ref: "CoreAttentionEmailHost" });
+    expect(Object.keys(variables)).not.toContain("WEB_APP_ORIGIN");
   });
 
   it("refuses on without its own sender or without the web app's host (DEC 254zzz73: no step-up sender to compare with)", () => {
@@ -663,7 +664,8 @@ describe("L1a broker environment derivation", () => {
     // The safety ceiling is taken out and the retired per-task cap put back innermost (Rule D: tests/support/task-safety-cap-template.ts); the live template's new parameter is asserted above.
     const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(structuredClone(legacy.toJSON()))))))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
-    const relayless = () => withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless())));
+    // SLACK-LINK: the packed `wo` (the web app origin the broker reads) is asserted and taken out with the relay (tests/support/web-app-origin-template.ts), so every pin below holds as recorded.
+    const relayless = () => withTaskPeopleInvitationSwitches(withoutWebAppOrigin(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless()))));
     const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));
     expect(beforeFirstGateway.Outputs.ModelRunPriceVersion).toEqual({ Value: "1", Description: "Broker signs task run-price ceilings; deploy gateway before broker before workers" });
     delete beforeFirstGateway.Outputs.ModelRunPriceVersion;
@@ -725,6 +727,7 @@ describe("L1a broker environment derivation", () => {
     // CORE-RUN-STOP-RELAY (G1, 2026-11-25): the same template with the packed `rl=on` on the broker and the dispatcher in has its own pin; Rule D: with exactly that taken out (withoutCoreOutboxStreamRelay) the pin after it (6694babb...) holds.
     // F1 L1a-1 (2026-11-25): that full-template pin is re-pinned for exactly the deletion of the two dead invitation parameters and their two packed broker settings (tu, tv). Rule D: with exactly those put back
     // (withTaskPeopleInvitationSwitches) the pin recorded before holds (the first line below), and with the relay taken out too the pin after it (6694babb...) holds.
+    // SLACK-LINK (re-pin): the next two full pins moved for exactly the packed `wo` on the broker (the web app origin, CoreAttentionEmailHost); the old values were 75ce8900... and 731b733b.... With it taken out (withoutWebAppOrigin) the pin after them holds.
     const withRelay = withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutCanarySession(machineless()))), stuckStoppingInstall())));
     // D1-2 (declared change set, D1-PLAN section 8, rebased onto train 90): every pin below moved for exactly the removal of the three recovery Schedules, the two Scheduler roles and their policies (and, in the named template, the PlanEvidence function, its log group, role and policy); the removed resources were in every older state these pins describe.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was a94e8d0f...
@@ -735,7 +738,7 @@ describe("L1a broker environment derivation", () => {
     // CoreAgentModelChoice default on (re-pin): moved for exactly CoreAgentModelChoice Default off -> on and its Description; the old value was a3b39c44...
     // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was 4afa56a3...
     // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was c2681dcd...
-    expect(digest(withRelay), "legacy with the outbox stream relay setting, without the two deleted invitation switches").toBe("75ce890008552f2f5deb95f547e0c0cef1114848b1878f8abbd2b7512af8eaf6");
+    expect(digest(withRelay), "legacy with the outbox stream relay setting, without the two deleted invitation switches").toBe("b4d6c0b4961019b89c94b0c0be47eecaf4c7ac141cad52891449b2e9e7220b6b");
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was ed6ab230...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was c43af974...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's PROJECT#* ReadProjectCompany query; the old value was 7a176e84...
@@ -744,7 +747,7 @@ describe("L1a broker environment derivation", () => {
     // CoreAgentModelChoice default on (re-pin): moved for exactly CoreAgentModelChoice Default off -> on and its Description; the old value was 077d8b1a...
     // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was 5d3b797d...
     // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was 2c804f8e...
-    expect(digest(withTaskPeopleInvitationSwitches(structuredClone(withRelay))), "legacy with the outbox stream relay setting and the switches put back").toBe("731b733b30b05f6519982b1e141741b3ed1eacbaa01df318a1922d7b1c4ba2fe");
+    expect(digest(withTaskPeopleInvitationSwitches(structuredClone(withRelay))), "legacy with the outbox stream relay setting and the switches put back").toBe("d10b4bed4bea94f3917a390d8f3713b72b30cc9fb8415039b94c3a0e2256f93e");
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 1b1d92bc...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 6234529a...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's PROJECT#* ReadProjectCompany query; the old value was d1e844c7...
@@ -753,7 +756,7 @@ describe("L1a broker environment derivation", () => {
     // CoreAgentModelChoice default on (re-pin): moved for exactly CoreAgentModelChoice Default off -> on and its Description; the old value was 2f951047...
     // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was 0662250b...
     // Slack direct messages (re-pin): moved for exactly SlackIngress's SlackIngressDirectClaims PutItem and DeleteItem on the direct event claim prefix; the old value was 2943e635...
-    expect(digest(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(structuredClone(withRelay)))), "legacy minus only the outbox stream relay setting").toBe("1d580b6c9d6e3fb45bb79b683b323c32b6af1571860d0dc96072e4db9a806c42");
+    expect(digest(withTaskPeopleInvitationSwitches(withoutWebAppOrigin(withoutCoreOutboxStreamRelay(structuredClone(withRelay))))), "legacy minus only the outbox stream relay setting").toBe("1d580b6c9d6e3fb45bb79b683b323c32b6af1571860d0dc96072e4db9a806c42");
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was cf965725...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was dcf73dd5...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's PROJECT#* ReadProjectCompany query; the old value was b448bc71...
@@ -776,6 +779,7 @@ import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitat
 import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-template.js";
 import { withoutEventLog } from "../support/event-log-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
+import { withoutWebAppOrigin } from "../support/web-app-origin-template.js";
 import { withoutEmergencyStop } from "../support/emergency-stop-template.js";
 import { withoutBrokerOperatorSettings } from "../support/broker-operator-settings-template.js";
 

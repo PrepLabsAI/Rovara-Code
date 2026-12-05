@@ -27,7 +27,14 @@ import { confirmPending, inspectPending, listOwnLinks, listPeople, removePerson,
 
 export const SLACK_ME_PATH = "/v1/dev/me/slack-links";
 export const SLACK_PEOPLE_PATH = "/v1/dev/company/slack/people";
-const PENDING = /^\/v1\/dev\/me\/slack-links\/pending\/([^/]+?)(\/confirm)?$/u;
+const PENDING_READ = /^\/v1\/dev\/me\/slack-links\/pending\/([^/]+)$/u;
+const PENDING_CONFIRM = /^\/v1\/dev\/me\/slack-links\/pending\/([^/]+)\/confirm$/u;
+/** The code a pending-code route names, and whether it is the confirmation. */
+function pendingOf(path: string): { token: string; confirming: boolean } | undefined {
+  const confirm = PENDING_CONFIRM.exec(path);
+  const found = confirm ?? PENDING_READ.exec(path);
+  return found === null ? undefined : { token: found[1]!, confirming: confirm !== null };
+}
 const OWN_ONE = /^\/v1\/dev\/me\/slack-links\/([^/]+)\/([^/]+)$/u;
 const PERSON_PATH = /^\/v1\/dev\/company\/slack\/people\/([^/]+)$/u;
 
@@ -43,11 +50,11 @@ const PersonId = z.string().regex(/^[a-f0-9]{64}$/u);
 
 /** Whether this module answers the path (the dispatcher sends it here before anything is read). */
 export function isSlackPersonLinkPath(path: string): boolean {
-  return path === SLACK_ME_PATH || path === SLACK_PEOPLE_PATH || PENDING.test(path) || OWN_ONE.test(path) || PERSON_PATH.test(path);
+  return path === SLACK_ME_PATH || path === SLACK_PEOPLE_PATH || pendingOf(path) !== undefined || OWN_ONE.test(path) || PERSON_PATH.test(path);
 }
 
 /** Whether the path is one of the pending-code routes (their refusals are data, even where the person is in no company or the feature is not wired). */
-export const isPendingPath = (path: string): boolean => PENDING.test(path);
+export const isPendingPath = (path: string): boolean => pendingOf(path) !== undefined;
 
 function body(request: AdaptedHttpRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
@@ -69,8 +76,8 @@ export async function routeSlackPersonLink(ctx: SlackPersonLinkContext | undefin
   // A session that is not a sign-in session (a registered service's own token has none) is never a person acting for themselves.
   if (caller.sessionId === "") throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", SLACK_LINK_WEB_ONLY);
-  const pending = PENDING.exec(url.pathname);
-  if (pending !== null) return ctx === undefined ? { error: "not_set_up" } : pendingRoute(ctx, caller, companyId, pending[1]!, pending[2] !== undefined, request);
+  const pending = pendingOf(url.pathname);
+  if (pending !== undefined) return ctx === undefined ? { error: "not_set_up" } : pendingRoute(ctx, caller, companyId, pending.token, pending.confirming, request);
   if (ctx === undefined) throw agentXError("NOT_FOUND", SLACK_LINK_NOT_SET_UP);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   const member = await liveMembership(ctx, caller, companyId);
@@ -84,17 +91,22 @@ async function pendingRoute(ctx: SlackPersonLinkContext, caller: DeveloperCaller
   if (companyId !== undefined) await liveMembership(ctx, caller, companyId);
   if (!LinkCodeSchema.safeParse(token).success) return { error: companyId === undefined ? "no_company" : "expired_or_used" };
   try {
-    if (!confirming) {
-      const found = await inspectPending(ctx, companyId, caller.developerId, token);
-      return found.ok ? found.view : { error: found.error };
-    }
-    if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "confirming a Slack link takes no body");
-    const done = await confirmPending(ctx, companyId, caller.developerId, token);
-    return done.ok ? { linked: true as const, workspaceName: done.workspaceName, ...(done.slackDisplayName === undefined ? {} : { slackDisplayName: done.slackDisplayName }) } : { error: done.error };
+    return confirming ? await confirmRoute(ctx, companyId, caller, token, request) : await previewRoute(ctx, companyId, caller, token);
   } catch (error) {
     if (error instanceof AgentXError) throw error;
     throw agentXError("RUNTIME_UNAVAILABLE", SLACK_LINK_UNAVAILABLE);
   }
+}
+
+async function previewRoute(ctx: SlackPersonLinkContext, companyId: string | undefined, caller: DeveloperCaller, token: string): Promise<unknown> {
+  const found = await inspectPending(ctx, companyId, caller.developerId, token);
+  return found.ok ? found.view : { error: found.error };
+}
+
+async function confirmRoute(ctx: SlackPersonLinkContext, companyId: string | undefined, caller: DeveloperCaller, token: string, request: AdaptedHttpRequest): Promise<unknown> {
+  if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "confirming a Slack link takes no body");
+  const done = await confirmPending(ctx, companyId, caller.developerId, token);
+  return done.ok ? { linked: true as const, workspaceName: done.workspaceName, ...(done.slackDisplayName === undefined ? {} : { slackDisplayName: done.slackDisplayName }) } : { error: done.error };
 }
 
 async function ownRoute(ctx: SlackPersonLinkContext, member: z.infer<typeof Membership>, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {

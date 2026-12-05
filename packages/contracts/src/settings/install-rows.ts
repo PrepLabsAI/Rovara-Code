@@ -527,8 +527,8 @@ export const INSTALL_ROWS = [
     carriedBy: ["operator-kept"],
     configKey: { key: "coreEngine.learningModel", order: 24, description: "the model the hosted lessons learn with (the reflector and the judges) through the model gateway, on the company's own Anthropic account (not coding tasks, which keep coreEngine.agentModel): an Anthropic model id, such as claude-haiku-5-5; empty (the default, or none) uses claude-haiku-5-5; a company may choose its own in its AI settings, which wins for that company", target: { kind: "stack-parameter" }, validator: { kind: "coreLearningModel" }, defaultValue: "", docs: { order: 24, where: "stack parameter CoreLearningModel on agentx-<env>-control-plane", default: "empty", notes: "empty (or none: the hosted lessons learn with claude-haiku-5-5, Claude Haiku 5.5), or an Anthropic model id this Rovara knows, such as claude-sonnet-5-5 (not a Bedrock `us.anthropic.` id, and not a model other than Claude: lessons learn on the company's own Anthropic account, inside its caps). It is the install default: a company's owners or admins may choose their own learning model in the company's AI settings, which wins for that company. Only the lessons' learning calls use it, never `coreEngine.agentModel`, so lessons learn even while the agent model is a non-Claude model such as zai.glm-5. Needs the gateway set (`coreEngine.modelGatewayUrl` and `coreEngine.agentModel`). Kept across upgrades (named environments only)" } },
   }),
-  // Web task channel C8 (option b): the attention email's web host (CoreAttentionEmailHost) is NOT the broker's: only the sender function has it (the broker writes links on a reserved
-  // placeholder origin, which the sender replaces), so only the switch is packed for the broker.
+  // Web task channel C8 (option b): the attention email's web host (CoreAttentionEmailHost) is the sender function's (the broker writes links on a reserved
+  // placeholder origin, which the sender replaces), so only the switch is packed for the email; the host is also packed for the broker as WEB_APP_ORIGIN (Slack account linking).
   installRow({
     part: "control-plane", parameter: "CoreAttentionEmail",
     type: { kind: "choice", values: ["off", "on"] }, default: "off",
@@ -543,6 +543,8 @@ export const INSTALL_ROWS = [
     type: { kind: "text", max: 56, pattern: "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:[1-9][0-9]{0,4})?)?$" }, default: "",
     words: "The web app's host (no scheme, path or credentials), where the attention email's links point; empty keeps the attention email off",
     class: "operator", declaredIn: "both", kept: 27,
+    // Slack account linking in the app: the broker also reads the host, as its https origin (WEB_APP_ORIGIN), so a Slack link notice and the old browser pages point at the app; empty stays empty.
+    packed: { key: "webAppOrigin", code: "wo", variable: "WEB_APP_ORIGIN", order: 34, httpsOrigin: true },
     carriedBy: ["operator-kept"],
   }),
   installRow({

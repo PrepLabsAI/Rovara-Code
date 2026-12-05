@@ -71,7 +71,7 @@ describe("the People confirmation in the app", () => {
 
   it("only the web app confirms: any other client is refused, and a body is refused", async () => {
     const w = world();
-    await expect(w.call("POST", { ...caller, webApp: undefined } as DeveloperCaller)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(w.call("POST", { developerId: caller.developerId, sessionId: caller.sessionId, amr: "slack", name: "Maya" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(w.call("GET", { ...caller, sessionId: "" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
     await expect(w.call("POST", caller, path, JSON.stringify({ taskId: randomUUID() }))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     expect(w.actions.confirm).not.toHaveBeenCalled();

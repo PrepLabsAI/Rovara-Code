@@ -241,7 +241,7 @@ export async function listPeople(ctx: SlackPersonLinkContext, companyId: string)
   if (workspace === undefined) return [];
   const rows = await queryAll(ctx.wiring.store, { pk: orgScoped(OrgIdSchema.parse(companyId), `CHANNEL_LINK#${SLACK_CHANNEL}/${workspace.teamId}`) });
   const links: ChannelLink[] = rows.flatMap((row) => {
-    const parsed = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row).filter(([field]) => !["pk", "sk", "entityType", "indexExpiresAt"].includes(field))));
+    const parsed = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row).filter(([field]) => !["pk", "sk", "entityType"].includes(field))));
     return parsed.success && parsed.data.actor.channel === SLACK_CHANNEL && parsed.data.actor.tenant === workspace.teamId ? [parsed.data] : [];
   });
   return Promise.all(links.map(async (link, index) => {

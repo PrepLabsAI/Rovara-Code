@@ -43,29 +43,35 @@ function refusal(error: unknown): { error: "not_found" | "changed" | "unavailabl
   return { error: "unavailable" };
 }
 
+/** What GET answers: the pending change in parts and words, or `complete`. */
+async function readRequest(actions: PeopleConfirmActions, caller: DeveloperCaller, named: { taskId: string; requestId: string }, companyName: (() => Promise<string | undefined>) | undefined): Promise<unknown> {
+  const pending = await pendingEffect(actions, caller, named.taskId, named.requestId);
+  if (pending === "complete") return { ...named, status: "complete" as const };
+  const company = await companyName?.().catch(() => undefined);
+  return { ...named, status: "pending" as const, requestedBy: caller.name, change: pending.change, effect: pending.effect, ...(company === undefined ? {} : { companyName: company }), expiresAt: pending.expiresAt };
+}
+
+/** What POST answers: `complete` for a request already done or just confirmed, `pending` while it still waits. */
+async function confirmRequest(actions: PeopleConfirmActions, caller: DeveloperCaller, named: { taskId: string; requestId: string }): Promise<unknown> {
+  if ((await actions.getRequest(caller, named.taskId, named.requestId)).status === "COMMITTED") return { ...named, status: "complete" as const };
+  const result = await actions.confirm(caller, named.taskId, named.requestId);
+  return { ...named, status: result.status === "PENDING" ? "pending" as const : "complete" as const };
+}
+
 export async function routePeopleConfirmApp(actions: PeopleConfirmActions, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL, companyName?: () => Promise<string | undefined>): Promise<unknown> {
   if (caller.sessionId === "") throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", PEOPLE_CONFIRM_WEB_ONLY);
   const found = PATH.exec(url.pathname);
-  const parts = found === null ? null : TOKEN.exec(found[1]!);
   const confirming = request.method === "POST";
   if (found === null || (!confirming && request.method !== "GET")) throw routeNotServed("not found");
+  const parts = TOKEN.exec(found[1]!);
   // A token that is not two UUIDs names nothing: the same answer as a request that is not the caller's.
   if (parts === null) return { error: "not_found" };
-  const taskId = parts[1]!.toLowerCase(), requestId = parts[2]!.toLowerCase();
-  const named = { taskId, requestId };
+  const named = { taskId: parts[1]!.toLowerCase(), requestId: parts[2]!.toLowerCase() };
   try {
-    if (!confirming) {
-      const pending = await pendingEffect(actions, caller, taskId, requestId);
-      if (pending === "complete") return { ...named, status: "complete" as const };
-      const company = await companyName?.().catch(() => undefined);
-      return { ...named, status: "pending" as const, requestedBy: caller.name, change: pending.change, effect: pending.effect, ...(company === undefined ? {} : { companyName: company }), expiresAt: pending.expiresAt };
-    }
+    if (!confirming) return await readRequest(actions, caller, named, companyName);
     if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "confirming a People change takes no body");
-    const receipt = await actions.getRequest(caller, taskId, requestId);
-    if (receipt.status === "COMMITTED") return { ...named, status: "complete" as const };
-    const result = await actions.confirm(caller, taskId, requestId);
-    return { ...named, status: result.status === "PENDING" ? "pending" as const : "complete" as const };
+    return await confirmRequest(actions, caller, named);
   } catch (error) {
     // A malformed body is the caller's mistake (an error); everything the actions refuse with is an answer.
     if ((error as { code?: unknown } | null)?.code === "CONFIG_INVALID" && !NoBody.safeParse(body(request)).success) throw error;
