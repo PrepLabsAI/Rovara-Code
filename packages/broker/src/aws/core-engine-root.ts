@@ -101,7 +101,7 @@ import type { EvalPlanSources } from "../core/proof/eval-plan-delivery.js";
 import { approvalProofKeyOf } from "../core-host/hosted-approvers.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import {
-  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskLimitFigures, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, taskCapOf, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
+  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskLimitFigures, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
@@ -722,17 +722,26 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
 }
 
 /**
+ * The limit a task is held to on a deployed install, with no spend read: the one cap that applies (L2-5 (b): the project's own per-task limit when lower). No caps, a task of another company, or a limit that cannot
+ * be read: throws. A screen that shows the limit alone (the task read's `money`) asks this, so a running task, whose spend cannot be read yet, still shows its limit.
+ */
+export async function hostedTaskLimit(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, settings: HostedAdmissionSettings | undefined, projectTaskCap: ProjectTaskCap | undefined,
+  task: { companyId: string; taskId: string; project: string }): Promise<{ limitUsd: number }> {
+  // The flow's own cap reader (the very value Admission, the per-run stop and the owner's round read), asked alone.
+  return { limitUsd: await hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings, projectTaskCap })(task) };
+}
+
+/**
  * The owner's round's money check (TaskActionsOptions.roundCap) on a deployed install: the task's cap and what it has spent. L2-5 (b): the cap is the one that applies (the project's own
  * per-task limit when lower). No caps, a task of another company, or a limit that cannot be read: throws (the round is refused, never let through).
  */
 export async function hostedRoundCap(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings: HostedAdmissionSettings | undefined, projectTaskCap: ProjectTaskCap | undefined,
   task: { companyId: string; taskId: string; project: string }, readSpend?: (taskId: string) => Promise<number | undefined>): Promise<{ limitUsd: number; spentUsd: number | undefined }> {
-  if (settings === undefined || task.companyId !== companyId) throw new Error("the task cap is unavailable");
-  const store = registry.require("storage");
-  const ledger = createHostedLedger({ store, metering: registry.require("metering"), now });
-  const cap = await taskCapOf({ store, settings, projectTaskCap }, companyId, task.taskId, task.project);
+  const { limitUsd } = await hostedTaskLimit(registry, companyId, settings, projectTaskCap, task);
   // LOST-RUN-ACTUAL-SPEND: with the flow's own spend reader, a round reads the SAME figure the plan Approve does (settled runs, runs still owed their figure refused); without one, the ledger total as before.
-  return { limitUsd: cap.micros / 1_000_000, spentUsd: readSpend !== undefined ? await readSpend(task.taskId) : costUsdOf(await ledger.taskCost(companyId, task.taskId)) };
+  if (readSpend !== undefined) return { limitUsd, spentUsd: await readSpend(task.taskId) };
+  const ledger = createHostedLedger({ store: registry.require("storage"), metering: registry.require("metering"), now });
+  return { limitUsd, spentUsd: costUsdOf(await ledger.taskCost(companyId, task.taskId)) };
 }
 
 /** The most admins one notice names (a company with more is told through its first ones, by the port's sorted list). */
@@ -1272,7 +1281,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           sessionCapSeconds: hostedSessionCapSeconds(),
           scriptTokens: {}, ...(attention === undefined ? {} : { unsubscribeKey: attention.unsubscribeKey }),
           ...(modelChoices.choiceFor(runtime.companyId) === undefined ? {} : { modelChoice: modelChoices.choiceFor(runtime.companyId)! }),
-          taskActions: { roundCap: async (task) => hostedRoundCap(registry, runtime.companyId, now, admissionSettings, projectTaskCap, task, runtime.flow.deps.taskSpendUsd) },
+          taskActions: {
+            roundCap: async (task) => hostedRoundCap(registry, runtime.companyId, now, admissionSettings, projectTaskCap, task, runtime.flow.deps.taskSpendUsd),
+            roundLimit: async (task) => hostedTaskLimit(registry, runtime.companyId, admissionSettings, projectTaskCap, task),
+          },
           // Cloud #188 item 3: a core task's People, readers, events and plan comments, with the old task routes' own rules.
           ...(inputs.taskRules === undefined ? {} : { taskRules: createCoreTaskRuleRoutes(inputs.taskRules, runtime.flow.deps.artifacts) }),
           canReadProject: (personId, project, companyId) => projectGrant(personId, project, companyId),

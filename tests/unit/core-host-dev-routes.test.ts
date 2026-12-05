@@ -1803,3 +1803,178 @@ describe("the company's package tokens on the deployed API", () => {
     for (const request of [call("GET"), save()]) expect((await routes.route(request, { ...owner, scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa" } }))?.statusCode).toBe(403);
   });
 });
+
+// Session speed 1204: a task read does not read what a running task cannot give, and does not wait for reads that do not depend on one another.
+describe("task and session reads (speed 1204)", () => {
+  async function ownedFull() {
+    const { world, app, companyOf, remember } = await world2();
+    const owner = remember(FAKE_COMPANY, "owner", "task-owner");
+    const runtime = await app.runtimeFor(FAKE_COMPANY);
+    const { task } = await runtime.flow.start({ principal: owner.principal, origin: "app", client: "test" }, { requestId: randomUUID(), project: "payments", instructions: "A running full task", workflow: true, workflowPath: "FULL" });
+    return { world, app, companyOf, remember, owner, runtime, task };
+  }
+  type Money = { stop: { taskMaximumMicros: { state: string; value?: number } }; spentMicros: { state: string } };
+  const moneyOfBody = (answer: { body: string } | undefined) => (JSON.parse(answer!.body) as { task: { money?: Money } }).task.money;
+
+  it("a running task shows its limit and reads no spend: roundLimit answers the limit, roundCap (which refuses for a running task) is not asked", async () => {
+    const { app, companyOf, owner, task } = await ownedFull();
+    const refused = Object.assign(new Error("the task's spend could not be read"), { reason: "run_unreported" });
+    const roundCap = vi.fn(async (): Promise<{ limitUsd: number; spentUsd: number | undefined }> => { throw refused; });
+    const roundLimit = vi.fn(async () => ({ limitUsd: 12 }));
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap, roundLimit } }) });
+    const answer = await routes.route(get(`/v1/dev/tasks/${task.taskId}`), owner);
+    expect(answer?.statusCode).toBe(200);
+    const money = moneyOfBody(answer);
+    expect(money?.stop.taskMaximumMicros).toEqual({ state: "available", value: 12_000_000 });
+    expect(roundLimit).toHaveBeenCalledTimes(1);
+    expect(roundCap).not.toHaveBeenCalled();
+  });
+
+  it("an install that wires only roundCap still shows a limit it can read, and none it cannot (as before)", async () => {
+    const { app, companyOf, owner, task } = await ownedFull();
+    const wired = (roundCap: () => Promise<{ limitUsd: number; spentUsd: number | undefined }>) => createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap } }) });
+    expect(moneyOfBody(await wired(async () => ({ limitUsd: 9, spentUsd: 1 })).route(get(`/v1/dev/tasks/${task.taskId}`), owner))?.stop.taskMaximumMicros).toEqual({ state: "available", value: 9_000_000 });
+    expect(moneyOfBody(await wired(async () => { throw new Error("down"); }).route(get(`/v1/dev/tasks/${task.taskId}`), owner))?.stop.taskMaximumMicros.state).toBe("unavailable");
+  });
+
+  /**
+   * Holds the first matching read of `store` until `release` is called, but never longer than a moment: a read that waits for something that can only happen after it is a read that is NOT running beside it,
+   * and `stalled` says so. The wait is only a bound for the failing case; nothing here depends on how fast a read is.
+   */
+  function holdUntil(store: { get: (key: never) => Promise<unknown>; query: (query: never) => Promise<unknown> }, method: "get" | "query", matches: (argument: { pk?: string; sk?: unknown }) => boolean) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const state = { stalled: false, held: false };
+    const original = store[method].bind(store);
+    (store as Record<string, unknown>)[method] = async (argument: never) => {
+      if (!state.held && matches(argument)) {
+        state.held = true;
+        if (await Promise.race([released.then(() => "released"), new Promise((resolve) => setTimeout(() => resolve("timeout"), 400))]) === "timeout") state.stalled = true;
+      }
+      return original(argument);
+    };
+    return { release, state };
+  }
+
+  it("the task read asks for the money while the task's own view is being read, not after it", async () => {
+    const { world, app, companyOf, owner, task } = await ownedFull();
+    const { reportTaskFeatureKey } = await import("@agentx/contracts");
+    const featureKey = reportTaskFeatureKey(FAKE_COMPANY, task.taskId);
+    // The task view's own read of the feature assignment waits until the limit has been asked for.
+    const held = holdUntil(world.store, "get", (key) => key.pk === featureKey.pk && key.sk === featureKey.sk);
+    const roundLimit = vi.fn(async () => { held.release(); return { limitUsd: 12 }; });
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit } }) });
+    const answer = await routes.route(get(`/v1/dev/tasks/${task.taskId}`), owner);
+    expect(answer?.statusCode).toBe(200);
+    expect(held.state.held).toBe(true);
+    expect(held.state.stalled).toBe(false);
+  });
+
+  it("the session read reads the task's own view while it reads who is viewing, not after", async () => {
+    const { world, app, companyOf, owner, task } = await ownedFull();
+    const { reportTaskFeatureKey } = await import("@agentx/contracts");
+    const { createTaskSessionItems, taskSessionId } = await import("../../packages/broker/src/core/sessions/create.js");
+    const sessionId = taskSessionId(task.taskId);
+    await world.store.transact(createTaskSessionItems({ orgId: FAKE_COMPANY, sessionId, taskId: task.taskId, project: task.project, agent: { agentId: "rovara-code", name: "Code", version: 1 }, title: task.title, owner: owner.principal, origin: "app", payer: { kind: "member", developerId: developerIdOf(owner.principal) }, now: task.createdAt }));
+    const featureKey = reportTaskFeatureKey(FAKE_COMPANY, task.taskId);
+    let release!: () => void;
+    const viewed = new Promise<void>((resolve) => { release = resolve; });
+    const seen = { stalled: false, held: false };
+    const readOne = world.store.get.bind(world.store), query = world.store.query.bind(world.store);
+    world.store.get = (async (key: Parameters<typeof readOne>[0]) => { if (key.pk === featureKey.pk && key.sk === featureKey.sk) release(); return readOne(key); });
+    // The presence read (who is viewing) waits until the task's view has begun to be read.
+    world.store.query = (async (input: Parameters<typeof query>[0]) => {
+      const prefix = (input.sk as { prefix?: string } | undefined)?.prefix;
+      if (!seen.held && typeof prefix === "string" && prefix.startsWith("PRESENCE#")) {
+        seen.held = true;
+        if (await Promise.race([viewed.then(() => "viewed"), new Promise((resolve) => setTimeout(() => resolve("timeout"), 400))]) === "timeout") seen.stalled = true;
+      }
+      return query(input);
+    });
+    const members = { companyRole: async () => "owner" as const, projectGrant: () => "contributor" as const };
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, members }) });
+    const answer = await routes.route(get(`/v1/app/sessions/${sessionId}`), owner);
+    expect(answer?.statusCode).toBe(200);
+    expect(seen.held).toBe(true);
+    expect(seen.stalled).toBe(false);
+  });
+
+  it("a read the rule refuses runs none of the parallel reads: no limit asked, no cost, feature or evidence read of the task, and the refusal is the same as a missing task's", async () => {
+    const { world, app, companyOf, remember, owner, task } = await ownedFull();
+    const { reportTaskFeatureKey } = await import("@agentx/contracts");
+    const featureKey = reportTaskFeatureKey(FAKE_COMPANY, task.taskId);
+    const reads: string[] = [];
+    const readOne = world.store.get.bind(world.store), query = world.store.query.bind(world.store);
+    world.store.get = (async (key: Parameters<typeof readOne>[0]) => { reads.push(key.pk); return readOne(key); });
+    world.store.query = (async (input: Parameters<typeof query>[0]) => { reads.push(input.pk); return query(input); });
+    const roundLimit = vi.fn(async () => ({ limitUsd: 12 }));
+    const stranger = remember(OTHER, "owner");
+    const routes = createCoreDevRoutes({ app, companyOf: async () => ({ companyId: OTHER, role: "owner" as const }), wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit } }) });
+    const theirs = await routes.route(get(`/v1/dev/tasks/${task.taskId}`), stranger);
+    const missing = await routes.route(get(`/v1/dev/tasks/${randomUUID()}`), stranger);
+    expect(theirs?.statusCode).toBe(404);
+    expect(theirs).toEqual(missing);
+    expect(roundLimit).not.toHaveBeenCalled();
+    expect(reads.filter((pk) => pk === featureKey.pk || pk.includes(`COST#${task.taskId}`))).toEqual([]);
+    // Control: the same recording sees those reads when the task's owner reads it.
+    const ownerRoutes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit } }) });
+    expect((await ownerRoutes.route(get(`/v1/dev/tasks/${task.taskId}`), owner))?.statusCode).toBe(200);
+    expect(reads.some((pk) => pk === featureKey.pk)).toBe(true);
+    expect(reads.some((pk) => pk.includes(`COST#${task.taskId}`))).toBe(true);
+  });
+
+  it("when two of the task read's parallel reads fail, it answers the earlier one's error (the old one-after-another order), after every read has finished", async () => {
+    const { world, runtime, app, companyOf, owner, task } = await ownedFull();
+    const { reportTaskFeatureKey } = await import("@agentx/contracts");
+    const featureKey = reportTaskFeatureKey(FAKE_COMPANY, task.taskId);
+    const finished = { view: false };
+    const readOne = world.store.get.bind(world.store);
+    // The task's own view (read before the e2e projection, as it used to be) fails LATER than the projection does.
+    world.store.get = (async (key: Parameters<typeof readOne>[0]) => {
+      if (key.pk === featureKey.pk && key.sk === featureKey.sk) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        finished.view = true;
+        throw agentXError("RUNTIME_UNAVAILABLE", "the store is busy");
+      }
+      return readOne(key);
+    });
+    (runtime.flow.deps as { applicationE2E?: unknown }).applicationE2E = { results: { read: async () => { throw agentXError("FORBIDDEN", "the projection refused"); } } };
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit: async () => ({ limitUsd: 12 }) } }) });
+    const answer = await routes.route(get(`/v1/dev/tasks/${task.taskId}`), owner);
+    expect(answer?.statusCode).toBe(503);
+    expect(JSON.parse(answer!.body)).toMatchObject({ error: { code: "RUNTIME_UNAVAILABLE" } });
+    expect(finished.view).toBe(true);
+  });
+
+  it("allInOrder: the first failure in order wins whichever settles first, a later failure is handled (no unhandled rejection), and values keep their order", async () => {
+    const { allInOrder } = await import("../../packages/broker/src/core-host/read-timing.js");
+    const later = (ms: number, outcome: () => unknown) => new Promise((resolve) => setTimeout(resolve, ms)).then(outcome);
+    const first = new Error("first"), second = new Error("second");
+    await expect(allInOrder([later(20, () => { throw first; }), later(0, () => { throw second; })])).rejects.toBe(first);
+    let lateSettled = false;
+    await expect(allInOrder([Promise.reject(first), later(20, () => { lateSettled = true; throw second; })])).rejects.toBe(first);
+    expect(lateSettled).toBe(true);
+    await expect(allInOrder([later(10, () => 1), Promise.resolve("two"), later(0, () => undefined)])).resolves.toEqual([1, "two", undefined]);
+  });
+
+  it("each task and session read writes one timing line of fixed step words and numbers, and no id, title or person", async () => {
+    const { app, companyOf, owner, task } = await ownedFull();
+    const lines: Array<Record<string, unknown>> = [];
+    const routes = createCoreDevRoutes({ app, companyOf, log: (entry) => { lines.push(entry); }, wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit: async () => ({ limitUsd: 12 }) } }) });
+    expect((await routes.route(get(`/v1/dev/tasks/${task.taskId}`), owner))?.statusCode).toBe(200);
+    const timing = lines.filter((line) => line["event"] === "core_host.read_timing");
+    expect(timing).toHaveLength(1);
+    const [line] = timing;
+    expect(line).toMatchObject({ component: "core-host", route: "task", outcome: "ok" });
+    expect(Object.keys(line!["steps"] as object)).toEqual(expect.arrayContaining(["membership", "mount", "decide_read", "task_view", "task_view_of", "money", "standing", "testing", "e2e"]));
+    for (const value of Object.values(line!["steps"] as Record<string, unknown>)) expect(typeof value).toBe("number");
+    const text = JSON.stringify(line);
+    expect(text).not.toContain(task.taskId);
+    expect(text).not.toContain(task.title);
+    expect(text).not.toContain(owner.principal.personId);
+    // A write, and a route that is not a read, are not timed.
+    lines.length = 0;
+    await routes.route(post(`/v1/dev/tasks/${task.taskId}/pull-requests`, { requestId: randomUUID(), title: "x", draft: true }), owner);
+    expect(lines.filter((entry) => entry["event"] === "core_host.read_timing")).toEqual([]);
+  });
+});
