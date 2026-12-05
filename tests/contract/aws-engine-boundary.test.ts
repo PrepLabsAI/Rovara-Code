@@ -172,6 +172,21 @@ describe("reading the stamp", () => {
     expect(await isCoreWorkspace(table(stamped), stampedWorkspace)).toBe(true);
   });
 
+  it("reads any 2xx as a success: a saved message (201) and a started run (202) give their value, and a 204 or an empty body gives none, never 'could not be read'", () => {
+    expect(coreAnswerValue({ statusCode: 201, headers: {}, body: "{\"message\":{\"messageId\":\"m\"}}" })).toEqual({ message: { messageId: "m" } });
+    expect(coreAnswerValue({ statusCode: 202, headers: {}, body: "{\"started\":true}" })).toEqual({ started: true });
+    expect(coreAnswerValue({ statusCode: 204, headers: {}, body: "" })).toBeUndefined();
+    expect(coreAnswerValue({ statusCode: 200, headers: {}, body: "  " })).toBeUndefined();
+    // a 2xx whose body is not JSON is still unreadable, and an error status with no body is too
+    expect(() => coreAnswerValue({ statusCode: 201, headers: {}, body: "<html>" })).toThrow(expect.objectContaining({ code: "RUNTIME_UNAVAILABLE" }));
+    expect(() => coreAnswerValue({ statusCode: 500, headers: {}, body: "" })).toThrow(expect.objectContaining({ code: "RUNTIME_UNAVAILABLE" }));
+    // non-2xx answers keep their mapping, including the statuses next to the success range
+    for (const statusCode of [199, 300, 400, 409, 503]) {
+      expect(() => coreAnswerValue({ statusCode, headers: {}, body: JSON.stringify({ error: { code: "TASK_BUSY", message: "slow down" } }) }), String(statusCode)).toThrow(expect.objectContaining({ code: "TASK_BUSY" }));
+    }
+    expect(() => coreAnswerValue({ statusCode: 401, headers: {}, body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Sign in again." } }) })).toThrow(expect.objectContaining({ code: "AUTH_REQUIRED" }));
+  });
+
   it("reads the core's answer: a value for 200, the closed-list error otherwise, and fixed words for anything it cannot read (never echoed)", () => {
     expect(coreAnswerValue({ statusCode: 200, headers: {}, body: "{\"task\":{\"taskId\":\"t\"}}" })).toEqual({ task: { taskId: "t" } });
     expect(() => coreAnswerValue({ statusCode: 404, headers: {}, body: JSON.stringify({ error: { code: "TASK_NOT_FOUND", message: "task not found" } }) })).toThrow(expect.objectContaining({ code: "TASK_NOT_FOUND" }));
@@ -356,6 +371,26 @@ describe("the proof index on the AWS developer route `GET /v1/dev/tasks/{id}/evi
     expect(workspaceReads()).toEqual([]);
   });
 
+});
+
+describe("the message to Rovara on the AWS developer route `POST /v1/dev/tasks/{id}/messages`", () => {
+  // The core answers a new message 201 and a repeat 200. This drives the real core route through the real boundary (no mocked answer): before the fix the 201 was read as "could not be read" (a 503) although the message was saved.
+  it("a new message the core saves (201) is a success at the developer route, and a repeat of the same request is a success too; the message is saved once", async () => {
+    const { dev, task, routes, principals, coreRead } = await coreWorld({ actions: true });
+    const requestId = randomUUID();
+    const body = { requestId, kind: "steer", text: "Please use port 8080." };
+    // the core route itself answers a new message 201
+    const raw = await routes.route({ method: "POST", path: `/v1/dev/tasks/${task.taskId}/messages`, headers: {}, body: JSON.stringify(body) }, principals.get(MAYA.developerId)!);
+    expect(raw?.statusCode).toBe(201);
+    const first = await dev(MAYA, "POST", `/v1/dev/tasks/${task.taskId}/messages`, { requestId: randomUUID(), kind: "steer", text: "Please also add a test." });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ message: { text: "Please also add a test." } });
+    const again = await dev(MAYA, "POST", `/v1/dev/tasks/${task.taskId}/messages`, body);
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ message: { text: "Please use port 8080." } });
+    const read = JSON.parse((await coreRead())!.body) as { task: { messages: unknown[] } };
+    expect(read.task.messages).toHaveLength(2);
+  });
 });
 
 describe("the owner's answers on the AWS developer route `POST /v1/dev/tasks/{id}/answers` (S3)", () => {
