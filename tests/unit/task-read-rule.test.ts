@@ -309,19 +309,19 @@ describe("the one read rule: what the decision carries", () => {
     expect(await outcomeOf(decideAs(w, member, "spec", { seams: { ...seamsOf(member), peoplePage: undefined as never } }))).toBe("refused");
   });
 
-  it("COMMENTING through the real routes (owner decision 254zzz558): the Slack channel share and the stored share both pass the comment access (the post then stops at this world's missing plan, 409, not at a missing task); a person with no share is refused as a missing task. (The stored share's successful write is tested in tests/contract/core-plan-comments.test.ts.)", async () => {
+  it("COMMENTING through the real routes (hosted doc comments, owner decision 2 of 2026-12-04): a person who only reads (the Slack channel share, the stored share) is told they may not comment, not that the task is missing; a person with no share is refused as a missing task. (The owner's and a People member's writes are tested in tests/contract/core-plan-comments.test.ts.)", async () => {
     const w = await readRuleWorld({ hosted: true });
     const post = async (name: PersonaName) => {
       const persona = personaOf(name);
       const answer = await w.routes.route({ method: "POST", path: `/v1/dev/tasks/${w.taskIdOf(persona)}/comments`, headers: {}, body: JSON.stringify({ requestId: `req-${randomUUID().slice(0, 12)}`, document: "plan", text: "Looks right to me." }) }, w.caller(persona));
       return { status: answer?.statusCode, code: (JSON.parse(answer!.body) as { error?: { code?: string } }).error?.code };
     };
-    expect(await post("channel share member"), "the Slack channel share").toEqual({ status: 409, code: "IDEMPOTENCY_CONFLICT" });
-    expect(await post("shared reader"), "the stored share").toEqual({ status: 409, code: "IDEMPOTENCY_CONFLICT" });
-    expect(await post("admin and shared"), "the stored share, a company admin").toEqual({ status: 409, code: "IDEMPOTENCY_CONFLICT" });
+    expect(await post("channel share member"), "the Slack channel share").toEqual({ status: 403, code: "FORBIDDEN" });
+    expect(await post("shared reader"), "the stored share").toEqual({ status: 403, code: "FORBIDDEN" });
+    expect(await post("admin and shared"), "the stored share, a company admin").toEqual({ status: 403, code: "FORBIDDEN" });
     for (const name of ["stranger", "left the project", "unknown role", "company admin", "project member", "other company"] as const) expect(await post(name), name).toEqual({ status: 404, code: "TASK_NOT_FOUND" });
-    // A People-list viewer READS the comments (the page rule admits them, mode "page") but may not WRITE one: only a decision of mode "shared" (the stored share) turns the People rule's refusal into the commenter role.
-    expect(await post("viewer"), "a People viewer").toEqual({ status: 404, code: "TASK_NOT_FOUND" });
+    // A People-list viewer READS the comments (the page rule admits them, mode "page") but may not WRITE one: told so (403), nothing written.
+    expect(await post("viewer"), "a People viewer").toEqual({ status: 403, code: "FORBIDDEN" });
   });
 
   it("each Slack share cell is its own: one cell withheld refuses that read for the channel share alone (the one-line change of a later answer)", async () => {

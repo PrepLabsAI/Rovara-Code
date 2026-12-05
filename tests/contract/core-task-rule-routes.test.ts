@@ -240,9 +240,12 @@ describe("plan comments and People on a core task (the old routes' own functions
       expect(response).toEqual(await h.missing(who, "POST", "/comments", body));
     }
     expect(h.rows()).toBe(before);
-    // Owner decision 254zzz558 (a write permission): a person the task is shared with ("Can view", the stored share TESS holds) comments; before it, this was refused.
-    expect(await h.dev(TESS, "POST", path, { requestId: "shared", document: "plan", text: "Looks right to me.", replyTo: root.commentId })).toMatchObject({ status: 200, body: { comment: { replyTo: root.commentId, text: "Looks right to me." } } });
-    expect(h.rows()).not.toBe(before);
+    // Hosted doc comments (owner decision 2 of 2026-12-04): posting is the owner's and the People members', the approvals' rule. A person the task is only shared with ("Can view", the stored share TESS holds)
+    // reads the comments but is told they may not post; this supersedes the 254zzz558 permission for the three documents. Nothing is written.
+    const shared = await h.dev(TESS, "POST", path, { requestId: "shared", document: "plan", text: "Looks right to me.", replyTo: root.commentId });
+    expect(shared.status).toBe(403);
+    expect(h.rows()).toBe(before);
+    expect((await h.dev(TESS, "GET", path)).status).toBe(200);
   });
 
   it("the owner lists the plan comments; a member with no part and another company's caller read no such task", async () => {

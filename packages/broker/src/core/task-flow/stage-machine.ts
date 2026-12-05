@@ -56,7 +56,7 @@ import { buildOperation, assertPromptFits, applicationAdmissionFields } from "./
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem, dueDispatchRows, rescheduleRowItem, resolveRowItem } from "./dispatch-rows.js"; import { questionEntriesOf } from "../task-log/entries.js"; import { taskLogItems } from "../task-log/store.js";
 import { dispatchRowKey, taskKey } from "./keys.js"; import { quickSizeOps } from "./quick-size-record.js"; import { fullPlanEstimate, planDocumentOf, planSizeOps } from "./plan-price.js";
-import { commentsForPlanningStep } from "../plan/comments.js";
+import { commentsForPlanningStep } from "../plan/comments.js"; import { plannerAnswersKey } from "../plan/comment-answers.js";
 import { structuredPlanContextOf, structuredPlanDispatch } from "../plan/context.js";
 import { planUnreadablePrompt } from "../plan/process.js";
 import { readTask } from "./reads.js";
@@ -923,6 +923,8 @@ async function handlePlannedOutcome(deps: TaskFlowDeps, task: TaskRecord, workfl
   const estimate = pricing?.estimate;
   const sizeOps = [...await quickSizeOps(deps, task, next, { artifact: outcome.artifact, plan: outcome.cites?.plan }), ...planSizeOps(task, priced)];
   const extra: TransactItem[] = [];
+  // How the planner handled each comment Request changes sent, in the same commit as the version it wrote (a plan that is not stored never leaves an answer behind).
+  if (outcome.commentAnswers !== undefined) extra.push({ kind: "put", item: { ...plannerAnswersKey(task.taskId, outcome.artifact.id), entityType: "PLANNER_ANSWERS", taskId: task.taskId, artifactId: outcome.artifact.id, ...outcome.commentAnswers, at: iso(deps) }, condition: when.absent() });
   if (toCheck) extra.push(dispatchRowItem(deps, task.taskId, next.revision, "CRITIQUE", iso(deps)));
   else if (toCode) extra.push(dispatchRowItem(deps, task.taskId, next.revision, "IMPLEMENT", iso(deps)));
   const committed = await commitWorkflow(deps, task, next, extra, planCommitTaskOps(task, estimate, sizeOps, toCode, pricing?.fromPlan === true));

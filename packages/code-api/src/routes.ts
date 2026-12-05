@@ -17,7 +17,7 @@ import { SLACK_CHANNEL_PICKER_EXAMPLE, SLACK_PROJECT_CHANNEL_EXAMPLE, SlackChann
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
 import { PROJECT_RULES_EXAMPLE, ProjectRulesSaveRequestSchema, ProjectRulesViewSchema } from "./project-rules.js";
-import { TASK_EXISTING_READ_EXAMPLES, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
+import { TASK_EXISTING_READ_EXAMPLES, TaskCommentCreateRequestSchema, TaskCommentResolveRequestSchema, TaskCommentWriteReadSchema, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
 import { TaskListRowStatusSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
 import { TASK_TIMELINE_EXAMPLE, TaskTimelineReadSchema } from "./task-timeline.js";
@@ -199,7 +199,10 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/tasks/{taskId}/answers", requires: "tasks:act" },
   // #644: a comment, or steering the running step (which the route itself keeps to the task's owner).
   { method: "POST", path: "/v1/dev/tasks/{taskId}/messages", requires: "tasks:act" },
-  { method: "POST", path: "/v1/dev/tasks/{taskId}/comments", requires: "tasks:act" },
+  // Hosted doc comments (Code API 1.26): a comment on a criterion or a line of the requirements, design or plan, on any version; and its resolve. Only the owner and the task's People members; plain text up to 2,000 characters. A comment
+  // written while its document waits for approval is sent to Rovara with Request changes; any other is a note for teammates, never sent.
+  { id: "tasks.comments.create", method: "POST", path: "/v1/dev/tasks/{taskId}/comments", requires: "tasks:act", request: TaskCommentCreateRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { requestId: "33333333-3333-4333-8333-333333333333", document: "plan", text: "Put the banner above", anchor: "claim:1.1", version: 1 }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
+  { id: "tasks.comments.resolve", method: "POST", path: "/v1/dev/tasks/{taskId}/comments/{commentId}/resolve", requires: "tasks:act", request: TaskCommentResolveRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { resolved: true }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
   // Tasks: share (spec 067 readers, and the Slack share).
   { method: "POST", path: "/v1/dev/tasks/{taskId}/share", requires: "tasks:share" },
   { method: "GET", path: "/v1/dev/tasks/{taskId}/readers", requires: "tasks:share" },

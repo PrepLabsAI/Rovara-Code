@@ -35,8 +35,9 @@ describe("the one route table", () => {
     // SETUP-AGENT-REMOVAL: one developer row (PUT .../setup-status/eval-none) and nineteen app rows (the old setup agent: start, view, stop, confirm, discard, decide, updates x3, limits x2, the setup-check rows x3 and the eval card, approve, wrapper, decide and health rows) are deleted, and one app row is added: POST .../ci-eval-check/approve, after the eval check's PUT (203/121 became 202/103 on top of the batch's rows). The address list's two rows stay: GET .../setup-agent/journal and POST .../setup-agent/host-decide (NETWORK-B Allow, live on prod)..
     // What Rovara may do: two app rows for the company's maximum autonomy, GET and PUT /v1/app/org/agent-guardrails, before the package registries' rows (104 became 106). Only their scope: no schema, no version bump.
     // PER-REPO-RULES: two app rows (GET and PUT /v1/app/projects/{project}/rules), after the Slack channel rows (106 became 108).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 108]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("75486f79d599e61c2d84cf88ef55d90a4692208c86713cd5857bb8e2388ebfcf");
+    // DOC-COMMENTS (Code API 1.26): one developer row for resolving a comment, POST /v1/dev/tasks/{taskId}/comments/{commentId}/resolve, after the comment POST row (202 became 203). The two comment writes now name themselves and carry schemas.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([203, 108]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("d8e977e06d7c2e20316dd2528e0375687a0346297d6026cdcf05846d9c102a59");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("711356ec947dc809c888dcc3e42fd64b60a8068669be9934773a881e54d775bb");
   });
 
@@ -52,7 +53,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline", "tasks.comments.create", "tasks.comments.resolve",
       "slack.channels.list", "slack.channel.read",
       "project.rules.read", "project.rules.save",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",

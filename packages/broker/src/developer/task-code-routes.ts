@@ -12,8 +12,8 @@ import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dyn
 import { z } from "zod";
 import {
   AppNoteSchema, COMMENT_RATE, CommentTargetSchema, INDEX_EXPIRY_ATTRIBUTE, PAGE_API_BODY_MAX_BYTES, WORKFLOW_THREAD_NOTES_MAX,
-  AgentXError, agentXError, cleanCommentText, redactText,
-  type AppNote, type CommentDocument, type CommentTarget, type TaskComment,
+  AgentXError, PlannerAnswersRecordSchema, agentXError, cleanCommentText, redactText,
+  type AppNote, type CommentDocument, type CommentHandledOutcome, type CommentTarget, type PlannerAnswersRecord, type TaskComment,
 } from "@agentx/contracts";
 import type { DeveloperCaller } from "../aws/developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "../aws/developer-tasks.js";
@@ -22,8 +22,8 @@ import { plainName } from "./plain-name.js";
 import { NOTE_KEEP_SECONDS, NOTE_SK_PREFIX, noteKey } from "../core/sessions/notes.js";
 import type { TaskReadDecision } from "../core/task-flow/read-rule.js";
 import { rowCompany, rowInCompany } from "./company-rows.js";
-import { createTaskComment, currentStepDocument, listTaskComments, pageRefusal, takeRate, type PageActor } from "./page-comments.js";
-import { resolveCoreTaskAccess, resolveTaskAccess, sharedCommenterAccess, taskOpen, type TaskAccess } from "./task-access.js";
+import { createTaskComment, currentStepDocument, listTaskComments, pageRefusal, resolveTaskComment, takeRate, withoutKeys, type PageActor } from "./page-comments.js";
+import { resolveCoreTaskAccess, resolveTaskAccess, taskOpen, type TaskAccess } from "./task-access.js";
 import { taskAccessFence, } from "./task-people.js";
 import { taskKey } from "./task-records.js";
 
@@ -33,7 +33,10 @@ export interface TaskMessageView { messageId: string; kind: "comment" | "steer";
 export interface TaskMessagesResponse { messages: TaskMessageView[]; next?: string }
 export interface TaskMessageSendResponse { message: TaskMessageView }
 export interface TaskDiffResponse { repository: string; number: number; page: number; files: Array<{ path: string; additions: number; deletions: number; patch: string }>; more: boolean }
-export interface PlanCommentView { commentId: string; document: CommentDocument; author: { developerId: string; name: string }; text: string; at: string; rev: number; resolved: boolean; anchor?: string; replyTo?: string }
+/** How Rovara handled a comment in the version it wrote next: `changed`, `not_changed` (with its reason) or `not_answered` (it did not say). `version` is the version written in answer. */
+export interface PlanCommentHandled { outcome: CommentHandledOutcome; reason: string; version: number }
+/** `version`, `kind` (`review`: sent to Rovara with Request changes; `note`: for teammates, never sent) and `handled` are optional additions of the hosted doc comments. `resolved`: a person resolved it, it was sent with a decision, or Rovara handled it. */
+export interface PlanCommentView { commentId: string; document: CommentDocument; author: { developerId: string; name: string }; text: string; at: string; rev: number; resolved: boolean; anchor?: string; replyTo?: string; version?: number; kind?: "review" | "note"; handled?: PlanCommentHandled }
 export interface PlanCommentsResponse { comments: PlanCommentView[] }
 export interface PlanCommentCreateResponse { comment: PlanCommentView }
 
@@ -81,7 +84,10 @@ const SendMessageSchema = z.object({
 }).strict();
 const CreateCommentSchema = z.object({
   requestId: RequestIdSchema, document: z.enum(["requirements", "design", "plan"]), text: z.string().max(PAGE_API_BODY_MAX_BYTES), anchor: AnchorSchema.optional(), replyTo: z.string().uuid().optional(),
+  /** The version the comment is on (default: the document's latest). */
+  version: z.number().int().positive().max(1_000).optional(),
 }).strict();
+const ResolveCommentSchema = z.object({ requestId: RequestIdSchema.optional(), resolved: z.boolean().optional() }).strict();
 
 function parseInput<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
   const parsed = schema.safeParse(value);
@@ -109,51 +115,110 @@ function shownName(name: string): string {
   return plainName(name) ?? "A teammate";
 }
 
-function planCommentView(comment: TaskComment): PlanCommentView {
-  // `resolved`: the comment was sent with a decision, so the planner has handled it and it can no longer change.
+function planCommentView(comment: TaskComment, handled?: PlanCommentHandled): PlanCommentView {
+  // `resolved`: the comment was sent with a decision (so it can no longer change), a person resolved it, or Rovara handled it in a later version.
   const anchor = anchorOfTarget(comment.target);
   return {
-    commentId: comment.commentId, document: comment.document, author: authorOf(comment), text: redactText(comment.text), at: comment.createdAt, rev: comment.rev, resolved: comment.lockedBy !== undefined,
+    commentId: comment.commentId, document: comment.document, author: authorOf(comment), text: redactText(comment.text), at: comment.createdAt, rev: comment.rev,
+    resolved: comment.lockedBy !== undefined || comment.resolution !== undefined || handled !== undefined,
     ...(anchor === undefined ? {} : { anchor }), ...(comment.parentId === undefined ? {} : { replyTo: comment.parentId }),
+    version: comment.version, ...(comment.kind === undefined ? {} : { kind: comment.kind }), ...(handled === undefined ? {} : { handled }),
   };
+}
+
+/** How Rovara handled each comment, from the records its versions keep (`PLANREPLIES#<artifactId>`): the newest answer for a comment stands. A record that does not read is left out. */
+async function handledOf(deps: RouteDeps, taskId: string): Promise<Map<string, PlanCommentHandled>> {
+  const records: PlannerAnswersRecord[] = [];
+  let start: Record<string, unknown> | undefined;
+  do {
+    const response = await deps.documentClient.send(new QueryCommand({
+      TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)", ConsistentRead: true,
+      ExpressionAttributeValues: { ":pk": `DEVTASK#${taskId}`, ":prefix": "PLANREPLIES#" }, ...(start === undefined ? {} : { ExclusiveStartKey: start }),
+    })) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
+    for (const item of response.Items ?? []) {
+      const parsed = PlannerAnswersRecordSchema.safeParse(withoutKeys(item));
+      if (parsed.success && parsed.data.taskId === taskId) records.push(parsed.data);
+    }
+    start = response.LastEvaluatedKey;
+  } while (start !== undefined && records.length < 300);
+  const handled = new Map<string, PlanCommentHandled>();
+  for (const record of records.sort((left, right) => left.at.localeCompare(right.at))) {
+    for (const answer of record.answered) handled.set(answer.commentId, { outcome: answer.outcome, reason: redactText(answer.reason), version: record.version });
+  }
+  return handled;
 }
 
 const liveComments = (comments: readonly TaskComment[]): TaskComment[] => comments.filter((comment) => comment.deletedAt === undefined);
 
+/** `?document=` and `?version=` narrow a list to one document and one version of it; anything else is refused in words. */
+function commentFilter(url: URL | undefined): { document?: CommentDocument; version?: number } {
+  if (url === undefined) return {};
+  const document = url.searchParams.get("document"), version = url.searchParams.get("version");
+  if (document !== null && document !== "requirements" && document !== "design" && document !== "plan") throw agentXError("CONFIG_INVALID", "document must be requirements, design or plan");
+  if (version !== null && !/^[1-9][0-9]{0,3}$/u.test(version)) throw agentXError("CONFIG_INVALID", "version must be a whole number from 1");
+  return { ...(document === null ? {} : { document }), ...(version === null ? {} : { version: Number(version) }) };
+}
+
+async function commentViews(deps: RouteDeps, taskId: string, url?: URL): Promise<PlanCommentView[]> {
+  const filter = commentFilter(url);
+  const handled = await handledOf(deps, taskId);
+  return liveComments(await listTaskComments(deps, taskId))
+    .filter((comment) => (filter.document === undefined || comment.document === filter.document) && (filter.version === undefined || comment.version === filter.version))
+    .map((comment) => planCommentView(comment, handled.get(comment.commentId)));
+}
+
 /** `GET /v1/dev/tasks/{id}/comments`: the task's plan comments, oldest first (a task holds at most 300). */
-export async function listPlanComments(deps: RouteDeps, caller: DeveloperCaller, taskId: string): Promise<PlanCommentsResponse> {
+export async function listPlanComments(deps: RouteDeps, caller: DeveloperCaller, taskId: string, url?: URL): Promise<PlanCommentsResponse> {
   const { task } = await accessFor(deps, caller, taskId, "read");
-  return { comments: liveComments(await listTaskComments(deps, task.taskId)).map(planCommentView) };
+  return { comments: await commentViews(deps, task.taskId, url) };
 }
 
 /**
  * Core task web routes (Cloud #188 item 3): `GET /v1/dev/tasks/{id}/comments` for a task the CORE owns, for a person the one read rule admitted (read "comments", whose seam is the task routes' own `read` access, through
  * `resolveCoreTaskAccess`): the same answer as before. The decision is the argument, so it cannot be called without having asked the rule.
  */
-export async function listCorePlanComments(deps: RouteDeps, decision: TaskReadDecision): Promise<PlanCommentsResponse> {
+export async function listCorePlanComments(deps: RouteDeps, decision: TaskReadDecision, url?: URL): Promise<PlanCommentsResponse> {
   if (!rowInCompany(decision.task, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
-  return { comments: liveComments(await listTaskComments(deps, decision.task.taskId)).map(planCommentView) };
-}
-
-/** The existing comment POST for a task already read by the core in the caller's company. */
-export async function createCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], value: unknown, sharedWith?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
-  if (!rowInCompany(task as unknown as Record<string, unknown>, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
-  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, sharedWith), caller };
-  const input = parseInput(CreateCommentSchema, value, "comment");
-  const comment = await postComment(deps, actor, { requestId: input.requestId, document: input.document, text: input.text, ...(input.anchor === undefined ? {} : { anchor: input.anchor }), ...(input.replyTo === undefined ? {} : { parentId: input.replyTo }) });
-  return { comment: planCommentView(comment) };
+  return { comments: await commentViews(deps, decision.task.taskId, url) };
 }
 
 /**
- * Who may comment: the People rule first (a listed person, or the Slack channel share as the implicit commenter). Only when it says "no such task" is the stored share asked (`sharedWith`: the one read rule's decision for this
- * person is `shared`, owner decision 254zzz558: a person the task is shared with can comment); a person with no share keeps the People rule's own refusal, word for word.
+ * The comment POST for a task already read by the core in the caller's company (hosted doc comments). A comment goes on any version of the requirements, design or plan the task has (`version`, default the latest): written
+ * while its document waits for approval it is sent to Rovara with Request changes (kind `review`); written at any other time it is a note for teammates (kind `note`), stored and listed but never sent.
  */
-async function commentAccessOf(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], sharedWith: (() => Promise<boolean>) | undefined): Promise<TaskAccess> {
+export async function createCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], value: unknown, canRead?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
+  if (!rowInCompany(task as unknown as Record<string, unknown>, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
+  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, canRead), caller };
+  const input = parseInput(CreateCommentSchema, value, "comment");
+  const comment = await postComment(deps, actor, {
+    requestId: input.requestId, document: input.document, text: input.text, notes: true, ...(input.version === undefined ? {} : { version: input.version }),
+    ...(input.anchor === undefined ? {} : { anchor: input.anchor }), ...(input.replyTo === undefined ? {} : { parentId: input.replyTo }),
+  });
+  return { comment: planCommentView(comment) };
+}
+
+/** `POST /v1/dev/tasks/{id}/comments/{commentId}/resolve`: a person on the task marks a comment resolved (or `resolved: false`: open again). A resolved comment is not sent to Rovara. */
+export async function resolveCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], commentId: string, value: unknown, canRead?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
+  if (!rowInCompany(task as unknown as Record<string, unknown>, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
+  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, canRead), caller };
+  if (!z.string().uuid().safeParse(commentId).success) throw pageRefusal("not_here");
+  const input = parseInput(ResolveCommentSchema, value ?? {}, "resolve");
+  const comment = await resolveTaskComment(deps, actor, { commentId, resolved: input.resolved ?? true });
+  return { comment: planCommentView(comment, (await handledOf(deps, task.taskId)).get(comment.commentId)) };
+}
+
+/**
+ * Who may post or resolve: the owner and the task's People members (a listed person who may comment), judged by the People rule, which fences on the People revision, like an approval. A person who is not listed has no access
+ * even when they may read the task (a stored share, the Slack channel share): they are told they can read it and not comment, and nothing is written. `canRead` says whether the one read rule admits them; without it the People rule's own refusal stands.
+ */
+async function commentAccessOf(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], canRead: (() => Promise<boolean>) | undefined): Promise<TaskAccess> {
   try {
-    return await resolveCoreTaskAccess(deps, caller, task, "comment");
+    const access = await resolveCoreTaskAccess(deps, caller, task, "comment");
+    if (access.viaChannelShare === true) throw pageRefusal("not_allowed");
+    return access;
   } catch (error) {
-    if (sharedWith === undefined || !(error instanceof AgentXError) || error.code !== "TASK_NOT_FOUND" || !(await sharedWith())) throw error;
-    return await sharedCommenterAccess(deps, task);
+    if (canRead !== undefined && error instanceof AgentXError && error.code === "TASK_NOT_FOUND" && await canRead()) throw pageRefusal("not_allowed");
+    throw error;
   }
 }
 
@@ -161,11 +226,12 @@ function latestVersionOf(task: TaskAccess["task"], document: CommentDocument): n
   return (task.workflow?.artifacts ?? []).filter((artifact) => artifact.type === document).reduce((latest, artifact) => Math.max(latest, artifact.version), 0);
 }
 
-async function postComment(deps: RouteDeps, actor: PageActor, input: { requestId: string; document: CommentDocument; text: string; anchor?: string; parentId?: string }): Promise<TaskComment> {
+async function postComment(deps: RouteDeps, actor: PageActor, input: { requestId: string; document: CommentDocument; text: string; anchor?: string; parentId?: string; version?: number; notes?: boolean }): Promise<TaskComment> {
   const target = input.parentId === undefined ? targetOfAnchor(input.anchor) : { kind: "document" as const };
-  const version = latestVersionOf(actor.task, input.document);
+  const latest = latestVersionOf(actor.task, input.document);
   const { comment } = await createTaskComment(deps, actor, {
-    requestId: input.requestId, document: input.document, version: version === 0 ? 1 : version, target, ...(input.parentId === undefined ? {} : { parentId: input.parentId }), text: input.text, ask: false,
+    requestId: input.requestId, document: input.document, version: input.version ?? (latest === 0 ? 1 : latest), target, ...(input.parentId === undefined ? {} : { parentId: input.parentId }), text: input.text, ask: false,
+    ...(input.notes === true ? { notes: true } : {}),
   });
   return comment;
 }
