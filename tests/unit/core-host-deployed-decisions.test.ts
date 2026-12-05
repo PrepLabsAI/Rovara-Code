@@ -1187,6 +1187,23 @@ describe("the deployed decision cards: a listing of many tasks", () => {
     expect(stats.maxInFlight).toBeLessThanOrEqual(8);
   });
 
+  it("asks a task that can give no card for nothing but its own record (read count, 30 tasks, 1 waiting, a People list on a closed one)", async () => {
+    const t = await setup({ people: true });
+    const waiting = await crowd(t, "dev-a", 30, 1000);
+    expect(waiting).toHaveLength(1);
+    const closed = (await t.world.store.query({ pk: taskIndexKey("dev-a", "", "").pk, limit: 100 })).items.map((row) => row["taskId"] as string).find((id) => id !== waiting[0])!;
+    await t.seedPeople(closed, [["dev-a", "owner"]]);
+    t.check.mockClear();
+    const realGet = t.world.store.get.bind(t.world.store);
+    const reads = { task: 0, people: 0 };
+    vi.spyOn(t.world.store, "get").mockImplementation(async (key) => { if (key.sk === "META") reads.task += 1; if (key.sk === "PEOPLE") reads.people += 1; return realGet(key); });
+    expect(await listed(t)).toEqual(waiting);
+    // Each of the 30 tasks is read once; only the one waiting task asks the owner rule (its own record and People list again). Before this change all 30 did: 30 more task reads, 30 more People reads and the live proof of every listed person.
+    expect(reads.task).toBeLessThanOrEqual(30 + 2);
+    expect(reads.people).toBeLessThanOrEqual(4);
+    expect(t.check).not.toHaveBeenCalled();
+  });
+
   it("keeps the order the tasks are listed in, however long each one takes to read", async () => {
     // The tasks listed first read slowest, so a listing that kept the order of whichever finished first would put them last.
     const delay = new Map<string, number>();
