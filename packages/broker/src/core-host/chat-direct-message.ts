@@ -82,19 +82,22 @@ export async function addChatDirectMessage(deps: ChatThreadInputDeps, deployed: 
   if (flow.companyId !== companyId) return notAllowed;
   const caller: TaskCaller = { principal: deployed.principal, ...(deployed.client === undefined ? {} : { client: deployed.client }) };
   const own = await ownTasks(flow, caller);
-  if (input.inThread) {
-    // A reply in the thread of a task's card Rovara sent in this direct message: the task that remembers this very thread.
-    for (const task of own) {
-      const remembered = await readTaskThread(flow.store, companyId, typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
-      const here = remembered?.conversation;
-      if (here !== undefined && here.channel === input.conversation.channel && here.tenant === input.conversation.tenant && here.space === input.conversation.space && here.thread === input.conversation.thread) {
-        // Every message in a direct message with Rovara is meant for Rovara (it answers the card's questions, as a mention in a channel does).
-        return { outcome: "task", result: await addChatThreadInput(deps, deployed, { taskId: task.taskId, conversation: input.conversation, actor: input.actor, messageId: input.messageId, text: input.text, mention: true, smallTalk: false }) };
-      }
-    }
-    return { outcome: "words", words: await whichWords(flow, caller, own) };
-  }
+  if (input.inThread) return await inThread(deps, deployed, flow, caller, own, input);
   return await atTop(flow, deployed, caller, own.filter(isRunning), input);
+}
+
+/** A reply in the thread of a task's card Rovara sent in this direct message: the task that remembers this very thread, else words asking which task. */
+async function inThread(deps: ChatThreadInputDeps, deployed: DeployedCaller, flow: TaskFlowDeps, caller: TaskCaller, own: readonly TaskRecord[], input: ChatDirectMessage): Promise<ChatDirectMessageResult> {
+  const { companyId } = deployed.principal;
+  for (const task of own) {
+    const remembered = await readTaskThread(flow.store, companyId, typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+    const here = remembered?.conversation;
+    if (here !== undefined && here.channel === input.conversation.channel && here.tenant === input.conversation.tenant && here.space === input.conversation.space && here.thread === input.conversation.thread) {
+      // Every message in a direct message with Rovara is meant for Rovara (it answers the card's questions, as a mention in a channel does).
+      return { outcome: "task", result: await addChatThreadInput(deps, deployed, { taskId: task.taskId, conversation: input.conversation, actor: input.actor, messageId: input.messageId, text: input.text, mention: true, smallTalk: false }) };
+    }
+  }
+  return { outcome: "words", words: await whichWords(flow, caller, own) };
 }
 
 /** The running tasks this person may message (the owner rule, read live), in the order given: only these are ever named in words. */

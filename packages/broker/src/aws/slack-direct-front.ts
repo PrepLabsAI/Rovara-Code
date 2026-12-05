@@ -60,16 +60,17 @@ export function isOwnSlackMessage(payload: Record<string, unknown>, event: Recor
 const DM_CHANNEL = /^D[A-Z0-9]{2,31}$/u;
 const EVENT_ID = /^[A-Za-z0-9._-]{1,128}$/u;
 
-/** `undefined`: not a direct message event (the caller reads it as any other event). A `reason`: a direct message that is not read. */
-export function parseDirectMessage(payload: Record<string, unknown>): SlackDirectMessage | { reason: string } | undefined {
-  const event = asRecord(payload.event);
-  const channel = typeof event.channel === "string" ? event.channel : "";
-  if (event.type !== "message" || !(event.channel_type === "im" || DM_CHANNEL.test(channel))) return undefined;
-  // A plain message from a person only: an edit, a deletion, a file post, a bot post and every other subtype carries a subtype.
-  if (event.subtype !== undefined) return { reason: "bot_or_edited_message" };
-  if (isOwnSlackMessage(payload, event)) return { reason: "own_message" };
+/** Why a direct message event is not a person typing (undefined when it is): a subtype (an edit, a deletion, a file post, a bot post and every other subtype), Rovara's own message, or any post made through an app. */
+function notAPersonTyping(payload: Record<string, unknown>, event: Record<string, unknown>): string | undefined {
+  if (event.subtype !== undefined) return "bot_or_edited_message";
+  if (isOwnSlackMessage(payload, event)) return "own_message";
   // Any app field, even null, is a post made through an app, never a person typing here.
-  if ("bot_id" in event || "app_id" in event || "bot_profile" in event) return { reason: "bot_message" };
+  if ("bot_id" in event || "app_id" in event || "bot_profile" in event) return "bot_message";
+  return undefined;
+}
+
+/** The ids a direct message event must carry, checked (the speaker is no Slackbot, the channel is a direct message, the speaker is of this workspace), or the reason it is not read. */
+function directIdentifiers(payload: Record<string, unknown>, event: Record<string, unknown>, channel: string): { teamId: string; userId: string; messageTs: string; threadTs?: string; userTeam?: string } | { reason: string } {
   const teamId = SlackTeamIdSchema.safeParse(payload.team_id);
   const userId = SlackUserIdSchema.safeParse(event.user);
   const messageTs = SlackMessageTimestampSchema.safeParse(event.ts);
@@ -79,11 +80,24 @@ export function parseDirectMessage(payload: Record<string, unknown>): SlackDirec
   if (!DM_CHANNEL.test(channel)) return { reason: "not_a_direct_message" };
   const userTeam = event.user_team ?? event.team;
   if (userTeam !== undefined && userTeam !== teamId.data) return { reason: "external_organization_user" };
+  return { teamId: teamId.data, userId: userId.data, messageTs: messageTs.data, ...(threadTs?.success === true ? { threadTs: threadTs.data } : {}), ...(typeof userTeam === "string" ? { userTeam } : {}) };
+}
+
+/** `undefined`: not a direct message event (the caller reads it as any other event). A `reason`: a direct message that is not read. */
+export function parseDirectMessage(payload: Record<string, unknown>): SlackDirectMessage | { reason: string } | undefined {
+  const event = asRecord(payload.event);
+  const channel = typeof event.channel === "string" ? event.channel : "";
+  if (event.type !== "message" || !(event.channel_type === "im" || DM_CHANNEL.test(channel))) return undefined;
+  const notPerson = notAPersonTyping(payload, event);
+  if (notPerson !== undefined) return { reason: notPerson };
+  const ids = directIdentifiers(payload, event, channel);
+  if ("reason" in ids) return ids;
+  const { teamId, userId, messageTs, threadTs, userTeam } = ids;
   if (typeof payload.event_id !== "string" || !EVENT_ID.test(payload.event_id) || typeof event.text !== "string") return { reason: "malformed_event" };
   if (event.text.trim() === "") return { reason: "empty_message" };
   return {
-    eventId: payload.event_id, teamId: teamId.data, channelId: channel, userId: userId.data, messageTs: messageTs.data, text: event.text,
-    ...(threadTs?.success === true ? { threadTs: threadTs.data } : {}),
+    eventId: payload.event_id, teamId, channelId: channel, userId, messageTs, text: event.text,
+    ...(threadTs === undefined ? {} : { threadTs }),
     ...(typeof userTeam === "string" ? { userTeamId: userTeam } : {}),
   };
 }
