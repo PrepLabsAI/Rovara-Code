@@ -9,7 +9,7 @@ import { SessionStore } from "../sessions/store.js";
 import { isListReadBudget, readRowsInOrder } from "../ordered-reads.js";
 import { attentionKindOf, oneLine } from "./attention.js";
 import { inboxIdOf, inboxKey, inboxPartition, isInboxKind, parseInboxId, type InboxKind } from "./inbox-rows.js";
-import { hiddenView, hideHolding, readHides, type InboxHide } from "./inbox-hide.js";
+import { hiddenView, hideOptionsOf, holdingHides, readHides, type HideOptions, type InboxHide } from "./inbox-hide.js";
 
 export const INBOX_PAGE_DEFAULT = 20;
 export const INBOX_PAGE_MAX = 50;
@@ -36,10 +36,10 @@ export interface InboxItem {
   /** When the change happened (an ISO time). */
   at: string;
   read: boolean;
-  /** Set when the person hid this item (a dismiss, or a snooze that has not run out): what they chose, until when (a snooze), and since when. Only on the hidden list, and on a limit stop (see `stillBlocking`). */
+  /** Set when the person hid this item (a dismiss, or a snooze that has not run out): what they chose, until when (a snooze), and since when. Only on the hidden list. */
   hidden?: { mode: "dismiss" | "snooze"; until?: string; since: string };
-  /** Set on a hidden item that is a spending-limit stop: hiding it never takes it out of the list or the count, because the task cannot spend until someone acts on it. */
-  stillBlocking?: true;
+  /** Which hides this item allows (`POST /v1/app/inbox/hide`): a limit stop neither, an item waiting on the person snooze only, any other both. Optional (Code API 1.28); the client shows only these. */
+  hideOptions?: HideOptions;
 }
 export interface InboxPage {
   items: InboxItem[];
@@ -114,7 +114,7 @@ async function checked(deps: InboxDeps, sessions: SessionStore, who: InboxPerson
   const kind = attentionKindOf(session.summary);
   if (kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return undefined;
   return {
-    id: inboxIdOf(row), sessionId: row.sessionId, kind, at: row.at, read: row.read, link: deps.link(row.sessionId),
+    id: inboxIdOf(row), sessionId: row.sessionId, kind, at: row.at, read: row.read, link: deps.link(row.sessionId), hideOptions: { ...hideOptionsOf(kind) },
     title: oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task",
     status: oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200),
   };
@@ -127,14 +127,14 @@ export async function inboxItemOf(deps: InboxDeps, who: InboxPerson, id: { sessi
   return row === undefined || row.atMs !== id.atMs ? undefined : checked(deps, new SessionStore(deps.store), who, row);
 }
 
-/** The rows the view shows: the default view leaves out what the person hid (a limit stop stays, flagged); the hidden view holds only what they hid. */
-function rowsFor(all: readonly Row[], hides: ReadonlyMap<string, InboxHide>, view: "inbox" | "hidden"): Row[] {
-  return all.filter((row) => (hideHolding(hides, row) !== undefined) === (view === "hidden") || (view === "inbox" && row.kind === "paused"));
+/** The rows the view shows: the default view leaves out what the person hid (a limit stop never is: no hide of one holds); the hidden view holds only what they hid. */
+function rowsFor(all: readonly Row[], holding: ReadonlyMap<string, InboxHide>, view: "inbox" | "hidden"): Row[] {
+  return all.filter((row) => holding.has(`${row.sessionId}#${row.kind}`) === (view === "hidden"));
 }
 
-/** The item with what the person hid told on it (the hidden list, and a limit stop in the default list). */
+/** The item with what the person hid told on it (the hidden list). */
 function withHide(item: InboxItem, hide: InboxHide | undefined): InboxItem {
-  return hide === undefined ? item : { ...item, hidden: hiddenView(hide), ...(item.kind === "paused" ? { stillBlocking: true as const } : {}) };
+  return hide === undefined ? item : { ...item, hidden: hiddenView(hide) };
 }
 
 /**
@@ -146,8 +146,9 @@ export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limi
   if (!Number.isInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX) throw agentXError("CONFIG_INVALID", INBOX_BAD_LIMIT);
   const after = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
   const view = input.view ?? "inbox";
-  const hides = await readHides(deps.store, who, deps.now());
-  const all = rowsFor(await rowsOf(deps, who), hides, view);
+  const rows = await rowsOf(deps, who);
+  const holding = holdingHides(await readHides(deps.store, who, deps.now()), rows);
+  const all = rowsFor(rows, holding, view);
   let index = after === undefined ? 0 : all.findIndex((row) => NEWER_FIRST(row, after) > 0);
   if (index < 0) index = all.length;
   const sessions = new SessionStore(deps.store);
@@ -172,7 +173,7 @@ export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limi
       index += 1;
       examined += 1;
       last = row;
-      if (outcome.value !== undefined) found.push({ row, item: withHide(outcome.value, hideHolding(hides, row)) });
+      if (outcome.value !== undefined) found.push({ row, item: withHide(outcome.value, holding.get(`${row.sessionId}#${row.kind}`)) });
       return !first && found.length > limit;
     },
   );

@@ -75,11 +75,35 @@ export async function readHides(store: Pick<DocumentStore, "query">, who: { comp
   return hides;
 }
 
-/** The hide that holds for an inbox row now: the row must still be the one that was hidden (same time), so any later event on the task shows it again. */
-export const hideHolding = (hides: ReadonlyMap<string, InboxHide>, row: { sessionId: string; kind: string; atMs: number }): InboxHide | undefined => {
-  const hide = hides.get(`${row.sessionId}#${row.kind}`);
-  return hide !== undefined && hide.hiddenAtMs === row.atMs ? hide : undefined;
-};
+/** Which hides an item allows, by its kind (the client reads this on every row, so it never guesses). */
+export interface HideOptions { dismiss: boolean; snooze: boolean }
+const NO_HIDE: HideOptions = { dismiss: false, snooze: false };
+const SNOOZE_ONLY: HideOptions = { dismiss: false, snooze: true };
+const ANY_HIDE: HideOptions = { dismiss: true, snooze: true };
+/**
+ * A limit stop (`paused`) can never be hidden: the task cannot spend until someone acts on it. An item waiting on the person (`needs_you`: a plan, design or requirements to approve, answers, a merge waiting on
+ * them) can only be snoozed, so it always comes back. Everything else (`ready`, `failed`, `done`) can be dismissed or snoozed.
+ */
+export const hideOptionsOf = (kind: string): HideOptions => (kind === "paused" ? NO_HIDE : kind === "needs_you" ? SNOOZE_ONLY : ANY_HIDE);
+export const hideAllowed = (kind: string, mode: HideMode): boolean => hideOptionsOf(kind)[mode];
+
+/**
+ * The hides that hold now, by `<session>#<kind>`, given the person's inbox rows. A hide holds only for the exact row that was hidden (same time), only when its kind allows that mode (a stored row that does not, from
+ * any path, is ignored), and only while the task has posted nothing newer since the hide was made: a newer row of any kind on the same task brings it back.
+ */
+export function holdingHides(hides: ReadonlyMap<string, InboxHide>, rows: readonly { sessionId: string; kind: string; atMs: number }[]): Map<string, InboxHide> {
+  const newest = new Map<string, number>();
+  for (const row of rows) newest.set(row.sessionId, Math.max(newest.get(row.sessionId) ?? row.atMs, row.atMs));
+  const holding = new Map<string, InboxHide>();
+  for (const row of rows) {
+    const key = `${row.sessionId}#${row.kind}`;
+    const hide = hides.get(key);
+    if (hide === undefined || hide.hiddenAtMs !== row.atMs || !hideAllowed(row.kind, hide.mode)) continue;
+    if ((newest.get(row.sessionId) ?? row.atMs) > Math.max(row.atMs, hide.sinceMs)) continue;
+    holding.set(key, hide);
+  }
+  return holding;
+}
 
 /** The hide as the client reads it on an item. */
 export const hiddenView = (hide: InboxHide): { mode: HideMode; until?: string; since: string } => ({

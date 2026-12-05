@@ -7,7 +7,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, listSessions, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../packages/broker/src/core/sessions/access.js";
-import { INBOX_HIDES_MAX, readHides, HIDE_DISMISS_KEEP_SECONDS, HIDE_SNOOZE_MARGIN_SECONDS, INBOX_BAD_HIDE, INBOX_HIDE_NOT_FOUND, INBOX_REQUEST_REUSED, eraseHideRows, inboxHideKey, inboxHidePartition, inboxIdOf, inboxHideRequestRow, inboxHideRow, inboxKey, inboxRow } from "../../packages/broker/src/core/notify/index.js";
+import { INBOX_HIDES_MAX, readHides, HIDE_DISMISS_KEEP_SECONDS, HIDE_SNOOZE_MARGIN_SECONDS, INBOX_BAD_HIDE, INBOX_HIDE_NOT_ALLOWED, INBOX_HIDE_NOT_FOUND, INBOX_REQUEST_REUSED, eraseHideRows, inboxHideKey, inboxHidePartition, inboxIdOf, inboxHideRequestRow, inboxHideRow, inboxKey, inboxRow } from "../../packages/broker/src/core/notify/index.js";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 
 const ORG = TEST_COMPANY as OrgId;
@@ -21,6 +21,7 @@ const DANA = person("dana");
 const DANA_ID = developerIdOf(DANA);
 const ERIN = person("erin");
 const ERIN_ID = developerIdOf(ERIN);
+const DAY = 86_400_000;
 const AGENT = { agentId: "rovara-code", name: "Rovara Code", version: 1 };
 const taskIdOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -59,7 +60,7 @@ async function world() {
   m.join(ORG, ERIN_ID);
   const clock = { ms: NOW };
   const routeFor = (companyId: OrgId = ORG) => createInboxRoutes({ store, companyId, origin: () => "https://app.example", members: m.members, now: () => clock.ms });
-  interface InboxBody { items: Array<{ id: string; sessionId: string; kind: string; title: string; status: string; link: string; at: string; read: boolean; hidden?: { mode: string; until?: string; since: string }; stillBlocking?: true }>; unread?: number; nextCursor?: string; marked?: number; hidden?: Array<{ id: string; mode: string; until?: string; stillBlocking?: true }>; restored?: string[]; error: { code: string; message: string } }
+  interface InboxBody { items: Array<{ id: string; sessionId: string; kind: string; title: string; status: string; link: string; at: string; read: boolean; hidden?: { mode: string; until?: string; since: string }; hideOptions?: { dismiss: boolean; snooze: boolean } }>; unread?: number; nextCursor?: string; marked?: number; hidden?: Array<{ id: string; mode: string; until?: string }>; restored?: string[]; error: { code: string; message: string } }
   type Answer = { status: number; body: InboxBody };
   const call = async (caller: Principal, method: string, path: string, body?: unknown, companyId: OrgId = ORG): Promise<Answer> => {
     try {
@@ -72,7 +73,8 @@ async function world() {
     }
   };
   const list = (caller: Principal, query = "", companyId: OrgId = ORG) => call(caller, "GET", `/v1/app/inbox${query}`, undefined, companyId);
-  const hide = (caller: Principal, ids: unknown[], extra: Record<string, unknown> = {}, companyId: OrgId = ORG) => call(caller, "POST", "/v1/app/inbox/hide", { requestId: randomUUID(), ids, mode: "dismiss", ...extra }, companyId);
+  /** A hide; a snooze for a day unless told otherwise (an item waiting on the person can only be snoozed). */
+  const hide = (caller: Principal, ids: unknown[], extra: Record<string, unknown> = {}, companyId: OrgId = ORG) => call(caller, "POST", "/v1/app/inbox/hide", { requestId: randomUUID(), ids, ...("mode" in extra ? {} : { mode: "snooze", until: new Date(clock.ms + DAY).toISOString() }), ...extra }, companyId);
   const unhide = (caller: Principal, ids: unknown[], extra: Record<string, unknown> = {}) => call(caller, "POST", "/v1/app/inbox/unhide", { requestId: randomUUID(), ids, ...extra });
   /** One inbox row for a person, as `queueAttention` writes it. */
   const rowFor = async (developerId: string, sessionId: string, kind: "needs_you" | "paused" | "ready" | "failed" | "done", atMs: number, orgId: OrgId = ORG) =>
@@ -81,43 +83,51 @@ async function world() {
 }
 
 const idOf = (sessionId: string, kind: string, atMs: number): string => inboxIdOf({ sessionId, kind, atMs });
-const DAY = 86_400_000;
 
-/** The owner with one waiting task and its inbox row, ready to hide. */
-async function ownerWithOne(n = 1) {
+/** Puts a session's plain status straight on its summary (a limit stop is `paused`, a failed run `failed`), the way the paused tests do it. */
+async function setStatus(store: MemoryDocumentStore, sessionId: string, status: string) {
+  const doc = await store.get(agentSessionKey(ORG, sessionId, "META"));
+  const summary: Record<string, unknown> = { ...(doc!["summary"] as Record<string, unknown>), status };
+  delete summary["display"];
+  await store.put({ item: { ...doc!, summary: summary as never } });
+}
+
+/** The owner with one task and its inbox row, ready to hide: waiting on him (`needs_you`, snooze only) or a failed run (`failed`, dismiss or snooze). */
+async function ownerWithOne(n = 1, kind: "needs_you" | "failed" = "needs_you") {
   const w = await world();
   const task = await addSession(w.store, n, { title: `Task ${String(n)}` });
+  if (kind === "failed") await setStatus(w.store, task.sessionId, "failed");
   const atMs = NOW - 60_000 * n;
-  await w.rowFor(OWNER_ID, task.sessionId, "needs_you", atMs);
-  return { w, task, atMs, id: idOf(task.sessionId, "needs_you", atMs) };
+  await w.rowFor(OWNER_ID, task.sessionId, kind, atMs);
+  return { w, task, atMs, id: idOf(task.sessionId, kind, atMs) };
 }
 
 describe("dismiss", () => {
   it("takes the item out of the list and the count, lists it under the hidden view, and changes nothing on the task", async () => {
-    const { w, task, atMs, id } = await ownerWithOne();
-    expect((await w.list(OWNER)).body).toMatchObject({ unread: 1, items: [{ id }] });
+    const { w, task, atMs, id } = await ownerWithOne(1, "failed");
+    expect((await w.list(OWNER)).body).toMatchObject({ unread: 1, items: [{ id, hideOptions: { dismiss: true, snooze: true } }] });
     const before = JSON.stringify(await w.store.get(agentSessionKey(ORG, task.sessionId, "META")));
     const answer = await w.hide(OWNER, [id], { mode: "dismiss" });
     expect(answer).toEqual({ status: 200, body: { hidden: [{ id, mode: "dismiss" }] } });
     expect((await w.list(OWNER)).body).toEqual({ items: [], unread: 0 });
     const hidden = await w.list(OWNER, "?view=hidden");
     expect(hidden.body.items).toHaveLength(1);
-    expect(hidden.body.items[0]).toMatchObject({ id, sessionId: task.sessionId, kind: "needs_you", hidden: { mode: "dismiss", since: new Date(NOW).toISOString() } });
+    expect(hidden.body.items[0]).toMatchObject({ id, sessionId: task.sessionId, kind: "failed", hidden: { mode: "dismiss", since: new Date(NOW).toISOString() } });
     expect(hidden.body.items[0]!.hidden).not.toHaveProperty("until");
     expect(hidden.body.unread).toBeUndefined();
     // The task and the person's own inbox row are exactly as they were: a hide is a note beside them.
     expect(JSON.stringify(await w.store.get(agentSessionKey(ORG, task.sessionId, "META")))).toBe(before);
-    expect(await w.store.get(inboxKey(ORG, OWNER_ID, task.sessionId, "needs_you"))).toMatchObject({ atMs, kind: "needs_you" });
+    expect(await w.store.get(inboxKey(ORG, OWNER_ID, task.sessionId, "failed"))).toMatchObject({ atMs, kind: "failed" });
   });
 
   it("comes back by itself when anything new happens on the task (a newer row of the same kind, or a new kind)", async () => {
-    const { w, task, id } = await ownerWithOne();
-    await w.hide(OWNER, [id]);
+    const { w, task, id } = await ownerWithOne(1, "failed");
+    await w.hide(OWNER, [id], { mode: "dismiss" });
     expect((await w.list(OWNER)).body.items).toEqual([]);
     // A later event of the same kind rewrites the row with a new time: it is a new item and shows again, unread.
-    await w.rowFor(OWNER_ID, task.sessionId, "needs_you", NOW - 1000);
+    await w.rowFor(OWNER_ID, task.sessionId, "failed", NOW - 1000);
     const back = await w.list(OWNER);
-    expect(back.body).toMatchObject({ unread: 1, items: [{ id: idOf(task.sessionId, "needs_you", NOW - 1000) }] });
+    expect(back.body).toMatchObject({ unread: 1, items: [{ id: idOf(task.sessionId, "failed", NOW - 1000) }] });
     expect(back.body.items[0]).not.toHaveProperty("hidden");
     expect((await w.list(OWNER, "?view=hidden")).body.items).toEqual([]);
     // A task that moves to another state (a failure) is another row, never hidden by the earlier hide.
@@ -128,14 +138,14 @@ describe("dismiss", () => {
   });
 
   it("keeps a dismiss for 90 days and then lets it go", async () => {
-    const { w, task, id } = await ownerWithOne();
-    await w.hide(OWNER, [id]);
-    const row = await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"));
+    const { w, task, id } = await ownerWithOne(1, "failed");
+    await w.hide(OWNER, [id], { mode: "dismiss" });
+    const row = await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "failed"));
     expect(row).toMatchObject({ entityType: "NOTIFY_INBOX_HIDE", orgId: ORG, developerId: OWNER_ID, mode: "dismiss", hiddenAtMs: NOW - 60_000 });
     expect(row!["expiresAtSec"]).toBe(Math.floor(NOW / 1000) + HIDE_DISMISS_KEEP_SECONDS);
     expect(row!["indexExpiresAt"]).toBe(row!["expiresAtSec"]);
     // The inbox row itself lives 14 days, so keep it alive to show the hide is what ends: store a fresh inbox row expiry far out.
-    await w.store.put({ item: { ...(await w.store.get(inboxKey(ORG, OWNER_ID, task.sessionId, "needs_you")))!, expiresAtSec: Math.floor(NOW / 1000) + 200 * 86_400 } });
+    await w.store.put({ item: { ...(await w.store.get(inboxKey(ORG, OWNER_ID, task.sessionId, "failed")))!, expiresAtSec: Math.floor(NOW / 1000) + 200 * 86_400 } });
     w.clock.ms = NOW + 89 * DAY;
     expect((await w.list(OWNER)).body.items).toEqual([]);
     w.clock.ms = NOW + 91 * DAY;
@@ -171,6 +181,20 @@ describe("snooze", () => {
     expect((await w.list(OWNER, "?view=hidden")).body.items).toEqual([]);
   });
 
+  it("comes back early when the same task posts a new event of another kind after the snooze, even if the waiting row itself was not rewritten", async () => {
+    const { w, task, id } = await ownerWithOne();
+    await w.hide(OWNER, [id], { mode: "snooze", until: new Date(NOW + 7 * DAY).toISOString() });
+    expect((await w.list(OWNER)).body.items).toEqual([]);
+    // An event of another kind from before the snooze is not new: the snooze holds.
+    await w.rowFor(OWNER_ID, task.sessionId, "failed", NOW - 30_000);
+    expect((await w.list(OWNER)).body.items).toEqual([]);
+    // One after it is: the waiting item is back (the task is still waiting on the person).
+    await w.rowFor(OWNER_ID, task.sessionId, "paused", NOW + 1000);
+    w.clock.ms = NOW + 2000;
+    expect((await w.list(OWNER)).body.items.map((item) => item.id)).toEqual([id]);
+    expect((await w.list(OWNER, "?view=hidden")).body.items).toEqual([]);
+  });
+
   it("refuses a snooze with no time, a time in the past or over 30 days away, a malformed time, a dismiss with a time, and any other mode, with fixed words", async () => {
     const { w, task, id } = await ownerWithOne();
     const bad: Array<Record<string, unknown>> = [
@@ -193,7 +217,8 @@ describe("the ids the Inbox read returns", () => {
     const { w, task, atMs } = await ownerWithOne();
     const listed = (await w.list(OWNER)).body.items[0]!;
     expect(listed.id).toBe(`${task.sessionId}.needs_you.${String(atMs)}`);
-    expect((await w.hide(OWNER, [listed.id])).body).toEqual({ hidden: [{ id: listed.id, mode: "dismiss" }] });
+    expect((await w.hide(OWNER, [listed.id], { mode: "dismiss" })).body).toEqual({ error: { code: "CONFIG_INVALID", message: INBOX_HIDE_NOT_ALLOWED } });
+    expect((await w.hide(OWNER, [listed.id])).body).toEqual({ hidden: [{ id: listed.id, mode: "snooze", until: new Date(NOW + DAY).toISOString() }] });
     expect((await w.list(OWNER, "?view=hidden")).body.items.map((item) => item.id)).toEqual([listed.id]);
     expect((await w.unhide(OWNER, [listed.id])).body).toEqual({ restored: [listed.id] });
     const until = new Date(NOW + DAY).toISOString();
@@ -230,7 +255,7 @@ describe("snooze limits (the client computes the time, so Code clamps it)", () =
 
 describe("unhide (undo)", () => {
   it("restores a dismiss or a snooze at once, says which ids it restored, and restores nothing twice", async () => {
-    const a = await ownerWithOne(1);
+    const a = await ownerWithOne(1, "failed");
     const b = await addSession(a.w.store, 2);
     await a.w.rowFor(OWNER_ID, b.sessionId, "needs_you", NOW - 2000);
     const idB = idOf(b.sessionId, "needs_you", NOW - 2000);
@@ -264,7 +289,7 @@ describe("unhide (undo)", () => {
 
 describe("idempotency", () => {
   it("answers a repeat of the same request id with the first answer, even after the undo, and never re-hides", async () => {
-    const { w, id } = await ownerWithOne();
+    const { w, id } = await ownerWithOne(1, "failed");
     const requestId = randomUUID();
     const first = await w.call(OWNER, "POST", "/v1/app/inbox/hide", { requestId, ids: [id], mode: "dismiss" });
     w.clock.ms = NOW + 5000;
@@ -293,7 +318,7 @@ describe("idempotency", () => {
   });
 
   it("keeps the answer only a day", async () => {
-    const { w, id } = await ownerWithOne();
+    const { w, id } = await ownerWithOne(1, "failed");
     const requestId = randomUUID();
     await w.call(OWNER, "POST", "/v1/app/inbox/hide", { requestId, ids: [id], mode: "dismiss" });
     w.clock.ms = NOW + 2 * DAY;
@@ -363,7 +388,7 @@ describe("only the person's own items", () => {
     expect((await w.hide(DANA, [id], {}, OTHER_ORG)).status).toBe(401);
     // The same person as a member of company B has no such item there.
     w.m.join(OTHER_ORG, DANA_ID);
-    expect((await w.call(person("dana", OTHER_ORG), "POST", "/v1/app/inbox/hide", { requestId: randomUUID(), ids: [id], mode: "dismiss" }, OTHER_ORG)).status).toBe(404);
+    expect((await w.call(person("dana", OTHER_ORG), "POST", "/v1/app/inbox/hide", { requestId: randomUUID(), ids: [id], mode: "snooze", until: new Date(NOW + DAY).toISOString() }, OTHER_ORG)).status).toBe(404);
     expect((await w.store.query({ pk: inboxHidePartition(OTHER_ORG, DANA_ID) })).items).toEqual([]);
     // In company A it works, and company B's list is unaffected.
     expect((await w.hide(DANA, [id])).status).toBe(200);
@@ -374,43 +399,64 @@ describe("only the person's own items", () => {
     await w.unhide(DANA, [id]);
     const row = await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"));
     expect(row).toBeUndefined();
-    await w.store.put({ item: { pk: inboxHidePartition(ORG, DANA_ID), sk: `ITEM#${task.sessionId}#needs_you`, entityType: "NOTIFY_INBOX_HIDE", orgId: OTHER_ORG, developerId: DANA_ID, sessionId: task.sessionId, kind: "needs_you", hiddenAtMs: NOW - 500, mode: "dismiss", sinceMs: NOW, expiresAtSec: Math.floor(NOW / 1000) + 1000 } });
+    await w.store.put({ item: { pk: inboxHidePartition(ORG, DANA_ID), sk: `ITEM#${task.sessionId}#needs_you`, entityType: "NOTIFY_INBOX_HIDE", orgId: OTHER_ORG, developerId: DANA_ID, sessionId: task.sessionId, kind: "needs_you", hiddenAtMs: NOW - 500, mode: "snooze", untilMs: NOW + DAY, sinceMs: NOW, expiresAtSec: Math.floor(NOW / 1000) + 1000 } });
     expect((await w.list(DANA)).body.items).toHaveLength(1);
   });
 });
 
 describe("counts and money", () => {
-  it("counts only what is not hidden, and keeps a limit stop in the list and the count with a still-blocking note", async () => {
+  it("never hides a limit stop by any mode, never dismisses an item waiting on the person, and counts only what is not hidden", async () => {
     const w = await world();
     const a = await addSession(w.store, 1);
     const b = await addSession(w.store, 2);
     const stopped = await addSession(w.store, 3);
     // The third task hit its spending limit: the session's own status is the signal.
-    const doc = await w.store.get(agentSessionKey(ORG, stopped.sessionId, "META"));
-    const summary: Record<string, unknown> = { ...(doc!["summary"] as Record<string, unknown>), status: "paused" };
-    delete summary["display"];
-    await w.store.put({ item: { ...doc!, summary: summary as never } });
+    await setStatus(w.store, stopped.sessionId, "paused");
     await w.rowFor(OWNER_ID, a.sessionId, "needs_you", NOW - 3000);
     await w.rowFor(OWNER_ID, b.sessionId, "needs_you", NOW - 2000);
     await w.rowFor(OWNER_ID, stopped.sessionId, "paused", NOW - 1000);
     expect((await w.list(OWNER)).body.unread).toBe(3);
     const idA = idOf(a.sessionId, "needs_you", NOW - 3000);
+    const idB = idOf(b.sessionId, "needs_you", NOW - 2000);
     const idStop = idOf(stopped.sessionId, "paused", NOW - 1000);
-    expect((await w.hide(OWNER, [idA])).body).toEqual({ hidden: [{ id: idA, mode: "dismiss" }] });
-    expect((await w.list(OWNER)).body.unread).toBe(2);
-    // The limit stop may be dismissed, and says so: it is still blocking.
-    expect((await w.hide(OWNER, [idStop], { mode: "snooze", until: new Date(NOW + DAY).toISOString() })).body).toEqual({ hidden: [{ id: idStop, mode: "snooze", until: new Date(NOW + DAY).toISOString(), stillBlocking: true }] });
+    // The read says, per row, which hides it allows, so the client never guesses.
+    expect((await w.list(OWNER)).body.items.map((item) => [item.id, item.hideOptions])).toEqual([[idStop, { dismiss: false, snooze: false }], [idB, { dismiss: false, snooze: true }], [idA, { dismiss: false, snooze: true }]]);
+    // A limit stop: neither mode, alone or beside an item that could be hidden; nothing is written.
+    for (const extra of [{ mode: "dismiss" }, { mode: "snooze", until: new Date(NOW + DAY).toISOString() }]) {
+      for (const ids of [[idStop], [idA, idStop]]) {
+        expect(await w.hide(OWNER, ids, extra), JSON.stringify([extra, ids])).toEqual({ status: 400, body: { error: { code: "CONFIG_INVALID", message: INBOX_HIDE_NOT_ALLOWED } } });
+      }
+    }
+    // An item waiting on the person: no dismiss.
+    expect((await w.hide(OWNER, [idA], { mode: "dismiss" })).body.error.message).toBe(INBOX_HIDE_NOT_ALLOWED);
+    expect((await w.store.query({ pk: inboxHidePartition(ORG, OWNER_ID) })).items).toEqual([]);
+    // A snooze of it is allowed and takes it out of the inbox count.
+    expect((await w.hide(OWNER, [idA])).body).toEqual({ hidden: [{ id: idA, mode: "snooze", until: new Date(NOW + DAY).toISOString() }] });
     const list = await w.list(OWNER);
     expect(list.body.unread).toBe(2);
-    expect(list.body.items.map((item) => item.id)).toEqual([idStop, idOf(b.sessionId, "needs_you", NOW - 2000)]);
-    expect(list.body.items[0]).toMatchObject({ stillBlocking: true, hidden: { mode: "snooze" } });
-    expect(list.body.items[1]).not.toHaveProperty("stillBlocking");
-    // The hidden list has both, the limit stop flagged.
-    const hidden = await w.list(OWNER, "?view=hidden");
-    expect(hidden.body.items.map((item) => [item.id, item.stillBlocking])).toEqual([[idStop, true], [idA, undefined]]);
-    // Undo returns the dismissed one to the count.
+    expect(list.body.items.map((item) => item.id)).toEqual([idStop, idB]);
+    expect((await w.list(OWNER, "?view=hidden")).body.items.map((item) => item.id)).toEqual([idA]);
+    // Undo returns it to the count.
     await w.unhide(OWNER, [idA]);
     expect((await w.list(OWNER)).body.unread).toBe(3);
+  });
+
+  it("ignores a stored hide its kind does not allow, from any path: a limit stop stays shown and counted, and an item waiting on the person is never dismissed", async () => {
+    const w = await world();
+    const a = await addSession(w.store, 1);
+    const stopped = await addSession(w.store, 2);
+    await setStatus(w.store, stopped.sessionId, "paused");
+    await w.rowFor(OWNER_ID, a.sessionId, "needs_you", NOW - 2000);
+    await w.rowFor(OWNER_ID, stopped.sessionId, "paused", NOW - 1000);
+    // Rows written straight into the person's own partition, bypassing the route.
+    for (const mode of ["dismiss", "snooze"] as const) {
+      await w.store.put({ item: inboxHideRow({ orgId: ORG, developerId: OWNER_ID, sessionId: stopped.sessionId, kind: "paused", atMs: NOW - 1000, mode, untilMs: NOW + DAY, nowMs: NOW }) });
+      await w.store.put({ item: inboxHideRow({ orgId: ORG, developerId: OWNER_ID, sessionId: a.sessionId, kind: "needs_you", atMs: NOW - 2000, mode: "dismiss", nowMs: NOW }) });
+      const list = await w.list(OWNER);
+      expect(list.body, mode).toMatchObject({ unread: 2, items: [{ id: idOf(stopped.sessionId, "paused", NOW - 1000) }, { id: idOf(a.sessionId, "needs_you", NOW - 2000) }] });
+      expect(list.body.items.every((item) => item.hidden === undefined)).toBe(true);
+      expect((await w.list(OWNER, "?view=hidden")).body.items).toEqual([]);
+    }
   });
 });
 

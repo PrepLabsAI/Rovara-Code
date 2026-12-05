@@ -4,15 +4,16 @@
 // repeat gets it back; the same request id sent for something else is refused. Nothing here changes a task, a pull request or an approval.
 import { agentXError, when, type DocumentStore } from "@agentx/contracts";
 import { INBOX_READ_IDS_MAX, inboxItemOf, type InboxDeps, type InboxPerson } from "./inbox.js";
-import { HIDE_SNOOZE_MAX_DAYS, inboxHideKey, inboxHideRequestKey, inboxHideRequestRow, inboxHideRow, type HideMode } from "./inbox-hide.js";
+import { HIDE_SNOOZE_MAX_DAYS, hideAllowed, inboxHideKey, inboxHideRequestKey, inboxHideRequestRow, inboxHideRow, type HideMode } from "./inbox-hide.js";
 import { parseInboxId } from "./inbox-rows.js";
 
 export const INBOX_BAD_HIDE = `Send { requestId, ids, mode } with 1 to ${String(INBOX_READ_IDS_MAX)} inbox ids, mode "dismiss" or "snooze", and for a snooze an "until" time in the future (no more than 30 days ahead, written like 2026-12-06T09:00:00Z).`;
 export const INBOX_BAD_UNHIDE = `Send { requestId, ids } with 1 to ${String(INBOX_READ_IDS_MAX)} inbox ids.`;
 export const INBOX_HIDE_NOT_FOUND = "Those items are not in your inbox as they were shown. Reload it and try again.";
+export const INBOX_HIDE_NOT_ALLOWED = "A spending-limit stop cannot be hidden, and an item waiting for you can only be snoozed. Nothing was hidden.";
 export const INBOX_REQUEST_REUSED = "That request id was already used for a different request. Use a new one.";
 
-export interface HiddenAnswer { id: string; mode: HideMode; until?: string; stillBlocking?: true }
+export interface HiddenAnswer { id: string; mode: HideMode; until?: string }
 export interface HideAnswer { hidden: HiddenAnswer[] }
 export interface UnhideAnswer { restored: string[] }
 type Parsed = NonNullable<ReturnType<typeof parseInboxId>>;
@@ -59,13 +60,15 @@ function untilOf(mode: unknown, until: unknown, nowMs: number): number | undefin
 
 /**
  * Hides the person's own items from their inbox: `dismiss` until something new happens on the task, `snooze` until `until` (or something new). Every id must be an item the person can see now, or the whole call is
- * refused and nothing is written. A limit stop (kind `paused`) may be hidden too, but it stays counted and says it is still blocking (`stillBlocking`).
+ * refused and nothing is written. Every id's kind must allow the mode (`hideOptionsOf`): a limit stop (`paused`) is never hidden and an item waiting on the person (`needs_you`) is only snoozed; one that does not
+ * refuses the whole call, before anything is read or replayed.
  */
 export async function hideInboxItems(deps: HideDeps, who: InboxPerson, input: { requestId: string; ids: readonly unknown[]; mode: unknown; until?: unknown }): Promise<HideAnswer> {
   const nowMs = deps.now();
   const untilMs = untilOf(input.mode, input.until, nowMs);
   const mode = input.mode as HideMode;
   const ids = idsOf(input.ids, INBOX_BAD_HIDE, INBOX_HIDE_NOT_FOUND);
+  if (ids.some((id) => !hideAllowed(id.kind, mode))) throw agentXError("CONFIG_INVALID", INBOX_HIDE_NOT_ALLOWED);
   const fingerprint = JSON.stringify([mode, untilMs ?? null, ids.map((id) => `${id.sessionId}.${id.kind}.${String(id.atMs)}`).sort()]);
   const again = await replay<HideAnswer>(deps.store, who, input.requestId, fingerprint, nowMs);
   if (again !== undefined) return again;
@@ -74,7 +77,7 @@ export async function hideInboxItems(deps: HideDeps, who: InboxPerson, input: { 
   const hidden: HiddenAnswer[] = [];
   for (const [index, id] of ids.entries()) {
     await deps.store.put({ item: inboxHideRow({ orgId: who.companyId, developerId: who.developerId, sessionId: id.sessionId, kind: id.kind, atMs: id.atMs, mode, untilMs, nowMs }) });
-    hidden.push({ id: items[index]!.id, mode, ...(untilMs === undefined ? {} : { until: new Date(untilMs).toISOString() }), ...(id.kind === "paused" ? { stillBlocking: true as const } : {}) });
+    hidden.push({ id: items[index]!.id, mode, ...(untilMs === undefined ? {} : { until: new Date(untilMs).toISOString() }) });
   }
   const answer: HideAnswer = { hidden };
   await keep(deps.store, who, input.requestId, fingerprint, answer, nowMs);
