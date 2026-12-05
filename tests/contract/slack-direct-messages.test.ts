@@ -149,6 +149,23 @@ describe("Rovara's own messages and every message that is not a person typing ar
     await ignored({ user: "bad" });
     await ignored({ user_team: OTHER });
   });
+  it("is refused before anything is read when the signature is wrong, missing or stale: the same check as the channel path", async () => {
+    const h = front();
+    const event = { type: "event_callback", event_id: "EvSIGNED1", team_id: TEAM, api_app_id: "A0ROVARA", authorizations: [{ user_id: BOT, is_bot: true }],
+      event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "also log the request id" } };
+    const good = h.signed(event);
+    const stale = String(NOW / 1000 - 60 * 6);
+    const staleSigned = { ...good, headers: { "x-slack-request-timestamp": stale, "x-slack-signature": `v0=${createHmac("sha256", SECRET).update(`v0:${stale}:${good.body}`).digest("hex")}` } };
+    const forged = { ...good, headers: { ...good.headers, "x-slack-signature": `v0=${createHmac("sha256", "not-the-secret").update(`v0:${good.headers["x-slack-request-timestamp"]}:${good.body}`).digest("hex")}` } };
+    const tampered = { ...good, body: good.body.replace("also log", "also drop") };
+    const unsigned = { ...good, headers: {} };
+    for (const request of [forged, tampered, staleSigned, unsigned]) expect((await h.handler(request as never)).statusCode).toBe(401);
+    expect(h.handOff).not.toHaveBeenCalled();
+    expect(h.posted).toEqual([]);
+    // The same event signed right is read: nothing above claimed it (a claim would make this a repeat, never handed on).
+    expect((await h.handler(good as never)).statusCode).toBe(200);
+    expect(h.handOff).toHaveBeenCalledOnce();
+  });
   it("ignores a direct message when the deployment has no hand-off (nothing is read, as before)", async () => {
     const h = front({ direct: false });
     expect((await h.send({})).statusCode).toBe(200);

@@ -220,15 +220,17 @@ command whose directory the workspace does not have fails that check rather than
 
 ## Direct messages and the Seen reaction
 
-A person can send Rovara a direct message about a task that is running for them. A direct message must say
-which task it is about, and Rovara never guesses:
+A person can send Rovara a direct message about a running task they may message: one they started, or one they
+are a People owner of. A direct message must say which task it is about, and Rovara never guesses:
 
-- A reply in the thread of a task's card that Rovara sent in that direct message goes to that task.
-- A message at the top of the direct message goes to the person's only running task, when they may message it
-  (if they may not, Rovara says so and saves nothing). With none, or with several, Rovara saves nothing and says
-  so in plain words; with several it names up to five of the ones the person may message (never one they may not)
-  and asks which one, and the person replies in the thread of the task's card or opens the task in Rovara. Only
-  tasks the person started are looked at.
+- A reply in the thread of a task's card that Rovara sent in that direct message goes to that task, when the
+  person may message it.
+- A message at the top of the direct message goes to the one running task the person may message, when there is
+  exactly one. With none, or with several, Rovara saves nothing and says so in plain words; with several it names
+  up to five of them and asks which one, and the person replies in the thread of the task's card or opens the task
+  in Rovara.
+- A task the person may only comment on or view, or sees only because it is shared into a channel, is never named
+  and never chosen.
 
 The message goes through the same path and the same rule as a message typed on the task page: only the task's
 owner (the person it runs for, or a People owner) can message it, a task that has finished takes none, and an
