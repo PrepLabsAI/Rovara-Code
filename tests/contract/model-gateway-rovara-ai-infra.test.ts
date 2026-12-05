@@ -9,7 +9,7 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS as GATEWAY_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS as GATEWAY_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
+import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_PROFILE_ROUTES, ROVARA_AI_STATEMENT_CHARS_MAX, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Statement = { Sid?: string; Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, Record<string, unknown>> };
@@ -83,8 +83,8 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     const profiles = ["us.anthropic.claude-haiku-4-5-20251001-v1:0", "us.anthropic.claude-haiku-5-5", "us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5", "us.anthropic.claude-fable-5-2", "us.amazon.nova-2-lite-v1:0", "us.amazon.nova-pro-v1:0", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1", "us.amazon.ergo-1.0"];
     const bySid: Record<string, Statement> = Object.fromEntries(bedrock(t).map((s) => [s.Sid ?? "", s]));
     expect(bySid.RovaraAiProfiles!.Resource).toEqual(profiles.map(profileArn));
-    // 10 profiles x 3 US Regions, only through those profiles; the 13 in-Region models in us-west-2 only.
-    expect([bySid.RovaraAiProfileModels!.Resource].flat()).toHaveLength(30);
+    // 9 profiles x 3 US Regions, plus Ergo (us-east-2 only), only through those profiles; the 13 in-Region models in us-west-2 only.
+    expect([bySid.RovaraAiProfileModels!.Resource].flat()).toHaveLength(28);
     expect([bySid.RovaraAiModels!.Resource].flat()).toEqual(["qwen.qwen3-coder-480b-a35b-v1:0", "qwen.qwen3-coder-30b-a3b-v1:0", "qwen.qwen3-235b-a22b-2507-v1:0", "mistral.devstral-2-123b", "mistral.mistral-large-3-675b-instruct", "deepseek.v3-v1:0", "moonshotai.kimi-k2.5", "zai.glm-5", "zai.glm-4.7", "openai.gpt-oss-120b-1:0", "openai.gpt-oss-20b-1:0", "moonshot.kimi-k2-thinking", "minimax.minimax-m2.5"].map((m) => modelArn("us-west-2", m)));
     expect(Object.keys(bySid).sort()).toEqual(["RovaraAiModels", "RovaraAiProfileModels", "RovaraAiProfiles"]);
     // Every policy that carries a Bedrock action is attached to the serving role only.
@@ -93,6 +93,53 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
       expect((r.Properties.Roles as Array<{ Ref: string }>).map((role) => role.Ref)).toEqual([expect.stringMatching(/^ServeTaskRole/u)]);
       expect(r.Properties.Users).toBeUndefined(); expect(r.Properties.Groups).toBeUndefined();
     }
+  });
+
+  it("Ergo: its profile, and its foundation model in us-east-2 only (the one Region AWS says the US profile routes to); no wildcard, no Global profile", () => {
+    const t = synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" });
+    const ergo = (r: unknown) => JSON.stringify(r).includes("ergo");
+    const bySid: Record<string, Statement> = Object.fromEntries(bedrock(t).map((s) => [s.Sid ?? "", s]));
+    expect([bySid.RovaraAiProfiles!.Resource].flat().filter(ergo)).toEqual([profileArn("us.amazon.ergo-1.0")]);
+    expect([bySid.RovaraAiProfileModels!.Resource].flat().filter(ergo)).toEqual([modelArn("us-east-2", "amazon.ergo-1.0")]);
+    expect([bySid.RovaraAiProfileModels!.Condition!.StringEquals!["bedrock:InferenceProfileArn"]].flat().filter(ergo)).toEqual([profileArn("us.amazon.ergo-1.0")]);
+    expect(JSON.stringify(bedrock(t))).not.toContain("global.");
+    expect([bySid.RovaraAiModels!.Resource].flat().filter(ergo)).toEqual([]);
+    expect(ROVARA_AI_PROFILE_ROUTES).toEqual({ "us.amazon.ergo-1.0": ["us-east-2"] });
+    // The other profiles keep all three US Regions.
+    expect([bySid.RovaraAiProfileModels!.Resource].flat().filter((r) => JSON.stringify(r).includes("moonshotai.kimi-k3.1"))).toHaveLength(3);
+  });
+
+  // WHY THE CAP (ROVARA_AI_MODELS_MAX, rovaraAiModelIds) EXISTS AND WHY 32 IS SAFE. The list is an environment value and becomes IAM statements; a statement cannot be split
+  // across policies, and a managed policy holds 6,144 characters (CloudFormation refuses a larger one only at deploy). The cap alone does not keep a list under that: 32
+  // long profile ids would not fit, so synth also sizes the statements as deployed and refuses a list over ROVARA_AI_STATEMENT_CHARS_MAX. The tests: the shipped list and a
+  // full 32-model list of the catalog's own shape stay well under 6,144; a list that would not fit is refused at synth.
+  describe("the list cap and the IAM statement size", () => {
+    const sizeOf = (t: { Resources: Record<string, Resource> }) => {
+      const wire = (v: unknown): string => typeof v === "string" ? v : (v as { "Fn::Join"?: [string, unknown[]] })["Fn::Join"] !== undefined ? (v as { "Fn::Join": [string, unknown[]] })["Fn::Join"][1].map(wire).join("") : (v as { Ref: string }).Ref === "AWS::Partition" ? "aws-us-gov" : "123456789012";
+      return Object.fromEntries(bedrock(t).map((s) => [s.Sid!, JSON.stringify({ ...s, Resource: [s.Resource].flat().map(wire), ...(s.Condition === undefined ? {} : { Condition: { StringEquals: { "bedrock:InferenceProfileArn": [s.Condition.StringEquals!["bedrock:InferenceProfileArn"]].flat().map(wire) } } }) }).length]));
+    };
+    const LIMIT = 6144;
+    it("the shipped list: every statement is at most 60% of the 6,144-character managed policy limit, and under the synth bound", () => {
+      const sizes = sizeOf(synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" }));
+      for (const [sid, n] of Object.entries(sizes)) expect([sid, n]).toEqual([sid, expect.toSatisfy((x: number) => x <= LIMIT * 0.6 && x <= ROVARA_AI_STATEMENT_CHARS_MAX)]);
+    });
+    it("32 models of the catalog's own shape (every profile the catalog has, the rest long in-Region ids) fit with a fifth or more of the limit to spare", () => {
+      const profiles = (`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`).split(",").filter((p) => /=us\./u.test(p));
+      const inRegion = Array.from({ length: 32 - profiles.length }, (_, i) => { const id = `vendor${String(i).padStart(2, "0")}.${"m".repeat(40)}-v1:0`; return `${id}=${id}`; });
+      const list = [...profiles, ...inRegion].join(",");
+      expect(list.split(",")).toHaveLength(32);
+      const sizes = sizeOf(synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list }));
+      for (const [sid, n] of Object.entries(sizes)) expect([sid, n <= LIMIT * 0.8]).toEqual([sid, true]);
+      expect(() => rovaraAiModelIds(`${list},x.y=x.y`, "us-west-2")).toThrow(/pairs/u);
+    });
+    it("32 distinct long profile ids would not fit one statement: refused at synth with a plain message, never a failed deploy", () => {
+      const id = (i: number) => `us.p${String(i).padStart(2, "0")}${"a".repeat(8)}.${"m".repeat(25)}-v1:0`;
+      const list = (n: number) => Array.from({ length: n }, (_, i) => `${id(i)}=${id(i)}`).join(",");
+      expect(() => synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list(32) })).toThrow(/too many models for one IAM statement/u);
+      expect(() => synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list(10) })).not.toThrow();
+      // The bound sits under the real limit with margin.
+      expect(ROVARA_AI_STATEMENT_CHARS_MAX).toBeLessThanOrEqual(LIMIT * 0.85);
+    });
   });
 
   it("DEC 243c: a non-Claude model in this Region is granted there only; one on its us. profile only through that profile", () => {

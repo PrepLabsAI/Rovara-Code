@@ -170,6 +170,9 @@ export function anthropicStop(reason: unknown): string {
  * Converse usage in Anthropic's fields. Throws unless input and output are whole numbers (usage then can't be read: full hold).
  * `countUnreported` (REDACTED_REASONING_MODEL): reasoning tokens are in outputTokens; if `totalTokens` still counts more than input, output and the
  * cache parts together, the difference is reasoning the answer left out of outputTokens, and it is billed as output (never less than Bedrock's own total).
+ * Also for that model: Converse gives cache writes with no TTL, and unknown-TTL writes are billed at the dearer of the 5-minute and 1-hour rates (an
+ * estimate). Ergo has one write rate (AWS: 30-minute cache write, $1.375 per million in the US profile), carried as the row's cache write rate, so the
+ * writes are reported as that one tier (`cache_creation`) and billed at exactly the published rate.
  */
 export function anthropicUsage(value: unknown, countUnreported = false): Json {
   const u = record(value);
@@ -178,7 +181,8 @@ export function anthropicUsage(value: unknown, countUnreported = false): Json {
   const cacheRead = whole(u.cacheReadInputTokens) ? u.cacheReadInputTokens : 0;
   const cacheWrite = whole(u.cacheWriteInputTokens) ? u.cacheWriteInputTokens : 0;
   const unreported = countUnreported && whole(u.totalTokens) ? Math.max(0, u.totalTokens - (u.inputTokens + u.outputTokens + cacheRead + cacheWrite)) : 0;
-  return { input_tokens: u.inputTokens, output_tokens: u.outputTokens + unreported, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite };
+  return { input_tokens: u.inputTokens, output_tokens: u.outputTokens + unreported, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite,
+    ...(countUnreported ? { cache_creation: { ephemeral_5m_input_tokens: cacheWrite, ephemeral_1h_input_tokens: 0 } } : {}) };
 }
 
 /**

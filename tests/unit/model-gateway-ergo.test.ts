@@ -29,8 +29,9 @@ import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-inde
 import { PriceRefresher } from "../../packages/model-gateway/src/price-refresh.js";
 import { InMemoryPriceSnapshotStore } from "../../packages/model-gateway/src/price-snapshot.js";
 import { fetchAWS, fetchLiteLLM } from "../../packages/model-gateway/src/price-sources.js";
-import { resolvePrice } from "../../packages/model-gateway/src/price.js";
+import { resolvePrice, type PriceSource } from "../../packages/model-gateway/src/price.js";
 import { carriesUnsignedReasoning } from "../../packages/model-runtime/src/transport.js";
+import { offeredModelsFor } from "../../packages/model-gateway/src/offered-models.js";
 import { call, claims, mint, setup } from "./model-gateway-fixture.js";
 import { converseEvent } from "./model-gateway-converse-fixture.js";
 
@@ -93,6 +94,19 @@ describe("the catalog lists Ergo", () => {
   it("Ergo carries its reasoning (readable and encrypted); no other model carries encrypted reasoning", () => {
     for (const id of [ERGO, "amazon.ergo-1.0"]) expect([id, REASONING_CARRYOVER_MODEL.test(id), REDACTED_REASONING_MODEL.test(id)]).toEqual([id, true, true]);
     for (const id of ["global.amazon.ergo-1.0", "us.amazon.ergo-1.00", "us.amazon.ergo-1.0-x", "us.amazon.ergo-2.0", "us.amazon.nova-pro-v1:0", "us.moonshotai.kimi-k3.1", "minimax.minimax-m2.5", "deepseek.v3.2"]) expect([id, REDACTED_REASONING_MODEL.test(id)]).toEqual([id, false]);
+  });
+});
+
+describe("Ergo is added, not made a default; every company's choice stays as it was", () => {
+  it("it is the last name offered; every earlier name keeps its place, so the default (the first name) and each saved model are unchanged", () => {
+    const names = (models: ReadonlyMap<string, string>) => { const o = offeredModelsFor("rovara", { models }, new Set()); if (!("models" in o)) throw new Error("no list"); return o.models; };
+    const all = names(parseRovaraAiModels(ALL, "us-west-2"));
+    expect(all.at(-1)).toBe(ERGO);
+    expect(all[0]).toBe("claude-haiku-4-5");
+    const before = ALL.split(",").filter((pair) => !pair.startsWith(`${ERGO}=`)).join(",");
+    expect(all.slice(0, -1)).toEqual(names(parseRovaraAiModels(before, "us-west-2")));
+    // A company on its own key sees no Ergo; the Claude list of the default allow-list is as before.
+    expect(JSON.stringify(offeredModelsFor("anthropic_key", { models: parseRovaraAiModels(ALL, "us-west-2") }, new Set()))).not.toContain("ergo");
   });
 });
 
@@ -210,14 +224,14 @@ function fakeBedrock(answers: Buffer[]) {
   }) as unknown as typeof https.request;
   return { request, sent };
 }
-function gateway(answers: Buffer[], exempt: ReadonlySet<string>) {
+function gateway(answers: Buffer[], exempt: ReadonlySet<string>, priceSource?: PriceSource) {
   const bedrock = fakeBedrock(answers); const choices = new Choices();
   const g = setup({
     agentKeys: noKeys,
     agentAi: { sources: choices, rovara: { models: parseRovaraAiModels(`${ERGO}=${ERGO}`, "us-east-1"), exempt, transport: createBedrockTransport({ region: "us-east-1", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), request: bedrock.request, now: () => Date.UTC(2026, 11, 5) }), maxOutputTokens: () => 131_072 } },
     keys: { keyFor: async () => { throw new Error("install key read"); } },
     // Ergo's published US rates (above), in micro-dollars per million tokens.
-    prices: { priceFor: (provider) => provider === "bedrock" ? { inputMicrosPerMTok: micros(AWS_PAGE.us.input), outputMicrosPerMTok: micros(AWS_PAGE.us.output) } : undefined },
+    prices: priceSource ?? { priceFor: (provider) => provider === "bedrock" ? { inputMicrosPerMTok: micros(AWS_PAGE.us.input), outputMicrosPerMTok: micros(AWS_PAGE.us.output) } : undefined },
   });
   choices.saved.set(cid, "rovara");
   return { ...g, bedrock };
@@ -283,5 +297,32 @@ describe("a two-turn Ergo tool loop with a redacted reasoning block (fakes)", ()
     const h = gateway([turn1Stream({ inputTokens: 150, outputTokens: 80, totalTokens: 250 })], new Set());
     await call(h.deps, turn1, token);
     expect(h.meter.billedCalls(claims.iss, cid).map((l) => [l.settledMicros, l.estimated])).toEqual([[495, false]]);
+  });
+});
+
+describe("cache tokens are charged at Ergo's published cache rates (fakes, the real price index)", () => {
+  const answer = (usage: Record<string, unknown>) => Buffer.concat([converseEvent("messageStart", { role: "assistant" }), converseEvent("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "ok" } }), stopOf(0), converseEvent("messageStop", { stopReason: "end_turn" }), converseEvent("metadata", { usage })]);
+  const settle = async (usage: Record<string, unknown>) => {
+    const g = gateway([answer(usage)], new Set(), await pricesFrom(LITELLM_ERGO));
+    await call(g.deps, { model: ERGO, max_tokens: 32_000, stream: true, messages: [{ role: "user", content: "hi" }] }, mint({ mdl: [ERGO] }));
+    return g.meter.billedCalls(claims.iss, cid).map((l) => [l.line.model, l.settledMicros, l.estimated]);
+  };
+  it("cache reads are charged $0.033 a million, on top of input and output", async () => {
+    // 150 x 1.10 + 80 x 3.30 + 1,000 x 0.033 = 165 + 264 + 33
+    expect(await settle({ inputTokens: 150, outputTokens: 80, cacheReadInputTokens: 1000, totalTokens: 1230 })).toEqual([[ERGO, 462, false]]);
+  });
+  it("cache writes are charged $1.375 a million, not the dearer unknown-TTL estimate", async () => {
+    // 150 x 1.10 + 80 x 3.30 + 400 x 1.375 = 165 + 264 + 550
+    expect(await settle({ inputTokens: 150, outputTokens: 80, cacheWriteInputTokens: 400, totalTokens: 630 })).toEqual([[ERGO, 979, false]]);
+  });
+  it("reads and writes together, reasoning beyond outputTokens included once", async () => {
+    // 100 in, 50 out + 20 unreported (total) = 70 out, 500 read, 200 write: 110 + 231 + 16.5 + 275 = 632.5 (settled whole)
+    const [[model, micros, estimated]] = await settle({ inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 500, cacheWriteInputTokens: 200, totalTokens: 870 }) as [[string, number, boolean]];
+    expect([model, estimated]).toEqual([ERGO, false]);
+    expect(micros).toBeGreaterThanOrEqual(632); expect(micros).toBeLessThanOrEqual(633);
+  });
+  it("the usage a whole answer reports names the one write tier for Ergo only", () => {
+    expect(anthropicUsage({ inputTokens: 1, outputTokens: 2, cacheWriteInputTokens: 400 }, true)).toMatchObject({ cache_creation_input_tokens: 400, cache_creation: { ephemeral_5m_input_tokens: 400, ephemeral_1h_input_tokens: 0 } });
+    expect(anthropicUsage({ inputTokens: 1, outputTokens: 2, cacheWriteInputTokens: 400 }, false)).not.toHaveProperty("cache_creation");
   });
 });
