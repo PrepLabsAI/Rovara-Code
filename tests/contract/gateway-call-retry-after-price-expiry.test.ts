@@ -65,25 +65,28 @@ describe("Rovara's own Bedrock is never sent again", () => {
 });
 
 describe("a call the gateway cut at the end of its run price (the company's own key)", () => {
-  it("is tried once more on a fresh key, and the second answer is the step's answer", { timeout: 30_000 }, async () => {
+  it("is ONE send: the cut may have followed a call the provider billed, so a second send could bill twice (plain words, no retry)", { timeout: 30_000 }, async () => {
     const { configured, model, asked, calls } = await runtime((key) => {
       if (key.includes("key-2")) throw new TypeError("fetch failed");
       return answer();
     });
     const message = await configured.completeSimple(model, context, {});
-    expect(message.stopReason).toBe("stop");
-    // The first ask is the runtime's own, the second the call's (cut), the third the retry's.
-    expect(asked()).toBe(3);
-    expect(calls.some((key) => key.includes("key-3"))).toBe(true);
-    // Exactly two sends on the wire: the cut one and the retry (no transport-level resend hides behind the key count).
-    expect(calls).toHaveLength(2);
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe(CUT_BEFORE_ANSWER_WORDS);
+    // The first ask is the runtime's own, the second the call's (cut): no third ask, so no second send.
+    expect(asked()).toBe(2);
+    expect(calls).toHaveLength(1);
   });
 
-  it("is tried once and no more: a second cut ends the call as before", { timeout: 60_000 }, async () => {
-    const { configured, model, asked, calls } = await runtime(() => { throw new TypeError("fetch failed"); });
+  it("a connection that was never made (the gateway's address did not resolve) is tried once more on a fresh key, and the second answer is the step's answer", { timeout: 30_000 }, async () => {
+    const { configured, model, asked, calls } = await runtime((key) => {
+      if (key.includes("key-2")) throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND gateway.example"), { code: "ENOTFOUND", syscall: "getaddrinfo" }) });
+      return answer();
+    });
     const message = await configured.completeSimple(model, context, {});
-    expect(message.stopReason).toBe("error");
+    expect(message.stopReason).toBe("stop");
     expect(asked()).toBe(3);
+    expect(calls.some((key) => key.includes("key-3"))).toBe(true);
     expect(calls).toHaveLength(2);
   });
 

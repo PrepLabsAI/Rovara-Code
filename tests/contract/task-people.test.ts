@@ -11,6 +11,7 @@ import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-act
 import { slackDirectory } from "../../packages/broker/src/developer/slack-directory.js";
 import { checkTaskPersonIdentity } from "../../packages/broker/src/developer/task-person-identity.js";
 import type { TaskPeopleDisplayAdmission } from "../../packages/broker/src/developer/task-people-display-budget.js";
+import { TaskPeopleViewSchema } from "../../packages/contracts/src/task-people.js";
 import type { TaskPersonInviteClaimRequest, TaskPersonInviteOutcome } from "../../packages/contracts/src/developer.js";
 
 const TASK_ID = "11111111-1111-4111-8111-111111111111";
@@ -256,11 +257,81 @@ describe("task people", () => {
     }
   });
 
-  it("keeps a cold People read visibly unavailable while changes are disabled and writes nothing", async () => {
+  it("reads a solo task's People as the derived owner while changes are disabled, and writes nothing", async () => {
     const h = harness({ enabled: false });
     const before = structuredClone(h.db.items);
-    expect((await errorOf(getTaskPeople(h.deps, OWNER, TASK_ID))).code).toBe("RUNTIME_UNAVAILABLE");
+    const view = await getTaskPeople(h.deps, OWNER, TASK_ID);
+    expect(view).toMatchObject({
+      revision: 1, orphaned: false, canManage: false, canTakeOwnership: false, changesAvailable: false,
+      people: [{ name: OWNER.name, role: "owner", you: true, effectiveRole: "owner", method: "slack" }],
+    });
+    expect(view.people).toHaveLength(1);
     expect(h.db.items).toEqual(before);
+    expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toBeUndefined();
+    expect(TaskPeopleViewSchema.parse(view)).toEqual(view);
+    // Every read of the same task agrees on the person id, though none is stored.
+    expect((await getTaskPeople(h.deps, OWNER, TASK_ID)).people[0]!.personId).toBe(view.people[0]!.personId);
+    // A shared task's other member reads it too, as the implicit commenter they are, still without a write.
+    const member = await getTaskPeople(h.deps, MEMBER, TASK_ID);
+    expect(member).toMatchObject({ canManage: false, changesAvailable: false, people: [{ name: OWNER.name, you: false, effectiveRole: "owner" }] });
+    expect(h.db.items).toEqual(before);
+  });
+
+  it("reads the derived list with no configuration at all, and a non-member is still refused", async () => {
+    const h = harness();
+    expect((await getTaskPeople(h.deps, OWNER, TASK_ID)).changesAvailable).toBe(false);
+    h.checks.set(C, { ...h.checks.get(C)!, eligible: false, channelMember: false });
+    const before = structuredClone(h.db.items);
+    expect((await errorOf(getTaskPeople(h.deps, OTHER, TASK_ID))).code).toBe("TASK_ACCESS_DENIED");
+    h.checks.delete(C);
+    expect((await errorOf(getTaskPeople(h.deps, OTHER, TASK_ID))).code).toBe("RUNTIME_UNAVAILABLE");
+    expect(h.db.items).toEqual(before);
+  });
+
+  it("does not derive a list from an owner who fails their proof", async () => {
+    const h = harness({ enabled: false });
+    h.checks.set(A, { ...h.checks.get(A)!, eligible: false, channelMember: false });
+    expect((await errorOf(getTaskPeople(h.deps, MEMBER, TASK_ID))).code).toBe("TASK_ACCESS_DENIED");
+    expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toBeUndefined();
+  });
+
+  it("still refuses writes on a task with no stored list while changes are disabled, and writes nothing", async () => {
+    const h = harness({ enabled: false });
+    const before = structuredClone(h.db.items);
+    const change = await errorOf(changeTaskPeople(h.deps, OWNER, TASK_ID, { requestId: "40000000-0000-4000-8000-000000000031", expectedPeopleRevision: 1, targetDeveloperId: B, role: "viewer" }));
+    expect(change.code).toBe("RUNTIME_UNAVAILABLE");
+    expect((await errorOf(takeTaskOwnership(h.deps, MEMBER, TASK_ID, { requestId: "40000000-0000-4000-8000-000000000032", expectedPeopleRevision: 1 }))).code).toBe("TASK_ACCESS_DENIED");
+    expect(h.db.items).toEqual(before);
+  });
+
+  it("with a stored list and changes off, reads the stored list (not a derived one), says changes are off, and writes nothing", async () => {
+    const h = harness({ enabled: true });
+    await getTaskPeople(h.deps, OWNER, TASK_ID);
+    const off = { ...h.deps, taskPeopleConfiguration: { peopleChangesEnabled: false } };
+    const before = structuredClone(h.db.items);
+    const view = await getTaskPeople(off, OWNER, TASK_ID);
+    expect(view).toMatchObject({ revision: 1, canManage: false, canTakeOwnership: false, changesAvailable: false, people: [{ name: OWNER.name, role: "owner", you: true }] });
+    expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toMatchObject({ revision: 1 });
+    expect(h.db.items).toEqual(before);
+  });
+
+  it("derives the starter only from the stored task: a starter whose proof names someone else, or who is not present, yields no list for anyone", async () => {
+    const mismatched = harness({ enabled: false, creator: identity(C, SC, OTHER.name) });
+    const refused = ["TASK_ACCESS_DENIED", "RUNTIME_UNAVAILABLE"];
+    expect(refused).toContain((await errorOf(getTaskPeople(mismatched.deps, OWNER, TASK_ID))).code);
+    expect(refused).toContain((await errorOf(getTaskPeople(mismatched.deps, OTHER, TASK_ID))).code);
+    const absent = harness({ enabled: false });
+    absent.checks.set(A, { ...absent.checks.get(A)!, channelMember: false });
+    expect(refused).toContain((await errorOf(getTaskPeople(absent.deps, OWNER, TASK_ID))).code);
+    for (const h of [mismatched, absent]) expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toBeUndefined();
+  });
+
+  it("creates the stored list on the first read, as before, while changes are enabled", async () => {
+    const h = harness({ enabled: true });
+    const view = await getTaskPeople(h.deps, OWNER, TASK_ID);
+    expect(view).toMatchObject({ revision: 1, canManage: true, people: [{ name: OWNER.name, role: "owner", you: true }] });
+    expect(view).not.toHaveProperty("changesAvailable");
+    expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toMatchObject({ revision: 1, orphaned: false });
   });
 
   it("reads current People capabilities without enumerating the registry", async () => {
@@ -522,10 +593,12 @@ describe("task people", () => {
     expect(names).toEqual([OWNER.name, `${MEMBER.name} (Slack identity)`, `${MEMBER.name} (${method === "github" ? "GitHub" : "OIDC"} identity)`].sort());
   });
 
-  it("requires explicit enablement for initialization, and (C3) initializes an unshared task only for its proved creator", async () => {
+  it("requires explicit enablement for initialization: with changes off a read answers the derived list and stores nothing, a write is refused", async () => {
     for (const enabled of [undefined, false]) {
       const h = harness({ ...(enabled === undefined ? {} : { enabled }) });
-      expect((await errorOf(getTaskPeople(h.deps, OWNER, TASK_ID))).code).toBe("RUNTIME_UNAVAILABLE");
+      expect(await getTaskPeople(h.deps, OWNER, TASK_ID)).toMatchObject({ changesAvailable: false, canManage: false });
+      expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toBeUndefined();
+      expect((await errorOf(changeTaskPeople(h.deps, OWNER, TASK_ID, { requestId: "40000000-0000-4000-8000-000000000033", expectedPeopleRevision: 1, targetDeveloperId: B, role: "viewer" }))).code).toBe("RUNTIME_UNAVAILABLE");
       expect(h.db.get(`DEVTASK#${TASK_ID}`, "PEOPLE")).toBeUndefined();
     }
     const unsharedRecord = task({ shared: false, provider: "oidc" });
