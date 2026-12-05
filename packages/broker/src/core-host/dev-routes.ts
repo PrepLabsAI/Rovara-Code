@@ -68,6 +68,8 @@ import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
 import type { SessionMembers } from "../core/sessions/access.js";
+import type { TaskFlowDeps } from "../core/task-flow/deps.js";
+import { log as flowLog } from "../core/task-flow/support.js";
 import { answerTaskOnRequest, mayAnswerQuestions } from "../core/task-flow/answer-request.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import type { PlaybookService } from "../core/playbook/service.js";
@@ -595,9 +597,9 @@ const hasFeedbackRound = (workflow: TaskRecord["workflow"]): boolean =>
 const waitsForAnswers = (workflow: TaskRecord["workflow"]): boolean =>
   workflow !== undefined && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" && workflow.intent?.assessment?.kind === "questions";
 
-/** A per-viewer flag whose read failed: left out of the answer (never "allowed"), and one warning line naming the flag, the task and the error's code (never the person or the error's words). */
-const flagUnread = (flag: "canRetryFeedback" | "canAnswerQuestions", taskId: string) => (error: unknown): undefined => {
-  console.warn(JSON.stringify({ component: "broker", level: "warn", event: "task_read.viewer_flag_unread", flag, taskId, code: error instanceof AgentXError ? error.code : "unknown" }));
+/** A per-viewer flag whose read failed: left out of the answer (never "allowed"), and one line in the company's flow log naming the flag, the task and the error's code (never the person or the error's words). */
+const flagUnread = (deps: TaskFlowDeps, flag: "canRetryFeedback" | "canAnswerQuestions", taskId: string) => (error: unknown): undefined => {
+  try { flowLog(deps, { level: "warn", event: "task_read.viewer_flag_unread", flag, taskId, code: error instanceof AgentXError ? error.code : "unknown" }); } catch { /* a log never fails the read */ }
   return undefined;
 };
 
@@ -616,8 +618,8 @@ async function viewerFlagMembers(target: Mounted, record: TaskRecord, caller: De
   const feedbackServed = target.wiring.prFeedback !== undefined;
   const answersServed = deps.access.ownerActing !== undefined;
   const [retry, answer] = await Promise.all([
-    feedbackServed ? (open && hasFeedbackRound(record.workflow) ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(flagUnread("canRetryFeedback", record.taskId)) : false) : undefined,
-    answersServed ? (open && waitsForAnswers(record.workflow) ? mayAnswerQuestions(deps, taskCaller, record).catch(flagUnread("canAnswerQuestions", record.taskId)) : false) : undefined,
+    feedbackServed ? (open && hasFeedbackRound(record.workflow) ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(flagUnread(deps, "canRetryFeedback", record.taskId)) : false) : undefined,
+    answersServed ? (open && waitsForAnswers(record.workflow) ? mayAnswerQuestions(deps, taskCaller, record).catch(flagUnread(deps, "canAnswerQuestions", record.taskId)) : false) : undefined,
   ]);
   return { ...(retry === undefined ? {} : { canRetryFeedback: retry }), ...(answer === undefined ? {} : { canAnswerQuestions: answer }) };
 }

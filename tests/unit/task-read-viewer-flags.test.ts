@@ -145,17 +145,22 @@ describe("a flag read that fails (Opus review)", () => {
     const access = runtime.flow.deps.access as { ownerActing?: unknown };
     const real = access.ownerActing;
     access.ownerActing = async () => { throw agentXError("RUNTIME_UNAVAILABLE", "membership read failed"); };
+    const flowLines: Record<string, unknown>[] = [];
+    const realLog = runtime.flow.deps.log;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    runtime.flow.deps.log = (entry) => { flowLines.push(entry); };
     try {
       const read = await flagsOf(w, owner);
       expect(read.status).toBe(200);
       expect(read.retry).toBeUndefined();
       expect(read.answer).toBeUndefined();
-      const lines = warn.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>).filter((line) => line["event"] === "task_read.viewer_flag_unread");
+      expect(warn).not.toHaveBeenCalled();
+      const lines = flowLines.filter((line) => line["event"] === "task_read.viewer_flag_unread");
       expect(lines.map((line) => line["flag"]).sort()).toEqual(["canAnswerQuestions", "canRetryFeedback"]);
-      for (const line of lines) expect(line).toEqual({ component: "broker", level: "warn", event: "task_read.viewer_flag_unread", flag: line["flag"], taskId: w.taskId, code: "RUNTIME_UNAVAILABLE" });
+      for (const line of lines) expect(line).toEqual({ companyId: FAKE_COMPANY, component: "task-flow", level: "warn", event: "task_read.viewer_flag_unread", flag: line["flag"], taskId: w.taskId, code: "RUNTIME_UNAVAILABLE" });
     } finally {
       warn.mockRestore();
+      if (realLog === undefined) delete runtime.flow.deps.log; else runtime.flow.deps.log = realLog;
       access.ownerActing = real;
     }
   });
