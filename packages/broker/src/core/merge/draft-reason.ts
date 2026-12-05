@@ -25,6 +25,8 @@ export interface ProofHoldFacts { holds: boolean; overridden: boolean; reasons: 
 
 const OFFERED = { offered: true } as const;
 const NOT_WHILE_FAILING = "Rovara is working on the failing checks; once they pass it marks the pull request ready.";
+/** A draft held for the change proof is released by "mark ready anyway" (proof-hold.ts), the audited override that records who and why; this press never stands in for it. */
+const PROOF_HELD = "Rovara is holding it because the change is not fully proven. Use \"Mark ready anyway\" on the task page, which records why.";
 const GITHUB_REFUSED = "GitHub refused when Rovara tried; mark it ready on GitHub.";
 
 type DraftFacts = Pick<MergeTrackingItem, "state" | "draft" | "ci" | "checksEverSeen" | "readyHold">;
@@ -37,6 +39,6 @@ export function draftStateOf(item: DraftFacts, proof?: ProofHoldFacts): DraftSta
   if (item.ci === "unreadable") return { code: "checks_unreadable", words: M.ciNotReadable, markReady: OFFERED };
   if (item.ci === "required_missing") return { code: "required_missing", words: M.requiredMissing, markReady: OFFERED };
   if (item.ci === "pending") return item.checksEverSeen ? { code: "checks_running", words: M.draftChecksRunning, markReady: OFFERED } : { code: "settling", words: M.draftSettling, markReady: OFFERED };
-  if (proof !== undefined && proof.holds && !proof.overridden) return { code: "proof_held", words: M.draftProofHeld(proofHoldLine(proof.reasons)), markReady: OFFERED };
+  if (proof !== undefined && proof.holds && !proof.overridden) return { code: "proof_held", words: M.draftProofHeld(proofHoldLine(proof.reasons)), markReady: { offered: false, why: PROOF_HELD } };
   return { code: "own_checks", words: item.ci === "none" ? M.draftNoCi : M.draftOwnChecks, markReady: OFFERED };
 }

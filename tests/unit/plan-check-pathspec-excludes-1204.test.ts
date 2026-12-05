@@ -43,6 +43,36 @@ describe("a plan check's pathspec excludes (G1204-156)", () => {
     expect(soundExcludesOf(CHECK("x", "Only expected files changed", ["diff", "--quiet", "A", "HEAD", "--", "docs"]) as never, WALK_PLAN)).toBeUndefined();
   });
 
+  it("never trusts an exclude that could hide a real problem: root, folders the plan does not change, files it must keep, a check that cannot fail, another base, or a partial diff", () => {
+    const plan = planDocument({ title: "t", filesChanged: ["README.md", "docs/TESTING.md", "packages/foo/src/a.ts"], claims: [{ id: "1", text: "x" }], notChanging: ["package.json stays as it is"] });
+    const base = ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", "."];
+    const label = "Only expected files changed";
+    const sound = (args: string[]) => soundExcludesOf(CHECK("x", label, args), plan);
+    // Control: the exact walk shape is still sound.
+    expect(sound([...base, ":(exclude)README.md", ":(exclude)docs"])).toEqual(["README.md", "docs"]);
+    // A broad exclude makes the check pass on anything.
+    for (const broad of [":(exclude).", ":(exclude)./", ":(exclude)/", ":(exclude)", ":!.", ":(top,exclude)."]) expect(sound([...base, broad])).toBeUndefined();
+    // A file the task must NOT change (notChanging), a folder the plan does not change, a parent of the plan's files only by a deeper name.
+    expect(sound([...base, ":(exclude)package.json"])).toBeUndefined();
+    expect(sound([...base, ":(exclude)README.md", ":(exclude)lib"])).toBeUndefined();
+    expect(sound([...base, ":(exclude)src"])).toBeUndefined();
+    // A check that prints names and exits 0 whatever changed proves nothing; neither does one against HEAD itself or a typed commit.
+    expect(sound(["diff", "--name-only", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"])).toBeUndefined();
+    expect(sound(["diff", "--stat", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"])).toBeUndefined();
+    expect(sound(["diff", "--quiet", "HEAD", "HEAD", "--", ".", ":(exclude)README.md"])).toBeUndefined();
+    expect(sound(["diff", "--quiet", "a".repeat(40), "HEAD", "--", ".", ":(exclude)README.md"])).toBeUndefined();
+    // A diff of one folder, or one that carries another option, is not "only expected files changed".
+    expect(sound(["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", "src", ":(exclude)README.md"])).toBeUndefined();
+    expect(sound(["diff", "--quiet", "--ignore-all-space", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude)README.md"])).toBeUndefined();
+    expect(sound([...base, ":(exclude)README.md", "src/other.ts"])).toBeUndefined();
+  });
+
+  it("a blocking point about such an unsafe check stays blocking", () => {
+    const vacuous = { ...WALK_PLAN, checks: { ...WALK_PLAN.checks!, proposed: [CHECK("only-expected", "Only expected files changed", ["diff", "--quiet", "$ROVARA_BASE_SHA", "HEAD", "--", ".", ":(exclude).", ":(exclude)README.md"])] } } as PlanDocument;
+    const point = { id: "p1", severity: "blocking" as const, text: "Check Only expected files changed: excludes . so the check passes on any change." };
+    expect(withoutPathspecFalseAlarms([point], vacuous)[0]!.severity).toBe("blocking");
+  });
+
   it("turns the walk's blocking point into a note, and leaves every other point alone", () => {
     const points = [
       { id: "p1", severity: "blocking" as const, text: "Check Only expected files changed: excludes README.md and docs from the diff check, so it does not test them.", claimId: "2" },

@@ -718,7 +718,7 @@ export const MERGE_NOT_READY_MESSAGES = {
   draftChecksRunning: "The pull request is a draft while the repository's checks run. Rovara marks it ready once they pass, or you can mark it ready for review yourself.",
   draftChecksFailing: "Checks are failing on the pull request, so it stays a draft while Rovara works on them. Once they pass Rovara marks it ready.",
   draftOwnChecks: "The pull request is a draft until Rovara has marked it ready: it does so once its own checks and reviews have passed on the latest code. You can mark it ready for review yourself if you have looked at it.",
-  draftProofHeld: (line: string): string => `${line} You can mark it ready for review yourself if you have checked it.`,
+  draftProofHeld: (line: string): string => `${line} If you have checked it, mark it ready anyway on the task page.`,
   /** MARK-READY: a draft Rovara would take out of draft but a known reason holds (recorded on the tracking item). Said instead of the general words above, which stay for a draft nothing holds yet. */
   readyHeld: (hold: ReadyHold): string => {
     switch (hold.reason) {

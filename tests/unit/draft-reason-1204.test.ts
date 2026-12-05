@@ -7,6 +7,7 @@ import { MERGE_NOT_READY_MESSAGES as M, change, type AuditEvent, type CodeHost, 
 import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
 import { MARK_READY_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { draftStateOf } from "../../packages/broker/src/core/merge/draft-reason.js";
+import { proofHoldKey } from "../../packages/broker/src/core/merge/proof-hold.js";
 import { MARK_READY_WORDS } from "../../packages/broker/src/core/merge/mark-ready.js";
 import { taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
 import { ORG, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
@@ -41,7 +42,7 @@ describe("why a pull request is a draft (draftStateOf)", () => {
   });
 });
 
-async function hosted(options: { draft?: boolean; ci?: "pending" | "none" | "failing"; checksEverSeen?: boolean } = {}) {
+async function hosted(options: { draft?: boolean; ci?: "pending" | "none" | "failing" | "passing"; checksEverSeen?: boolean; grant?: "project_admin" } = {}) {
   const fakes: FakeCodeHost[] = [];
   const world: MergeWorld = await mergeWorld({ allowSelfApproval: true, codeHost: (model: FakeHostModel) => { const fake = new FakeCodeHost(model); fakes.push(fake); return Object.create(fake, { kind: { value: "github" } }) as CodeHost; } });
   const pr = world.prs[0]!;
@@ -52,11 +53,11 @@ async function hosted(options: { draft?: boolean; ci?: "pending" | "none" | "fai
   const audited: AuditEvent[] = [];
   const audit = { stage: () => [], record: async (event: AuditEvent) => { audited.push(event); } };
   const flow = { store: world.store, companyId: ORG, access: { canAct: async (principal: { personId: string }, task: { developerId: string }) => principal.personId === task.developerId, canRead: async () => true } } as never;
-  const wiring: HostedMergeWiring = { projectGrantRole: async () => undefined, merge: () => ({ ...world.deps, requirePassingCi: true }), afterMerge: async (taskId) => { woken.push(taskId); } };
+  const wiring: HostedMergeWiring = { projectGrantRole: async () => options.grant, merge: () => ({ ...world.deps, requirePassingCi: true }), afterMerge: async (taskId) => { woken.push(taskId); } };
   const call = async (method: "GET" | "POST", who: { person?: string; role?: OrgRole; webApp?: boolean; heads?: unknown; raw?: string; company?: OrgId } = {}, path = `/v1/app/tasks/${TASK_ID}/merge`) => {
     const answer = await routeHostedMerge({
       request: { method, path, headers: {}, body: who.raw ?? (method === "POST" ? JSON.stringify({ expectedHeads: who.heads ?? [{ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head }] }) : undefined) } as never,
-      path, principal: { companyId: ORG, personId: who.person ?? OWNER, displayName: "P", roles: [], provider: "rovara" }, companyId: ORG, role: who.role ?? "member", flow, wiring, audit, now: () => world.now.value, webApp: who.webApp ?? true,
+      path, principal: { companyId: who.company ?? ORG, personId: who.person ?? OWNER, displayName: "P", roles: [], provider: "rovara" }, companyId: ORG, role: who.role ?? "member", flow, wiring, audit, now: () => world.now.value, webApp: who.webApp ?? true,
     });
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Body };
   };
@@ -143,5 +144,79 @@ describe("Mark ready for review (POST /merge/ready)", () => {
     await h.world.seedTracking({ draft: false });
     const again = await h.ready();
     expect(again.status).toBe(409);
+  });
+});
+
+describe("who may press, which tasks, and what never happens (pre-review of G1204-168)", () => {
+  it("a company admin and a project admin may press, like a merge decision; an ordinary member who is not the owner may not", async () => {
+    const admin = await hosted();
+    expect((await admin.ready({ person: STRANGER, role: "admin" })).status).toBe(200);
+    const projectAdmin = await hosted({ grant: "project_admin" });
+    const pressed = await projectAdmin.ready({ person: STRANGER });
+    expect(pressed.status).toBe(200);
+    expect(projectAdmin.audited).toHaveLength(1);
+    expect(projectAdmin.audited[0]).toMatchObject({ actor: { id: STRANGER }, details: { basis: "project-admin" } });
+    const member = await hosted();
+    expect((await member.ready({ person: STRANGER, role: "member" })).status).toBe(403);
+    expect(member.draftOf()).toBe(true);
+  });
+  it("the audit event names who pressed, the basis, and the pull request", async () => {
+    const h = await hosted();
+    await h.ready();
+    expect(h.audited).toHaveLength(1);
+    expect(h.audited[0]).toMatchObject({ action: "task.mark_ready_pressed", actor: { type: "person", id: OWNER }, subject: { type: "task", id: TASK_ID }, details: { basis: "task-owner" } });
+  });
+  it("a closed task is refused and nothing is written or audited", async () => {
+    const h = await hosted();
+    await h.world.store.update({ key: taskRecordKey(TASK_ID), ops: [change.set(["closedAt"], "2026-11-09T00:00:00.000Z")] });
+    const answer = await h.ready();
+    expect(answer.status).toBe(409);
+    expect(h.draftOf()).toBe(true);
+    expect(h.audited).toEqual([]);
+  });
+  it("a person signed in to another company reads no such task, and nothing is written", async () => {
+    const h = await hosted();
+    const answer = await h.ready({ company: "org_other" });
+    expect(answer.status).toBe(404);
+    expect(h.draftOf()).toBe(true);
+    expect(h.audited).toEqual([]);
+  });
+  it("a second press that finds the pull request already ready on GitHub writes nothing and is not an error", async () => {
+    const h = await hosted();
+    await h.ready();
+    await h.world.seedTracking({ draft: true });
+    const again = await h.ready();
+    expect(again.status).toBe(200);
+    expect(h.draftOf()).toBe(false);
+    expect(h.pr.model.getChangeRequest(String(h.pr.number)).state).toBe("open");
+  });
+  it("never merges and never touches the branch: the pull request stays open on the same head", async () => {
+    const h = await hosted();
+    await h.ready();
+    expect(h.pr.model.getChangeRequest(String(h.pr.number)).state).toBe("open");
+    expect(h.audited.map((event) => event.action)).toEqual([MARK_READY_PRESSED_AUDIT]);
+  });
+});
+
+describe("a draft held for the change proof is not released by this press", () => {
+  const held = { reasons: ["no_check_failed_before"] as never, holds: true, overridden: false };
+  it("says the proof hold, and points to the audited 'Mark ready anyway' instead of offering the press", () => {
+    const state = draftStateOf({ ...open, ci: "passing" }, held);
+    expect(state).toMatchObject({ code: "proof_held", markReady: { offered: false } });
+    expect(JSON.stringify(state?.markReady)).toContain("Mark ready anyway");
+    expect(M.draftProofHeld("x")).toContain("mark it ready anyway on the task page");
+    // Once a person has overridden it, it is an ordinary draft again.
+    expect(draftStateOf({ ...open, ci: "passing" }, { ...held, overridden: true })).toMatchObject({ code: "own_checks", markReady: { offered: true } });
+  });
+  it("the route refuses the press for a held head and writes nothing (the proof override stays the one audited way)", async () => {
+    const h = await hosted({ ci: "passing" });
+    await h.world.store.put({ item: { ...proofHoldKey(TASK_ID, h.pr.repositoryId, h.pr.number), entityType: "PROOF_HOLD", orgId: ORG, taskId: TASK_ID, repositoryId: h.pr.repositoryId, number: h.pr.number, headSha: h.pr.head, mode: "hold", holds: true, warns: false, relaxed: false, reasons: ["no_check_failed_before"], provenCount: 0, decidedAt: "2026-11-09T00:00:00.000Z" } });
+    const read = await h.call("GET");
+    expect(read.body["draft"]).toEqual([expect.objectContaining({ code: "proof_held", canMarkReady: false })]);
+    const answer = await h.ready();
+    expect(answer.status).toBe(409);
+    expect(JSON.stringify(answer.body)).toContain("Mark ready anyway");
+    expect(h.draftOf()).toBe(true);
+    expect(h.audited).toEqual([]);
   });
 });
