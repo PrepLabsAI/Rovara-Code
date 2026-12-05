@@ -37,7 +37,8 @@ describe("journey 13: the worker goes silent", () => {
     expect(implementOps()).toEqual(["INTERRUPTED"]);
     // The old worker was only silent: it finishes and posts its result to the real route. The core already ended that run, so nothing changes.
     release();
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    // Wait for the late worker to finish (it writes into its workspace, which the teardown removes), bounded, not a fixed sleep.
+    await world.workerIdle();
     expect(implementOps(), "the late result did not change the run").toEqual(["INTERRUPTED"]);
     expect({ stage: workflow().stage, state: workflow().state }, "no review, no pull request").toEqual({ stage: "IMPLEMENT", state: "BLOCKED" });
     // The owner asks for a retry: in this fixture the lost run's whole hold is kept as spent and the task's run limit refuses more work, in words (a deployment's price table decides this).
