@@ -38,7 +38,7 @@ export function disableSdkTracing(): void {
 }
 
 /** Loads the broker, with tracing on first when the setting asks for it. The X-Ray library is imported only in that case. */
-export async function loadBrokerWithSdkTracing<T>(env: Record<string, string | undefined>, loadBroker: () => Promise<T>, loadXRay: () => Promise<XRayCapture> = () => import("aws-xray-sdk-core") as unknown as Promise<XRayCapture>): Promise<T> {
+export async function loadBrokerWithSdkTracing<T>(env: Record<string, string | undefined>, loadBroker: () => Promise<T>, loadXRay: () => Promise<XRayCapture> = () => import("aws-xray-sdk-core")): Promise<T> {
   if (sdkTracingRequested(env)) enableSdkTracing(await loadXRay());
   return loadBroker();
 }

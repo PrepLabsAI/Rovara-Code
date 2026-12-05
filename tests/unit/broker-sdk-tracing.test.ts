@@ -94,7 +94,7 @@ describe("with the real X-Ray library", () => {
   };
 
   it("true: a document-client read through the wrapped DynamoDB client is one DynamoDB subsegment", async () => {
-    enableSdkTracing(XRay as unknown as XRayCapture);
+    enableSdkTracing(XRay);
     const segment = await run(traceAwsClient(offlineDynamo()));
     expect(segment.subsegments?.map((sub) => (sub as { name: string }).name)).toEqual(["DynamoDB"]);
   });
