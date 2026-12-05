@@ -132,14 +132,24 @@ function rowsFor(all: readonly Row[], holding: ReadonlyMap<string, InboxHide>, v
   return all.filter((row) => holding.has(`${row.sessionId}#${row.kind}`) === (view === "hidden"));
 }
 
+/**
+ * How many of the person's SNOOZED rows are still unread and still hold against their session now. A snooze only hides the row for a while, it never reads it: the unread count keeps it (opening the item or
+ * "mark all as read" are the only things that clear it). A dismiss is the person saying they are done with it, so it stays out of the count. At most `INBOX_CHECK_MAX` rows are checked, like the page itself.
+ */
+async function snoozedUnreadCount(deps: InboxDeps, sessions: SessionStore, who: InboxPerson, rows: readonly Row[], holding: ReadonlyMap<string, InboxHide>): Promise<number> {
+  const snoozed = rows.filter((row) => !row.read && holding.get(`${row.sessionId}#${row.kind}`)?.mode === "snooze").slice(0, INBOX_CHECK_MAX);
+  const checkedRows = await Promise.all(snoozed.map((row) => checked(deps, sessions, who, row).catch(() => undefined)));
+  return checkedRows.filter((item) => item !== undefined).length;
+}
+
 /** The item with what the person hid told on it (the hidden list). */
 function withHide(item: InboxItem, hide: InboxHide | undefined): InboxItem {
   return hide === undefined ? item : { ...item, hidden: hiddenView(hide) };
 }
 
 /**
- * One page of the person's inbox, newest first. A page size outside 1..50 or a cursor that is not one this function made is a fixed refusal. What the person dismissed or snoozed is left out (and out of the
- * unread count) unless `view` is `hidden`, which lists exactly those items; an item comes back by itself when anything new happens on its task (its row has a new time) or when a snooze runs out.
+ * One page of the person's inbox, newest first. A page size outside 1..50 or a cursor that is not one this function made is a fixed refusal. What the person dismissed or snoozed is left out (a dismiss is out of the
+ * unread count; a snoozed row that is still unread stays in it) unless `view` is `hidden`, which lists exactly those items; an item comes back by itself when anything new happens on its task (its row has a new time) or when a snooze runs out.
  */
 export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limit?: number | undefined; cursor?: string | undefined; view?: "inbox" | "hidden" | undefined } = {}): Promise<InboxPage> {
   const limit = input.limit ?? INBOX_PAGE_DEFAULT;
@@ -179,12 +189,13 @@ export async function listInbox(deps: InboxDeps, who: InboxPerson, input: { limi
   );
   const page = found.slice(0, limit);
   const more = found.length > limit;
+  const snoozedUnread = first && view === "inbox" ? await snoozedUnreadCount(deps, sessions, who, rows, holding) : 0;
   // A page with nothing to show never carries a cursor, so a person who can read none of their rows (lost access) sees exactly what a person with no rows sees.
   const cursorRow = more ? page[page.length - 1]!.row : (index < all.length || cut !== undefined) && found.length > 0 ? last : undefined;
   return {
     items: page.map((entry) => entry.item),
     ...(cursorRow === undefined ? {} : { nextCursor: encodeCursor(cursorRow) }),
-    ...(first && view === "inbox" ? { unread: found.filter((entry) => !entry.item.read).length } : {}),
+    ...(first && view === "inbox" ? { unread: found.filter((entry) => !entry.item.read).length + snoozedUnread } : {}),
   };
 }
 
