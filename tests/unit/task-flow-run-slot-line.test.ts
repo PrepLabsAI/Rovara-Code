@@ -230,6 +230,40 @@ describe("a stuck task giving back its place starts the next run", () => {
   });
 });
 
+describe("a design review waiting for the owner", () => {
+  /** The review's two waits that nothing runs for: the owner's cost choice, and the owner's answers to the planner's questions. */
+  const designWaits: Record<string, Record<string, unknown>> = {
+    "the owner's cost choice": { stage: "PLAN_CRITIQUE", state: "WAITING", path: "FULL", reviewPhase: "DESIGN", designReview: { status: "waiting_cost" } },
+    "the owner's answers": { stage: "PLAN", state: "WAITING", path: "FULL", reviewPhase: "DESIGN", designReview: { status: "waiting_answers", waiting: { since: "2026-11-09T10:00:00.000Z" } } },
+  };
+  for (const [name, wait] of Object.entries(designWaits)) {
+    it(`gives its place back while it waits for ${name}, so the person's next start is not held up by it`, async () => {
+      const h = createHarness({ limits: { member: 1, organization: 50 }, understandFirst: true, machines: { startingChecks: 0 } });
+      await h.registerProject();
+      const waiting = await start(h, "design review waits");
+      await setWorkflow(h, waiting.task.taskId, wait);
+      const next = await start(h, "starts at once");
+      expect(next.queued).toBeUndefined();
+      expect(await hasPlace(h, next.task.taskId)).toBe(true);
+      expect(await hasPlace(h, waiting.task.taskId)).toBe(false);
+      expect((await readTask(h.deps, waiting.task.taskId))?.placeParkedAt).toBeDefined();
+      expect(await counter(h)).toBe(1);
+    });
+  }
+
+  it("closes by hand without giving the place back a second time", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 50 }, understandFirst: true, machines: { startingChecks: 0 } });
+    await h.registerProject();
+    const waiting = await start(h, "design review waits");
+    await setWorkflow(h, waiting.task.taskId, designWaits["the owner's cost choice"]!);
+    const next = await start(h, "holds the place now");
+    await h.flow.close(h.owner, waiting.task.taskId);
+    expect((await readTask(h.deps, waiting.task.taskId))?.closedAt).toBeDefined();
+    expect(await counter(h)).toBe(1);
+    expect(await hasPlace(h, next.task.taskId)).toBe(true);
+  });
+});
+
 describe("a long line", () => {
   it("keeps the task read inside the contract however many runs wait ahead", async () => {
     const { h, parked } = await lineOf(23);

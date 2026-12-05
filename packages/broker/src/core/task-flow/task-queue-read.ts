@@ -1,5 +1,5 @@
 // The person's queue, as it is read (`task-queue.ts` writes it): where a queued task stands in line, and whose line a place belongs to. Kept apart so the task view can read it without the start.
-import { companyScoped, type DocumentKey, type JsonValue, type StoredDocument } from "@agentx/contracts";
+import { companyScoped, type DocumentKey, type JsonValue, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import type { WorkspaceCharge } from "./keys.js";
 import type { TaskRecord } from "./records.js";
@@ -13,6 +13,10 @@ export const developerOfCharge = (charge: WorkspaceCharge): string => charge.mem
 
 export const queuePartition = (companyId: string, developerId: string): string => companyScoped(companyId, `TASK_QUEUE#${developerId}`);
 export const queueEntryKey = (companyId: string, developerId: string, queuedAt: string, taskId: string): DocumentKey => ({ pk: queuePartition(companyId, developerId), sk: `QUEUED#${queuedAt}#${taskId}` });
+
+/** The step every close takes for a task whose resumed run still waits for an open-task place: its entry leaves the person's line in the close's own transaction (`resume-line.ts`). Nothing for a task that does not wait. */
+export const leaveLineItems = (companyId: string, task: Pick<TaskRecord, "taskId" | "developerId" | "placeWaiting">): TransactItem[] =>
+  task.placeWaiting === undefined ? [] : [{ kind: "delete", key: queueEntryKey(companyId, task.developerId, task.placeWaiting.at, task.taskId) }];
 
 /**
  * The count of a person's waiting tasks, kept in step with their entries by the same transactions that add or remove one: adding one is refused by the store itself when the count is at the most (`QUEUE_PER_PERSON_MAX`), so two
