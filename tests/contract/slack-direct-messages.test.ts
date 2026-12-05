@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createSlackAdapterFront } from "../../packages/broker/src/aws/slack-ingress.js";
-import { parseDirectMessage, DIRECT_UNKNOWN_WORDS, type SlackDirectAnswer, type SlackDirectMessage } from "../../packages/broker/src/aws/slack-direct-front.js";
+import { parseDirectMessage, DIRECT_FAILURE_WORDS, DIRECT_UNKNOWN_WORDS, type SlackDirectAnswer, type SlackDirectMessage } from "../../packages/broker/src/aws/slack-direct-front.js";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { isSlackDirectMessageEvent } from "../../packages/broker/src/aws/slack-broker-events.js";
 import { coreDirectMessage, DIRECT_MESSAGES_UNAVAILABLE_WORDS } from "../../packages/broker/src/aws/slack-core-direct-message.js";
@@ -98,7 +98,92 @@ describe("a direct message from a person mapped to a Rovara person", () => {
     fail = false;
     expect((await retried.handler(again)).statusCode).toBe(200);
     expect(retried.handOff).toHaveBeenCalledTimes(2);
-    expect(retried.posted).toHaveLength(1);
+    // The failed first try said sorry once; the handled retry said the saved words.
+    expect(retried.posted).toEqual([{ channel: DM, text: DIRECT_FAILURE_WORDS }, { channel: DM, text: THREAD_INPUT_WORDS.note_saved }]);
+  });
+});
+
+describe("a direct message Rovara could not handle", () => {
+  const FAILURE = "Sorry, I couldn't handle that message. Please try again in a minute.";
+  function same(store: MemoryDocumentStore, nowMs: number, handOff: (message: SlackDirectMessage) => Promise<SlackDirectAnswer>) {
+    const w = world();
+    const posted: string[] = [];
+    const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const spy = vi.fn(handOff);
+    const handler = createSlackAdapterFront({ ...w, workspaces: { ...w.workspaces, store }, secrets: async () => ({ signingSecret: SECRET }), now: () => nowMs, isRovaraThread: async () => false, handOff: async () => undefined,
+      direct: { handOff: spy, post: async (input) => { posted.push(input.text); } }, log: (event, fields) => logs.push({ event, fields }) });
+    const timestamp = String(Math.floor(nowMs / 1000));
+    const body = JSON.stringify({ type: "event_callback", event_id: "EvFAIL00001", team_id: TEAM, event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "words not for the log or the reply" } });
+    const send = () => handler({ body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}` }, requestContext: { http: { method: "POST" } } });
+    return { handOff: spy, posted, logs, send };
+  }
+  const down = async (): Promise<SlackDirectAnswer> => { throw new Error("broker down with private words"); };
+
+  it("says so in the direct message, in plain words, and still answers Slack with a 500 so it retries", async () => {
+    const first = same(new MemoryDocumentStore(), NOW, down);
+    expect((await first.send()).statusCode).toBe(500);
+    expect(first.posted).toEqual([FAILURE]);
+    expect(DIRECT_FAILURE_WORDS).toBe(FAILURE);
+    expect(JSON.stringify([first.posted, first.logs])).not.toContain("words not for the log");
+    expect(JSON.stringify(first.logs)).not.toContain("private words");
+  });
+
+  it("never says it twice for the same event, however often Slack retries it and it fails again", async () => {
+    const store = new MemoryDocumentStore();
+    const posted: string[] = [];
+    for (const at of [0, 60_000, 360_000]) {
+      const retry = same(store, NOW + at, down);
+      expect((await retry.send()).statusCode).toBe(500);
+      posted.push(...retry.posted);
+    }
+    expect(posted).toEqual([FAILURE]);
+  });
+
+  it("says nothing while the first delivery is still with the broker (a claim pending is a 500 for Slack to retry), and nothing once the event is handled", async () => {
+    const store = new MemoryDocumentStore();
+    let finish!: (answer: SlackDirectAnswer) => void;
+    const first = same(store, NOW, () => new Promise<SlackDirectAnswer>((resolve) => { finish = resolve; }));
+    const running = first.send();
+    await vi.waitFor(() => expect(first.handOff).toHaveBeenCalledOnce());
+    const retry = same(store, NOW + 3_000, async () => ({ outcome: "captured", notice: "note_saved" }));
+    expect((await retry.send()).statusCode).toBe(500);
+    expect(retry.handOff).not.toHaveBeenCalled();
+    expect(retry.posted).toEqual([]);
+    finish({ outcome: "captured", notice: "note_saved" });
+    expect((await running).statusCode).toBe(200);
+    const repeat = same(store, NOW + 60_000, down);
+    expect((await repeat.send()).statusCode).toBe(200);
+    expect(repeat.posted).toEqual([]);
+    expect(first.posted).toEqual([THREAD_INPUT_WORDS.note_saved]);
+  });
+
+  it("writes only inside the event's own claim partition (a marker, sort key REPLY), and says nothing when the marker cannot be written", async () => {
+    const inner = new MemoryDocumentStore();
+    const writes: Array<{ pk: string; sk: string }> = [];
+    let refuse = false;
+    const store = new Proxy(inner, { get(target, field) {
+      const value = (target as unknown as Record<PropertyKey, unknown>)[field];
+      if (field === "put") return async (request: { item: { pk: string; sk: string } }) => {
+        writes.push({ pk: request.item.pk, sk: request.item.sk });
+        if (refuse && request.item.sk === "REPLY") throw new Error("the put failed: AccessDeniedException");
+        return (value as (r: unknown) => Promise<unknown>).call(target, request);
+      };
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    } });
+    const first = same(store, NOW, down);
+    await first.send();
+    expect(first.posted).toEqual([FAILURE]);
+    expect(writes.every(({ pk }) => pk === `ORG#${A}#CHANNEL_CLAIM#slack/DIRECT_EVENT#EvFAIL00001`)).toBe(true);
+    expect(writes.some(({ sk }) => sk === "REPLY")).toBe(true);
+    refuse = true;
+    const other = same(new Proxy(new MemoryDocumentStore(), { get(target, field) {
+      const value = (target as unknown as Record<PropertyKey, unknown>)[field];
+      if (field === "put") return async (request: { item: { sk: string } }) => { if (request.item.sk === "REPLY") throw new Error("the put failed: AccessDeniedException"); return (value as (r: unknown) => Promise<unknown>).call(target, request); };
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    } }), NOW, down);
+    expect((await other.send()).statusCode).toBe(500);
+    expect(other.posted).toEqual([]);
+    expect(other.logs.map(({ event }) => event)).toContain("direct.failure_marker_failed");
   });
 });
 

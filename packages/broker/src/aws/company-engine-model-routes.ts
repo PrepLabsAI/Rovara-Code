@@ -1,6 +1,6 @@
 // Guided onboarding PR 14 (DEC 254n item 1): the company's own engine model on the deployed developer API (contracts company-engine-model.ts; core-host/company-engine-model.ts reads it).
 //
-//   GET /v1/dev/company/engine-model   any member of the company     -> { model, source, offered, preselect }
+//   GET /v1/dev/company/engine-model   any member of the company     -> { model, source, offered, preselect, displayNames }
 //   PUT /v1/dev/company/engine-model   owner or admin of the company  { model: <id> | null } -> the same view (null clears it: the install default applies again)
 //
 // Rules:
@@ -17,7 +17,7 @@ import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, 
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
-import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, offeredEngineModels, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
+import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, displayNamesOf, offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
 import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_ENGINE_MODEL_PATH = "/v1/dev/company/engine-model";
@@ -67,11 +67,13 @@ function bodyOf(request: AdaptedHttpRequest): unknown {
   try { return JSON.parse(request.body) as unknown; } catch { return undefined; }
 }
 
-const viewOf = (own: string | undefined, install: string | undefined, offered: string[]): CompanyEngineModelView => {
+const viewOf = (own: string | undefined, install: string | undefined, list: OfferedEngineModelList): CompanyEngineModelView => {
+  const offered = list.ids;
   // A company that chose none runs on the install default when its sources offer it, else on the best offered model (the gateway's first: it lists the model it prefers first); the same rule the start and each step follow.
   const replaced = own === undefined && install !== undefined && !offered.includes(install);
   const model = own ?? (replaced ? offered[0]! : install) ?? null;
-  return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), offered, preselect: model !== null && offered.includes(model) ? model : offered[0]! };
+  const preselect = model !== null && offered.includes(model) ? model : offered[0]!;
+  return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), offered, preselect, displayNames: displayNamesOf([model, replaced ? install : undefined, ...offered, preselect], list.names) };
 };
 
 export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<unknown> {
@@ -82,8 +84,8 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   const readOwn = async (): Promise<string | undefined> => {
     try { return await readCompanyEngineModel(reader, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_SETTING_UNAVAILABLE); }
   };
-  const readOffered = async (): Promise<string[]> => {
-    try { return await offeredEngineModels(ctx.wiring.offered, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_LIST_UNAVAILABLE); }
+  const readOffered = async (): Promise<OfferedEngineModelList> => {
+    try { return await offeredEngineModelList(ctx.wiring.offered, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_LIST_UNAVAILABLE); }
   };
   const installModel = (): string | undefined => {
     try { return ctx.wiring.installModel(); } catch { return undefined; }
@@ -100,8 +102,8 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   if (!parsed.success) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_BODY_INVALID);
   const chosen = parsed.data.model;
   const previous = await readOwn();
-  const offered = await readOffered();
-  if (chosen !== null && !offered.includes(chosen)) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_NOT_OFFERED_TO_COMPANY);
+  const list = await readOffered();
+  if (chosen !== null && !list.ids.includes(chosen)) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_NOT_OFFERED_TO_COMPANY);
 
   const at = new Date(ctx.now()).toISOString();
   const key = companyEngineModelKey(company);
@@ -122,5 +124,5 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
     if (!(error instanceof Error && error.name === "ConditionalCheckFailedException")) companyLog(company, ctx.wiring.log)({ event: "company.engine_model_validation_not_cleared" });
   }
   companyLog(company, ctx.wiring.log)({ event: chosen === null ? "company.engine_model_cleared" : "company.engine_model_set", actor: caller.developerId });
-  return viewOf(chosen ?? undefined, installModel(), offered);
+  return viewOf(chosen ?? undefined, installModel(), list);
 }
