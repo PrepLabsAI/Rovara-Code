@@ -1,7 +1,7 @@
 // Code API 1.29: the task read tells each person whether THEY may retry the task's PR feedback (`canRetryFeedback`) and answer its questions (`canAnswerQuestions`), so the website follows Code and never guesses a role.
 // Each flag is computed by the function the action's own route judges with (`mayRetryPrFeedback` is `feedbackOwner`, `mayAnswerQuestions` is `answerStandingOf`), and this table proves it: for every kind of person the flag
 // on the real task read and the real route's own gate (a request with an empty body, which a gate that lets the person through refuses as a bad body, and a gate that does not refuses first) give the same answer.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentXError, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROUTES } from "../../packages/code-api/src/routes.js";
 import { mayRetryPrFeedback } from "../../packages/broker/src/core/pr-feedback/decide.js";
@@ -9,7 +9,7 @@ import { createPrFeedbackRoutes } from "../../packages/broker/src/core-host/pr-f
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { FAKE_COMPANY } from "../support/core-host-fakes.js";
-import { SHARE_MEMBER, personaOf, readRuleWorld, type Persona, type ReadRuleWorld } from "../support/read-rule-world.js";
+import { ALL_PERSONAS, SHARE_MEMBER, personaOf, readRuleWorld, type Persona, type ReadRuleWorld } from "../support/read-rule-world.js";
 
 /** The kinds of person asked, each a persona of the read-rule world (its header says what each is). The erased person is the one with no live membership left: an erase removes it, and the company's rule then names nobody. */
 const CALLERS: ReadonlyArray<{ label: string; persona: Persona; retry: boolean; answer: boolean; reads: boolean }> = [
@@ -28,7 +28,15 @@ const CALLERS: ReadonlyArray<{ label: string; persona: Persona; retry: boolean; 
   { label: "company admin who is also a stored-share reader", persona: personaOf("admin and shared"), retry: false, answer: false, reads: true },
   { label: "member of another company", persona: personaOf("other company"), retry: false, answer: false, reads: false },
   { label: "the owner's script token", persona: personaOf("script token"), retry: false, answer: false, reads: true },
+  // The two starters ask about a task of their own, which they may no longer act on: removed from its project, or from the company.
+  { label: "starter removed from the project (own task)", persona: personaOf("starter removed from the project"), retry: false, answer: false, reads: false },
+  { label: "starter removed from the company (own task)", persona: personaOf("starter removed from the company"), retry: false, answer: false, reads: false },
 ];
+
+it("the table asks every persona of the read-rule world (17 callers)", () => {
+  expect(CALLERS.map((caller) => caller.persona.name).sort()).toEqual(ALL_PERSONAS.map((persona) => persona.name).sort());
+  expect(CALLERS).toHaveLength(17);
+});
 
 type Flags = { canRetryFeedback?: unknown; canAnswerQuestions?: unknown };
 const post = (path: string) => ({ method: "POST", path, headers: {}, body: "{}" });
@@ -124,6 +132,32 @@ describe("mayRetryPrFeedback tells a refusal from a read that failed", () => {
     const failing = { ...runtime.flow.deps, access: { ...runtime.flow.deps.access, canAct: async () => { throw agentXError("RUNTIME_UNAVAILABLE", "membership read failed"); }, ownerActing: async () => { throw agentXError("RUNTIME_UNAVAILABLE", "membership read failed"); } } };
     const owner = w.caller(personaOf("owner"));
     await expect(mayRetryPrFeedback(failing, { principal: owner.principal }, w.taskId)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+  });
+});
+
+describe("a flag read that fails (Opus review)", () => {
+  it("leaves the flag out and logs it: never true, and the task read still answers 200", async () => {
+    const w = await world();
+    const runtime = await w.app.runtimeFor(FAKE_COMPANY);
+    const owner = personaOf("owner");
+    expect(await flagsOf(w, owner)).toMatchObject({ status: 200, retry: true, answer: true });
+    // The owner rule's live read fails from now on (the read of the task itself still passes: canAct answers).
+    const access = runtime.flow.deps.access as { ownerActing?: unknown };
+    const real = access.ownerActing;
+    access.ownerActing = async () => { throw agentXError("RUNTIME_UNAVAILABLE", "membership read failed"); };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const read = await flagsOf(w, owner);
+      expect(read.status).toBe(200);
+      expect(read.retry).toBeUndefined();
+      expect(read.answer).toBeUndefined();
+      const lines = warn.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>).filter((line) => line["event"] === "task_read.viewer_flag_unread");
+      expect(lines.map((line) => line["flag"]).sort()).toEqual(["canAnswerQuestions", "canRetryFeedback"]);
+      for (const line of lines) expect(line).toEqual({ component: "broker", level: "warn", event: "task_read.viewer_flag_unread", flag: line["flag"], taskId: w.taskId, code: "RUNTIME_UNAVAILABLE" });
+    } finally {
+      warn.mockRestore();
+      access.ownerActing = real;
+    }
   });
 });
 

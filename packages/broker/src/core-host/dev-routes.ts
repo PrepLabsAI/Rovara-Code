@@ -590,11 +590,18 @@ const hasFeedbackRound = (workflow: TaskRecord["workflow"]): boolean =>
 const waitsForAnswers = (workflow: TaskRecord["workflow"]): boolean =>
   workflow !== undefined && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" && workflow.intent?.assessment?.kind === "questions";
 
+/** A per-viewer flag whose read failed: left out of the answer (never "allowed"), and one warning line naming the flag, the task and the error's code (never the person or the error's words). */
+const flagUnread = (flag: "canRetryFeedback" | "canAnswerQuestions", taskId: string) => (error: unknown): undefined => {
+  console.warn(JSON.stringify({ component: "broker", level: "warn", event: "task_read.viewer_flag_unread", flag, taskId, code: error instanceof AgentXError ? error.code : "unknown" }));
+  return undefined;
+};
+
 /**
  * Per-viewer flags on the task read, each from the function the action's own route judges with, so a client draws the button from Code's answer for the person viewing and never from a role it guessed:
  *   - `canRetryFeedback` (only where the deployment serves the feedback routes): `mayRetryPrFeedback`, the gate the feedback retry, decision and Keep take (`feedbackOwner`), when the task is open and carries a PR-feedback round;
  *   - `canAnswerQuestions` (only where the deployment serves them): `mayAnswerQuestions`, the judgement `POST /v1/dev/tasks/{id}/answers` makes (`answerStandingOf`), when the task is open and waits for answers.
- * `false` where the action cannot be taken on the task as it is (no round, nothing waiting, closed, or a script token); the gate is then not asked. A read that fails leaves the flag out (the client then offers nothing), it never fails the task read.
+ * `false` where the action cannot be taken on the task as it is (no round, nothing waiting, closed, or a script token); the gate is then not asked. A read that fails leaves the flag out (the client then offers nothing) and is logged
+ * (`flagUnread`); it is never "allowed" and it never fails the task read.
  */
 async function viewerFlagMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {
   const deps = target.runtime.flow.deps;
@@ -604,8 +611,8 @@ async function viewerFlagMembers(target: Mounted, record: TaskRecord, caller: De
   const feedbackServed = target.wiring.prFeedback !== undefined;
   const answersServed = deps.access.ownerActing !== undefined;
   const [retry, answer] = await Promise.all([
-    feedbackServed ? (open && hasFeedbackRound(record.workflow) ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(() => undefined) : false) : undefined,
-    answersServed ? (open && waitsForAnswers(record.workflow) ? mayAnswerQuestions(deps, taskCaller, record).catch(() => undefined) : false) : undefined,
+    feedbackServed ? (open && hasFeedbackRound(record.workflow) ? mayRetryPrFeedback(deps, taskCaller, record.taskId).catch(flagUnread("canRetryFeedback", record.taskId)) : false) : undefined,
+    answersServed ? (open && waitsForAnswers(record.workflow) ? mayAnswerQuestions(deps, taskCaller, record).catch(flagUnread("canAnswerQuestions", record.taskId)) : false) : undefined,
   ]);
   return { ...(retry === undefined ? {} : { canRetryFeedback: retry }), ...(answer === undefined ? {} : { canAnswerQuestions: answer }) };
 }
