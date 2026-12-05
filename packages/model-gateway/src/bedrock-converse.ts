@@ -6,6 +6,9 @@
 // Exception (REASONING_CARRYOVER_MODEL): five reasoning models need their earlier reasoning sent back on a later tool turn. For
 // those only, Converse reasoningContent (text, and a signature when there is one) becomes an Anthropic `thinking` block in the
 // answer, and a `thinking` block in the history becomes reasoningContent again.
+// Exception to the exception (REDACTED_REASONING_MODEL, Amazon Ergo 1.0): its reasoning can arrive as Converse `redactedContent`, which
+// the provider encrypted. It becomes an Anthropic `redacted_thinking` block with the same string in `data`, and goes back as
+// `redactedContent` with that string untouched: never decoded, trimmed, re-encoded, split or joined, and never logged.
 import { record } from "./model-gateway-token.js";
 // The id patterns are defined once, in the shared client package (the key store checks a company's models against them too).
 import { BEDROCK_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
@@ -24,7 +27,14 @@ export const LEADING_THINKING_TEXT_MODEL = /^(?:us\.)?amazon\.nova-pro-v1:0$/u;
  * as Anthropic `thinking` blocks (unsigned when Bedrock sends no signature); for every other model it is dropped and a `thinking`
  * block in the history is refused. Being here does not list a model: the allow-list (agent-ai.ts) does that, after a real two-turn call.
  */
-export const REASONING_CARRYOVER_MODEL = /^(?:us\.)?(?:deepseek\.v3\.2|moonshot\.kimi-k2-thinking|minimax\.minimax-m2\.5|moonshotai\.kimi-k3(?:\.1)?)$/u;
+export const REASONING_CARRYOVER_MODEL = /^(?:us\.)?(?:deepseek\.v3\.2|moonshot\.kimi-k2-thinking|minimax\.minimax-m2\.5|moonshotai\.kimi-k3(?:\.1)?|amazon\.ergo-1\.0)$/u;
+/**
+ * The carried-reasoning models whose reasoning can also be Converse `redactedContent` (an encrypted block the provider wants back whole on the next tool
+ * turn): Amazon Ergo 1.0, which answers a tool call with `reasoningContent.redactedContent`. For these ids only, that block is carried both ways as an
+ * Anthropic `redacted_thinking` block (see the file header); for every other model it still throws, because it could not be sent back.
+ * Their reasoning tokens are inside Converse's outputTokens; anything `totalTokens` counts beyond the reported parts is billed as output too (anthropicUsage).
+ */
+export const REDACTED_REASONING_MODEL = /^(?:us\.)?amazon\.ergo-1\.0$/u;
 const THINK_OPEN = "<thinking>"; const THINK_CLOSE = "</thinking>";
 /** The most text held back while deciding whether a leading thinking block is well formed; past it, the text goes out unchanged. */
 export const LEADING_THINKING_MAX_CHARS = 64 * 1024;
@@ -55,16 +65,27 @@ function isUnsignedBlankThinking(value: unknown): boolean {
   return b?.type === "thinking" && text(b.thinking) && b.thinking.trim() === "" && (b.signature === undefined || b.signature === "");
 }
 
+/**
+ * An earlier answer's reasoning, sent back. REASONING_CARRYOVER_MODEL: readable reasoning (an empty signature is no signature, an unsigned block).
+ * REDACTED_REASONING_MODEL: encrypted reasoning, the string exactly as the gateway gave it. undefined: not a block that is carried.
+ */
+function carriedBlock(b: Json, role: "user" | "assistant", carryReasoning: boolean, carryRedacted: boolean): Json | undefined {
+  if (role !== "assistant") return undefined;
+  if (carryRedacted && b.type === "redacted_thinking" && text(b.data) && b.data !== "") return { reasoningContent: { redactedContent: b.data } };
+  if (carryReasoning && b.type === "thinking" && text(b.thinking) && b.thinking.trim() !== "" && (b.signature === undefined || text(b.signature))) {
+    return { reasoningContent: { reasoningText: { text: b.thinking, ...(b.signature === undefined || b.signature === "" ? {} : { signature: b.signature }) } } };
+  }
+  return undefined;
+}
+
 /** One Anthropic content block to Converse. undefined: a block Rovara's AI does not offer for these models. */
-function block(value: unknown, role: "user" | "assistant", carryReasoning: boolean): Json | undefined {
+function block(value: unknown, role: "user" | "assistant", carryReasoning: boolean, carryRedacted: boolean): Json | undefined {
   if (text(value)) return { text: value };
   const b = record(value);
   if (b === undefined) return undefined;
   if (b.type === "text" && text(b.text)) return { text: b.text };
-  // An earlier answer's reasoning, sent back (REASONING_CARRYOVER_MODEL). An empty signature is no signature (an unsigned block).
-  if (carryReasoning && role === "assistant" && b.type === "thinking" && text(b.thinking) && b.thinking.trim() !== "" && (b.signature === undefined || text(b.signature))) {
-    return { reasoningContent: { reasoningText: { text: b.thinking, ...(b.signature === undefined || b.signature === "" ? {} : { signature: b.signature }) } } };
-  }
+  const reasoning = carriedBlock(b, role, carryReasoning, carryRedacted);
+  if (reasoning !== undefined) return reasoning;
   if (role === "assistant" && b.type === "tool_use" && text(b.id) && text(b.name) && record(b.input) !== undefined) return { toolUse: { toolUseId: b.id, name: b.name, input: b.input } };
   if (role === "user" && b.type === "tool_result" && text(b.tool_use_id)) {
     const parts = b.content === undefined ? [] : text(b.content) ? [b.content] : Array.isArray(b.content) ? b.content : undefined;
@@ -87,7 +108,7 @@ function block(value: unknown, role: "user" | "assistant", carryReasoning: boole
  * models are not offered with (refused before any hold). `thinking`, `output_config`, `metadata` and cache markers are dropped:
  * they shape Claude's answer only.
  */
-export function toConverse(body: Json, maxTokens: number, carryReasoning = false): Json | undefined {
+export function toConverse(body: Json, maxTokens: number, carryReasoning = false, carryRedacted = false): Json | undefined {
   const messages = body.messages;
   if (!Array.isArray(messages) || messages.length === 0) return undefined;
   // Fields that change the answer's meaning and have no Converse form are refused, never dropped: structured output, and
@@ -109,7 +130,7 @@ export function toConverse(body: Json, maxTokens: number, carryReasoning = false
       if (carryReasoning && role === "assistant" && isBlankText(each)) continue;
       // Blank reasoning carries nothing and Converse refuses blank text: left out, unless a signature goes with it (then refused).
       if (carryReasoning && role === "assistant" && isUnsignedBlankThinking(each)) continue;
-      const converted = block(each, role, carryReasoning);
+      const converted = block(each, role, carryReasoning, carryRedacted);
       if (converted === undefined) return undefined;
       content.push(converted);
     }
@@ -145,14 +166,23 @@ const STOP: Readonly<Record<string, string>> = Object.freeze({ end_turn: "end_tu
 export function anthropicStop(reason: unknown): string {
   return text(reason) ? STOP[reason] ?? (reason === "content_filtered" || reason === "guardrail_intervened" ? "refusal" : "end_turn") : "end_turn";
 }
-/** Converse usage in Anthropic's fields. Throws unless input and output are whole numbers (usage then can't be read: full hold). */
-export function anthropicUsage(value: unknown): Json {
+/**
+ * Converse usage in Anthropic's fields. Throws unless input and output are whole numbers (usage then can't be read: full hold).
+ * `countUnreported` (REDACTED_REASONING_MODEL): reasoning tokens are in outputTokens; if `totalTokens` still counts more than input, output and the
+ * cache parts together, the difference is reasoning the answer left out of outputTokens, and it is billed as output (never less than Bedrock's own total).
+ * Also for that model: Converse gives cache writes with no TTL, and unknown-TTL writes are billed at the dearer of the 5-minute and 1-hour rates (an
+ * estimate). Ergo has one write rate (AWS: 30-minute cache write, $1.375 per million in the US profile), carried as the row's cache write rate, so the
+ * writes are reported as that one tier (`cache_creation`) and billed at exactly the published rate.
+ */
+export function anthropicUsage(value: unknown, countUnreported = false): Json {
   const u = record(value);
-  const whole = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  const whole = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
   if (u === undefined || !whole(u.inputTokens) || !whole(u.outputTokens)) throw new EventStreamError();
   const cacheRead = whole(u.cacheReadInputTokens) ? u.cacheReadInputTokens : 0;
   const cacheWrite = whole(u.cacheWriteInputTokens) ? u.cacheWriteInputTokens : 0;
-  return { input_tokens: u.inputTokens, output_tokens: u.outputTokens, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite };
+  const unreported = countUnreported && whole(u.totalTokens) ? Math.max(0, u.totalTokens - (u.inputTokens + u.outputTokens + cacheRead + cacheWrite)) : 0;
+  return { input_tokens: u.inputTokens, output_tokens: u.outputTokens + unreported, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite,
+    ...(countUnreported ? { cache_creation: { ephemeral_5m_input_tokens: cacheWrite, ephemeral_1h_input_tokens: 0 } } : {}) };
 }
 
 /**
@@ -165,8 +195,22 @@ function reasoningPiece(value: unknown): { text?: string; signature?: string } {
   return { ...(r.text === undefined ? {} : { text: r.text }), ...(r.signature === undefined ? {} : { signature: r.signature }) };
 }
 
+/**
+ * A carried reasoning element of a whole answer as an Anthropic block: readable (`thinking`, unsigned when Bedrock sends no signature) or, for
+ * REDACTED_REASONING_MODEL, encrypted (`redacted_thinking`, the one string and nothing else, kept as it came). Anything else throws.
+ */
+function carriedAnswerBlock(reasoning: Json, carryRedacted: boolean): Json {
+  if (carryRedacted && reasoning.redactedContent !== undefined) {
+    if (Object.keys(reasoning).length !== 1 || !text(reasoning.redactedContent) || reasoning.redactedContent === "") throw new EventStreamError();
+    return { type: "redacted_thinking", data: reasoning.redactedContent };
+  }
+  const piece = reasoningPiece(reasoning.reasoningText);
+  if (piece.text === undefined || Object.keys(reasoning).length !== 1) throw new EventStreamError();
+  return { type: "thinking", thinking: piece.text, signature: piece.signature ?? "" };
+}
+
 /** A Converse answer as an Anthropic message. Reasoning blocks are dropped (carried as `thinking` blocks for REASONING_CARRYOVER_MODEL); anything else unknown throws. */
-export function fromConverse(answer: unknown, model: string, id: string, stripLeadingThinking = false, carryReasoning = false): Json {
+export function fromConverse(answer: unknown, model: string, id: string, stripLeadingThinking = false, carryReasoning = false, carryRedacted = false): Json {
   const a = record(answer);
   const message = record(record(a?.output)?.message);
   if (a === undefined || message === undefined || !Array.isArray(message.content)) throw new EventStreamError();
@@ -181,15 +225,11 @@ export function fromConverse(answer: unknown, model: string, id: string, stripLe
       if (t !== "" || t === b.text) content.push({ type: "text", text: t });
     } else if (b !== undefined && record(b.toolUse) !== undefined && firstText) { firstText = false; content.push(...toolUse(b)); }
     else if (b !== undefined && record(b.toolUse) !== undefined) content.push(...toolUse(b));
-    else if (b !== undefined && b.reasoningContent !== undefined && carryReasoning) {
-      const piece = reasoningPiece(record(b.reasoningContent)?.reasoningText);
-      if (piece.text === undefined || Object.keys(record(b.reasoningContent)!).length !== 1) throw new EventStreamError();
-      content.push({ type: "thinking", thinking: piece.text, signature: piece.signature ?? "" });
-    }
+    else if (b !== undefined && b.reasoningContent !== undefined && carryReasoning) content.push(carriedAnswerBlock(record(b.reasoningContent) ?? {}, carryRedacted));
     else if (b !== undefined && b.reasoningContent !== undefined) continue;
     else throw new EventStreamError();
   }
-  return { id, type: "message", role: "assistant", model, content, stop_reason: anthropicStop(a.stopReason), stop_sequence: null, usage: anthropicUsage(a.usage) };
+  return { id, type: "message", role: "assistant", model, content, stop_reason: anthropicStop(a.stopReason), stop_sequence: null, usage: anthropicUsage(a.usage, carryRedacted) };
 }
 
 function toolUse(b: Json): Json[] {
@@ -224,11 +264,21 @@ export class ConverseStreamToSse {
   readonly #open = new Map<number, number>(); readonly #dropped = new Set<number>(); #next = 0;
   // Carried reasoning: the Converse indexes of the open thinking blocks, and those that have had their signature (nothing follows it).
   readonly #carry: boolean; readonly #thinking = new Set<number>(); readonly #signed = new Set<number>();
+  // Encrypted reasoning (REDACTED_REASONING_MODEL): the Converse indexes of the redacted_thinking blocks opened; each takes exactly one delta.
+  readonly #carryRedacted: boolean; readonly #redacted = new Set<number>();
   // The leading thinking block (LEADING_THINKING_TEXT_MODEL): "pending" until the first text block decides; its text held meanwhile.
   #strip: "pending" | "done"; #held = ""; #heldIndex: number | undefined; readonly #stripped = new Set<number>();
-  constructor(model: string, id: string, stripLeadingThinking = false, carryReasoning = false) { this.#model = model; this.#id = id; this.#strip = stripLeadingThinking ? "pending" : "done"; this.#carry = carryReasoning; }
+  constructor(model: string, id: string, stripLeadingThinking = false, carryReasoning = false, carryRedacted = false) { this.#model = model; this.#id = id; this.#strip = stripLeadingThinking ? "pending" : "done"; this.#carry = carryReasoning; this.#carryRedacted = carryRedacted; }
+  /** One encrypted-reasoning delta: a whole block, `redacted_thinking` carrying the string untouched. Any other shape, a second delta, or text in the same block is not a valid stream. */
+  #redactedBlock(index: number, value: Json, out: Buffer[]): void {
+    if (!this.#carryRedacted || Object.keys(value).length !== 1 || !text(value.redactedContent) || value.redactedContent === "" || this.#open.has(index)) throw new EventStreamError();
+    const at = this.#next++; this.#open.set(index, at); this.#thinking.add(index); this.#redacted.add(index);
+    out.push(this.#event("content_block_start", { index: at, content_block: { type: "redacted_thinking", data: value.redactedContent } }));
+  }
   /** One reasoning delta (carried): the block opens with its first delta; text and signature only, the signature last. */
   #reasoning(index: number, value: unknown, out: Buffer[]): void {
+    const encrypted = record(value);
+    if (encrypted?.redactedContent !== undefined || this.#redacted.has(index)) { this.#redactedBlock(index, encrypted ?? {}, out); return; }
     const piece = reasoningPiece(value);
     if (this.#open.has(index) && !this.#thinking.has(index)) throw new EventStreamError();
     if (this.#signed.has(index)) throw new EventStreamError();
@@ -306,7 +356,7 @@ export class ConverseStreamToSse {
         case "contentBlockStop":
           if (!validIndex) throw new EventStreamError();
           if (this.#dropped.delete(index)) break;
-          if (this.#thinking.delete(index)) { this.#signed.delete(index); out.push(this.#event("content_block_stop", { index: this.#open.get(index)! })); this.#open.delete(index); break; }
+          if (this.#thinking.delete(index)) { this.#signed.delete(index); this.#redacted.delete(index); out.push(this.#event("content_block_stop", { index: this.#open.get(index)! })); this.#open.delete(index); break; }
           // The held block ends before its thinking block closed: not well formed, so all of it goes out unchanged.
           if (this.#strip === "pending" && this.#heldIndex === index) this.#release(out, this.#held);
           if (this.#stripped.delete(index)) break;
@@ -319,7 +369,7 @@ export class ConverseStreamToSse {
           break;
         case "metadata":
           if (this.#stopReason === undefined) throw new EventStreamError();
-          out.push(this.#event("message_delta", { delta: { stop_reason: this.#stopReason, stop_sequence: null }, usage: anthropicUsage(p.usage) }));
+          out.push(this.#event("message_delta", { delta: { stop_reason: this.#stopReason, stop_sequence: null }, usage: anthropicUsage(p.usage, this.#carryRedacted) }));
           out.push(this.#event("message_stop", {}));
           this.#ended = true;
           break;

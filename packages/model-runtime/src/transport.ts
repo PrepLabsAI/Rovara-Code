@@ -33,14 +33,15 @@ export function requestCompat(provider: KeyedModelProvider, compat: unknown) {
 
 
 /**
- * The canonical names (contracts `canonicalModelName`) of the five reasoning models that need their earlier reasoning sent back on the next turn of a tool loop:
- * DeepSeek V3.2, Kimi K2 Thinking, Kimi K3, Kimi K3.1 and MiniMax M2.5 (ROVARA-AI-REASONING-CARRYOVER). Rovara's gateway returns their reasoning as Anthropic
- * `thinking` blocks with no signature, because Bedrock sends none for them.
+ * The canonical names (contracts `canonicalModelName`) of the six reasoning models that need their earlier reasoning sent back on the next turn of a tool loop:
+ * DeepSeek V3.2, Kimi K2 Thinking, Kimi K3, Kimi K3.1, MiniMax M2.5 and Amazon Ergo 1.0 (ROVARA-AI-REASONING-CARRYOVER). Rovara's gateway returns their reasoning as Anthropic
+ * `thinking` blocks with no signature, because Bedrock sends none for them. (Ergo's encrypted reasoning arrives as `redacted_thinking` blocks, which Pi's Anthropic client
+ * already sends back whole; only its readable reasoning, if any, needs this.)
  */
-const UNSIGNED_REASONING_MODELS: ReadonlySet<string> = new Set(["deepseek-v3-2", "kimi-k2-thinking", "kimi-k3", "kimi-k3-1", "minimax-m2-5"]);
+const UNSIGNED_REASONING_MODELS: ReadonlySet<string> = new Set(["deepseek-v3-2", "kimi-k2-thinking", "kimi-k3", "kimi-k3-1", "minimax-m2-5", "ergo-1-0"]);
 
 /**
- * Whether a routed model's catalog name is one of those five. For them only, Pi is told (`allowEmptySignature`) to send an unsigned thinking block back as a
+ * Whether a routed model's catalog name is one of those six. For them only, Pi is told (`allowEmptySignature`) to send an unsigned thinking block back as a
  * `thinking` block with an empty signature. Without it Pi's Anthropic client turns the block into a plain text block (pi-ai anthropic-messages.js, convertMessages),
  * which the model would read as part of its visible reply and not as its own reasoning. Every other model keeps Pi's rule: Anthropic itself refuses an empty signature.
  */
