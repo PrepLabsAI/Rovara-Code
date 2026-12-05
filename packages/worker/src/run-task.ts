@@ -2,12 +2,12 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedReasonsOf, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, PLAN_DOCUMENT_INFO_STRING, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, planAnswerMissingParts, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
+import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, PLAN_DOCUMENT_INFO_STRING, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, planAnswerMissingParts, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
 import { readSetupProposalAnswer, setupProposalInstructions, setupProposalRetryPrompt } from "./setup-draft.js";
 import { testEnvDraftResult } from "./test-env-detect.js";
 import { applyTestEnvironmentPlan } from "./verification/test-env-plan.js";
@@ -2103,6 +2103,14 @@ interface FinishPlanContext extends FinishContext {
   monitor: ModelCallMonitor;
 }
 
+/** Whether a plan that read has no `design` member (a design the prompt asked it of). */
+const designMissing = (read: ReturnType<typeof parsePlanDocument>): boolean => read.ok && designMissingParts(read.plan).length > 0;
+
+/** The line for the end of the one more try. A design that still has no member is kept in the older shape (G1204-186): say that, not "could not be used", when nothing else is wrong. */
+function planSecondTryMessage(first: PlanTryProblems, second: PlanTryProblems, keptWithoutDesign: boolean): string {
+  return keptWithoutDesign && planTryReasons(second).length === 0 ? PLAN_DESIGN_KEPT_OLD_LINE : planSecondTryLine(first, second);
+}
+
 /**
  * The end of a planning run (PLAN, #1303: moved out of runTask unchanged). A structured plan gets one more try when it cannot be read, cites code the workspace
  * does not have or is too long; the plan is saved, its proposed checks are tried on the unchanged code, and the base is exported for grounding when asked.
@@ -2120,9 +2128,10 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
     // A version 2 application intent is read only when the broker negotiated it; otherwise it is a problem to fix, like any unreadable plan.
     // Rovara Code version 2 (Plan 6 Task 7): the broker's prompt asks a coding plan to name what changes, which files and how it is tested; a plan missing a part is a problem to fix, like any unreadable plan.
     const asksForParts = kind === "plan" && asksForPlanParts(invocation.payload.prompt);
-    // G1204-186: a design the prompt asked to carry the `design` member and does not is a problem to fix, like a coding plan missing a part.
+    // G1204-186: a design the prompt asked to carry the `design` member and does not is a problem to fix on the FIRST try only, like a coding plan missing a part. The one more try is the only one: a design that still has no
+    // member is kept in the older shape (the broker accepts it), never failed and never asked for a third time.
     const asksForDesign = kind === "design" && asksForDesignMember(invocation.payload.prompt);
-    const readPlan = (answer: string): ReturnType<typeof parsePlanDocument> => {
+    const readPlan = (answer: string, holdDesign = true): ReturnType<typeof parsePlanDocument> => {
       const parsed = parsePlanDocument(answer, { kind, repositoryPaths: manifest.repositories.map((repository) => repository.path) });
       if (parsed.ok && parsed.plan.e2e?.schemaVersion === 2 && invocation.payload.workflowE2EPlanVersion !== 2) {
         return { ok: false, errors: ["the plan: e2e schemaVersion 2 was not offered for this planning step; use the schemaVersion 1 portable intent, or leave e2e out"] };
@@ -2131,14 +2140,14 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
         const missing = planAnswerMissingParts(answer, parsed.plan);
         if (missing.length > 0) return { ok: false, errors: missing };
       }
-      if (parsed.ok && asksForDesign) {
+      if (parsed.ok && asksForDesign && holdDesign) {
         const missing = designMissingParts(parsed.plan);
         if (missing.length > 0) return { ok: false, errors: missing };
       }
       return parsed;
     };
-    const checkCitations = async (answer: string) => {
-      const read = readPlan(answer);
+    const checkCitations = async (answer: string, holdDesign = true) => {
+      const read = readPlan(answer, holdDesign);
       if (!read.ok) return { read, issues: [] as string[], answer };
       const checked = await checkCodeCitations(read.plan, canonicalRoot, manifest.repositories);
       if (sameCitedRanges(read.plan, checked.plan)) return { read, issues: checked.issues, answer };
@@ -2168,11 +2177,11 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
       await promptAndSettle(problems.join("\n\n"));
       plan = readFinalText()?.trim();
       if (plan) {
-        const second = await checkCitations(plan);
+        const second = await checkCitations(plan, false);
         plan = second.answer;
         // The one more try is the last: say plainly that it worked, or that it failed too and the agent is not asked again here (the broker decides what happens to the plan next).
         const stillLong = Buffer.byteLength(second.answer, "utf8") > WORKFLOW_PLAN_MAX_BYTES;
-        await emit("progress", { message: planSecondTryLine(problemsOf(first, tooLong), problemsOf(second, stillLong)) }).catch(() => undefined);
+        await emit("progress", { message: planSecondTryMessage(problemsOf(first, tooLong), problemsOf(second, stillLong), asksForDesign && designMissing(second.read)) }).catch(() => undefined);
       }
     } else {
       plan = first.answer;

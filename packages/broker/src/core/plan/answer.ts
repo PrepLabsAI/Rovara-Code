@@ -3,7 +3,7 @@
 // application intent that was not offered), credits the owner's request as the plan's "why" and gives the canonical JSON the digest is made from. The caller stores the bytes, runs the
 // self-check (`self-check.ts`) and submits the artifact. Nothing here names a store, a model or a code host.
 import {
-  PLAN_WHY_REQUEST_MAX_CHARS, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, designMissingParts, hideEmailAddresses, parsePlanDocument, planAnswerMissingParts, retiredClaimIds, validateTaskGraph,
+  PLAN_WHY_REQUEST_MAX_CHARS, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, hideEmailAddresses, parsePlanDocument, planAnswerMissingParts, retiredClaimIds, validateTaskGraph,
   type PlanDocument, type PlanDocumentKind, type WorkflowCheck, type WorkflowCheckProposal, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { TASK_OWNER_LABEL, taskOwnerLabel } from "../../developer/task-records.js";
@@ -66,11 +66,12 @@ function checksInputOf(input: PlanAnswerInput): { repositoryPaths: string[]; req
   };
 }
 
-/** What a version 2 document is still missing: a coding plan's three parts, a design's `design` member. Nothing for a version 1 task or any other document. */
+/**
+ * What a version 2 coding plan is still missing (its three parts). Nothing for a version 1 task or any other document. A design without its `design` member is never unreadable here: the worker asked for it
+ * once (the customer pays for that one try), and a design that still has none is kept in the older shape (G1204-186), not sent back for a second paid run or failed.
+ */
 function missingParts(input: PlanAnswerInput, plan: PlanDocument): string[] {
-  if (input.workflow.definitionVersion !== "1.1.0") return [];
-  if (input.kind === "plan") return planAnswerMissingParts(input.content, plan);
-  return input.kind === "design" ? designMissingParts(plan) : [];
+  return input.workflow.definitionVersion === "1.1.0" && input.kind === "plan" ? planAnswerMissingParts(input.content, plan) : [];
 }
 
 /**
@@ -82,7 +83,7 @@ export function readPlanAnswer(input: PlanAnswerInput): PlanAnswer {
   const checks = checksInputOf(input);
   const parsed = parsePlanDocument(input.parsedContent ?? input.content, { kind: input.kind, retiredClaimIds: retiredClaimIds([...input.earlier]), ...(checks === undefined ? {} : { checks }) });
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
-  // Rovara Code version 2: a coding plan names what changes, which files and how it is tested, and a design carries its `design` member (G1204-186). The worker asked once more when a part was missing; a plan still missing one is unreadable.
+  // Rovara Code version 2: a coding plan names what changes, which files and how it is tested. The worker asked once more when a part was missing; a plan still missing one is unreadable.
   const missing = missingParts(input, parsed.plan);
   if (missing.length > 0) return { ok: false, errors: missing };
   // Defense in depth with the worker's own check: a version 2 intent is stored only from a run that negotiated it.

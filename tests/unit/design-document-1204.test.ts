@@ -1,6 +1,6 @@
 // G1204-186: the design document of a Full task is a real design (approach, changes with reasons, interfaces, alternatives, risks, requirements covered), not the requirements' claim list again.
 // Proved here: the design of a small fixture task has an approach and changes and is not the requirements list; the schema validates (and refuses what it should); a design written before the member reads, serves and renders as before;
-// the prompt asks for the member only of a Rovara Code version 2 design; a design without it is sent back; the next document is not shown a member it may not write; the served answer reads with the Code API row's schema.
+// the prompt asks for the member only of a Rovara Code version 2 design; a design without it is asked for once by the worker and kept in the older shape by the broker; the next document is not shown a member it may not write; the served answer reads with the Code API row's schema.
 import { PLAN_DESIGN_SENTENCE, PlanDesignSchema, asksForDesignMember, canonicalPlanJson, designMissingParts, planDocumentMarkdown, parsePlanDocument, readCanonicalPlan, repositoryRelativeArea, type PlanDocument } from "@agentx/contracts";
 import { PlanDocumentWireSchema } from "@preplabsai/rovara-code-api";
 import { describe, expect, it } from "vitest";
@@ -91,10 +91,12 @@ describe("a design written before the member", () => {
     expect(planDocumentMarkdown(stored!, { kind: "design", version: 1, sha256: "a".repeat(64) })).not.toContain("## Design");
   });
 
-  it("is still accepted by a version 1 task and by the reader, and is held to the member only on a version 2 task", () => {
+  it("is still accepted on a version 1 task and on a version 2 task alike", () => {
     expect(parsePlanDocument(planAnswer(old), { kind: "design" }).ok).toBe(true);
     expect(read(old, { definitionVersion: "1.0.0" }).ok).toBe(true);
-    expect(read(old)).toEqual({ ok: false, errors: designMissingParts(old) });
+    expect(designMissingParts(old)).toHaveLength(1);
+    // The worker asked once; a design that still has no member is kept in the older shape, not failed or sent back for a second paid run (G1204-186).
+    expect(read(old).ok).toBe(true);
   });
 
   it("is served whole with the plan row's schema, and so is one that has the member", async () => {
@@ -169,7 +171,7 @@ describe("what the planner is asked", () => {
     expect(revising).toContain('"design"');
   });
 
-  it("sends a version 2 design without the member back with the words to ask for it", () => {
+  it("names what a design without the member is missing, in the words the worker asks with", () => {
     expect(designMissingParts(designPlanDocument())).toEqual([]);
     expect(designMissingParts(planDocument())).toHaveLength(1);
   });

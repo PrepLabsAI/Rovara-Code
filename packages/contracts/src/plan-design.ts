@@ -1,7 +1,8 @@
 // G1204-186: the DESIGN document of a Full task. Before this member a design was the approved requirements' claim tree with "how it works" claims added under it, so the document a person reviews at the
 // design gate restated the requirements and said nothing of the approach, the files, the trade-offs or the risks. A design now carries a `design` member next to the claims (the claims stay: the decisions, the
 // proof and the coding plan that follows are tied to their numbers). The member is optional in the stored shape, so a design written before it reads, serves and renders exactly as it did; a NEW design is asked
-// for it and is sent back once when it is missing (`designMissingParts`, read the same way by the worker and the broker, as the coding plan's three parts are).
+// for it and the worker sends it back ONCE when it is missing (`designMissingParts`). That is the only try: the customer pays for it, and a design that still has no member is kept in the older shape, never failed (the broker does not
+// hold a design to the member).
 //   approach     2 to 5 plain sentences: how the change will work as a whole.
 //   changes      one row per file or area: what changes there, and why. Paths are repository-relative (no `repo/<name>/` prefix).
 //   interfaces   only when an interface or the data changes: what, and how.
