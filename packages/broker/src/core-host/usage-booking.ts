@@ -15,6 +15,7 @@ import type { DocumentStore, MeterEntry, Metering, ModelUsage } from "@agentx/co
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { costPartition, type UsageAccounting } from "../core/cost/ledger.js";
 import { GATEWAY_ACTUAL_MODEL_ID, createHostedLedger, unreportedSettleEntryId } from "./hosted-modules.js";
+import { usageModelKey, type GatewayRunActuals } from "./gateway-run-charges-http.js";
 
 /** The worker's event type that carries a model session's usage (`TaskUsageTelemetry`). */
 export const USAGE_EVENT_TYPE = "usage";
@@ -43,6 +44,8 @@ export interface UsageReport {
   payload: unknown;
   /** The ledger holds a checkpoint of this report's run (a `final` zero then books $0; without one it is charged the floor). */
   checkpointsBooked?: boolean;
+  /** The gateway's own actual cost of what this report covers, in USD micros (read from its receipts, never the worker's word): booked as it is, instead of the broker's table. */
+  gatewayActualMicros?: number;
 }
 
 /** The report's call counts, when present: `usageMissingCalls` a whole number, `refusedBeforeStreamCalls` (#1395) a whole number above zero. */
@@ -94,7 +97,7 @@ export interface UsageBooking {
   /** Books one report; true when it was counted now, false when it was counted before. */
   bookUsageReport(report: UsageReport): Promise<boolean>;
   /** Books the `usage` events of one worker batch of a core operation, in order. Throws (fixed words) when they cannot all be booked. */
-  bookOperationEvents(operation: { id: string; workspaceId: string; companyId: string }, events: ReadonlyArray<{ type: string; timestamp: string; payload: unknown }>): Promise<{ booked: number; unreadable: number }>;
+  bookOperationEvents(operation: { id: string; workspaceId: string; companyId: string; createdAt?: string | undefined }, events: ReadonlyArray<{ type: string; timestamp: string; payload: unknown }>): Promise<{ booked: number; unreadable: number }>;
 }
 
 /**
@@ -106,7 +109,43 @@ async function usagesNotYetSettled<T>(store: DocumentStore, operation: { id: str
   return settled?.["modelId"] === GATEWAY_ACTUAL_MODEL_ID ? [] : usages;
 }
 
-export function createUsageBooking(deps: { store: DocumentStore; metering: Metering; now?: () => Date }): UsageBooking {
+/**
+ * What the ledger already holds for one run and model (its checkpoints and earlier reports, `usage:<run>:` and `usage-checkpoint:<run>:`), in USD micros, leaving out the entry being booked: the gateway's actual
+ * figure for the model is the run's whole spend on it, so a session's final report books what is still missing (never below zero).
+ */
+async function bookedForRunModel(store: DocumentStore, run: { companyId: string; taskId: string; id: string }, key: string, except: string): Promise<number> {
+  let sum = 0;
+  for (const prefix of [`ENTRY#usage:${run.id}:`, `ENTRY#${CHECKPOINT_ENTRY_PREFIX}:${run.id}:`]) {
+    let cursor: string | undefined;
+    do {
+      const page = await store.query({ pk: costPartition(run.companyId, run.taskId), sk: { op: "beginsWith", prefix }, ...(cursor === undefined ? {} : { cursor }) });
+      for (const item of page.items) {
+        if (item["entryId"] === except || typeof item["modelId"] !== "string" || usageModelKey(item["modelId"]) !== key || typeof item["micros"] !== "number" || item["currency"] !== "USD") continue;
+        sum += item["micros"];
+      }
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+  }
+  return sum;
+}
+
+/** The gateway's actual figures for the run, read once and only when a final report asks (a checkpoint is a part of a session; the final report closes the run's spend on its model). A failed read is no figure. */
+function lazyRunActuals(reader: GatewayRunActuals | undefined, operation: { id: string; companyId: string; createdAt?: string | undefined }, taskId: string): () => Promise<ReadonlyMap<string, number> | undefined> {
+  let read: Promise<ReadonlyMap<string, number> | undefined> | undefined;
+  return () => (read ??= reader === undefined ? Promise.resolve(undefined) : reader({ id: operation.id, companyId: operation.companyId, taskId, createdAt: operation.createdAt }).catch(() => undefined));
+}
+
+/** What a final report of a session books at the gateway's actual figure for its model (the run's whole spend on it, less what is booked already), as a field to spread into the report; none where the gateway has no final figure for the model. */
+async function gatewayActualFor(store: DocumentStore, operation: { id: string; companyId: string }, taskId: string, payload: unknown, entryId: string, actualsOf: () => Promise<ReadonlyMap<string, number> | undefined>): Promise<{ gatewayActualMicros?: number }> {
+  const flags = payload as { final?: unknown; checkpoint?: unknown } | null;
+  const read = flags?.final === true && flags.checkpoint !== true ? readUsagePayload(payload) : undefined;
+  if (read === undefined || (read.usage.provider.startsWith("rovara-") && read.usage.provider !== "rovara-route")) return {};
+  const key = usageModelKey(read.usage.modelId);
+  const actual = (await actualsOf())?.get(key);
+  return actual === undefined ? {} : { gatewayActualMicros: Math.max(0, actual - await bookedForRunModel(store, { companyId: operation.companyId, taskId, id: operation.id }, key, entryId)) };
+}
+
+export function createUsageBooking(deps: { store: DocumentStore; metering: Metering; now?: () => Date; /** The gateway's actual figures per run (see `GatewayRunActuals`). Absent: usage is priced by the meter alone. */ gatewayActuals?: GatewayRunActuals | undefined }): UsageBooking {
   const ledger = createHostedLedger({ store: deps.store, metering: bookingMeter(deps.metering), ...(deps.now === undefined ? {} : { now: deps.now }) });
 
   async function bookUsageReport(report: UsageReport): Promise<boolean> {
@@ -116,11 +155,12 @@ export function createUsageBooking(deps: { store: DocumentStore; metering: Meter
     const payloadCalls = (report.payload as { calls?: unknown } | null)?.calls;
     const parsedCalls = Array.isArray(payloadCalls) && payloadCalls.length <= 2000 ? payloadCalls.map((call: unknown) => RunUsageCallSchema.safeParse(call)) : undefined;
     const runUsageCalls = parsedCalls?.every((call) => call.success) ? parsedCalls.map((call) => call.data) : undefined;
-    const entry: LearningMeterEntry = {
+    const entry: LearningMeterEntry & { gatewayActualCost?: { micros: number; currency: string } } = {
       ...(runUsageCalls === undefined ? {} : { runUsageCalls }),
       companyId: report.companyId, entryId: report.entryId, at: report.at, taskId: report.taskId,
       usage: read?.usage ?? { provider: UNREADABLE_USAGE_PROVIDER, modelId: "unreadable", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
       ...(read?.reportedMicros === undefined ? {} : { reportedCost: { micros: read.reportedMicros, currency: "USD" } }),
+      ...(read === undefined || report.gatewayActualMicros === undefined ? {} : { gatewayActualCost: { micros: report.gatewayActualMicros, currency: "USD" } }),
     };
     const missing = read === undefined ? 0 : (report.payload as { usageMissingCalls?: number }).usageMissingCalls ?? 0;
     const record = async (value: MeterEntry, accounting?: UsageAccounting): Promise<boolean> => {
@@ -153,6 +193,7 @@ export function createUsageBooking(deps: { store: DocumentStore; metering: Meter
       // acknowledged, not booked (booking it would count them twice).
       let booked = 0;
       let unreadable = 0;
+      const actualsOf = lazyRunActuals(deps.gatewayActuals, operation, taskId);
       for (const event of await usagesNotYetSettled(deps.store, operation, taskId, usages)) {
         // The same event sent again (a retried batch) has the same time and payload, so the same entry id: it is counted once.
         const digest = createHash("sha256").update(`${event.timestamp}\n${JSON.stringify(event.payload) ?? "null"}`).digest("hex").slice(0, 40);
@@ -163,7 +204,9 @@ export function createUsageBooking(deps: { store: DocumentStore; metering: Meter
         // A `final` report counts on the run's checkpoints only when the ledger holds one (booked before it, in this batch or an earlier one).
         const final = (event.payload as { final?: unknown } | null)?.final === true;
         const checkpointsBooked = final && (await deps.store.query({ pk: costPartition(operation.companyId, taskId), sk: { op: "beginsWith", prefix: `ENTRY#${CHECKPOINT_ENTRY_PREFIX}:${operation.id}:` }, limit: 1 })).items.length > 0;
-        if (await bookUsageReport({ companyId: operation.companyId, taskId, entryId: `${checkpoint ? CHECKPOINT_ENTRY_PREFIX : "usage"}:${operation.id}:${digest}`, at, payload: event.payload, checkpointsBooked })) booked += 1;
+        const entryId = `${checkpoint ? CHECKPOINT_ENTRY_PREFIX : "usage"}:${operation.id}:${digest}`;
+        const actual = await gatewayActualFor(deps.store, operation, taskId, event.payload, entryId, actualsOf);
+        if (await bookUsageReport({ companyId: operation.companyId, taskId, entryId, at, payload: event.payload, checkpointsBooked, ...actual })) booked += 1;
       }
       return { booked, unreadable };
     },

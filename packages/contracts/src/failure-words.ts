@@ -38,8 +38,13 @@ function statusOf(status: string): StepEndStatus {
   return STATUSES.find((entry) => entry === word) ?? "failed";
 }
 
-/** `The build step failed.` / `The build step was cancelled.` / `The build step was stopped.` / `The build step timed out.` */
-export function stepEndedWords(step: StepEndStep, status: string): string {
+/**
+ * `The build step failed.` / `The build step was cancelled.` / `The build step was stopped.` / `The build step timed out.`
+ * A step that ended because a spending limit stopped it (`limitWords`: the stop's own words, `stopWords`) says that instead (`Stopped: this task reached its own spending limit...`), with the way on (raise the limit, then Continue),
+ * never "failed". A step the person cancelled keeps its own words.
+ */
+export function stepEndedWords(step: StepEndStep, status: string, limitWords?: string): string {
+  if (limitWords !== undefined && statusOf(status) !== "cancelled") return limitWords;
   return `The ${STEP_NAMES[step]} step ${STATUS_VERBS[statusOf(status)]}.`;
 }
 

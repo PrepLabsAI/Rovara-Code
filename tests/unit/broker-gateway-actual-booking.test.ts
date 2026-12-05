@@ -1,0 +1,218 @@
+// Money: the broker books the gateway's actual cost for a call (one source of price truth), prices every model the gateway offers, and a spending-limit stop says so.
+// Fakes only: no gateway, no AWS. The beta case: four Ergo calls cost $0.0754 at the gateway; the broker's table had no Ergo row and booked the Opus-rate fallback ($1.195).
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { OrgId } from "@agentx/contracts";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { createHostedLedger, createHostedMetering } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
+import { gatewayRunActualsFrom, readRunCharges, usageModelKey, type GatewayRunChargesReader } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
+import { taskPointerKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { costPartition, companyDayKey } from "../../packages/broker/src/core/cost/ledger.js";
+import { createModelPrices, costMicrosOf } from "../../packages/broker/src/core/cost/price-table.js";
+import { readTaskMoney } from "../../packages/broker/src/core/cost/task-money.js";
+import { GATEWAY_OFFERED_EXTRA_PRICES, listPricesPerMillion } from "../../packages/model-runtime/src/catalog.js";
+import { runEndedReason } from "../../packages/broker/src/core/build-step/results.js";
+import { stepEndedWords } from "../../packages/contracts/src/failure-words.js";
+import { stopWords } from "../../packages/contracts/src/budget-stop.js";
+import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
+import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
+import { PriceRefresher } from "../../packages/model-gateway/src/price-refresh.js";
+import { InMemoryPriceSnapshotStore } from "../../packages/model-gateway/src/price-snapshot.js";
+import { fetchAWS, fetchLiteLLM } from "../../packages/model-gateway/src/price-sources.js";
+import { resolvePrice } from "../../packages/model-gateway/src/price.js";
+import { applyCorrection, parseArguments, planCorrections } from "../../scripts/correct-unknown-source-bookings.js";
+import { chargeReceipt } from "./charge-receipt-fixture.js";
+
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
+const NOW = new Date("2026-12-05T15:00:00.000Z");
+const ERGO = "us.amazon.ergo-1.0";
+const GLM = "zai.glm-5";
+const tokens = { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000 };
+const usageEvent = (provider: string, modelId: string, input: number, output: number, extra: Record<string, unknown> = {}) => ({
+  type: "usage", timestamp: NOW.toISOString(),
+  payload: { schemaVersion: 1, outcome: "SUCCEEDED", provider, modelId, cacheRetention: "short", tokens: { input, output, cacheRead: 0, cacheWrite: 0, total: input + output }, cacheReadRatio: 0, costUsd: null, final: true, ...extra },
+});
+const warnings: Array<Record<string, unknown>> = [];
+const meterOver = (prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion })) => createHostedMetering(prices, { warn: (entry) => warnings.push(entry) });
+
+describe("a booking with the gateway's actual cost uses it", () => {
+  it("the meter books the gateway's figure as it is, never its own table or the fallback", async () => {
+    const meter = meterOver();
+    const result = await meter.record({ companyId: COMPANY, entryId: "e1", at: NOW.toISOString(), usage: { provider: "amazon-bedrock", modelId: ERGO, tokens }, gatewayActualCost: { micros: 75_400, currency: "USD" } } as never);
+    expect(result).toEqual({ cost: { micros: 75_400, currency: "USD" }, source: "provider-reported" });
+  });
+  it("the usage booking reads the gateway's figure for the run's model, books what the ledger lacks, and never below zero", async () => {
+    const store = new MemoryDocumentStore();
+    const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY, createdAt: "2026-12-05T14:00:00.000Z" };
+    const taskId = randomUUID();
+    await store.put({ item: { ...taskPointerKey(COMPANY, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
+    const reader: GatewayRunChargesReader = async () => ({ complete: true, actualMicros: 75_400, final: true, calls: 4, indexedSinceMs: Date.parse("2026-12-01T00:00:00.000Z"), byModel: new Map([[usageModelKey(ERGO), { micros: 75_400, final: true }]]) });
+    // Even with NO catalog row (the pre-fix broker), the gateway's figure is what is booked.
+    const none = createModelPrices({ providers: () => [] });
+    const booking = createUsageBooking({ store, metering: meterOver(none), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(reader) });
+    await booking.bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 400_000, 20_000)]);
+    const cost = await createHostedLedger({ store, metering: meterOver(none), now: () => NOW }).taskCost(COMPANY, taskId);
+    expect(cost.micros).toBe(75_400);
+    expect(warnings).toEqual([]);
+    expect(await store.get(companyDayKey(COMPANY, "2026-12-05"))).toMatchObject({ usdMicros: 75_400 });
+    // The same figure told again counts once.
+    await booking.bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 400_000, 20_000)]);
+    expect((await createHostedLedger({ store, metering: meterOver(none), now: () => NOW }).taskCost(COMPANY, taskId)).micros).toBe(75_400);
+  });
+  it("a session's checkpoints are booked as before; the final report books what the gateway's figure for the model still lacks, never below zero", async () => {
+    const store = new MemoryDocumentStore();
+    const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY, createdAt: "2026-12-05T14:00:00.000Z" };
+    const taskId = randomUUID();
+    await store.put({ item: { ...taskPointerKey(COMPANY, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
+    const gateway = (micros: number): GatewayRunChargesReader => async () => ({ complete: true, actualMicros: micros, final: true, calls: 2, indexedSinceMs: 0, byModel: new Map([[usageModelKey(ERGO), { micros, final: true }]]) });
+    const ledger = createHostedLedger({ store, metering: meterOver(), now: () => NOW });
+    const checkpoint = usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false });
+    await createUsageBooking({ store, metering: meterOver(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(500_000)) }).bookOperationEvents(operation, [checkpoint]);
+    expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(440_000);
+    await createUsageBooking({ store, metering: meterOver(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(500_000)) }).bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 10_000, 0)]);
+    expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(500_000);
+  });
+  it("a gateway record that is not complete, started before its index or holds an estimate gives no figure", async () => {
+    const base = { actualMicros: 5, final: true, calls: 1, indexedSinceMs: Date.parse("2026-12-01T00:00:00.000Z"), byModel: new Map([[usageModelKey(ERGO), { micros: 5, final: true }]]) };
+    const run = { id: "op", companyId: COMPANY, taskId: "t", createdAt: "2026-12-05T14:00:00.000Z" };
+    expect((await gatewayRunActualsFrom(async () => ({ ...base, complete: true }))(run))?.get(usageModelKey(ERGO))).toBe(5);
+    expect(await gatewayRunActualsFrom(async () => ({ ...base, complete: false }))(run)).toBeUndefined();
+    expect(await gatewayRunActualsFrom(async () => ({ ...base, complete: true }))({ ...run, createdAt: "2026-11-01T00:00:00.000Z" })).toBeUndefined();
+    expect(await gatewayRunActualsFrom(async () => ({ ...base, complete: true }))({ ...run, createdAt: undefined })).toBeUndefined();
+    expect(await gatewayRunActualsFrom(async () => "not_served")(run)).toBeUndefined();
+    expect((await gatewayRunActualsFrom(async () => ({ ...base, complete: true, byModel: new Map([[usageModelKey(ERGO), { micros: 5, final: false }]]) }))(run))?.size).toBe(0);
+  });
+});
+
+describe("no actual cost: the cautious fallback stays, and says so", () => {
+  it("an unknown-price model with no actual still books the fallback (source unknown) and logs a warning", async () => {
+    warnings.length = 0;
+    const result = await meterOver(createModelPrices({ providers: () => [] })).record({ companyId: COMPANY, entryId: "e2", at: NOW.toISOString(), usage: { provider: "amazon-bedrock", modelId: "never-heard-of", tokens } });
+    expect(result).toMatchObject({ source: "unknown", cost: { micros: 15_000_000 + 75_000_000 + 1_500_000 + 18_750_000, currency: "USD" } });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ event: "broker.usage_priced_at_fallback", modelId: "never-heard-of", entryId: "e2" });
+  });
+});
+
+describe("every offered model is priced in the broker, equal to the gateway's price", () => {
+  const ALL = `${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`;
+  const offered = [...new Set(parseRovaraAiModels(ALL, "us-east-1").values())];
+  const prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion });
+  const micros = (usd: number) => Math.round(usd * 1_000_000);
+
+  it("the offered list is not empty and every id has a broker price (a model without one would be booked at the Opus-rate fallback)", () => {
+    expect(offered.length).toBeGreaterThan(5);
+    const missing = offered.filter((id) => prices.find({ provider: "amazon-bedrock", modelId: id }) === undefined);
+    expect(missing).toEqual([]);
+  });
+  it("the extra rows (models Pi's catalog lacks) equal the gateway's price for the same id, read from the same AWS rates the gateway prices Ergo at", async () => {
+    const store = new InMemoryPriceSnapshotStore();
+    const gateway = new SnapshotPriceSource(store, { now: () => Date.UTC(2026, 11, 5), overrides: [] });
+    const transport = (body: unknown) => ({ get: async () => ({ status: 200, body: Buffer.from(JSON.stringify(body)) }) });
+    const litellm = { [ERGO]: { litellm_provider: "bedrock_converse", mode: "chat", cache_creation_input_token_cost: 1.375e-6, cache_read_input_token_cost: 3.3e-8, input_cost_per_token: 1.1e-6, output_cost_per_token: 3.3e-6, max_input_tokens: 868928, max_output_tokens: 131072 } };
+    const aws = { products: { S1: { attributes: { model: "Claude Haiku 5.5", usagetype: "USW2-MP:USW2_input_tokens_standard-Units" } }, S2: { attributes: { model: "Claude Haiku 5.5", usagetype: "USW2-MP:USW2_output_tokens_standard-Units" } } },
+      terms: { OnDemand: { S1: { T: { priceDimensions: { D: { unit: "1M tokens", pricePerUnit: { USD: "0.11" } } } } }, S2: { T: { priceDimensions: { D: { unit: "1M tokens", pricePerUnit: { USD: "0.55" } } } } } } } };
+    const run = await new PriceRefresher({ store, prices: gateway, litellm: (previous) => fetchLiteLLM(transport(litellm), { previous, now: Date.UTC(2026, 11, 5), minModels: 1 }), aws: (previous) => fetchAWS(transport(aws), { previous, now: Date.UTC(2026, 11, 5), minModels: 1, regions: ["us-west-2"] }) }).run(Date.UTC(2026, 11, 5));
+    expect(run.ok).toBe(true);
+    expect(Object.keys(GATEWAY_OFFERED_EXTRA_PRICES)).toContain(ERGO);
+    for (const id of Object.keys(GATEWAY_OFFERED_EXTRA_PRICES)) {
+      const theirs = await resolvePrice(gateway, "bedrock", id);
+      const ours = prices.find({ provider: "amazon-bedrock", modelId: id })!.price;
+      expect(theirs.estimated, id).toBe(false);
+      expect([ours.inputMicrosPerMillionTokens, ours.outputMicrosPerMillionTokens, ours.cacheReadMicrosPerMillionTokens, ours.cacheWriteMicrosPerMillionTokens], id)
+        .toEqual([theirs.inputMicrosPerMTok, theirs.outputMicrosPerMTok, theirs.cacheReadMicrosPerMTok, theirs.cacheWrite5mMicrosPerMTok]);
+    }
+    expect(prices.find({ provider: "amazon-bedrock", modelId: ERGO })?.price).toEqual({ inputMicrosPerMillionTokens: micros(1.1), outputMicrosPerMillionTokens: micros(3.3), cacheReadMicrosPerMillionTokens: micros(0.033), cacheWriteMicrosPerMillionTokens: micros(1.375) });
+  });
+  it("only the exact US profile id is priced from the extra rows (the Global profile is cheaper, so it is never taken at the US figure)", () => {
+    expect(listPricesPerMillion({ provider: "amazon-bedrock", modelId: "global.amazon.ergo-1.0" })).toBeUndefined();
+    expect(listPricesPerMillion({ provider: "anthropic", modelId: ERGO })).toBeUndefined();
+  });
+});
+
+describe("the task header equals the ledger sum for a mixed GLM + Ergo task", () => {
+  it("Ergo is booked at the gateway's figure and GLM at its table row; the header (task money) is their sum, not the Opus-rate fallback", async () => {
+    const store = new MemoryDocumentStore();
+    const taskId = randomUUID();
+    const workspaceId = randomUUID();
+    const glmRun = { id: randomUUID(), workspaceId, companyId: COMPANY, createdAt: "2026-12-05T14:00:00.000Z" };
+    const ergoRun = { ...glmRun, id: randomUUID() };
+    await store.put({ item: { ...taskPointerKey(COMPANY, workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
+    await store.put({ item: { ...workspaceKey(COMPANY, workspaceId), companyId: COMPANY, activeOperationId: null } });
+    const actuals = (byModel: Array<[string, number]>): GatewayRunChargesReader => async () => ({ complete: true, actualMicros: byModel.reduce((sum, [, micros]) => sum + micros, 0), final: true, calls: 1, indexedSinceMs: 0, byModel: new Map(byModel.map(([id, micros]) => [usageModelKey(id), { micros, final: true }])) });
+    const prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion });
+    const glmPrice = prices.find({ provider: "amazon-bedrock", modelId: GLM })!.price;
+    const glmTokens = { input: 300_000, output: 40_000, cacheRead: 0, cacheWrite: 0 };
+    const glmMicros = costMicrosOf(glmPrice, glmTokens);
+    const noErgoRow = createModelPrices({ providers: () => [], catalog: (model) => (model.modelId === ERGO ? undefined : listPricesPerMillion(model)) });
+    const book = (run: typeof glmRun, byModel: Array<[string, number]>, events: ReturnType<typeof usageEvent>[]) =>
+      createUsageBooking({ store, metering: meterOver(noErgoRow), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(actuals(byModel)) }).bookOperationEvents(run, events);
+    await book(glmRun, [], [usageEvent("amazon-bedrock", GLM, glmTokens.input, glmTokens.output)]);
+    await book(ergoRun, [[ERGO, 75_400]], [usageEvent("amazon-bedrock", ERGO, 400_000, 20_000)]);
+    const ledger = await createHostedLedger({ store, metering: meterOver(noErgoRow), now: () => NOW }).taskCost(COMPANY, taskId);
+    expect(ledger.micros).toBe(glmMicros + 75_400);
+    const header = await readTaskMoney({ store, companyId: COMPANY, task: { taskId, companyId: COMPANY, workspaceId, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), closedAt: NOW.toISOString() } });
+    expect(header.spentMicros).toEqual({ state: "available", value: glmMicros + 75_400 });
+    expect((await store.get({ pk: costPartition(COMPANY, taskId), sk: "TOTAL" }))?.["micros"]).toBe(glmMicros + 75_400);
+  });
+});
+
+describe("a run a spending limit stopped says so, not that the build step failed", () => {
+  it("the build step's words are the stop's own (limit, and raise it then Continue); no stop keeps the plain failure; a person's cancel is unchanged", () => {
+    const stop = { limit: "task" as const, spentMicros: 1_780_000, limitMicros: 1_260_000 };
+    expect(runEndedReason("IMPLEMENT", "FAILED", undefined, stop)).toBe(stopWords(stop));
+    expect(runEndedReason("IMPLEMENT", "FAILED", undefined, stop)).toMatch(/^Stopped: this task reached its own spending limit \(about \$1\.78 spent of \$1\.26\)\..*raise it on Spending limits; then choose Continue to resume\.$/u);
+    expect(runEndedReason("REVIEW", "FAILED", undefined, { limit: "other" })).toMatch(/^Stopped: the AI budget for this task ran out\. Raise the budget and choose Continue/u);
+    expect(runEndedReason("IMPLEMENT", "FAILED")).toBe("The build step failed.");
+    expect(runEndedReason("IMPLEMENT", "CANCELLED", undefined, stop)).toBe("The build step was cancelled.");
+    expect(stepEndedWords("implementation", "failed", "Stopped: x")).toBe("Stopped: x");
+  });
+});
+
+describe("the one-off correction of bookings made at the fallback", () => {
+  const ids = { companyId: COMPANY, taskId: "task-1", operationId: "op-1" };
+  const available = (value: number) => ({ state: "available" as const, value });
+  const receipt = (callId: string, micros: number) => chargeReceipt({ ...ids, callId, model: { provider: "bedrock", modelId: ERGO }, amountMicros: available(micros), status: "final", reason: "rated_usage", usageComplete: true,
+    usage: { state: "available", value: { input: 1, output: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnknown: 0 } }, price: { state: "available", value: { authority: "gateway", version: "v", hash: "h", fetchedAt: "2026-12-05T10:00:00.000Z" } } });
+  const body = (receipts: unknown[], over: Record<string, unknown> = {}) => ({ version: 1, operationId: ids.operationId, seen: true, complete: true, indexedSince: "2026-12-01T00:00:00.000Z", receipts, ...over });
+  const charges = { [ids.operationId]: body([receipt("c1", 30_000), receipt("c2", 45_400)]) };
+  const priced = (_provider: string, modelId: string) => listPricesPerMillion({ provider: "amazon-bedrock", modelId }) !== undefined;
+  const entryId = `usage:${ids.operationId}:abc`;
+  const row = (over: Record<string, unknown> = {}) => ({ entryId, modelId: ERGO, provider: "amazon-bedrock", source: "unknown", micros: 1_195_000, currency: "USD", at: "2026-12-05T14:30:00.000Z", ...over });
+
+  it("reads the per-model sum of the gateway's receipts", () => {
+    expect(readRunCharges(charges[ids.operationId], ids)?.byModel).toEqual(new Map([[usageModelKey(ERGO), { micros: 75_400, final: true }]]));
+  });
+  it("plans the entry down to the gateway's figure, and leaves everything it cannot be sure of", () => {
+    expect(planCorrections({ ...ids, rows: [row()], charges, priced })).toEqual({ corrections: [{ entryId, operationId: "op-1", modelId: ERGO, fromMicros: 1_195_000, toMicros: 75_400, day: "2026-12-05" }], skipped: [] });
+    const skipReason = (over: { rows?: unknown[]; charges?: Record<string, unknown>; priced?: typeof priced }) => planCorrections({ ...ids, rows: (over.rows ?? [row()]) as never, charges: over.charges ?? charges, priced: over.priced ?? priced }).skipped[0]?.reason;
+    expect(skipReason({ priced: () => false })).toMatch(/no price yet/u);
+    expect(skipReason({ charges: {} })).toMatch(/missing, unreadable or not complete/u);
+    expect(skipReason({ charges: { [ids.operationId]: body([receipt("c1", 30_000)], { complete: false }) } })).toMatch(/not complete/u);
+    expect(skipReason({ rows: [row({ source: "price-table" })] })).toBeUndefined();
+    expect(skipReason({ rows: [row(), row({ entryId: `usage:${ids.operationId}:def` })] })).toMatch(/several unknown/u);
+    expect(skipReason({ rows: [row({ micros: 75_400 })] })).toMatch(/already at or under/u);
+    expect(skipReason({ rows: [row({ modelId: "never-heard-of" })] })).toMatch(/no price yet|no final figure/u);
+  });
+  it("is a dry run unless --apply is given", () => {
+    expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json"])).toMatchObject({ apply: false });
+    expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json", "--apply"])).toMatchObject({ apply: true });
+    expect(typeof parseArguments(["--table", "t"])).toBe("string");
+  });
+  it("applies once: the task total and the day move by the difference, a second run changes nothing", async () => {
+    const store = new MemoryDocumentStore();
+    const pk = costPartition(COMPANY, ids.taskId);
+    await store.put({ item: { pk, sk: `ENTRY#${entryId}`, entryId, source: "unknown", micros: 1_195_000, currency: "USD", modelId: ERGO, provider: "amazon-bedrock", at: "2026-12-05T14:30:00.000Z" } });
+    await store.put({ item: { pk: `COMPANY#${COMPANY}#COST_ENTRY`, sk: entryId, entityType: "COST_ENTRY_ONCE", source: "unknown", micros: 1_195_000, currency: "USD" } });
+    await store.put({ item: { pk, sk: "TOTAL", micros: 1_195_000, revision: 3 } });
+    await store.put({ item: { ...companyDayKey(COMPANY, "2026-12-05"), usdMicros: 1_195_000, loadMicros: 1_195_000 } });
+    const [correction] = planCorrections({ ...ids, rows: [row()], charges, priced }).corrections;
+    expect(await applyCorrection(store, COMPANY, ids.taskId, correction!, () => NOW)).toBe(true);
+    expect(await store.get({ pk, sk: `ENTRY#${entryId}` })).toMatchObject({ micros: 75_400, source: "provider-reported", correctedFromMicros: 1_195_000 });
+    expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 75_400, revision: 4 });
+    expect(await store.get(companyDayKey(COMPANY, "2026-12-05"))).toMatchObject({ usdMicros: 75_400, loadMicros: 1_195_000 });
+    expect(await applyCorrection(store, COMPANY, ids.taskId, correction!, () => NOW)).toBe(false);
+    expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 75_400, revision: 4 });
+  });
+});
