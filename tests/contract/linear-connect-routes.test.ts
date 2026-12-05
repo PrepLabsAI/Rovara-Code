@@ -8,7 +8,7 @@ import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harn
 import { fakeLinear, LINEAR_APP, LINEAR_CLIENT_ID, LINEAR_CLIENT_SECRET, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, WORKSPACE_B, WORKSPACE_C, type FakeWorkspace } from "../support/fake-linear-oauth.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import {
-  LinearConnections, linearConnectionKey, linearStateKey, linearTeamKey, linearWorkspaceKey, LINEAR_NEEDS_RECONNECT, LINEAR_NOT_CONNECTED, REFRESH_LEASE_MS, REFRESH_MARGIN_MS, type LinearAppSettings,
+  LinearConnections, linearConnectionKey, linearStateKey, linearTeamKey, linearWorkspaceKey, LINEAR_NEEDS_RECONNECT, LINEAR_NOT_CONNECTED, LINEAR_REAPPROVE_NOTICE, linearReapproveFields, REFRESH_LEASE_MS, REFRESH_MARGIN_MS, type LinearAppSettings,
 } from "../../packages/broker/src/aws/linear-connections.js";
 import {
   routeLinearConnect, CONNECT_ADMIN_ONLY, CONNECT_NOT_SET_UP, DISCONNECT_OWNER_ONLY, LINEAR_OTHER_WORKSPACE, LINEAR_TAKEN, PROJECT_NOT_FOUND, START_AGAIN, TEAM_ADMIN_ONLY, TEAM_NOT_FOUND, TEAM_TAKEN,
@@ -145,6 +145,28 @@ describe("complete", () => {
     expect(Object.keys(status.body.workspace as object).sort()).toEqual(["id", "name", "urlKey"]);
     expect(status.body).toMatchObject({ status: "connected", workspace: { name: "Acme Linear" }, connectedAt: TIME, connectedBy: { personId: PERSON, name: "Ada Admin" } });
     expect(status.raw).not.toMatch(/tok_/);
+  });
+  // Owner 2026-12-05: the website's banner for "Linear needs new permissions" reads this one optional line; a workspace approved before a scope was added lacks it.
+  it("the status says the workspace must approve again only while connected with recorded scopes that lack one Rovara asks for now", async () => {
+    const w = world(); w.as(PERSON, A); await w.connect(WORKSPACE_A);
+    expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
+    const key = linearConnectionKey(A);
+    const row = () => w.db.get(key.pk, "META") as Record<string, unknown>;
+    const withScope = (scope: string | undefined, status = "connected") => { const next = { ...row(), status }; delete next.scope; w.db.set({ ...next, ...(scope === undefined ? {} : { scope }) }); };
+    withScope("read,write,comments:create,issues:create");
+    const old = await w.call("GET", BASE);
+    expect(old.body).toMatchObject({ status: "connected", reapprove: LINEAR_REAPPROVE_NOTICE });
+    expect(old.raw).not.toMatch(/tok_/);
+    withScope("read write comments:create issues:create app:assignable app:mentionable");
+    expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
+    withScope(undefined);
+    expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
+    withScope("");
+    expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
+    withScope("read", "needs_reconnect");
+    expect((await w.call("GET", BASE)).body).toMatchObject({ status: "needs_reconnect" });
+    expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
+    expect(linearReapproveFields({ status: "connected", scope: "read" })).toEqual({ reapprove: LINEAR_REAPPROVE_NOTICE });
   });
   it("every refusal before the exchange is one answer: member, malformed body, unknown, used, expired, other session, other person, other company", async () => {
     const w = world(); w.as(PERSON, A);

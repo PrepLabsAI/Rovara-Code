@@ -2,7 +2,7 @@
 //
 //   POST   /v1/dev/company/linear/connect               {}                owner/admin: a single-use state and Linear's consent address (PKCE S256, actor=app)
 //   POST   /v1/dev/company/linear/complete              { state, code }   owner/admin: spend the state, exchange the code, read the workspace, bind it, store the tokens
-//   GET    /v1/dev/company/linear                                         any member: the connection's status, workspace, who connected it and when (never a token)
+//   GET    /v1/dev/company/linear                                         any member: the connection's status, workspace, who connected it and when, and (connected, scopes recorded, some Rovara asks for missing) `reapprove`: one fixed line (never a token)
 //   DELETE /v1/dev/company/linear                                         owner: revoke, unbind, clear every team pick, remove every member's own Linear link, name the projects that had one
 //   GET    /v1/dev/company/linear/projects/{project}                      owner/admin or the project's admin: the project's team and the teams the company's token can see
 //   PUT    /v1/dev/company/linear/projects/{project}    { teamId }        owner/admin or the project's admin: set the project's team (one the company's token can see)
@@ -26,7 +26,7 @@ import { LINEAR_LINK_PROVIDER } from "./linear-account-links.js";
 import { isLinearAccountLinkPath } from "./linear-account-link-routes.js";
 import { unlinkProviderForCompany } from "../core/people/account-links.js";
 import { exchangeLinearCode, linearAuthorizeUrl, linearTeamsOf, linearWorkspaceOf, revokeLinearToken, type LinearTokens, type LinearWorkspace } from "./linear-oauth-client.js";
-import { LINEAR_NEEDS_RECONNECT, LINEAR_NOT_CONNECTED, type LinearAppSettings, type LinearConnections } from "./linear-connections.js";
+import { LINEAR_NEEDS_RECONNECT, LINEAR_NOT_CONNECTED, linearReapproveFields, type LinearAppSettings, type LinearConnections } from "./linear-connections.js";
 import { roleMay } from "../developer/role-may.js";
 
 export const LINEAR_CONNECT_PATH = "/v1/dev/company/linear";
@@ -222,7 +222,7 @@ async function readStatus(ctx: LinearConnectContext, companyId: string): Promise
     }
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", STATUS_UNAVAILABLE); }
   return {
-    status: row.status, statusAt: row.statusAt,
+    status: row.status, statusAt: row.statusAt, ...linearReapproveFields(row),
     workspace: { id: row.organizationId, name: row.workspaceName, urlKey: row.urlKey },
     connectedAt: row.connectedAt, connectedBy: { personId: row.connectedBy, ...(name === undefined ? {} : { name }) },
   };
