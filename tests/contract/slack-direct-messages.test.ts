@@ -102,6 +102,85 @@ describe("a direct message from a person mapped to a Rovara person", () => {
   });
 });
 
+describe("a direct message whose first delivery has not finished (Slack retries after three seconds)", () => {
+  /** A front on one store at a given clock, so a retry can come later than the first delivery. */
+  function at(store: MemoryDocumentStore, nowMs: number, handOff: (message: SlackDirectMessage) => Promise<SlackDirectAnswer>) {
+    const w = world();
+    const posted: string[] = [];
+    const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const spy = vi.fn(handOff);
+    const handler = createSlackAdapterFront({ ...w, workspaces: { ...w.workspaces, store }, secrets: async () => ({ signingSecret: SECRET }), now: () => nowMs, isRovaraThread: async () => false, handOff: async () => undefined,
+      direct: { handOff: spy, post: async (input) => { posted.push(input.text); } }, log: (event, fields) => logs.push({ event, fields }) });
+    const timestamp = String(Math.floor(nowMs / 1000));
+    const body = JSON.stringify({ type: "event_callback", event_id: "EvSLOW00001", team_id: TEAM, event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "words not for the log" } });
+    const send = () => handler({ body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}` }, requestContext: { http: { method: "POST" } } });
+    return { handOff: spy, posted, logs, send };
+  }
+
+  it("answers Slack's retry with a 500 while the first is still with the broker, so a first delivery that then fails is not lost", async () => {
+    const store = new MemoryDocumentStore();
+    let fail!: (error: Error) => void;
+    const first = at(store, NOW, () => new Promise<SlackDirectAnswer>((_resolve, reject) => { fail = reject; }));
+    const running = first.send();
+    await vi.waitFor(() => expect(first.handOff).toHaveBeenCalledOnce());
+    const retry = at(store, NOW + 3_000, async () => ({ outcome: "captured", notice: "note_saved" }));
+    // Not a repeat yet: a 200 here would end Slack's retries while the first delivery can still fail.
+    expect((await retry.send()).statusCode).toBe(500);
+    expect(retry.handOff).not.toHaveBeenCalled();
+    expect(retry.logs.map(({ event }) => event)).toContain("direct.claim_in_flight");
+    fail(new Error("broker down"));
+    expect((await running).statusCode).toBe(500);
+    const later = at(store, NOW + 60_000, async () => ({ outcome: "captured", notice: "note_saved" }));
+    expect((await later.send()).statusCode).toBe(200);
+    expect(later.handOff).toHaveBeenCalledOnce();
+    expect(later.posted).toEqual([THREAD_INPUT_WORDS.note_saved]);
+    expect(JSON.stringify([first.logs, retry.logs, later.logs])).not.toContain("words not for the log");
+  });
+
+  it("lets a claim lapse within a minute when the Slack Lambda stopped mid-delivery (its timeout), so Slack's next retry is handled", async () => {
+    const store = new MemoryDocumentStore();
+    const stopped = at(store, NOW, () => new Promise<SlackDirectAnswer>(() => undefined));
+    void stopped.send();
+    await vi.waitFor(() => expect(stopped.handOff).toHaveBeenCalledOnce());
+    const retry = at(store, NOW + 60_000, async () => ({ outcome: "duplicate" }));
+    expect((await retry.send()).statusCode).toBe(200);
+    expect(retry.handOff).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a handled message a repeat for every later retry (Slack's one- and five-minute retries)", async () => {
+    const store = new MemoryDocumentStore();
+    const first = at(store, NOW, async () => ({ outcome: "captured", notice: "note_saved" }));
+    expect((await first.send()).statusCode).toBe(200);
+    for (const later of [3_000, 60_000, 300_000]) {
+      const retry = at(store, NOW + later, async () => ({ outcome: "captured", notice: "note_saved" }));
+      expect((await retry.send()).statusCode, String(later)).toBe(200);
+      expect(retry.handOff, String(later)).not.toHaveBeenCalled();
+      expect(retry.posted, String(later)).toEqual([]);
+    }
+  });
+
+  it("keeps an unmapped person's answered message a repeat too (said once)", async () => {
+    const store = new MemoryDocumentStore();
+    // An unmapped person: no member row in this world's companies.
+    const unmapped = (nowMs: number) => {
+      const posted: string[] = [];
+      const world2 = world();
+      world2.members.clear();
+      const handler = createSlackAdapterFront({ ...world2, workspaces: { ...world2.workspaces, store }, secrets: async () => ({ signingSecret: SECRET }), now: () => nowMs, isRovaraThread: async () => false, handOff: async () => undefined,
+        direct: { handOff: async () => ({ outcome: "captured" }), post: async (input) => { posted.push(input.text); } } });
+      const timestamp = String(Math.floor(nowMs / 1000));
+      const body = JSON.stringify({ type: "event_callback", event_id: "EvUNMAPPED1", team_id: TEAM, event: { type: "message", channel_type: "im", channel: DM, user: USER, ts: TS, text: "hi" } });
+      return { posted, send: () => handler({ body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}` }, requestContext: { http: { method: "POST" } } }) };
+    };
+    const once = unmapped(NOW);
+    expect((await once.send()).statusCode).toBe(200);
+    expect(once.posted).toHaveLength(1);
+    const retry = unmapped(NOW + 60_000);
+    expect((await retry.send()).statusCode).toBe(200);
+    expect(retry.posted).toEqual([]);
+  });
+});
+
 describe("a direct message from a Slack account no Rovara person is mapped to", () => {
   it("is answered in words (a link to sign in, or the plain sentence once a link was given), never in silence, and nothing is handed on", async () => {
     const h = front();

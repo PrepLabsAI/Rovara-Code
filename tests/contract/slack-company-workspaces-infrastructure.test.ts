@@ -161,7 +161,7 @@ describe("Slack company mode (18a; #1614: always on)", () => {
     expect(statementsOf(legacyResource)).toStrictEqual([reads("ReadTaskEngineStamp", tableArn(legacy, "State"), ["TASK_ENGINE#*"])]);
   });
 
-  it("never lets the Slack Lambda write the State table (#126)", () => {
+  it("lets the Slack Lambda write the State table only to claim a direct message's event: PutItem and DeleteItem on its own prefix, nothing else (#126)", () => {
     const role = roleOfFunction(named, "SlackIngress");
     const stateId = byPrefix(named, "State", "AWS::DynamoDB::Table")[0];
     // Every write action DynamoDB has, matched against each granted pattern (so "dynamodb:Put*", "*Item" or "*" count too), on the State table or on "*".
@@ -172,7 +172,11 @@ describe("Slack company mode (18a; #1614: always on)", () => {
       for (const statement of statementsOf(resource)) {
         if (statement.Effect !== "Allow" || !(JSON.stringify(statement.Resource).includes(stateId) || [statement.Resource].flat().includes("*"))) continue;
         checked += 1;
-        expect(writes.filter((write) => [statement.Action].flat().some((pattern) => glob(pattern).test(write))), id).toEqual([]);
+        const granted = writes.filter((write) => [statement.Action].flat().some((pattern) => glob(pattern).test(write)));
+        if (!id.startsWith("SlackCompanyModeSlackIngressDirectClaims")) { expect(granted, id).toEqual([]); continue; }
+        // Slack direct messages (slack-direct-front.ts): the once-only claim of each event and its release; the exact statement is pinned in slack-direct-ingress-iam.test.ts.
+        expect(granted, id).toEqual(["dynamodb:PutItem", "dynamodb:DeleteItem"]);
+        expect(statement.Condition, id).toStrictEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#CHANNEL_CLAIM#slack/DIRECT_EVENT#*"] }, Null: { "dynamodb:LeadingKeys": "false" } });
       }
     }
     // Positive control: the ingress's State reads were looked at.

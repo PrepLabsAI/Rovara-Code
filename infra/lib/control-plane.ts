@@ -53,7 +53,7 @@ import { DeveloperTaskNotifier } from "./developer-task-notifier.js";
 import { EventLog } from "./event-log.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify } from "./runtime-requalify.js";
-import { COMPANY_PROJECT_REVISION_KEYS, COMPANY_SLACK_CHANNEL_BINDING_KEYS, SLACK_BINDING_READ_KEYS, SlackCompanyWorkspaces } from "./slack-company-workspaces.js";
+import { COMPANY_PROJECT_REVISION_KEYS, COMPANY_SLACK_CHANNEL_BINDING_KEYS, DIRECT_EVENT_CLAIM_KEYS, SLACK_BINDING_READ_KEYS, SlackCompanyWorkspaces } from "./slack-company-workspaces.js";
 
 const MAX_DISPATCH_ATTEMPTS = 5;
 /** Days an evidence pack stored under the `evidence-record` tag value is kept before the bucket expires it. */
@@ -1003,6 +1003,9 @@ export class ControlPlaneStack extends Stack {
       }
       // Slack Stop buttons (slack-task-actions.ts -> isCoreTask) read the task's engine stamp (`TASK_ENGINE#<taskId>` / `STAMP`) by key.
       slackCompany.grant("SlackIngressTaskEngine", slackIngress.role!, [slackCompany.stateReads(state, "ReadTaskEngineStamp", ["TASK_ENGINE#*"])]);
+      // Direct messages to Rovara (slack-direct-front.ts): each event is claimed once (a conditional PutItem) and the claim is given back (DeleteItem) when the broker did not take the message.
+      // The one State write this Lambda has (#126 otherwise holds: notices and codes are written by the broker); without it every direct message was a silent 500.
+      slackCompany.grant("SlackIngressDirectClaims", slackIngress.role!, [slackCompany.stateWrites(state, "WriteDirectMessageEventClaims", ["dynamodb:PutItem", "dynamodb:DeleteItem"], DIRECT_EVENT_CLAIM_KEYS)]);
       // L2-2 PR 18c: the Slack Lambda's company factory needs the environment's name (the token path) and the install's team (whose token may be the install's, #1649); "" while off.
       slackIngress.addEnvironment("AGENTX_ENV", naming.env ?? "production");
       slackIngress.addEnvironment("SLACK_TEAM_ID", signInParameters.slackTeamId.valueAsString);
