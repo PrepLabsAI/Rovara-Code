@@ -34,7 +34,7 @@ import { gatewayChargesMember } from "../../core/cost/task-payer.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 import type { SecondReview } from "../../core/second-review/index.js";
 import { rethrowMembershipReadFailure } from "../../core/membership-read.js";
-import { timed, type ReadTimer } from "../read-timing.js";
+import { allInOrder, timed, type ReadTimer } from "../read-timing.js";
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
 /**
@@ -166,8 +166,8 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
     const task = await timed(timer, "read_task", () => readTask(flow.deps, session.subject.kind === "task" ? session.subject.taskId : ""));
     if (task === undefined || task.companyId !== deps.companyId) throw noSuchSession();
     const snapshot = sessionSnapshot(session);
-    // None of these reads waits on another (each is one or more round trips to the store): they run together. The payer is the task's CURRENT owner (what the starter's steps already spent stays with the starter); the starter while nobody has changed it.
-    const [payer, viewing, following, left, bindings, taskView] = await Promise.all([
+    // None of these reads waits on another (each is one or more round trips to the store): they run together, all finish before the answer, and a failure answers as the first in this order (allInOrder). The payer is the task's CURRENT owner (what the starter's steps already spent stays with the starter); the starter while nobody has changed it.
+    const [payer, viewing, following, left, bindings, taskView] = await allInOrder([
       timed(timer, "payer", () => payerOf(task)),
       timed(timer, "viewing_now", () => viewingNow(store, session, (flow.deps.now?.() ?? new Date()).getTime())),
       you.owner ? Promise.resolve(true) : timed(timer, "following", async () => (await store.get(agentSessionKey(session.orgId, session.sessionId, `FOLLOWER#${developerIdOf(caller.principal)}`))) !== undefined),

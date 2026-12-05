@@ -41,6 +41,17 @@ export function readTimer(log: ReadLog | undefined, route: ReadRoute, now: () =>
   };
 }
 
+/**
+ * The independent reads of one answer, run together, settled together. Every read finishes before the answer (no read keeps running, or writing, after the request has answered), and when more than one fails the
+ * error is the FIRST read's in the order given: the order the reads ran in one after another before, so a failure answers exactly as it did then, whichever read happened to fail sooner.
+ */
+export async function allInOrder<T extends readonly unknown[]>(reads: { readonly [K in keyof T]: Promise<T[K]> }): Promise<T> {
+  const settled = await Promise.allSettled(reads);
+  const failed = settled.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
+  return settled.map((outcome) => (outcome as PromiseFulfilledResult<unknown>).value) as unknown as T;
+}
+
 /** Runs `run` as a named step of `timer`, or plainly when there is no timer. */
 export function timed<T>(timer: ReadTimer | undefined, name: string, run: () => Promise<T>): Promise<T> {
   return timer === undefined ? run() : timer.step(name, run);

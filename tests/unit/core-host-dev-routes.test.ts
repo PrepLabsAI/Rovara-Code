@@ -1923,6 +1923,40 @@ describe("task and session reads (speed 1204)", () => {
     expect(reads.some((pk) => pk.includes(`COST#${task.taskId}`))).toBe(true);
   });
 
+  it("when two of the task read's parallel reads fail, it answers the earlier one's error (the old one-after-another order), after every read has finished", async () => {
+    const { world, runtime, app, companyOf, owner, task } = await ownedFull();
+    const { reportTaskFeatureKey } = await import("@agentx/contracts");
+    const featureKey = reportTaskFeatureKey(FAKE_COMPANY, task.taskId);
+    const finished = { view: false };
+    const readOne = world.store.get.bind(world.store);
+    // The task's own view (read before the e2e projection, as it used to be) fails LATER than the projection does.
+    world.store.get = (async (key: Parameters<typeof readOne>[0]) => {
+      if (key.pk === featureKey.pk && key.sk === featureKey.sk) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        finished.view = true;
+        throw agentXError("RUNTIME_UNAVAILABLE", "the store is busy");
+      }
+      return readOne(key);
+    });
+    (runtime.flow.deps as { applicationE2E?: unknown }).applicationE2E = { results: { read: async () => { throw agentXError("FORBIDDEN", "the projection refused"); } } };
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit: async () => ({ limitUsd: 12 }) } }) });
+    const answer = await routes.route(get(`/v1/dev/tasks/${task.taskId}`), owner);
+    expect(answer?.statusCode).toBe(503);
+    expect(JSON.parse(answer!.body)).toMatchObject({ error: { code: "RUNTIME_UNAVAILABLE" } });
+    expect(finished.view).toBe(true);
+  });
+
+  it("allInOrder: the first failure in order wins whichever settles first, a later failure is handled (no unhandled rejection), and values keep their order", async () => {
+    const { allInOrder } = await import("../../packages/broker/src/core-host/read-timing.js");
+    const later = (ms: number, outcome: () => unknown) => new Promise((resolve) => setTimeout(resolve, ms)).then(outcome);
+    const first = new Error("first"), second = new Error("second");
+    await expect(allInOrder([later(20, () => { throw first; }), later(0, () => { throw second; })])).rejects.toBe(first);
+    let lateSettled = false;
+    await expect(allInOrder([Promise.reject(first), later(20, () => { lateSettled = true; throw second; })])).rejects.toBe(first);
+    expect(lateSettled).toBe(true);
+    await expect(allInOrder([later(10, () => 1), Promise.resolve("two"), later(0, () => undefined)])).resolves.toEqual([1, "two", undefined]);
+  });
+
   it("each task and session read writes one timing line of fixed step words and numbers, and no id, title or person", async () => {
     const { app, companyOf, owner, task } = await ownedFull();
     const lines: Array<Record<string, unknown>> = [];

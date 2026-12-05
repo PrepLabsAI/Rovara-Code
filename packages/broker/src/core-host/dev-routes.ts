@@ -122,7 +122,7 @@ import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdates
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
 import { roleMay } from "../developer/role-may.js";
-import { readTimer, timed, type ReadRoute, type ReadTimer } from "./read-timing.js";
+import { allInOrder, readTimer, timed, type ReadRoute, type ReadTimer } from "./read-timing.js";
 
 async function applicationReadProjection(runtime: CoreRuntime, record: TaskRecord, personId: string) {
   if (record.workflow === undefined) return {};
@@ -565,7 +565,7 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
 async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer): Promise<Record<string, unknown>> {
   const ownQueue = readsOwnQueue(record, caller.principal);
   const owner = maySeeTaskMoney(target, record, caller, membership);
-  const [view, coOwner, ownerMoney, standing] = await Promise.all([
+  const [view, coOwner, ownerMoney, standing] = await allInOrder([
     timed(timer, "task_view_of", () => taskViewOf(target.runtime.flow.deps, record)),
     owner ? Promise.resolve(false) : timed(timer, "co_owner", () => isLiveCoOwner(target, record, caller, membership)),
     owner ? timed(timer, "money", () => moneyOf(target, record)) : Promise.resolve(undefined),
@@ -763,8 +763,8 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
   const { task: record } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
-  // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody.
-  const [testing, view, e2e] = await Promise.all([
+  // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
+  const [testing, view, e2e] = await allInOrder([
     timed(timer, "testing", async () => {
       await observeHostedBlockedTask(target.runtime.flow.deps, record, target.wiring.testEnvironment?.env);
       return hostedTestingView(target.runtime.flow.deps, target.blobs, record, target.wiring.testEnvironment?.env);
