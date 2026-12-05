@@ -57,6 +57,12 @@ const DESIGN_SHAPE = [
 ];
 const DESIGN_GUIDANCE = "The `design` member is what the owner reviews at this step, so write a design and not the requirements again. Say how the change works as a whole, which files or areas change and why, what other way you weighed and why you did not take it (at most 2; none when there was no real choice), and what could go wrong and what limits it. Do not copy the requirements' words into it: `covers` points to each requirement by its claim number. Include `interfaces` only when an interface or the data changes. Scale it to the task: a small documentation change gets a short approach and one or two changes.";
 
+/** What a design adds to its prompt (nothing for any other document, or for a task that is not Rovara Code version 2): the member line, the type it names, and the sentences that ask for it. */
+interface DesignParts { member: string | undefined; types: string[]; rules: string[] }
+const NO_DESIGN_PARTS: DesignParts = { member: undefined, types: [], rules: [] };
+const DESIGN_PARTS: DesignParts = { member: `  ${DESIGN_MEMBER}`, types: DESIGN_SHAPE, rules: [PLAN_DESIGN_SENTENCE, DESIGN_GUIDANCE] };
+const designPartsOf = (input: { kind: PlanDocumentKind; requiredParts?: boolean | undefined }): DesignParts => (input.kind === "design" && input.requiredParts === true ? DESIGN_PARTS : NO_DESIGN_PARTS);
+
 const CODE_EVIDENCE_PLAIN = '  | { kind: "code"; path: string; startLine: number; endLine: number; note?: string } // a file you read, by its path relative to the workspace (such as repo/<name>/README.md, never starting with a slash) and line range (up to 80 lines); note up to 200 characters';
 const CODE_EVIDENCE_ANCHORED = '  | { kind: "code"; path: string; startLine: number; endLine: number; anchor?: string; note?: string } // a file you read, by its path relative to the workspace (such as repo/<name>/README.md, never starting with a slash) and line range (up to 80 lines); anchor: the first line of the range, copied exactly from the file, as ONE line with no line breaks, up to 300 characters; note up to 200 characters';
 /** Asked only of a worker that lists "task.codeAnchors"; an older worker reads an `anchor` as an unknown property. */
@@ -245,16 +251,16 @@ function previousPlannerJson(json: string): string {
 }
 
 /** The plan's shape lines: the member placeholders become their line, or drop out when the plan does not carry the member. */
-function planShapeOf(input: { checks: boolean; e2eShapeLine: string | undefined; codeShape: string; design?: boolean }): string {
+function planShapeOf(input: { checks: boolean; e2eShapeLine: string | undefined; codeShape: string; design: DesignParts }): string {
   const members = new Map<string, string | undefined>([
     ["  FILES_MEMBER", input.checks ? `  ${FILES_MEMBER}` : undefined],
     ["  CHECKS_MEMBER", input.checks ? `  ${CHECKS_MEMBER}` : undefined],
     ["  E2E_MEMBER", input.e2eShapeLine],
     ["  CODE_EVIDENCE_SHAPE", input.codeShape],
-    ["  DESIGN_MEMBER", input.design === true ? `  ${DESIGN_MEMBER}` : undefined],
+    ["  DESIGN_MEMBER", input.design.member],
   ]);
   const lines = PLAN_SHAPE.map((line) => (members.has(line) ? members.get(line) : line)).filter((line) => line !== undefined);
-  return (input.design === true ? [...lines, ...DESIGN_SHAPE] : lines).join("\n");
+  return [...lines, ...input.design.types].join("\n");
 }
 
 /** The sentence that says which document this is. */
@@ -304,8 +310,7 @@ export function planDocumentInstructions(input: {
   const applicationPlan = offersApplication && input.applicationPlans !== false;
   const retiredIds = (input.retired ?? []).slice(0, RETIRED_CLAIM_IDS_MAX);
   const codeShape = input.anchors === true ? CODE_EVIDENCE_ANCHORED : CODE_EVIDENCE_PLAIN;
-  const designMember = input.kind === "design" && input.requiredParts === true;
-  const shape = planShapeOf({ checks, e2eShapeLine: featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined, codeShape, design: designMember });
+  const shape = planShapeOf({ checks, e2eShapeLine: featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined, codeShape, design: designPartsOf(input) });
   const kindLine = kindLineOf(input.path, input.kind);
   return [
     `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}: its opening line is exactly ${PLAN_DOCUMENT_OPENING_FENCE} (three backticks, then ${PLAN_DOCUMENT_INFO_STRING}, never json), and its closing line is three backticks. It holds one JSON object of this shape, and Rovara reads nothing else from your answer. Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n${PLAN_DOCUMENT_OPENING_FENCE}\n${shape}\n\`\`\``,
@@ -322,7 +327,7 @@ export function planDocumentInstructions(input: {
     ...(checks ? ["`filesChanged` goes in the coding plan only: list each file the change edits, adds or deletes, and no file you only cite as evidence or that `notChanging` says stays."] : []),
     ...(checks ? ["`checks` goes in the coding plan only. Each check lists in `proves` the IDs of the claims it proves. Checks may prove Not changing items: use `nc1`, `nc2` and so on, counting the `notChanging` entries from 1."] : []),
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
-    ...(designMember ? [PLAN_DESIGN_SENTENCE, DESIGN_GUIDANCE] : []),
+    ...designPartsOf(input).rules,
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),
     ...(checks && input.planQuality === true ? [PLAN_QUALITY_GUIDANCE] : []),
     ...(e2eContext === undefined ? [] : [

@@ -538,6 +538,19 @@ export function parsePlanDocument(answer: string, input: PlanReadInput): PlanPar
   return readPlanJson(block, input);
 }
 
+/** Members that belong to one kind of document alone, and what a planner is told when it writes one in another kind. */
+const KIND_ONLY_MEMBERS: ReadonlyArray<{ member: string; kind: PlanDocumentKind; message: string }> = [
+  { member: "workBreakdown", kind: "plan", message: "the plan: work breakdown belongs only in the coding plan" },
+  { member: "e2e", kind: "plan", message: "the plan: E2E intent belongs only in the coding plan" },
+  { member: "setupChanges", kind: "plan", message: "the plan: setup changes belong only in the coding plan" },
+  { member: "design", kind: "design", message: "the plan: the design member belongs only in the design" },
+];
+
+/** The problems of members written in a document they do not belong in, in the order the members are listed. */
+function misplacedMemberErrors(json: Record<string, unknown>, kind: PlanDocumentKind): string[] {
+  return KIND_ONLY_MEMBERS.filter((entry) => Object.hasOwn(json, entry.member) && kind !== entry.kind).map((entry) => entry.message);
+}
+
 function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   let written: unknown;
   try {
@@ -551,10 +564,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
 
   const { checks: rawChecks, ...body } = json;
   const errors: string[] = [];
-  if (Object.hasOwn(json, "workBreakdown") && input.kind !== "plan") errors.push("the plan: work breakdown belongs only in the coding plan");
-  if (Object.hasOwn(json, "e2e") && input.kind !== "plan") errors.push("the plan: E2E intent belongs only in the coding plan");
-  if (Object.hasOwn(json, "setupChanges") && input.kind !== "plan") errors.push("the plan: setup changes belong only in the coding plan");
-  if (Object.hasOwn(json, "design") && input.kind !== "design") errors.push("the plan: the design member belongs only in the design");
+  errors.push(...misplacedMemberErrors(json, input.kind));
   if (Object.hasOwn(json, "checks")) {
     if (input.kind !== "plan") errors.push("the plan: checks belong only in the coding plan");
     else if (input.checks === undefined && !isRecord(rawChecks)) errors.push("the plan: checks should be an object");

@@ -66,6 +66,13 @@ function checksInputOf(input: PlanAnswerInput): { repositoryPaths: string[]; req
   };
 }
 
+/** What a version 2 document is still missing: a coding plan's three parts, a design's `design` member. Nothing for a version 1 task or any other document. */
+function missingParts(input: PlanAnswerInput, plan: PlanDocument): string[] {
+  if (input.workflow.definitionVersion !== "1.1.0") return [];
+  if (input.kind === "plan") return planAnswerMissingParts(input.content, plan);
+  return input.kind === "design" ? designMissingParts(plan) : [];
+}
+
 /**
  * Reads the planner's answer. A readable plan gives its canonical JSON (the bytes the digest and the owner's approval bind); an unreadable one gives the problems, in the document reader's own
  * words, which Retry planning (and the one automatic second run) tell the planner.
@@ -75,16 +82,9 @@ export function readPlanAnswer(input: PlanAnswerInput): PlanAnswer {
   const checks = checksInputOf(input);
   const parsed = parsePlanDocument(input.parsedContent ?? input.content, { kind: input.kind, retiredClaimIds: retiredClaimIds([...input.earlier]), ...(checks === undefined ? {} : { checks }) });
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
-  // Rovara Code version 2: a coding plan names what changes, which files and how it is tested. The worker asked once more when a part was missing; a plan still missing one is unreadable.
-  if (input.workflow.definitionVersion === "1.1.0" && input.kind === "plan") {
-    const missing = planAnswerMissingParts(input.content, parsed.plan);
-    if (missing.length > 0) return { ok: false, errors: missing };
-  }
-  // G1204-186: a Rovara Code version 2 design carries the `design` member (the worker asked once more when it was missing); one still without it is unreadable, so the owner never reviews the requirements again as the design.
-  if (input.workflow.definitionVersion === "1.1.0" && input.kind === "design") {
-    const missing = designMissingParts(parsed.plan);
-    if (missing.length > 0) return { ok: false, errors: missing };
-  }
+  // Rovara Code version 2: a coding plan names what changes, which files and how it is tested, and a design carries its `design` member (G1204-186). The worker asked once more when a part was missing; a plan still missing one is unreadable.
+  const missing = missingParts(input, parsed.plan);
+  if (missing.length > 0) return { ok: false, errors: missing };
   // Defense in depth with the worker's own check: a version 2 intent is stored only from a run that negotiated it.
   if (parsed.plan.e2e?.schemaVersion === 2 && input.applicationPlanNegotiated !== true) {
     return { ok: false, errors: ["the plan: e2e schemaVersion 2 was not offered for this planning step; use the schemaVersion 1 portable intent, or leave e2e out"] };
