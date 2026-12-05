@@ -150,6 +150,22 @@ describe("PEOPLE for a task with no Slack share", () => {
     expect(JSON.stringify(h.people())).toBe(before);
   });
 
+  it("reads an unshared web task as the derived owner while changes are off, writes nothing, and refuses a stranger and every write", async () => {
+    const h = harness();
+    h.peopleDeps.taskPeopleConfiguration = { peopleChangesEnabled: false };
+    const before = structuredClone(h.db.items);
+    const view = await getTaskPeople(h.peopleDeps, GALE_CALLER, TASK_A);
+    expect(view).toMatchObject({ revision: 1, canManage: false, canTakeOwnership: false, changesAvailable: false, people: [{ name: "Gale GitHub", role: "owner", you: true, effectiveRole: "owner", method: "github" }] });
+    expect(h.people()).toBeUndefined();
+    expect(h.db.items).toEqual(before);
+    // A stranger gets the one refusal an unshared task gives anyone it will not show (the same words as with changes on).
+    await expect(getTaskPeople(h.peopleDeps, WREN_CALLER, TASK_A)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    await expect(changeTaskPeople(h.peopleDeps, GALE_CALLER, TASK_A, {
+      requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab", expectedPeopleRevision: 1, targetDeveloperId: WREN_ID, role: "viewer",
+    })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(h.db.items).toEqual(before);
+  });
+
   it("answers a missing task, a shared task and a refused person with the same words when there are no Slack display reads", async () => {
     const missing = harness();
     const shared = harness({ task: webTask({ shared: true, share: { teamId: TEAM, channelId: CHANNEL, threadTs: "1695500000.000081", mode: "view", sharedReason: "requested", sharedAt: CREATED } }) });

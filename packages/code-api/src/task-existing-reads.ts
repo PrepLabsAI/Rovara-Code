@@ -76,6 +76,8 @@ export const TaskPeopleReadSchema = loose({
     })).optional(),
     canManage: z.boolean().optional(),
     canTakeOwnership: z.boolean().optional(),
+    /** False when people changes are switched off for the deployment (the list is read-only); absent when they are on. */
+    changesAvailable: z.boolean().optional(),
     addPeopleUrl: z.string().optional(),
   }).optional(),
 });
