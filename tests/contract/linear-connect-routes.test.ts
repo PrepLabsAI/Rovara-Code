@@ -152,7 +152,7 @@ describe("complete", () => {
     expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
     const key = linearConnectionKey(A);
     const row = () => w.db.get(key.pk, "META") as Record<string, unknown>;
-    const withScope = (scope: string | undefined, status = "connected") => { const next = { ...row(), status }; delete next.scope; w.db.set({ ...next, ...(scope === undefined ? {} : { scope }) }); };
+    const withScope = (scope: string | undefined, status = "connected") => { const next: Record<string, unknown> = { ...row(), status }; delete next.scope; w.db.set({ ...next, ...(scope === undefined ? {} : { scope }) }); };
     withScope("read,write,comments:create,issues:create");
     const old = await w.call("GET", BASE);
     expect(old.body).toMatchObject({ status: "connected", reapprove: LINEAR_REAPPROVE_NOTICE });
@@ -167,6 +167,22 @@ describe("complete", () => {
     expect((await w.call("GET", BASE)).body).toMatchObject({ status: "needs_reconnect" });
     expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
     expect(linearReapproveFields({ status: "connected", scope: "read" })).toEqual({ reapprove: LINEAR_REAPPROVE_NOTICE });
+  });
+  // The words are for the people who can fix it: the role check is on the server (the status stays readable by any member, without this one line).
+  it.each([["owner", true], ["admin", true], ["member", false]] as const)("the re-approve line goes to a %s: %s; another company's person never reads it", async (role, told) => {
+    const w = world(); w.as(PERSON, A); await w.connect(WORKSPACE_A);
+    const key = linearConnectionKey(A);
+    const row = w.db.get(key.pk, "META") as Record<string, unknown>;
+    w.db.set({ ...row, scope: "read,write" });
+    w.as(PERSON_B, A, role);
+    const own = await w.call("GET", BASE);
+    expect(own.body).toMatchObject({ status: "connected", workspace: { name: "Acme Linear" } });
+    expect(own.body.reapprove === undefined).toBe(!told);
+    if (told) expect(own.body.reapprove).toBe(LINEAR_REAPPROVE_NOTICE);
+    w.as(PERSON_B, B, "owner");
+    const other = await w.call("GET", BASE);
+    expect(other.body).toMatchObject({ status: "disconnected" });
+    expect(other.raw).not.toMatch(/Acme|reapprove/u);
   });
   it("every refusal before the exchange is one answer: member, malformed body, unknown, used, expired, other session, other person, other company", async () => {
     const w = world(); w.as(PERSON, A);
