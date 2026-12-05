@@ -40,6 +40,8 @@ export type SlackDirectResult = { kind: "ignored"; reason: string } | { kind: "h
 
 /** What a person the company does not know is told, when no link code can be given (the link notice is claimed once an interval). */
 export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Sign in to Rovara with Slack, then message me again.";
+/** What a person is told when Rovara could not handle their message (the broker did not take it, or the person could not be checked): plain, no cause, nothing of their message. */
+export const DIRECT_FAILURE_WORDS = "Sorry, I couldn't handle that message. Please try again in a minute.";
 const CLAIM_SECONDS = 14 * 24 * 60 * 60;
 /**
  * How long a claim holds while its event is still being handled (the Slack Lambda times out after 10 seconds). Past it, a claim that was never marked done (the Lambda stopped mid-delivery) lapses, so Slack's
@@ -124,8 +126,8 @@ type DirectClaim = { key: { pk: string; sk: string }; state: "first" | "done" | 
  * is still handling it, and may yet fail: Slack must try again later, never be told it was handled. Only PutItem: a taken claim is told done from in flight by a put that applies only to a done claim (written back as done).
  * A read or write that fails throws (Slack tries again).
  */
-async function claim(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], companyId: string, eventId: string, nowSeconds: number): Promise<DirectClaim> {
-  const key = { pk: orgScoped(OrgIdSchema.parse(companyId), `CHANNEL_CLAIM#slack/DIRECT_EVENT#${eventId}`), sk: "CLAIM" };
+async function claim(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], partition: string, nowSeconds: number): Promise<DirectClaim> {
+  const key = { pk: partition, sk: "CLAIM" };
   const first = await store.put({ item: { ...key, state: "pending", expiresAt: nowSeconds + PENDING_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", nowSeconds)) });
   if (first.applied) return { key, state: "first" };
   const repeat = await store.put({ item: { ...key, state: "done", expiresAt: nowSeconds + CLAIM_SECONDS }, condition: when.eq("state", "done") });
@@ -137,13 +139,40 @@ async function markDone(store: NonNullable<SlackCompanyDependencies["workspaces"
   await store.put({ item: { ...claimed.key, state: "done", expiresAt: nowSeconds + CLAIM_SECONDS } }).catch((error: unknown) => log("direct.claim_done_failed", { eventId, ...failureFields(error) }));
 }
 
+/**
+ * The one failure reply of an event. A marker on the event's own claim partition (`CHANNEL_CLAIM#slack/DIRECT_EVENT#<id>`, sort key `REPLY`: the only partition the ingress role may write) is put only when absent, so Slack's retries of
+ * the same event (and a repeated delivery) never say it twice; a marker that cannot be written says nothing (never a second reply). Said for a final failure only: an event still being handled (the claim is in flight)
+ * is a 500 for Slack to retry and is never answered. Logs the event id only, never the message or the words.
+ */
+async function sayFailureOnce(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], partition: string, eventId: string, nowSeconds: number, say: (text: string) => Promise<void>, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<void> {
+  try {
+    const key = { pk: partition, sk: "REPLY" };
+    const marked = await store.put({ item: { ...key, state: "replied", expiresAt: nowSeconds + CLAIM_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", nowSeconds)) });
+    if (!marked.applied) return;
+  } catch (error) { log("direct.failure_marker_failed", { eventId, ...failureFields(error) }); return; }
+  await say(DIRECT_FAILURE_WORDS);
+  log("direct.failure_answered", { eventId });
+}
+
 /** The claim's answer before anything is said or handed on: undefined to go on (this request has the event), else what Slack gets. */
-async function claimOrAnswer(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], companyId: string, eventId: string, nowSeconds: number, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<{ claimed: DirectClaim } | { result: SlackDirectResult }> {
+async function claimOrAnswer(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], partition: string, eventId: string, nowSeconds: number, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<{ claimed: DirectClaim } | { result: SlackDirectResult }> {
   let claimed: DirectClaim;
-  try { claimed = await claim(store, companyId, eventId, nowSeconds); } catch (error) { log("direct.claim_failed", { eventId, ...failureFields(error) }); return { result: { kind: "failed" } }; }
+  try { claimed = await claim(store, partition, nowSeconds); } catch (error) { log("direct.claim_failed", { eventId, ...failureFields(error) }); return { result: { kind: "failed" } }; }
   if (claimed.state === "done") return { result: { kind: "ignored", reason: "duplicate_event" } };
   if (claimed.state === "in_flight") { log("direct.claim_in_flight", { eventId }); return { result: { kind: "failed" } }; }
   return { claimed };
+}
+
+/**
+ * The person could not be checked, so Slack is told it was handled (no retry) and the person is told once. The event's claim is taken first, so an event that is still being handled (a claim in flight: a 500 for Slack to
+ * retry, nothing said) or was already handled (nothing said) is never answered with a failure; only the request that owns the event says it, and gives the claim back so a later delivery is handled as new.
+ */
+async function companyCheckFailed(store: NonNullable<SlackCompanyDependencies["workspaces"]>["store"], partition: string, eventId: string, nowSeconds: number, say: (text: string) => Promise<void>, log: (event: string, fields: Record<string, string | number | boolean>) => void): Promise<SlackDirectResult> {
+  const taken = await claimOrAnswer(store, partition, eventId, nowSeconds, log);
+  if ("result" in taken) return taken.result;
+  await sayFailureOnce(store, partition, eventId, nowSeconds, say, log);
+  await store.delete({ key: taken.claimed.key }).catch((deleteError: unknown) => log("direct.claim_release_failed", { eventId, ...failureFields(deleteError) }));
+  return { kind: "ignored", reason: "company_check_failed" };
 }
 
 /** One direct message: the company's workspace, the person, then the broker's core. Never throws what Slack should not retry; a failure before the message was taken is `failed`, and the claim is given back. */
@@ -152,8 +181,10 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
   const { direct } = deps;
   const workspaces = deps.workspaces;
   let companyId: string;
+  let partition: string;
   let token: string;
-  try { companyId = await workspaces.requireCompany(message.teamId); } catch (error) { log("direct.workspace_check_failed", failureFields(error)); return { kind: "ignored", reason: "workspace_not_connected" }; }
+  // The event's one partition (its claim and, beside it, the failure-reply marker): the only key family the ingress role may write.
+  try { companyId = await workspaces.requireCompany(message.teamId); partition = orgScoped(OrgIdSchema.parse(companyId), `CHANNEL_CLAIM#slack/DIRECT_EVENT#${message.eventId}`); } catch (error) { log("direct.workspace_check_failed", failureFields(error)); return { kind: "ignored", reason: "workspace_not_connected" }; }
   try { token = await slackWorkspaceToken(workspaces, message.teamId); } catch (error) { log("direct.token_read_failed", failureFields(error)); return { kind: "ignored", reason: "workspace_token_missing" }; }
   const nowSeconds = Math.floor((deps.now ?? Date.now)() / 1_000);
   const thread = message.threadTs !== undefined && message.threadTs !== message.messageTs ? { threadTs: message.threadTs } : {};
@@ -162,10 +193,10 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
   };
   return await slackRequestWorkspace.run({ teamId: message.teamId, companyId, token }, async (): Promise<SlackDirectResult> => {
     let person: Awaited<ReturnType<typeof slackCompanyPerson>>;
-    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return { kind: "ignored", reason: "company_check_failed" }; }
+    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return await companyCheckFailed(workspaces.store, partition, message.eventId, nowSeconds, say, log); }
     // Nothing is looked up for, or said to, a person of another workspace.
     if (person.kind === "outsider") return { kind: "ignored", reason: "external_organization_user" };
-    const taken = await claimOrAnswer(workspaces.store, companyId, message.eventId, nowSeconds, log);
+    const taken = await claimOrAnswer(workspaces.store, partition, message.eventId, nowSeconds, log);
     if ("result" in taken) return taken.result;
     const { claimed } = taken;
     if (person.kind !== "linked") {
@@ -182,6 +213,8 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
       // The broker did not take it: the claim goes back so Slack's retry is handled as new.
       await workspaces.store.delete({ key: claimed.key }).catch((deleteError: unknown) => log("direct.claim_release_failed", { eventId: message.eventId, ...failureFields(deleteError) }));
       log("direct.hand_off_failed", { eventId: message.eventId, ...failureFields(error) });
+      // The message was not taken: say so once for the event (Slack's retries are handled as new and never repeat it).
+      await sayFailureOnce(workspaces.store, partition, message.eventId, nowSeconds, say, log);
       return { kind: "failed" };
     }
     await markDone(workspaces.store, claimed, message.eventId, nowSeconds, log);

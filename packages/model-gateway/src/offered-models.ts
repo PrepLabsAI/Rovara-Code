@@ -29,6 +29,7 @@ import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
+import { gatewayDisplayName } from "./model-display-name.js";
 
 export const SERVICE_TOKEN_TYPE = "rovara-service+jwt";
 export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
@@ -225,6 +226,11 @@ export interface OfferedModelsHandlerOptions {
    * answer is exactly as before (Code accepts the field only from the release that added it, so it stays off until that release is installed).
    */
   priceOf?: (model: string, source: AgentAiSource | undefined) => Promise<OfferedModelPrice | undefined>;
+  /**
+   * Each offered model's `displayName` (the name people read; the id stays the key): the catalog's stored name (the provider's own, else the prettified id), OpenRouter's own `name`, else the prettified id.
+   * Absent: the answer carries no `displayName` and is exactly as before (a reader older than this change refuses a member it does not know, so a gateway sends it only where its catalog is on: process.ts).
+   */
+  displayNameOf?: (model: string, source: AgentAiSource | undefined) => string | undefined;
   /** DEC 254zzz41: set, the answer also carries `reviewerAccess` (above). Absent: the answer is exactly as before and no review can run. */
   reviewer?: ReviewerAccessOptions;
   now?: () => number;
@@ -334,7 +340,22 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   }));
   const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
   if (identities === undefined) return ANSWERS.unavailable;
-  return { status: 200, body: fitToLimit(options, identities, reviewerAccess) };
+  return { status: 200, body: fitToLimit(options, options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model))), reviewerAccess) };
+}
+
+/** One row with its display name, where the source can give one (never a failure: a name that cannot be made leaves the row as it was). */
+function named(displayNameOf: NonNullable<OfferedModelsHandlerOptions["displayNameOf"]>, entry: OfferedEntry, source: AgentAiSource | undefined): OfferedEntry {
+  try { const displayName = displayNameOf(entry.model, source); return displayName === undefined ? entry : { ...entry, displayName }; } catch { return entry; }
+}
+/**
+ * The display name of an offered model by the source that serves it: the catalog's stored name for Rovara's AI and the own-key sources (`seeds` that no list has named are prettified), OpenRouter's own
+ * `name` for an OpenRouter model, else the prettified id. `catalog` is the live view; a gateway that has read no catalog names nothing (undefined), so its answer stays as an older reader takes it.
+ */
+export function offeredDisplayName(catalog: Pick<CatalogLive, "loaded" | "displayName">, openRouter: Pick<OpenRouterRows, "entry"> | undefined, model: string, source: AgentAiSource | undefined): string | undefined {
+  if (!catalog.loaded()) return undefined;
+  if (source === "openrouter_key") return gatewayDisplayName(model, openRouter?.entry(model)?.name);
+  const from = source === "rovara" ? "rovara" : source === "openai_key" ? "openai" : source === undefined || source === "anthropic_key" ? "anthropic" : undefined;
+  return gatewayDisplayName(model, from === undefined ? undefined : catalog.displayName(from, model));
 }
 
 /** A model's list price in US dollars per million tokens (Code's OfferedModelPriceSchema: each 0 to OFFERED_PRICE_USD_MAX). */

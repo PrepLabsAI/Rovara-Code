@@ -2,6 +2,7 @@
 // reader for what a tool reads. Words, ids, counts and prices; never a model's output. The setting itself is written on the local page only (a tool with the API token reads it and cannot change it).
 import { z } from "zod";
 import { forwardReader } from "./forward-reader.js";
+import { ModelDisplayNameSchema } from "./model-display-name.js";
 import { ModelIdentifierSchema, ThinkingLevelSchema } from "./models.js";
 import { StageIdSchema, ModelFallbackSchema, STAGE_MODEL_REFUSAL_CODES } from "./stage-model-shared.js";
 import { StageModelChoiceSchema } from "./stage-models.js";
@@ -18,6 +19,8 @@ export const ModelStepViewSchema = z.object({
   /** The model the step would run on now. Absent when none can be chosen (`refusal` says why). */
   effective: z.object({
     model: ModelIdentifierSchema,
+    /** Code API 1.31: the name people read for `model` (the id stays the key). */
+    displayName: ModelDisplayNameSchema.optional(),
     thinkingLevel: ThinkingLevelSchema.nullable(),
     reason: z.enum(MODEL_STEP_REASONS),
     /** A checking step that runs on the same model as the step it checks (the install has one model, or nothing else was usable). */
@@ -33,6 +36,8 @@ export type ModelStepView = z.infer<typeof ModelStepViewSchema>;
 
 export const ModelChoiceViewSchema = z.object({
   model: ModelIdentifierSchema,
+  /** Code API 1.31: the name people read for `model` (the provider's own, else a prettified id); `label` stays the raw `provider/id`. */
+  displayName: ModelDisplayNameSchema.optional(),
   /** The maker, a fixed word (`anthropic`, `openai`, ...; `other` when unknown). */
   company: z.string().min(1).max(64),
   label: z.string().min(1).max(100),

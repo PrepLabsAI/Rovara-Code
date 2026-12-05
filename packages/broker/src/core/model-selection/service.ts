@@ -7,7 +7,7 @@
 // A model's price decides one thing here: where a cap applies (a run limit is held on the model proxy), a model with no price is not a candidate, exactly as the proxy would refuse it (`model_not_priced`).
 import { createHash } from "node:crypto";
 import {
-  ModelSelectionBodySchema, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, modelCompany, sameModelOrUnrecognised,
+  ModelSelectionBodySchema, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, modelCompany, modelDisplayName, sameModelOrUnrecognised,
   type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelSelectionState, type ModelStepView,
   type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
 } from "@agentx/contracts";
@@ -247,7 +247,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
         stage, setting: choiceOf(setting),
         ...(outcome.ok
           ? { effective: {
-            model: outcome.step.model, thinkingLevel: outcome.step.thinkingLevel, reason: outcome.step.reason, sameModelAsChecked: outcome.step.sameModelAsChecked,
+            model: outcome.step.model, displayName: modelDisplayName(outcome.step.model.modelId), thinkingLevel: outcome.step.thinkingLevel, reason: outcome.step.reason, sameModelAsChecked: outcome.step.sameModelAsChecked,
             ...(outcome.step.fallback === undefined ? {} : { fallback: outcome.step.fallback }), ...(price === undefined ? {} : { priceUsdPerMillion: price }),
           } }
           : { refusal: { code: outcome.code, words: outcome.words } }),
@@ -257,7 +257,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const models: ModelChoiceView[] = ctx.candidates.map((entry) => {
       const price = viewOfPrice(entry.model);
       return {
-        model: entry.model, company: modelCompany(entry.model), label: label(entry.model).slice(0, 100), priced: !unpricedNow.has(poolKey(entry.model)),
+        model: entry.model, displayName: modelDisplayName(entry.model.modelId), company: modelCompany(entry.model), label: label(entry.model).slice(0, 100), priced: !unpricedNow.has(poolKey(entry.model)),
         ...(price === undefined ? {} : { priceUsdPerMillion: price }), usable: entry.accountCannotUse !== true,
       };
     });

@@ -7,6 +7,7 @@
 // says what Cloud's side must answer).
 import { z } from "zod";
 import { GatewayModelIdentitySchema } from "./gateway-model-identity.js";
+import { ModelDisplayNameSchema } from "./model-display-name.js";
 import { ModelSelectionStateSchema } from "./app-model-selection.js";
 import { OrgIdSchema } from "./company-scope.js";
 import type { ModelIdentifier } from "./models-node.js";
@@ -39,6 +40,8 @@ export const OfferedModelLimitsSchema = z.object({ contextWindow: z.number().int
  * `free` (a `:free` model: rate-limited, and the provider may keep prompts), `tested` (one of the models Rovara proved by hand), `limits`.
  */
 export const OfferedAgentModelSchema = z.object({
+  /** Code API 1.31: the name people read (the provider's own, else a prettified id), beside the id. Display only; `model` stays the key. Absent from a gateway older than 1.31: Code names the model itself (`modelDisplayName`). */
+  displayName: ModelDisplayNameSchema.optional(),
   model: z.string().regex(AGENT_MODEL_NAME), price: OfferedModelPriceSchema.optional(), identity: GatewayModelIdentitySchema.optional(),
   priceKnown: z.literal(false).optional(), free: z.literal(true).optional(), tested: z.literal(true).optional(), limits: OfferedModelLimitsSchema.optional(),
 }).strict().superRefine((entry, context) => {

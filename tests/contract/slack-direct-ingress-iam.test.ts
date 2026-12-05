@@ -11,6 +11,7 @@ import { buildAgentXApp } from "../../infra/lib/app.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createSlackAdapterFront } from "../../packages/broker/src/aws/slack-ingress.js";
+import { slackRequestWorkspace } from "../../packages/broker/src/aws/slack-person.js";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 
@@ -19,7 +20,7 @@ skipLambdaBundling();
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Statement = { Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, Record<string, unknown>> };
 type TemplateJson = { Resources: Record<string, Resource> };
-type Operation = { action: string; pk: string };
+type Operation = { action: string; pk: string; sk?: string };
 
 const controlPlane = (env: string | undefined): TemplateJson => {
   const app = buildAgentXApp(env === undefined ? {} : { agentxEnv: env });
@@ -83,7 +84,7 @@ function recordingStore(): { store: DocumentStore; operations: Operation[] } {
     if (typeof value !== "function") return value;
     const run = value.bind(target) as (...args: unknown[]) => unknown;
     if ((READS as readonly PropertyKey[]).includes(field)) return (arg: DocumentKey | DocumentKey[]) => { for (const key of [arg].flat()) operations.push({ action: "dynamodb:GetItem", pk: key.pk }); return run(arg); };
-    if ((WRITES as readonly PropertyKey[]).includes(field)) return (request: { item?: DocumentKey; key?: DocumentKey }) => { operations.push({ action: `dynamodb:${{ put: "PutItem", update: "UpdateItem", delete: "DeleteItem" }[String(field) as "put"]}`, pk: (request.item ?? request.key)!.pk }); return run(request); };
+    if ((WRITES as readonly PropertyKey[]).includes(field)) return (request: { item?: DocumentKey; key?: DocumentKey }) => { operations.push({ action: `dynamodb:${{ put: "PutItem", update: "UpdateItem", delete: "DeleteItem" }[String(field) as "put"]}`, pk: (request.item ?? request.key)!.pk, sk: (request.item ?? request.key)!.sk }); return run(request); };
     if (field === "transact") return (items: readonly TransactItem[]) => { for (const item of items) operations.push({ action: transactAction[item.kind], pk: ("item" in item ? item.item : item.key).pk }); return run(items); };
     return run;
   } }) as DocumentStore;
@@ -97,11 +98,11 @@ function signed(payload: unknown) {
 }
 
 /** The front as the Slack Lambda wires it: the link notice is the broker's to write (no State write here), so it is given as a delegated notice. */
-function frontWith(options: { linked: boolean; handOff: () => Promise<{ outcome: "captured"; notice: "note_saved" }> }) {
+function frontWith(options: { linked: boolean; handOff: () => Promise<{ outcome: "captured"; notice: "note_saved" }>; checkFails?: boolean }) {
   const { store, operations } = recordingStore();
   const members = new Map(options.linked ? [[native, A]] : []);
   const workspaces = { store, getProject: async () => ({ companyId: A }), linkUrl: (code: string) => `https://example.test/review/link/${code}`, linkNotice: async () => "link your account: Open in Rovara: https://example.test/review/link/x",
-    requireCompany: async (): Promise<string> => A, tokenForEvent: async () => ({ companyId: A, token: slackTokens(TEAM).bot }) };
+    requireCompany: async (): Promise<string> => { if (options.checkFails === true && slackRequestWorkspace.getStore() !== undefined) throw new Error("directory down"); return A; }, tokenForEvent: async () => ({ companyId: A, token: slackTokens(TEAM).bot }) };
   const handler = createSlackAdapterFront({ workspaces, companies: { companyOf: async (id: string) => members.get(id) }, secrets: async () => ({ signingSecret: SECRET }), now: () => NOW, isRovaraThread: async () => false,
     handOff: async () => undefined, direct: { handOff: options.handOff, post: vi.fn(async () => undefined) }, log: () => undefined });
   const send = (eventId: string) => handler(signed({ type: "event_callback", event_id: eventId, team_id: TEAM, api_app_id: "A0ROVARA", authorizations: [{ user_id: BOT, is_bot: true }],
@@ -118,7 +119,9 @@ async function directMessageOperations(): Promise<Operation[]> {
   expect((await refused.send("EvIAM0002")).statusCode).toBe(500);
   const unknown = frontWith({ linked: false, handOff: async () => ({ outcome: "captured", notice: "note_saved" }) });
   expect((await unknown.send("EvIAM0003")).statusCode).toBe(200);
-  return [...taken.operations, ...refused.operations, ...unknown.operations];
+  const unchecked = frontWith({ linked: true, handOff: async () => ({ outcome: "captured", notice: "note_saved" }), checkFails: true });
+  expect((await unchecked.send("EvIAM0004")).statusCode).toBe(200);
+  return [...taken.operations, ...refused.operations, ...unknown.operations, ...unchecked.operations];
 }
 
 let named: TemplateJson;
@@ -135,6 +138,10 @@ describe("the Slack Lambda's role covers every State-table operation of the dire
     const writes = operations.filter(({ action }) => action !== "dynamodb:GetItem");
     expect([...new Set(writes.map(({ action }) => action))].sort()).toEqual(["dynamodb:DeleteItem", "dynamodb:PutItem"]);
     expect(new Set(writes.map(({ pk }) => pk.replace(/#[A-Za-z0-9._-]+$/u, "#<event>")))).toEqual(new Set([`ORG#${A}#CHANNEL_CLAIM#slack/DIRECT_EVENT#<event>`]));
+    // The failure reply's once-only marker (sort key REPLY) is put beside the claim, in the same partition, after a refused hand-off and after a person who could not be checked.
+    const markers = writes.filter(({ sk }) => sk === "REPLY");
+    expect(markers.map(({ action }) => action)).toEqual(["dynamodb:PutItem", "dynamodb:PutItem"]);
+    expect(markers.map(({ pk }) => pk).sort()).toEqual([`ORG#${A}#CHANNEL_CLAIM#slack/DIRECT_EVENT#EvIAM0002`, `ORG#${A}#CHANNEL_CLAIM#slack/DIRECT_EVENT#EvIAM0004`]);
     // The person's link row is the one thing it reads from the store.
     expect(new Set(operations.filter(({ action }) => action === "dynamodb:GetItem").map(({ pk }) => pk))).toEqual(new Set([`ORG#${A}#CHANNEL_LINK#slack/${TEAM}`]));
   });
