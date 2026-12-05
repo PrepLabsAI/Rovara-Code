@@ -12,7 +12,7 @@ export const HIDE_DISMISS_KEEP_SECONDS = 90 * 86_400;
 /** A snooze row outlives its time by this much (the reader tests the time itself). */
 export const HIDE_SNOOZE_MARGIN_SECONDS = 86_400;
 /** The furthest a snooze may reach. */
-export const HIDE_SNOOZE_MAX_DAYS = 366;
+export const HIDE_SNOOZE_MAX_DAYS = 30;
 /** A hide or unhide request's answer is kept this long, so a repeat of the same request id gets the same answer. */
 export const HIDE_REQUEST_KEEP_SECONDS = 86_400;
 /** The most hide rows read for one person in one request. */

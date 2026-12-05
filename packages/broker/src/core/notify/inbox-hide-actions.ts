@@ -7,7 +7,7 @@ import { INBOX_READ_IDS_MAX, inboxItemOf, type InboxDeps, type InboxPerson } fro
 import { HIDE_SNOOZE_MAX_DAYS, inboxHideKey, inboxHideRequestKey, inboxHideRequestRow, inboxHideRow, type HideMode } from "./inbox-hide.js";
 import { parseInboxId } from "./inbox-rows.js";
 
-export const INBOX_BAD_HIDE = `Send { requestId, ids, mode } with 1 to ${String(INBOX_READ_IDS_MAX)} inbox ids, mode "dismiss" or "snooze", and for a snooze an "until" time in the future (no more than a year ahead).`;
+export const INBOX_BAD_HIDE = `Send { requestId, ids, mode } with 1 to ${String(INBOX_READ_IDS_MAX)} inbox ids, mode "dismiss" or "snooze", and for a snooze an "until" time in the future (no more than 30 days ahead, written like 2026-12-06T09:00:00Z).`;
 export const INBOX_BAD_UNHIDE = `Send { requestId, ids } with 1 to ${String(INBOX_READ_IDS_MAX)} inbox ids.`;
 export const INBOX_HIDE_NOT_FOUND = "Those items are not in your inbox as they were shown. Reload it and try again.";
 export const INBOX_REQUEST_REUSED = "That request id was already used for a different request. Use a new one.";
@@ -40,12 +40,19 @@ async function keep(store: Pick<DocumentStore, "put">, who: InboxPerson, request
   await store.put({ item: inboxHideRequestRow({ orgId: who.companyId, developerId: who.developerId, requestId, fingerprint, answer, nowMs }) });
 }
 
-/** The snooze time of a request: an ISO instant after now and within a year; undefined for a dismiss. */
+/** A snooze time must be written as an ISO instant with its zone (`2026-12-06T09:00:00Z` or `+05:30`): a form like "1", "tomorrow" or one with no zone (read in the host's own zone) is not one. */
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+/** The snooze time of a request: an ISO instant after now and within `HIDE_SNOOZE_MAX_DAYS`; undefined for a dismiss. Code clamps it because the client computes it. */
 function untilOf(mode: unknown, until: unknown, nowMs: number): number | undefined {
   if (mode === "dismiss") { if (until !== undefined) throw agentXError("CONFIG_INVALID", INBOX_BAD_HIDE); return undefined; }
   if (mode !== "snooze" || typeof until !== "string" || until.length > 40) throw agentXError("CONFIG_INVALID", INBOX_BAD_HIDE);
-  const at = Date.parse(until);
-  if (!Number.isFinite(at) || at <= nowMs || at > nowMs + HIDE_SNOOZE_MAX_DAYS * 86_400_000) throw agentXError("CONFIG_INVALID", INBOX_BAD_HIDE);
+  const shape = ISO_INSTANT.exec(until);
+  const at = shape === null ? Number.NaN : Date.parse(until);
+  // An impossible day (31 February) is rolled forward by the parser; the instant read back in UTC would not name the written day only when the zone shifts it, so check the day exists.
+  const day = shape === null ? undefined : new Date(Date.UTC(Number(shape[1]), Number(shape[2]) - 1, Number(shape[3])));
+  const real = day !== undefined && day.getUTCMonth() === Number(shape![2]) - 1 && day.getUTCDate() === Number(shape![3]);
+  if (!real || !Number.isFinite(at) || at <= nowMs || at > nowMs + HIDE_SNOOZE_MAX_DAYS * 86_400_000) throw agentXError("CONFIG_INVALID", INBOX_BAD_HIDE);
   return at;
 }
 

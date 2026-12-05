@@ -1,13 +1,13 @@
-// Inbox dismiss and snooze (Code API 1.26): a person hides items from their OWN inbox (`POST /v1/app/inbox/hide`), brings them back (`/unhide`) and reads what they hid (`GET /v1/app/inbox?view=hidden`). A hide never
+// Inbox dismiss and snooze (Code API 1.28): a person hides items from their OWN inbox (`POST /v1/app/inbox/hide`), brings them back (`/unhide`) and reads what they hid (`GET /v1/app/inbox?view=hidden`). A hide never
 // changes the task, never touches anyone else's inbox, and an item comes back by itself when anything new happens on its task or a snooze runs out.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AgentXError, agentSessionKey, type OrgId, type Principal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
-import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
+import { createTaskSessionItems, developerIdOf, listSessions, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../packages/broker/src/core/sessions/access.js";
-import { HIDE_DISMISS_KEEP_SECONDS, HIDE_SNOOZE_MARGIN_SECONDS, INBOX_BAD_HIDE, INBOX_HIDE_NOT_FOUND, INBOX_REQUEST_REUSED, eraseHideRows, inboxHideKey, inboxHidePartition, inboxIdOf, inboxKey, inboxRow } from "../../packages/broker/src/core/notify/index.js";
+import { INBOX_HIDES_MAX, readHides, HIDE_DISMISS_KEEP_SECONDS, HIDE_SNOOZE_MARGIN_SECONDS, INBOX_BAD_HIDE, INBOX_HIDE_NOT_FOUND, INBOX_REQUEST_REUSED, eraseHideRows, inboxHideKey, inboxHidePartition, inboxIdOf, inboxHideRequestRow, inboxHideRow, inboxKey, inboxRow } from "../../packages/broker/src/core/notify/index.js";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 
 const ORG = TEST_COMPANY as OrgId;
@@ -171,10 +171,12 @@ describe("snooze", () => {
     expect((await w.list(OWNER, "?view=hidden")).body.items).toEqual([]);
   });
 
-  it("refuses a snooze with no time, a time in the past or over a year away, a dismiss with a time, and any other mode, with fixed words", async () => {
+  it("refuses a snooze with no time, a time in the past or over 30 days away, a malformed time, a dismiss with a time, and any other mode, with fixed words", async () => {
     const { w, task, id } = await ownerWithOne();
     const bad: Array<Record<string, unknown>> = [
       { mode: "snooze" }, { mode: "snooze", until: new Date(NOW - 1000).toISOString() }, { mode: "snooze", until: new Date(NOW + 400 * DAY).toISOString() }, { mode: "snooze", until: "tomorrow" },
+      { mode: "snooze", until: new Date(NOW + 30 * DAY + 1000).toISOString() }, { mode: "snooze", until: "1" }, { mode: "snooze", until: "2026" }, { mode: "snooze", until: "Dec 20 2026 10:00" },
+      { mode: "snooze", until: "2026-11-10T10:00:00" }, { mode: "snooze", until: "2026-02-31T10:00:00Z" }, { mode: "snooze", until: String(NOW + DAY) }, { mode: "snooze", until: `${"2026-11-10T10:00:00Z".padEnd(41, " ")}` },
       { mode: "snooze", until: 5 }, { mode: "dismiss", until: new Date(NOW + DAY).toISOString() }, { mode: "mute" }, { mode: undefined },
     ];
     for (const extra of bad) {
@@ -183,6 +185,21 @@ describe("snooze", () => {
       expect(refused.body.error.message).toBe(INBOX_BAD_HIDE);
     }
     expect(await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"))).toBeUndefined();
+  });
+});
+
+describe("snooze limits (the client computes the time, so Code clamps it)", () => {
+  it("accepts a time in the future up to 30 days ahead, written with a zone, and nothing else", async () => {
+    const { w, task, id } = await ownerWithOne();
+    for (const until of [new Date(NOW + 1000).toISOString(), "2026-11-10T09:00:00Z", "2026-11-10T09:00:00.5+05:30", "2026-11-10T09:00-04:00", new Date(NOW + 30 * DAY - 1000).toISOString()]) {
+      const answer = await w.hide(OWNER, [id], { mode: "snooze", until });
+      expect(answer.status, until).toBe(200);
+      expect(answer.body).toEqual({ hidden: [{ id, mode: "snooze", until: new Date(Date.parse(until)).toISOString() }] });
+    }
+    // A request that writes nothing when refused leaves the last hide as it was.
+    const last = await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"));
+    expect((await w.hide(OWNER, [id], { mode: "snooze", until: new Date(NOW + 31 * DAY).toISOString() })).status).toBe(400);
+    expect(await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"))).toEqual(last);
   });
 });
 
@@ -369,6 +386,39 @@ describe("counts and money", () => {
     // Undo returns the dismissed one to the count.
     await w.unhide(OWNER, [idA]);
     expect((await w.list(OWNER)).body.unread).toBe(3);
+  });
+});
+
+describe("what still waits on the person", () => {
+  it("never changes what the task asks of the person: a hidden approval notice leaves the task needing them in the sessions list Home counts from", async () => {
+    const { w, task, id } = await ownerWithOne();
+    const waiting = async () => (await listSessions(w.store, ORG, OWNER_ID, { filter: "needs_me" })).sessions.map((session) => session.sessionId);
+    expect(await waiting()).toEqual([task.sessionId]);
+    await w.hide(OWNER, [id], { mode: "snooze", until: new Date(NOW + DAY).toISOString() });
+    expect((await w.list(OWNER)).body.items).toEqual([]);
+    expect(await waiting()).toEqual([task.sessionId]);
+    // The approval is still on the task itself: its state is untouched, and a hide of it comes back with the next event on the task.
+    await w.rowFor(OWNER_ID, task.sessionId, "needs_you", NOW - 1);
+    expect((await w.list(OWNER)).body.items).toHaveLength(1);
+  });
+});
+
+describe("many hide records", () => {
+  it("reads at most INBOX_HIDES_MAX hide rows in one request, in pages, and a row past the cap shows its item again rather than failing", async () => {
+    const w = await world();
+    const reads: number[] = [];
+    const counting = { query: async (input: Parameters<MemoryDocumentStore["query"]>[0]) => { const page = await w.store.query(input); reads.push(page.items.length); return page; } };
+    for (let n = 0; n < INBOX_HIDES_MAX + 150; n += 1) {
+      await w.store.put({ item: inboxHideRow({ orgId: ORG, developerId: OWNER_ID, sessionId: `ses_${String(n).padStart(20, "0")}`, kind: "ready", atMs: NOW - 1000, mode: "dismiss", nowMs: NOW }) });
+    }
+    // Rows that are only kept answers are not hide rows and are never read as hides.
+    await w.store.put({ item: inboxHideRequestRow({ orgId: ORG, developerId: OWNER_ID, requestId: randomUUID(), fingerprint: "f", answer: { hidden: [] }, nowMs: NOW }) });
+    const hides = await readHides(counting, { companyId: ORG, developerId: OWNER_ID }, NOW);
+    expect(hides.size).toBe(INBOX_HIDES_MAX);
+    expect(reads.reduce((sum, count) => sum + count, 0)).toBe(INBOX_HIDES_MAX);
+    expect(Math.max(...reads)).toBeLessThanOrEqual(100);
+    // Another person's partition is never part of the read.
+    expect((await readHides(counting, { companyId: ORG, developerId: DANA_ID }, NOW)).size).toBe(0);
   });
 });
 
