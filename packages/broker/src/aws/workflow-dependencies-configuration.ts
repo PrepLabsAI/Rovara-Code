@@ -1,5 +1,6 @@
 import type { DeveloperApiConfiguration } from "./developer-routes.js";
 import { developerSinceFromEnvironment, githubSignInFromEnvironment } from "./developer-routes.js";
+import { webAppOriginOf } from "./slack-company-wiring.js";
 
 export function workflowDependenciesConfigurationFromEnvironment(environment: Record<string, string | undefined>): {
   workflowDependenciesEnabled: boolean;
@@ -9,7 +10,7 @@ export function workflowDependenciesConfigurationFromEnvironment(environment: Re
 
 type DeveloperApiIntegrations = Omit<DeveloperApiConfiguration,
   "issuer" | "env" | "methods" | "slackTeamId" | "since" | "signInTableName" |
-  "taskPeopleConfiguration" | "workflowDependenciesEnabled" | "inviteTaskPerson">;
+  "taskPeopleConfiguration" | "workflowDependenciesEnabled" | "inviteTaskPerson" | "webAppOrigin">;
 
 /** The deployed developer configuration factory; transports remain injected and this seam is directly contract-tested. */
 export function createDeveloperApiConfiguration(
@@ -26,12 +27,15 @@ export function createDeveloperApiConfiguration(
   const env = environment.AGENTX_ENV;
   if (!env) throw new Error("AGENTX_ENV is required");
   const slackTeamId = environment.SLACK_TEAM_ID ?? "";
+  // The web app's origin (WEB_APP_ORIGIN): the old browser pages for a Slack link and a People confirmation redirect to the app when it is set.
+  const webAppOrigin = webAppOriginOf(environment.WEB_APP_ORIGIN);
   return {
     ...integrations(issuer, identityFunctionName),
     issuer,
     env,
     methods: { slack: environment.DEVELOPER_SIGNIN_SLACK === "enabled", oidc: (environment.DEVELOPER_OIDC_ISSUER ?? "") !== "", ...(githubSignInFromEnvironment(environment) ? { github: true } : {}) },
     ...(slackTeamId === "" ? {} : { slackTeamId }),
+    ...(webAppOrigin === undefined ? {} : { webAppOrigin }),
     since: developerSinceFromEnvironment(environment),
     signInTableName,
     ...workflowDependenciesConfigurationFromEnvironment(environment),

@@ -21,6 +21,10 @@ export interface SlackCompanyWiring {
   companies?: CompanyMembershipReader;
   /** Drop this process's cached token for a removed workspace (#836's verified removal). */
   forget(teamId: string): void;
+  /** The install's own OIDC issuer (DEVELOPER_OIDC_ISSUER), for the Slack link's name check. */
+  ownOidcIssuer?: string;
+  /** The web app's origin (WEB_APP_ORIGIN), when it is a plain https origin. */
+  webAppOrigin?: string;
 }
 
 export interface SlackCompanyClients {
@@ -89,8 +93,11 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
   const signInTable = env.DEVELOPER_SIGNIN_TABLE_NAME ?? "";
   let origin: string | undefined;
   try { origin = clients.linkOrigin === undefined ? undefined : new URL(clients.linkOrigin).origin; } catch { origin = undefined; }
-  const appOrigin = webAppOriginOf(clients.webAppOrigin);
+  const appOrigin = webAppOriginOf(clients.webAppOrigin ?? env.WEB_APP_ORIGIN);
   return {
+    // The install's own OIDC issuer, for the person's verified address in the safety message's name check (slack-person-link.ts).
+    ...(env.DEVELOPER_OIDC_ISSUER === undefined ? {} : { ownOidcIssuer: env.DEVELOPER_OIDC_ISSUER }),
+    ...(appOrigin === undefined ? {} : { webAppOrigin: appOrigin }),
     forget: (teamId) => tokens.forget?.(teamId),
     ...(signInTable === "" ? {} : { companies: companyMembershipFromDynamo(clients.documentClient, signInTable) }),
     workspaces: {
