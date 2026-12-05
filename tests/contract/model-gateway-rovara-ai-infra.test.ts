@@ -9,7 +9,7 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { parseRovaraAiModels, ROVARA_AI_US_CONVERSE_MODELS as GATEWAY_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS as GATEWAY_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
+import { MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, rovaraAiModelIds } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Statement = { Sid?: string; Effect: string; Action: string | string[]; Resource: unknown; Condition?: Record<string, Record<string, unknown>> };
@@ -42,24 +42,40 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     expect(rovaraAiContext(undefined, undefined)).toEqual({});
   });
 
-  it("on: exactly the two invoke actions, on the allow-listed profiles and (only through them) their models", () => {
+  it("on: exactly the two invoke actions, as patterns over the allowed providers' profiles and (only through them) their models", () => {
     const granted = bedrock(on);
-    expect(granted.map((s) => s.Sid).sort()).toEqual(["RovaraAiProfileModels", "RovaraAiProfiles"]);
+    expect(granted.map((s) => s.Sid).sort()).toEqual(["RovaraAiModels", "RovaraAiProfileModels", "RovaraAiProfiles"]);
     for (const s of granted) {
       expect(s.Effect).toBe("Allow");
       expect([...actionsOf(s)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]);
     }
     const bySid: Record<string, Statement> = Object.fromEntries(granted.map((s) => [s.Sid ?? "", s]));
-    const profiles = [profileArn("us.anthropic.claude-sonnet-5-5"), profileArn("us.anthropic.claude-haiku-4-5-20251001-v1:0")];
+    const profiles = ROVARA_AI_ALLOWED_PROVIDERS.map((provider) => profileArn(`us.${provider}.*`));
     expect(bySid.RovaraAiProfiles!.Resource).toEqual(profiles);
     expect(bySid.RovaraAiProfiles!.Condition).toBeUndefined();
-    expect(bySid.RovaraAiProfileModels!.Resource).toEqual(["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, "anthropic.claude-sonnet-5-5"))
-      .concat(["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, "anthropic.claude-haiku-4-5-20251001-v1:0"))));
-    expect(bySid.RovaraAiProfileModels!.Condition).toEqual({ StringEquals: { "bedrock:InferenceProfileArn": profiles } });
-    // Nothing else of Bedrock: no wildcard action, no control plane, no Marketplace, no other model.
+    expect(bySid.RovaraAiProfileModels!.Resource).toEqual(ROVARA_AI_ALLOWED_PROVIDERS.flatMap((provider) => ["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, `${provider}.*`))));
+    expect(bySid.RovaraAiProfileModels!.Condition).toEqual({ StringLike: { "bedrock:InferenceProfileArn": profiles } });
+    // Claude is never granted in-Region directly (DEC 243): the in-Region statement leaves `anthropic` out.
+    expect(bySid.RovaraAiModels!.Resource).toEqual(ROVARA_AI_ALLOWED_PROVIDERS.filter((provider) => provider !== "anthropic").map((provider) => modelArn("us-west-2", `${provider}.*`)));
+    expect(bySid.RovaraAiModels!.Condition).toBeUndefined();
+    // Nothing else of Bedrock: no wildcard action, no control plane (the serving role never lists), no Marketplace, no other account or provider.
     const all = statements(on).flatMap(actionsOf);
-    expect(all.filter((a) => /^(bedrock|aws-marketplace|bedrock-mantle):/u.test(a)).sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeModelWithResponseStream"]);
-    expect(JSON.stringify(granted)).not.toContain("*");
+    expect(all.filter((a) => /^(bedrock|aws-marketplace|bedrock-mantle):/u.test(a)).sort()).toEqual(Array(3).fill(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]).flat().sort());
+    expect(JSON.stringify(granted)).not.toContain('"bedrock:*"');
+    expect(JSON.stringify(granted)).not.toMatch(/foundation-model\/\*|inference-profile\/\*/u);
+  });
+
+  it("the grant does not grow with the model list: any list of allowed providers gives the same statements", () => {
+    const shape = (t: { Resources: Record<string, Resource> }) => JSON.stringify(bedrock(t));
+    const few = synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: MODELS });
+    const many = synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" });
+    expect(shape(few)).toBe(shape(many));
+    expect(shape(few)).toBe(shape(on));
+  });
+
+  it("a list naming a provider the grant does not cover is refused at synth", () => {
+    expect(() => synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "us.cohere.command-r=us.cohere.command-r" })).toThrow();
+    expect(() => synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "cohere.command-r=cohere.command-r" })).toThrow(/allowed provider/u);
   });
 
   it("on: the process gets the allow-list and the operator's exempt list as set", () => {
@@ -74,18 +90,17 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     expect(serveEnv(synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: MODELS }))[GATEWAY_ENV.rovaraAiExempt]).toBeUndefined();
   });
 
-  it("on: the built-in allow-list of DEC 243 and 243c (five Claude models on us. profiles, fifteen other coding models), the same lists the process reads", () => {
+  it("on: the built-in allow-list (Claude on us. profiles and the other coding models, Ergo included) fits the size limit and the grant, and is the list the process reads", () => {
     const t = synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: "on" });
     expect(ROVARA_AI_US_MODELS).toBe(GATEWAY_US_MODELS);
     expect(ROVARA_AI_US_CONVERSE_MODELS).toBe(GATEWAY_US_CONVERSE_MODELS);
     expect(serveEnv(t)[GATEWAY_ENV.rovaraAiModels]).toBe(`${GATEWAY_US_MODELS},${GATEWAY_US_CONVERSE_MODELS}`);
-    expect([...parseRovaraAiModels(`${GATEWAY_US_MODELS},${GATEWAY_US_CONVERSE_MODELS}`, "us-west-2")]).toHaveLength(24);
-    const profiles = ["us.anthropic.claude-haiku-4-5-20251001-v1:0", "us.anthropic.claude-haiku-5-5", "us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5", "us.anthropic.claude-fable-5-2", "us.amazon.nova-2-lite-v1:0", "us.amazon.nova-pro-v1:0", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1", "us.amazon.ergo-1.0"];
+    const parsed = [...parseRovaraAiModels(`${GATEWAY_US_MODELS},${GATEWAY_US_CONVERSE_MODELS}`, "us-west-2")];
+    expect(parsed).toHaveLength(24);
+    expect(parsed.map(([name]) => name)).toContain("us.amazon.ergo-1.0");
+    // Every built-in model's provider is one the patterns grant, so the grant covers the whole seed list.
+    for (const [, id] of parsed) expect(ROVARA_AI_ALLOWED_PROVIDERS).toContain(id.replace(/^us\./u, "").split(".")[0]);
     const bySid: Record<string, Statement> = Object.fromEntries(bedrock(t).map((s) => [s.Sid ?? "", s]));
-    expect(bySid.RovaraAiProfiles!.Resource).toEqual(profiles.map(profileArn));
-    // 10 profiles x 3 US Regions, only through those profiles; the 13 in-Region models in us-west-2 only.
-    expect([bySid.RovaraAiProfileModels!.Resource].flat()).toHaveLength(30);
-    expect([bySid.RovaraAiModels!.Resource].flat()).toEqual(["qwen.qwen3-coder-480b-a35b-v1:0", "qwen.qwen3-coder-30b-a3b-v1:0", "qwen.qwen3-235b-a22b-2507-v1:0", "mistral.devstral-2-123b", "mistral.mistral-large-3-675b-instruct", "deepseek.v3-v1:0", "moonshotai.kimi-k2.5", "zai.glm-5", "zai.glm-4.7", "openai.gpt-oss-120b-1:0", "openai.gpt-oss-20b-1:0", "moonshot.kimi-k2-thinking", "minimax.minimax-m2.5"].map((m) => modelArn("us-west-2", m)));
     expect(Object.keys(bySid).sort()).toEqual(["RovaraAiModels", "RovaraAiProfileModels", "RovaraAiProfiles"]);
     // Every policy that carries a Bedrock action is attached to the serving role only.
     // (Except the role boundary, attached to nothing: it bounds every role and grants nothing.)
@@ -95,17 +110,18 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     }
   });
 
-  it("DEC 243c: a non-Claude model in this Region is granted there only; one on its us. profile only through that profile", () => {
+  it("DEC 243c: the same statements whatever the list holds; a non-Claude model is granted in-Region and, on its us. profile, only through a profile", () => {
     const list = "claude-haiku-5-5=us.anthropic.claude-haiku-5-5,qwen.qwen3-coder-480b-a35b-v1:0=qwen.qwen3-coder-480b-a35b-v1:0,us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1";
     const t = synth({ ...productOn, [MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]: list });
     const bySid: Record<string, Statement> = Object.fromEntries(bedrock(t).map((s) => [s.Sid ?? "", s]));
     expect(Object.keys(bySid).sort()).toEqual(["RovaraAiModels", "RovaraAiProfileModels", "RovaraAiProfiles"]);
     for (const s of Object.values(bySid)) expect([...actionsOf(s)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]);
-    expect([bySid.RovaraAiModels!.Resource].flat()).toEqual([modelArn("us-west-2", "qwen.qwen3-coder-480b-a35b-v1:0")]);
+    expect([bySid.RovaraAiModels!.Resource].flat()).toContainEqual(modelArn("us-west-2", "qwen.*"));
+    expect([bySid.RovaraAiModels!.Resource].flat()).not.toContainEqual(modelArn("us-west-2", "anthropic.*"));
     expect(bySid.RovaraAiModels!.Condition).toBeUndefined();
-    expect(bySid.RovaraAiProfiles!.Resource).toEqual([profileArn("us.anthropic.claude-haiku-5-5"), profileArn("us.moonshotai.kimi-k3.1")]);
-    expect([bySid.RovaraAiProfileModels!.Resource].flat()).toEqual(expect.arrayContaining(["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, "moonshotai.kimi-k3.1"))));
-    expect(bySid.RovaraAiProfileModels!.Condition).toEqual({ StringEquals: { "bedrock:InferenceProfileArn": [profileArn("us.anthropic.claude-haiku-5-5"), profileArn("us.moonshotai.kimi-k3.1")] } });
+    expect([bySid.RovaraAiProfiles!.Resource].flat()).toEqual(expect.arrayContaining([profileArn("us.anthropic.*"), profileArn("us.moonshotai.*")]));
+    expect([bySid.RovaraAiProfileModels!.Resource].flat()).toEqual(expect.arrayContaining(["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, "moonshotai.*"))));
+    expect(bySid.RovaraAiProfileModels!.Condition).toMatchObject({ StringLike: { "bedrock:InferenceProfileArn": expect.arrayContaining([profileArn("us.moonshotai.*")]) } });
   });
 
   it("allowed for production with product AI (Rovara-cloud#247), with no exempt companies there", () => {

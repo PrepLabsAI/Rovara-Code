@@ -103,16 +103,18 @@ export class DynamoCatalogOperatorStore {
   /** The newest audit rows, newest first. */
   async audit(limit = 50): Promise<Item[]> { return this.#recent("CATALOG#AUDIT#", limit); }
   async #recent(prefix: string, limit: number): Promise<Item[]> {
-    return this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND begins_with(${e.name("sk")}, ${e.value(prefix)})`, limit, descending: true, consistent: true });
+    return this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND ${e.name("sk")} BETWEEN ${e.value(prefix)} AND ${e.value(prefixEnd(prefix))}`, limit, descending: true, consistent: true });
   }
 }
 
+/** The last key of a `#`-ended prefix's range: every key starting with the prefix sorts below the prefix with its `#` raised to `$` (the range form the table's other readers use). */
+const prefixEnd = (prefix: string): string => `${prefix.slice(0, -1)}$`;
 export interface CatalogRequest { sk: string; kind: "discover" | "probe"; source: CatalogSource; name?: string }
 /** The job's side of the requests: the open ones (newest 100), and the stamp that closes one. */
 export class DynamoCatalogRequests {
   constructor(private readonly db: Dynamo, private readonly table: string, private readonly now: () => number = Date.now) {}
   async pending(): Promise<CatalogRequest[]> {
-    const rows = await this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND begins_with(${e.name("sk")}, ${e.value("CATALOG#REQUEST#")})`, limit: 100, descending: true, consistent: true });
+    const rows = await this.db.query(this.table, { key: (e) => `${e.name("pk")} = ${e.value(PRICES_PARTITION)} AND ${e.name("sk")} BETWEEN ${e.value("CATALOG#REQUEST#")} AND ${e.value(prefixEnd("CATALOG#REQUEST#"))}`, limit: 100, descending: true, consistent: true });
     const open: CatalogRequest[] = [];
     for (const row of rows) {
       if (row.doneAt !== undefined || typeof row.sk !== "string" || (row.kind !== "discover" && row.kind !== "probe") || typeof row.source !== "string" || !["rovara", "openai", "anthropic"].includes(row.source)) continue;

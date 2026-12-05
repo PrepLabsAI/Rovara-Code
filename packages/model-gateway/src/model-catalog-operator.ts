@@ -1,0 +1,67 @@
+// The operator's controls over the live model catalog. No server route calls these: a terminal and the operator's own AWS credentials do (scripts/model-gateway-catalog.ts), so a workload
+// role can neither hide a model nor ask for a probe, and every action is audited with the caller's own AWS identity (STS), never a typed name, in the same transaction as the change.
+//
+// Runbook
+//   list                         what each provider's catalog holds and each model's state (discovered, priced, tool_verified, offered, hidden, failed).
+//   hide <source> <model> ...    takes the model off every company's list at once (within the serving tasks' 30 s refresh): the offered-models answer drops it and the agent route refuses new calls on it.
+//                                A company that chose it keeps its saved choice and sees the usual "no longer offered" fallback note. `source` is rovara, openai, anthropic or openrouter.
+//   unhide <source> <model> ...  shows it again (and, for a model the deploy's disabled list holds back, overrides that list: the deploy default is only the first word).
+//   discover <source> ...        asks for a discovery now. It is free. The next run of the price job answers it; to answer it at once, start the same task by hand
+//                                (`aws ecs run-task` with the stack's CatalogRunNow* outputs).
+//   probe <source> <model> ...   asks for the model's tool-calling probe again (a few cents at most; counted in the day's probe spend). Answered by the same run.
+// Every command needs a reason. hide, unhide, discover and probe each write one CATALOG#AUDIT row.
+import { isCatalogSource, isHideSource, modelState, type CatalogSnapshot, type CatalogSource, type HideSource } from "./model-catalog.js";
+import { overlayKey, validReason, OPERATOR_ARN, type CatalogOverlay, type DynamoCatalogOperatorStore } from "./model-catalog-store.js";
+import { OFFERED_MODEL_NAME } from "./offered-models.js";
+
+export interface OperatorPorts {
+  /** Resolved by STS with the SAME credentials as the table client. Never a command-line string. */
+  identity(): Promise<string>;
+  interactive: boolean;
+  preview(value: unknown): void;
+  confirm(exactPhrase: string): Promise<boolean>;
+}
+type Store = Pick<DynamoCatalogOperatorStore, "setHidden" | "request" | "overlay">;
+
+async function acting(ports: OperatorPorts, what: string): Promise<string> {
+  if (!ports.interactive) throw new Error(`operator ${what} requires a terminal`);
+  const actor = await ports.identity();
+  if (!OPERATOR_ARN.test(actor)) throw new Error(`operator ${what} refused`);
+  return actor;
+}
+
+/** Hide (`hide` true) or show one model. True when applied; false when the operator did not confirm or the overlay moved (read it again). */
+export async function runOperatorHide(input: { source: HideSource; name: string; hide: boolean; reason: string }, ports: OperatorPorts & { store: Store }): Promise<boolean> {
+  const actor = await acting(ports, input.hide ? "hide" : "unhide");
+  if (!isHideSource(input.source) || !OFFERED_MODEL_NAME.test(input.name) || !validReason(input.reason)) throw new Error("operator hide refused");
+  const before = (await ports.store.overlay()).entries[overlayKey(input.source, input.name)];
+  ports.preview({ ...input, actor, previous: before === undefined ? "no decision" : before.hidden ? "hidden" : "shown", changes: input.hide ? "Take this model off every company's list and refuse new calls on it." : "Offer this model again (it is offered only if it is otherwise offered)." });
+  if (!await ports.confirm(`${input.hide ? "HIDE" : "UNHIDE"} ${input.source} ${input.name}`)) return false;
+  return ports.store.setHidden({ source: input.source, name: input.name, hidden: input.hide, reason: input.reason, actor });
+}
+
+/** Ask for a discovery (no `name`) or one model's probe (`name`) at the next catalog run. Returns the request's id, or undefined when not confirmed. */
+export async function runOperatorRequest(input: { kind: "discover" | "probe"; source: CatalogSource; name?: string; reason: string }, ports: OperatorPorts & { store: Store }): Promise<string | undefined> {
+  const actor = await acting(ports, input.kind);
+  if (!isCatalogSource(input.source) || !validReason(input.reason) || (input.kind === "probe") !== (input.name !== undefined)) throw new Error("operator request refused");
+  ports.preview({ ...input, actor, changes: input.kind === "probe" ? "Probe this model again at the next catalog run (a few cents at most, counted in the day's probe spend)." : "Read this provider's model list at the next catalog run (free)." });
+  if (!await ports.confirm(`${input.kind.toUpperCase()} ${input.source}${input.name === undefined ? "" : ` ${input.name}`}`)) return undefined;
+  return ports.store.request({ kind: input.kind, source: input.source, ...(input.name === undefined ? {} : { name: input.name }), reason: input.reason, actor });
+}
+
+export interface CatalogRow { source: CatalogSource; name: string; id: string; state: string; origin: string; priceInputUsdPerMillion?: number; priceOutputUsdPerMillion?: number; probe?: string; reasoning?: string }
+/** The operator's list: every model of every catalog with its state, hidden decisions applied. */
+export function describeCatalog(snapshots: readonly CatalogSnapshot[], overlay: CatalogOverlay): CatalogRow[] {
+  const rows: CatalogRow[] = [];
+  for (const snapshot of snapshots) {
+    for (const m of snapshot.models) {
+      const state = modelState(m, overlay.entries[overlayKey(snapshot.source, m.name)]?.hidden);
+      rows.push({
+        source: snapshot.source, name: m.name, id: m.id, state, origin: m.origin,
+        ...(m.price === undefined ? {} : { priceInputUsdPerMillion: m.price.inputMicrosPerMTok / 1_000_000, priceOutputUsdPerMillion: m.price.outputMicrosPerMTok / 1_000_000 }),
+        ...(m.probe === undefined ? {} : { probe: m.probe.passed ? "passed" : `failed: ${m.probe.reason ?? "unknown"}`, reasoning: m.probe.reasoning }),
+      });
+    }
+  }
+  return rows;
+}
