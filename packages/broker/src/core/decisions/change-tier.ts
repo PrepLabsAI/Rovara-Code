@@ -1053,8 +1053,9 @@ export interface EstimateInput {
   requestText?: string | undefined;
 }
 
-/** The workspace folder of a repository, `repo/<name>/`: a forecast reads a planned file from the repository's own root (the diff always lists the repository's own paths). The diff decides the tier that counts. */
-const WORKSPACE_REPO_FOLDER = /^repo\/[^/]+\/(.+)$/u;
+/** The workspace folder of a repository, `repo/<name>/`: a forecast reads a planned file from the repository's own root (the diff always lists the repository's own paths). The diff decides the tier that counts. A name that starts with a dot is
+ * never a repository's folder but a tool's (`repo/.cursor/rules/a.mdc`, `repo/.github/workflows/ci.yml`): it is kept, so a path cannot lose the folder that makes it an instruction, hook or CI file. */
+const WORKSPACE_REPO_FOLDER = /^repo\/(?!\.)[^/]+\/(.+)$/u;
 const repositoryRelativePath = (path: string): string => WORKSPACE_REPO_FOLDER.exec(path.replaceAll("\\", "/"))?.[1] ?? path;
 
 /**
@@ -1077,7 +1078,7 @@ export function estimateTier(input: EstimateInput, context: TierContext): Change
     const path = repositoryRelativePath(named);
     const normal = normalizedTierPath(path);
     const reasonFor = (code: string): TierReason => ({ code, path: named.slice(0, FLOW_REASON_PATH_MAX) });
-    if (hasConfusableLetter(path)) risky.push(reasonFor("confusable_path"));
+    if (hasConfusableLetter(named)) risky.push(reasonFor("confusable_path"));
     if (isHookPath(path)) risky.push(reasonFor("hook_file"));
     if (isInstructionPath(path)) risky.push(reasonFor("instruction_file"));
     else if (isPromptHintPath(path)) hints.push(reasonFor("eval_hint"));

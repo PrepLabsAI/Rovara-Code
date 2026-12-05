@@ -79,6 +79,19 @@ describe("the forecast reads a file from the repository's own root, not from the
     }
   });
 
+  it("the workspace folder is stripped once, so no path can lose the folder or name that makes it an instruction file (monorepo subfolders, a folder named like the workspace, tool folders)", () => {
+    const instruction = ["repo/sample-agent-py/packages/app/AGENTS.md", "repo/plain/packages/app/CLAUDE.md", "repo/plain/services/api/.cursorrules", "repo/plain/apps/web/.github/copilot-instructions.md", "repo/repo/AGENTS.md", "repo/repo/repo/CLAUDE.md", "x/AGENTS.md", "x/y/CLAUDE.md", "repo/AGENTS.md", "REPO/plain/AGENTS.md", "./repo/plain/AGENTS.md"];
+    for (const path of instruction) expect(reasons([path]).reasons.map((reason) => reason.code), path).toContain("instruction_file");
+    // A folder that starts with a dot is a tool's folder, never a repository's: it is kept, whatever it is named (the plan named no repository folder).
+    for (const path of ["repo/.github/copilot-instructions.md", "repo/.cursor/rules/a.mdc", "repo/.github/workflows/ci.yml", "repo/.husky/pre-commit"]) {
+      expect(reasons([path]).reasons.map((reason) => reason.code), path).toEqual(reasons([path.slice("repo/".length)]).reasons.map((reason) => reason.code));
+    }
+    // Several planned files: one instruction file among plain ones still makes the forecast risky.
+    expect(reasons(["repo/sample-agent-py/README.md", "repo/sample-agent-py/docs/AGENTS.md"]).level).toBe("risky");
+    // The repository's name is not part of the check for a confusable letter.
+    expect(reasons(["repo/s\u0430mple/README.md"]).level).toBe("risky");
+  });
+
   it("the displayed reason keeps the path as the plan wrote it", () => {
     expect(reasons(["repo/sample-agent-py/AGENTS.md"]).reasons).toContainEqual({ code: "instruction_file", path: "repo/sample-agent-py/AGENTS.md" });
   });
