@@ -45,6 +45,7 @@ import { guardLinearWebhookRoute, LINEAR_WEBHOOK_ROUTE } from "./linear-webhook.
 import { SavedEnvImages } from "./saved-env-images.js";
 import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.js";
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
+import { declareBrokerOperatorSettings } from "./broker-operator-settings.js";
 import { declarePublicApiUrl, publicApiBase, publicApiUrl, rawApiEndpoint } from "./public-api-url.js";
 import { addBrokerDeadLetterQueues, addBrokerName, addBrokerSetting, addDerivedBrokerVariable, brokerEnvironmentName, brokerNamesParameterArn } from "./broker-names.js";
 import { CompanySignInGrants } from "./company-signin.js";
@@ -173,6 +174,8 @@ export class ControlPlaneStack extends Stack {
     const signInParameters = developerSignInParameters(this, { tasks: true, canary: naming.env === undefined });
     // CODE-PUBLIC-URL: declared here, with the other install parameters; every external URL below goes through publicApiBase (public-api-url.ts).
     declarePublicApiUrl(this);
+    // BROKER-OPERATOR-SETTINGS: the broker's memory and its SDK tracing switch (infra/lib/broker-operator-settings.ts); the defaults are today's 512 MB and no tracing.
+    const brokerSettings = declareBrokerOperatorSettings(this);
 
     const state = new dynamodb.Table(this, "State", {
       partitionKey: { name: "pk", type: dynamodb.AttributeType.STRING },
@@ -236,7 +239,8 @@ export class ControlPlaneStack extends Stack {
       GITHUB_APP_CREDENTIAL_REF: githubAppCredentialRef.valueAsString,
       GITHUB_APP_ID: githubAppId.valueAsString,
       GITHUB_APP_PRIVATE_KEY_SECRET_ARN: githubAppPrivateKeySecretArn.valueAsString,
-    }, Duration.seconds(CORE_BROKER_TIMEOUT_SECONDS), [], 512, [["packages/environment/src/scan/thread.ts", "scan-thread.js"]]);
+    }, Duration.seconds(CORE_BROKER_TIMEOUT_SECONDS), [], brokerSettings.memorySize, [["packages/environment/src/scan/thread.ts", "scan-thread.js"]]);
+    addBrokerSetting(broker, naming, "brokerSdkTracing", brokerSettings.sdkTracing.valueAsString);
     // Named environments: the broker's role and function keep the fixed names a named environment has always had (agentx-<env>-broker-role, agentx-<env>-broker), so an
     // install already running under them updates them in place instead of replacing them, and operator tools and other stacks that name them keep working. A resource with a
     // fixed name cannot be replaced by CloudFormation: a later change that needs a new role or function must change the name in the same release. The legacy template is unchanged.

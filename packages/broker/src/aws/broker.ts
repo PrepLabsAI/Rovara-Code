@@ -22,7 +22,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 
 import { cancelCallbackForbidden, verifyCancelCallbackCapability } from "./cancel-callback-capability.js";
 import { CloudWatchClient } from "@aws-sdk/client-cloudwatch";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb"; import { traceAwsClient } from "./sdk-tracing.js";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
@@ -7122,13 +7122,13 @@ function withoutKeys(record: RegisteredProjectRecord): Omit<RegisteredProjectRec
 }
 
 const awsClientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
-const dynamoClient = new DynamoDBClient(awsClientConfiguration);
+const dynamoClient = traceAwsClient(new DynamoDBClient(awsClientConfiguration)); // BROKER-SDK-TRACING: as it is unless BrokerSdkTracing is true; the document client below shares its middleware
 const documentClient = DynamoDBDocumentClient.from(dynamoClient, {
   marshallOptions: { removeUndefinedValues: true },
 });
 // Hosted wiring (d): lanes AU and EV's company reads, only where infra turns them on (COMPANY_READS=enabled, named environments).
 const companyReads = companyReadsFromEnvironment(process.env, { dynamo: dynamoClient, documentClient });
-const s3 = new S3Client(awsClientConfiguration);
+const s3 = traceAwsClient(new S3Client(awsClientConfiguration));
 const secretsManager = new SecretsManagerClient(awsClientConfiguration);
 const codeBuild = createCodeBuildGateway(awsClientConfiguration);
 const stepFunctions = new SFNClient(awsClientConfiguration);

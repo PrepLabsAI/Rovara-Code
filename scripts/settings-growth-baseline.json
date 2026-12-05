@@ -9,6 +9,8 @@
     "infra/lib/beta-domain.ts::ApiId": 1,
     "infra/lib/beta-domain.ts::DomainName": 1,
     "infra/lib/beta-release-access.ts::ReleaseAccountId": 1,
+    "infra/lib/broker-operator-settings.ts::BrokerMemoryMb": 1,
+    "infra/lib/broker-operator-settings.ts::BrokerSdkTracing": 1,
     "infra/lib/canary-session.ts::CanarySessionCompany": 1,
     "infra/lib/canary-session.ts::CanarySessionPerson": 1,
     "infra/lib/canary-session.ts::CanarySessionPlacementEnvironment": 1,
@@ -124,6 +126,7 @@
     "infra/lib/worker-settings.ts::WorkerImageUri": 1
   },
   "brokerSettings": [
+    "brokerSdkTracing",
     "channelAdapters",
     "coreAgentModel",
     "coreAnswersModel",
@@ -180,6 +183,8 @@
     "workerSandboxEgress"
   ],
   "operatorParameters": [
+    "control-plane:BrokerMemoryMb",
+    "control-plane:BrokerSdkTracing",
     "control-plane:BudgetMonthlyUsd",
     "control-plane:BudgetScope",
     "control-plane:ChannelAdapters",

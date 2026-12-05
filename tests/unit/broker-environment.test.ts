@@ -45,6 +45,8 @@ const SETTINGS = {
   publicApiUrl: "",
   // G1: the core outbox stream relay (packed `rl`) is on for the broker and the dispatcher.
   coreOutboxStreamRelay: "on",
+  // BROKER-OPERATOR-SETTINGS: SDK tracing off, the default (packed `bt`).
+  brokerSdkTracing: "false",
   // #1149: a named broker's settings: the legacy layout marker (installLayout) is the legacy install's alone.
 } as const satisfies Record<Exclude<BrokerSettingKey, "installLayout">, string>;
 

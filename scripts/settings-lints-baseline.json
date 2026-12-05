@@ -6,6 +6,7 @@
     "infra/lib/beta-domain.ts": 2,
     "infra/lib/beta-release-access.ts": 1,
     "infra/lib/broker-names.ts": 1,
+    "infra/lib/broker-operator-settings.ts": 2,
     "infra/lib/canary-session.ts": 4,
     "infra/lib/channel-adapters.ts": 2,
     "infra/lib/ci-runner.ts": 2,
