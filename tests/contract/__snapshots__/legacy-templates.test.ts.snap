@@ -11305,6 +11305,46 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       },
       "Type": "AWS::IAM::Policy",
     },
+    "SlackCompanyModeSlackIngressDirectClaimsBF2164A2": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": [
+                "dynamodb:PutItem",
+                "dynamodb:DeleteItem",
+              ],
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#CHANNEL_CLAIM#slack/DIRECT_EVENT#*",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "WriteDirectMessageEventClaims",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-slackingressdirectclaims",
+        "Roles": [
+          {
+            "Ref": "SlackIngressServiceRole8DA92EC7",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
     "SlackCompanyModeSlackIngressMembers394B4740": {
       "Properties": {
         "PolicyDocument": {

@@ -39,6 +39,16 @@ export type SlackDirectResult = { kind: "ignored"; reason: string } | { kind: "h
 export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Sign in to Rovara with Slack, then message me again.";
 const CLAIM_SECONDS = 14 * 24 * 60 * 60;
 
+/**
+ * What a failure says about itself, for the log and nothing else: the error's class name, a document store's own code, and the AWS error's name when the store's message carries it (`the put failed: AccessDeniedException`).
+ * Never the message's text beyond that one name, a token or anything from the direct message.
+ */
+export function failureFields(error: unknown): Record<string, string> {
+  const code = typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : undefined;
+  const aws = error instanceof Error ? /^the [A-Za-z]{1,20} failed: ([A-Za-z]{3,60})$/u.exec(error.message)?.[1] : undefined;
+  return { errorName: error instanceof Error ? error.name : "unknown", ...(code === undefined ? {} : { errorCode: code.slice(0, 60) }), ...(aws === undefined ? {} : { awsError: aws }) };
+}
+
 const asRecord = (value: unknown): Record<string, unknown> => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {});
 
 /**
@@ -123,25 +133,25 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
   const workspaces = deps.workspaces;
   let companyId: string;
   let token: string;
-  try { companyId = await workspaces.requireCompany(message.teamId); } catch { return { kind: "ignored", reason: "workspace_not_connected" }; }
-  try { token = await slackWorkspaceToken(workspaces, message.teamId); } catch { return { kind: "ignored", reason: "workspace_token_missing" }; }
+  try { companyId = await workspaces.requireCompany(message.teamId); } catch (error) { log("direct.workspace_check_failed", failureFields(error)); return { kind: "ignored", reason: "workspace_not_connected" }; }
+  try { token = await slackWorkspaceToken(workspaces, message.teamId); } catch (error) { log("direct.token_read_failed", failureFields(error)); return { kind: "ignored", reason: "workspace_token_missing" }; }
   const nowSeconds = Math.floor((deps.now ?? Date.now)() / 1_000);
   const thread = message.threadTs !== undefined && message.threadTs !== message.messageTs ? { threadTs: message.threadTs } : {};
   const say = async (text: string): Promise<void> => {
-    try { await direct.post({ channel: message.channelId, ...thread, text }); } catch (error) { log("direct.words_failed", { errorName: error instanceof Error ? error.name : "unknown" }); }
+    try { await direct.post({ channel: message.channelId, ...thread, text }); } catch (error) { log("direct.words_failed", failureFields(error)); }
   };
   return await slackRequestWorkspace.run({ teamId: message.teamId, companyId, token }, async (): Promise<SlackDirectResult> => {
     let person: Awaited<ReturnType<typeof slackCompanyPerson>>;
-    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch { return { kind: "ignored", reason: "company_check_failed" }; }
+    try { person = await slackCompanyPerson(deps, message.teamId, message.userId, message.userTeamId); } catch (error) { log("direct.company_check_failed", { eventId: message.eventId, ...failureFields(error) }); return { kind: "ignored", reason: "company_check_failed" }; }
     // Nothing is looked up for, or said to, a person of another workspace.
     if (person.kind === "outsider") return { kind: "ignored", reason: "external_organization_user" };
     let claimed: Awaited<ReturnType<typeof claim>>;
-    try { claimed = await claim({ ...deps, workspaces }, companyId, message.eventId, nowSeconds); } catch { return { kind: "failed" }; }
+    try { claimed = await claim({ ...deps, workspaces }, companyId, message.eventId, nowSeconds); } catch (error) { log("direct.claim_failed", { eventId: message.eventId, ...failureFields(error) }); return { kind: "failed" }; }
     if (!claimed.first) return { kind: "ignored", reason: "duplicate_event" };
     if (person.kind !== "linked") {
       // Words, never silence: the link to sign in when one can be given, else the plain sentence.
       let notice: string | undefined;
-      try { notice = await slackLinkNotice(deps, message.teamId, message.userId); } catch { notice = undefined; }
+      try { notice = await slackLinkNotice(deps, message.teamId, message.userId); } catch (error) { log("direct.link_notice_failed", { eventId: message.eventId, ...failureFields(error) }); notice = undefined; }
       await say(notice === undefined ? DIRECT_UNKNOWN_WORDS : `I don't know yet which Rovara person you are, so I haven't passed that on. ${notice}`);
       log("direct.unmapped_answered", { eventId: message.eventId });
       return { kind: "handled" };
@@ -149,8 +159,8 @@ export async function answerDirectMessage(deps: SlackDirectDependencies, message
     let answer: SlackDirectAnswer;
     try { answer = await direct.handOff(message); } catch (error) {
       // The broker did not take it: the claim goes back so Slack's retry is handled as new.
-      await workspaces.store.delete({ key: claimed.key }).catch(() => undefined);
-      log("direct.hand_off_failed", { eventId: message.eventId, errorName: error instanceof Error ? error.name : "unknown" });
+      await workspaces.store.delete({ key: claimed.key }).catch((deleteError: unknown) => log("direct.claim_release_failed", { eventId: message.eventId, ...failureFields(deleteError) }));
+      log("direct.hand_off_failed", { eventId: message.eventId, ...failureFields(error) });
       return { kind: "failed" };
     }
     const words = wordsOf(answer);

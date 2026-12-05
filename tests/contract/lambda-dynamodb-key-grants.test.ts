@@ -58,7 +58,10 @@ function roleAllowsKey(statements: readonly Statement[], action: string | undefi
     if (condition === undefined) return true;
     const conditionKeys = Object.keys(condition);
     // Only the LeadingKeys form this repository writes is understood; any other condition is not read as an allowance (fails closed).
-    if (conditionKeys.length !== 1 || conditionKeys[0] !== "ForAllValues:StringLike") return false;
+    // The Null guard (`dynamodb:LeadingKeys` must be present) only narrows an allowance, so it may sit beside the StringLike (the company-scoped grants write it).
+    const nullGuard = condition["Null"];
+    const guardOnly = nullGuard === undefined || (Object.keys(nullGuard).length === 1 && nullGuard["dynamodb:LeadingKeys"] === "false");
+    if (!conditionKeys.includes("ForAllValues:StringLike") || conditionKeys.some((operator) => operator !== "ForAllValues:StringLike" && operator !== "Null") || !guardOnly) return false;
     const patterns = list(condition["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"]);
     return patterns.some((pattern) => globToRegExp(pattern).test(key));
   });
@@ -120,6 +123,21 @@ describe("every control-plane Lambda's DynamoDB key literals are allowed by its 
     // A statement with no key condition allows every key; any condition this guard cannot read allows none.
     expect(roleAllowsKey([{ Effect: "Allow", Action: "dynamodb:*" }], "UpdateItem", "ANYTHING#x")).toBe(true);
     expect(roleAllowsKey([{ Effect: "Allow", Action: "dynamodb:GetItem", Condition: { StringEquals: { "dynamodb:LeadingKeys": ["X"] } } }], "GetItem", "X")).toBe(false);
+  });
+
+  // The scan above reads `pk: "NAME#..."` literals; a company-scoped key is built by `orgScoped(company, \`FAMILY#...\`)`, which it cannot see, and that is how the direct message claim shipped with no write grant (every
+  // direct message a silent 500). The direct front's company-scoped families are read here, and each must be written (PutItem) and given back (DeleteItem) under the Slack Lambda's grant; the whole path is exercised in
+  // tests/contract/slack-direct-ingress-iam.test.ts.
+  it("slack: each company-scoped key family the direct message front builds is allowed for the Slack Lambda's writes", () => {
+    const front = readFileSync(new URL("packages/broker/src/aws/slack-direct-front.ts", repoRoot), "utf8");
+    const families = [...front.matchAll(/orgScoped\([^`\n]*`([A-Z][A-Z0-9_]*#[^$`]*)/g)].map((found) => found[1]!);
+    expect(families).toEqual(["CHANNEL_CLAIM#slack/DIRECT_EVENT#"]);
+    const statements = statementsOfRole(template, roles[CONTROL_PLANE_LAMBDAS["slack-ingress"].logicalId]!);
+    for (const family of families) for (const action of ["PutItem", "DeleteItem"]) expect(roleAllowsKey(statements, action, `ORG#org_aaaaaaaaaaaaaaaaaaaa#${family}Ev0001`), `${action} on ${family}`).toBe(true);
+    // A role without the claim grant is refused it (not vacuous): reads of other company-scoped rows are no write grant.
+    const readsOnly: Statement[] = [{ Effect: "Allow", Action: "dynamodb:GetItem", Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#*#CHANNEL_LINK#slack/*"] }, Null: { "dynamodb:LeadingKeys": "false" } } }];
+    expect(roleAllowsKey(readsOnly, "PutItem", "ORG#org_aaaaaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0001")).toBe(false);
+    expect(roleAllowsKey(readsOnly, "GetItem", "ORG#org_aaaaaaaaaaaaaaaaaaaa#CHANNEL_LINK#slack/T0AAAAAAA")).toBe(true);
   });
 
   it("the notifier's grant for WORKFLOW_DISPATCH is a single-item read, never a query, a write or a wildcard", () => {

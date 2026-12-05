@@ -21,6 +21,12 @@ export const COMPANY_SLACK_CHANNEL_BINDING_KEYS = ["ORG#org_????????????????????
  */
 export const COMPANY_PROJECT_REVISION_KEYS = ["ORG#org_????????????????????#PROJECT#*"] as const;
 
+/**
+ * A direct message's once-only claim, `ORG#<company>#CHANNEL_CLAIM#slack/DIRECT_EVENT#<event id>` / `CLAIM` (slack-direct-front.ts claim): the Slack Lambda writes it (PutItem, one conditional put per event)
+ * and gives it back (DeleteItem) when the broker did not take the message. The company id has its exact shape (org_ + 20 characters); no other claim family, nor any other row, is reachable by it.
+ */
+export const DIRECT_EVENT_CLAIM_KEYS = ["ORG#org_????????????????????#CHANNEL_CLAIM#slack/DIRECT_EVENT#*"] as const;
+
 export interface SlackCompanyWorkspacesProps {
   readonly naming: AgentXNaming;
 }
@@ -49,6 +55,16 @@ export class SlackCompanyWorkspaces extends Construct {
     return new iam.PolicyStatement({
       sid,
       actions: ["dynamodb:GetItem"],
+      resources: [table.tableArn],
+      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...keys] }, Null: { "dynamodb:LeadingKeys": "false" } },
+    });
+  }
+
+  /** The given write actions on exactly the given State-table partitions, by key (no Query, Scan or read; no other write). */
+  stateWrites(table: { readonly tableArn: string }, sid: string, actions: readonly ("dynamodb:PutItem" | "dynamodb:DeleteItem" | "dynamodb:UpdateItem")[], keys: readonly string[]): iam.PolicyStatement {
+    return new iam.PolicyStatement({
+      sid,
+      actions: [...actions],
       resources: [table.tableArn],
       conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...keys] }, Null: { "dynamodb:LeadingKeys": "false" } },
     });
