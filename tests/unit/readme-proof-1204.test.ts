@@ -205,7 +205,7 @@ describe("the pull request's requirement row never says 'passed' for a requireme
     for (let level = 0; level <= 4; level += 1) expect(parts.render(level).requirements.join("\n"), `level ${level}`).not.toContain("✅ passed");
   });
 
-  it("the verdict counts a mock-backed pass and a plain pass with the same words, and its heading never says 'checks passed' beside a requirement that is not proven", () => {
+  it("the verdict counts a mock-backed pass and a plain pass with the same words, and its heading says the proof count beside 'checks passed'", () => {
     const verdict = (requirements: Array<{ id: string; text: string; result: "proven" | "passed"; notProvenReason?: "made_by_rovara" }>) => prVerdictOf({
       asOf: now, checks: [{ label: "Check", status: "passed" }], requirements, changed: { source: "host", files: 1, added: 1, removed: 0, complete: true, codeChanged: false },
       risk: { level: "low", reasons: ["A small change."], judged: true }, reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false },
@@ -215,10 +215,11 @@ describe("the pull request's requirement row never says 'passed' for a requireme
     const mixed = verdict([{ id: "1", text: "a", result: "passed" }, { id: "2", text: "b", result: "proven", notProvenReason: "made_by_rovara" }, { id: "3", text: "c", result: "proven" }]);
     expect(mixed.lines.proven).toBe("1 of 3 requirements proven. 2 checked, not proven.");
     expect(mixed.drawers.requirements).toBe("Requirements and proof: 1 of 3 proven, 2 checked, not proven");
-    for (const v of [verdict([{ id: "1", text: "a", result: "passed" }]), mixed]) {
+    // G1204-173: the heading says the checks passed AND how many requirements are proven, the same count the Proven line gives.
+    for (const [v, proof] of [[verdict([{ id: "1", text: "a", result: "passed" }]), "0 of 1 requirements proven"], [mixed, "1 of 3 requirements proven"]] as const) {
       expect(v.resultKind).toBe("checks_passed");
-      expect(v.heading).not.toContain("checks passed");
-      expect(v.heading).toContain("not every requirement is proven");
+      expect(v.heading).toContain(`checks passed · ${proof}`);
+      expect(v.lines.proven.startsWith(proof)).toBe(true);
     }
     // Every requirement proven: the heading is as it was.
     expect(verdict([{ id: "1", text: "a", result: "proven" }]).heading).toMatch(/^Rovara's checks passed · /u);

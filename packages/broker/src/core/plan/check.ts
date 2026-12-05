@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import {
   WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
-  type ModelIdentifier, type Stop, type WorkflowSnapshot,
+  type ModelIdentifier, type PlanDocument, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { PLAN_REVISION_REQUEST, critiqueModelOf, planCriticBlock, planCritiquePrompt } from "../../rovara-code/critic.js";
@@ -24,6 +24,7 @@ import { planningAddOps } from "../task-flow/planning-allowance.js";
 import { acceptStep, blockTaskWorkflow, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
+import { withoutPathspecFalseAlarms, type CriticPoint } from "./pathspec-excludes.js";
 import { retriesPlanCheck } from "./check-retry.js";
 import { earlierPlans, structuredPlanContextOf, structuredPlanDispatch } from "./context.js";
 
@@ -86,6 +87,14 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
     requires: ["task.workflowMode", "task.workflowPlanCritique", ...(base.workflowBase === undefined ? [] : ["task.workflowBase"])], ...(base.workflowBase === undefined ? {} : { payload: base }),
   });
   return settled(deps, row, accepted.result);
+}
+
+/** The plan the check read: the latest plan document of the workflow, as a structured plan; undefined when it cannot be read back (nothing is then adjusted). */
+async function latestPlanOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot): Promise<PlanDocument | undefined> {
+  const artifact = workflow.artifacts.filter((entry) => entry.type === "plan").at(-1);
+  if (artifact === undefined || deps.artifacts === undefined) return undefined;
+  const loaded = await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined);
+  return loaded?.format === "structured" ? loaded.plan : undefined;
 }
 
 /**
@@ -156,6 +165,15 @@ async function commitVerdict(deps: TaskFlowDeps, task: TaskRecord, next: Workflo
 }
 
 /**
+ * G1204-156: the critic's read, with a blocking point that only objects to the pathspec excludes of a sound "only expected files changed" check turned into a note (pathspec-excludes.ts); the verdict follows the points
+ * that still block.
+ */
+async function settledReadOf<Point extends CriticPoint, Verdict extends string>(deps: TaskFlowDeps, workflow: WorkflowSnapshot, read: { points: Point[]; verdict: Verdict }): Promise<{ points: Point[]; verdict: Verdict | "ok" }> {
+  const points = withoutPathspecFalseAlarms(read.points, await latestPlanOf(deps, workflow));
+  return { points, verdict: points.some((point) => point.severity === "blocking") ? read.verdict : "ok" };
+}
+
+/**
  * What a plan check's result does to the workflow. A readable answer is the critic's advice: it is kept for the person (or, with a blocking point, sent to the planner once) and can do nothing else.
  * A check that could not run (it failed, was stopped, or gave no readable block) goes on to the person, who is told the plan was not checked; except a check that could not read the rules it is to
  * apply, or could not first stop the programs earlier work left running, which stops here with its own reason and the owner's Retry plan check. The critique's model is the one the operation ran on.
@@ -191,14 +209,15 @@ export async function recordCritiqued(
     if (read === undefined || !read.ok) { await move(closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "done", now })); return; }
     // The model the install's rule chose for the check (kept on the operation), else the install's one model, which also wrote the plan.
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
+    const { points, verdict } = await settledReadOf(deps, workflow, read);
     const submitted = submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,
-      critique: { verdict: read.verdict, points: read.points, model: critiqueModelOf(model) },
+      critique: { verdict, points, model: critiqueModelOf(model) },
       // With one model for every step the plan was checked by the model that wrote it, and the plan says so; a check the rule gave a model of its own says whether it is the planner's.
       ...(operation.modelChoice === undefined || operation.modelChoice.sameModelAsChecked === true ? { sameModelAsPlanner: true as const } : {}),
     });
     // The catch counters: how many points the plan check made, and how many block.
-    const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: read.points.length, mustFix: read.points.filter((point) => point.severity === "blocking").length }) };
+    const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: points.length, mustFix: points.filter((point) => point.severity === "blocking").length }) };
     await commitVerdict(deps, task, next, now);
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;
