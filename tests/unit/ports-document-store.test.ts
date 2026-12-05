@@ -49,3 +49,54 @@ describe("document store rules", () => {
   });
 });
 
+describe("the in-memory store answers a query from its own partition", () => {
+  const fill = async (store: MemoryDocumentStore, partitions: number, perPartition: number): Promise<void> => {
+    for (let p = 0; p < partitions; p += 1) {
+      for (let from = 0; from < perPartition; from += 100) {
+        await store.transact(Array.from({ length: Math.min(100, perPartition - from) }, (_, i) => ({ kind: "put" as const, item: { pk: `crowd#${String(p)}`, sk: `row#${String(from + i).padStart(6, "0")}` } })));
+      }
+    }
+  };
+  /** The fastest of five batches of 100 queries for one small partition, in ms. */
+  const fastestBatch = async (store: MemoryDocumentStore): Promise<number> => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 5; round += 1) {
+      const started = performance.now();
+      for (let n = 0; n < 100; n += 1) await store.query({ pk: "mine", sk: { op: "beginsWith", prefix: "row#" }, limit: 5 });
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  };
+
+  it("a query costs the same with 100,000 documents in other partitions (it never walks the whole store)", async () => {
+    const store = new MemoryDocumentStore();
+    await store.transact(Array.from({ length: 20 }, (_, i) => ({ kind: "put" as const, item: { pk: "mine", sk: `row#${String(i).padStart(3, "0")}` } })));
+    const alone = await fastestBatch(store);
+    await fill(store, 100, 1_000);
+    expect(store.size).toBe(100_020);
+    const crowded = await fastestBatch(store);
+    // Walking the other 100,000 documents on every query costs tens of milliseconds a batch; reading its own partition costs about what it did alone.
+    expect(crowded).toBeLessThan(alone * 10 + 15);
+  }, 60_000);
+
+  it("keeps the partitions in step with puts, updates, deletes, re-puts and expiry", async () => {
+    let now = 100;
+    const store = new MemoryDocumentStore({ ttlAttribute: "expiresAt", nowSeconds: () => now });
+    const rows = async (pk: string) => (await store.query({ pk })).items.map((item) => item.sk);
+    await store.transact([{ kind: "put", item: { pk: "a", sk: "3" } }, { kind: "put", item: { pk: "a", sk: "1" } }, { kind: "put", item: { pk: "b", sk: "1", expiresAt: 150 } }]);
+    expect(await rows("a")).toEqual(["1", "3"]);
+    await store.delete({ key: { pk: "a", sk: "1" } });
+    expect(await rows("a")).toEqual(["3"]);
+    await store.put({ item: { pk: "a", sk: "1" } });
+    await store.update({ key: { pk: "a", sk: "2" }, ops: [change.set("n", 1)] });
+    expect(await rows("a")).toEqual(["1", "2", "3"]);
+    expect(await rows("b")).toEqual(["1"]);
+    now = 200;
+    expect(store.sweepExpired()).toBe(1);
+    expect(await rows("b")).toEqual([]);
+    expect(await rows("nobody")).toEqual([]);
+    await store.transact([{ kind: "delete", key: { pk: "a", sk: "1" } }, { kind: "delete", key: { pk: "a", sk: "2" } }, { kind: "delete", key: { pk: "a", sk: "3" } }]);
+    expect(await rows("a")).toEqual([]);
+    expect(store.size).toBe(0);
+  });
+});

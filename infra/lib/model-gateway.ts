@@ -144,9 +144,39 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
   "minimax.minimax-m2.5=minimax.minimax-m2.5",
   "us.moonshotai.kimi-k3=us.moonshotai.kimi-k3",
   "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
+  "us.amazon.ergo-1.0=us.amazon.ergo-1.0",
   // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
 ].join(",");
 export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({ us: ["us-east-1", "us-east-2", "us-west-2"] });
+/**
+ * A profile whose routes differ from its geography's default list: its foundation model is granted in exactly the Regions the profile routes to, no more.
+ * Amazon Ergo 1.0's US profile (`us.amazon.ergo-1.0`) routes to four US Regions, us-west-1 included, which the default list lacks: read from AWS itself,
+ * `aws bedrock get-inference-profile --inference-profile-identifier us.amazon.ergo-1.0` in us-east-1 (beta account, 2026-12-05), `models[].modelArn`:
+ * foundation-model/amazon.ergo-1.0 in us-east-1, us-east-2, us-west-1 and us-west-2. A Region left out fails a call that AWS routes there with AccessDenied.
+ */
+export const ROVARA_AI_PROFILE_ROUTES: Readonly<Record<string, readonly string[]>> = Object.freeze({ "us.amazon.ergo-1.0": ["us-east-1", "us-east-2", "us-west-1", "us-west-2"] });
+/**
+ * The most characters one Rovara's AI statement may take once its ARNs are written out (worst case: the longest partition name, a 12-digit account).
+ * A statement cannot be split between policies, a managed policy holds 6,144 characters, and CloudFormation refuses a larger one only at deploy time,
+ * so a list that would not fit is refused at synth with a plain message. 5,000 leaves about a fifth of the 6,144 in hand.
+ */
+export const ROVARA_AI_STATEMENT_CHARS_MAX = 5000;
+export function rovaraAiStatementChars(resources: readonly string[], conditionArns: readonly string[] = []): number {
+  return JSON.stringify({ Sid: "RovaraAiProfileModels", Effect: "Allow", Action: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], Resource: resources, ...(conditionArns.length === 0 ? {} : { Condition: { StringEquals: { "bedrock:InferenceProfileArn": conditionArns } } }) }).length;
+}
+/** The Regions a profile's foundation model is granted in. */
+export function rovaraAiProfileRegions(m: { id: string; geography: string }): readonly string[] { return ROVARA_AI_PROFILE_ROUTES[m.id] ?? ROVARA_AI_PROFILE_REGIONS[m.geography]!; }
+/** Refuses, at synth, a list whose statements would not fit once deployed (sized with the longest partition name and a 12-digit account). */
+export function assertRovaraAiStatementsFit(ids: ReadonlyArray<{ id: string; geography?: string; model: string }>, region: string): void {
+  const profiles = ids.filter((m): m is { id: string; geography: string; model: string } => m.geography !== undefined);
+  const partition = "aws-us-gov"; const account = "123456789012";
+  const profileArns = [...new Set(profiles.map((m) => `arn:${partition}:bedrock:${region}:${account}:inference-profile/${m.id}`))];
+  const modelArns = [...new Set(profiles.flatMap((m) => rovaraAiProfileRegions(m).map((r) => `arn:${partition}:bedrock:${r}::foundation-model/${m.model}`)))];
+  const inRegion = [...new Set(ids.filter((m) => m.geography === undefined).map((m) => `arn:${partition}:bedrock:${region}::foundation-model/${m.model}`))];
+  if ([rovaraAiStatementChars(profileArns), rovaraAiStatementChars(modelArns, profileArns), rovaraAiStatementChars(inRegion)].some((n) => n > ROVARA_AI_STATEMENT_CHARS_MAX)) {
+    throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: too many models for one IAM statement; give fewer`);
+  }
+}
 const ROVARA_AI_AGENT_MODEL = /^claude-[a-z0-9-]{1,80}$/u;
 const ROVARA_AI_BEDROCK_ID = /^([a-z]{2,4})\.(anthropic\.claude-[a-z0-9-]{1,80}(?::\d{1,3})?)$/u;
 const ROVARA_AI_COMPANY = /^org_[0-9a-z]{20}$/u;
@@ -157,7 +187,7 @@ const ROVARA_AI_CONVERSE_ID = /^(?!global\.)(?!(?:(?:us|eu|apac|jp|au|ca)\.)?ant
 export function rovaraAiModelIds(models: string, region: string): Array<{ id: string; geography?: string; model: string }> {
   const pairs = models.split(",").map((pair) => pair.trim());
   const names = new Set<string>();
-  if (models.trim() === "" || pairs.length > 24) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: give <agent model>=<bedrock id> pairs`);
+  if (models.trim() === "" || pairs.length > 32) throw new Error(`${MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY}: give <agent model>=<bedrock id> pairs`);
   return pairs.map((pair) => {
     const [name, id, extra] = pair.split("=");
     const converse = id === undefined || ROVARA_AI_BEDROCK_ID.test(id) ? null : ROVARA_AI_CONVERSE_ID.exec(id);
@@ -893,14 +923,16 @@ export class CloudModelGatewayStack extends Stack {
     const actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"];
     const profiles = ids.filter((m): m is { id: string; geography: string; model: string } => m.geography !== undefined);
     const inRegion = ids.filter((m) => m.geography === undefined);
+    assertRovaraAiStatementsFit(ids, region);
     const profileArn = (id: string) => `arn:${this.partition}:bedrock:${region}:${this.account}:inference-profile/${id}`;
     const modelArn = (where: string, model: string) => `arn:${this.partition}:bedrock:${where}::foundation-model/${model}`;
     if (profiles.length > 0) {
-      serveRole.addToPolicy(new iam.PolicyStatement({ sid: "RovaraAiProfiles", actions, resources: [...new Set(profiles.map((m) => profileArn(m.id)))] }));
+      const profileArns = [...new Set(profiles.map((m) => profileArn(m.id)))];
+      const modelArns = [...new Set(profiles.flatMap((m) => rovaraAiProfileRegions(m).map((r) => modelArn(r, m.model))))];
+      serveRole.addToPolicy(new iam.PolicyStatement({ sid: "RovaraAiProfiles", actions, resources: profileArns }));
       serveRole.addToPolicy(new iam.PolicyStatement({
-        sid: "RovaraAiProfileModels", actions,
-        resources: [...new Set(profiles.flatMap((m) => ROVARA_AI_PROFILE_REGIONS[m.geography]!.map((where) => modelArn(where, m.model))))],
-        conditions: { StringEquals: { "bedrock:InferenceProfileArn": [...new Set(profiles.map((m) => profileArn(m.id)))] } },
+        sid: "RovaraAiProfileModels", actions, resources: modelArns,
+        conditions: { StringEquals: { "bedrock:InferenceProfileArn": profileArns } },
       }));
     }
     // DEC 243c: a non-Claude model with no profile, in this Region only (Converse is authorised by these same two actions).

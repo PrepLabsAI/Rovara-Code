@@ -6,8 +6,9 @@
 //     answer for the task by accident.
 //   - its plan waits for review: the message is an ordinary NOTE (only the words said back differ: "for the plan"). A chat reply decides nothing: a decision on a hosted install is the task page's, by a signed-in session
 //     (`hosted-approvers.ts`: the one method is the page's proof, `rovara-step-up`), so "Request changes" stays there and the note is what the revised plan reads.
-//   - otherwise: a follow-up NOTE the task's next step reads (`core/sessions/notes.ts`, the web's "message to the agent": `createSessionControlHost().planMessage`, with its hourly limit, the task's note cap and its refusal of an
-//     ended task). Nothing is handed to a running step live from here: the note is read by the next step.
+//   - otherwise: a message to Rovara (`postTaskMessage`, the one store and delivery path of the website, Slack and Linear: its hourly limit, the task's note cap, its refusal of an ended task). A running step takes it live at its next
+//     step boundary and the message is marked seen; any other step reads it as a note. It is a message only when it is MEANT for Rovara: in a channel thread it must mention Rovara (a plain reply is teammates talking), in a direct
+//     message with Rovara every reply is one.
 // The text is information, never an instruction: it is redacted, made plain and cut like the web's message, every chat mention in it is made the neutral word, and a note reaches a model only under the notes' untrusted frame
 // (`notesPromptSection`). It never decides an approval, a gate, a tool or a budget.
 //
@@ -19,7 +20,7 @@
 // Each reply is added once: its id is made from the chat message's own id (the same for the two copies Slack sends of a mention and for a retry), so a repeat is a `duplicate`, never a second note or a second answer.
 import { createHash } from "node:crypto";
 import {
-  AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, redactText,
+  AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText,
   type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -31,7 +32,7 @@ import { waitingForAnswers } from "../core/sessions/steer.js";
 import { answerRequestTaken, answerTaskOnRequest } from "../core/task-flow/answer-request.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { createSessionControlHost, MESSAGE_RATE_LIMITED } from "./app/host.js";
+import { postTaskMessage } from "./app/task-message.js";
 import type { ChatThreads } from "./chat-threads.js";
 import type { DeployedCaller } from "./dev-routes.js";
 
@@ -63,7 +64,6 @@ export interface ChatThreadInputDeps {
 
 const NOT_ALLOWED: ChatThreadInputResult = { outcome: "refused", notice: "not_allowed" };
 const NOT_SAVED: ChatThreadInputResult = { outcome: "refused", notice: "not_saved" };
-const TRANSACT_ATTEMPTS = 3;
 
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -180,33 +180,29 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
     }
   }
 
-  // ---- Not waiting for answers: small talk is not input, everything else is a note.
+  // ---- Not waiting for answers: small talk is not input, and a message reaches Rovara only when it is MEANT for Rovara.
   // Small talk ("thanks", "ok") is never input and writes nothing, so it is told apart before anything is asked of who the person is.
   if (input.smallTalk) return { outcome: "small_talk" };
+  // In a channel thread a reply reaches Rovara only when it mentions Rovara (teammates talking to each other are not instructions); in a direct message with Rovara every reply does (Cursor's model).
+  if (!input.mention && !isDirectMessage(input.conversation)) return { outcome: "small_talk" };
   const standing = await acting(flow, deployed, task);
   if (standing === undefined) return NOT_ALLOWED;
   if (text === "") return NOT_SAVED;
-  // The web's own check of where a message goes (an ended task, a task with no workflow) is `planMessage`'s: it answers `not_delivered` and nothing is written.
-  const host = createSessionControlHost(flow);
+  // The one store and delivery path of the website, Slack and Linear (`postTaskMessage`): the same rule, hourly limit, note cap and refusal of an ended task; a running step takes it live and marks it seen.
   const author = { developerId: developerIdOf(deployed.principal), name: deployed.principal.displayName.trim().slice(0, 200) || "Rovara member" };
   const planReview = workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING";
-  for (let attempt = 1; attempt <= TRANSACT_ATTEMPTS; attempt += 1) {
-    // The plan reads the task again each time: a lost race (the hourly token, the note count) is planned again.
-    const plan = await host.planMessage!(task.taskId, { messageId: noteMessageIdOf(digest), text, sessionId: typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId), author, owner: true });
-    if (plan.state === "not_delivered") return plan.reason === MESSAGE_RATE_LIMITED ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;
-    // Already saved (a repeat, or the other copy of the same mention): nothing to write.
-    if (plan.items === undefined) return { outcome: "duplicate" };
-    const items: TransactItem[] = [...plan.items, ...standing];
-    const written = await flow.store.transact(items);
-    if (written.applied) return { outcome: "captured", notice: planReview ? "plan_note_saved" : "note_saved" };
-    // The note is there already: the other copy of the same reply saved it first.
-    if ((await flow.store.get(noteKey(task.taskId, noteMessageIdOf(digest)))) !== undefined) return { outcome: "duplicate" };
-    // The owner's live access fence failed: who may act changed in between.
-    if (written.failed.some((index) => index >= plan.items!.length)) return NOT_ALLOWED;
-  }
-  // Every attempt lost a race with another write: nothing says the reply is refused, so it is not answered as one. Slack retries it.
-  throw new Error("the thread reply could not be saved: its transaction was cancelled");
+  const posted = await postTaskMessage(flow, {
+    taskId: task.taskId, channel: "slack", key: input.messageId, messageId: noteMessageIdOf(digest), replyRef: `${input.conversation.tenant}:${input.conversation.space}:${input.messageId}`, person: author, text, fence: standing,
+  });
+  if (posted.outcome === "not_allowed") return NOT_ALLOWED;
+  if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;
+  // Already saved (a repeat, or the other copy of the same mention): nothing was written.
+  if (posted.repeated) return { outcome: "duplicate" };
+  return { outcome: "captured", notice: planReview ? "plan_note_saved" : "note_saved" };
 }
+
+/** A Slack direct message with Rovara: its conversation id starts with `D` (a channel is `C`, a private channel `G`). */
+export const isDirectMessage = (conversation: ConversationRef): boolean => conversation.channel === SLACK_CHANNEL && /^D[A-Z0-9]{2,}$/u.test(conversation.space);
 
 /**
  * The person's standing for this task, or undefined when they have none: the web's owner rule (`ownerActing`: the person the task runs for, or a People owner) AND a live role on the task's project (`checkStart`: a live

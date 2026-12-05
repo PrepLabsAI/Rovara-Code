@@ -43,7 +43,7 @@ import type { AdminChangeHandlers, PlanDependencies, ReviewedChannelBinding } fr
 import { ZodError, z } from "zod";
 import { healthProbes } from "./health-probes.js";
 
-import { releaseFailedPreparation, slackMemberLimitKey, slackOrganizationLimitKey, slackThreadKey } from "./failed-preparation.js"; import { coreThreadNote } from "./slack-core-thread-input.js";   import type { ThreadInputNotice } from "./slack-thread-input-words.js"; import { isOwnSlackStart, startSlackWorkflowOnCore } from "./slack-core-start.js"; import { hostedSlackThreads } from "./slack-thread-channel.js";
+import { releaseFailedPreparation, slackMemberLimitKey, slackOrganizationLimitKey, slackThreadKey } from "./failed-preparation.js"; import { coreThreadNote } from "./slack-core-thread-input.js"; import { coreDirectMessage } from "./slack-core-direct-message.js";   import type { ThreadInputNotice } from "./slack-thread-input-words.js"; import { isOwnSlackStart, startSlackWorkflowOnCore } from "./slack-core-start.js"; import { hostedSlackThreads } from "./slack-thread-channel.js";
 import { releaseFailedCancelWorkspace } from "./failed-cancel-release.js";
 import { assertNoUntrustedRoutingFields } from "../authorization.js";
 import { isWebhookSecretMissing, parseGitHubRepository, pullRequestBodyWithDraftNote } from "../github-app.js";
@@ -120,7 +120,7 @@ import { slackWorkflowCaller } from "./slack-workflow-caller.js";
 import { can, resolveTaskAccess, type TaskAccess, type TaskAction } from "../developer/task-access.js";
 import { taskAccessFence } from "../developer/task-people.js";
 import { MAX_ARTIFACT_BYTES, MAX_SETUP_PROPOSAL_BYTES, MAX_SETUP_EVIDENCE_BYTES, LEGACY_E2E_COMPANY, SETUP_ARTIFACT_CHUNK_BYTES, EVENT_TRANSACTION_CHUNK, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type MembershipRecord, type PullRequestRecord, type CodeBuildRecord, type AwsBrokerDependencies, type AwsBrokerInput, type SlackServiceConfiguration, DOT_SEGMENT, DEVELOPER_ROUTE_KEY, CORE_APP_ROUTE_KEY, FEEDBACK_REVIEW_ROUTE_KEY, CLIENT_PROJECT_INSTRUCTIONS, revisionGrantCompany } from "./broker-types.js";
-import { type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, type SlackIntakeRecordEvent, type SlackThreadNoteEvent } from "./slack-broker-events.js";
+import { type SlackDirectMessageEvent, type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, type SlackIntakeRecordEvent, type SlackThreadNoteEvent } from "./slack-broker-events.js";
 import { projectSetupPolicy, plannedAgentRoute, untestedAgentRouteNote, brokerDependencies, adminCompanyReader, sharedThread, sharedThreadOpen, slackThreadOwnRow, readWorkspaceTaskLegacyProject, getSlackBinding, developerRequested, requireOwnedWorkspace, requireWorkspace, getDefaultWorkspace, getThreadWorkspace, channelLinkRouteDependencies, channelConversationDependencies, conversationStarterId, conversationProjectName, requireLatestProject, resolveProjectModel, requirePullRequest, adoptLegacyPullRequest, requireMembership, getMembership, requireAdministrator, requireAdministratorGrant, closeReleasesStorage, workspaceItem, membershipRecord, workspaceKey, pullRequestKey, codeBuildKey, issueRepositoryGrant, requireGithubProjectBinding, verifyCapability, object, parseBody, uuid, name, positiveInteger, encodeCursor, decodeCursor, startsConversation, isStatus, parseStoredEvent, json } from "./broker-primitives.js";
 import { dispatchAdminHttpRoute, dispatchCoreAndOperatorEvent, dispatchPreAuthHttpRoute, dispatchSlackIngressEvent } from "./broker-router.js";
 export { PROJECT_SETUP_CAPTURE_POLICY, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type AwsBrokerInput } from "./broker-types.js";
@@ -800,7 +800,7 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
     brokerLogLine,
     developerTaskActions, unexpectedErrorAnswer, replyNotSavedAnswer,
     stopSlackThreadTask, authorizeSlackTaskAction,
-    startSlackWorkflow, recordSlackIntake, companySlackCaller, recordSlackThreadNote,
+    startSlackWorkflow, recordSlackIntake, companySlackCaller, recordSlackThreadNote, recordSlackDirectMessage,
     answerCoreTaskLegacyPress, answerRetiredSlackPress,
     dispatchSlackCorePress: async (slackView: AwsBrokerDependencies, event: unknown) => (isSlackCorePressEvent(event) ? answerSlackCorePress(slackView.developer?.coreTasks, event, (thread, userId) => companySlackCaller(slackView, thread, userId)) : undefined),
   };
@@ -5035,6 +5035,16 @@ async function recordSlackThreadNote(dependencies: AwsBrokerDependencies, event:
   return { outcome: "refused" };
 }
 
+/**
+ * A direct message to Rovara (`message.im`): the core's own answer, as the Slack person's linked Rovara person (slack-core-direct-message.ts). No thread or channel binding is read: a direct message has none; which task it is for is the core's call.
+ * Every expected answer (saved, already saved, refused, or words to say back) is a 200 with its outcome, so Slack is never asked to retry it.
+ */
+async function recordSlackDirectMessage(dependencies: AwsBrokerDependencies, event: SlackDirectMessageEvent): Promise<{ outcome: "captured" | "duplicate" | "refused" | "small_talk" | "words"; notice?: ThreadInputNotice; words?: string }> {
+  if (dependencies.developer === undefined) return { outcome: "refused" };
+  const thread: SlackThread = { teamId: event.teamId, channelId: "", threadTs: "" };
+  return coreDirectMessage(dependencies.developer.coreTasks, { ...event, companyOf: async () => dependencies.workspaces?.requireCompany(event.teamId), caller: () => companySlackCaller(dependencies, thread, event.userId) });
+}
+
 async function stopSlackThreadTask(dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent): Promise<TaskCancellation | CoreStopOutcome | { outcome: "NOT_OWNER" }> {
   const thread = SlackThreadSchema.parse(event.thread);
   const requester = SlackRequesterSchema.parse({ teamId: thread.teamId, userId: event.userId });
@@ -7170,6 +7180,8 @@ const linear = linearCompanyWiring({ env: process.env, documentClient, tableName
   // L2-4: each company's tracker intake from the core root (built below; asked only at delivery time).
   // Batch 12 (#872 builds the core root on the first request, after the callback key is read): the root built then; no delivery reaches this before it.
   intakeFor: async (companyId, options) => await builtCoreRoot?.intake?.intakeFor(companyId, options),
+  // A person's follow-up in a ticket's agent session reaches the ticket's running task through the same store and path as every message (core-host/ticket-messages.ts).
+  deliverPrompt: async (companyId, input) => await builtCoreRoot?.intake?.deliverPrompt(companyId, input),
   // R1 + L1 6.2b: a delivery before the root is built is answered 503 so Linear tries again; once it is built, a company with no intake is a quiet skip.
   rootBuilt: () => builtCoreRoot !== undefined });
 // Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company; set only where the gateway's origin is.

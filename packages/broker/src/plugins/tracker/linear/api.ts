@@ -96,6 +96,8 @@ const HISTORY_PAGE_QUERY = `query($id: String!, $after: String) { issue(id: $id)
 const AGENT_SESSION_QUERY = "query($id: String!) { agentSession(id: $id) { id createdAt creator { id } appUser { id } issue { id } } }";
 /** The act a delegation or a mention is told as: "this ticket is Rovara's" (the one act kind the engine knows for it). */
 const OWN_ACT = { kind: "assignee" as const, value: "rovara" };
+/** One agent activity by id, with the session it is in and who wrote it (`AgentActivity`, `promptAuthor`, verified against Linear's schema 2026-12-04): a follow-up's text, signal and author as LINEAR says, never a delivery body's word. */
+const AGENT_PROMPT_QUERY = "query($id: String!) { viewer { id } agentActivity(id: $id) { id signal content { ... on AgentActivityPromptContent { body } } promptAuthor { id } user { id } agentSession { id appUser { id } issue { id identifier url } } } }";
 const AGENT_ACTIVITY_MUTATION = "mutation($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }";
 /** One issue by id, with who made each change to its labels and assignee (R1 + L1 6.2b: the hosted doorbell reads exactly the issue a delivery names). */
 const ISSUE_ASKED_QUERY = `query($id: String!) { viewer { id } issue(id: $id) { id identifier title description url team { id } project { id name url } parent { id identifier title url }
@@ -105,6 +107,11 @@ export const LINEAR_HISTORY_PAGES_MAX = 5;
 /** The most characters one agent activity holds (Linear takes up to 250,000; Rovara's are a sentence or two). */
 export const LINEAR_AGENT_ACTIVITY_MAX_CHARS = 2_000;
 const AGENT_ID = /^[A-Za-z0-9-]{1,100}$/;
+/** A person's follow-up in an agent session, as Linear holds it (a prompt activity): the session and its issue, who wrote it, its text and whether it is Linear's own stop signal. */
+export interface LinearAgentPrompt { activityId: string; sessionId: string; stop: boolean; body: string; authorId: string; issue: { id: string; ref: string; url: string } }
+/** Reads one prompt activity with the company's token. Undefined: no such activity, or it is not a prompt of this app's own session by a person (an activity of the app itself, or of another app's session, is nobody's message). */
+export type LinearAgentPromptReader = (input: { activityId: string; signal?: AbortSignal | undefined }) => Promise<LinearAgentPrompt | undefined>;
+
 /** Posts one activity into a Linear agent session; true when Linear took it, false when it did not (an id already used, or a refusal that is not about the token). */
 export type LinearAgentActivityPort = (input: { sessionId: string; activityId: string; type: "thought" | "response" | "elicitation"; body: string; signal?: AbortSignal | undefined }) => Promise<boolean>;
 
@@ -195,7 +202,7 @@ export function isForward(from: LinearWorkflowState | undefined, to: LinearWorkf
 }
 
 /** What Rovara asks Linear, over the owner's API key: the shape `linearTracker` takes as access. */
-export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> & { agentActivity: LinearAgentActivityPort } {
+export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> & { agentActivity: LinearAgentActivityPort; agentPrompt: LinearAgentPromptReader } {
   const fetchImpl = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const ownIsRovara = options.ownAccountIsRovara === true;
@@ -547,5 +554,24 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     return false;
   };
 
-  return { reply: { reply, edit }, readIssue, asked, askedIssue, moveIssue, listComments, agentActivity };
+  /** One prompt activity as Linear holds it. The session must be this token's own app's (`appUser` is the token's account) and the author a person other than that app; a missing activity is undefined, a fault that may pass is thrown. */
+  const agentPrompt: LinearAgentPromptReader = async ({ activityId, signal }) => {
+    if (!AGENT_ID.test(activityId)) return undefined;
+    const answer = await call(AGENT_PROMPT_QUERY, { id: activityId }, signal).catch(searchFault);
+    if ("errors" in answer) {
+      if (isNotFoundAnswer(answer.errors)) return undefined;
+      throw new TrackerSearchError(isRateLimitAnswer(answer.errors) ? "RATE_LIMITED" : isPermissionAnswer(answer.errors) ? "CONNECTION_REFUSED" : "SEARCH_FAILED");
+    }
+    const found = rec(answer.data["agentActivity"]);
+    const session = rec(found["agentSession"]);
+    const issue = rec(session["issue"]);
+    const [viewer, appUser, author] = [str(rec(answer.data["viewer"])["id"]), str(rec(session["appUser"])["id"]), str(rec(found["promptAuthor"])["id"]) ?? str(rec(found["user"])["id"])];
+    const [sessionId, issueId, ref, url] = [str(session["id"]), str(issue["id"]), normalizeIssueKey(str(issue["identifier"])), str(issue["url"])];
+    if (str(found["id"]) !== activityId || viewer === undefined || appUser !== viewer || author === undefined || author === viewer) return undefined;
+    if (sessionId === undefined || issueId === undefined || ref === undefined || url === undefined) return undefined;
+    const content = rec(found["content"]);
+    return { activityId, sessionId, stop: str(found["signal"]) === "stop", body: cut(str(content["body"]) ?? "", 20_000), authorId: author, issue: { id: issueId, ref, url } };
+  };
+
+  return { reply: { reply, edit }, readIssue, asked, askedIssue, moveIssue, listComments, agentActivity, agentPrompt };
 }

@@ -169,21 +169,25 @@ Then configure the Slack app:
   request URL. The app-level `xapp-` token is no longer used and can be revoked.
 - Under **Event Subscriptions**, enable events and set the request URL to the `SlackEventsUrl`
   output. Slack verifies the URL immediately, which succeeds only after the secret is stored.
-- Subscribe to the bot events `app_mention`, `channel_shared`, `message.channels` and
-  `message.groups`. The two message events deliver replies in the thread of a task started in Slack,
+- Subscribe to the bot events `app_mention`, `channel_shared`, `message.channels`,
+  `message.groups` and `message.im`. The two channel message events deliver replies in the thread of a task started in Slack,
   which are saved as input for the task's next step; Rovara ignores, and does not store, any other
-  channel message. `channel_shared` tells Rovara that a channel it is linked to has just been shared
+  channel message. `message.im` delivers direct messages to Rovara (see
+  [Direct messages and the Seen reaction](#direct-messages-and-the-seen-reaction)). `channel_shared` tells Rovara that a channel it is linked to has just been shared
   with another company: Rovara pauses that link (it answers nothing there) until a company owner or
   admin confirms it again in Rovara. An existing app needs the event added under **Event
   Subscriptions**, or its manifest updated; no reinstall is needed.
-- Bot token scopes: `app_mentions:read`, `channels:history`, `groups:history`, `chat:write` and
-  `users:read` (`channels:history` and `groups:history` go with the message events). The manifest
+- Bot token scopes: `app_mentions:read`, `channels:history`, `groups:history`, `im:history`, `chat:write`,
+  `reactions:write` and `users:read` (`channels:history`, `groups:history` and `im:history` go with the message
+  events; `reactions:write` lets Rovara mark a message seen). The manifest
   `agentx init` generates (`packages/cli/src/init/slack-app.ts`) lists every scope and event AgentX
   uses; prefer it to setting them by hand. Rovara uses `users:read`
   to confirm that a mention posted through another app came from a person, and to show the
   requester's name in connector write footers. Without it, Rovara does not run mentions posted
   through other apps (it says it could not confirm the sender), and footers show the Slack member
   ID. Reinstall the app after changing scopes.
+- Under **App Home**, turn on the **Messages Tab** and allow people to send messages from it. Without it Slack
+  does not let a person write to the app, so no direct message arrives.
 - Invite the app to the project channel with `/invite @AgentX`.
 
 Finally, bind the channel to the project, signed in with `login <url>` as an owner or admin of
@@ -213,6 +217,39 @@ repositories it may address, `orchestratorInstructions`, `readiness` and each re
 effect in every thread without starting a new one, and the thread is told once that its settings
 moved. Each operation and MCP call records the revision whose settings applied. A readiness
 command whose directory the workspace does not have fails that check rather than being skipped.
+
+## Direct messages and the Seen reaction
+
+A person can send Rovara a direct message about a running task they may message: one they started, or one they
+are a People owner of. A direct message must say which task it is about, and Rovara never guesses:
+
+- A reply in the thread of a task's card that Rovara sent in that direct message goes to that task, when the
+  person may message it.
+- A message at the top of the direct message goes to the one running task the person may message, when there is
+  exactly one. With none, or with several, Rovara saves nothing and says so in plain words; with several it names
+  up to five of them and asks which one, and the person replies in the thread of the task's card or opens the task
+  in Rovara.
+- A task the person may only comment on or view, or sees only because it is shared into a channel, is never named
+  and never chosen.
+
+The message goes through the same path and the same rule as a message typed on the task page: only the task's
+owner (the person it runs for, or a People owner) can message it, a task that has finished takes none, and an
+hourly limit and a cap on the messages a task keeps apply. A Slack account no Rovara person is mapped to gets a
+short answer (a link to sign in, or a plain sentence), never silence. Rovara ignores its own messages, edits,
+deletions, files and every other kind of message that is not a person typing.
+
+When a message sent from Slack becomes seen (a running step took it, or the next step read it), Rovara adds an
+eyes reaction to it. Where the workspace has not approved the `reactions:write` scope, Rovara says "Seen" in the
+task's thread instead, as before; a message sent in a direct message is not echoed in a channel thread.
+
+Both need the app to ask for `im:history` and `reactions:write` and to subscribe to `message.im`, so **a
+workspace that was added before they existed must approve Rovara again** (a company owner or admin chooses Add to
+Slack again in Rovara). Until it does, no direct message ever reaches Rovara, "Seen" stays a thread line, and
+everything else works as before. Rovara records the scopes Slack granted when a workspace is added or added again
+(the scope names only, never a token), and the company's Slack settings say when the workspace still needs to
+approve Rovara again. An app created by `agentx init` gets the scopes, the event and the Messages tab from its
+manifest; an existing app needs the two scopes and the `message.im` event added under **OAuth & Permissions** and
+**Event Subscriptions**, the Messages tab turned on, and the app reinstalled.
 
 ## Working in a thread
 

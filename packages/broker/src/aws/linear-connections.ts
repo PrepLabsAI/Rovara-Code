@@ -29,7 +29,7 @@ import { z } from "zod";
 import { SESSION_BINDING_PATTERN, sameSessionBinding } from "../developer/session-binding.js";
 import { agentXError, companyLog, INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, orgScoped } from "@agentx/contracts";
 import { isConditional } from "./broker-shared.js";
-import { LinearOAuthFailure, refreshLinearTokens, revokeLinearToken, type LinearApp, type LinearTeam, type LinearTokens, type LinearWorkspace } from "./linear-oauth-client.js";
+import { LINEAR_SCOPES, LinearOAuthFailure, refreshLinearTokens, revokeLinearToken, type LinearApp, type LinearTeam, type LinearTokens, type LinearWorkspace } from "./linear-oauth-client.js";
 
 /** The app's settings, read from its secret (`linearAppSecretName`): never in a variable, a log or an answer. */
 export interface LinearAppSettings extends LinearApp {
@@ -85,6 +85,19 @@ export const LINEAR_PICKS_MAX = 500;
 export const LINEAR_NEEDS_RECONNECT = "Linear needs reconnecting. A company owner or admin can reconnect it in Company settings, Connections.";
 export const LINEAR_NOT_CONNECTED = "Linear isn't connected for this company. A company owner or admin can connect it in Company settings, Connections.";
 export const LINEAR_UNAVAILABLE = "Linear could not be reached just now; try again.";
+
+/** Said in the company's Linear status when the workspace has approved fewer permissions than Rovara asks for now. Fixed words: nothing in them comes from Linear or a person. */
+export const LINEAR_REAPPROVE_NOTICE = "Rovara now asks Linear for permissions this workspace has not approved. A company owner or admin can reconnect Linear in Company settings, Connections to approve them. Until then Rovara works with the permissions it has.";
+/**
+ * The one fixed line saying so, only for a connected workspace whose recorded scopes name some, but not all, of the scopes Rovara asks for (`LINEAR_SCOPES`). A connection with no recorded scopes says nothing:
+ * the record never guesses, so nobody is asked to reconnect for a scope list that was not kept.
+ */
+export function linearReapproveFields(row: { status: string; scope?: string | undefined }): { reapprove?: string } {
+  if (row.status !== "connected" || row.scope === undefined) return {};
+  const granted = new Set(row.scope.split(/[\s,]+/u).filter((scope) => scope !== ""));
+  if (granted.size === 0) return {};
+  return LINEAR_SCOPES.every((scope) => granted.has(scope)) ? {} : { reapprove: LINEAR_REAPPROVE_NOTICE };
+}
 
 export type LinearConnectionStatus = "connected" | "needs_reconnect" | "disconnected";
 const PersonOrLinear = z.union([z.string().regex(/^[a-f0-9]{64}$/), z.literal("linear")]);
