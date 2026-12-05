@@ -71,13 +71,36 @@ export async function messageStandingOf(deps: TaskFlowDeps, caller: TaskCaller, 
   return (await deps.access.canAct(caller.principal, task)) ? { authority: "reader" } : undefined;
 }
 
-/** The standing for the route: throws the missing task's refusal, or the fixed words for a reader who is no owner. */
-export async function requireMessageStanding(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; fence: readonly TransactItem[] }> {
-  const task = await readTask(deps, taskId);
+/**
+ * THE answer to "may this caller message this task now?", for the POST route and for the task read's `canMessage` alike (so the website never works out roles itself): `hidden` (may not read it: a missing task's answer),
+ * `not_yours` (a reader who is no owner), `refused` (an owner, but the task takes no message now: finished, no workflow, or full), or `allowed`. Only the owner and People owners are ever allowed (owner decision 2026-12-04).
+ */
+export type MessageVerdict =
+  | { kind: "hidden" }
+  | { kind: "not_yours" }
+  | { kind: "refused"; reason: TaskMessageRefusal; task: TaskRecord; fence: readonly TransactItem[] }
+  | { kind: "allowed"; task: TaskRecord; fence: readonly TransactItem[] };
+
+export async function messageVerdictOf(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord | undefined): Promise<MessageVerdict> {
   const standing = await messageStandingOf(deps, caller, task);
-  if (standing === undefined || task === undefined) throw taskNotFound();
-  if (standing.authority === "reader") throw agentXError("FORBIDDEN", TASK_MESSAGE_WORDS.notYours, { reason: "not_yours", writes: "none" });
-  return { task, fence: standing.fence };
+  if (standing === undefined || task === undefined) return { kind: "hidden" };
+  if (standing.authority === "reader") return { kind: "not_yours" };
+  const refusal = routeRefusal(task);
+  return refusal === undefined ? { kind: "allowed", task, fence: standing.fence } : { kind: "refused", reason: refusal, task, fence: standing.fence };
+}
+
+/** The task read's `canMessage`: true only for the owner or a People owner while the task is open and building (`messageVerdictOf`). */
+export const mayMessage = async (deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord): Promise<boolean> => (await messageVerdictOf(deps, caller, task)).kind === "allowed";
+
+/**
+ * The standing for the route (`messageVerdictOf`): throws the missing task's refusal, or the fixed words for a reader who is no owner. A task that takes no message now is refused by `postTaskMessage` with the same rule, after a
+ * repeat of an already saved message is answered (a repeat answers as it first did).
+ */
+export async function requireMessageStanding(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; fence: readonly TransactItem[] }> {
+  const verdict = await messageVerdictOf(deps, caller, await readTask(deps, taskId));
+  if (verdict.kind === "hidden") throw taskNotFound();
+  if (verdict.kind === "not_yours") throw agentXError("FORBIDDEN", TASK_MESSAGE_WORDS.notYours, { reason: "not_yours", writes: "none" });
+  return { task: verdict.task, fence: verdict.fence };
 }
 
 /** The person's words as plain text for a note and a model: credentials redacted, control and format characters gone (line breaks and tabs stay), chat mentions made neutral. Not cut: a longer message is refused. */
