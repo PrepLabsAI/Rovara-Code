@@ -10,7 +10,7 @@ import { ROUTE_PROVIDER } from "../../packages/model-runtime/src/catalog.js";
 import { createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
 import { fakeFetch, sse, type RecordedRequest } from "../support/e2e-provider-fakes.js";
 
-const FIVE = ["deepseek.v3.2", "moonshot.kimi-k2-thinking", "minimax.minimax-m2.5", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1"];
+const FIVE = ["deepseek.v3.2", "moonshot.kimi-k2-thinking", "minimax.minimax-m2.5", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1", "us.amazon.ergo-1.0"];
 const REASONING_TEXT = " The user asked me to call ping.\n  I will call it. ";
 const route = (catalog: string): InvocationModelRoute => ({ alias: `org.src_aaaaaaaaaaaaaaaaaaaa.${catalog.replaceAll(".", "-")}`, api: "anthropic-messages", catalog });
 
@@ -55,3 +55,32 @@ describe("a routed model that needs its reasoning back keeps it, unsigned, on th
   }
 });
 
+
+// Amazon Ergo 1.0 answers a tool call with ENCRYPTED reasoning, which the gateway streams as an Anthropic `redacted_thinking` block. Pi keeps it as an opaque,
+// redacted thinking block and sends it back as `redacted_thinking` with the same data on the next request (pi-ai anthropic-messages.js, convertMessages).
+describe("Ergo's redacted reasoning goes back to the gateway whole, in front of the tool call", () => {
+  const DATA = Buffer.from([0xfb, 0xef, 0xff, 0x00, 0x41, 0x7f, 0x80, 0x10, 0x20]).toString("base64");
+  const ergo = "us.amazon.ergo-1.0";
+  const answer = sse([
+    { event: "message_start", data: { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: ergo, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } } },
+    { event: "content_block_start", data: { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", data: DATA } } },
+    { event: "content_block_stop", data: { type: "content_block_stop", index: 0 } },
+    { event: "content_block_start", data: { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tooluse_1", name: "ping", input: {} } } },
+    { event: "content_block_delta", data: { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{}" } } },
+    { event: "content_block_stop", data: { type: "content_block_stop", index: 1 } },
+    { event: "message_delta", data: { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { input_tokens: 12, output_tokens: 9 } } },
+    { event: "message_stop", data: { type: "message_stop" } },
+  ]);
+  it("turn 2 carries redacted_thinking with the exact data, then the tool call", async () => {
+    const { fetch: transport, requests } = fakeFetch(() => answer);
+    const r = route(ergo);
+    const runtime = await createConfiguredModelRuntime({ provider: ROUTE_PROVIDER, modelId: r.alias }, { proxy: { baseUrl: "https://gateway.invalid", apiKey: "test-key-not-real", route: r }, fetch: transport });
+    const model = runtime.getModel(ROUTE_PROVIDER, r.alias)!;
+    const first = await runtime.completeSimple(model, { messages: [{ role: "user", content: "Call the ping tool.", timestamp: 0 }], tools } as never);
+    expect(first.content.map((b) => b.type)).toEqual(["thinking", "toolCall"]);
+    await runtime.completeSimple(model, { messages: [{ role: "user", content: "Call the ping tool.", timestamp: 0 }, first, { role: "toolResult", toolCallId: "tooluse_1", toolName: "ping", content: [{ type: "text", text: "pong" }], isError: false, timestamp: 1 }], tools } as never);
+    const assistant = (requests[1]!.body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>).find((m) => m.role === "assistant")!;
+    expect(assistant.content.map((c) => c.type)).toEqual(["redacted_thinking", "tool_use"]);
+    expect(assistant.content[0]).toEqual({ type: "redacted_thinking", data: DATA });
+  });
+});

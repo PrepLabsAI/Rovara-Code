@@ -208,6 +208,8 @@ const AGENT_MODEL = /^claude-[a-z0-9-]{1,80}$/u;
  * Kimi K3 and Kimi K3.1 need their reasoning sent back on later tool turns; the gateway carries it both ways
  * (REASONING_CARRYOVER_MODEL in bedrock-converse.ts) and each passed the owner's real two-turn call (2026-11-16,
  * scripts/bedrock-reasoning-two-turn.ts; answers in tests/fixtures/model-gateway-bedrock/two-turn-real). Not listed: DeepSeek V3.2.
+ * Amazon Ergo 1.0 (`us.amazon.ergo-1.0`, AWS inference profile only; priced from AWS's published US cross-Region rates, see tests/unit/model-gateway-ergo.test.ts) is also
+ * a reasoning-carryover model whose reasoning can be encrypted (`redactedContent`): REDACTED_REASONING_MODEL carries it both ways as `redacted_thinking`, untouched.
  */
 export const ROVARA_AI_US_CONVERSE_MODELS = [
   "qwen.qwen3-coder-480b-a35b-v1:0=qwen.qwen3-coder-480b-a35b-v1:0",
@@ -227,6 +229,7 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
   "minimax.minimax-m2.5=minimax.minimax-m2.5",
   "us.moonshotai.kimi-k3=us.moonshotai.kimi-k3",
   "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
+  "us.amazon.ergo-1.0=us.amazon.ergo-1.0",
   // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
 ].join(",");
 // The list itself is in the shared client package (the settings screens read it too); re-exported for the gateway's importers.
