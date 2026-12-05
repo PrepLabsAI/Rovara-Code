@@ -60,7 +60,7 @@ async function world() {
   m.join(ORG, ERIN_ID);
   const clock = { ms: NOW };
   const routeFor = (companyId: OrgId = ORG) => createInboxRoutes({ store, companyId, origin: () => "https://app.example", members: m.members, now: () => clock.ms });
-  interface InboxBody { items: Array<{ id: string; sessionId: string; kind: string; title: string; status: string; link: string; at: string; read: boolean; hidden?: { mode: string; until?: string; since: string }; hideOptions?: { dismiss: boolean; snooze: boolean } }>; unread?: number; nextCursor?: string; marked?: number; hidden?: Array<{ id: string; mode: string; until?: string }>; restored?: string[]; error: { code: string; message: string } }
+  interface InboxBody { items: Array<{ id: string; sessionId: string; kind: string; title: string; status: string; link: string; at: string; read: boolean; hidden?: { mode: string; until?: string; since: string }; allowed?: { dismiss: boolean; snooze: boolean } }>; unread?: number; nextCursor?: string; marked?: number; hidden?: Array<{ id: string; mode: string; until?: string }>; restored?: string[]; error: { code: string; message: string } }
   type Answer = { status: number; body: InboxBody };
   const call = async (caller: Principal, method: string, path: string, body?: unknown, companyId: OrgId = ORG): Promise<Answer> => {
     try {
@@ -105,7 +105,7 @@ async function ownerWithOne(n = 1, kind: "needs_you" | "failed" = "needs_you") {
 describe("dismiss", () => {
   it("takes the item out of the list and the count, lists it under the hidden view, and changes nothing on the task", async () => {
     const { w, task, atMs, id } = await ownerWithOne(1, "failed");
-    expect((await w.list(OWNER)).body).toMatchObject({ unread: 1, items: [{ id, hideOptions: { dismiss: true, snooze: true } }] });
+    expect((await w.list(OWNER)).body).toMatchObject({ unread: 1, items: [{ id, allowed: { dismiss: true, snooze: true } }] });
     const before = JSON.stringify(await w.store.get(agentSessionKey(ORG, task.sessionId, "META")));
     const answer = await w.hide(OWNER, [id], { mode: "dismiss" });
     expect(answer).toEqual({ status: 200, body: { hidden: [{ id, mode: "dismiss" }] } });
@@ -420,7 +420,7 @@ describe("counts and money", () => {
     const idB = idOf(b.sessionId, "needs_you", NOW - 2000);
     const idStop = idOf(stopped.sessionId, "paused", NOW - 1000);
     // The read says, per row, which hides it allows, so the client never guesses.
-    expect((await w.list(OWNER)).body.items.map((item) => [item.id, item.hideOptions])).toEqual([[idStop, { dismiss: false, snooze: false }], [idB, { dismiss: false, snooze: true }], [idA, { dismiss: false, snooze: true }]]);
+    expect((await w.list(OWNER)).body.items.map((item) => [item.id, item.allowed])).toEqual([[idStop, { dismiss: false, snooze: false }], [idB, { dismiss: false, snooze: true }], [idA, { dismiss: false, snooze: true }]]);
     // A limit stop: neither mode, alone or beside an item that could be hidden; nothing is written.
     for (const extra of [{ mode: "dismiss" }, { mode: "snooze", until: new Date(NOW + DAY).toISOString() }]) {
       for (const ids of [[idStop], [idA, idStop]]) {

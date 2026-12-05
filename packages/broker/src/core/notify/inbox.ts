@@ -39,7 +39,7 @@ export interface InboxItem {
   /** Set when the person hid this item (a dismiss, or a snooze that has not run out): what they chose, until when (a snooze), and since when. Only on the hidden list. */
   hidden?: { mode: "dismiss" | "snooze"; until?: string; since: string };
   /** Which hides this item allows (`POST /v1/app/inbox/hide`): a limit stop neither, an item waiting on the person snooze only, any other both. Optional (Code API 1.28); the client shows only these. */
-  hideOptions?: HideOptions;
+  allowed?: HideOptions;
 }
 export interface InboxPage {
   items: InboxItem[];
@@ -114,7 +114,7 @@ async function checked(deps: InboxDeps, sessions: SessionStore, who: InboxPerson
   const kind = attentionKindOf(session.summary);
   if (kind !== row.kind || (session.endedAt !== undefined && kind !== "done" && kind !== "failed")) return undefined;
   return {
-    id: inboxIdOf(row), sessionId: row.sessionId, kind, at: row.at, read: row.read, link: deps.link(row.sessionId), hideOptions: { ...hideOptionsOf(kind) },
+    id: inboxIdOf(row), sessionId: row.sessionId, kind, at: row.at, read: row.read, link: deps.link(row.sessionId), allowed: { ...hideOptionsOf(kind) },
     title: oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task",
     status: oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200),
   };
