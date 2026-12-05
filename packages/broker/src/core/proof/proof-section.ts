@@ -3,7 +3,7 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
+import { checkedNotProvenRowWords, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
@@ -46,9 +46,9 @@ export const PROOF_STALE_LINE = "Proof is being updated for the latest change.";
 /** The last shrink level (0 is the full section). */
 export const PROOF_LEVEL_LAST = 4;
 
-const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: "✅ passed", failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
+const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: checkedNotProvenRowWords(), failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
 /** The Result cell: a row proven only by reading a file says so (G1204-100/109), so "proven" is never read as "a test failed on the old code". */
-const resultWords = (row: ProofRow): string => (row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : RESULT_WORDS[row.result]);
+const resultWords = (row: ProofRow): string => (row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason) : RESULT_WORDS[row.result]);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 
 /** The plan's proposed checks the task's owner removed (a retry that kept only some of them): the proposed checks the task no longer selects. */
@@ -179,6 +179,8 @@ export interface ProofParts {
   /** G1204-68: the plan's "Not changing" items and how many a check covers; absent when the plan lists none. */
   notChanging?: ReturnType<typeof notChangingCounts>;
   claimTexts: ReadonlyMap<string, string>;
+  /** The criteria under the plan's requirements (child claims): listed in the table, but counted inside their requirement, whose result is no better than its weakest criterion. The plan's units are its top-level requirements. */
+  criteria?: ReadonlySet<string>;
   stale: boolean;
   render(level: number): { requirements: string[]; notTested: string[]; checksEvidence: string[]; setupEvidence: string[] };
 }
@@ -207,8 +209,9 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
     ...(designLinks === undefined ? {} : { designLinks }),
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
+  const criteria = new Set(plan.claims.flatMap((claim) => flatClaims(claim.children ?? []).map((child) => child.id)));
   return {
-    table, claimTexts, stale: false, notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
+    table, claimTexts, criteria, stale: false, notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
     render(level) {
       const requirementMax = level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300;
       const folded = level >= 3 ? table.rows.filter((row) => row.result === "proven" || row.result === "passed") : [];

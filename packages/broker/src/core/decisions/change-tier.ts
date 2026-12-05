@@ -246,22 +246,39 @@ function docsContentProblem(patch: string, headText: string | undefined, headKno
   const changed = hunks.flatMap((hunk) => hunk.lines.filter((line) => line.changed));
   if (changed.some((line) => DOCS_EXECUTES.test(line.text))) return { problem: "executes" };
   if (changed.some((line) => /^\s*\.\.\s+(?:include|literalinclude|csv-table|figure|image)::|:file:|^\s*\{\{#include|^\s*\{%\s*include\b|<!--#include|^\s*include::|--8<--|^\s*<<<|@include|:::\{?include/iu.test(line.text))) return { problem: "include" };
-  if (changed.some((line) => !plainProseLine(line.text))) return { problem: "not_plain" };
-  if (headText === undefined) return headKnown ? { problem: "unread" } : undefined;
+  // A line that is not plain prose does not end the reading: the block it sits in may still hold a line that RUNS (a doctest, a script) and the file may be unread, and those outrank "not plain" (the docs-only proof route trusts "not plain" alone).
+  const notPlain = changed.some((line) => !plainProseLine(line.text));
+  if (headText === undefined) return headKnown ? { problem: "unread" } : notPlain ? { problem: "not_plain" } : undefined;
   const lines = headText.split("\n");
   const { blockOf, ranges } = blocksOfDocument(lines);
   for (const line of changed) {
     const block = blockOf[Math.min(line.newLine - 1, lines.length - 1)] ?? -1;
-    if (block < 0) continue;
-    const [start, end] = ranges[block]!;
-    for (let at = start; at <= end; at += 1) {
-      const text = lines[at]!;
-      if (FENCE.test(text) || /^---\s*$/u.test(text)) continue;
-      if (DOCS_EXECUTES.test(text)) return { problem: "executes" };
-      if (!plainProseLine(text)) return { problem: "not_plain" };
-    }
+    const found = block < 0 ? undefined : blockProblem(lines, ranges[block]!, notPlain);
+    if (found !== undefined) return { problem: found };
   }
-  return undefined;
+  return notPlain ? { problem: "not_plain" } : undefined;
+}
+
+/** The problem of one block a changed line sits in: a line that runs anywhere in it, else (unless a changed line already is not plain) a line that is not plain prose. Fence and front-matter markers are not read. */
+function blockProblem(lines: readonly string[], [start, end]: readonly [number, number], notPlain: boolean): "executes" | "not_plain" | undefined {
+  let found: "not_plain" | undefined;
+  for (let at = start; at <= end; at += 1) {
+    const text = lines[at]!;
+    if (FENCE.test(text) || /^---\s*$/u.test(text)) continue;
+    if (DOCS_EXECUTES.test(text)) return "executes";
+    // "Not plain" does not end the reading: a later line of the block may run, and that outranks it (the docs-only proof route trusts "not plain" alone).
+    if (!notPlain && !plainProseLine(text)) found = "not_plain";
+  }
+  return found;
+}
+
+/**
+ * The standard reasons of a document's problem (not one that runs: that is risky). With no head facts the block around a hunk was never read, so a line that is not plain prose may sit in code that runs: "not plain" alone
+ * is trusted as a document by the docs-only proof route (content-only.ts), so without the head it is also unread.
+ */
+function docsProblemCodes(problem: "unread" | "not_plain" | "include" | undefined, headKnown: boolean): string[] {
+  if (problem === "not_plain") return headKnown ? ["docs_not_plain"] : ["docs_not_plain", "docs_unread"];
+  return problem === undefined ? [] : [problem === "include" ? "docs_include" : "docs_unread"];
 }
 
 const LOCKFILE_NAMES = new Set([
@@ -810,9 +827,7 @@ function readFile(file: TierFile, head: HeadFacts | undefined, promptLocations?:
     reading.addedBytes = patch.added.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0);
     const problem = documentFacts().problem;
     if (problem?.problem === "executes") reading.risky.push(here("docs_executes"));
-    else if (problem?.problem === "include") reading.standard.push(here("docs_include"));
-    else if (problem?.problem === "not_plain") reading.standard.push(here("docs_not_plain"));
-    else if (problem?.problem === "unread") reading.standard.push(here("docs_unread"));
+    else reading.standard.push(...docsProblemCodes(problem?.problem, head !== undefined).map(here));
     if (head?.docsSite === true) reading.standard.push(here("docs_site_build"));
     if (hostLines > DOCS_ROUTE_LINES_MAX) reading.standard.push(here("docs_large"));
     routed = problem === undefined && head?.docsSite !== true && hostLines <= DOCS_ROUTE_LINES_MAX && plainEntry;
@@ -1053,6 +1068,11 @@ export interface EstimateInput {
   requestText?: string | undefined;
 }
 
+/** The workspace folder of a repository, `repo/<name>/`: a forecast reads a planned file from the repository's own root (the diff always lists the repository's own paths). The diff decides the tier that counts. A name that starts with a dot is
+ * never a repository's folder but a tool's (`repo/.cursor/rules/a.mdc`, `repo/.github/workflows/ci.yml`): it is kept, so a path cannot lose the folder that makes it an instruction, hook or CI file. */
+const WORKSPACE_REPO_FOLDER = /^repo\/(?!\.)[^/]+\/(.+)$/u;
+const repositoryRelativePath = (path: string): string => WORKSPACE_REPO_FOLDER.exec(path.replaceAll("\\", "/"))?.[1] ?? path;
+
 /**
  * The tier BEFORE the build, from the files the plan names and the words of the request. It cannot see lines, so it never reads size beyond the number of files and modules; it never reads a diff. A plan that names no files is
  * standard. Anything that is risky by its path is risky already. The diff tier replaces the estimate after the build.
@@ -1068,10 +1088,12 @@ export function estimateTier(input: EstimateInput, context: TierContext): Change
   let files = 0;
   const modules = new Set<string>();
   const testModules = new Set<string>();
-  for (const path of paths) {
+  for (const named of paths) {
+    // The plan names a file as the workspace shows it (`repo/<name>/README.md`); the rules read it from the repository's own root, so a repository called `sample-agent-py` is not an agent folder. The reasons keep the path as written.
+    const path = repositoryRelativePath(named);
     const normal = normalizedTierPath(path);
-    const reasonFor = (code: string): TierReason => ({ code, path: path.slice(0, FLOW_REASON_PATH_MAX) });
-    if (hasConfusableLetter(path)) risky.push(reasonFor("confusable_path"));
+    const reasonFor = (code: string): TierReason => ({ code, path: named.slice(0, FLOW_REASON_PATH_MAX) });
+    if (hasConfusableLetter(named)) risky.push(reasonFor("confusable_path"));
     if (isHookPath(path)) risky.push(reasonFor("hook_file"));
     if (isInstructionPath(path)) risky.push(reasonFor("instruction_file"));
     else if (isPromptHintPath(path)) hints.push(reasonFor("eval_hint"));
@@ -1108,10 +1130,13 @@ export function raiseTier(previous: ChangeTier | undefined, next: ChangeTier): C
   // A forecast is replaced by the first real tier, unless a reviewer has already raised it: what the reviewer's questions found stays (the tier's source has no value for it, so its reasons say so).
   if (previous === undefined || (previous.source === "estimate" && !previous.reasons.some((reason) => reason.code.startsWith("reviewer_")))) return next;
   const kinds = [...new Set([...previous.kinds, ...next.kinds])].sort();
+  // A forecast made after a tier was read from the diff (a later plan, a retry) only raises it: it never stamps `estimate` over a real tier, which the proof rules read by its source (the estimate never replaces a real tier).
+  const forecastOverReal = next.source === "estimate" && previous.source !== "estimate";
+  const base: ChangeTier = forecastOverReal ? { ...previous, level: RANK[next.level] > RANK[previous.level] ? next.level : previous.level } : next;
   // The higher level keeps its own reasons first: they say why the tier is where it is.
   return RANK[next.level] >= RANK[previous.level]
-    ? { ...next, kinds, reasons: collect([...next.reasons, ...previous.reasons]) }
-    : { ...next, level: previous.level, kinds, reasons: collect([...previous.reasons, ...next.reasons]) };
+    ? { ...base, kinds, reasons: collect([...next.reasons, ...previous.reasons]) }
+    : { ...base, level: previous.level, kinds, reasons: collect([...previous.reasons, ...next.reasons]) };
 }
 
 /**

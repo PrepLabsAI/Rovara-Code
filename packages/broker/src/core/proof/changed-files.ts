@@ -2,6 +2,7 @@
 // header Git printed in quotes, records only the new name of a rename, and counts a file it cannot count as 0 lines. A risk judged on that list could miss a sensitive file or call a big change small, so this
 // reader keeps the real names (unquoted, both names of a rename) and leaves a count out when the diff has none to give (a new unstaged file, a binary patch, a change of mode or name only): unknown is not 0.
 import { redactText, type ChangeRequestFile } from "@agentx/contracts";
+import { documentedCommandsOfPatch, isCommandDocument } from "./documented-command-text.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
 import { isFixturePath, isSnapshotPath, isTestConfigPath } from "./weakening-paths.js";
 
@@ -266,7 +267,9 @@ export function changedFilesFromHostFiles(repositoryId: string, files: readonly 
     // The host's own counts replace the ones read from a patch (a file with no patch has none to read, and "unknown" is not 0).
     files: parsed.files.map((entry) => {
       const source = counts.get(`${entry.renamedFrom ?? ""}\u0000${entry.path}`);
-      return source === undefined ? entry : { ...entry, added: source.additions, removed: source.deletions };
+      if (source === undefined) return entry;
+      const commands = source.patch !== undefined && isCommandDocument(source.path) ? documentedCommandsOfPatch(source.patch) : [];
+      return { ...entry, added: source.additions, removed: source.deletions, ...(commands.length === 0 ? {} : { documentedCommands: commands }) };
     }),
     complete: listComplete && usable.length === files.length && parsed.complete,
   };
