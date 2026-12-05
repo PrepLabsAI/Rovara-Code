@@ -300,3 +300,135 @@ describe("tasks stop cleanly", () => {
     expect(minted).toBe(0);
   });
 });
+
+// Code API 1.30: the connections read says which of Rovara's permissions an installation still lacks (a stored snapshot, no GitHub call), only to an owner or admin; a member sees the account and status.
+describe("missing permissions", () => {
+  const FULL = { contents: "write", pull_requests: "write", issues: "write", metadata: "read", checks: "write" } as const;
+  const LACKING = { ...FULL, pull_requests: "read", checks: "read" } as const;
+  const rows = (body: Record<string, unknown>) => body["installations"] as Array<Record<string, unknown>>;
+  const NOW_ISO = new Date(NOW).toISOString();
+
+  it("an owner or admin is told which permissions are missing, in one plain sentence, with GitHub's settings page; the first such installation is also at the top", async () => {
+    const h = await world();
+    await h.bindings.recordPermissions(101, LACKING);
+    for (const id of [OWNER, ADMIN]) {
+      h.as(id);
+      const body = (await h.read()).body;
+      const expected = { reapprove: "GitHub needs new permissions so Rovara can open and update pull requests and report check results. A GitHub org owner approves them in GitHub.",
+        missing: ["Pull requests: write", "Checks: write"], reapproveUrl: "https://github.com/organizations/acme/settings/installations/101" };
+      expect(body).toMatchObject(expected);
+      expect(rows(body)).toEqual([expect.objectContaining({ installationId: 101, accountLogin: "acme", status: "active", ...expected })]);
+    }
+  });
+  it("a User account's installation points at the person's own settings and says the account's owner approves", async () => {
+    const h = await world(); h.as(OTHER);
+    await h.bindings.recordPermissions(202, { ...FULL, issues: "read" });
+    expect((await h.read()).body).toMatchObject({ reapprove: "GitHub needs new permissions so Rovara can comment on issues. The owner of the GitHub account approves them in GitHub.",
+      missing: ["Issues: write"], reapproveUrl: "https://github.com/settings/installations/202" });
+  });
+  it("a plain member sees the account name and status only: no installation id, no permission fields, no operator record", async () => {
+    const h = await world();
+    await h.bindings.recordPermissions(101, LACKING);
+    await h.bindings.claimOperator(A, { installationId: 303, accountLogin: "acme-ops" });
+    h.as(ADMIN);
+    expect(rows((await h.read()).body).find((row) => row["accountLogin"] === "acme-ops")).toMatchObject({ installationId: 303, connectedBy: { kind: "operator" } });
+    h.as(MEMBER);
+    const answer = await h.read();
+    expect(answer.status).toBe(200);
+    expect(rows(answer.body)).toEqual([
+      { accountLogin: "acme", status: "active", accountType: "Organization", connectedAt: NOW_ISO, connectedBy: { kind: "person", personId: OWNER, name: "Olive" } },
+      { accountLogin: "acme-ops", status: "active", connectedAt: NOW_ISO },
+    ]);
+    expect(answer.body).not.toHaveProperty("reapprove"); expect(answer.body).not.toHaveProperty("missing"); expect(answer.body).not.toHaveProperty("reapproveUrl");
+    expect(JSON.stringify(answer.body)).not.toMatch(/101|303|installations\/|operator/);
+  });
+  it("says nothing for an installation with all its permissions (a higher level counts), no recorded snapshot, or one GitHub marked suspended", async () => {
+    const h = await world();
+    expect((await h.read()).body).not.toHaveProperty("reapprove");
+    await h.bindings.recordPermissions(101, { ...FULL, contents: "admin", metadata: "write" });
+    expect((await h.read()).body).not.toHaveProperty("missing");
+    await h.bindings.recordPermissions(101, { metadata: "read" });
+    expect((await h.read()).body).toMatchObject({ missing: ["Contents: write", "Pull requests: write", "Issues: write", "Checks: write"] });
+    await h.bindings.markLifecycle(101, "suspend", D1);
+    const body = (await h.read()).body;
+    expect(body).not.toHaveProperty("reapprove"); expect(rows(body)[0]).not.toHaveProperty("missing");
+  });
+  it("the read makes no GitHub call and writes nothing", async () => {
+    const h = await world();
+    await h.bindings.recordPermissions(101, LACKING);
+    const before = JSON.stringify(h.db.find(() => true));
+    const fetch = vi.spyOn(globalThis, "fetch");
+    await h.read();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(JSON.stringify(h.db.find(() => true))).toBe(before);
+    fetch.mockRestore();
+  });
+  it("the snapshot keeps the newer answer, and an installation nobody holds or another account's name writes nothing", async () => {
+    const h = await world();
+    expect(await h.bindings.recordPermissions(101, LACKING, "acme")).toEqual({ outcome: "recorded", companyId: A });
+    expect(binding(h.db, 101)).toMatchObject({ permissions: LACKING, permissionsAt: new Date(NOW).toISOString() });
+    const earlier = new GithubInstallationBindings(h.db, "State", () => NOW - 60_000);
+    expect(await earlier.recordPermissions(101, FULL)).toEqual({ outcome: "unchanged" });
+    expect(binding(h.db, 101)).toMatchObject({ permissions: LACKING });
+    expect(await h.bindings.recordPermissions(101, FULL, "someone-else")).toEqual({ outcome: "unchanged" });
+    expect(await h.bindings.recordPermissions(999, FULL)).toEqual({ outcome: "unbound" });
+    expect(binding(h.db, 999)).toBeUndefined();
+  });
+
+  describe("GitHub's installation webhook refreshes the snapshot", () => {
+    const accepted = (permissions: unknown, id = 101, login = "acme") => ({ action: "new_permissions_accepted", installation: { id, account: { login }, permissions }, sender: { login: "olive" } });
+    it("new_permissions_accepted and created keep the signed payload's permissions, so a missing permission clears when its owner approves it", async () => {
+      const h = await world();
+      const send = webhook(h.db, h.bindings);
+      await h.bindings.recordPermissions(101, LACKING);
+      h.as(OWNER);
+      expect((await h.read()).body).toMatchObject({ missing: ["Pull requests: write", "Checks: write"] });
+      expect((await send(accepted(FULL), { delivery: D1 })).statusCode).toBe(200);
+      expect(binding(h.db, 101)).toMatchObject({ permissions: FULL });
+      expect((await h.read()).body).not.toHaveProperty("reapprove");
+      expect((await send({ ...accepted(LACKING), action: "created" }, { delivery: D2 })).statusCode).toBe(200);
+      expect((await h.read()).body).toMatchObject({ missing: ["Pull requests: write", "Checks: write"] });
+    });
+    it("an unsigned event, another account's name, an installation nobody holds and a payload with no readable permissions change nothing", async () => {
+      const h = await world();
+      const send = webhook(h.db, h.bindings);
+      await h.bindings.recordPermissions(101, LACKING);
+      const before = JSON.stringify(binding(h.db, 101));
+      expect((await send(accepted(FULL), { signature: null })).statusCode).toBe(403);
+      expect((await send(accepted(FULL, 101, "not-acme"), { delivery: D1 })).statusCode).toBe(200);
+      expect((await send(accepted(FULL, 999), { delivery: D1 })).statusCode).toBe(200);
+      for (const permissions of [undefined, null, "write", ["contents"], { contents: "owner" }]) expect((await send(accepted(permissions), { delivery: D1 })).statusCode).toBe(200);
+      expect(JSON.stringify(binding(h.db, 101))).toBe(before);
+    });
+    it("a storage fault is retryable", async () => {
+      const h = await world();
+      const send = webhook(h.db, Object.assign(Object.create(h.bindings) as GithubInstallationBindings, { recordPermissions: async () => { throw new Error("down"); } }));
+      expect((await send(accepted(FULL), { delivery: D1 })).statusCode).toBe(503);
+    });
+  });
+
+  describe("the App client reads the granted permissions with its JWT", () => {
+    function appClient(answer: Record<string, unknown> | number) {
+      const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const authorization = new Headers(init?.headers).get("authorization") ?? "";
+        if (url !== "https://api.github.com/app/installations/101" || !authorization.startsWith("Bearer ey")) return new Response("{}", { status: 500 });
+        return typeof answer === "number" ? new Response("{}", { status: answer }) : new Response(JSON.stringify(answer), { status: 200 });
+      });
+      const app = new GitHubAppCredentialProvider({ credentialRef: "github-app", appId: "4242", getPrivateKey: async () => privateKey.export({ type: "pkcs8", format: "pem" }).toString(), fetchImplementation: fetch, now: () => NOW });
+      return { app, fetch };
+    }
+    const installation = (extra: Record<string, unknown>) => ({ id: 101, account: { login: "acme", id: 9, type: "Organization" }, repository_selection: "all", suspended_at: null, ...extra });
+    it("returns the permissions GitHub lists, keeping only names and levels it can read", async () => {
+      const { app, fetch } = appClient(installation({ permissions: { ...LACKING, "weird name": "write", actions: "owner" } }));
+      expect(await app.installationPermissions(101)).toEqual(LACKING);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+    it("is undefined when GitHub lists none, and a failure is thrown, never read as no permissions", async () => {
+      expect(await appClient(installation({})).app.installationPermissions(101)).toBeUndefined();
+      await expect(appClient(404).app.installationPermissions(101)).rejects.toThrow();
+      await expect(appClient(503).app.installationPermissions(101)).rejects.toThrow();
+    });
+  });
+});

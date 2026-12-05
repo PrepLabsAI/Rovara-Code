@@ -161,6 +161,37 @@ describe("claim with an installation id", () => {
     }
     expect((await w.read()).body).toEqual({ installations: [{ installationId: 101, accountLogin: "acme", status: "active", accountType: "Organization", connectedAt: TIME, connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } }], requestId: "company-test" });
   });
+  it("Code API 1.30: a claim keeps the permissions GitHub says the installation holds (the App's own read), a later claim refreshes them, and the admin's read says what is missing", async () => {
+    const w = world({ "alice-code": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] }, "alice-again": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] } });
+    const wiring = w.deps.developer.githubConnect!;
+    const real = wiring.github;
+    const granted: Record<number, Record<string, "read" | "write">> = { 101: { contents: "write", pull_requests: "read", issues: "write", metadata: "read", checks: "write" } };
+    const asked: number[] = [];
+    wiring.github = { appSlug: () => real.appSlug(), oauthClient: () => real.oauthClient(), userControlledInstallations: (code) => real.userControlledInstallations(code),
+      installationPermissions: async (id) => { asked.push(id); return granted[id]; } };
+    await w.claim({ state: await w.startState(), code: "alice-code", installationId: 101 });
+    expect(asked).toEqual([101]);
+    expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).toMatchObject({ permissions: granted[101] });
+    expect((await w.read()).body).toMatchObject({ missing: ["Pull requests: write"], reapproveUrl: "https://github.com/organizations/acme/settings/installations/101" });
+    // The owner approved them in GitHub; the same claim again (idempotent) takes the new snapshot.
+    w.tick(60_000);
+    granted[101] = { ...granted[101]!, pull_requests: "write" };
+    expect((await w.claim({ state: await w.startState(), code: "alice-again", installationId: 101 })).body).toMatchObject({ alreadyConnected: true });
+    expect((await w.read()).body).not.toHaveProperty("reapprove");
+  });
+  it("a claim still succeeds when GitHub's installation read fails or the wiring cannot ask, and records no permissions", async () => {
+    for (const installationPermissions of [async () => { throw new Error("GitHub is down"); }, undefined]) {
+      const w = world();
+      const wiring = w.deps.developer.githubConnect!;
+      const real = wiring.github;
+      wiring.github = { appSlug: () => real.appSlug(), oauthClient: () => real.oauthClient(), userControlledInstallations: (code) => real.userControlledInstallations(code),
+        ...(installationPermissions === undefined ? {} : { installationPermissions }) };
+      const answer = await w.claim({ state: await w.startState(), code: "alice-code", installationId: 101 });
+      expect(answer.status).toBe(200);
+      expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).not.toHaveProperty("permissions");
+      expect((await w.read()).body).not.toHaveProperty("reapprove");
+    }
+  });
   it("guided onboarding PR 3: after GitHub's uninstall mark, a claim with a new installation id binds, and the same id comes back only through a claim", async () => {
     const w = world({ "a1": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] }, "a2": { id: 7, login: "alice", installations: [{ ...ACME, id: 104 }], admins: ["acme"] },
       "a3": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] } });

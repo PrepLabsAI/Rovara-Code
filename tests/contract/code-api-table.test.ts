@@ -56,7 +56,7 @@ describe("the one route table", () => {
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
       "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline", "tasks.comments.create", "tasks.comments.resolve",
-      "slack.channels.list", "slack.channel.read",
+      "company.github.read", "company.slack.read", "slack.channels.list", "slack.channel.read", "company.linear.read",
       "project.rules.read", "project.rules.save",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);

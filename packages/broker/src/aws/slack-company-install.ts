@@ -25,6 +25,7 @@ import { z } from "zod";
 import { SESSION_BINDING_PATTERN, sameSessionBinding, sessionBindingOf } from "../developer/session-binding.js";
 import { routeNotServed, agentXError, ON_THE_WEBSITE_MESSAGE, companyLog, OrgIdSchema, SlackTeamIdSchema, SlackUserIdSchema } from "@agentx/contracts";
 import { slackChannelBindingPkFor } from "./slack-company-layout.js";
+import { slackScopeName } from "./slack-scope-names.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -61,6 +62,10 @@ export const SLACK_INSTALL_BOT_SCOPES: readonly string[] = ["app_mentions:read",
 export const SLACK_DIRECT_MESSAGE_SCOPES: readonly string[] = ["im:history", "reactions:write"];
 /** Said in the company's Slack settings when the workspace has not approved the scopes above. Fixed words: nothing in them comes from Slack or a person. */
 export const SLACK_REAPPROVE_NOTICE = "This Slack workspace needs to approve Rovara again to turn on direct messages to Rovara and the eyes reaction that marks a message as seen. Until then Rovara works as before. A company owner or admin can add Rovara to Slack again to approve it.";
+/** Said when the workspace lacks other scopes Rovara asks for now (not direct messages or the reaction, which have their own line above). Fixed words. */
+export const SLACK_MISSING_NOTICE = "Rovara now asks Slack for permissions this workspace has not approved. Until then Rovara works with the permissions it has. A company owner or admin can add Rovara to Slack again to approve them.";
+/** At most one write of observed scopes per install in this time (also enforced in the record: `scopesAt`). */
+export const SLACK_SCOPES_WRITE_INTERVAL_MS = 600_000;
 /** The only path Cloud's callback may have (Cloud PR 11). Slack itself refuses a redirect address the app's settings don't list. */
 export const SLACK_INSTALL_CALLBACK_PATH = "/api/connect/slack/callback";
 /** At most this many channel links are removed with one disconnect; more refuses before anything changes. */
@@ -93,6 +98,8 @@ const CompanyWorkspace = z.object({
   botUserId: SlackUserIdSchema.optional(), installerSlackUserId: SlackUserIdSchema.optional(),
   /** The bot scopes Slack granted at the last install or reconnect (names from the OAuth answer's `scope`; no token). Absent: an install from before they were recorded. */
   scopes: z.array(z.string().max(64)).max(100).optional(),
+  /** When `scopes` was last written (an install, or the scopes header of a Slack answer); the next header-driven write waits SLACK_SCOPES_WRITE_INTERVAL_MS after it. */
+  scopesAt: z.iso.datetime().optional(),
   status: z.enum(["connected", "disconnected"]), connectedAt: z.iso.datetime(), connectedBy: PersonId,
   disconnectedAt: z.iso.datetime().optional(), disconnectedBy: z.literal("slack").optional(),
 });
@@ -251,7 +258,7 @@ async function bindTeam(ctx: SlackInstallContext, companyId: string, personId: s
   const existing = await readBinding(send, ctx.tableName, grant.teamId);
   const binding: BindingRow = existing ?? { ...teamKey(grant.teamId), sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: grant.teamId, companyId, boundAt: at, boundBy: personId };
   const record: CompanyWorkspaceRow = { entityType: "SLACK_COMPANY_WORKSPACE", companyId, teamId: grant.teamId, ...(grant.teamName === undefined ? {} : { teamName: grant.teamName }),
-    botUserId: grant.botUserId, installerSlackUserId: grant.installerSlackUserId, ...(grant.scopes === undefined ? {} : { scopes: [...grant.scopes] }), status: "connected", connectedAt: at, connectedBy: personId };
+    botUserId: grant.botUserId, installerSlackUserId: grant.installerSlackUserId, ...(grant.scopes === undefined ? {} : { scopes: [...grant.scopes], scopesAt: at }), status: "connected", connectedAt: at, connectedBy: personId };
   try {
     await send(new TransactWriteCommand({ TransactItems: [
       existing === undefined
@@ -392,10 +399,44 @@ async function disconnect(ctx: SlackInstallContext, member: z.infer<typeof Membe
   return { status: "disconnected" as const, workspace: { teamId, ...(record?.teamName === undefined ? {} : { teamName: record.teamName }) }, projectsLosingChannel: projects };
 }
 
-/** The scopes Slack granted the workspace, and (only while connected, and only when it has not approved direct messages and reactions: an install from before they were asked for records no scopes) the one fixed line saying so. */
-function grantedScopeFields(record: { status: string; scopes?: readonly string[] | undefined }): { scopes?: readonly string[]; reapprove?: string } {
-  const approved = SLACK_DIRECT_MESSAGE_SCOPES.every((scope) => record.scopes?.includes(scope) === true);
-  return { ...(record.scopes === undefined ? {} : { scopes: record.scopes }), ...(record.status === "connected" && !approved ? { reapprove: SLACK_REAPPROVE_NOTICE } : {}) };
+/**
+ * The scopes of Rovara's bot that the workspace has not approved, each as a person reads it. A record with no scopes (an install from before they were recorded) is only known to lack
+ * direct messages and the Seen reaction, so only those are named.
+ */
+export function slackMissingScopes(record: { scopes?: readonly string[] | undefined }): string[] {
+  const missing = record.scopes === undefined ? SLACK_DIRECT_MESSAGE_SCOPES : SLACK_INSTALL_BOT_SCOPES.filter((scope) => record.scopes?.includes(scope) !== true);
+  return missing.map(slackScopeName);
+}
+
+/**
+ * The scopes Slack granted the workspace, and (only while connected, and only when it lacks a scope Rovara asks for) `reapprove`: the fixed line about direct messages and reactions when
+ * those are missing (an install from before they were asked for records no scopes), else the general line; and `missing`, the scopes it lacks as a person reads them.
+ */
+function grantedScopeFields(record: { status: string; scopes?: readonly string[] | undefined }): { scopes?: readonly string[]; reapprove?: string; missing?: string[] } {
+  const scopes = record.scopes === undefined ? {} : { scopes: record.scopes };
+  const missing = record.status === "connected" ? slackMissingScopes(record) : [];
+  if (missing.length === 0) return scopes;
+  const direct = SLACK_DIRECT_MESSAGE_SCOPES.some((scope) => record.scopes?.includes(scope) !== true);
+  return { ...scopes, reapprove: direct ? SLACK_REAPPROVE_NOTICE : SLACK_MISSING_NOTICE, missing };
+}
+
+/**
+ * Slack's `x-oauth-scopes` header says which scopes the bot token holds now (an owner may have approved more, or a scope may have been taken away). Written to the company's record, so
+ * the line above appears or clears without anyone reconnecting. Only for the connected workspace named, only when the scopes differ from what is stored, and not within
+ * SLACK_SCOPES_WRITE_INTERVAL_MS of the last write (the condition holds that across containers). True when it wrote; false when it did not (nothing differed, a different state, too soon).
+ */
+export async function recordObservedScopes(ctx: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number }, companyId: string, teamId: string, scopes: readonly string[]): Promise<boolean> {
+  const nowMs = ctx.now();
+  try {
+    await ctx.documentClient.send(new UpdateCommand({ TableName: ctx.tableName, Key: companyInstallKey(companyId), UpdateExpression: "SET #scopes = :scopes, scopesAt = :at",
+      ConditionExpression: "teamId = :team AND #status = :connected AND (attribute_not_exists(#scopes) OR #scopes <> :scopes) AND (attribute_not_exists(scopesAt) OR scopesAt <= :cutoff)",
+      ExpressionAttributeNames: { "#status": "status", "#scopes": "scopes" },
+      ExpressionAttributeValues: { ":scopes": [...scopes], ":at": new Date(nowMs).toISOString(), ":team": teamId, ":connected": "connected", ":cutoff": new Date(nowMs - SLACK_SCOPES_WRITE_INTERVAL_MS).toISOString() } }));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false;
+    throw error;
+  }
 }
 
 /** Any member: the company's workspace, who connected it and when, and whether it is connected. Never a token. */

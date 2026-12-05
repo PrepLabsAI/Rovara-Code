@@ -10,6 +10,8 @@ import { companyMembershipFromDynamo, ownPartitionRow, type CompanyMembershipRea
 import { namedCompany } from "./company-layout.js";
 import { createSlackWorkspaceBindings, slackWorkspaceTeam } from "./slack-workspace-binding.js";
 import { createSlackWorkspaceTokens, type SlackWorkspaceTokens } from "./slack-workspace-tokens.js";
+import { recordObservedScopes } from "./slack-company-install.js";
+import { setSlackScopesObserver } from "./slack-web.js";
 import { slackLinkNotice, slackOutsiderNotice, type SlackWorkspaceAccess } from "./slack-person.js";
 
 type Sender = { send(command: never): Promise<unknown> };
@@ -47,6 +49,8 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
   const bindings = createSlackWorkspaceBindings({ client: clients.documentClient, tableName });
   const tokens = createSlackWorkspaceTokens({
     bindings, environment, installTeamId,
+    // Slack's `x-oauth-scopes` header on this process's own calls keeps the install's recorded scopes current (best effort; a consumer with no State write gets a refused write and tries again later).
+    onScopes: (workspace, scopes) => recordObservedScopes({ documentClient: clients.documentClient, tableName, now: Date.now }, workspace.companyId, workspace.teamId, scopes),
     // #1649: the install's own workspace, when its company has no token of its own, uses the install's Slack app secret (a consumer without read access on it gets none).
     async installToken() {
       const answer = await clients.secrets.send(new GetSecretValueCommand({ SecretId: `agentx/${environment}/slack` }) as never) as { SecretString?: string };
@@ -66,6 +70,7 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
       }
     },
   });
+  setSlackScopesObserver((token, header) => tokens.observeScopes?.(token, header));
   let store: DocumentStore | undefined;
   const storeOnce = (): DocumentStore => (store ??= createDynamoStoreFromSettings({ tableName, ...(env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION }) }, clients.dynamo));
   const lazyStore = new Proxy({} as DocumentStore, { get: (_target, field) => {

@@ -5,7 +5,7 @@
 // as the key (webhookSecret) and is never printed either.
 import { createSign, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { agentXError, environmentStackName, githubWebhookSecretName } from "@agentx/contracts";
+import { agentXError, environmentStackName, GITHUB_APP_PERMISSIONS, githubWebhookSecretName } from "@agentx/contracts";
 import { activeHintLine, ensureGithubWebhook, missingEventsLine, storedWebhookSecret } from "../github/webhook-setup.js";
 import type { InitContext, ManifestHost, OpenManifestHost } from "./context.js";
 import { checkPrivateKeyPem, secretFromSource } from "./prompts.js";
@@ -25,7 +25,7 @@ const API = "https://api.github.com";
 export interface GitHubManifest {
   name: string; url: string; redirect_url: string; public: false;
   hook_attributes: { url: string; active: true };
-  default_permissions: { contents: "write"; pull_requests: "write"; issues: "write"; metadata: "read"; checks: "write" };
+  default_permissions: typeof GITHUB_APP_PERMISSIONS;
   default_events: string[];
 }
 
@@ -36,7 +36,7 @@ export function githubAppManifest(input: { appName: string; redirectUrl: string;
     redirect_url: input.redirectUrl,
     public: false,
     hook_attributes: { url: input.webhookUrl, active: true },
-    default_permissions: { contents: "write", pull_requests: "write", issues: "write", metadata: "read", checks: "write" },
+    default_permissions: GITHUB_APP_PERMISSIONS,
     default_events: [...GITHUB_WEBHOOK_EVENTS],
   };
 }
