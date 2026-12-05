@@ -217,9 +217,15 @@ async function commentAccessOf(deps: RouteDeps, caller: DeveloperCaller, task: T
     const access = await resolveCoreTaskAccess(deps, caller, task, "comment");
     return access.viaChannelShare === true ? { ...access, sharedOnly: true } : access;
   } catch (error) {
+    if (error instanceof AgentXError && error.code === "TASK_NOT_FOUND" && !taskOpen(task) && await canReadClosed(deps, caller, task)) throw pageRefusal("closed");
     if (sharedWith === undefined || !(error instanceof AgentXError) || error.code !== "TASK_NOT_FOUND" || !(await sharedWith())) throw error;
     return { ...await sharedCommenterAccess(deps, task), sharedOnly: true };
   }
+}
+
+/** A closed task takes no comment, and the access rule answers "no such task" to every write on it: a person who can still READ it is told it is closed, in words (a person who cannot read it keeps "no such task"). */
+async function canReadClosed(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"]): Promise<boolean> {
+  return await resolveCoreTaskAccess(deps, caller, task, "read").then(() => true, () => false);
 }
 
 function latestVersionOf(task: TaskAccess["task"], document: CommentDocument): number {

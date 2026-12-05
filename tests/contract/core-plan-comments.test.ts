@@ -306,11 +306,11 @@ const PEOPLE_ROW = (taskId: string) => ({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE",
 /** What the hosted comment routes answer, as the tests read it. */
 interface HostedComment { commentId: string; text: string; version: number; kind?: string; resolved: boolean }
 interface HostedBody { comment: HostedComment; comments: HostedComment[]; error?: { code?: string; message?: string } }
-function hostedCalls(h: ReturnType<typeof corePage>, person: Person = PRIYA) {
+function hostedCalls(h: ReturnType<typeof corePage>, person: Person = PRIYA, inChannel: readonly string[] = []) {
   // The live proof of a listed person (the People rule asks it for each one on the task's list): eligible, and in the task's channel only for the two listed (a person outside it is no implicit Slack-channel commenter).
   const checkTaskPerson = async (_task: unknown, developerId: string) => {
     const slackUserId = `U0${developerId.slice(0, 8).toUpperCase()}`;
-    return { subject: { developerId, slackUserId }, identity: { developerId, slackUserId, name: `Person ${developerId.slice(0, 4)}`, method: "slack", issuer: "https://slack.com", subject: developerId }, eligible: true, channelMember: developerId === PRIYA.developerId || developerId === SAM.developerId };
+    return { subject: { developerId, slackUserId }, identity: { developerId, slackUserId, name: `Person ${developerId.slice(0, 4)}`, method: "slack", issuer: "https://slack.com", subject: developerId }, eligible: true, channelMember: developerId === PRIYA.developerId || developerId === SAM.developerId || inChannel.includes(developerId) };
   };
   const routes = createCoreTaskRuleRoutes(() => ({ ...h.deps, taskReaderPerson: async () => ({ name: "Reader", projectMember: true }), checkTaskPerson: checkTaskPerson as never }));
   const call = async (method: string, tail: string, body?: unknown) => {
@@ -506,5 +506,87 @@ describe("hosted doc comments: after approval they are notes, stored and listed,
     const prompt = await w.revise();
     expect(prompt).not.toContain("NOTE_AFTER_APPROVAL_FOR_TEAMMATES");
     expect(prompt).toContain("There are no current comments for this document.");
+  });
+});
+
+
+describe("hosted doc comments: refusals in words, the kind is the server's, a reply's kind is honest", () => {
+  const STRANGER = { developerId: "9".repeat(64), name: "Stranger" };
+
+  it("a client cannot set the kind (or a resolution, an outcome or a lock) on a comment: the request is refused and nothing is stored", async () => {
+    const h = corePage();
+    h.db.set({ pk: `DEVTASK#${h.taskId}`, sk: `READER#${OMAR.developerId}`, role: "viewer" });
+    const before = h.rows();
+    for (const [who, field] of [[hostedCalls(h, PRIYA), { kind: "review" }], [hostedCalls(h, OMAR), { kind: "review" }], [hostedCalls(h, PRIYA), { resolution: { by: PRIYA.developerId, at: "2026-12-04T00:00:00.000Z" } }], [hostedCalls(h, PRIYA), { handled: { outcome: "changed" } }], [hostedCalls(h, PRIYA), { lockedBy: "x" }]] as const) {
+      const refused = await who.post("Trying to choose the kind", field);
+      expect(refused.status, JSON.stringify(field)).toBeGreaterThanOrEqual(400);
+    }
+    expect(h.rows(), "nothing was stored by any of them").toBe(before);
+    // Resolve takes no kind either.
+    const owner = hostedCalls(h, PRIYA);
+    const posted = await owner.post("A review");
+    expect((await owner.call("POST", `comments/${posted.body.comment.commentId}/resolve`, { kind: "note" })).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("a person on the Slack channel share only (not on the People list) posts a note and cannot resolve, a stranger, another company's task and a closed task are each refused in words with nothing written", async () => {
+    const h = corePage();
+    h.db.set(PEOPLE_ROW(h.taskId));
+    const member = hostedCalls(h, OMAR, [OMAR.developerId]);
+    const owner = hostedCalls(h, PRIYA);
+    const review = await owner.post("An owner review");
+    h.advance(1_000);
+    const viaChannel = await member.post("A channel member's word");
+    expect(viaChannel).toMatchObject({ status: 200, body: { comment: { kind: "note" } } });
+    const refusedResolve = await member.call("POST", `comments/${review.body.comment.commentId}/resolve`, {});
+    expect(refusedResolve.status).toBe(403);
+    expect(refusedResolve.body.error?.message).toContain("You can read this task but not comment on it.");
+    // A stranger (not on the list, not in the channel, no share).
+    const before = h.rows();
+    const stranger = hostedCalls(h, STRANGER);
+    expect((await stranger.post("Hello")).status).toBe(404);
+    expect((await stranger.call("POST", `comments/${review.body.comment.commentId}/resolve`, {})).status).toBe(404);
+    expect((await stranger.list()).status).toBe(404);
+    expect(h.rows()).toBe(before);
+    // Another company's task reads as no such task, for post and resolve.
+    const other = corePage();
+    other.db.set({ ...other.row(), companyId: "org_another0000000000000" });
+    const outsider = hostedCalls(other, PRIYA);
+    const otherBefore = other.rows();
+    expect((await outsider.post("Cross-company")).status).toBe(404);
+    expect((await outsider.call("POST", `comments/${randomUUID()}/resolve`, {})).status).toBe(404);
+    expect(other.rows()).toBe(otherBefore);
+    // A closed task takes no new comment and no resolve, and says so.
+    h.close();
+    const closedBefore = h.rows();
+    expect((await stranger.post("Hello again")).status, "a person who cannot read the task is not told it is closed").toBe(404);
+    const closedPost = await owner.post("Too late");
+    expect(JSON.stringify(closedPost.body)).toContain("This task is closed, so it takes no new comments.");
+    const closedResolve = await owner.call("POST", `comments/${review.body.comment.commentId}/resolve`, {});
+    expect(JSON.stringify(closedResolve.body)).toContain("This task is closed, so it takes no new comments.");
+    expect(h.rows()).toBe(closedBefore);
+  });
+
+  it("a reply is a review only while the review waits on its thread's version, written by a person on the task, to a review: after approval or to a note it is a note", async () => {
+    const h = corePage();
+    const owner = hostedCalls(h, PRIYA);
+    const review = await owner.post("A review");
+    const rid = review.body.comment.commentId;
+    h.advance(1_000);
+    const live = await owner.post("A reply while the review waits", { replyTo: rid });
+    expect(live.body.comment.kind).toBe("review");
+    // The same document is approved (the task moves on to coding): a reply to the same thread is not sent to anyone any more.
+    h.setWorkflow({ ...h.workflow(), revision: h.workflow().revision + 1, stage: "IMPLEMENT", state: "READY" });
+    h.advance(1_000);
+    const late = await owner.post("A reply after approval", { replyTo: rid });
+    expect(late.body.comment.kind).toBe("note");
+    // A reply to a note is a note even if the review waits again.
+    const other = corePage();
+    const asOwner = hostedCalls(other, PRIYA);
+    other.addVersion("plan", pagePlan({ title: "Second try" }));
+    const noted = await asOwner.post("A note on version one", { version: 1 });
+    expect(noted.body.comment.kind).toBe("note");
+    other.advance(1_000);
+    const replyToNote = await asOwner.post("Reply to a note", { replyTo: noted.body.comment.commentId });
+    expect(replyToNote.body.comment.kind).toBe("note");
   });
 });

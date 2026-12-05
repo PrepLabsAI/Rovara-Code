@@ -363,15 +363,22 @@ async function commentPlace(
     const parent = await getComment(deps, task.taskId, input.parentId);
     if (parent === undefined || parent.author.kind !== "person" || parent.parentId !== undefined || parent.deletedAt !== undefined) throw pageRefusal("not_here");
     if ((parent.replyCount ?? 0) >= COMMENT_THREAD_REPLIES_MAX) throw pageRefusal("thread_full");
-    return { place: { document: parent.document, version: parent.version, target: parent.target }, kind: actor.sharedOnly === true ? "note" : parent.kind ?? "review", parent };
+    // A reply is a review only on the same terms as a new comment (its thread is a review, it is on the current version, the review waits, and a person on the task wrote it); otherwise it is a note, so its kind never says "sent" for a comment that is not.
+    const waiting = actor.sharedOnly !== true && parent.kind !== "note" && reviewWaitsOn(task, parent.document, parent.version);
+    return { place: { document: parent.document, version: parent.version, target: parent.target }, kind: waiting ? "review" : "note", parent };
   }
   const current = currentStepDocument(task.workflow) === input.document && latestVersion(task.workflow, input.document) === input.version;
   if (!current && input.notes !== true) throw pageRefusal("not_here");
   const loaded = await loadDocumentVersion(deps, task, input.document, input.version);
   if (loaded === undefined || !targetExists(loaded, input.target, task)) throw pageRefusal("not_here");
   // Only the owner's and the People members' comments can be reviews: a shared reader's is always a note, even on the current version while the review waits.
-  const waiting = current && actor.sharedOnly !== true && task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
+  const waiting = actor.sharedOnly !== true && reviewWaitsOn(task, input.document, input.version);
   return { place: { document: input.document, version: input.version, target: input.target }, kind: waiting ? "review" : "note", parent: undefined };
+}
+
+/** Whether the task's review is waiting on exactly this version of this document (the only time a comment is sent to Rovara). */
+function reviewWaitsOn(task: PageActor["task"], document: CommentDocument, version: number): boolean {
+  return currentStepDocument(task.workflow) === document && latestVersion(task.workflow, document) === version && task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
 }
 
 /** What a cancelled comment write means: the same comment stored by a racing resend (returned), or a refusal; anything else is undefined (the caller rethrows). */
