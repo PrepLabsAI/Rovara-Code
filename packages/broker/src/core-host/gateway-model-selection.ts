@@ -11,7 +11,7 @@ import { publishAgentModelChoice } from "./stored-agent-model-choice.js";
 //
 // Nothing here is built without a reader: a deployment without one keeps the single-model route of L2b (gateway-model-access.ts), byte for byte.
 import {
-  OfferedAgentModelsSchema, agentModelIdentity, agentModelName, canonicalModelName,
+  OfferedAgentModelsSchema, agentModelIdentity, agentModelName, canonicalModelName, modelDisplayName,
   type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type OfferedAgentModel, type OrgId,
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
@@ -56,7 +56,8 @@ export function createOfferedModelsView(input: { reader: OfferedModelsReader; co
         ]);
         const parsed = OfferedAgentModelsSchema.safeParse(answer);
         if (!parsed.success) throw new Error("shape");
-        held = { at: now, models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry }))) };
+        // Every offered model has a name people read: the gateway's own (Code API 1.31), else Code's reading of the id (a gateway older than 1.31 sends none).
+        held = { at: now, models: Object.freeze(parsed.data.models.map((entry) => Object.freeze({ ...entry, displayName: modelDisplayName(entry.model, entry.displayName) }))) };
         return held.models;
       } catch { throw new OfferedModelsUnavailable(); }
       finally { if (timer !== undefined) clearTimeout(timer); }
@@ -142,6 +143,10 @@ export function hostedStateView(state: ModelSelectionState, input: { offered: re
     const price = name === undefined ? undefined : input.offered.find((entry) => entry.model === name)?.price;
     return price === undefined ? undefined : { input: price.inputUsdPerMillion, output: price.outputUsdPerMillion, source: "catalog" as const };
   };
+  const nameOf = (model: ModelIdentifier): string => {
+    const name = agentModelName(model);
+    return modelDisplayName(model.modelId, name === undefined ? undefined : input.offered.find((entry) => entry.model === name)?.displayName);
+  };
   const install = state.install;
   const companyModel = (model: ModelIdentifier): boolean => input.companyModelSet && install !== null && canonicalModelName(model) === canonicalModelName(install);
   const steps = state.steps.map((step) => {
@@ -149,11 +154,12 @@ export function hostedStateView(state: ModelSelectionState, input: { offered: re
     const price = step.effective.priceUsdPerMillion ?? priceOf(step.effective.model);
     // A checking step's BUILTIN_DEFAULT is Rovara's own pick (a model of another AI company, or the same company's when none is usable): it keeps its words.
     const reason = step.effective.reason === "BUILTIN_DEFAULT" && !CHECKING_STAGES.has(step.stage) && companyModel(step.effective.model) ? "INSTALL_MODEL" as const : step.effective.reason;
-    return { ...step, effective: { ...step.effective, reason, ...(price === undefined ? {} : { priceUsdPerMillion: price }) } };
+    return { ...step, effective: { ...step.effective, reason, displayName: nameOf(step.effective.model), ...(price === undefined ? {} : { priceUsdPerMillion: price }) } };
   });
   const models = state.models.map((entry) => {
     const price = entry.priceUsdPerMillion ?? priceOf(entry.model);
-    return price === undefined ? entry : { ...entry, priced: true, priceUsdPerMillion: price };
+    const named = { ...entry, displayName: nameOf(entry.model) };
+    return price === undefined ? named : { ...named, priced: true, priceUsdPerMillion: price };
   });
   return { ...state, steps, models };
 }

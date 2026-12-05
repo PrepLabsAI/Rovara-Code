@@ -9,7 +9,7 @@ import { BEDROCK_CONVERSE_ID } from "./bedrock-converse.js";
 import { geographiesOf } from "./bedrock-byo.js";
 import { parseRovaraAiModels } from "./agent-ai.js";
 import { record } from "./model-gateway-token.js";
-import type { DiscoveredModel } from "./gateway-model-catalog.js";
+import { discoveredDisplayName, type DiscoveredModel } from "./gateway-model-catalog.js";
 
 /**
  * The Bedrock providers (the id's vendor word) Rovara AI may call and how each is reached: through a `<geo>.` profile, directly in this Region, or both. infra/lib/model-gateway.ts repeats this map as
@@ -34,24 +34,31 @@ function listed(answer: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(rows) ? rows.map(record).filter((r): r is Record<string, unknown> => r !== undefined) : [];
 }
 /** One Bedrock summary the gateway could serve at all: text out only, streaming, active, an allowed provider and a plain id. */
-function bedrockCandidate(row: Record<string, unknown>): { modelId: string; provider: string; onDemand: boolean } | undefined {
+type BedrockCandidate = { modelId: string; provider: string; onDemand: boolean; modelName?: unknown };
+function bedrockCandidate(row: Record<string, unknown>): BedrockCandidate | undefined {
   const modelId = row.modelId;
   const parts = typeof modelId === "string" ? BEDROCK_MODEL_ID.exec(modelId) : null;
   if (parts === null || typeof modelId !== "string" || !ROVARA_AI_ALLOWED_PROVIDERS.includes(parts[1]!)) return undefined;
   const out = strings(row.outputModalities);
   if (out.length !== 1 || out[0] !== "TEXT" || row.responseStreamingSupported !== true || record(row.modelLifecycle)?.status !== "ACTIVE") return undefined;
-  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND") };
+  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND"), modelName: row.modelName };
 }
 /** The Bedrock id and agent name to call a candidate by, or undefined when there is no way the gateway may (Claude only through a profile; others in-Region or through a profile). */
-function bedrockRoute(c: { modelId: string; provider: string; onDemand: boolean }, profiles: ReadonlySet<string>, geo: string): DiscoveredModel | undefined {
+function bedrockRoute(c: BedrockCandidate, profiles: ReadonlyMap<string, unknown>, geo: string): DiscoveredModel | undefined {
   const profile = `${geo}.${c.modelId}`;
   if (c.provider === "anthropic") {
     const name = bedrockClaudeName(c.modelId);
-    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile } : undefined;
+    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile, displayName: bedrockDisplayName(profile, c.modelName, profiles.get(profile)) } : undefined;
   }
   // Only a way the grant allows: a direct id for a provider granted directly, a profile for one granted through profiles (a model reachable only the other way is not offered).
   const id = c.onDemand && reachedBy(c.provider, "direct") ? c.modelId : profiles.has(profile) && reachedBy(c.provider, "profile") ? profile : undefined;
-  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id };
+  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id, displayName: bedrockDisplayName(id, c.modelName, profiles.get(profile)) };
+}
+/** A routing profile's name carries the geography as a word (`US Anthropic Claude Haiku 4.5`); the model's own `modelName` is the better name, the profile's (without that word) the next. */
+const PROFILE_GEOGRAPHY = /^(?:US|EU|APAC|JP|AU|CA|Global|US-GOV)\s+/u;
+function bedrockDisplayName(id: string, modelName: unknown, profileName: unknown): string {
+  if (typeof modelName === "string" && modelName.trim() !== "") return discoveredDisplayName(id, modelName);
+  return discoveredDisplayName(id, typeof profileName === "string" ? profileName.replace(PROFILE_GEOGRAPHY, "") : undefined);
 }
 /** Whether the gateway's own allow-list parser takes the pair (the same check the seed list passes). */
 function parses(model: DiscoveredModel, region: string): boolean {
@@ -62,7 +69,8 @@ function parses(model: DiscoveredModel, region: string): boolean {
 export function discoverBedrock(modelsAnswer: unknown, profilesAnswer: unknown, region: string): DiscoveredModel[] {
   const geo = geographiesOf(region)[0];
   if (geo === undefined) return [];
-  const profiles = new Set(listed(profilesAnswer, "inferenceProfileSummaries").filter((p) => p.status === "ACTIVE" && p.type === "SYSTEM_DEFINED").map((p) => p.inferenceProfileId).filter((id): id is string => typeof id === "string"));
+  // Each active system profile's id, with the name Bedrock gives it.
+  const profiles = new Map(listed(profilesAnswer, "inferenceProfileSummaries").filter((p) => p.status === "ACTIVE" && p.type === "SYSTEM_DEFINED").flatMap((p): Array<[string, unknown]> => (typeof p.inferenceProfileId === "string" ? [[p.inferenceProfileId, p.inferenceProfileName]] : [])));
   const found = new Map<string, DiscoveredModel>();
   for (const row of listed(modelsAnswer, "modelSummaries")) {
     const candidate = bedrockCandidate(row);
@@ -81,7 +89,7 @@ export function discoverOpenAi(answer: unknown): DiscoveredModel[] {
   for (const row of listed(answer, "data")) {
     const id = row.id;
     if (typeof id !== "string" || !OPENAI_FAMILY.test(id) || OPENAI_NOT_AGENT.test(id) || found.has(id)) continue;
-    found.set(id, { name: id, id, version: typeof row.created === "number" && Number.isSafeInteger(row.created) ? `${id}@${String(row.created)}` : id });
+    found.set(id, { name: id, id, version: typeof row.created === "number" && Number.isSafeInteger(row.created) ? `${id}@${String(row.created)}` : id, displayName: discoveredDisplayName(id, undefined) });
   }
   return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -92,7 +100,7 @@ export function discoverAnthropic(answer: unknown): DiscoveredModel[] {
   for (const row of listed(answer, "data")) {
     const id = row.id;
     if (typeof id !== "string" || !ANTHROPIC_ID.test(id) || found.has(id)) continue;
-    found.set(id, { name: id, id, version: typeof row.created_at === "string" ? `${id}@${row.created_at}` : id });
+    found.set(id, { name: id, id, version: typeof row.created_at === "string" ? `${id}@${row.created_at}` : id, displayName: discoveredDisplayName(id, row.display_name) });
   }
   return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

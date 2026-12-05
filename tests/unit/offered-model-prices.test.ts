@@ -40,7 +40,8 @@ describe("the engine with a priced list", () => {
   }
   it("the page's list carries the prices; a step is set, chosen and stored as before", async () => {
     const w = await world();
-    expect(await w.choice.offered()).toEqual(PRICED.models);
+    // Every offered model also carries the name people read (Code names the ones the gateway did not).
+    expect(await w.choice.offered()).toEqual(PRICED.models.map((entry) => ({ ...entry, displayName: expect.any(String) as unknown })));
     expect(await w.choice.service().apply(w.owner, { action: "set", stage: "build", choice: { model: agentModelIdentity("zai.glm-5") }, expectedRevision: 0 }, { fresh: true })).toMatchObject({ ok: true });
     expect(await w.choice.stepModels.choose({ stage: "build" })).toMatchObject({ ok: true, step: { route: { alias: "zai.glm-5" } } });
     const dispatcher = dispatcherStoredAgentModelChoice({ store: w.h.store, companyId: w.company, now: () => w.h.clock.now, defaultRoute: async () => ({ alias: "claude-sonnet-5-5", api: "anthropic-messages", catalog: "claude-sonnet-5-5" }), log: () => undefined });

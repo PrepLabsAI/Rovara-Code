@@ -11,7 +11,7 @@
 //                (ENGINE_MODEL_UNCHECKED, never a guess); a company on the install's model whose list cannot be read starts as before (the signed price read next is the gateway's own readiness check).
 //
 // A row that is there but is not exactly this company's setting is unreadable: the route and the start fail closed (never the install default in its place).
-import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey,
+import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, modelDisplayName, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey,
   type AgentXError, type InvocationModelRoute, type OrgId, type OrgKey, type StoredDocument } from "@agentx/contracts";
 import { gatewayRouteOf } from "./gateway-model-selection.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
@@ -86,14 +86,27 @@ export function companyEngineModelRoute(input: {
 /** Reads the models the gateway offers one company (the HTTP reader's `offered`, or the admin read's function). The answer is checked against the contract here. */
 export type EngineModelOfferedReader = (companyId: OrgId) => Promise<unknown>;
 
-/** The gateway's offered model ids for the company (the models the engine model may be), in the gateway's order; throws (no cause) when the list cannot be read or is not the contract. */
-export async function offeredEngineModels(reader: EngineModelOfferedReader, companyId: OrgId): Promise<string[]> {
+/** The gateway's offered model ids for the company (the models the engine model may be), in the gateway's order, with the name people read for each (the gateway's own, else Code's prettified id). */
+export interface OfferedEngineModelList { ids: string[]; names: ReadonlyMap<string, string> }
+/** Throws (no cause) when the list cannot be read or is not the contract. */
+export async function offeredEngineModelList(reader: EngineModelOfferedReader, companyId: OrgId): Promise<OfferedEngineModelList> {
   let answer: unknown;
   try { answer = await reader(companyId); } catch { throw new Error("offered"); }
   const parsed = OfferedAgentModelsSchema.safeParse(answer);
   if (!parsed.success) throw new Error("offered");
   // A vendor/model:variant name (OpenRouter's `:free`) is not offered here: the stack's own model pattern (CORE_AGENT_MODEL_PATTERN) has no ":" for such names, so a company could pick it and be refused.
-  return parsed.data.models.map((entry) => entry.model).filter((model) => !(model.includes("/") && model.includes(":")));
+  const kept = parsed.data.models.filter((entry) => !(entry.model.includes("/") && entry.model.includes(":")));
+  return { ids: kept.map((entry) => entry.model), names: new Map(kept.map((entry) => [entry.model, modelDisplayName(entry.model, entry.displayName)])) };
+}
+/** The gateway's offered model ids for the company, in the gateway's order. */
+export async function offeredEngineModels(reader: EngineModelOfferedReader, companyId: OrgId): Promise<string[]> {
+  return (await offeredEngineModelList(reader, companyId)).ids;
+}
+/** The name people read for each id a view names (an id the list has no name for, such as an install default no source offers, is prettified): `displayNames` of the company model views. */
+export function displayNamesOf(ids: readonly (string | null | undefined)[], names: ReadonlyMap<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const id of ids) if (typeof id === "string") out[id] = names.get(id) ?? modelDisplayName(id);
+  return out;
 }
 
 /**

@@ -8,6 +8,7 @@
 // BEFORE it starts (no machine, no spend) with ENGINE_MODEL_NOT_OFFERED; a list that cannot be read refuses with ENGINE_MODEL_UNCHECKED (never a guess).
 import { z } from "zod";
 import { AGENT_MODEL_NAME } from "./agent-model-choice.js";
+import { ModelDisplayNameSchema } from "./model-display-name.js";
 import { isCoreAgentModelId } from "./core-engine-infra.js";
 
 /** A model id a company may hold: well formed as the gateway names models (and as the install's own setting is checked). Whether it is OFFERED is the gateway's live answer. */
@@ -24,6 +25,7 @@ export type CompanyEngineModelBody = z.infer<typeof CompanyEngineModelBodySchema
  *   source     "company" when the company set its own, "install" otherwise;
  *   defaultNotOffered  only then: the install default the sources cannot run, which `model` replaces (the page says "Rovara is using <model> because your sources can't run <default>");
  *   offered    the model ids the gateway offers THIS company now, in the gateway's order;
+ *   displayNames  Code API 1.31: the name people read for every id above (`model`, `defaultNotOffered`, `offered`, `preselect`), by id; the id stays the key;
  *   preselect  what a picker preselects: `model` when it is offered, else the BEST offered model, which is the gateway's first (the gateway lists its preferred model first).
  */
 export const CompanyEngineModelViewSchema = z.object({
@@ -32,6 +34,7 @@ export const CompanyEngineModelViewSchema = z.object({
   defaultNotOffered: z.string().regex(AGENT_MODEL_NAME).optional(),
   offered: z.array(z.string().regex(AGENT_MODEL_NAME)).min(1),
   preselect: z.string().regex(AGENT_MODEL_NAME),
+  displayNames: z.record(z.string().regex(AGENT_MODEL_NAME), ModelDisplayNameSchema).optional(),
 }).strict();
 export type CompanyEngineModelView = z.infer<typeof CompanyEngineModelViewSchema>;
 

@@ -1,7 +1,7 @@
 // DEC 254zzz63: the company's own lessons LEARNING model on the deployed developer API (contracts company-learning-model.ts; core-host/company-learning-model.ts reads it). Mirrors the
 // company engine model route (company-engine-model-routes.ts, DEC 254n item 1).
 //
-//   GET /v1/dev/company/learning-model   any member of the company     -> { model, source, offered, preselect }
+//   GET /v1/dev/company/learning-model   any member of the company     -> { model, source, offered, preselect, displayNames }
 //   PUT /v1/dev/company/learning-model   owner or admin of the company  { model: <claude id> | null } -> the same view (null clears it: the install default applies again)
 //
 // Rules:
@@ -18,7 +18,7 @@ import { routeNotServed, CompanyLearningModelBodySchema, agentXError, companyLog
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
-import { offeredEngineModels, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
+import { displayNamesOf, offeredEngineModelList, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
 import { COMPANY_LEARNING_MODEL_ENTITY, companyLearningModelKey, isLearnableModel, readCompanyLearningModel } from "../core-host/company-learning-model.js";
 import { roleMay } from "../developer/role-may.js";
 
@@ -68,9 +68,11 @@ function bodyOf(request: AdaptedHttpRequest): unknown {
   try { return JSON.parse(request.body) as unknown; } catch { return undefined; }
 }
 
-const viewOf = (own: string | undefined, install: string | undefined, offered: string[]): CompanyLearningModelView => {
+const viewOf = (own: string | undefined, install: string | undefined, list: OfferedEngineModelList): CompanyLearningModelView => {
+  const offered = list.ids;
   const model = own ?? install ?? null;
-  return { model, source: own === undefined ? "install" : "company", offered, preselect: model !== null && offered.includes(model) ? model : offered[0] ?? null };
+  const preselect = model !== null && offered.includes(model) ? model : offered[0] ?? null;
+  return { model, source: own === undefined ? "install" : "company", offered, preselect, displayNames: displayNamesOf([model, ...offered, preselect], list.names) };
 };
 
 export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<unknown> {
@@ -82,8 +84,8 @@ export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext
     try { return await readCompanyLearningModel(reader, company); } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_SETTING_UNAVAILABLE); }
   };
   // Only the Claude models Code can price are offered here: the learning route is the company's own Anthropic account, and the per-call cap is priced from the catalog.
-  const readOffered = async (): Promise<string[]> => {
-    try { return (await offeredEngineModels(ctx.wiring.offered, company)).filter(isLearnableModel); } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_LIST_UNAVAILABLE); }
+  const readOffered = async (): Promise<OfferedEngineModelList> => {
+    try { const all = await offeredEngineModelList(ctx.wiring.offered, company); return { ids: all.ids.filter(isLearnableModel), names: all.names }; } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_LIST_UNAVAILABLE); }
   };
   const installModel = (): string | undefined => {
     try { return ctx.wiring.installModel(); } catch { return undefined; }
@@ -100,8 +102,8 @@ export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext
   if (!parsed.success) throw agentXError("CONFIG_INVALID", LEARNING_MODEL_BODY_INVALID);
   const chosen = parsed.data.model;
   const previous = await readOwn();
-  const offered = await readOffered();
-  if (chosen !== null && !offered.includes(chosen)) throw agentXError("CONFIG_INVALID", LEARNING_MODEL_NOT_OFFERED_TO_COMPANY);
+  const list = await readOffered();
+  if (chosen !== null && !list.ids.includes(chosen)) throw agentXError("CONFIG_INVALID", LEARNING_MODEL_NOT_OFFERED_TO_COMPANY);
 
   const at = new Date(ctx.now()).toISOString();
   const key = companyLearningModelKey(company);
@@ -114,5 +116,5 @@ export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext
     await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [setting, audit] }));
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_SETTING_UNAVAILABLE); }
   companyLog(company, ctx.wiring.log)({ event: chosen === null ? "company.learning_model_cleared" : "company.learning_model_set", actor: caller.developerId });
-  return viewOf(chosen ?? undefined, installModel(), offered);
+  return viewOf(chosen ?? undefined, installModel(), list);
 }

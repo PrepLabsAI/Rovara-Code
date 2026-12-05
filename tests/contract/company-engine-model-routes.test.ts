@@ -45,9 +45,18 @@ function world(options: { lists?: Record<string, string[] | "fail" | "malformed"
   return { h, as, call, offered, logs, audits, settingOf };
 }
 
-const viewOf = (body: Answer) => { const { requestId: _r, ...rest } = body; void _r; return CompanyEngineModelViewSchema.parse(rest); };
+const fullViewOf = (body: Answer) => { const { requestId: _r, ...rest } = body; void _r; return CompanyEngineModelViewSchema.parse(rest); };
+/** The view without its `displayNames` (the names are held by their own tests below, so each exact-shape check still says what the ids are). */
+const viewOf = (body: Answer) => { const { displayNames: _names, ...rest } = fullViewOf(body); void _names; return rest; };
 
 describe("GET /v1/dev/company/engine-model", () => {
+  it("names every id of the view in displayNames (the id stays the key): the model, the install default it replaced, every offered model and the preselect", async () => {
+    const w = world({ lists: { [A]: ["zai.glm-5", "claude-haiku-5-5", "qwen.qwen3-coder-480b-a35b-v1:0"] } });
+    const view = fullViewOf((await w.call("GET")).body);
+    expect(view.displayNames).toEqual({ "zai.glm-5": "GLM 5", "claude-haiku-5-5": "Claude Haiku 5.5", "qwen.qwen3-coder-480b-a35b-v1:0": "Qwen3 Coder 480B", "claude-sonnet-5-5": "Claude Sonnet 5.5" });
+    for (const id of [view.model, view.defaultNotOffered, view.preselect, ...view.offered]) expect(view.displayNames![id!], String(id)).toBeTruthy();
+  });
+
 
   it("a company that chose none, whose sources do not offer the install default, runs on the best offered (the gateway's first) and the view says what it replaced; nothing is saved", async () => {
     const w = world({ lists: { [A]: ["zai.glm-5", "claude-haiku-5-5"] } });
