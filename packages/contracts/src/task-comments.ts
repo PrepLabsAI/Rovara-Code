@@ -87,11 +87,51 @@ export const TaskCommentSchema = z.object({
   ask: z.object({ state: z.enum(["answering", "answered", "failed", "unavailable", "skipped"]), at: DateTimeSchema }).strict().optional(),
   /** Top-level comments: how many people's replies the thread holds (at most 20). */
   replyCount: z.number().int().min(0).max(COMMENT_THREAD_REPLIES_MAX).optional(),
+  /**
+   * Doc comments (hosted): `review` was written while its document waited for approval, so the next Request changes sends it to Rovara; `note` was written at any other time (after approval, on an earlier
+   * version) and is for teammates only: it is never sent. Absent (a comment from before this field): never trusted as `review`; it is read from its author's access now (`commentKindOf`).
+   */
+  kind: z.enum(["review", "note"]).optional(),
+  /** A person marked the comment resolved (the owner or a People member); it is not sent to Rovara and shows as resolved. */
+  resolution: z.object({ by: DeveloperIdSchema, at: DateTimeSchema }).strict().optional(),
 }).strict().superRefine((comment, context) => {
   if (comment.deletedAt === undefined && comment.text.length === 0) context.addIssue({ code: "custom", path: ["text"], message: "a comment needs text" });
   if (comment.deletedAt !== undefined && comment.text.length > 0) context.addIssue({ code: "custom", path: ["text"], message: "a deleted comment keeps no text" });
 });
 export type TaskComment = z.infer<typeof TaskCommentSchema>;
+
+/**
+ * The kind a comment is read as. A stored kind stands. A comment stored before kinds were (no `kind`) is a review only when its author may review now (`mayReview`: the task's owner or a People member who
+ * may comment, not erased); anyone else's (a stored-share reader, a Slack channel-share member, a removed or erased person) is a note. A kind the schema does not know never parses, so it is never read.
+ */
+export function commentKindOf(comment: TaskComment, mayReview: (developerId: string) => boolean): "review" | "note" {
+  if (comment.kind !== undefined) return comment.kind;
+  return comment.author.kind === "person" && mayReview(comment.author.developerId) ? "review" : "note";
+}
+
+/** Whether a comment is one Rovara is sent on Request changes: a person's, live, a review (`commentKindOf`), and not resolved. */
+export function commentIsOpenForRovara(comment: TaskComment, mayReview: (developerId: string) => boolean): boolean {
+  return comment.author.kind === "person" && comment.deletedAt === undefined && comment.resolution === undefined && commentKindOf(comment, mayReview) === "review";
+}
+
+/** How Rovara handled one comment in the version it wrote next: changed, not changed (with its reason), or it did not say. */
+export const COMMENT_HANDLED_OUTCOMES = ["changed", "not_changed", "not_answered"] as const;
+export type CommentHandledOutcome = (typeof COMMENT_HANDLED_OUTCOMES)[number];
+/** What a version records of the comments it was written from: kept beside the version (`PLANREPLIES#<artifactId>`), never inside the document, so the digest an approval binds does not move. */
+export const PlannerAnswersRecordSchema = z.object({
+  taskId: UuidSchema,
+  artifactId: z.string().min(1).max(128),
+  document: CommentDocumentSchema,
+  /** The version that was written in answer. */
+  version: z.number().int().positive(),
+  answered: z.array(z.object({
+    commentId: UuidSchema,
+    outcome: z.enum(COMMENT_HANDLED_OUTCOMES),
+    reason: z.string().max(PLANNER_ANSWER_REASON_MAX_CHARS),
+  }).strict()).max(DECISION_COMMENTS_MAX),
+  at: DateTimeSchema,
+}).strict();
+export type PlannerAnswersRecord = z.infer<typeof PlannerAnswersRecordSchema>;
 
 /** One person's suggested option on one decision of one document version. */
 export const TaskSuggestionSchema = z.object({

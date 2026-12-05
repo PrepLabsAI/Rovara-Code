@@ -1,4 +1,4 @@
-484 record kinds: 157 company-scoped, 19 install-wide, 308 needs-company. 260 routes: 115 company-scoped, 8 install-wide, 137 needs-company.
+486 record kinds: 157 company-scoped, 19 install-wide, 310 needs-company. 260 routes: 115 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -369,6 +369,8 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:ORG_CONNECTION_DIRECTORY | needs-company | State table | no | - | T6: connectionsKey scopes directory entries by org; entries hold no secret value. R2/T2 must bind all listing callers to membership before promoting this record family. |
 | record | entity:PLAN_EVIDENCE_POINTER | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:PLAN_FEEDBACK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:PLAN_COMMENTS_SENT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. Hosted doc comments: the ids of the comments one planning run was shown, in its task's partition. |
+| record | entity:PLANNER_ANSWERS | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. Hosted doc comments: how the planner handled each comment, written with the version it wrote, in its task's partition. |
 | record | entity:PROJECT_CATALOG | company-scoped | State table | no | - | #1650: every catalog row is in its company's own partition (ORG#<company>#PROJECT_CATALOG); the install-wide shared catalog is gone. |
 | record | entity:PROJECT_META | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:PROJECT_MODEL_SELECTION | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |

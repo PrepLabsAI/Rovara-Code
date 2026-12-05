@@ -6,6 +6,7 @@ import { AGENTX_ANSWER_MAX_CHARS, AGENTX_ASK_RATE, COMMENT_RATE, COMMENT_THREAD_
 import type { DeveloperCaller } from "../aws/developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "../aws/developer-tasks.js";
 import { isConditional } from "../aws/broker-shared.js";
+import { commentKindsOf } from "./comment-kind.js";
 import { plainName } from "./plain-name.js";
 import { loadWorkflowDocument, type LoadedDocument } from "./plan-document-reader.js";
 import { can, taskOpen, type TaskAccess } from "./task-access.js";
@@ -16,7 +17,11 @@ type CommentDependencies = Pick<DeveloperTaskRouteDependencies, "documentClient"
 type TableDependencies = Pick<DeveloperTaskRouteDependencies, "documentClient" | "tableName">;
 
 /** Who is acting on the page: their access to the task, and the signed-in caller it was resolved for. */
-export interface PageActor extends TaskAccess { caller: DeveloperCaller }
+export interface PageActor extends TaskAccess {
+  caller: DeveloperCaller;
+  /** Hosted doc comments: the person is not the owner or a People member; they comment only because the task is shared with them (the stored share, the Slack channel share, owner decision 254zzz558). Their comments are notes. */
+  sharedOnly?: true;
+}
 
 /** Why the page refused a comment, a reply, an edit or a suggestion; the API answers each with its sentence. */
 export type PageRefusalReason =
@@ -293,7 +298,7 @@ export function counterTouch(deps: TableDependencies, taskId: string) {
 export async function createTaskComment(
   deps: CommentDependencies,
   actor: PageActor,
-  input: { requestId: string; document: CommentDocument; version: number; target: CommentTarget; parentId?: string; text: string; ask: boolean },
+  input: { requestId: string; document: CommentDocument; version: number; target: CommentTarget; parentId?: string; text: string; ask: boolean; /** Hosted doc comments: a comment may also go on an earlier version or an approved document, as a note (never sent to Rovara). */ notes?: boolean },
 ): Promise<{ comment: TaskComment; duplicate: boolean }> {
   const { task, caller } = actor;
   if (!can(actor.role, "comment")) throw pageRefusal("not_allowed");
@@ -304,20 +309,7 @@ export async function createTaskComment(
   const cleaned = cleanCommentText(input.text);
   if (!cleaned.ok) throw pageRefusal(cleaned.reason);
 
-  let place: { document: CommentDocument; version: number; target: CommentTarget };
-  let parent: TaskComment | undefined;
-  if (input.parentId !== undefined) {
-    parent = await getComment(deps, task.taskId, input.parentId);
-    if (parent === undefined || parent.author.kind !== "person" || parent.parentId !== undefined || parent.deletedAt !== undefined) throw pageRefusal("not_here");
-    if ((parent.replyCount ?? 0) >= COMMENT_THREAD_REPLIES_MAX) throw pageRefusal("thread_full");
-    place = { document: parent.document, version: parent.version, target: parent.target };
-  } else {
-    const document = currentStepDocument(task.workflow);
-    if (document !== input.document || latestVersion(task.workflow, document) !== input.version) throw pageRefusal("not_here");
-    const loaded = await loadDocumentVersion(deps, task, document, input.version);
-    if (loaded === undefined || !targetExists(loaded, input.target, task)) throw pageRefusal("not_here");
-    place = { document, version: input.version, target: input.target };
-  }
+  const { place, kind, parent } = await commentPlace(deps, actor, input);
   // A full task is said before any of the writer's limit is spent; the transaction checks the cap again.
   const stored = await getItem(deps, commentCounterKey(task.taskId));
   if (typeof stored?.count === "number" && stored.count >= TASK_COMMENT_ITEMS_MAX) throw pageRefusal("task_full");
@@ -329,7 +321,8 @@ export async function createTaskComment(
   const comment = TaskCommentSchema.parse({
     schemaVersion: 1, taskId: task.taskId, commentId, ...(parent === undefined ? {} : { parentId: parent.commentId }), ...place,
     author: { kind: "person", developerId: caller.developerId, ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }), name, owner: actor.role === "owner" },
-    text: cleaned.text, createdAt: iso(deps), rev: 1,
+    // The kind is always the server's and always stored: a comment with none would be read from its author's access later (`comment-kind.ts`).
+    text: cleaned.text, createdAt: iso(deps), rev: 1, kind,
   });
   const items: unknown[] = [
     { Put: { TableName: deps.tableName, Item: { ...commentKey(task.taskId, commentId), entityType: "TASK_COMMENT", ...comment }, ConditionExpression: "attribute_not_exists(pk)" } },
@@ -349,24 +342,110 @@ export async function createTaskComment(
   try {
     await deps.documentClient.send(new TransactWriteCommand({ TransactItems: items as never }));
   } catch (error) {
-    if (error instanceof Error && error.name === "TransactionCanceledException") {
-      const codes = cancellationCodes(error);
-      if (codes[0] === "ConditionalCheckFailed") {
-        const raced = await getComment(deps, task.taskId, commentId);
-        if (raced !== undefined) return { comment: raced, duplicate: true };
-      }
-      if (codes[1] === "ConditionalCheckFailed") throw pageRefusal("task_full");
-      if (codes[2] === "ConditionalCheckFailed" && parent !== undefined) {
-        const now = parent === undefined ? undefined : await getComment(deps, task.taskId, parent.commentId);
-        throw pageRefusal(now !== undefined && (now.replyCount ?? 0) >= COMMENT_THREAD_REPLIES_MAX ? "thread_full" : "not_here");
-      }
-    }
+    const raced = await commentWriteRefusal(deps, task.taskId, commentId, parent, error);
+    if (raced !== undefined) return { comment: raced, duplicate: true };
     throw error;
   }
   await openNudgeWindow(deps, comment, name);
   return { comment, duplicate: false };
 }
 
+
+/**
+ * Where a new comment or reply goes, and whether Rovara will read it. A reply joins any open thread and sits on its parent's document, version and target (and is its kind); a new comment goes on the document and version it names, and
+ * on a target that version has. Rovara reads a comment only when it was written on the current version of the document its review is waiting on: after approval, or on an earlier version, it is a note for teammates, and only the hosted
+ * routes (`notes`) may write one.
+ */
+async function commentPlace(
+  deps: CommentDependencies, actor: PageActor,
+  input: { document: CommentDocument; version: number; target: CommentTarget; parentId?: string; notes?: boolean },
+): Promise<{ place: { document: CommentDocument; version: number; target: CommentTarget }; kind: "review" | "note"; parent: TaskComment | undefined }> {
+  const { task } = actor;
+  if (input.parentId !== undefined) {
+    const parent = await getComment(deps, task.taskId, input.parentId);
+    if (parent === undefined || parent.author.kind !== "person" || parent.parentId !== undefined || parent.deletedAt !== undefined) throw pageRefusal("not_here");
+    if ((parent.replyCount ?? 0) >= COMMENT_THREAD_REPLIES_MAX) throw pageRefusal("thread_full");
+    // A reply is a review only on the same terms as a new comment (its thread is a review, it is on the current version, the review waits, and a person on the task wrote it); otherwise it is a note, so its kind never says "sent" for a comment that is not.
+    // A thread from before kinds were stored is read from its author's access now: a shared reader's old thread is a note, so a reply to it is too.
+    const parentKind = (await commentKindsOf((key) => getItem(deps, key), task, [parent]))(parent);
+    const waiting = actor.sharedOnly !== true && parentKind === "review" && reviewWaitsOn(task, parent.document, parent.version);
+    return { place: { document: parent.document, version: parent.version, target: parent.target }, kind: waiting ? "review" : "note", parent };
+  }
+  const current = currentStepDocument(task.workflow) === input.document && latestVersion(task.workflow, input.document) === input.version;
+  if (!current && input.notes !== true) throw pageRefusal("not_here");
+  const loaded = await loadDocumentVersion(deps, task, input.document, input.version);
+  if (loaded === undefined || !targetExists(loaded, input.target, task)) throw pageRefusal("not_here");
+  // Only the owner's and the People members' comments can be reviews: a shared reader's is always a note, even on the current version while the review waits.
+  const waiting = actor.sharedOnly !== true && reviewWaitsOn(task, input.document, input.version);
+  return { place: { document: input.document, version: input.version, target: input.target }, kind: waiting ? "review" : "note", parent: undefined };
+}
+
+/** Whether the task's review is waiting on exactly this version of this document (the only time a comment is sent to Rovara). */
+function reviewWaitsOn(task: PageActor["task"], document: CommentDocument, version: number): boolean {
+  return currentStepDocument(task.workflow) === document && latestVersion(task.workflow, document) === version && task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
+}
+
+/** What a cancelled comment write means: the same comment stored by a racing resend (returned), or a refusal; anything else is undefined (the caller rethrows). */
+async function commentWriteRefusal(deps: CommentDependencies, taskId: string, commentId: string, parent: TaskComment | undefined, error: unknown): Promise<TaskComment | undefined> {
+  if (!(error instanceof Error) || error.name !== "TransactionCanceledException") return undefined;
+  const codes = cancellationCodes(error);
+  if (codes[0] === "ConditionalCheckFailed") {
+    const raced = await getComment(deps, taskId, commentId);
+    if (raced !== undefined) return raced;
+  }
+  if (codes[1] === "ConditionalCheckFailed") throw pageRefusal("task_full");
+  if (codes[2] === "ConditionalCheckFailed" && parent !== undefined) {
+    const now = await getComment(deps, taskId, parent.commentId);
+    throw pageRefusal(now !== undefined && (now.replyCount ?? 0) >= COMMENT_THREAD_REPLIES_MAX ? "thread_full" : "not_here");
+  }
+  return undefined;
+}
+
+/**
+ * A person on the task (the owner or a People member, the actor's access already checked by the caller) marks a comment resolved, or open again. A resolved comment is not sent to Rovara on Request changes. The write is
+ * conditional on the comment still being there and live, and fenced on the task's page state and the People revision, like a new comment. Marking it again is the same answer.
+ */
+export async function resolveTaskComment(
+  deps: CommentDependencies, actor: PageActor, input: { commentId: string; resolved: boolean },
+): Promise<TaskComment> {
+  const { task, caller } = actor;
+  if (!can(actor.role, "comment") || actor.sharedOnly === true) throw pageRefusal("not_allowed");
+  if (!taskOpen(task)) throw pageRefusal("closed");
+  const comment = await getComment(deps, task.taskId, input.commentId);
+  if (comment === undefined || comment.author.kind !== "person" || comment.deletedAt !== undefined) throw pageRefusal("not_here");
+  if ((comment.resolution !== undefined) === input.resolved) return comment;
+  const resolution = { by: caller.developerId, at: iso(deps) };
+  try {
+    await deps.documentClient.send(new TransactWriteCommand({ TransactItems: resolutionWrite(deps, actor, comment, input.resolved ? resolution : undefined) as never }));
+  } catch (error) {
+    if (error instanceof Error && error.name === "TransactionCanceledException") {
+      // Another press did the same, or the comment or the task changed: read it again, and answer what is stored now.
+      const now = await getComment(deps, task.taskId, comment.commentId);
+      if (now !== undefined && now.deletedAt === undefined && (now.resolution !== undefined) === input.resolved) return now;
+      throw pageRefusal("changed");
+    }
+    throw error;
+  }
+  const { resolution: _removed, ...rest } = comment;
+  void _removed;
+  return TaskCommentSchema.parse({ ...rest, ...(input.resolved ? { resolution } : {}) });
+}
+
+/** The conditional write that sets (`resolution` given) or clears a comment's resolution, fenced on the task's page state and the People revision. */
+function resolutionWrite(deps: CommentDependencies, actor: PageActor, comment: TaskComment, resolution: NonNullable<TaskComment["resolution"]> | undefined): unknown[] {
+  const setting = resolution !== undefined;
+  return [
+    {
+      Update: {
+        TableName: deps.tableName, Key: commentKey(actor.task.taskId, comment.commentId),
+        UpdateExpression: setting ? "SET resolution = :resolution" : "REMOVE resolution",
+        ConditionExpression: `attribute_exists(pk) AND attribute_not_exists(deletedAt) AND ${setting ? "attribute_not_exists(resolution)" : "attribute_exists(resolution)"}`,
+        ...(setting ? { ExpressionAttributeValues: { ":resolution": resolution } } : {}),
+      },
+    },
+    counterTouch(deps, actor.task.taskId), taskPageFence(deps.tableName, actor.task), taskAccessFence(deps.tableName, actor.task.taskId, actor.peopleRevision),
+  ];
+}
 
 /** Where a page comment's question goes: the Slack service's request queue (FIFO). */
 export interface SlackRequestQueue {

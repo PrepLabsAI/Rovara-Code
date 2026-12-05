@@ -17,7 +17,7 @@ import type { StepOutcome } from "../task-flow/outcome.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { answerWithCiChecks } from "./ci.js";
 import { PLAN_UNREADABLE_ERRORS_MAX, planDocumentKindOf, readPlanAnswer } from "./answer.js";
-import { earlierPlans } from "./context.js";
+import { earlierPlans } from "./context.js"; import { commentAnswersField } from "./comment-answers.js";
 import { planDocumentPrefix, putOnce, sha256Of, structuredArtifactOf } from "./store.js";
 
 /** The planning run's progress events, oldest first, at most 500 (the newest: the dry run's report is the last one it made). */
@@ -117,8 +117,10 @@ export async function processPlanAnswer(
     log(deps, { event: "plan_self_check.record_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
   const artifact: WorkflowArtifact = structuredArtifactOf({ artifactId: answer.artifact.id, type: kind, version, canonical: read.canonical, prefix, createdAt: answer.artifact.createdAt });
+  // The comments this run was shown (Request changes sends the open ones): how the planner handled each, kept with the version in the commit that stores it.
+  const commentAnswers = await commentAnswersField(deps.store, { taskId: task.taskId, requestId: input.operation.requestId, content: answer.content, plan: read.plan, version });
   return {
-    kind: "planned", artifact, ...(read.proposal === undefined ? {} : { proposal: read.proposal }), ...(read.noChangeNeeded ? { noChangeNeeded: true } : {}),
+    kind: "planned", artifact, ...commentAnswers, ...(read.proposal === undefined ? {} : { proposal: read.proposal }), ...(read.noChangeNeeded ? { noChangeNeeded: true } : {}),
     ...(planCitesCode(read.plan) ? { cites: { plan: read.plan, prefix } } : {}),
   };
 }

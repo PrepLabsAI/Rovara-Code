@@ -1593,6 +1593,9 @@ it("core plan comments use the existing developer tasks:act scope", async () => 
   expect(devRouteOf("POST", path)).toMatchObject({ requires: "tasks:act" });
   expect(devRouteOf("GET", path)).toMatchObject({ requires: "tasks:read" });
   expect(devRouteOf("DELETE", path)).toBeUndefined();
+  // Hosted doc comments: resolving one is the same scope as posting one.
+  expect(devRouteOf("POST", `${path}/22222222-2222-4222-8222-222222222222/resolve`)).toMatchObject({ requires: "tasks:act" });
+  expect(devRouteOf("GET", `${path}/22222222-2222-4222-8222-222222222222/resolve`)).toBeUndefined();
 });
 
 // The server-read routes belong to the outer DEV dispatcher, with no APP aliases.

@@ -81,6 +81,34 @@ describe("the core root wires the core task web routes", () => {
     expect(h.db.find((item) => item["entityType"] === "TASK_COMMENT")).toHaveLength(1);
   });
 
+  it("hosted doc comments: the same root posts, lists per version, resolves and answers with the version and the kind", async () => {
+    const h = pageTask();
+    const source = h.addVersion("plan", pagePlan());
+    const { root: built, world } = root(() => h.deps);
+    const taskId = await coreTask(built);
+    const task = (await world.store.get({ pk: `DEVTASK#${taskId}`, sk: "META" }))!;
+    if (typeof task["ownerKey"] !== "string" || typeof task["workspaceId"] !== "string") throw new Error("task identity missing");
+    const artifact = { ...source, objectKey: `private/${task["ownerKey"]}/${task["workspaceId"]}/plan-v1.json` };
+    const current = { ...task, workflow: { ...h.workflow(), taskId, ownerId: task["ownerKey"], artifacts: [artifact] } };
+    await world.store.put({ item: toDocument(current) });
+    h.db.set(current);
+    await (await built.app.registry()).require("object-storage").put(artifact.objectKey, Buffer.from(h.objects.get(source.objectKey)!), { contentType: "application/json", metadata: {}, retention: "evidence-std" });
+    const as = { developerId: MAYA, sessionId: "s", name: "Maya" };
+    const call = async (method: string, tail: string, body?: unknown) => {
+      const response = await built.coreTasks!.route({ method, path: `/v1/dev/tasks/${taskId}/${tail}`, headers: {}, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, as);
+      return { status: response?.statusCode, body: JSON.parse(response!.body) as { comment: { commentId: string }; comments: unknown[] } };
+    };
+    const posted = await call("POST", "comments", { requestId: "hosted-doc-comment", document: "plan", text: "Move the banner above the button", anchor: "claim:2.1", version: 1 });
+    expect(posted).toMatchObject({ status: 200, body: { comment: { text: "Move the banner above the button", version: 1, kind: "review", resolved: false, anchor: "claim:2.1" } } });
+    const id = posted.body["comment"].commentId;
+    expect((await call("GET", "comments?version=1")).body["comments"]).toHaveLength(1);
+    expect((await call("GET", "comments?version=2")).body["comments"]).toHaveLength(0);
+    expect(await call("POST", `comments/${id}/resolve`, {})).toMatchObject({ status: 200, body: { comment: { commentId: id, resolved: true } } });
+    expect((await call("GET", "comments")).body["comments"]).toMatchObject([{ commentId: id, resolved: true, version: 1, kind: "review" }]);
+    // A method the route does not serve is not the route's.
+    expect(await built.coreTasks!.route({ method: "GET", path: `/v1/dev/tasks/${taskId}/comments/${id}/resolve`, headers: {} }, as)).toBeUndefined();
+  });
+
   it("item 1: a web start by a member writes the task's session in its own start", async () => {
     const { root: built } = root();
     const extras = (await built.app.runtimeFor(A)).flow.deps.startExtras!;
