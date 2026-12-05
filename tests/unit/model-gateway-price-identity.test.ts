@@ -15,7 +15,7 @@ import { ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS, parseRovaraAiModels 
 import { identityKey, normalizeBedrockModel, normalizedModel } from "../../packages/model-gateway/src/price-identity.js";
 import { fetchAWS, fetchLiteLLM } from "../../packages/model-gateway/src/price-sources.js";
 import { InMemoryPriceSnapshotStore } from "../../packages/model-gateway/src/price-snapshot.js";
-import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
+import { PROFILE_PRICED_BEDROCK_IDS, SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { PriceRefresher } from "../../packages/model-gateway/src/price-refresh.js";
 import { resolvePrice } from "../../packages/model-gateway/src/price.js";
 beforeAll(denyNetwork);
@@ -167,6 +167,9 @@ describe("the price each offered id is charged, through the price fetch and the 
     const prices = await refreshed(unrelated, rows);
     for (const [i, id] of Object.keys(TABLE).entries()) {
       const p = await resolvePrice(prices, "bedrock", id);
+      // Ergo's profiles carry different prices (PROFILE_PRICED_BEDROCK_IDS): a row named only by the folded identity cannot say which profile it prices, so it
+      // prices neither (no charge, never a guess); its own exact-id row prices it (tests/unit/model-gateway-ergo.test.ts).
+      if (PROFILE_PRICED_BEDROCK_IDS.has(id)) { expect([id, p.estimated, p.operatorReview]).toEqual([id, true, true]); continue; }
       expect([id, p.estimated, p.inputMicrosPerMTok, p.outputMicrosPerMTok]).toEqual([id, false, (i + 1) * 1e6, (i + 1) * 4e6]);
     }
   });

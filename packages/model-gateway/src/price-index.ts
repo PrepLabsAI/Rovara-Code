@@ -1,6 +1,6 @@
 import { openRouterAdmitted, openRouterPolicyOf, openRouterRates, type OpenRouterRows } from "./openrouter-policy.js";
 import { createHash } from "node:crypto";
-import { copyRates } from "./price-tiers.js";
+import { copyRates, RATE_KEYS } from "./price-tiers.js";
 import { STALE_ALARM_MS } from "./price-constants.js";
 import { type Price, type PriceKind, type PriceOrigin, type PriceSource, type ResolvedPrice } from "./price.js";
 import { PRICE_OVERRIDES, validOverrides } from "./price-overrides.js";
@@ -8,6 +8,15 @@ import { validSnapshot, type PriceSnapshot, type PriceSnapshotStore } from "./pr
 import { identityKey } from "./price-identity.js";
 import { dearestMediaRates, type MediaRates } from "./media-price.js";
 import { priceBook, lookupPrice, resolved } from "./price-sanity.js";
+/**
+ * Bedrock ids whose geographic inference profiles are priced DIFFERENTLY while the price identity folds them to one name (Amazon Ergo 1.0: US cross-Region
+ * $1.10 / $3.30 a million, Global $1.00 / $3.00). Money is never guessed for these: an id here is priced only while the current snapshot holds a row named
+ * exactly that id AND the pooled price equals that row (so no other profile's row priced it). Otherwise it has no price at all: priceFor, quoteBasis and
+ * correctionFor give undefined and effectiveFor an operator-review estimate, so Rovara's AI refuses the call (no signed run price / price_estimated) and the
+ * list shows no price. Never the other profile's price, in either direction.
+ */
+export const PROFILE_PRICED_BEDROCK_IDS: ReadonlySet<string> = new Set(["us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]);
+const PROFILE_UNPRICED: ResolvedPrice = Object.freeze({ inputMicrosPerMTok: Number.MAX_SAFE_INTEGER, outputMicrosPerMTok: Number.MAX_SAFE_INTEGER, estimated: true, operatorReview: true });
 export interface SourceHealth { fetchedAt?: number; ageMs?: number; count: number; stale: boolean; lastFailure?: string }
 export class SnapshotPriceSource implements PriceSource {
   #book = priceBook(undefined);
@@ -20,6 +29,15 @@ export class SnapshotPriceSource implements PriceSource {
   #snapshotHash: string | undefined;
   constructor(private readonly store: PriceSnapshotStore, private readonly options: { now?: () => number; overrides?: readonly unknown[]; /** OpenRouter's live model list: its prices and run-price basis (openrouter-policy.ts). Absent: no OpenRouter model is priced. */ openRouter?: OpenRouterRows } = {}) {}
   #now(): number { return (this.options.now ?? Date.now)(); }
+  /** PROFILE_PRICED_BEDROCK_IDS: true when this id has no exact row of its own in the current snapshot, or its pooled price is not that row's. */
+  #profileUnpriced(provider: string, model: string): boolean {
+    const id = model.trim().toLowerCase();
+    if (provider !== "bedrock" || !PROFILE_PRICED_BEDROCK_IDS.has(id)) return false;
+    const pooled = this.#book.index.get(identityKey(provider, model));
+    const rows = [this.#snapshot?.sources.litellm, this.#snapshot?.sources.aws].flatMap((s) => s?.entries ?? []).filter((e) => e.provider === "bedrock" && e.model.trim().toLowerCase() === id);
+    if (pooled === undefined || rows.length === 0) return true;
+    return !rows.every((row) => RATE_KEYS.every((k) => row[k] === undefined || row[k] === pooled[k]));
+  }
   async reload(): Promise<void> {
     let snapshot: PriceSnapshot | undefined;
     try { snapshot = await this.store.load(); } catch { return; }
@@ -46,7 +64,7 @@ export class SnapshotPriceSource implements PriceSource {
     // The live list has no age limit (owner 2026-11-29): the basis is the list as last fetched, and its hash is THIS model's row, so a daily refresh moves a run's price only when the model's own row changed.
     if (provider === "openrouter") { const p = openRouterPolicyOf(this.options.openRouter, model); const at = this.options.openRouter?.fetchedAt(); return p === undefined || at === undefined ? undefined : { version: 1, hash: p.hash, fetchedAt: at, model: p.model }; }
     const identity = this.#book.index.get(identityKey(provider, model));
-    if (this.#snapshot === undefined || identity === undefined) return undefined;
+    if (this.#snapshot === undefined || identity === undefined || this.#profileUnpriced(provider, model)) return undefined;
     return { version: this.#snapshot.version, hash: this.#snapshotHash!, fetchedAt: identity.origin.fetchedAt, model: identity.model };
   }
   effectiveFor(provider: string, model: string, kind: PriceKind): ResolvedPrice {
@@ -60,13 +78,14 @@ export class SnapshotPriceSource implements PriceSource {
       if (kind === "chat" && observed.knownTokenPrice) return { ...observed, priceVersion: this.#snapshot?.version ?? 0 };
       return { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1, estimated: true, operatorReview: true };
     }
+    if (this.#profileUnpriced(provider, model)) return { ...PROFILE_UNPRICED, priceVersion: this.#snapshot?.version ?? 0 };
     return { ...lookupPrice(this.#book, provider, model, kind), priceVersion: this.#snapshot?.version ?? 0 };
   }
   priceFor(provider: string, model: string): (Price & { origin: PriceOrigin }) | undefined {
     if (provider === "openrouter") { const p = openRouterPolicyOf(this.options.openRouter, model); const at = this.options.openRouter?.fetchedAt(); return p === undefined || p.class !== "priced" || at === undefined ? undefined : { ...openRouterRates(p), origin: { source: "override", fetchedAt: at } }; }
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
     const p = this.#book.index.get(identityKey(provider, model));
-    if (p === undefined || p.estimated) return undefined;
+    if (p === undefined || p.estimated || this.#profileUnpriced(provider, model)) return undefined;
     const rates = resolved(p);
     return { ...copyRates(rates) as Price, ...(rates.longContext === undefined ? {} : { longContext: rates.longContext }), ...(rates.operatorReview ? { operatorReview: true } : {}), origin: { ...p.origin } };
   }
@@ -75,7 +94,7 @@ export class SnapshotPriceSource implements PriceSource {
     if (provider === "openrouter") return undefined;
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
     const p = this.#book.index.get(identityKey(provider, model));
-    if (p === undefined) return undefined;
+    if (p === undefined || this.#profileUnpriced(provider, model)) return undefined;
     return { ...resolved(p), origin: { ...p.origin }, priceVersion: this.#snapshot?.version ?? 0 };
   }
   /**

@@ -149,11 +149,12 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
 ].join(",");
 export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({ us: ["us-east-1", "us-east-2", "us-west-2"] });
 /**
- * A profile that routes to fewer Regions than its geography lists: its foundation model is granted in those Regions only. Amazon Ergo 1.0's US profile
- * (`us.amazon.ergo-1.0`) routes to us-east-2 alone from every US source Region (AWS model card "Amazon Ergo-1.0", Geo: US table,
- * https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html; a geographic profile's destination list never changes).
+ * A profile whose routes differ from its geography's default list: its foundation model is granted in exactly the Regions the profile routes to, no more.
+ * Amazon Ergo 1.0's US profile (`us.amazon.ergo-1.0`) routes to four US Regions, us-west-1 included, which the default list lacks: read from AWS itself,
+ * `aws bedrock get-inference-profile --inference-profile-identifier us.amazon.ergo-1.0` in us-east-1 (beta account, 2026-12-05), `models[].modelArn`:
+ * foundation-model/amazon.ergo-1.0 in us-east-1, us-east-2, us-west-1 and us-west-2. A Region left out fails a call that AWS routes there with AccessDenied.
  */
-export const ROVARA_AI_PROFILE_ROUTES: Readonly<Record<string, readonly string[]>> = Object.freeze({ "us.amazon.ergo-1.0": ["us-east-2"] });
+export const ROVARA_AI_PROFILE_ROUTES: Readonly<Record<string, readonly string[]>> = Object.freeze({ "us.amazon.ergo-1.0": ["us-east-1", "us-east-2", "us-west-1", "us-west-2"] });
 /**
  * The most characters one Rovara's AI statement may take once its ARNs are written out (worst case: the longest partition name, a 12-digit account).
  * A statement cannot be split between policies, a managed policy holds 6,144 characters, and CloudFormation refuses a larger one only at deploy time,
