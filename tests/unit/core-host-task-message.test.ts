@@ -13,7 +13,10 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
-import { TASK_MESSAGE_WORDS } from "../../packages/broker/src/core-host/app/task-message.js";
+import { TASK_MESSAGE_WORDS, messageStandingOf } from "../../packages/broker/src/core-host/app/task-message.js";
+import { claimLiveDelivery, endLiveClaim, notesFedUpdate, stepNotes } from "../../packages/broker/src/core/sessions/notes.js";
+import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
+import { hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { MESSAGES_PER_HOUR } from "../../packages/broker/src/core-host/app/host.js";
 import { deliverTicketPrompt, type TicketPromptInput } from "../../packages/broker/src/core-host/ticket-messages.js";
 import { bindSessionSurface } from "../../packages/broker/src/core/sessions/bindings.js";
@@ -67,12 +70,12 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
 }
 
 /** A hosted core task, started by the owner, whose first step is running now on a worker that lists live steer. */
-async function running() {
+async function running(options: { access?: (world: FakeWorld) => TaskFlowDeps["access"] } = {}) {
   const world = createFakeWorld();
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
   const people = { coOwners: new Set<string>([COOWNER_ID]), readers: new Set<string>([READER_ID]) };
-  const app = appWith(world, hostedRule(world, people));
+  const app = appWith(world, options.access?.(world) ?? hostedRule(world, people));
   const members = new Map<string, CompanyMembership>();
   const person = (personId: string, companyId: string, role: CompanyMembership["role"] | null): DeployedCaller => {
     if (role !== null) members.set(`${personId}|${companyId}`, { companyId, role });
@@ -406,5 +409,161 @@ describe("a ticket's agent session prompt (Linear): the same store, the same rul
     expect(await prompt("linear-owner", "activity-10", "yes, approve it and start coding")).toEqual({ outcome: "saved" });
     expect(JSON.stringify((await readTask(t.deps, t.task.taskId))!.workflow)).toBe(workflow);
     expect((await t.keys()).filter((key) => !before.includes(key)).every((key) => key.includes("|NOTE#msg_") || key.endsWith("|MESSAGE_BUCKET"))).toBe(true);
+  });
+});
+
+// ---- Opus review (2026-12-04): each message reaches the agent exactly once, a held answer is delivered once and never lost, only what reached the agent is "Seen", and an erased person is refused.
+
+const noteRow = async (t: Awaited<ReturnType<typeof running>>, messageId: string) => (await t.world.store.get({ pk: `DEVTASK#${t.task.taskId}`, sk: `NOTE#${messageId}` }))!;
+/** The worker answers every live steer with `outcome` (a Get ready run's `held`, a full one's `full`); a job is delivered as before. */
+function steerAnswers(t: Awaited<ReturnType<typeof running>>, outcome: string): void {
+  const deliver = t.world.machines.deliver.bind(t.world.machines);
+  vi.spyOn(t.world.machines, "deliver").mockImplementation(async (machineId, invocation) => {
+    if (invocation.kind !== "steer") return await deliver(machineId, invocation);
+    t.world.machines.answered.push(structuredClone(invocation));
+    return { duplicate: false, answer: { accepted: true, outcome } };
+  });
+}
+
+describe("exactly once: a step's prompt and a live delivery never both get one message", () => {
+  it("a message a step already took into its prompt (the task's mark passed it) is never also given live to that step", async () => {
+    const t = await running();
+    const transact = t.world.store.transact.bind(t.world.store);
+    let taken = false;
+    vi.spyOn(t.world.store, "transact").mockImplementation(async (items) => {
+      const result = await transact(items);
+      const saved = items.find((item) => item.kind === "put" && String(item.item["sk"]).startsWith("NOTE#msg_"));
+      // The message's save just committed: a step starts with it in its prompt before the live delivery is tried (its transaction moves the task's mark past the note).
+      if (!taken && result.applied && saved?.kind === "put") {
+        taken = true;
+        await t.world.store.update({ key: taskKey(t.task.taskId), ops: [change.set("threadNotesFedThrough", saved.item["receivedAt"] as string)] });
+      }
+      return result;
+    });
+    t.world.machines.answered.length = 0;
+    const sent = body(await t.send(t.owner, "Use the retry helper")).message!;
+    expect(t.world.machines.answered.filter((invocation) => invocation.kind === "steer")).toHaveLength(0);
+    expect(sent["state"]).toBe("sent");
+    const row = await noteRow(t, sent["messageId"] as string);
+    expect(row["liveDeliveredAt"]).toBeUndefined();
+    expect(row["liveClaim"]).toBeUndefined();
+  });
+
+  it("a live claim made after a step read the notes fails that step's commit; read again, the step leaves the claimed message to the live delivery, and takes it once the claim is given back", async () => {
+    const t = await running();
+    expect((await t.cancel(t.owner))?.statusCode).toBe(200);
+    const sent = body(await t.send(t.owner, "Keep the old endpoint")).message!;
+    const messageId = sent["messageId"] as string;
+    const receivedAt = (await noteRow(t, messageId))["receivedAt"] as string;
+    const nowMs = t.world.clock.now;
+    const read = await stepNotes(t.world.store, (await readTask(t.deps, t.task.taskId))!, randomUUID(), { nowMs });
+    expect(read.shownMessageIds).toEqual([messageId]);
+    // The live delivery claims the message between the step's read and its commit.
+    const claim = await claimLiveDelivery(t.world.store, t.task.taskId, { messageId, receivedAt }, nowMs);
+    expect(claim).toBeDefined();
+    // A second claim of the same message (a racing copy) gets nothing.
+    expect(await claimLiveDelivery(t.world.store, t.task.taskId, { messageId, receivedAt }, nowMs)).toBeUndefined();
+    const stale = notesFedUpdate(read);
+    expect((await t.world.store.update({ key: taskKey(t.task.taskId), ops: stale.ops, condition: stale.condition })).applied).toBe(false);
+    // Read again: the claimed message is not in the prompt, and the mark stays before it.
+    const again = await stepNotes(t.world.store, (await readTask(t.deps, t.task.taskId))!, randomUUID(), { nowMs });
+    expect(again.shownMessageIds).toEqual([]);
+    expect(again.suffix).toBe("");
+    expect(again.fedThrough).toBeUndefined();
+    // The delivery was not taken: the claim is given back and the next step's prompt takes the message.
+    expect(await endLiveClaim(t.world.store, t.task.taskId, messageId, claim!)).toBe(true);
+    const third = await stepNotes(t.world.store, (await readTask(t.deps, t.task.taskId))!, randomUUID(), { nowMs });
+    expect(third.shownMessageIds).toEqual([messageId]);
+    const fed = notesFedUpdate(third);
+    expect((await t.world.store.update({ key: taskKey(t.task.taskId), ops: fed.ops, condition: fed.condition })).applied).toBe(true);
+    // Once a step has it, no live delivery can claim it.
+    expect(await claimLiveDelivery(t.world.store, t.task.taskId, { messageId, receivedAt }, nowMs)).toBeUndefined();
+  });
+});
+
+describe("a held or full live answer: delivered once, never lost", () => {
+  it("held (kept for the very next AI prompt) is a delivery: the message is seen and given live, and no later step takes it as a new message", async () => {
+    const t = await running();
+    steerAnswers(t, "held");
+    const sent = body(await t.send(t.owner, "Keep the old name")).message!;
+    expect(sent).toMatchObject({ state: "seen", seenAt: expect.any(String) as unknown });
+    const row = await noteRow(t, sent["messageId"] as string);
+    expect(row["liveDeliveredAt"]).toBeDefined();
+    expect(row["liveClaim"]).toBeUndefined();
+    // The next step shows it only as already given to the running step, never as a fresh message.
+    const next = await stepNotes(t.world.store, (await readTask(t.deps, t.task.taskId))!, randomUUID(), { nowMs: t.world.clock.now });
+    expect(next.suffix).toContain('live_delivered="already given to the running step');
+    expect((await t.read()).task.messages![0]).toMatchObject({ state: "seen" });
+  });
+
+  it("full (the run dropped it whole) is no delivery: the claim is given back, the message stays sent, and the next step's prompt takes it as a new message", async () => {
+    const t = await running();
+    steerAnswers(t, "full");
+    const sent = body(await t.send(t.owner, "Keep the old name")).message!;
+    expect(sent["state"]).toBe("sent");
+    const row = await noteRow(t, sent["messageId"] as string);
+    expect(row["liveDeliveredAt"]).toBeUndefined();
+    expect(row["seenAt"]).toBeUndefined();
+    expect(row["liveClaim"]).toBeUndefined();
+    const next = await stepNotes(t.world.store, (await readTask(t.deps, t.task.taskId))!, randomUUID(), { nowMs: t.world.clock.now });
+    expect(next.shownMessageIds).toEqual([sent["messageId"]]);
+    expect(next.suffix).not.toContain("live_delivered");
+  });
+});
+
+describe("Seen means it reached the agent: messages the prompt had no room for wait, and say so", () => {
+  it("a step whose 8 KB section is full takes the oldest messages whole, marks only those seen, and leaves the rest sent with plain words for the next step", async () => {
+    const t = await running();
+    expect((await t.cancel(t.owner))?.statusCode).toBe(200);
+    const ids: string[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      const sent = body(await t.send(t.owner, `message ${index}: ${"x".repeat(1_880)}`)).message!;
+      ids.push(sent["messageId"] as string);
+      t.world.clock.now += 1_000;
+    }
+    await retryBlockedStep(t.deps, t.task.taskId);
+    const resumed = (await t.workspace())["activeOperationId"] as string;
+    const prompt = JSON.stringify(await t.world.store.get(t.location.operationKey(resumed)));
+    const listed = (await t.read()).task.messages!;
+    const seen = listed.filter((message) => message["state"] === "seen").map((message) => message["messageId"]);
+    const waiting = listed.filter((message) => message["state"] === "sent");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(waiting.length).toBeGreaterThan(0);
+    // The oldest are the ones taken, in order; every seen message is in the prompt, and no waiting one is.
+    expect(seen).toEqual(ids.slice(0, seen.length));
+    for (let index = 0; index < 6; index += 1) expect(prompt.includes(`message ${index}:`)).toBe(index < seen.length);
+    for (const message of waiting) expect(message["detail"]).toBe(TASK_MESSAGE_WORDS.waiting);
+    // The task's mark stays before the waiting messages, so the next step reads them.
+    const task = (await readTask(t.deps, t.task.taskId))!;
+    const next = await stepNotes(t.world.store, task, randomUUID(), { nowMs: t.world.clock.now });
+    expect(next.shownMessageIds).toEqual(ids.slice(seen.length, seen.length + next.shownMessageIds!.length));
+    expect(next.shownMessageIds!.length).toBeGreaterThan(0);
+  });
+});
+
+describe("an erased person is refused: a message or a Stop from them does nothing", () => {
+  it("refuses a message and a Stop from the task's own person once they are erased (removed from the company), on the company's live rule, and writes nothing", async () => {
+    const erased = new Set<string>();
+    const t = await running({
+      access: (world) => hostedTaskAccess({
+        companyId: FAKE_COMPANY, projectGrant: async () => true,
+        membershipOf: async (personId) => (erased.has(personId) ? undefined : { companyId: FAKE_COMPANY, role: "member" }),
+        storage: async () => world.store,
+      }),
+    });
+    // Before the erase, they may (the control).
+    expect((await t.send(t.owner, "before"))?.statusCode).toBe(201);
+    erased.add(OWNER_ID);
+    const before = await t.keys();
+    t.world.machines.answered.length = 0;
+    expect((await t.send(t.owner, "after the erase"))?.statusCode).toBe(404);
+    expect((await t.cancel(t.owner))?.statusCode).toBe(404);
+    // The same rule from any surface (Slack and Linear call these directly): no standing, and the stop is refused as a missing task.
+    const task = await readTask(t.deps, t.task.taskId);
+    expect(await messageStandingOf(t.deps, { principal: t.owner.principal }, task)).toBeUndefined();
+    await expect(stopTaskOnRequest(t.deps, { principal: t.owner.principal }, t.task.taskId, () => ({ requestId: randomUUID() }))).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    expect(await t.keys()).toEqual(before);
+    expect(t.world.machines.answered).toHaveLength(0);
+    expect(await t.operationStatus()).toBe("RUNNING");
   });
 });
