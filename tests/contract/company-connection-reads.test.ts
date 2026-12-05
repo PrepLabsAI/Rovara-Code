@@ -17,21 +17,23 @@ describe("what GitHub's App needs", () => {
   });
   it("names each missing permission as 'Name: level' in the App's own order, a lower level and an absent one alike", () => {
     expect(githubPermissionGaps({ contents: "read", metadata: "read", issues: "write" })).toEqual({
-      missing: ["Contents: write", "Pull requests: write", "Checks: write"],
+      missing: ["Contents: Read and write", "Pull requests: Read and write", "Checks: Read and write"],
       purposes: ["read and change your code", "open and update pull requests", "report check results"] });
-    expect(githubPermissionGaps({})?.missing).toEqual(["Contents: write", "Pull requests: write", "Issues: write", "Metadata: read", "Checks: write"]);
+    expect(githubPermissionGaps({})?.missing).toEqual(["Contents: Read and write", "Pull requests: Read and write", "Issues: Read and write", "Metadata: Read-only", "Checks: Read and write"]);
   });
   it("says nothing when the installation's permissions were never recorded", () => {
     expect(githubPermissionGaps(undefined)).toBeUndefined();
   });
   it("reads GitHub's permissions tolerantly: only names and the three levels, none when nothing is readable", () => {
-    expect(githubGrantedPermissions({ ...FULL, "Bad Name": "write", actions: "owner", checks: 3 })).toEqual({ contents: "write", pull_requests: "write", issues: "write", metadata: "read" });
+    expect(githubGrantedPermissions({ ...FULL, "Bad Name": "write", actions: "owner" })).toEqual(FULL);
+    // An unreadable entry for a permission the App needs makes the whole answer unknown (it is never read as "missing").
+    expect(githubGrantedPermissions({ ...FULL, checks: 3 })).toBeUndefined();
     for (const raw of [undefined, null, "write", ["contents"], {}, { contents: "owner" }]) expect(githubGrantedPermissions(raw)).toBeUndefined();
   });
   it("says it in one plain sentence, and points at the installation's own GitHub page", () => {
     const gaps = githubPermissionGaps({ ...FULL, issues: "read", pull_requests: "read", checks: "read" })!;
     expect(githubReapproveNotice(gaps, "Organization")).toBe("GitHub needs new permissions so Rovara can open and update pull requests, comment on issues and report check results. A GitHub org owner approves them in GitHub.");
-    expect(githubReapproveNotice({ missing: ["Issues: write"], purposes: ["comment on issues"] }, "User")).toBe("GitHub needs new permissions so Rovara can comment on issues. The owner of the GitHub account approves them in GitHub.");
+    expect(githubReapproveNotice({ missing: ["Issues: Read and write"], purposes: ["comment on issues"] }, "User")).toBe("GitHub needs new permissions so Rovara can comment on issues. The owner of the GitHub account approves them in GitHub.");
     expect(githubInstallationSettingsUrl(101, "acme corp", "Organization")).toBe("https://github.com/organizations/acme%20corp/settings/installations/101");
     expect(githubInstallationSettingsUrl(7, "alice", "User")).toBe("https://github.com/settings/installations/7");
     expect(githubInstallationSettingsUrl(7, "alice", undefined)).toBe("https://github.com/settings/installations/7");

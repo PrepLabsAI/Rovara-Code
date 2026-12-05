@@ -18,20 +18,30 @@ const PERMISSION_WORDS: Readonly<Record<GithubAppPermissionName, { label: string
   checks: { label: "Checks", purpose: "report check results" },
 };
 
-/** An installation's granted permissions as GitHub reports them (permission name to level); the entries that are not one of the three levels are dropped. Undefined when nothing readable is left (every installation holds at least `metadata`, so an empty answer is one that did not read, never "no permissions"). */
+/**
+ * An installation's granted permissions as GitHub reports them (permission name to level). Undefined whenever the answer cannot be trusted to be complete: nothing readable (every
+ * installation holds at least `metadata`, so an empty answer is one that did not read, never "no permissions"), more entries than GitHub has permissions, or an entry for one of the
+ * App's own permissions that is not one of the three levels (a permission that is merely unread must never be taken as missing). Other entries that are not one of the three levels are dropped.
+ */
 export function githubGrantedPermissions(raw: unknown): Record<string, GithubPermissionLevel> | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > 100) return undefined;
   const granted: Record<string, GithubPermissionLevel> = {};
-  for (const [name, level] of Object.entries(raw as Record<string, unknown>).slice(0, 100)) {
+  for (const [name, level] of entries) {
     if (/^[a-z_]{1,64}$/u.test(name) && GITHUB_PERMISSION_LEVELS.includes(level as GithubPermissionLevel)) granted[name] = level as GithubPermissionLevel;
+    else if (Object.hasOwn(GITHUB_APP_PERMISSIONS, name)) return undefined;
   }
   return Object.keys(granted).length === 0 ? undefined : granted;
 }
 
+/** A level as GitHub's own approval page words it. */
+const LEVEL_WORDS: Readonly<Record<GithubPermissionLevel, string>> = { read: "Read-only", write: "Read and write", admin: "Admin" };
+
 const rank = (level: string | undefined): number => (level === undefined ? -1 : GITHUB_PERMISSION_LEVELS.indexOf(level as GithubPermissionLevel));
 
 export interface GithubPermissionGaps {
-  /** Each missing permission as "Pull requests: write", in the App's own order. */
+  /** Each missing permission as GitHub's approval page words it ("Pull requests: Read and write"), in the App's own order. */
   missing: string[];
   /** What Rovara could not do without them, one phrase each. */
   purposes: string[];
@@ -44,7 +54,7 @@ export function githubPermissionGaps(granted: Readonly<Record<string, string>> |
   for (const name of Object.keys(GITHUB_APP_PERMISSIONS) as GithubAppPermissionName[]) {
     const needed = GITHUB_APP_PERMISSIONS[name];
     if (rank(granted[name]) >= rank(needed)) continue;
-    gaps.missing.push(`${PERMISSION_WORDS[name].label}: ${needed}`);
+    gaps.missing.push(`${PERMISSION_WORDS[name].label}: ${LEVEL_WORDS[needed]}`);
     gaps.purposes.push(PERMISSION_WORDS[name].purpose);
   }
   return gaps;

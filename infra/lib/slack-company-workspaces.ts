@@ -27,6 +27,13 @@ export const COMPANY_PROJECT_REVISION_KEYS = ["ORG#org_????????????????????#PROJ
  */
 export const DIRECT_EVENT_CLAIM_KEYS = ["ORG#org_????????????????????#CHANNEL_CLAIM#slack/DIRECT_EVENT#*"] as const;
 
+/**
+ * The company's Slack install record, `ORG#<company>#SLACK_INSTALL` / `WORKSPACE` (slack-company-install.ts companyInstallKey). Every Lambda that builds the Slack company wiring
+ * (slack-company-wiring.ts) refreshes the install's recorded scopes from Slack's `x-oauth-scopes` header with one conditional UpdateItem on this row (recordObservedScopes), so each of
+ * those roles holds exactly that action on exactly this key (company id with its exact shape): no other action, no other row. The broker and the reconciler hold the whole table already.
+ */
+export const SLACK_INSTALL_RECORD_KEYS = ["ORG#org_????????????????????#SLACK_INSTALL"] as const;
+
 export interface SlackCompanyWorkspacesProps {
   readonly naming: AgentXNaming;
 }
@@ -68,6 +75,11 @@ export class SlackCompanyWorkspaces extends Construct {
       resources: [table.tableArn],
       conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...keys] }, Null: { "dynamodb:LeadingKeys": "false" } },
     });
+  }
+
+  /** The scopes refresh's one write for a role that builds the Slack company wiring: UpdateItem on the company's install record (SLACK_INSTALL_RECORD_KEYS), as a policy of its own named `<id>InstallScopes`. */
+  grantObservedScopes(table: { readonly tableArn: string }, id: string, role: iam.IRole): iam.CfnPolicy {
+    return this.grant(`${id}InstallScopes`, role, [this.stateWrites(table, "WriteObservedSlackScopes", ["dynamodb:UpdateItem"], SLACK_INSTALL_RECORD_KEYS)]);
   }
 
   /** One inline policy resource on the role (and, when given, only while `also` holds). A separate resource, not the role's default policy. */

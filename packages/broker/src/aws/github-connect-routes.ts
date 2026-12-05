@@ -28,6 +28,7 @@ import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { routeNotServed, agentXError, companyLog, ON_THE_WEBSITE_MESSAGE, OrgIdSchema, type GithubPermissionLevel } from "@agentx/contracts";
 import { githubConnectionsView } from "./github-connection-view.js";
+import { failureFields } from "./failure-fields.js";
 import { Membership, membershipKey } from "./company-check.js";
 import { githubUninstallUrl, projectsUsingInstallation } from "./github-lifecycle.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -175,7 +176,10 @@ async function snapshotPermissions(ctx: GithubConnectContext, installationId: nu
   try {
     const permissions = await ctx.wiring.github.installationPermissions?.(installationId);
     if (permissions !== undefined) await ctx.wiring.bindings.recordPermissions(installationId, permissions, accountLogin);
-  } catch { /* the snapshot is refreshed by the next claim or by GitHub's installation webhook */ }
+  } catch (error) {
+    // The snapshot is refreshed by the next claim, GitHub's installation webhook or the reconciler's daily refresh; the log names the error's class only (never a token or GitHub's words).
+    try { ctx.wiring.log({ event: "github.permissions_snapshot_failed", installationId, ...failureFields(error) }); } catch { /* the log never fails a claim */ }
+  }
 }
 
 /** Binds one checked installation, as the person. The answers after the GitHub check: connected (new or already this company's) or 409 taken. */

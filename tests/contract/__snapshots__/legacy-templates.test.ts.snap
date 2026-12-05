@@ -9586,6 +9586,15 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
               "Ref": "SessionsDeleterB48741EA",
             },
             "ENVIRONMENT_TAG": "production",
+            "GITHUB_APP_CREDENTIAL_REF": {
+              "Ref": "GitHubAppCredentialRef",
+            },
+            "GITHUB_APP_ID": {
+              "Ref": "GitHubAppId",
+            },
+            "GITHUB_APP_PRIVATE_KEY_SECRET_ARN": {
+              "Ref": "GitHubAppPrivateKeySecretArn",
+            },
             "PROVISIONER_ARN": {
               "Ref": "SessionsProvisioner9C44055B",
             },
@@ -10124,6 +10133,14 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
               "Resource": {
                 "Ref": "ChannelApiSlackAdapterSecret5DDDDC01",
               },
+            },
+            {
+              "Action": "secretsmanager:GetSecretValue",
+              "Effect": "Allow",
+              "Resource": {
+                "Ref": "GitHubAppPrivateKeySecretArn",
+              },
+              "Sid": "ReadGithubAppKeyForPermissionSnapshots",
             },
           ],
           "Version": "2012-10-17",
@@ -10942,6 +10959,43 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       },
       "Type": "AWS::IAM::Policy",
     },
+    "SlackCompanyModeChannelApiInstallScopesBFD17877": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "dynamodb:UpdateItem",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#SLACK_INSTALL",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "WriteObservedSlackScopes",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-channelapiinstallscopes",
+        "Roles": [
+          {
+            "Ref": "ChannelApiIngressServiceRole2BBC113A",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
     "SlackCompanyModeChannelApiMembers684C47C2": {
       "Properties": {
         "PolicyDocument": {
@@ -11052,6 +11106,43 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       },
       "Type": "AWS::IAM::Policy",
     },
+    "SlackCompanyModeDeveloperIdentityInstallScopes881335DB": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "dynamodb:UpdateItem",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#SLACK_INSTALL",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "WriteObservedSlackScopes",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-developeridentityinstallscopes",
+        "Roles": [
+          {
+            "Ref": "DeveloperSignInFunctionServiceRole47322E59",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
     "SlackCompanyModeDeveloperTaskNotifierF02DDC6F": {
       "Properties": {
         "PolicyDocument": {
@@ -11107,6 +11198,43 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
           "Version": "2012-10-17",
         },
         "PolicyName": "slack-company-workspaces-developertasknotifier",
+        "Roles": [
+          {
+            "Ref": "DeveloperTaskNotifierFunctionServiceRole7247721D",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
+    "SlackCompanyModeDeveloperTaskNotifierInstallScopes42ABB77D": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "dynamodb:UpdateItem",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#SLACK_INSTALL",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "WriteObservedSlackScopes",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-developertasknotifierinstallscopes",
         "Roles": [
           {
             "Ref": "DeveloperTaskNotifierFunctionServiceRole7247721D",
@@ -11337,6 +11465,43 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
           "Version": "2012-10-17",
         },
         "PolicyName": "slack-company-workspaces-slackingressdirectclaims",
+        "Roles": [
+          {
+            "Ref": "SlackIngressServiceRole8DA92EC7",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
+    "SlackCompanyModeSlackIngressInstallScopesA5FED2B9": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "dynamodb:UpdateItem",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#SLACK_INSTALL",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "WriteObservedSlackScopes",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-slackingressinstallscopes",
         "Roles": [
           {
             "Ref": "SlackIngressServiceRole8DA92EC7",

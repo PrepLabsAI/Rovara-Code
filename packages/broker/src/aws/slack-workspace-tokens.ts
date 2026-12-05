@@ -3,6 +3,7 @@ import { OrgIdSchema, SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from
 import { SlackWorkspaceRefused, slackWorkspaceTeam, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
 import { namedCompany } from "./company-layout.js";
 import { grantedScopesOf } from "./slack-install-identity.js";
+import { failureFields } from "./failure-fields.js";
 
 export interface SlackWorkspaceTokens {
   tokenForEvent(teamId: string): Promise<{ companyId: string; token: string } | undefined>;
@@ -29,6 +30,8 @@ export interface SlackTokenDependencies {
   now?: () => number;
   /** Writes the scopes Slack's header reported to the install's record (slack-company-install.ts recordObservedScopes); true when it wrote. A throw is a failure to try again after the interval. */
   onScopes?: (workspace: { companyId: string; teamId: string }, scopes: readonly string[]) => Promise<boolean>;
+  /** Where a refused or failed scopes write is told (structured: event, company, team, error name; never a token or the scopes header). A failure of the log itself is ignored. */
+  log?: (entry: Record<string, unknown>) => void;
 }
 /** At most one write of observed scopes per install in this time. */
 export const SCOPES_WRITE_INTERVAL_MS = 600_000;
@@ -90,7 +93,11 @@ export function createSlackWorkspaceTokens(deps: SlackTokenDependencies): SlackW
       const tried = lastTried.get(key);
       if (lastWritten.get(key) === joined || (tried !== undefined && now() - tried < SCOPES_WRITE_INTERVAL_MS)) return;
       lastTried.set(key, now());
-      deps.onScopes(who, scopes).then((wrote) => { if (wrote) lastWritten.set(key, joined); }, () => undefined);
+      const told = (error: unknown): void => {
+        try { deps.log?.({ event: "slack.scopes_refresh_failed", companyId: who.companyId, teamId: who.teamId, ...failureFields(error) }); } catch { /* the log never breaks the call */ }
+      };
+      // Not awaited: the Slack call this rides on never waits for, or fails with, the write. A rejection (or a throw before the promise) is logged and the write is tried again after the interval.
+      try { deps.onScopes(who, scopes).then((wrote) => { if (wrote) lastWritten.set(key, joined); }, told); } catch (error) { told(error); }
     },
     tokenForEvent: (team) => load(team),
     async tokenForCompany(company, team) {

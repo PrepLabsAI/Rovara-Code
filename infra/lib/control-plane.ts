@@ -1006,6 +1006,11 @@ export class ControlPlaneStack extends Stack {
       // Direct messages to Rovara (slack-direct-front.ts): each event is claimed once (a conditional PutItem) and the claim is given back (DeleteItem) when the broker did not take the message.
       // The one State write this Lambda has (#126 otherwise holds: notices and codes are written by the broker); without it every direct message was a silent 500.
       slackCompany.grant("SlackIngressDirectClaims", slackIngress.role!, [slackCompany.stateWrites(state, "WriteDirectMessageEventClaims", ["dynamodb:PutItem", "dynamodb:DeleteItem"], DIRECT_EVENT_CLAIM_KEYS)]);
+      // Slack's `x-oauth-scopes` header on a Slack call keeps the install's recorded scopes current (slack-workspace-tokens.ts observeScopes -> recordObservedScopes: one conditional UpdateItem on
+      // the company's install record, fire and forget). Every Lambda that builds the Slack company wiring runs it, so each role holds that UpdateItem on that one key (the broker and the reconciler
+      // hold the whole table): the Slack Lambda and the channel API here, the notifier and the sign-in function below. Without it the write is refused (and logged) and the "missing permissions" line goes stale.
+      slackCompany.grantObservedScopes(state, "SlackIngress", slackIngress.role!);
+      slackCompany.grantObservedScopes(state, "ChannelApi", channelAdapters.ingress.role!);
       // L2-2 PR 18c: the Slack Lambda's company factory needs the environment's name (the token path) and the install's team (whose token may be the install's, #1649); "" while off.
       slackIngress.addEnvironment("AGENTX_ENV", naming.env ?? "production");
       slackIngress.addEnvironment("SLACK_TEAM_ID", signInParameters.slackTeamId.valueAsString);
@@ -1111,7 +1116,9 @@ export class ControlPlaneStack extends Stack {
         slackCompany.grant("DeveloperTaskNotifier", notifier.function.role!, [slackCompany.tokenRead(),
           slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", [...SLACK_BINDING_READ_KEYS, "ORG#org_????????????????????#WORKSPACE#*"])]);
         notifier.function.addEnvironment("AGENTX_ENV", naming.env ?? "production");
+        slackCompany.grantObservedScopes(state, "DeveloperTaskNotifier", notifier.function.role!);
         // DeveloperIdentity already reads the token family (Add to Slack); its directory needs the team's binding (GetItem) and the company's workspace view (Query, for OIDC email->Slack linking).
+        slackCompany.grantObservedScopes(state, "DeveloperIdentity", developerSignIn.function.role!);
         slackCompany.grant("DeveloperIdentity", developerSignIn.function.role!, [
           slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", SLACK_BINDING_READ_KEYS),
           new iam.PolicyStatement({
@@ -1293,6 +1300,12 @@ export class ControlPlaneStack extends Stack {
     // Issue 173: the backstop for idle Slack tasks nobody waits on. #1131: every deployment.
     sessions.connectUnwaitedTaskBackstop(slackThreads, slackSecret, callbackSigningKeySecretName);
     channelAdapters.connectSlackPoster(sessions.reconciler, signInParameters.slackTeamId.valueAsString);
+    // The daily refresh of each GitHub installation's granted-permissions snapshot (github-permissions-sweep.ts, the company's "missing permissions" line reads it): the reconciler asks GitHub, with the
+    // App's own key, for each installation without a recent snapshot. It reads the App's private-key secret as the broker does (this one secret, read only); the State table it already reads and writes.
+    sessions.reconciler.addEnvironment("GITHUB_APP_CREDENTIAL_REF", githubAppCredentialRef.valueAsString);
+    sessions.reconciler.addEnvironment("GITHUB_APP_ID", githubAppId.valueAsString);
+    sessions.reconciler.addEnvironment("GITHUB_APP_PRIVATE_KEY_SECRET_ARN", githubAppPrivateKeySecretArn.valueAsString);
+    sessions.reconciler.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadGithubAppKeyForPermissionSnapshots", actions: ["secretsmanager:GetSecretValue"], resources: [githubAppPrivateKeySecretArn.valueAsString] }));
     if (slackCompany !== undefined) {
       // The reconciler already reads and writes the State table; it needs only the company's token for its thread notes.
       slackCompany.grant("SessionReconciler", sessions.reconciler.role!, [slackCompany.tokenRead()]);

@@ -160,18 +160,20 @@ describe("the Slack Lambda's role covers every State-table operation of the dire
     for (const template of [named, legacy]) {
       const statements = ingressStatements(template);
       const writing = statements.filter(({ statement }) => writes.some((write) => [statement.Action].flat().some((pattern) => glob(pattern, "iu").test(write))));
-      expect(writing.map(({ policy }) => policy)).toEqual(["SlackCompanyModeSlackIngressDirectClaims"]);
-      const statement = writing[0]!.statement;
+      // The other write is the header-driven scopes refresh's one UpdateItem on the install record (slack-scopes-refresh-iam.test.ts pins it); the claim grant is this one's own.
+      expect(writing.map(({ policy }) => policy)).toEqual(["SlackCompanyModeSlackIngressDirectClaims", "SlackCompanyModeSlackIngressInstallScopes"]);
+      const claims = writing.filter(({ policy }) => policy === "SlackCompanyModeSlackIngressDirectClaims");
+      const statement = claims[0]!.statement;
       expect(statement.Action).toEqual(["dynamodb:PutItem", "dynamodb:DeleteItem"]);
       expect(statement.Condition).toStrictEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#CHANNEL_CLAIM#slack/DIRECT_EVENT#*"] }, Null: { "dynamodb:LeadingKeys": "false" } });
       // What the pattern lets in: this company-id shape's direct event claims, and no other claim family, row or partition.
-      expect(allows(writing, "dynamodb:PutItem", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123")).toBe(true);
-      expect(allows(writing, "dynamodb:DeleteItem", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123")).toBe(true);
-      expect(allows(writing, "dynamodb:UpdateItem", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123")).toBe(false);
+      expect(allows(claims, "dynamodb:PutItem", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123")).toBe(true);
+      expect(allows(claims, "dynamodb:DeleteItem", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123")).toBe(true);
+      expect(allows(claims, "dynamodb:UpdateItem", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123")).toBe(false);
       for (const key of ["ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/LINK_NOTICE#T0AAAAAAA/U0SHARED00", "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_CLAIM#slack/OUTSIDER_NOTICE#T0AAAAAAA/C0/1.2",
         "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_LINK#slack/T0AAAAAAA", "ORG#org_short#CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123", "CHANNEL_CLAIM#slack/DIRECT_EVENT#Ev0123", "SLACK_TEAM#T0AAAAAAA", "TASK_ENGINE#t1"]) {
-        expect(allows(writing, "dynamodb:PutItem", key), key).toBe(false);
-        expect(allows(writing, "dynamodb:DeleteItem", key), key).toBe(false);
+        expect(allows(claims, "dynamodb:PutItem", key), key).toBe(false);
+        expect(allows(claims, "dynamodb:DeleteItem", key), key).toBe(false);
       }
     }
   });

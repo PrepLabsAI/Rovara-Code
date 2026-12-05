@@ -1,6 +1,6 @@
 // The company's three connected-app status reads (Slack, Linear, GitHub) as a client reads them (Code API 1.30). Each says whenever the connected app is missing a permission Rovara needs:
 //   - `reapprove`: one plain sentence, fixed words (nothing in it comes from the app or a person);
-//   - `missing`: the permissions it lacks, as a person reads them ("Pull requests: write");
+//   - `missing`: the permissions it lacks, as a person reads them ("Pull requests: Read and write");
 //   - `reapproveUrl`: where the permissions are approved. GitHub always gives it with `reapprove` (the installation's own GitHub settings page); Slack and Linear are fixed again from Rovara
 //     (add Rovara to Slack again, reconnect Linear) and give none.
 // Only a company owner or admin, who can fix a connection, is told (Slack tells every member, as before). GitHub's installation ids, and the records of an installation bound by the install's
@@ -58,7 +58,7 @@ export const COMPANY_LINEAR_EXAMPLE: CompanyLinearRead = {
 };
 const GITHUB_EXAMPLE_GAP = {
   reapprove: "GitHub needs new permissions so Rovara can open and update pull requests. A GitHub org owner approves them in GitHub.",
-  missing: ["Pull requests: write"], reapproveUrl: "https://github.com/organizations/example/settings/installations/101",
+  missing: ["Pull requests: Read and write"], reapproveUrl: "https://github.com/organizations/example/settings/installations/101",
 };
 export const COMPANY_GITHUB_EXAMPLE: CompanyGithubRead = {
   ...GITHUB_EXAMPLE_GAP,

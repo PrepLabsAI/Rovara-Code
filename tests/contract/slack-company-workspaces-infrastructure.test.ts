@@ -173,6 +173,8 @@ describe("Slack company mode (18a; #1614: always on)", () => {
         if (statement.Effect !== "Allow" || !(JSON.stringify(statement.Resource).includes(stateId) || [statement.Resource].flat().includes("*"))) continue;
         checked += 1;
         const granted = writes.filter((write) => [statement.Action].flat().some((pattern) => glob(pattern).test(write)));
+        // The header-driven scopes refresh: one UpdateItem on the install record's key shape (the exact statement is pinned in slack-scopes-refresh-iam.test.ts).
+        if (id.startsWith("SlackCompanyModeSlackIngressInstallScopes")) { expect(granted, id).toEqual(["dynamodb:UpdateItem"]); continue; }
         if (!id.startsWith("SlackCompanyModeSlackIngressDirectClaims")) { expect(granted, id).toEqual([]); continue; }
         // Slack direct messages (slack-direct-front.ts): the once-only claim of each event and its release; the exact statement is pinned in slack-direct-ingress-iam.test.ts.
         expect(granted, id).toEqual(["dynamodb:PutItem", "dynamodb:DeleteItem"]);

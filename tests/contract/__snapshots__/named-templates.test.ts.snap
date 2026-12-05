@@ -10822,6 +10822,15 @@ exports[`named environment templates > agentx-staging-control-plane is unchanged
               "Ref": "SessionsDeleterB48741EA",
             },
             "ENVIRONMENT_TAG": "staging",
+            "GITHUB_APP_CREDENTIAL_REF": {
+              "Ref": "GitHubAppCredentialRef",
+            },
+            "GITHUB_APP_ID": {
+              "Ref": "GitHubAppId",
+            },
+            "GITHUB_APP_PRIVATE_KEY_SECRET_ARN": {
+              "Ref": "GitHubAppPrivateKeySecretArn",
+            },
             "INDEX_EXPIRY": "ttl",
             "PROVISIONER_ARN": {
               "Ref": "SessionsProvisioner9C44055B",
@@ -11365,6 +11374,14 @@ exports[`named environment templates > agentx-staging-control-plane is unchanged
               "Resource": {
                 "Ref": "ChannelApiSlackAdapterSecret5DDDDC01",
               },
+            },
+            {
+              "Action": "secretsmanager:GetSecretValue",
+              "Effect": "Allow",
+              "Resource": {
+                "Ref": "GitHubAppPrivateKeySecretArn",
+              },
+              "Sid": "ReadGithubAppKeyForPermissionSnapshots",
             },
           ],
           "Version": "2012-10-17",

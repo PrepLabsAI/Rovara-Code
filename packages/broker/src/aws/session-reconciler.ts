@@ -22,6 +22,7 @@ import { failActiveOperation } from "./outbox-failure.js";
 import { markSessionLost } from "./session-lost.js";
 import { SessionManager, workspaceBinding } from "./sessions.js";
 import { expireIndexDays, indexSweepWanted } from "./index-expiry.js";
+import { githubPermissionsSweepFromEnvironment, withGithubPermissionsSweep } from "./github-permissions-sweep-wiring.js";
 import { sweepStuckSetups } from "./stuck-setup.js";
 import { callbackSigningKeyWired, loadCallbackSigningKey } from "./callback-signing-key.js";
 import { stuckCancelRetrier, sweepStuckCancels, type StuckCancelCandidate, type StuckCancelCompute, type StuckCancelSweepResult, type StuckCancelWorker } from "./stuck-cancels.js";
@@ -566,7 +567,7 @@ const backstop = unwaitedTaskBackstopConfiguration(process.env);
 if (backstop.state === "partial") console.log(JSON.stringify({ component: "session-reconciler", event: "reconciler.unwaited_task_backstop_partial", missing: backstop.missing.join(",") }));
 
 export function createAwsReconcilerHandler(workspaces?: SlackCallerWorkspaces) {
-return createReconcilerHandler({
+return withGithubPermissionsSweep(createReconcilerHandler({
   sessions: new SessionManager({
     documentClient,
     tableName,
@@ -669,7 +670,7 @@ return createReconcilerHandler({
       ...metrics,
     }));
   },
-});
+}), githubPermissionsSweepFromEnvironment(process.env, documentClient, tableName));
 }
 /** L2-2 PR 18d: the sweeps' notes post with each thread's company's token (slack-company-wiring.ts); with no wiring, none is posted (#1650). */
 export function reconcilerFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createAwsReconcilerHandler> {

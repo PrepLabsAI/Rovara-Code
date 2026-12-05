@@ -109,3 +109,41 @@ describe("the token reader's throttle", () => {
     expect(onScopes).not.toHaveBeenCalled();
   });
 });
+
+describe("a refused or failed scopes write", () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  function logged(onScopes: (workspace: { companyId: string; teamId: string }, scopes: readonly string[]) => Promise<boolean>, log?: (entry: Record<string, unknown>) => void) {
+    const entries: Array<Record<string, unknown>> = [];
+    const tokens = createSlackWorkspaceTokens({ environment: "test", bindings: { requireCompany: async () => A }, readSecret: async () => JSON.stringify({ botToken: slackTokens("a").bot }),
+      onScopes, log: log ?? ((entry) => entries.push(entry)) });
+    return { tokens, entries };
+  }
+
+  it("is logged once, structured, by the error's name and the AWS error's name, and never with the token or the header's scopes", async () => {
+    const h = logged(async () => { throw Object.assign(new Error("the update failed: AccessDeniedException"), { name: "DocumentStoreError", code: "unavailable" }); });
+    const token = (await h.tokens.tokenForCompany(A, TEAM))!;
+    h.tokens.observeScopes!(token, "chat:write,commands");
+    await flush();
+    expect(h.entries).toStrictEqual([{ event: "slack.scopes_refresh_failed", companyId: A, teamId: TEAM, errorName: "DocumentStoreError", errorCode: "unavailable", awsError: "AccessDeniedException" }]);
+    expect(JSON.stringify(h.entries)).not.toContain(token);
+    expect(JSON.stringify(h.entries)).not.toContain("chat:write");
+  });
+  it("never breaks or waits for the Slack call it rides on: a write that never settles, a synchronous throw and a throwing log are all invisible to the caller", async () => {
+    const never = logged(() => new Promise<boolean>(() => undefined));
+    const token = (await never.tokens.tokenForCompany(A, TEAM))!;
+    expect(never.tokens.observeScopes!(token, "chat:write")).toBeUndefined();
+    const sync = logged(() => { throw new Error("thrown before a promise"); });
+    const syncToken = (await sync.tokens.tokenForCompany(A, TEAM))!;
+    expect(() => sync.tokens.observeScopes!(syncToken, "chat:write")).not.toThrow();
+    expect(sync.entries).toHaveLength(1);
+    const loud = logged(async () => { throw new Error("denied"); }, () => { throw new Error("log broke"); });
+    const loudToken = (await loud.tokens.tokenForCompany(A, TEAM))!;
+    expect(() => loud.tokens.observeScopes!(loudToken, "chat:write")).not.toThrow();
+    await flush();
+    // The same through the transport: the answer of the Slack call is the one Slack gave.
+    setSlackScopesObserver((heardToken, header) => loud.tokens.observeScopes!(heardToken, header));
+    const response = await slackWebFetch("auth.test", loudToken, {}, answer("chat:write,users:read"));
+    expect(await response.json()).toMatchObject({ ok: true });
+  });
+});
+

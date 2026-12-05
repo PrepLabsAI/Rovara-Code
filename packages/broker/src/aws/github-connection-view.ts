@@ -2,7 +2,7 @@
 //
 //   - Every member sees each installation's account name, status, type, when it was connected and who connected it (a person's name only while still in the company).
 //   - Only a company owner or admin (who can fix a connection) is also given the installation's id, the operator records (an installation bound by the install's operator), and, for an
-//     active installation whose recorded permissions lack some that Rovara needs now, `reapprove` (one plain sentence), `missing` (each as "Pull requests: write") and `reapproveUrl`
+//     active installation whose recorded permissions lack some that Rovara needs now, `reapprove` (one plain sentence), `missing` (each as "Pull requests: Read and write") and `reapproveUrl`
 //     (GitHub's settings page for that installation, where its owner approves them). The same three also stand at the top for the first installation that needs them.
 //   - The permissions are the stored snapshot (GithubInstallationBindings.recordPermissions): this read makes no GitHub call. An installation with no snapshot says nothing.
 import { githubInstallationSettingsUrl, githubPermissionGaps, githubReapproveNotice, type GithubPermissionLevel } from "@agentx/contracts";

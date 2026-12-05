@@ -399,11 +399,12 @@ export class GithubInstallationBindings {
   }
 
   /**
-   * The installation's granted permissions, as GitHub just said them (the App's installation read at a claim, or a signed `installation` webhook's own payload): kept on the binding,
-   * with the time, for the company's connection read. The binding (whichever company holds it) is found by the installation id alone; when the caller names the account it must be the
-   * binding's. Only a newer answer replaces an older one. An unbound installation writes nothing.
+   * The installation's granted permissions, as GitHub just said them (the App's installation read at a claim or in the daily refresh, or a signed `installation` webhook's own payload): kept on the
+   * binding, with the time, for the company's connection read. The binding (whichever company holds it) is found by the installation id alone; when the caller names the account it must be the
+   * binding's. Only a newer answer replaces an older one. An unbound installation writes nothing. `accountType`, when the caller has just read it from GitHub, fills in a binding that was written
+   * before its type was kept (the settings address GitHub's owner approves at depends on it); a type already kept is never changed.
    */
-  async recordPermissions(installationId: number, permissions: Readonly<Record<string, GithubPermissionLevel>>, accountLogin?: string): Promise<PermissionsOutcome> {
+  async recordPermissions(installationId: number, permissions: Readonly<Record<string, GithubPermissionLevel>>, accountLogin?: string, accountType?: "User" | "Organization"): Promise<PermissionsOutcome> {
     return this.run(async (send) => {
       installationIdSchema.parse(installationId); permissionsSchema.parse(permissions);
       if (accountLogin !== undefined) bindingText.parse(accountLogin);
@@ -411,10 +412,12 @@ export class GithubInstallationBindings {
       if (row === undefined) return { outcome: "unbound" };
       if (accountLogin !== undefined && accountLogin.toLowerCase() !== row.accountLogin.toLowerCase()) return { outcome: "unchanged" };
       const at = new Date(this.clock()).toISOString();
+      const fillType = accountType !== undefined && row.accountType === undefined;
       try {
-        await send(new UpdateCommand({ TableName: this.tableName, Key: bindingKey(installationId), UpdateExpression: "SET #permissions = :permissions, permissionsAt = :at",
+        await send(new UpdateCommand({ TableName: this.tableName, Key: bindingKey(installationId), UpdateExpression: `SET #permissions = :permissions, permissionsAt = :at${fillType ? ", accountType = :type" : ""}`,
           ConditionExpression: "companyId = :company AND boundAt = :boundAt AND (attribute_not_exists(permissionsAt) OR permissionsAt <= :at)",
-          ExpressionAttributeNames: { "#permissions": "permissions" }, ExpressionAttributeValues: { ":permissions": permissions, ":at": at, ":company": row.companyId, ":boundAt": row.boundAt } }));
+          ExpressionAttributeNames: { "#permissions": "permissions" },
+          ExpressionAttributeValues: { ":permissions": permissions, ":at": at, ":company": row.companyId, ":boundAt": row.boundAt, ...(fillType ? { ":type": accountType } : {}) } }));
         return { outcome: "recorded", companyId: row.companyId };
       } catch (error) {
         if (isConditional(error)) return { outcome: "unchanged" };

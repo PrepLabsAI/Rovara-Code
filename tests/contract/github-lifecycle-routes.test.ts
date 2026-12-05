@@ -315,7 +315,7 @@ describe("missing permissions", () => {
       h.as(id);
       const body = (await h.read()).body;
       const expected = { reapprove: "GitHub needs new permissions so Rovara can open and update pull requests and report check results. A GitHub org owner approves them in GitHub.",
-        missing: ["Pull requests: write", "Checks: write"], reapproveUrl: "https://github.com/organizations/acme/settings/installations/101" };
+        missing: ["Pull requests: Read and write", "Checks: Read and write"], reapproveUrl: "https://github.com/organizations/acme/settings/installations/101" };
       expect(body).toMatchObject(expected);
       expect(rows(body)).toEqual([expect.objectContaining({ installationId: 101, accountLogin: "acme", status: "active", ...expected })]);
     }
@@ -324,7 +324,7 @@ describe("missing permissions", () => {
     const h = await world(); h.as(OTHER);
     await h.bindings.recordPermissions(202, { ...FULL, issues: "read" });
     expect((await h.read()).body).toMatchObject({ reapprove: "GitHub needs new permissions so Rovara can comment on issues. The owner of the GitHub account approves them in GitHub.",
-      missing: ["Issues: write"], reapproveUrl: "https://github.com/settings/installations/202" });
+      missing: ["Issues: Read and write"], reapproveUrl: "https://github.com/settings/installations/202" });
   });
   it("a plain member sees the account name and status only: no installation id, no permission fields, no operator record", async () => {
     const h = await world();
@@ -348,7 +348,7 @@ describe("missing permissions", () => {
     await h.bindings.recordPermissions(101, { ...FULL, contents: "admin", metadata: "write" });
     expect((await h.read()).body).not.toHaveProperty("missing");
     await h.bindings.recordPermissions(101, { metadata: "read" });
-    expect((await h.read()).body).toMatchObject({ missing: ["Contents: write", "Pull requests: write", "Issues: write", "Checks: write"] });
+    expect((await h.read()).body).toMatchObject({ missing: ["Contents: Read and write", "Pull requests: Read and write", "Issues: Read and write", "Checks: Read and write"] });
     await h.bindings.markLifecycle(101, "suspend", D1);
     const body = (await h.read()).body;
     expect(body).not.toHaveProperty("reapprove"); expect(rows(body)[0]).not.toHaveProperty("missing");
@@ -382,12 +382,12 @@ describe("missing permissions", () => {
       const send = webhook(h.db, h.bindings);
       await h.bindings.recordPermissions(101, LACKING);
       h.as(OWNER);
-      expect((await h.read()).body).toMatchObject({ missing: ["Pull requests: write", "Checks: write"] });
+      expect((await h.read()).body).toMatchObject({ missing: ["Pull requests: Read and write", "Checks: Read and write"] });
       expect((await send(accepted(FULL), { delivery: D1 })).statusCode).toBe(200);
       expect(binding(h.db, 101)).toMatchObject({ permissions: FULL });
       expect((await h.read()).body).not.toHaveProperty("reapprove");
       expect((await send({ ...accepted(LACKING), action: "created" }, { delivery: D2 })).statusCode).toBe(200);
-      expect((await h.read()).body).toMatchObject({ missing: ["Pull requests: write", "Checks: write"] });
+      expect((await h.read()).body).toMatchObject({ missing: ["Pull requests: Read and write", "Checks: Read and write"] });
     });
     it("an unsigned event, another account's name, an installation nobody holds and a payload with no readable permissions change nothing", async () => {
       const h = await world();
