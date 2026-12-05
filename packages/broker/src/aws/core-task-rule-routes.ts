@@ -222,11 +222,11 @@ async function documentRoute(rest: string, deps: DeveloperTaskRouteDependencies,
   }
   if (rest === "comments" || rest.startsWith("comments/")) {
     // A read of the comments asks the one rule (the old People page rule is its seam). A POST (a comment, or `comments/{id}/resolve`) is judged by the comment action's own rule inside `createCorePlanComment` and
-    // `resolveCorePlanComment`: only the owner and the task's People members. The one read rule is asked only to tell a person who reads the task (a stored share, a Slack channel) from one who does not, so that the first hears
-    // "you can read this task but not comment on it" and nothing is written for either.
-    const canRead = async () => (await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) }).then(() => true, () => false));
+    // `resolveCorePlanComment`: the People list's (which gives the Slack channel share its commenter role), and a person the task is shared with by the stored share ("Can view") comments too (owner decision 254zzz558),
+    // asked of the one read rule only after the People rule said "no such task", and only the stored share's decision counts. Those two comment as notes and cannot resolve.
+    const sharedWith = async () => (await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) }).catch(() => undefined))?.mode === "shared";
     if (request.method === "POST") {
-      return json(rest === "comments" ? await createCorePlanComment(deps, caller, task, bodyOf(request), canRead) : await resolveCorePlanComment(deps, caller, task, rest.slice("comments/".length, -"/resolve".length), bodyOf(request), canRead));
+      return json(rest === "comments" ? await createCorePlanComment(deps, caller, task, bodyOf(request), sharedWith) : await resolveCorePlanComment(deps, caller, task, rest.slice("comments/".length, -"/resolve".length), bodyOf(request), sharedWith));
     }
     return json(await listCorePlanComments(deps, await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) }), url));
   }

@@ -16,7 +16,11 @@ type CommentDependencies = Pick<DeveloperTaskRouteDependencies, "documentClient"
 type TableDependencies = Pick<DeveloperTaskRouteDependencies, "documentClient" | "tableName">;
 
 /** Who is acting on the page: their access to the task, and the signed-in caller it was resolved for. */
-export interface PageActor extends TaskAccess { caller: DeveloperCaller }
+export interface PageActor extends TaskAccess {
+  caller: DeveloperCaller;
+  /** Hosted doc comments: the person is not the owner or a People member; they comment only because the task is shared with them (the stored share, the Slack channel share, owner decision 254zzz558). Their comments are notes. */
+  sharedOnly?: true;
+}
 
 /** Why the page refused a comment, a reply, an edit or a suggestion; the API answers each with its sentence. */
 export type PageRefusalReason =
@@ -359,13 +363,14 @@ async function commentPlace(
     const parent = await getComment(deps, task.taskId, input.parentId);
     if (parent === undefined || parent.author.kind !== "person" || parent.parentId !== undefined || parent.deletedAt !== undefined) throw pageRefusal("not_here");
     if ((parent.replyCount ?? 0) >= COMMENT_THREAD_REPLIES_MAX) throw pageRefusal("thread_full");
-    return { place: { document: parent.document, version: parent.version, target: parent.target }, kind: parent.kind ?? "review", parent };
+    return { place: { document: parent.document, version: parent.version, target: parent.target }, kind: actor.sharedOnly === true ? "note" : parent.kind ?? "review", parent };
   }
   const current = currentStepDocument(task.workflow) === input.document && latestVersion(task.workflow, input.document) === input.version;
   if (!current && input.notes !== true) throw pageRefusal("not_here");
   const loaded = await loadDocumentVersion(deps, task, input.document, input.version);
   if (loaded === undefined || !targetExists(loaded, input.target, task)) throw pageRefusal("not_here");
-  const waiting = current && task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
+  // Only the owner's and the People members' comments can be reviews: a shared reader's is always a note, even on the current version while the review waits.
+  const waiting = current && actor.sharedOnly !== true && task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
   return { place: { document: input.document, version: input.version, target: input.target }, kind: waiting ? "review" : "note", parent: undefined };
 }
 
@@ -393,7 +398,7 @@ export async function resolveTaskComment(
   deps: CommentDependencies, actor: PageActor, input: { commentId: string; resolved: boolean },
 ): Promise<TaskComment> {
   const { task, caller } = actor;
-  if (!can(actor.role, "comment")) throw pageRefusal("not_allowed");
+  if (!can(actor.role, "comment") || actor.sharedOnly === true) throw pageRefusal("not_allowed");
   if (!taskOpen(task)) throw pageRefusal("closed");
   const comment = await getComment(deps, task.taskId, input.commentId);
   if (comment === undefined || comment.author.kind !== "person" || comment.deletedAt !== undefined) throw pageRefusal("not_here");

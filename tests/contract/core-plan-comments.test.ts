@@ -44,9 +44,8 @@ describe("plan comment parity on core", () => {
     expect(JSON.parse((await call("GET")).body)).toMatchObject({ comments: [{ text: "Above" }, { text: "Agreed" }] });
   });
 
-  // Owner decision 254zzz558 let a person the task is shared with ("Can view") comment. Hosted doc comments (owner decision 2, 2026-12-04) narrow that: only the owner and the task's People members post and resolve, "the same rule
-  // as approvals". A reader the task is shared with still READS the comments, is told they cannot comment, and nothing is written for them; every other refusal is the People rule's own.
-  it("a person the task is shared with (the stored share) reads the comments but may not post: they are told so and nothing is written; a person with no share, a lapsed member and an unknown role read no such task", async () => {
+  // Owner decision 254zzz558 (a WRITE permission): a person the task is shared with by the stored share ("Can view") can comment, as the Slack channel share does. Judged by the one read rule's decision for this person, never by the share row alone.
+  it("a person the task is shared with (the stored share, still a project member, a role the code knows) comments; a person with no share, a lapsed member and an unknown role are refused as before, and nothing is written for them", async () => {
     const SHARED = "9".repeat(64);
     const principalOf = (developerId: string) => ({ companyId: COMPANY as never, personId: developerId, displayName: "Reader", roles: ["member" as const], provider: HOSTED_IDENTITY_PROVIDER });
     const attempt = async (developerId: string, options: { role?: string; projectMember?: boolean } = {}) => {
@@ -65,9 +64,9 @@ describe("plan comment parity on core", () => {
       return { h, call, posted, written: h.rows() !== before };
     };
     const shared = await attempt(SHARED, { role: "viewer" });
-    expect([shared.posted.statusCode, (JSON.parse(shared.posted.body) as { error: { code: string } }).error.code]).toEqual([404, "FORBIDDEN"]);
-    expect(shared.written, "a reader's comment is not written").toBe(false);
-    expect(JSON.parse((await shared.call("GET")).body)).toEqual({ comments: [] });
+    expect(shared.posted.statusCode).toBe(200);
+    expect(JSON.parse(shared.posted.body)).toMatchObject({ comment: { text: "Looks right to me.", author: { developerId: SHARED } } });
+    expect(JSON.parse((await shared.call("GET")).body)).toMatchObject({ comments: [{ text: "Looks right to me." }] });
     // No share, a member who lapsed from the project, a role the code does not know: the refusal the People rule always gave, and no row.
     for (const [name, outcome] of [["no share", await attempt(SHARED)], ["lapsed member", await attempt(SHARED, { role: "viewer", projectMember: false })], ["unknown role", await attempt(SHARED, { role: "editor" })]] as const) {
       expect([outcome.posted.statusCode, (JSON.parse(outcome.posted.body) as { error: { code: string } }).error.code], name).toEqual([404, "TASK_NOT_FOUND"]);
@@ -308,10 +307,10 @@ const PEOPLE_ROW = (taskId: string) => ({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE",
 interface HostedComment { commentId: string; text: string; version: number; kind?: string; resolved: boolean }
 interface HostedBody { comment: HostedComment; comments: HostedComment[]; error?: { code?: string; message?: string } }
 function hostedCalls(h: ReturnType<typeof corePage>, person: Person = PRIYA) {
-  // The live proof of a listed person (the People rule asks it for each one on the task's list): present and eligible.
+  // The live proof of a listed person (the People rule asks it for each one on the task's list): eligible, and in the task's channel only for the two listed (a person outside it is no implicit Slack-channel commenter).
   const checkTaskPerson = async (_task: unknown, developerId: string) => {
     const slackUserId = `U0${developerId.slice(0, 8).toUpperCase()}`;
-    return { subject: { developerId, slackUserId }, identity: { developerId, slackUserId, name: `Person ${developerId.slice(0, 4)}`, method: "slack", issuer: "https://slack.com", subject: developerId }, eligible: true, channelMember: true };
+    return { subject: { developerId, slackUserId }, identity: { developerId, slackUserId, name: `Person ${developerId.slice(0, 4)}`, method: "slack", issuer: "https://slack.com", subject: developerId }, eligible: true, channelMember: developerId === PRIYA.developerId || developerId === SAM.developerId };
   };
   const routes = createCoreTaskRuleRoutes(() => ({ ...h.deps, taskReaderPerson: async () => ({ name: "Reader", projectMember: true }), checkTaskPerson: checkTaskPerson as never }));
   const call = async (method: string, tail: string, body?: unknown) => {
@@ -327,27 +326,34 @@ function hostedCalls(h: ReturnType<typeof corePage>, person: Person = PRIYA) {
 }
 
 describe("hosted doc comments: who may post and resolve", () => {
-  it("the owner and a People member post and resolve; a person who only reads (a stored share) is told so and nothing is written; a stranger reads no such task", async () => {
+  it("the owner and a People member post and resolve as reviews; a person the task is shared with (the stored share, 254zzz558) still posts, as a note, and cannot resolve; a stranger reads no such task", async () => {
     const h = corePage();
     h.db.set(PEOPLE_ROW(h.taskId));
     h.db.set({ pk: `DEVTASK#${h.taskId}`, sk: `READER#${OMAR.developerId}`, role: "viewer" });
     const owner = hostedCalls(h, PRIYA), member = hostedCalls(h, SAM), reader = hostedCalls(h, OMAR), stranger = hostedCalls(h, { developerId: "9".repeat(64), name: "Stranger" });
     const first = await owner.post("Owner: put it above");
     expect(first).toMatchObject({ status: 200, body: { comment: { text: "Owner: put it above", version: 1, kind: "review", resolved: false, anchor: "claim:2.1" } } });
+    h.advance(1_000);
     const second = await member.post("Member: agreed");
-    expect(second.status).toBe(200);
+    expect(second).toMatchObject({ status: 200, body: { comment: { kind: "review" } } });
+    // The shared reader's comment is stored and listed, as a note, even on the current version while the review waits.
+    h.advance(1_000);
+    const noted = await reader.post("Reader: looks right to me");
+    expect(noted).toMatchObject({ status: 200, body: { comment: { text: "Reader: looks right to me", version: 1, kind: "note" } } });
+    expect((await owner.list()).body.comments.map((c) => [c.text, c.kind])).toEqual([["Owner: put it above", "review"], ["Member: agreed", "review"], ["Reader: looks right to me", "note"]]);
     const before = h.rows();
-    for (const [who, outcome] of [["reader", await reader.post("A reader's comment")], ["stranger", await stranger.post("A stranger's comment")]] as const) {
-      expect(outcome.status, who).toBeGreaterThanOrEqual(400);
-    }
-    expect(JSON.stringify((await reader.post("again")).body)).toContain("You can read this task but not comment on it.");
-    expect(h.rows(), "nothing written for a reader or a stranger").toBe(before);
-    // Resolve: the same two may; the reader may not; a resolved comment reads resolved and opens again.
-    const id = first.body["comment"].commentId;
-    expect((await reader.call("POST", `comments/${id}/resolve`, {})).status).toBeGreaterThanOrEqual(400);
+    const refused = await stranger.post("A stranger's comment");
+    expect(refused.status).toBe(404);
+    expect(h.rows(), "nothing written for a stranger").toBe(before);
+    // Resolve: the owner and a People member may; the shared reader may not (nothing written); a resolved comment reads resolved and opens again.
+    const id = first.body.comment.commentId;
+    const noteId = noted.body.comment.commentId;
+    const unresolved = await reader.call("POST", `comments/${id}/resolve`, {});
+    expect([unresolved.status, unresolved.body.error?.code]).toEqual([403, "FORBIDDEN"]);
+    expect((await reader.call("POST", `comments/${noteId}/resolve`, {})).status).toBe(403);
     expect(h.rows()).toBe(before);
     expect(await member.call("POST", `comments/${id}/resolve`, {})).toMatchObject({ status: 200, body: { comment: { commentId: id, resolved: true } } });
-    expect((await owner.list()).body["comments"].find((c) => c.commentId === id)).toMatchObject({ resolved: true });
+    expect((await owner.list()).body.comments.find((c) => c.commentId === id)).toMatchObject({ resolved: true });
     expect(await owner.call("POST", `comments/${id}/resolve`, { resolved: false })).toMatchObject({ status: 200, body: { comment: { resolved: false } } });
   });
 
@@ -417,6 +423,25 @@ describe("hosted doc comments: Request changes carries the open comments; the ne
     const sent = (await w.h.store.query({ pk: `DEVTASK#${w.page.taskId}`, sk: { op: "beginsWith", prefix: "PLANSENT#" } })).items;
     expect(sent).toHaveLength(1);
     expect(sent[0]!["commentIds"]).toHaveLength(2);
+  });
+
+  it("a shared viewer's comment is a note: it is listed, a reply to a review comment is a note too, and neither is sent on Request changes", async () => {
+    const w = await nextPlanFixture();
+    w.page.db.set({ pk: `DEVTASK#${w.page.taskId}`, sk: `READER#${OMAR.developerId}`, role: "viewer" });
+    const owner = hostedCalls(w.page), viewer = hostedCalls(w.page, OMAR);
+    const review = await owner.post("OWNER_REVIEW_COMMENT");
+    w.page.advance(1_000);
+    const note = await viewer.post("VIEWER_NOTE_NOT_SENT");
+    w.page.advance(1_000);
+    const reply = await viewer.post("VIEWER_REPLY_NOT_SENT", { replyTo: review.body.comment.commentId });
+    expect([note.body.comment.kind, reply.body.comment.kind]).toEqual(["note", "note"]);
+    expect((await owner.list()).body.comments.map((c) => c.text)).toContain("VIEWER_NOTE_NOT_SENT");
+    const prompt = await w.revise();
+    expect(prompt).toContain("OWNER_REVIEW_COMMENT");
+    expect(prompt).not.toContain("VIEWER_NOTE_NOT_SENT");
+    expect(prompt).not.toContain("VIEWER_REPLY_NOT_SENT");
+    const sent = (await w.h.store.query({ pk: `DEVTASK#${w.page.taskId}`, sk: { op: "beginsWith", prefix: "PLANSENT#" } })).items;
+    expect(sent[0]!["commentIds"]).toEqual([review.body.comment.commentId]);
   });
 
   it("records, for each comment, how the next version handled it: changed, not changed with a reason, or not answered; and the gate is not skipped", async () => {

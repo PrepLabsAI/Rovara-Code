@@ -199,8 +199,8 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/tasks/{taskId}/answers", requires: "tasks:act" },
   // #644: a comment, or steering the running step (which the route itself keeps to the task's owner).
   { method: "POST", path: "/v1/dev/tasks/{taskId}/messages", requires: "tasks:act" },
-  // Hosted doc comments (Code API 1.26): a comment on a criterion or a line of the requirements, design or plan, on any version; and its resolve. Only the owner and the task's People members; plain text up to 2,000 characters. A comment
-  // written while its document waits for approval is sent to Rovara with Request changes; any other is a note for teammates, never sent.
+  // Hosted doc comments (Code API 1.26): a comment on a criterion or a line of the requirements, design or plan, on any version; and its resolve (the owner and People members only resolve). Plain text up to 2,000 characters. A comment
+  // from the owner or a People member written while its document waits for approval is sent to Rovara with Request changes; any other (a shared reader's, an earlier version, after approval) is a note, never sent.
   { id: "tasks.comments.create", method: "POST", path: "/v1/dev/tasks/{taskId}/comments", requires: "tasks:act", request: TaskCommentCreateRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { requestId: "33333333-3333-4333-8333-333333333333", document: "plan", text: "Put the banner above", anchor: "claim:1.1", version: 1 }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
   { id: "tasks.comments.resolve", method: "POST", path: "/v1/dev/tasks/{taskId}/comments/{commentId}/resolve", requires: "tasks:act", request: TaskCommentResolveRequestSchema, response: TaskCommentWriteReadSchema, example: { request: { resolved: true }, response: TASK_EXISTING_READ_EXAMPLES.commentWrite } },
   // Tasks: share (spec 067 readers, and the Slack share).

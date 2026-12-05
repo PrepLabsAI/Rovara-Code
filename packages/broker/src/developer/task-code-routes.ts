@@ -23,7 +23,7 @@ import { NOTE_KEEP_SECONDS, NOTE_SK_PREFIX, noteKey } from "../core/sessions/not
 import type { TaskReadDecision } from "../core/task-flow/read-rule.js";
 import { rowCompany, rowInCompany } from "./company-rows.js";
 import { createTaskComment, currentStepDocument, listTaskComments, pageRefusal, resolveTaskComment, takeRate, withoutKeys, type PageActor } from "./page-comments.js";
-import { resolveCoreTaskAccess, resolveTaskAccess, taskOpen, type TaskAccess } from "./task-access.js";
+import { resolveCoreTaskAccess, resolveTaskAccess, sharedCommenterAccess, taskOpen, type TaskAccess } from "./task-access.js";
 import { taskAccessFence, } from "./task-people.js";
 import { taskKey } from "./task-records.js";
 
@@ -184,11 +184,11 @@ export async function listCorePlanComments(deps: RouteDeps, decision: TaskReadDe
 
 /**
  * The comment POST for a task already read by the core in the caller's company (hosted doc comments). A comment goes on any version of the requirements, design or plan the task has (`version`, default the latest): written
- * while its document waits for approval it is sent to Rovara with Request changes (kind `review`); written at any other time it is a note for teammates (kind `note`), stored and listed but never sent.
+ * while its document waits for approval it is sent to Rovara with Request changes (kind `review`); written at any other time, or by a person the task is only shared with, it is a note for teammates (kind `note`), stored and listed but never sent.
  */
-export async function createCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], value: unknown, canRead?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
+export async function createCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], value: unknown, sharedWith?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
   if (!rowInCompany(task as unknown as Record<string, unknown>, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
-  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, canRead), caller };
+  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, sharedWith), caller };
   const input = parseInput(CreateCommentSchema, value, "comment");
   const comment = await postComment(deps, actor, {
     requestId: input.requestId, document: input.document, text: input.text, notes: true, ...(input.version === undefined ? {} : { version: input.version }),
@@ -197,10 +197,10 @@ export async function createCorePlanComment(deps: RouteDeps, caller: DeveloperCa
   return { comment: planCommentView(comment) };
 }
 
-/** `POST /v1/dev/tasks/{id}/comments/{commentId}/resolve`: a person on the task marks a comment resolved (or `resolved: false`: open again). A resolved comment is not sent to Rovara. */
-export async function resolveCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], commentId: string, value: unknown, canRead?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
+/** `POST /v1/dev/tasks/{id}/comments/{commentId}/resolve`: the owner or a People member marks a comment resolved (or `resolved: false`: open again). A resolved comment is not sent to Rovara. */
+export async function resolveCorePlanComment(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], commentId: string, value: unknown, sharedWith?: () => Promise<boolean>): Promise<PlanCommentCreateResponse> {
   if (!rowInCompany(task as unknown as Record<string, unknown>, deps.companyId)) throw agentXError("TASK_NOT_FOUND", NOT_FOUND_TASK);
-  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, canRead), caller };
+  const actor: PageActor = { ...await commentAccessOf(deps, caller, task, sharedWith), caller };
   if (!z.string().uuid().safeParse(commentId).success) throw pageRefusal("not_here");
   const input = parseInput(ResolveCommentSchema, value ?? {}, "resolve");
   const comment = await resolveTaskComment(deps, actor, { commentId, resolved: input.resolved ?? true });
@@ -208,17 +208,17 @@ export async function resolveCorePlanComment(deps: RouteDeps, caller: DeveloperC
 }
 
 /**
- * Who may post or resolve: the owner and the task's People members (a listed person who may comment), judged by the People rule, which fences on the People revision, like an approval. A person who is not listed has no access
- * even when they may read the task (a stored share, the Slack channel share): they are told they can read it and not comment, and nothing is written. `canRead` says whether the one read rule admits them; without it the People rule's own refusal stands.
+ * Who may comment: the People rule first (a listed person, or the Slack channel share as the implicit commenter). Only when it says "no such task" is the stored share asked (`sharedWith`: the one read rule's decision for this
+ * person is `shared`, owner decision 254zzz558: a person the task is shared with can comment); a person with no share keeps the People rule's own refusal, word for word. `sharedOnly` marks a person who is not the owner or a
+ * People member (the stored share, the Slack channel share): their comments are notes, never sent to Rovara, and they cannot resolve one.
  */
-async function commentAccessOf(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], canRead: (() => Promise<boolean>) | undefined): Promise<TaskAccess> {
+async function commentAccessOf(deps: RouteDeps, caller: DeveloperCaller, task: TaskAccess["task"], sharedWith: (() => Promise<boolean>) | undefined): Promise<TaskAccess & { sharedOnly?: true }> {
   try {
     const access = await resolveCoreTaskAccess(deps, caller, task, "comment");
-    if (access.viaChannelShare === true) throw pageRefusal("not_allowed");
-    return access;
+    return access.viaChannelShare === true ? { ...access, sharedOnly: true } : access;
   } catch (error) {
-    if (canRead !== undefined && error instanceof AgentXError && error.code === "TASK_NOT_FOUND" && await canRead()) throw pageRefusal("not_allowed");
-    throw error;
+    if (sharedWith === undefined || !(error instanceof AgentXError) || error.code !== "TASK_NOT_FOUND" || !(await sharedWith())) throw error;
+    return { ...await sharedCommenterAccess(deps, task), sharedOnly: true };
   }
 }
 
