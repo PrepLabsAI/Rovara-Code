@@ -334,10 +334,13 @@ async function stepRefusal(deps: TaskFlowDeps, input: StepInput, commentsChanged
   return { result: "STALE" };
 }
 
-/** The step started with the people's messages in its prompt: they are "seen" now (a note per message), and the host may post its receipts. Never throws: a message's receipt never costs the step. */
-async function tellNotesSeen(deps: TaskFlowDeps, taskId: string, fedThrough: string): Promise<void> {
+/**
+ * The step started with the people's messages in its prompt: exactly those are "seen" now (a note per message), and the host may post its receipts; those the prompt had no room for are marked waiting. Never throws: a message's
+ * receipt never costs the step.
+ */
+async function tellNotesSeen(deps: TaskFlowDeps, taskId: string, notes: NotesForStep): Promise<void> {
   try {
-    const seen = await markNotesSeen(deps.store, taskId, fedThrough, iso(deps));
+    const seen = await markNotesSeen(deps.store, taskId, notes.shownMessageIds ?? [], iso(deps), notes.waitingMessageIds ?? []);
     if (seen.length > 0) await deps.onNotesSeen?.(taskId, seen);
   } catch {
     // A receipt that is not posted is posted by nobody twice: the note is already marked.
@@ -353,13 +356,13 @@ export async function acceptStepWithNotes(deps: TaskFlowDeps, input: StepInput):
   if (deps.stepNotes === false) return acceptStep(deps, input);
   let task = input.task;
   for (let attempt = 1; ; attempt += 1) {
-    const notes = await stepNotes(deps.store, task, input.requestId);
+    const notes = await stepNotes(deps.store, task, input.requestId, { nowMs: (deps.now?.() ?? new Date()).getTime() });
     const accepted = await acceptStep(deps, { ...input, task, prompt: `${input.prompt}${notes.suffix}`, notes });
-    if (accepted.result === "STARTED" && notes.fedThrough !== undefined) await tellNotesSeen(deps, task.taskId, notes.fedThrough);
+    if (accepted.result === "STARTED") await tellNotesSeen(deps, task.taskId, notes);
     if (accepted.result !== "STALE" || attempt >= 3) return accepted;
     const fresh = await readTask(deps, task.taskId);
-    // Only a note saved meanwhile is worth another read: the workflow is as it was and the count moved.
-    if (fresh?.workflow === undefined || fresh.workflow.revision !== task.workflow?.revision || fresh.threadNoteCount === notes.noteCount) return accepted;
+    // Only a note saved, or a message claimed for a live delivery, meanwhile is worth another read: the workflow is as it was and a count moved.
+    if (fresh?.workflow === undefined || fresh.workflow.revision !== task.workflow?.revision || (fresh.threadNoteCount === notes.noteCount && fresh.threadNoteClaims === notes.claims)) return accepted;
     task = fresh;
   }
 }

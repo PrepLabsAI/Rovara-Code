@@ -106,6 +106,8 @@ closedAt?: string;
   threadNoteCount?: number;
   /** Gap 2: the newest saved reply's receivedAt already given to a planning or coding step; each reply is given once. */
   threadNotesFedThrough?: string;
+  /** How many times a message was claimed for a live delivery to the running step: a step's transaction holds only while it is the count it read, so a step and a live delivery never both take one message. */
+  threadNoteClaims?: number;
   /**
    * The thread replies received after this and through `threadNotesFedThrough` were given to steps since the last plan
    * that was stored; they are what that plan's "why" quotes. Set to `threadNotesFedThrough` when a plan is stored; absent

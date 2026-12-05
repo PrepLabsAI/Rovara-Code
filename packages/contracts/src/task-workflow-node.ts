@@ -439,6 +439,13 @@ export const AppNoteSchema = z.object({
   replyRef: z.string().min(1).max(200).optional(),
   /** When Rovara read it: set when it was given live to the running step, or when the next step's prompt took it. */
   seenAt: z.string().datetime().optional(),
+  /**
+   * A live delivery in flight: the time the sender claimed the message for the running step. While it is held (and younger than `LIVE_CLAIM_TTL_MS`), no step's prompt takes the message (or any later one): it is the running
+   * step's, or, when the delivery is not taken, the next step's. Removed when the delivery ends.
+   */
+  liveClaim: z.string().datetime().optional(),
+  /** When a step started without it because its prompt already held all the messages it can: it waits for the next step, and the person is told so. */
+  waitingSince: z.string().datetime().optional(),
 }).strict();
 
 export type SlackNote = z.infer<typeof SlackNoteSchema>;

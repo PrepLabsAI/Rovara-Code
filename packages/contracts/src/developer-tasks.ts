@@ -122,6 +122,8 @@ export const TaskMessageViewSchema = z.object({
   state: TaskMessageStateSchema,
   seenAt: z.string().max(40).optional(),
   answeredAt: z.string().max(40).optional(),
+  /** Plain words about where a message that is not read yet stands (a step started without it because its prompt was full, so it waits for the next step). Never the message. */
+  detail: z.string().max(200).optional(),
 }).strict();
 export type TaskMessageView = z.infer<typeof TaskMessageViewSchema>;
 
