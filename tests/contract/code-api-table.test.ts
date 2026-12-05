@@ -36,9 +36,10 @@ describe("the one route table", () => {
     // What Rovara may do: two app rows for the company's maximum autonomy, GET and PUT /v1/app/org/agent-guardrails, before the package registries' rows (104 became 106). Only their scope: no schema, no version bump.
     // PER-REPO-RULES: two app rows (GET and PUT /v1/app/projects/{project}/rules), after the Slack channel rows (106 became 108).
     // G1204-168: one app row for "Mark ready for review", POST /v1/app/tasks/{taskId}/merge/ready, after the Update now row (108 became 109). Only its scope: no schema, no version bump.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 109]);
+    // INBOX-HIDE: two app rows, POST /v1/app/inbox/hide and /v1/app/inbox/unhide, a full sign-in only, after the inbox read row (109 became 111). Code API 1.26.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 111]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("75486f79d599e61c2d84cf88ef55d90a4692208c86713cd5857bb8e2388ebfcf");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("560ff250b410c2a3fc2f49a6c4417aa0160b01da1b33569a8d87933b3e79c048");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("a53e87950fac96c1dc8264ece4e554c1e927e4d3152524f5baa2f96e24d12212");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

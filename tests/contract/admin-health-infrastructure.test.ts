@@ -261,6 +261,9 @@ describe("the health route's grants (A13)", () => {
       // SESSION-2 (S2-2): the message a project administrator sends to a running Get ready run is one AGENT_SESSION_MESSAGE row in the run's own session partition (written once, condition: absent), kept 400 days
       // like the session's other index rows, then expired. Not a durable record: the run's own journal and report are the record; the TTL deletes only this message row.
       "packages/broker/src/core-host/environment-session-routes.ts",
+      // INBOX-HIDE: a person's dismiss or snooze of one inbox item (NOTIFY_INBOX_HIDE#<company>#<person>, written only by core/notify/inbox-hide-actions.ts through inbox-hide.ts): a dismiss kept 90 days, a snooze a day after its
+      // time, and the kept answer of a hide request one day, then expired. Not durable records: the task, its pull request and approvals are never touched, and an item that comes back needs no row.
+      "packages/broker/src/core/notify/inbox-hide.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

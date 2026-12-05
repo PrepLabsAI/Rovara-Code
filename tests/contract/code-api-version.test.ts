@@ -56,6 +56,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.24": "929bcd243b0a669aa451bd0c7e858a7ff1b544bd6dc2273fa244194ef5b52b36",
   // 1.25 (TASK-PEOPLE-READ, G1204-128): the People read (`tasks.people`, GET /v1/dev/tasks/{taskId}/people) also names the optional `view.changesAvailable`: false while people changes are switched off for the deployment (the list is then read-only, and a task with no stored list answers its starter as the one owner, derived and never stored), absent when they are on. Optional and read tolerantly. Code first: an older client ignores it; a client that reads it can say "people changes are off" where a Code without it is live.
   "1.25": "afe6ab3e002f7e37644085409369c4f64bb85a448fb6914a56df8b10dd1134ee",
+  // 1.26 (INBOX-HIDE): two app routes, `POST /v1/app/inbox/hide` ({ requestId, ids, mode: "dismiss" | "snooze", until? } -> { hidden: [{ id, mode, until?, stillBlocking? }] }) and `POST /v1/app/inbox/unhide` ({ requestId, ids } -> { restored }), and `GET /v1/app/inbox?view=hidden`; each inbox item may also carry the optional `hidden` ({ mode, until?, since }) and `stillBlocking`. The package's schemas are unchanged, so the digest is the same as 1.25's; the route table digest (code-api-table.test.ts) pins the two new rows. Code first: an older client ignores the new fields.
+  "1.26": "afe6ab3e002f7e37644085409369c4f64bb85a448fb6914a56df8b10dd1134ee",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
