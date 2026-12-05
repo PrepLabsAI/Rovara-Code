@@ -58,10 +58,17 @@ describe("the broker entry module reads no packed name before it unpacks them", 
   // its only static imports are the SDK's SSM client and the reader, which imports only the contracts (and a type).
   it("enters through broker-handler.ts, which loads broker.ts only after it has read the names", () => {
     const handler = readFileSync(new URL("../../packages/broker/src/aws/broker-handler.ts", import.meta.url), "utf8");
-    expect([...handler.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@aws-sdk/client-ssm", "./broker-names-parameter.js"]);
+    expect([...handler.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@aws-sdk/client-ssm", "./broker-names-parameter.js", "./sdk-tracing.js"]);
     expect([...handler.matchAll(/import\(\s*["']([^"']+)["']\s*\)/gu)].map((match) => match[1])).toEqual(["./broker.js"]);
     const reader = readFileSync(new URL("../../packages/broker/src/aws/broker-names-parameter.ts", import.meta.url), "utf8");
     expect([...reader.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@agentx/contracts"]);
+    // BROKER-SDK-TRACING: the tracing switch is read before broker.ts loads, so its module is static too; it imports only the contracts and the unpacking module (which imports only the contracts and
+    // reads nothing at load), and names the X-Ray library only in a dynamic import, which runs only when the setting is "true".
+    const tracing = readFileSync(new URL("../../packages/broker/src/aws/sdk-tracing.ts", import.meta.url), "utf8");
+    expect([...tracing.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@agentx/contracts", "./broker-environment.js"]);
+    expect([...tracing.matchAll(/import\(\s*["']([^"']+)["']\s*\)/gu)].map((match) => match[1])).toEqual(["aws-xray-sdk-core"]);
+    const unpacking = readFileSync(new URL("../../packages/broker/src/aws/broker-environment.ts", import.meta.url), "utf8");
+    expect([...unpacking.matchAll(/^import\s(?!type\s)[^;]*?["']([^"']+)["'];/gmu)].map((match) => match[1])).toEqual(["@agentx/contracts"]);
     const infra = readFileSync(new URL("../../infra/lib/control-plane.ts", import.meta.url), "utf8");
     expect(infra).toContain('packagedFunction(this, "Broker", "packages/broker/src/aws/broker-handler.ts"');
   });

@@ -39,6 +39,26 @@ export function planDocument(overrides: Partial<PlanDocument> = {}): PlanDocumen
   };
 }
 
+/** G1204-186: the `design` member of a small design (a one-line README task): the approach, one change, a covered requirement and a risk with what limits it. */
+export function designMember(overrides: Partial<NonNullable<PlanDocument["design"]>> = {}): NonNullable<PlanDocument["design"]> {
+  return {
+    approach: "Add the retry in the one place a charge is sent. A timeout is tried again a few times with a longer wait each time. A payment already taken is never sent again.",
+    changes: [
+      { area: "payments/src/charge.ts", change: "Wrap the gateway call in a bounded retry.", why: "It is the only place a charge leaves the service, so one change covers every caller." },
+      { area: "the payments settings", change: "Add a retry limit with a default of three.", why: "The owner can lower it without a code change." },
+    ],
+    alternatives: [{ option: "Retry in each caller", whyNot: "The same rule would be copied into every caller and drift." }],
+    risks: [{ risk: "A slow gateway keeps a retry open for a long time.", mitigation: "Each try has its own timeout and the total number of tries is capped." }],
+    covers: [{ requirementId: "1", how: "the retry in charge.ts" }, { requirementId: "2", how: "a charge already taken is checked before a retry" }],
+    ...overrides,
+  };
+}
+
+/** A design document for the same task: the requirements' claims kept (same numbers) and the design member added. */
+export function designPlanDocument(overrides: Partial<PlanDocument> = {}): PlanDocument {
+  return planDocument({ design: designMember(), ...overrides });
+}
+
 /**
  * The planner's final text for a plan document: a short sentence, then the fenced `agentx-plan` JSON. The block holds the
  * raw answer form, so a coding plan's checks go in as `{ checks: [...], none_reason }`, not as the stored shape.

@@ -113,7 +113,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
 
   // The repository the worker works in: one commit, the origin the fake code host knows.
   const root = await mkdtemp(join(tmpdir(), "journey-"));
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const workerWorkspace = join(root, "worker-workspace");
   const repository = join(workerWorkspace, "repo", "demo");
   await mkdir(repository, { recursive: true });
@@ -147,6 +147,8 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
   let workspaceId = "";
   const sinksFor = (invocation: WorkerInvocation) => createWorkerCallbackSinks({ controlPlaneUrl: "https://cp.example.test", invocation, fetchImplementation: workerFetch });
   const cancellationController = new WorkerCancellationController();
+  /** The worker's terminal posts to the core that are on their way (the retries between tries wait no time, so none is ever seen between two tries). */
+  const terminalPosts = { inFlight: 0 };
   let workerStateOnce: ReturnType<typeof createWorkerServerState> | undefined;
   const workerState = () => workerStateOnce ??= createWorkerServerState(journal, {
     execute: async (invocation) => {
@@ -156,7 +158,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
       return runTaskInvocation(invocation, { rootPath: workerWorkspace, model: FAUX_MODEL, piAdapter: createDefaultPiSessionAdapter({ modelRuntime: async () => ({ runtime: modelRuntime, model: FAUX_MODEL }) }),
         ...sinks, log: () => undefined, cancellationController, ...(options.workerTimeouts === undefined ? {} : { timeouts: options.workerTimeouts }) });
     },
-  }, { onTerminal: async (result, invocation) => postWorkerTerminalResult(sinksFor(invocation), result, invocation, () => undefined), retrySleep: async () => undefined },
+  }, { onTerminal: async (result, invocation) => { terminalPosts.inFlight += 1; try { await postWorkerTerminalResult(sinksFor(invocation), result, invocation, () => undefined); } finally { terminalPosts.inFlight -= 1; } }, retrySleep: async () => undefined },
   { publicKey: workerKeys.publicKey, workspaceId, generation: 1 });
 
   // A cancel the core sends to the machine reaches the worker's own server, as it does on a real machine (the worker answers it and posts the step's result through the real route).
@@ -270,6 +272,25 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
     const response = await handleWorkerRequest(new Request("http://worker/invocations", { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify(invocation) }), workerState());
     expect(response.status, `worker refused ${mode}: ${await response.clone().text()}`).toBe(200);
     return next;
+  }
+  /**
+   * Waits for the worker to finish every step it was handed (its executor has returned, so nothing of it still writes under the journey's temp dir) and its result has been answered, bounded. A journey that lets an old worker finish late
+   * (journey 13) calls this instead of sleeping a fixed time, so the teardown never removes a directory the worker is still writing in.
+   */
+  async function workerIdle(timeoutMs = 30_000): Promise<void> {
+    const state = workerState();
+    const deadline = Date.now() + timeoutMs;
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+    while (state.activeOperations.size > 0) {
+      if (Date.now() > deadline) throw new Error(`the worker was still running ${[...state.activeOperations].join(",")} after ${timeoutMs} ms`);
+      await tick();
+    }
+    // Its result then goes to the core's route: wait for that post to be answered too.
+    await tick();
+    while (terminalPosts.inFlight > 0) {
+      if (Date.now() > deadline) throw new Error(`the worker's result was still being posted after ${timeoutMs} ms`);
+      await tick();
+    }
   }
   /** Waits for the core to hold the operation's terminal result. */
   async function stepEnd(mode: string, next: { invocation: WorkerInvocation; machineId: string }) {
@@ -473,7 +494,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
 
   return {
     harness, proof, linear, coreLogs, handler, as, addWebPerson, maya, priya, omar, omarAsk, root, repository, baseCommit, faux, handPosted, taskRow,
-    prepare, startInstall, holdPrepare, runStep, startStep, stepEnd, approvePlan, publish, postWorkerCallback, exchangeGrant, refuseWrites, dispatchOnly, pumpDispatcher, tampered, tamperWithResults: (transform: ((body: Json) => Json) | undefined) => { resultTransform = transform; }, runJobs, linkGithubAsConnected, linkColleagueGithub, saveMergeRules,
+    prepare, startInstall, holdPrepare, runStep, startStep, stepEnd, workerIdle, approvePlan, publish, postWorkerCallback, exchangeGrant, refuseWrites, dispatchOnly, pumpDispatcher, tampered, tamperWithResults: (transform: ((body: Json) => Json) | undefined) => { resultTransform = transform; }, runJobs, linkGithubAsConnected, linkColleagueGithub, saveMergeRules,
     async close() { for (const step of cleanups.splice(0).reverse()) await step(); },
   };
 }

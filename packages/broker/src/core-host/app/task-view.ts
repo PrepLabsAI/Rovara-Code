@@ -29,7 +29,7 @@ function taskPullRequestsView(view: TaskView) {
  * The place in line as THIS reader may see it: the titles ahead are the starter's own other waiting tasks (any project, shared or not), so only the person whose line it is reads them; anyone else sees the place alone.
  */
 export function queueForReader(queue: TaskView["queue"], readerIsStarter: boolean): TaskView["queue"] {
-  return queue === undefined || readerIsStarter ? queue : { position: queue.position, aheadOf: [] };
+  return queue === undefined || readerIsStarter ? queue : { position: queue.position, ...(queue.words === undefined ? {} : { words: queue.words }), aheadOf: [] };
 }
 
 /** Whether this reader is the person whose queue the task waits in (the task's starter: the queue is theirs). */

@@ -3,13 +3,15 @@
 //   - when one of the person's places is given back (a task finished, was closed, or its preparation failed) the OLDEST queued task of that person is started, by the same start every task goes through,
 //   - a person can cancel a queued task any time (nothing is spent, so nothing is owed), and each person queues at most QUEUE_PER_PERSON_MAX tasks; beyond that the start is refused in words,
 //   - the start of a queued task checks the project, the AI settings and the allowances again: a task that can no longer start is stopped with the reason in plain words, never started over a limit.
-// The queue applies to the person's own limit. When the whole install is full the start is refused as it always was, and a setup run or a wiki build (which are not a person's tasks) is never queued.
+// The queue applies to the person's own limit and to the install's: a start made while the install is full waits in the person's line too (the sweep starts it when a place frees anywhere, the oldest waiting task of anyone first, so nobody is passed over for ever). A setup run or a wiki build (which are not a person's tasks) is never queued.
+// The same line holds a run resumed after its task waited on a person, when the person is full (`resume-line.ts`): one first-in-first-out line, oldest first.
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
-import { QUEUE_PER_PERSON_MAX, developerOfCharge, listQueue, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
+import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, dollars, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
 import { syncParkedPlaces } from "./parked-places.js";
+import { grantResume } from "./resume-line.js";
 import { limitReached } from "./limits.js";
 import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./keys.js";
 import { readTask, taskViewOf } from "./reads.js";
@@ -92,7 +94,7 @@ async function refuseQueueFull(deps: TaskFlowDeps, facts: QueueFacts): Promise<n
 async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
   const { caller, taskId } = facts;
   const developerId = caller.principal.personId;
-  if ((await listQueue(deps, developerId)).length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
+  if (startsOf(await listQueue(deps, developerId)).length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
   const comparison = await facts.quote();
   const at = iso(deps);
   const task: TaskRecord = {
@@ -123,7 +125,7 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
       return queuedResult(deps, task, false);
     }
     // Lost: the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count above the line is put right and the start tried once more.
-    const waiting = await listQueue(deps, developerId);
+    const waiting = startsOf(await listQueue(deps, developerId));
     if (waiting.length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
     await deps.store.transact([{ kind: "update", key: queueCountKey(deps.companyId, developerId), ops: [change.set("count", waiting.length)], condition: when.gte("count", QUEUE_PER_PERSON_MAX) }]);
   }
@@ -165,7 +167,7 @@ async function freeRoom(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { m
 
 /** Queues the start when it is the person's own limit that is full and it may be queued; otherwise refuses in words. */
 export async function queueOrRefuse(deps: TaskFlowDeps, input: Pick<LimitGateInput, "limits" | "queueable" | "facts" | "refuse">, full: "member" | "organization") {
-  if (full === "member" && input.queueable) return enqueue(deps, input.facts);
+  if (input.queueable) return enqueue(deps, input.facts);
   return input.refuse(limitError(full, input.limits));
 }
 
@@ -261,26 +263,34 @@ async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord,
   }
 }
 
+/** What one step of a person's line did: the head left the line ("moved"), the line is empty or has no room ("stop"), or nothing changed and the line is read again ("again"). */
+type PumpStep = "moved" | "again" | "stop";
+
+/** One step of the person's line: the head is started (a start), granted its place (a resume) or dropped when stale, while the person and the install have room. */
+async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { member: number; organization: number }, start: QueueStarter): Promise<PumpStep> {
+  const developerId = developerOfCharge(charge);
+  if (await limitReached(deps.store, charge, limits) !== undefined) return "stop";
+  const [entry] = await listQueue(deps, developerId, 1);
+  if (entry === undefined) return "stop";
+  // A run resumed after its task waited on a person: its place is taken and its run sent again (`resume-line.ts`).
+  if (entry.resume !== undefined) return (await grantResume(deps, entry, developerId)) ? "moved" : "again";
+  const task = await readTask(deps, entry.taskId);
+  if (task?.queued === undefined || task.closedAt !== undefined) {
+    await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);
+    return "moved";
+  }
+  return (await startOne(deps, entry, task, task.queued.at, start)) ? "moved" : "stop";
+}
+
 /**
  * One place was given back: starts the oldest task the person has waiting, again while there is room. A task that can no longer start (the project, the AI settings or an allowance changed while it waited) is stopped with the reason.
  * `start` is the flow's own start. Never throws.
  */
 export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharge, start: QueueStarter): Promise<void> {
-  const developerId = developerOfCharge(charge);
   try {
     const limits = await limitsOf(deps);
     await syncParkedPlaces(deps, charge);
-    for (let started = 0; started <= QUEUE_PER_PERSON_MAX; started += 1) {
-      if (await limitReached(deps.store, charge, limits) !== undefined) return;
-      const [entry] = await listQueue(deps, developerId, 1);
-      if (entry === undefined) return;
-      const task = await readTask(deps, entry.taskId);
-      if (task?.queued === undefined || task.closedAt !== undefined) {
-        await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);
-        continue;
-      }
-      if (!(await startOne(deps, entry, task, task.queued.at, start))) return;
-    }
+    for (let steps = 0; steps <= LINE_READ_MAX; steps += 1) if (await pumpOnce(deps, charge, limits, start) === "stop") return;
   } catch (error) {
     log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
   }
@@ -347,35 +357,75 @@ async function clearPersonMarker(deps: TaskFlowDeps, developerId: string): Promi
   if ((await listQueue(deps, developerId, 1)).length > 0) await deps.store.transact([{ kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } }]);
 }
 
-/** Walks the people's pages from `from`, at most `maxPages` of them: the cursor of the page it stopped before the last (to go on from), or undefined when it reached the last page. */
-async function sweepPages(deps: TaskFlowDeps, start: QueueStarter, from: string | undefined, maxPages: number, except: string | undefined): Promise<string | undefined> {
+/** Walks the people's pages from `from`, at most `maxPages` of them: who is on them, and the cursor of the page it stopped before (to go on from), or undefined when it reached the last page. */
+async function walkPeople(deps: TaskFlowDeps, from: string | undefined, maxPages: number): Promise<{ people: string[]; resumeAt: string | undefined }> {
+  const people: string[] = [];
   let walked = 0;
   for await (const page of queuedPeopleWalk(deps, from)) {
-    for (const developerId of page.people) {
-      if (developerId === except) continue;
-      await startNextQueued(deps, developerCharge({ companyId: deps.companyId, developerId }), start);
-      await clearPersonMarker(deps, developerId);
-    }
+    people.push(...page.people);
     walked += 1;
-    if (walked >= maxPages && page.next !== undefined) return page.next;
+    if (walked >= maxPages && page.next !== undefined) return { people, resumeAt: page.next };
   }
-  return undefined;
+  return { people, resumeAt: undefined };
+}
+
+/** A person whose line the sweep still pumps: the time their head entry joined, and how many steps their line has taken this sweep. */
+interface LineHead { developerId: string; at: string; steps: number }
+
+const chargeOf = (deps: TaskFlowDeps, developerId: string): WorkspaceCharge => developerCharge({ companyId: deps.companyId, developerId });
+const headAt = async (deps: TaskFlowDeps, developerId: string): Promise<string | undefined> => (await listQueue(deps, developerId, 1))[0]?.queuedAt;
+const olderFirst = (left: LineHead, right: LineHead): number => left.at.localeCompare(right.at) || left.developerId.localeCompare(right.developerId);
+
+/** The heads of the people's lines (the parked places of each brought in step first); a person whose line is empty loses their marker. */
+async function lineHeads(deps: TaskFlowDeps, people: readonly string[]): Promise<LineHead[]> {
+  const heads: LineHead[] = [];
+  for (const developerId of new Set(people)) {
+    await syncParkedPlaces(deps, chargeOf(deps, developerId));
+    const at = await headAt(deps, developerId);
+    if (at === undefined) await clearPersonMarker(deps, developerId);
+    else heads.push({ developerId, at, steps: 0 });
+  }
+  return heads;
 }
 
 /**
- * Starts the oldest waiting task of every person who has a line, again while there is room, reading the people's markers page by page (a sweep never stops at the first page). A place freed anywhere (a task of someone else finishing,
- * stopping or closing, a worker freeing) can make room for a person whose line was held by the whole install being full, and nothing else would start it; this is also the one-minute safety net. `except` is a person already pumped.
- * One sweep walks at most `QUEUE_SWEEP_PAGES_MAX` pages (`maxPages`); when it stops before the last page it saves the cursor, and the next sweep goes on from there (the walk ends at the last page, and the sweep after that starts
- * again from the first). Never throws, and a sweep started inside a sweep does nothing.
+ * Starts waiting tasks across the people, the OLDEST head of any line first, one step at a time, while there is room. A place the install frees therefore goes to whoever has waited longest, never back to the person who freed it nor to
+ * whoever's id sorts first: a person held up by the whole install being full cannot be passed over for ever by people who keep queueing. A person with no room (their own limit, or the install's) leaves the walk.
  */
-export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, options: { except?: string; maxPages?: number } = {}): Promise<void> {
-  if (sweeping.has(deps)) return;
+async function pumpOldestFirst(deps: TaskFlowDeps, people: readonly string[], start: QueueStarter): Promise<void> {
+  const limits = await limitsOf(deps);
+  const heads = await lineHeads(deps, people);
+  while (heads.length > 0) {
+    heads.sort(olderFirst);
+    const head = heads[0]!;
+    head.steps += 1;
+    const step = await pumpOnce(deps, chargeOf(deps, head.developerId), limits, start).catch((error: unknown) => {
+      log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
+      return "stop" as const;
+    });
+    const at = step === "stop" || head.steps > LINE_READ_MAX ? undefined : await headAt(deps, head.developerId);
+    if (at !== undefined) { head.at = at; continue; }
+    heads.shift();
+    await clearPersonMarker(deps, head.developerId);
+  }
+}
+
+/**
+ * Starts the waiting tasks of every person who has a line, the oldest first across all of them (`pumpOldestFirst`), reading the people's markers page by page (a sweep never stops at the first page). A place freed anywhere (a task of
+ * someone else finishing, stopping or closing, a worker freeing) can make room for a person whose line was held by the whole install being full, and nothing else would start it; this is also the one-minute safety net. `include` is a
+ * person whose place was just freed: their line is looked at even when the pages this sweep walks do not reach them.
+ * One sweep walks at most `QUEUE_SWEEP_PAGES_MAX` pages (`maxPages`); when it stops before the last page it saves the cursor, and the next sweep goes on from there (the walk ends at the last page, and the sweep after that starts
+ * again from the first). Never throws. A sweep started inside a sweep does nothing and answers false (the caller pumps its own person's line instead).
+ */
+export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, options: { include?: string; maxPages?: number } = {}): Promise<boolean> {
+  if (sweeping.has(deps)) return false;
   sweeping.add(deps);
   let saved: string | undefined;
   try {
     saved = await readSweepCursor(deps);
-    const resumeAt = await sweepPages(deps, start, saved, options.maxPages ?? QUEUE_SWEEP_PAGES_MAX, options.except);
-    if (resumeAt !== saved) await writeSweepCursor(deps, resumeAt);
+    const walk = await walkPeople(deps, saved, options.maxPages ?? QUEUE_SWEEP_PAGES_MAX);
+    await pumpOldestFirst(deps, options.include === undefined ? walk.people : [options.include, ...walk.people], start);
+    if (walk.resumeAt !== saved) await writeSweepCursor(deps, walk.resumeAt);
   } catch (error) {
     log(deps, { event: "task_flow.queue_sweep_failed", error: error instanceof Error ? error.name : "unknown" });
     // A saved cursor the store no longer accepts must not stop every later sweep: start again from the first page.
@@ -383,4 +433,5 @@ export async function sweepQueues(deps: TaskFlowDeps, start: QueueStarter, optio
   } finally {
     sweeping.delete(deps);
   }
+  return true;
 }

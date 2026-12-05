@@ -154,7 +154,7 @@ export function relinkedBefore(recheck: () => Promise<boolean>): { merge(host: M
   };
 }
 
-function peopleHostFor(wiring: CoreDevWiring, runtime: CoreRuntime): PeopleHost | undefined {
+export function peopleHostFor(wiring: CoreDevWiring, runtime: CoreRuntime): PeopleHost | undefined {
   const people = wiring.taskRules?.people;
   if (people === undefined) return undefined;
   const ofTask = (caller: ActionCaller, task: TaskRecord) => ({ person: { developerId: caller.principal.personId, name: caller.principal.displayName }, companyId: runtime.companyId, task: task as unknown as Record<string, unknown> });
@@ -164,6 +164,8 @@ function peopleHostFor(wiring: CoreDevWiring, runtime: CoreRuntime): PeopleHost 
       return view === undefined ? undefined : { lines: view.people.map((person) => `${person.you ? "You" : person.name}: ${person.role}`).concat(view.orphaned ? ["Nobody owns this task now."] : []) };
     },
     canTakeOwnership: async (caller, task) => {
+      // A task that is clearly not up for take-over (almost every read: it has a live owner) is answered from the cheap read; only a task that may be taken over (or whose cheap read did not say) reads the whole view, as before.
+      if (await people.takeOverRuledOut?.(ofTask(caller, task)).catch(() => false) === true) return undefined;
       const view = await people.view(ofTask(caller, task)).catch(() => undefined);
       return view !== undefined && view.canTakeOwnership ? { peopleRevision: view.revision } : undefined;
     },

@@ -22,9 +22,9 @@ import type { DeveloperCaller } from "./developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { grantTaskReader, holdsOwnTask, listTaskReaders, readerShare, revokeTaskReader } from "./task-readers.js";
 import { taskMay } from "../developer/role-may.js";
-import { getTaskPeople } from "../developer/task-people.js";
+import { getTaskPeople, takeOverRuledOut } from "../developer/task-people.js";
 import { addTaskWebPerson, confirmTaskPeopleProposal, getTaskPeopleCandidates, getTaskPeopleProposal, proposeTaskOwnership, proposeTaskPeopleRole } from "../developer/task-people-effects.js";
-import { createCorePlanComment, listCorePlanComments, readCoreTaskDiffPage } from "../developer/task-code-routes.js";
+import { createCorePlanComment, listCorePlanComments, readCoreTaskDiffPage, resolveCorePlanComment } from "../developer/task-code-routes.js";
 import { resolveCoreTaskAccess } from "../developer/task-access.js";
 import type { TaskReadDecision, TaskReadSeams, TaskRead } from "../core/task-flow/read-rule.js";
 import type { ArtifactReader } from "../core/task-flow/deps.js";
@@ -68,6 +68,8 @@ export interface CoreTaskRuleRoutes {
   /** S1: the People moves of the task action registry, in process (the same People functions the routes call): the view, and taking over a task nobody owns (the propose step, then the confirm step, each re-reading the revision and the person's right). */
   people: {
     view(input: Pick<CoreTaskRuleRouteInput, "person" | "companyId" | "task">): Promise<TaskPeopleView>;
+    /** The cheap "no" to taking a task over (`takeOverRuledOut`): true only on a clean no; the registry then skips the whole view. */
+    takeOverRuledOut(input: Pick<CoreTaskRuleRouteInput, "person" | "companyId" | "task">): Promise<boolean>;
     takeOwnership(input: Pick<CoreTaskRuleRouteInput, "person" | "companyId" | "task"> & { requestId: string; expectedPeopleRevision: number }): Promise<void>;
   };
 }
@@ -220,12 +222,15 @@ async function documentRoute(rest: string, deps: DeveloperTaskRouteDependencies,
     const decision = await authorize("diff", { peoplePage: () => pageRule(deps, caller, task) });
     return json(await readCoreTaskDiffPage(deps, decision, url));
   }
-  if (rest === "comments") {
-    // A read of the comments asks the one rule (the old People page rule is its seam); a POST is a comment, judged by the comment action's own rule inside `createCorePlanComment`.
-    // The comment is judged by the comment action's own rule (the People list's, which gives the Slack channel share its commenter role). A person the task is shared with by the stored share ("Can view") comments too (owner
-    // decision 254zzz558): asked of the one read rule only after the People rule said "no such task", and only the stored share's decision counts.
-    if (request.method === "POST") return json(await createCorePlanComment(deps, caller, task, bodyOf(request), async () => (await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) }).catch(() => undefined))?.mode === "shared"));
-    return json(await listCorePlanComments(deps, await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) })));
+  if (rest === "comments" || rest.startsWith("comments/")) {
+    // A read of the comments asks the one rule (the old People page rule is its seam). A POST (a comment, or `comments/{id}/resolve`) is judged by the comment action's own rule inside `createCorePlanComment` and
+    // `resolveCorePlanComment`: the People list's (which gives the Slack channel share its commenter role), and a person the task is shared with by the stored share ("Can view") comments too (owner decision 254zzz558),
+    // asked of the one read rule only after the People rule said "no such task", and only the stored share's decision counts. Those two comment as notes and cannot resolve.
+    const sharedWith = async () => (await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) }).catch(() => undefined))?.mode === "shared";
+    if (request.method === "POST") {
+      return json(rest === "comments" ? await createCorePlanComment(deps, caller, task, bodyOf(request), sharedWith) : await resolveCorePlanComment(deps, caller, task, rest.slice("comments/".length, -"/resolve".length), bodyOf(request), sharedWith));
+    }
+    return json(await listCorePlanComments(deps, await authorize("comments", { peoplePage: () => pageRule(deps, caller, task) }), url));
   }
   return undefined;
 }
@@ -243,6 +248,10 @@ export function createCoreTaskRuleRoutes(depsFor: (person: { developerId: string
       async view(input) {
         const { deps, caller, taskId } = peopleOf(input);
         return await getTaskPeople(deps, caller, taskId);
+      },
+      async takeOverRuledOut(input) {
+        const { deps, caller, taskId } = peopleOf(input);
+        return await takeOverRuledOut(deps, caller, taskId);
       },
       async takeOwnership(input) {
         const { deps, caller, taskId } = peopleOf(input);

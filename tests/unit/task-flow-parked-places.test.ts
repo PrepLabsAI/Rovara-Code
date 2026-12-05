@@ -1,4 +1,4 @@
-// A task that waits on a person holds no open-task place while nothing runs for it (G1204-81): the place goes back, a new start is not queued behind it, a waiting task starts, the task resumes into a place again (never refused),
+// A task that waits on a person holds no open-task place while nothing runs for it (G1204-81): the place goes back, a new start is not queued behind it, a waiting task starts, the task takes a place again when its run goes on (never refused, it waits in line),
 // closing a parked task does not count its place twice, and a task that does have to wait names the tasks that hold the places.
 import { describe, expect, it } from "vitest";
 import { change, type JsonValue } from "@agentx/contracts";
@@ -93,8 +93,8 @@ describe("a task blocked at Needs a person does not keep the person from startin
   });
 });
 
-describe("a parked task that resumes takes a place again", () => {
-  it("is never refused: it counts again (over the limit if need be), no new start is let in, and the machine queue still bounds what runs", async () => {
+describe("a parked task that resumes takes a place again only when its run goes on", () => {
+  it("is not counted before its run asks for a place, so the count never stands above the limit and a new start still queues (the run's wait is in task-flow-run-slot-line.test.ts)", async () => {
     const h = createHarness({ limits: { member: 1, organization: 20 }, understandFirst: true });
     await h.registerProject();
     const a = await start(h, "will resume");
@@ -107,11 +107,11 @@ describe("a parked task that resumes takes a place again", () => {
     const queued = await start(h, "has to wait");
     expect(queued.queued).toBeDefined();
     const resumed = (await readTask(h.deps, a.task.taskId))!;
-    expect(resumed.placeParkedAt).toBeUndefined();
-    expect(await h.store.get(marker(a.task.taskId))).toBeDefined();
-    expect(await h.store.get(parkedRowKey(resumed.charge, a.task.taskId))).toBeUndefined();
-    expect(await counter(h)).toBe(2);
-    expect(await counter(h, resumed.charge.organization)).toBe(2);
+    expect(resumed.placeParkedAt).toBeDefined();
+    expect(await h.store.get(marker(a.task.taskId))).toBeUndefined();
+    expect(await h.store.get(parkedRowKey(resumed.charge, a.task.taskId))).toBeDefined();
+    expect(await counter(h)).toBe(1);
+    expect(await counter(h, resumed.charge.organization)).toBe(1);
   });
 
   it("gives both places back when the person closes tasks, never counting a parked task's place twice", async () => {
@@ -144,7 +144,8 @@ describe("a parked task that resumes takes a place again", () => {
       expect(await counter(h)).toBe(0);
       await setWorkflow(h, a.task.taskId, running);
       await syncParkedPlaces(h.deps, charge);
-      expect(await counter(h)).toBe(1);
+      // It takes a place again at its next run (`task-flow-run-slot-line.test.ts`), not when the count is read.
+      expect(await counter(h)).toBe(0);
     }
     await h.flow.close(h.owner, a.task.taskId);
     expect(await counter(h)).toBe(0);
@@ -167,7 +168,7 @@ describe("a task that has to wait names the tasks that hold the places", () => {
     const blobs = {} as never;
     // Only the person whose line it is reads the titles and ids.
     expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toMatchObject({ holding: [{ title: "stuck task" }, { title: "running task" }] });
-    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 1, aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 1, words: "Waiting for a free run slot (1st in line). Starts automatically.", aheadOf: [] });
   });
 });
 

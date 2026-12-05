@@ -11,6 +11,9 @@ import { operationKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { acceptedCloseForRun } from "../../packages/broker/src/core/task-flow/close-recovery-state.js";
 import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
 import { readWikiBuildPointer, wikiBuildPointerItem } from "../../packages/broker/src/core/wiki-build/run.js";
+import { releaseItems } from "../../packages/broker/src/core/task-flow/limits.js";
+import type { WorkspaceCharge } from "../../packages/broker/src/core/task-flow/keys.js";
+import { listQueue, queueEntryKey } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 
 // Missing consumer, early ack, any unreceipted effect, recomputed money or workflow output must fail these cases.
 describe("accepted close recovery", () => {
@@ -75,6 +78,22 @@ describe("accepted close recovery", () => {
     expect((await w.accepted())?.closeAcceptance?.phase).toBe("complete");
     expect(await w.h.store.get(agentSessionKey(w.h.deps.companyId, w.sessionId, "META"))).toMatchObject({ summary: { status: "cancelled" } });
     expect(typeof (await w.h.store.get(agentSessionKey(w.h.deps.companyId, w.sessionId, "META")))!.endedAt).toBe("string");
+  });
+  it("takes the task's waiting resume out of the person's line, as the close made in one call does", async () => {
+    const w = await fixture();
+    // The task's resumed run waits in the person's line for an open-task place (`resume-line.ts`): its entry and the mark on the task.
+    const task = (await w.h.store.get(w.tk))!;
+    const developerId = textField(task, "developerId"), at = new Date(w.h.clock.now).toISOString();
+    await w.h.store.put({ item: { ...queueEntryKey(w.h.deps.companyId, developerId, at, w.task.taskId), entityType: "TASK_QUEUE_ENTRY", companyId: w.h.deps.companyId, developerId, taskId: w.task.taskId, title: "recover close", queuedAt: at, request: null, caller: null, resume: { workspaceId: w.task.workspaceId, operationId: w.run.id, kind: "task" } } });
+    // A task that waits in line holds no place (it was parked when it waited on a person), so nothing frees one at the close and no pump comes by to drop a stale entry.
+    await w.h.store.transact(releaseItems(task["charge"] as unknown as WorkspaceCharge, w.task.taskId));
+    await w.h.store.update({ key: w.tk, ops: [change.set("placeParkedAt", at), change.set("placeWaiting", { at, operationId: w.run.id })] });
+    expect(await listQueue(w.h.deps, developerId)).toHaveLength(1);
+    w.h.deps.resumeAcceptedClose = async () => { throw new Error("process lost after acceptance"); };
+    await expect(w.h.flow.close(w.h.owner, w.task.taskId, w.input)).resolves.toMatchObject({ closing: true });
+    w.restart(); await w.pump();
+    expect(typeof (await w.h.store.get(w.tk))!.closedAt).toBe("string");
+    expect(await listQueue(w.h.deps, developerId)).toHaveLength(0);
   });
   it("waits for a live run's usage inside a non-zero flush window and charges exactly the legacy close", async () => {
     const charge = async (guarded: boolean) => {

@@ -15,6 +15,7 @@ import { NoChangeNeededSchema, type NoChangeNeeded } from "./rovara-code.js";
 import { PlanSetupChangesSchema, SETUP_CHANGE_AGENT_WORDS, SETUP_CHANGE_CARD_WORDS, setupChangeLines, type PlanSetupChanges } from "./plan-setup-changes.js";
 import { ExpectedTestChangeSchema, EXPECTED_TEST_CHANGES_MAX, type ExpectedTestChange } from "./test-changes.js";
 import { parsePlanJson, tolerantPlanObject } from "./plan-tolerant-shape.js";
+import { PlanDesignSchema, designIssues, planDesignLines, type PlanDesign } from "./plan-design.js";
 
 /** The info string of the fenced block that holds a plan document. */
 export const PLAN_DOCUMENT_INFO_STRING = "agentx-plan";
@@ -76,6 +77,8 @@ export interface PlanDocument {
   notInPlan?: string[] | undefined;
   /** Coding plans only. The existing tests this change must change, each as { test (a path or an id as the test report names it), change (update, remove or skip), reason }. Shown to the person in the plan and checked after Build (core/proof/test-change-check.ts). Absent: the plan expects no existing test to change (and a plan written before this member has none). */
   expectedTestChanges?: ExpectedTestChange[] | undefined;
+  /** Designs only (G1204-186). The design itself: the approach, the changes with their reasons, the interfaces and data that change, the alternatives, the risks with what limits them, and the requirements covered. Absent: a design written before this member (its claims are all it has). */
+  design?: PlanDesign | undefined;
 }
 
 /** The most "Not in this plan" entries a plan lists (the one-screen plan shows all of them). */
@@ -237,6 +240,7 @@ const planBodyShape = {
   setupChanges: PlanSetupChangesSchema.optional(),
   notInPlan: z.array(text(200)).min(1).max(PLAN_NOT_IN_PLAN_MAX).optional(),
   expectedTestChanges: z.array(ExpectedTestChangeSchema).min(1).max(EXPECTED_TEST_CHANGES_MAX).optional(),
+  design: PlanDesignSchema.optional(),
 };
 
 /** The document as the planner writes it: everything but `checks`, which is read separately. */
@@ -534,6 +538,19 @@ export function parsePlanDocument(answer: string, input: PlanReadInput): PlanPar
   return readPlanJson(block, input);
 }
 
+/** Members that belong to one kind of document alone, and what a planner is told when it writes one in another kind. */
+const KIND_ONLY_MEMBERS: ReadonlyArray<{ member: string; kind: PlanDocumentKind; message: string }> = [
+  { member: "workBreakdown", kind: "plan", message: "the plan: work breakdown belongs only in the coding plan" },
+  { member: "e2e", kind: "plan", message: "the plan: E2E intent belongs only in the coding plan" },
+  { member: "setupChanges", kind: "plan", message: "the plan: setup changes belong only in the coding plan" },
+  { member: "design", kind: "design", message: "the plan: the design member belongs only in the design" },
+];
+
+/** The problems of members written in a document they do not belong in, in the order the members are listed. */
+function misplacedMemberErrors(json: Record<string, unknown>, kind: PlanDocumentKind): string[] {
+  return KIND_ONLY_MEMBERS.filter((entry) => Object.hasOwn(json, entry.member) && kind !== entry.kind).map((entry) => entry.message);
+}
+
 function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   let written: unknown;
   try {
@@ -547,9 +564,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
 
   const { checks: rawChecks, ...body } = json;
   const errors: string[] = [];
-  if (Object.hasOwn(json, "workBreakdown") && input.kind !== "plan") errors.push("the plan: work breakdown belongs only in the coding plan");
-  if (Object.hasOwn(json, "e2e") && input.kind !== "plan") errors.push("the plan: E2E intent belongs only in the coding plan");
-  if (Object.hasOwn(json, "setupChanges") && input.kind !== "plan") errors.push("the plan: setup changes belong only in the coding plan");
+  errors.push(...misplacedMemberErrors(json, input.kind));
   if (Object.hasOwn(json, "checks")) {
     if (input.kind !== "plan") errors.push("the plan: checks belong only in the coding plan");
     else if (input.checks === undefined && !isRecord(rawChecks)) errors.push("the plan: checks should be an object");
@@ -564,7 +579,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   const parsed = PlanBodySchema.safeParse(body);
   if (!parsed.success) return { ok: false, errors: capErrors([...errors, ...zodIssueMessages(body, parsed.error)]) };
   const plan: PlanDocument = parsed.data;
-  errors.push(...treeIssues(plan, input.retiredClaimIds));
+  errors.push(...treeIssues(plan, input.retiredClaimIds), ...designIssues(plan, new Set(planClaimIds(plan))));
   // The worker does not read the checks the way the broker does, and the broker drops every proposed check when one is malformed: the shape is held here, so the planner's one format retry fixes it.
   errors.push(...readerChecksShapeIssues({ document: json, kind: input.kind, readsChecks: input.checks !== undefined, claimIds: new Set(planClaimIds(plan)), notChangingCount: plan.notChanging.length, repositoryPaths: input.repositoryPaths }));
   if (Object.hasOwn(json, "scenarioProves") && input.kind !== "plan") errors.push("the plan: scenarioProves belongs only in the coding plan");
@@ -591,7 +606,7 @@ export function readCanonicalPlan(json: string): PlanDocument | undefined {
   if (!isRecord(raw) || rawClaimDepth(raw["claims"]) > PLAN_CLAIM_DEPTH_MAX) return undefined;
   const parsed = PlanDocumentSchema.safeParse(raw);
   if (!parsed.success) return undefined;
-  return treeIssues(parsed.data, undefined).length === 0 && checksIssues(parsed.data).length === 0 && scenarioProvesIssues(parsed.data).length === 0 ? parsed.data : undefined;
+  return treeIssues(parsed.data, undefined).length === 0 && checksIssues(parsed.data).length === 0 && scenarioProvesIssues(parsed.data).length === 0 && designIssues(parsed.data, new Set(planClaimIds(parsed.data))).length === 0 ? parsed.data : undefined;
 }
 
 export function planClaimCount(plan: PlanDocument): number {
@@ -960,6 +975,7 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
     "## Claims",
     ...plan.claims.flatMap((claim) => claimLines(claim, 0, ownerChoice)),
   ];
+  out.push(...planDesignLines(plan.design));
   if (plan.workBreakdown !== undefined) {
     const byId = new Map(plan.workBreakdown.items.map((item) => [item.id, item] as const));
     out.push("## Work breakdown");

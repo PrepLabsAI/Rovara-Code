@@ -72,6 +72,9 @@ export const DEPLOY_PARAMETER_VALUES: Record<string, string> = {
   CoreLearningModel: `claude-${"m".repeat(32)}`,
   // CODE-PUBLIC-URL: the public address at the parameter's longest (PUBLIC_API_URL_MAX_LENGTH: `https://` and a host of 64 characters); only its host is packed into the broker's AGENTX_SETTINGS.
   PublicApiUrl: `https://${"a".repeat(60)}.dev`,
+  // BROKER-OPERATOR-SETTINGS: the tracing switch takes AllowedValues' longest, "false" (packed to the broker as `bt`); the memory is the function's own size, never in its environment.
+  BrokerSdkTracing: "false",
+  BrokerMemoryMb: "2048",
 };
 const RANDOM = "A1B2C3D4E5F6G";
 const UUID = "12345678-1234-1234-1234-123456789012";

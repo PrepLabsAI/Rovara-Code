@@ -7,13 +7,15 @@
 // retried in the same process (a module that failed half way is not loaded again): every later invocation gets the same refusal, as when Lambda's own init fails.
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { loadBrokerNamesParameter, type ParameterReader } from "./broker-names-parameter.js";
+import { loadBrokerWithSdkTracing } from "./sdk-tracing.js";
 
 export type BrokerLambdaHandler = (event: unknown, context: unknown) => Promise<unknown>;
 
 export interface BrokerBootDependencies {
   readonly environment: Record<string, string | undefined>;
   readonly readParameter: ParameterReader;
-  readonly loadBroker: () => Promise<{ handler?: unknown }>;
+  /** Given the environment, so the broker's SDK tracing setting is read from it (sdk-tracing.ts). */
+  readonly loadBroker: (environment: Record<string, string | undefined>) => Promise<{ handler?: unknown }>;
 }
 
 /** A Lambda handler that reads the names, then loads the broker, then hands every invocation to the broker's own handler. */
@@ -26,7 +28,7 @@ export function createBrokerLambdaHandler(dependencies: BrokerBootDependencies):
       throw error;
     });
     await names;
-    broker ??= dependencies.loadBroker().then((loaded) => {
+    broker ??= dependencies.loadBroker(dependencies.environment).then((loaded) => {
       if (typeof loaded.handler !== "function") throw new Error("the broker module has no handler");
       return loaded.handler as BrokerLambdaHandler;
     });
@@ -51,5 +53,6 @@ const readParameter: ParameterReader = async (name) =>
 export const handler: BrokerLambdaHandler = createBrokerLambdaHandler({
   environment: process.env,
   readParameter,
-  loadBroker: () => import("./broker.js"),
+  // BROKER-SDK-TRACING: with the setting "false" (the default) this is the plain import it always was.
+  loadBroker: (environment) => loadBrokerWithSdkTracing(environment, () => import("./broker.js")),
 });

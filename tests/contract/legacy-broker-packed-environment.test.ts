@@ -29,6 +29,8 @@ const RETIRED = ["AGENTX_TASK_PEOPLE_PRIVATE_INVITATIONS_ENABLED", "AGENTX_TASK_
 const PACKING = ["AGENTX_ACCOUNT_ID", "AGENTX_INSTALL_LAYOUT", "AGENTX_NAMES", "AGENTX_NAMES_PARAMETER", "AGENTX_NAMES_REVISION", "AGENTX_SETTINGS"];
 /** CODE-PUBLIC-URL: the public address the broker derives its issuer from (packed `pu`); empty while the install has none. */
 const PUBLIC_API = ["ROVARA_PUBLIC_API_URL"];
+/** BROKER-OPERATOR-SETTINGS: the SDK tracing switch (packed `bt`), "false" by default, so production boots as before until its operator sets it. */
+const BROKER_TRACING = ["ROVARA_BROKER_SDK_TRACING"];
 /** #1171: Slack company mode's switch (packed `cw`), "disabled" while off. */
 // #1614: SLACK_COMPANY_WORKSPACES went with the company mode switches.
 const SLACK_COMPANY: string[] = [];
@@ -128,7 +130,7 @@ describe("production's broker, packed (#1149)", () => {
       const { env, reads, parameterName } = await bootedBroker(template, {});
       expect(parameterName).toBe("/agentx/production/broker-names");
       expect(reads).toEqual(["/agentx/production/broker-names"]);
-      expect(Object.keys(env).sort()).toEqual([...BEFORE.filter((name) => !RETIRED.includes(name)), ...PACKING, ...CORE, ...SLACK_COMPANY, ...WEBHOOK, ...EVENTS, ...PUBLIC_API].sort());
+      expect(Object.keys(env).sort()).toEqual([...BEFORE.filter((name) => !RETIRED.includes(name)), ...PACKING, ...CORE, ...SLACK_COMPANY, ...WEBHOOK, ...EVENTS, ...PUBLIC_API, ...BROKER_TRACING].sort());
       expect(env).not.toHaveProperty("SLACK_COMPANY_WORKSPACES");
       expect(env.AGENTX_INSTALL_LAYOUT).toBe("legacy");
       expect(env.GITHUB_WEBHOOK_SECRET_ID).toBe("agentx/production/github-webhook-secret");
@@ -144,6 +146,8 @@ describe("production's broker, packed (#1149)", () => {
       // CODE-PUBLIC-URL: with PublicApiUrl empty (the default) the issuer is exactly the API's own host, as before, and there is no public origin.
       expect(env.DEVELOPER_TOKEN_ISSUER).toBe("https://example.execute-api.us-east-1.amazonaws.com/v1/auth");
       expect(env.ROVARA_PUBLIC_API_URL).toBe("");
+      // BROKER-OPERATOR-SETTINGS: SDK tracing is off by default, so production's broker records nothing it did not before.
+      expect(env.ROVARA_BROKER_SDK_TRACING).toBe("false");
       expect(env.DELETER_ARN).toMatch(/^arn:aws:states:us-east-1:123456789012:stateMachine:PHYS-SessionsDeleter/u);
       expect(Object.keys(JSON.parse(env.HEALTH_DEAD_LETTER_QUEUES!) as Json)).toEqual(["dispatch", "slack-requests", "developer-notices", "developer-notice-stream", "channel-events"]);
       // The three derivations identical to production's own values.
@@ -152,6 +156,17 @@ describe("production's broker, packed (#1149)", () => {
       expect(env.AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID).toBe("agentx-production-e2e-mock-runtime-v1");
     }, 120_000);
   }
+
+  it("BROKER-OPERATOR-SETTINGS: BrokerSdkTracing true reaches the broker as ROVARA_BROKER_SDK_TRACING and changes nothing else it boots with", async () => {
+    const { env: off } = await bootedBroker(template, {});
+    const { env: on } = await bootedBroker(template, { BrokerSdkTracing: "true" });
+    expect([off.ROVARA_BROKER_SDK_TRACING, on.ROVARA_BROKER_SDK_TRACING]).toEqual(["false", "true"]);
+    const { ROVARA_BROKER_SDK_TRACING: tracedOn, AGENTX_SETTINGS: settingsOn, ...restOn } = on;
+    const { ROVARA_BROKER_SDK_TRACING: tracedOff, AGENTX_SETTINGS: settingsOff, ...restOff } = off;
+    expect([tracedOn, tracedOff]).toEqual(["true", "false"]);
+    expect(restOn).toEqual(restOff);
+    expect(settingsOn).toBe(settingsOff!.replace("bt=false", "bt=true"));
+  }, 120_000);
 
   it("CODE-PUBLIC-URL: with PublicApiUrl set, the broker's issuer is the public address and nothing else about it changes", async () => {
     const unset = (await bootedBroker(template, {})).env;

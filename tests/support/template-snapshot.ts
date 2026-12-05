@@ -3,11 +3,13 @@ import { Template } from "aws-cdk-lib/assertions";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { withoutEmergencyStop } from "./emergency-stop-template.js";
 import { withoutTaskSafetyCap } from "./task-safety-cap-template.js";
+import { withoutBrokerOperatorSettings } from "./broker-operator-settings-template.js";
 
 /** Asset hashes change whenever bundled code changes; the names and shapes must not. */
 export function normalizedTemplate(stack: Stack): unknown {
   const text = JSON.stringify(Template.fromStack(stack).toJSON());
-  return withoutTaskSafetyCap(withoutEmergencyStop(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>"))));
+  // BROKER-OPERATOR-SETTINGS (Rule D): the two broker parameters are asserted and taken out, so every recorded snapshot holds (tests/support/broker-operator-settings-template.ts).
+  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>")))));
 }
 
 /**

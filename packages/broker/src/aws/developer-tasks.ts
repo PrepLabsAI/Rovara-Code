@@ -47,7 +47,7 @@ import { confirmTaskPeopleProposal as confirmPeopleProposal, getTaskPeoplePropos
 import { inertReplyText } from "../developer/prompt-text.js";
 
 
-import { listTaskComments, type SlackRequestQueue } from "../developer/page-comments.js";
+import { listTaskComments, type SlackRequestQueue } from "../developer/page-comments.js"; import { commentKindsOf } from "../developer/comment-kind.js";
 import { pageCommentsPrompt, promptComments } from "../developer/owner-answers.js";
 import type { TaskPeopleDisplayAdmission } from "../developer/task-people-display-budget.js";
 
@@ -958,7 +958,7 @@ const COMMENT_ANSWER_THREAD_ITEMS = 10;
 const COMMENT_ANSWER_THREAD_MAX_BYTES = 4_000;
 const COMMENT_ANSWER_ITEM_MAX_CHARS = 1_000;
 
-/** Current human comments on the document, including changes after this question was queued. */
+/** Current human comments on the document, including changes after this question was queued. `comments` holds no note (`commentAnswerSection` leaves them out). */
 function currentAnswerComments(task: DeveloperTaskRecord, asked: TaskComment, comments: readonly TaskComment[], nonce: string): string {
   const version = (task.workflow?.artifacts ?? []).filter((artifact) => artifact.type === asked.document).reduce((latest, artifact) => Math.max(latest, artifact.version), 0);
   const current = comments.filter((comment) => comment.author.kind === "person" && comment.deletedAt === undefined && comment.document === asked.document && comment.version <= version);
@@ -1012,7 +1012,8 @@ function formatCommentAnswerThread(comments: readonly TaskComment[], asked: Task
  * or not a person's.
  */
 async function commentAnswerSection(deps: Pick<DeveloperTaskRouteDependencies, "documentClient" | "tableName" | "actions">, task: DeveloperTaskRecord, commentId: string): Promise<string[] | undefined> {
-  const comments = await listTaskComments(deps, task.taskId);
+  // A note (a shared reader's, one written after approval or on an earlier version, or an old one whose author may not review now) never reaches a prompt: not as the question, the thread or the current set.
+  const comments = await reviewCommentsOf(deps, task);
   const asked = comments.find((comment) => comment.commentId === commentId);
   if (asked === undefined || asked.author.kind !== "person" || asked.deletedAt !== undefined || asked.editedAt !== undefined) return undefined;
   const nonce = promptTagId(task, `comment-answer:${commentId}`);
@@ -1031,6 +1032,13 @@ async function commentAnswerSection(deps: Pick<DeveloperTaskRouteDependencies, "
     ...(items.length === 0 ? [] : ["The thread so far, oldest first:", ...items]),
     currentAnswerComments(task, asked, comments, nonce),
   ];
+}
+
+/** The task's comments that are not notes (`commentKindOf`, kindless ones read from their authors' access now). */
+async function reviewCommentsOf(deps: Pick<DeveloperTaskRouteDependencies, "documentClient" | "tableName">, task: DeveloperTaskRecord): Promise<TaskComment[]> {
+  const comments = await listTaskComments(deps, task.taskId);
+  const kindOf = await commentKindsOf((key) => get<Record<string, unknown>>(deps, key), task, comments);
+  return comments.filter((comment) => kindOf(comment) === "review");
 }
 
 /**
