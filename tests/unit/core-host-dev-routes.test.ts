@@ -1811,7 +1811,7 @@ describe("task and session reads (speed 1204)", () => {
     const owner = remember(FAKE_COMPANY, "owner", "task-owner");
     const runtime = await app.runtimeFor(FAKE_COMPANY);
     const { task } = await runtime.flow.start({ principal: owner.principal, origin: "app", client: "test" }, { requestId: randomUUID(), project: "payments", instructions: "A running full task", workflow: true, workflowPath: "FULL" });
-    return { world, app, companyOf, owner, runtime, task };
+    return { world, app, companyOf, remember, owner, runtime, task };
   }
   type Money = { stop: { taskMaximumMicros: { state: string; value?: number } }; spentMicros: { state: string } };
   const moneyOfBody = (answer: { body: string } | undefined) => (JSON.parse(answer!.body) as { task: { money?: Money } }).task.money;
@@ -1897,6 +1897,30 @@ describe("task and session reads (speed 1204)", () => {
     expect(answer?.statusCode).toBe(200);
     expect(seen.held).toBe(true);
     expect(seen.stalled).toBe(false);
+  });
+
+  it("a read the rule refuses runs none of the parallel reads: no limit asked, no cost, feature or evidence read of the task, and the refusal is the same as a missing task's", async () => {
+    const { world, app, companyOf, remember, owner, task } = await ownedFull();
+    const { reportTaskFeatureKey } = await import("@agentx/contracts");
+    const featureKey = reportTaskFeatureKey(FAKE_COMPANY, task.taskId);
+    const reads: string[] = [];
+    const readOne = world.store.get.bind(world.store), query = world.store.query.bind(world.store);
+    world.store.get = (async (key: Parameters<typeof readOne>[0]) => { reads.push(key.pk); return readOne(key); });
+    world.store.query = (async (input: Parameters<typeof query>[0]) => { reads.push(input.pk); return query(input); });
+    const roundLimit = vi.fn(async () => ({ limitUsd: 12 }));
+    const stranger = remember(OTHER, "owner");
+    const routes = createCoreDevRoutes({ app, companyOf: async () => ({ companyId: OTHER, role: "owner" as const }), wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit } }) });
+    const theirs = await routes.route(get(`/v1/dev/tasks/${task.taskId}`), stranger);
+    const missing = await routes.route(get(`/v1/dev/tasks/${randomUUID()}`), stranger);
+    expect(theirs?.statusCode).toBe(404);
+    expect(theirs).toEqual(missing);
+    expect(roundLimit).not.toHaveBeenCalled();
+    expect(reads.filter((pk) => pk === featureKey.pk || pk.includes(`COST#${task.taskId}`))).toEqual([]);
+    // Control: the same recording sees those reads when the task's owner reads it.
+    const ownerRoutes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, taskActions: { roundCap: async () => undefined, roundLimit } }) });
+    expect((await ownerRoutes.route(get(`/v1/dev/tasks/${task.taskId}`), owner))?.statusCode).toBe(200);
+    expect(reads.some((pk) => pk === featureKey.pk)).toBe(true);
+    expect(reads.some((pk) => pk.includes(`COST#${task.taskId}`))).toBe(true);
   });
 
   it("each task and session read writes one timing line of fixed step words and numbers, and no id, title or person", async () => {

@@ -208,6 +208,36 @@ describe("races and the task's own project (L2-5 b mutants)", () => {
     await expect(hostedTaskLimit(registry, A, undefined, undefined, task)).rejects.toThrow();
   });
 
+  it("the limit alone equals the round check's limit for every state of the task: frozen limit below, at or above the cap, the project's own limit, none, spent or not, and a spend reader that refuses", async () => {
+    const refusing = async (): Promise<number | undefined> => { throw new Error("the task's spend could not be read"); };
+    const cases: Array<{ label: string; frozen: number | undefined; project: number | undefined; booked: number; expected: number }> = [
+      { label: "no frozen limit, no project limit", frozen: undefined, project: undefined, booked: 0, expected: 5 },
+      { label: "frozen limit below the cap", frozen: 2_000_000, project: undefined, booked: 0, expected: 2 },
+      { label: "frozen limit raised to the cap or above", frozen: 5_000_000, project: undefined, booked: 0, expected: 5 },
+      { label: "frozen limit raised above the cap", frozen: 50_000_000, project: undefined, booked: 0, expected: 5 },
+      { label: "the project's own limit is lower", frozen: undefined, project: 3_000_000, booked: 0, expected: 3 },
+      { label: "frozen limit lower than the project's", frozen: 1_000_000, project: 3_000_000, booked: 500_000, expected: 1 },
+      { label: "spent past the limit", frozen: 2_000_000, project: undefined, booked: 2_500_000, expected: 2 },
+    ];
+    for (const c of cases) {
+      const w = setup(undefined);
+      const taskId = randomUUID();
+      await w.store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId: A, project: "web", ...(c.frozen === undefined ? {} : { taskLimitMicros: c.frozen }) } });
+      if (c.booked > 0) await w.book(A, taskId, c.booked);
+      const registry = { require: ((point: string) => point === "storage" ? w.store : point === "metering" ? exactMeter : (() => { throw new Error(`no ${point}`); })()) as never };
+      const task = { companyId: A, taskId, project: "web" };
+      const projectCap = c.project === undefined ? undefined : async () => c.project;
+      const limit = await hostedTaskLimit(registry, A, SETTINGS, projectCap, task);
+      const round = await hostedRoundCap(registry, A, () => NOW, SETTINGS, projectCap, task);
+      expect([c.label, limit.limitUsd]).toEqual([c.label, c.expected]);
+      expect(limit.limitUsd).toBe(round.limitUsd);
+      // The round check's spend is still read (known), and never made up as 0: a refusing reader refuses the round and leaves the limit readable.
+      expect(round.spentUsd).toBe(c.booked / 1_000_000);
+      await expect(hostedRoundCap(registry, A, () => NOW, SETTINGS, projectCap, task, refusing)).rejects.toThrow("spend could not be read");
+      expect(await hostedRoundCap(registry, A, () => NOW, SETTINGS, projectCap, task, async () => undefined)).toEqual({ limitUsd: c.expected, spentUsd: undefined });
+    }
+  });
+
   it("the broker root resolves through the install's rules service when it has one, and an unusable one refuses", () => {
     const settings = { address: settingsFor(makeKey("hook")).address, jwks: "https://rules.example/keys", thumbprints: ["a".repeat(43)] };
     const install = { issuer: ISSUER, signer: signerOf(makeKey("install")) };
