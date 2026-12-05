@@ -938,6 +938,8 @@ export async function getTaskPeopleCapabilities(
  */
 export async function takeOverRuledOut(deps: TaskPeopleDependencies, caller: DeveloperCaller, taskId: string): Promise<boolean> {
   try {
+    // A channel-shared task is never ruled out here: its whole view is not served without the display reads, so the old path never reconciled its list on this read, and the cheap read (which reconciles) must not write what that path did not.
+    if ((await loadTask(deps, taskId)).share !== undefined) return false;
     const found = await getTaskPeopleCapabilities(deps, caller, taskId);
     return found.peopleRevision !== undefined && !found.canTakeOwnership;
   } catch {

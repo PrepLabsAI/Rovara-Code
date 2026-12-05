@@ -45,6 +45,28 @@ describe("loadTaskAsOwnerTogether: the same outcome as the questions asked one a
     });
   }
 
+  // A question that throws before it returns a promise (not a rejected promise) is still settled with the other and reported in the old order, and the other question's own rejection never escapes unhandled.
+  for (const canAct of ["no", "throw"] as const) for (const acting of ["yes", "throw"] as const) {
+    it(`a synchronous throw from ownerActing (${acting}) beside canAct ${canAct}: the old outcome, nothing unhandled`, async () => {
+      const world = await seed({ workflow: running() });
+      const SYNC = new Error("the proof threw at once");
+      world.h.deps.access = {
+        ...createOwnerTaskAccess(),
+        canAct: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); if (canAct === "throw") throw BOOM; return false; },
+        ownerActing: ((): Promise<{ actorId: string }> => { if (acting === "throw") throw SYNC; return Promise.resolve({ actorId: OWNER_KEY }); }),
+      };
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown): void => { unhandled.push(reason); };
+      process.on("unhandledRejection", listener);
+      const sequential = await outcomeOf(() => loadTaskAsOwner(world.h.deps, world.caller, TASK_ID));
+      const together = await outcomeOf(() => loadTaskAsOwnerTogether(world.h.deps, world.caller, TASK_ID));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      process.off("unhandledRejection", listener);
+      expect(together).toBe(sequential);
+      expect(unhandled).toEqual([]);
+    });
+  }
+
   it("a script token and another company's task are refused as before, and a deployment with no `ownerActing` takes the plain path", async () => {
     const world = await seed({ workflow: running() });
     const script = { ...world.caller, scriptToken: { permission: "task" } } as never;

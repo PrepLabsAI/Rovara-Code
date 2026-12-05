@@ -100,6 +100,11 @@ const CASES: Case[] = [
   { name: "the owner's proof does not answer: not offered, and no refusal escapes", world: { throwProof: [GALE] }, list: owners(GALE), reader: WREN, offered: false },
   { name: "the reader's own proof does not answer: not offered", world: { throwProof: [WREN] }, list: owners(GALE), reader: WREN, offered: false },
   { name: "a closed task is never offered", world: { gone: [GALE], task: { closedAt: CREATED } }, list: owners(GALE), reader: WREN, offered: false },
+  { name: "a task with a pull request open (waiting for its merge), live owner: not offered", world: { task: { workflow: { revision: 8, stage: "WAIT_FOR_MERGE", state: "WAITING", ownerId: taskOwnerKey(GALE, TASK), decisions: [], pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN" }] } } }, list: owners(GALE), reader: WREN, offered: false },
+  { name: "a task with a pull request open, owner gone: offered, as before", world: { gone: [GALE], task: { workflow: { revision: 8, stage: "WAIT_FOR_MERGE", state: "WAITING", ownerId: taskOwnerKey(GALE, TASK), decisions: [], pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN" }] } } }, list: owners(GALE), reader: WREN, offered: true },
+  { name: "a running task, owner gone: offered, as before", world: { gone: [GALE], task: { workflow: { revision: 8, stage: "IMPLEMENT", state: "RUNNING", ownerId: taskOwnerKey(GALE, TASK), decisions: [] } } }, list: owners(GALE), reader: OLA, offered: true },
+  { name: "a task shared into a channel (the view is unavailable without Slack reads): not offered, with or without the cheap read", world: { gone: [GALE], task: { share: { teamId: TEAM, channelId: "C0123456789", threadTs: "1700000000.000100" } } }, list: owners(GALE), reader: WREN, offered: false },
+  { name: "an erased reader (gone from the company and the list) on a task with a live owner: not offered", world: { gone: [WREN] }, list: owners(GALE), reader: WREN, offered: false },
   { name: "a merged task is never offered", world: { gone: [GALE], task: { workflow: { revision: 9, stage: "MERGED", state: "COMPLETE", ownerId: taskOwnerKey(GALE, TASK), decisions: [] } } }, list: owners(GALE), reader: WREN, offered: false },
 ];
 

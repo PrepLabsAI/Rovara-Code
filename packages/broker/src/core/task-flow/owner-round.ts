@@ -76,7 +76,8 @@ export async function loadTaskAsOwnerTogether(deps: TaskFlowDeps, caller: TaskCa
   const task = await readTask(deps, taskId);
   if (caller.principal.companyId !== deps.companyId || task === undefined || task.companyId !== deps.companyId) throw taskNotFound();
   const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey };
-  const [mayAct, acting] = await Promise.allSettled([deps.access.canAct(caller.principal, task), deps.access.ownerActing(caller.principal, identity)]);
+  // Each question starts inside its own async function, so one that throws before it returns a promise is a rejection like any other: it is settled with the other, never left to reject on its own, and the first question's error is still the one reported.
+  const [mayAct, acting] = await Promise.allSettled([(async () => deps.access.canAct(caller.principal, task))(), (async () => deps.access.ownerActing?.(caller.principal, identity))()]);
   if (mayAct.status === "rejected") throw mayAct.reason;
   if (!mayAct.value) throw taskNotFound();
   if (acting.status === "rejected") throw acting.reason;
