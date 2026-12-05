@@ -5,6 +5,8 @@ import { createHarness, newRequestId, type Harness } from "../support/task-flow-
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { PARKED_PER_PERSON_MAX, parkedRowKey, syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
+import { placeForResume } from "../../packages/broker/src/core/task-flow/resume-line.js";
+import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
 import { releaseFinishedPlace } from "../../packages/broker/src/core/task-flow/finished-slots.js";
 import type { TransactItem } from "@agentx/contracts";
 import { companySlotsKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
@@ -16,6 +18,11 @@ async function setWorkflow(h: Harness, taskId: string, patch: Record<string, unk
   const task = (await readTask(h.deps, taskId))!;
   await h.store.update({ key: taskKey(taskId), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, ...patch } as unknown as JsonValue)] });
 }
+/** The run the task is waiting to dispatch (its first one): what the dispatch asks `placeForResume` about. */
+const runOf = async (h: Harness, taskId: string) => {
+  const task = (await readTask(h.deps, taskId))!;
+  return (await readOperation(h.deps, task.workspaceId, (await h.flow.get(h.owner, taskId)).operations[0]!.id))!;
+};
 const blocked = { stage: "PLAN", state: "BLOCKED", blockReason: "the plan was not in the expected format" };
 const running = { stage: "IMPLEMENT", state: "RUNNING" };
 
@@ -53,7 +60,11 @@ describe("a place is counted once, whatever order the moves come in", () => {
     expect(freed.reduce((sum, n) => sum + n, 0)).toBe(1);
     expect(await counter(h)).toBe(1);
     await setWorkflow(h, a.task.taskId, running);
+    // The place is taken when the run asks for it (a pass of the count does not take it), once, however many ask at the same moment.
     await Promise.all([1, 2, 3, 4].map(() => syncParkedPlaces(h.deps, charge)));
+    expect(await counter(h)).toBe(1);
+    const answers = await Promise.all([1, 2, 3, 4].map(async () => placeForResume(h.deps, await runOf(h, a.task.taskId))));
+    expect(answers).toEqual(["go", "go", "go", "go"]);
     expect(await counter(h)).toBe(2);
     expect(await h.store.get(parkedRowKey(charge, a.task.taskId))).toBeUndefined();
   });
@@ -125,21 +136,23 @@ describe("a resume racing a close or the end of the work takes no place it keeps
     const charge = (await readTask(h.deps, a.task.taskId))!.charge;
     await syncParkedPlaces(h.deps, charge);
     await setWorkflow(h, a.task.taskId, running);
-    // The pass judged the task resumed; before its take commits, the work ends (merged) and the finish finds no place to give back.
+    const run = await runOf(h, a.task.taskId);
+    // The run judged the task resumed; before its take commits, the work ends (merged) and the finish finds no place to give back.
     interleave(h, (items) => touches(items, parkedRowKey(charge, a.task.taskId), "delete") && items.length > 1, async () => {
       await setWorkflow(h, a.task.taskId, { stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
       expect(await releaseFinishedPlace(h.deps, a.task.taskId)).toBe(false);
     });
-    await syncParkedPlaces(h.deps, charge);
+    expect(await placeForResume(h.deps, run)).toBe("go");
     await syncParkedPlaces(h.deps, charge);
     expect(await counter(h)).toBe(0);
     expect(await h.store.get({ pk: MEMBER.pk, sk: `TASK#${a.task.taskId}` })).toBeUndefined();
     expect(await h.store.get(parkedRowKey(charge, a.task.taskId))).toBeUndefined();
+    expect((await readTask(h.deps, a.task.taskId))?.placeWaiting).toBeUndefined();
   });
 });
 
-describe("what runs at once is bounded by the machine queue, not by the open-task count", () => {
-  it("parked tasks that resume together take their places (none refused) but only the company's machines start; the rest wait in line", async () => {
+describe("what runs at once is bounded by the open-task limit and the machine queue", () => {
+  it("parked tasks that resume together are none refused: they wait in line for a place, and of the runs that hold one only the company's machines start", async () => {
     const company = 1;
     const h = createHarness({
       limits: { member: 2, organization: 20 }, understandFirst: true, machines: { startingChecks: 0 },
@@ -149,17 +162,15 @@ describe("what runs at once is bounded by the machine queue, not by the open-tas
     const first = await start(h, "first");
     const second = await start(h, "second");
     for (const id of [first.task.taskId, second.task.taskId]) await setWorkflow(h, id, blocked);
-    // Two new starts are let in on the places the parked tasks gave back: four open tasks on a limit of two.
+    // Two new starts are let in on the places the parked tasks gave back.
     const third = await start(h, "third");
     const fourth = await start(h, "fourth");
     expect(third.queued).toBeUndefined();
     expect(fourth.queued).toBeUndefined();
     for (const id of [first.task.taskId, second.task.taskId]) await setWorkflow(h, id, running);
-    const charge = (await readTask(h.deps, first.task.taskId))!.charge;
-    await syncParkedPlaces(h.deps, charge);
-    expect(await counter(h)).toBe(4);
-    // Every run asks the machine queue for a slot: with a cap of one machine, one starts and three wait.
+    // The two resumed runs find the person full: they wait in line for a place (the count never stands above the limit). The other two ask the machine queue: with a cap of one machine, one starts and one waits.
     expect(await h.flow.dispatchOnce({ maxMessages: 4 })).toMatchObject({ delivered: 1, queued: 3 });
+    expect(await counter(h)).toBe(2);
     expect(((await h.store.get(companySlotsKey(h.deps.companyId)))?.["count"] as number | undefined) ?? 0).toBe(1);
   });
 });

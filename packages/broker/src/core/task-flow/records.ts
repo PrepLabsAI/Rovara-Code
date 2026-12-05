@@ -341,4 +341,6 @@ export type QueueRecordFields = {
   placeFreedAt?: string;
   /** Set while the task waits on a person and its open-task place is given back (`parked-places.ts`); removed when it resumes and takes a place again. */
   placeParkedAt?: string;
+  /** Set while a run of this task, resumed after its task waited on a person, waits in the person's line for an open-task place (`resume-line.ts`): when it joined, and which run it is. Gone once the place is taken. */
+  placeWaiting?: { at: string; operationId: string };
 };

@@ -167,7 +167,7 @@ describe("cancelling a queued task", () => {
 });
 
 describe("the queue holds five a person", () => {
-  it("refuses a sixth waiting task in words, and the open-task limit of the whole install is still a refusal", async () => {
+  it("refuses a sixth waiting task in words, and a start made while the whole install is full waits too", async () => {
     const h = createHarness({ limits: { member: 1, organization: 5 } });
     await h.registerProject();
     await start(h, "running");
@@ -177,8 +177,9 @@ describe("the queue holds five a person", () => {
     const install = createHarness({ limits: { member: 5, organization: 1 } });
     await install.registerProject();
     await start(install, "only one");
-    await expect(start(install, "install is full")).rejects.toMatchObject({ code: "WORKSPACE_LIMIT", message: expect.stringContaining("this install has reached its limit") as string });
-    expect(await queueLength(install)).toBe(0);
+    // The install being full is not a refusal any more: the start waits in the person's line and starts when a place is given back anywhere.
+    expect((await start(install, "install is full")).queued).toMatchObject({ position: 1 });
+    expect(await queueLength(install)).toBe(1);
   });
 });
 
@@ -403,8 +404,8 @@ describe("the queue under races and re-checks", () => {
     const view = await taskViewOf(h.deps, record);
     expect(view.queue).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
     const blobs = {} as never;
-    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, aheadOf: [] });
-    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs))["queue"]).toEqual({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically.", aheadOf: [] });
+    expect((await developerTaskView(record, view, blobs, undefined, undefined, true, readsOwnQueue(record, { personId: "someone-else", provider: record.provider })))["queue"]).toEqual({ position: 2, words: "Waiting for a free run slot (2nd in line). Starts automatically.", aheadOf: [] });
     expect((await developerTaskView(record, view, blobs, undefined, undefined, false, readsOwnQueue(record, h.owner.principal)))["queue"]).toMatchObject({ position: 2, aheadOf: ["private elsewhere"] });
   });
 });

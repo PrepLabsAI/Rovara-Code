@@ -9,6 +9,7 @@ import { releaseAdmission, stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { releaseItems } from "./limits.js";
 import { cancelQueuedTask } from "./task-queue.js";
+import { leaveLineItems } from "./task-queue-read.js";
 import { chargeMarkerKey, taskIndexKey, taskKey } from "./keys.js";
 import { loadOwnedTask, readTask, taskViewOf, type TaskView } from "./reads.js";
 import { isTerminalStatus, readOperation, syncTaskIndex } from "./results.js";
@@ -48,6 +49,8 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
   const items: TransactItem[] = [
     // A task read with no marker (parked, freed) must still have none when the close commits: a resume that took a place in between makes the close try again and give that place back.
     ...(holdsSlot ? releaseItems(task.charge, task.taskId) : [{ kind: "check" as const, key: chargeMarkerKey(task.charge, task.taskId), condition: when.absent() }]),
+    // A resumed run still waiting for an open-task place leaves the person's line with the close (`resume-line.ts`).
+    ...leaveLineItems(deps.companyId, task),
     // The machine queue: the workspace's machine slot goes back, and a run still in line leaves it, in the close's own transaction.
     ...await closeSlotItems(deps, task.workspaceId, workspace?.activeOperationId),
     { kind: "update", key: location.taskPointerKey(), ops: [change.set("cancelledAt", now), change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")] },

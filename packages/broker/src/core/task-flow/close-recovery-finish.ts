@@ -4,6 +4,7 @@ import type { TaskFlowDeps } from "./deps.js";
 import { stageAudit } from "./admission.js";
 import { chargeMarkerKey, taskIndexKey, taskKey } from "./keys.js";
 import { releaseItems } from "./limits.js";
+import { leaveLineItems } from "./task-queue-read.js";
 import { readTask } from "./reads.js";
 import { isTerminalStatus, readOperation } from "./results.js";
 import { closeClaimItems, closeReceiptItem, saveCloseReceipt, type AcceptedClose } from "./close-recovery-state.js";
@@ -55,6 +56,8 @@ export async function finalizeAcceptedClose(deps: TaskFlowDeps, op: AcceptedClos
     { kind: "update", key: location.workspaceKey, ops: [change.set("status", "CLOSED"), change.set("activeOperationId", null), change.set("closedAt", at), change.set("updatedAt", at)] },
     { kind: "update", key: location.taskPointerKey(), condition: when.eq("closeOperationId", op.id), ops: [change.set("cancelledAt", at), change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")] },
     ...(slot ? releaseItems(task.charge, task.taskId) : []),
+    // A resumed run still waiting for an open-task place leaves the person's line with the close, as in `closeParts`.
+    ...leaveLineItems(deps.companyId, task),
     ...stageAudit(deps, { eventId: `task.closed:${task.taskId}`, actor: { type: "person", id: a.actorId }, action: "task.closed", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
   ];
   const run = a.original.run === undefined ? undefined : await readOperation(deps, op.workspaceId, a.original.run.id);

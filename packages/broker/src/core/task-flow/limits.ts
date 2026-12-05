@@ -9,7 +9,7 @@ import { chargeMarkerKey, type CounterKey, type WorkspaceCharge } from "./keys.j
 export type ChargeConflict = "already_charged" | "member" | "organization";
 
 const entityOf = (key: CounterKey): string => (key.pk.startsWith("DEVELOPER_LIMIT#") ? "DEVELOPER_LIMIT" : "ORG_LIMIT");
-const hasRoom = (limit: number) => when.or(when.notExists("count"), when.lt("count", limit));
+export const hasRoom = (limit: number) => when.or(when.notExists("count"), when.lt("count", limit));
 
 /** The steps that take one slot, at positions 0 (organization), 1 (member) and 2 (the task's marker): `chargeConflict` reads them by position. */
 export function chargeItems(charge: WorkspaceCharge, limits: { member: number; organization: number }, taskId: string, now: string): TransactItem[] {
