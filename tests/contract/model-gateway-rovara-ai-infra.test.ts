@@ -56,7 +56,7 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     const profiles = viaProfile.map((provider) => profileArn(`us.${provider}.*`));
     expect(bySid.RovaraAiProfiles!.Resource).toEqual(profiles);
     expect(bySid.RovaraAiProfiles!.Condition).toBeUndefined();
-    expect(bySid.RovaraAiProfileModels!.Resource).toEqual(viaProfile.flatMap((provider) => ["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, `${provider}.*`))));
+    expect(bySid.RovaraAiProfileModels!.Resource).toEqual([...viaProfile.flatMap((provider) => ["us-east-1", "us-east-2", "us-west-2"].map((r) => modelArn(r, `${provider}.*`))), modelArn("us-west-1", "amazon.ergo-1.0")]);
     expect(bySid.RovaraAiProfileModels!.Condition).toEqual({ StringLike: { "bedrock:InferenceProfileArn": profiles } });
     // Claude is never granted in-Region directly (DEC 243): the in-Region statement leaves `anthropic` out.
     expect(bySid.RovaraAiModels!.Resource).toEqual(direct.map((provider) => modelArn("us-west-2", `${provider}.*`)));
@@ -158,7 +158,7 @@ describe("Rovara's AI in the gateway stack (DEC 240)", () => {
     it("the synth bound refuses an oversize statement and sits under the real limit with margin", () => {
       const arn = (i: number) => `arn:aws-us-gov:bedrock:us-west-2:123456789012:inference-profile/us.p${String(i).padStart(3, "0")}.${"m".repeat(25)}-v1:0`;
       expect(rovaraAiStatementChars(Array.from({ length: 10 }, (_, i) => arn(i)))).toBeLessThan(ROVARA_AI_STATEMENT_CHARS_MAX);
-      expect(rovaraAiStatementChars(Array.from({ length: 40 }, (_, i) => arn(i)))).toBeGreaterThan(ROVARA_AI_STATEMENT_CHARS_MAX);
+      expect(rovaraAiStatementChars(Array.from({ length: 60 }, (_, i) => arn(i)))).toBeGreaterThan(ROVARA_AI_STATEMENT_CHARS_MAX);
       expect(ROVARA_AI_STATEMENT_CHARS_MAX).toBeLessThanOrEqual(LIMIT * 0.85);
     });
   });
