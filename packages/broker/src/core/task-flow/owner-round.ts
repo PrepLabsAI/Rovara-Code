@@ -24,7 +24,7 @@ import { OWNER_ROLE, taskNotFound } from "./access.js";
 import { admit, releaseAdmission } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { PLANNING_REFUSED_WORDS, inPlanningPhase } from "./planning-allowance.js";
-import { loadOwnedTask } from "./reads.js";
+import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { newId } from "./support.js";
 
@@ -65,6 +65,24 @@ export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, ta
   const acting = deps.access.ownerActing === undefined ? defaultOwnerActing(caller.principal, identity) : await deps.access.ownerActing(caller.principal, identity);
   if (acting === undefined) throw taskNotFound();
   return { task, acting };
+}
+
+/**
+ * `loadTaskAsOwner`, with the company's two live questions asked together: `canAct` and `ownerActing` are the same live proof read twice and used to run one after the other, so a read paid it twice. Each answer is used exactly as the
+ * sequence used it: a throw or a no from `canAct` first, then a throw or a no from `ownerActing`, so the outcome is the same in every case; only the waiting is shorter. A deployment with no `ownerActing` (Code's own rule: no read at all) takes the plain path.
+ */
+export async function loadTaskAsOwnerTogether(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing }> {
+  const ownerActing = deps.access.ownerActing;
+  if (ownerActing === undefined || caller.scriptToken !== undefined) return loadTaskAsOwner(deps, caller, taskId);
+  const task = await readTask(deps, taskId);
+  if (caller.principal.companyId !== deps.companyId || task === undefined || task.companyId !== deps.companyId) throw taskNotFound();
+  const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey };
+  const [mayAct, acting] = await Promise.allSettled([deps.access.canAct(caller.principal, task), ownerActing.call(deps.access, caller.principal, identity)]);
+  if (mayAct.status === "rejected") throw mayAct.reason;
+  if (!mayAct.value) throw taskNotFound();
+  if (acting.status === "rejected") throw acting.reason;
+  if (acting.value === undefined) throw taskNotFound();
+  return { task, acting: acting.value };
 }
 
 /** Code's rule: the owner of the install, or the person the task runs for, acts as the task's owner. */

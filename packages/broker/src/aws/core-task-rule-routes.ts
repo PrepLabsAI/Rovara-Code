@@ -22,7 +22,7 @@ import type { DeveloperCaller } from "./developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { grantTaskReader, holdsOwnTask, listTaskReaders, readerShare, revokeTaskReader } from "./task-readers.js";
 import { taskMay } from "../developer/role-may.js";
-import { getTaskPeople } from "../developer/task-people.js";
+import { getTaskPeople, takeOverRuledOut } from "../developer/task-people.js";
 import { addTaskWebPerson, confirmTaskPeopleProposal, getTaskPeopleCandidates, getTaskPeopleProposal, proposeTaskOwnership, proposeTaskPeopleRole } from "../developer/task-people-effects.js";
 import { createCorePlanComment, listCorePlanComments, readCoreTaskDiffPage } from "../developer/task-code-routes.js";
 import { resolveCoreTaskAccess } from "../developer/task-access.js";
@@ -68,6 +68,8 @@ export interface CoreTaskRuleRoutes {
   /** S1: the People moves of the task action registry, in process (the same People functions the routes call): the view, and taking over a task nobody owns (the propose step, then the confirm step, each re-reading the revision and the person's right). */
   people: {
     view(input: Pick<CoreTaskRuleRouteInput, "person" | "companyId" | "task">): Promise<TaskPeopleView>;
+    /** The cheap "no" to taking a task over (`takeOverRuledOut`): true only on a clean no; the registry then skips the whole view. */
+    takeOverRuledOut(input: Pick<CoreTaskRuleRouteInput, "person" | "companyId" | "task">): Promise<boolean>;
     takeOwnership(input: Pick<CoreTaskRuleRouteInput, "person" | "companyId" | "task"> & { requestId: string; expectedPeopleRevision: number }): Promise<void>;
   };
 }
@@ -243,6 +245,10 @@ export function createCoreTaskRuleRoutes(depsFor: (person: { developerId: string
       async view(input) {
         const { deps, caller, taskId } = peopleOf(input);
         return await getTaskPeople(deps, caller, taskId);
+      },
+      async takeOverRuledOut(input) {
+        const { deps, caller, taskId } = peopleOf(input);
+        return await takeOverRuledOut(deps, caller, taskId);
       },
       async takeOwnership(input) {
         const { deps, caller, taskId } = peopleOf(input);

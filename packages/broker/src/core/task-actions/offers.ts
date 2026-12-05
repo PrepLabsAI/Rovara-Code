@@ -43,7 +43,8 @@ export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: Tas
   // `known`: the standing the caller already read for this person and task (the standing's own call), so it is not read twice.
   const standing = known ?? await standingOf(env.deps, caller, task);
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map(async (entry) => {
-    const may = entry.who === "merge" ? (env.merge === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : satisfies(entry.who, standing);
+    // The merge standing is a read of its own (the pull request's people and the project's admins): it is asked only for a task whose state offers the merge at all (`when` is pure over the stored task for that entry), never for every task read.
+    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : satisfies(entry.who, standing);
     return may ? offerOf(env, task, entry, caller) : undefined;
   }));
   return offers.filter((offer): offer is ActionOffer => offer !== undefined);

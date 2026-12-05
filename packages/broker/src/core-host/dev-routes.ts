@@ -284,6 +284,8 @@ export interface CoreDevWiring {
     /** S1: the People moves the registry's first cut offers, in process (the same People functions the routes above call): the view, and taking over a task nobody owns (propose, then confirm, each re-read). */
     people?: {
       view(input: { person: { developerId: string; name: string }; companyId: OrgId; task: Record<string, unknown> }): Promise<TaskPeopleView>;
+      /** The cheap "no" to taking a task over (the stored list and the live proofs only, no list of every person): true only when it is CLEARLY not possible; false or absent means ask `view` as always. */
+      takeOverRuledOut?(input: { person: { developerId: string; name: string }; companyId: OrgId; task: Record<string, unknown> }): Promise<boolean>;
       takeOwnership(input: { person: { developerId: string; name: string }; companyId: OrgId; task: Record<string, unknown>; requestId: string; expectedPeopleRevision: number }): Promise<void>;
     };
     /** The task's own person's live hold on their task (the hotfix's one test: the grant, or the access that let them start it): the read rule's live-grant seam asks it for the task's own person. Absent: the grant reader answers for them. */
