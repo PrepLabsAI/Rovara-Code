@@ -1,5 +1,5 @@
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { AgentXError, BUILT_IN_SIGN_IN_METHODS, OWNER_NEEDS_GRANT_WORDS, SlackThreadSchema, agentXError, cleanDisplayName, redactAndCap, slackThreadUrl } from "@agentx/contracts";
@@ -56,6 +56,8 @@ export interface TaskPeopleView {
   people: Array<{ personId: string; name: string; role: StoredTaskRole; you: boolean; effectiveRole: TaskRole | null; method?: (typeof BUILT_IN_SIGN_IN_METHODS)[number] }>;
   canManage: boolean;
   canTakeOwnership: boolean;
+  /** False when people changes are switched off (the list is read-only). Absent when they are on. */
+  changesAvailable?: boolean;
   addPeopleUrl?: string;
 }
 
@@ -447,6 +449,59 @@ async function currentPeopleForCaller(
 }
 
 /**
+ * PEOPLE READ WHILE CHANGES ARE OFF. A task started on the core has no PEOPLE row, and the first read normally makes one. While people changes are switched off that write is refused, so the read must not
+ * depend on it: it answers the DERIVED list instead, built in memory and never stored: the task's starter as its one owner, nobody else. The starter must pass the same proof a first read would ask of them, and
+ * the caller the same cold-read authorization (an unshared task is read only by its creator). With changes on, or a stored row, the read is exactly what it was.
+ */
+type PeopleRead = { people: TaskPeople; derived: false } | { people: TaskPeople; derived: true; owner: TaskPersonIdentity };
+
+/** A stable id for the starter's entry in a derived list, so repeated reads agree. It names nothing stored: every write that takes a person id is refused while changes are off. */
+function derivedPersonId(task: DeveloperTaskRecord, developerId: string): string {
+  const bytes = createHash("sha256").update(`derived-task-person:${task.taskId}:${developerId}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+async function derivedOwnerProof(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, admission?: TaskPeopleDisplayAdmission): Promise<TaskPersonCheck> {
+  const proof = await checked(deps, task, task.developerId, admission);
+  if (!proof.eligible || !taskPersonPresent(proof) || proof.identity.developerId !== task.developerId) return denied();
+  return proof;
+}
+
+async function peopleForRead(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, caller: DeveloperCaller,
+  admission?: TaskPeopleDisplayAdmission): Promise<PeopleRead> {
+  if (enabled(deps)) return { people: await currentPeopleForCaller(deps, task, caller, false, admission), derived: false };
+  const stored = await loadPeople(deps, task.taskId);
+  if (stored !== undefined) return { people: await reconcile(deps, task, stored, admission), derived: false };
+  await authorizeColdInitialization(deps, task, caller, false, admission);
+  const proof = await derivedOwnerProof(deps, task, admission);
+  return { people: { schemaVersion: 1, revision: 1, orphaned: false, people: [taskPeopleEntryOf(proof.identity, "owner")] }, derived: true, owner: proof.identity };
+}
+
+function addPeopleUrlOf(task: DeveloperTaskRecord): { addPeopleUrl?: string } {
+  const thread = task.share === undefined ? undefined : SlackThreadSchema.safeParse({
+    teamId: task.share.teamId, channelId: task.share.channelId, threadTs: task.share.threadTs,
+  });
+  return thread?.success === true ? { addPeopleUrl: slackThreadUrl(thread.data) } : {};
+}
+
+/** The derived list's view: its one owner, no management, no take-over, and `changesAvailable: false` so a client can say people changes are off here. */
+async function derivedViewOf(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, people: TaskPeople, owner: TaskPersonIdentity, caller: DeveloperCaller,
+  admission?: TaskPeopleDisplayAdmission): Promise<TaskPeopleView> {
+  const effective = await effectiveRole(deps, task, people, owner.developerId, admission);
+  return {
+    revision: people.revision, orphaned: false,
+    people: [{
+      personId: derivedPersonId(task, owner.developerId), name: safeName(owner.name, taskPersonNameFallback(owner)), role: "owner",
+      you: owner.developerId === caller.developerId, effectiveRole: effective, method: owner.method,
+    }],
+    canManage: false, canTakeOwnership: false, changesAvailable: false, ...addPeopleUrlOf(task),
+  };
+}
+
+/**
  * The role a person holds with no PEOPLE entry. A `slack` identity in a Slack-shared task's channel is an implicit commenter, as before (D2).
  * C3: on a task with no share there is no channel, so nobody is an implicit commenter; and a `web` identity holds only a role someone gave it
  * (D3: owners add people explicitly), so being a member with a grant alone reaches no task.
@@ -515,14 +570,12 @@ async function viewOf(deps: TaskPeopleDependencies, task: DeveloperTaskRecord, p
     ? await checked(deps, task, caller.developerId, admission)
     : undefined;
   const canTakeOwnership = takeoverProof !== undefined && taskPersonMayOwn(task, takeoverProof);
-  const thread = task.share === undefined ? undefined : SlackThreadSchema.safeParse({
-    teamId: task.share.teamId, channelId: task.share.channelId, threadTs: task.share.threadTs,
-  });
   return {
     revision: people.revision, orphaned: people.orphaned, people: rendered,
     canManage: enabled(deps) && open(task) && callerRole === "owner",
     canTakeOwnership,
-    ...(thread?.success === true ? { addPeopleUrl: slackThreadUrl(thread.data) } : {}),
+    ...(enabled(deps) ? {} : { changesAvailable: false }),
+    ...addPeopleUrlOf(task),
   };
 }
 
@@ -800,8 +853,14 @@ export async function getTaskPeople(deps: TaskPeopleDependencies, caller: Develo
     const task = await loadTask(deps, taskId);
     admission.assertOpen();
     await checkHostedPeopleViewCaller(deps, task, caller, admission);
-    const people = await currentPeopleForCaller(deps, task, caller, false, admission);
+    const read = await peopleForRead(deps, task, caller, admission);
+    const people = read.people;
     await authorizedRead(deps, task, people, caller, admission);
+    if (read.derived) {
+      const derived = await derivedViewOf(deps, task, people, read.owner, caller, admission);
+      admission.assertOpen();
+      return derived;
+    }
     // C3: a task with no Slack share has no channel directory to list; its People are exactly its registered people, each proved on its own path.
     if (task.share !== undefined && deps.listTaskPeople === undefined) return unavailable();
     const displayChecks = task.share === undefined ? [] : await deps.listTaskPeople!(task, admission);
@@ -825,9 +884,9 @@ async function getUnsharedTaskPeople(deps: TaskPeopleDependencies, caller: Devel
     task = await loadTask(deps, taskId);
     if (task.share !== undefined) return unavailable();
     await checkHostedPeopleViewCaller(deps, task, caller);
-    const people = await currentPeopleForCaller(deps, task, caller, false);
-    await authorizedRead(deps, task, people, caller);
-    return await viewOf(deps, task, people, caller, []);
+    const read = await peopleForRead(deps, task, caller);
+    await authorizedRead(deps, task, read.people, caller);
+    return read.derived ? await derivedViewOf(deps, task, read.people, read.owner, caller) : await viewOf(deps, task, read.people, caller, []);
   } catch (error) {
     if (isHostedTaskProvider(task?.provider)) throw error;
     return unavailable();

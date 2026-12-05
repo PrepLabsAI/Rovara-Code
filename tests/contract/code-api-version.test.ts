@@ -54,6 +54,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.23": "0d1f7f5da9eb57b4806839edac4b324447c699f7a346ae104982c35cba057f5f",
   // 1.24 (PROOF-TRUTH, G1204-100/109): the proof index (`tasks.evidence.list`, GET /v1/dev/tasks/{taskId}/evidence) also names the optional `requirements` ({ total, proven, results: [{ id, result, basis? }] }), the requirement counts of the pull request description's own table, so the task page shows that count and never counts again with a looser rule. Optional and read tolerantly. Code first: an older client ignores it; a client that reads it says nothing more where a Code without it is live.
   "1.24": "929bcd243b0a669aa451bd0c7e858a7ff1b544bd6dc2273fa244194ef5b52b36",
+  // 1.25 (TASK-PEOPLE-READ, G1204-128): the People read (`tasks.people`, GET /v1/dev/tasks/{taskId}/people) also names the optional `view.changesAvailable`: false while people changes are switched off for the deployment (the list is then read-only, and a task with no stored list answers its starter as the one owner, derived and never stored), absent when they are on. Optional and read tolerantly. Code first: an older client ignores it; a client that reads it can say "people changes are off" where a Code without it is live.
+  "1.25": "afe6ab3e002f7e37644085409369c4f64bb85a448fb6914a56df8b10dd1134ee",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

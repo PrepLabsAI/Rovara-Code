@@ -63,6 +63,8 @@ export const TaskPeopleViewSchema = z.object({
   }).strict()).max(100),
   canManage: z.boolean(),
   canTakeOwnership: z.boolean(),
+  /** Present, and false, only while people changes are switched off for the deployment: the list is read-only (add, remove and take-over are refused), so a client can say so instead of showing controls. Absent when changes are on. */
+  changesAvailable: z.boolean().optional(),
   addPeopleUrl: z.string().url().optional(),
 }).strict();
 export type TaskPeopleView = z.infer<typeof TaskPeopleViewSchema>;
