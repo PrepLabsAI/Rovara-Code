@@ -3,7 +3,8 @@
 //
 //   - GitHub's signed `installation` webhook (deleted, suspend, unsuspend) marks the binding's state (GithubInstallationBindings.markLifecycle): one conditional write with an audit
 //     row (actor "github"), nothing deleted. The signature is checked first, by the same function the pull request webhooks use; an unsigned or forged event changes nothing. The
-//     installation id alone finds the binding, so an event for one company's installation never touches another's. Other installation actions are acknowledged and ignored
+//     installation id alone finds the binding, so an event for one company's installation never touches another's. `created` and `new_permissions_accepted` keep the permissions the signed payload
+//     says the installation holds (GithubInstallationBindings.recordPermissions), for the company's "missing permissions" line. Other installation actions are acknowledged and ignored
 //     (binding happens only by a person's claim, github-connect-routes.ts).
 //   - DEC 254zc(1): GitHub's signed `installation_repositories` (added, removed) and `repository` (transferred) webhooks mark a repository the company can no longer reach
 //     (GithubInstallationBindings.markRepositories / clearRepositories): one mark per company and full name in the company's own partition, found by the installation id alone. The
@@ -12,7 +13,7 @@
 //   - GitHub's page where the installation itself is removed, for the disconnect answer.
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { AgentXNameSchema, agentXError, companyLog, orgProjectCatalogPk, type OrgId } from "@agentx/contracts";
+import { AgentXNameSchema, agentXError, companyLog, githubGrantedPermissions, githubInstallationSettingsUrl, orgProjectCatalogPk, type OrgId } from "@agentx/contracts";
 import { parseGitHubRepository } from "../github-app.js";
 import { verifyGithubWebhookSignature } from "../plugins/code-host/github/signature.js";
 import { boundedCompanyReads } from "./company-check.js";
@@ -30,7 +31,7 @@ const MARKED_ACTIONS: ReadonlySet<string> = new Set<LifecycleAction>(["deleted",
 const OTHER_EVENT_KEYS = ["comment", "issue", "pull_request", "review", "repository", "repositories_added", "repositories_removed", "check_run", "check_suite"];
 const InstallationEvent = z.object({
   action: z.string().min(1).max(64),
-  installation: z.object({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), account: z.object({ login: z.string().min(1).max(256) }) }),
+  installation: z.object({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), account: z.object({ login: z.string().min(1).max(256) }), permissions: z.unknown().optional() }),
   sender: z.object({ login: z.string().min(1).max(256) }),
 });
 
@@ -63,7 +64,9 @@ export function isGithubInstallationEvent(headers: Record<string, string | undef
 }
 
 const hasKey = (raw: unknown, keys: readonly string[]): boolean => raw !== null && typeof raw === "object" && !Array.isArray(raw) && keys.some((key) => Object.hasOwn(raw, key));
-type LifecycleBindings = Pick<GithubInstallationBindings, "markLifecycle" | "markRepositories" | "clearRepositories">;
+type LifecycleBindings = Pick<GithubInstallationBindings, "markLifecycle" | "markRepositories" | "clearRepositories" | "recordPermissions">;
+/** `installation` actions whose payload carries the installation's granted permissions: the App was installed, or its owner approved new permissions. */
+const PERMISSION_ACTIONS: ReadonlySet<string> = new Set(["created", "new_permissions_accepted"]);
 
 /**
  * One installation-life delivery: `installation` (deleted, suspend, unsuspend mark the binding), `installation_repositories` (removed marks, added clears the company's repository marks) or
@@ -90,6 +93,7 @@ export async function handleGithubInstallationWebhook(input: {
   if (headers["x-github-event"] === "repository") return handleRepositoryTransferred(input, raw, deliveryId);
   const event = InstallationEvent.safeParse(hasKey(raw, OTHER_EVENT_KEYS) ? undefined : raw);
   if (!event.success) throw new GithubWebhookRefusal("GitHub webhook event payload is unsupported or incomplete", { kind: "ignore", reason: "payload_unsupported" });
+  if (PERMISSION_ACTIONS.has(event.data.action)) return handlePermissionsAccepted(input, event.data.installation, deliveryId);
   if (!MARKED_ACTIONS.has(event.data.action)) return { status: "ACCEPTED", deliveryId };
   let outcome: Awaited<ReturnType<GithubInstallationBindings["markLifecycle"]>>;
   try { outcome = await input.bindings.markLifecycle(event.data.installation.id, event.data.action as LifecycleAction, deliveryId, event.data.installation.account.login); }
@@ -97,6 +101,20 @@ export async function handleGithubInstallationWebhook(input: {
   if (outcome.outcome === "marked") {
     companyLog(outcome.companyId, input.log)({ event: "github.installation_marked", installationId: event.data.installation.id, from: outcome.from, to: outcome.to, actor: "github", deliveryId });
   }
+  return { status: "ACCEPTED", deliveryId };
+}
+
+/**
+ * `installation` created or new_permissions_accepted: the permissions the signed payload says the installation now holds are kept on its binding (GithubInstallationBindings.recordPermissions),
+ * so the company's connection read can say which of Rovara's permissions are still missing without asking GitHub. A payload with no readable permissions changes nothing.
+ */
+async function handlePermissionsAccepted(input: { bindings: LifecycleBindings; log: (entry: Record<string, unknown>) => void }, installation: { id: number; account: { login: string }; permissions?: unknown }, deliveryId: string): Promise<{ status: "ACCEPTED"; deliveryId: string }> {
+  const permissions = githubGrantedPermissions(installation.permissions);
+  if (permissions === undefined) return { status: "ACCEPTED", deliveryId };
+  let outcome: Awaited<ReturnType<GithubInstallationBindings["recordPermissions"]>>;
+  try { outcome = await input.bindings.recordPermissions(installation.id, permissions, installation.account.login); }
+  catch { throw new GithubWebhookRetryableError("GitHub installation permissions could not be saved"); }
+  if (outcome.outcome === "recorded") companyLog(outcome.companyId, input.log)({ event: "github.permissions_recorded", installationId: installation.id, count: Object.keys(permissions).length, actor: "github", deliveryId });
   return { status: "ACCEPTED", deliveryId };
 }
 
@@ -252,8 +270,4 @@ function checkProjectContinuation(startKey: Record<string, unknown>, previousKey
  * GitHub's page where the installation itself is removed ("Uninstall"): an organization's settings page, or the person's own. A binding written before PR 3 does not know its
  * account type; the person's own settings address is given then (GitHub's installation settings).
  */
-export function githubUninstallUrl(installationId: number, accountLogin: string, accountType?: "User" | "Organization"): string {
-  return accountType === "Organization"
-    ? `https://github.com/organizations/${encodeURIComponent(accountLogin)}/settings/installations/${installationId}`
-    : `https://github.com/settings/installations/${installationId}`;
-}
+export const githubUninstallUrl = githubInstallationSettingsUrl;

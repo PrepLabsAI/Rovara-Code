@@ -2,7 +2,7 @@ import { createHash, createSign } from "node:crypto";
 import { githubUserOfCode, userControlledInstallations, UserAuthorizationRefused, type ControlledInstallation } from "./user-authorization.js";
 import { DEPLOYMENT_STATES_OF_GITHUB } from "./events.js";
 import { findEvalWrapperPullRequestOn, openEvalWrapperPullRequestOn } from "./eval-wrapper-pr.js";
-import { DeploymentEnvironmentSchema, EVAL_WRAPPER_BRANCH_PATTERN, WORKING_BRANCH_PATTERN, GitBranchNameSchema, HostRateLimitError, RECENT_COMMITS_MAX, RECENT_COMMIT_MESSAGE_MAX, ROVARA_CHECK_NAME, ROVARA_CHECK_TEXT_MAX, ROVARA_CHECK_TITLE_MAX, type RovaraCheckPayload, OrgIdSchema, PULL_REQUEST_BODY_MAX_CHARS, agentXError, GITHUB_DISCONNECTED_MESSAGE, createCandidateManifest, githubNotConnectedMessage, isSafeE2ESourcePath, redactText, type AgentXError, type DeploymentState, type E2ESourceSnapshot, type EvalWrapperPullRequestInput, type OrgId } from "@agentx/contracts";
+import { DeploymentEnvironmentSchema, githubGrantedPermissions, type GithubPermissionLevel, EVAL_WRAPPER_BRANCH_PATTERN, WORKING_BRANCH_PATTERN, GitBranchNameSchema, HostRateLimitError, RECENT_COMMITS_MAX, RECENT_COMMIT_MESSAGE_MAX, ROVARA_CHECK_NAME, ROVARA_CHECK_TEXT_MAX, ROVARA_CHECK_TITLE_MAX, type RovaraCheckPayload, OrgIdSchema, PULL_REQUEST_BODY_MAX_CHARS, agentXError, GITHUB_DISCONNECTED_MESSAGE, createCandidateManifest, githubNotConnectedMessage, isSafeE2ESourcePath, redactText, type AgentXError, type DeploymentState, type E2ESourceSnapshot, type EvalWrapperPullRequestInput, type OrgId } from "@agentx/contracts";
 import type { RepositoryAccess, RepositoryCredential } from "../../../repository-access.js";
 import type { ReadBudget as GithubMergeReadBudget } from "@agentx/contracts"; // L7a: the port's read allowance, not an aws/ module (same shape)
 import { isAllowedLogAddress, logTail, readLogEnd } from "../../../github-job-log.js";
@@ -40,6 +40,12 @@ const READ_TOKEN_REUSE_MS = 5 * 60_000;
 const GITHUB_REPOSITORY_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_APP_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$/;
 
+/** The `permissions` member of an installation read: what GitHub lists, or nothing when it listed none that read. */
+function grantedPermissionsField(raw: unknown): { permissions?: Record<string, GithubPermissionLevel> } {
+  const permissions = githubGrantedPermissions(raw);
+  return permissions === undefined ? {} : { permissions };
+}
+
 /** One installation of the App, as GitHub reports it (GET /app/installations/{id}): only what the install flow decides on. */
 export interface GitHubInstallation {
   id: number;
@@ -47,6 +53,8 @@ export interface GitHubInstallation {
   account: { login: string; id: number; type: "User" | "Organization" | "Enterprise" };
   repositorySelection: "all" | "selected";
   suspendedAt: string | null;
+  /** The permissions the installation has been granted (GitHub's `permissions`: name to read, write or admin). Absent when GitHub did not say. */
+  permissions?: Record<string, GithubPermissionLevel>;
 }
 
 /**
@@ -2844,8 +2852,13 @@ export class GitHubAppCredentialProvider {
     }
     return {
       id, account: { login: account.login, id: account.id as number, type: account.type },
-      repositorySelection: selection, suspendedAt: suspendedAt ?? null,
+      repositorySelection: selection, suspendedAt: suspendedAt ?? null, ...grantedPermissionsField(record.permissions),
     };
+  }
+
+  /** What one installation has been granted, as GitHub says now (the App's JWT); undefined when GitHub did not say. Any failure is thrown. */
+  async installationPermissions(id: number): Promise<Record<string, GithubPermissionLevel> | undefined> {
+    return (await this.installation(id)).permissions;
   }
 
   /**

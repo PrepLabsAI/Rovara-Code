@@ -2987,13 +2987,13 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   return undefined;
 }
 
-/** The core host's answer to a developer route it alone serves, returned as the value the router answers with (the path keeps its query). No core wired, or no answer: the fixed `words`, never "route not found". A 202 (a started run) answers as 200. */
+/** The core host's answer to a developer route it alone serves, returned as the value the router answers with (the path keeps its query). No core wired, or no answer: the fixed `words`, never "route not found". Any 2xx (a started run is 202) is a success. */
 async function forwardToCore(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, words: string): Promise<unknown> {
   const core = deps.developer.coreTasks;
   if (core === undefined) throw agentXError("NOT_FOUND", words);
   const answer = await core.route({ method: request.method, path: request.path, headers: {}, ...(request.body === undefined ? {} : { body: request.body }), requestId: request.requestId }, caller);
   if (answer === undefined) throw agentXError("NOT_FOUND", words);
-  return coreAnswerValue(answer.statusCode === 202 ? { ...answer, statusCode: 200 } : answer);
+  return coreAnswerValue(answer);
 }
 
 const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");

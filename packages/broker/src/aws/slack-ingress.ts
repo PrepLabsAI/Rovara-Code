@@ -1702,7 +1702,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
       if (response.StatusCode !== 202) throw Object.assign(new Error("the message was not handed over"), { name: "HandOffRefused" });
     },
     log(event, fields) {
-      console.log(JSON.stringify({ component: "slack-adapter", event, ...fields }));
+      adapterLogLine({ event, ...fields });
     },
   });
 }
@@ -1791,6 +1791,9 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
 
 }
 
+/** The Slack Lambda's one JSON log line, shared by its adapter and the Slack company wiring's scopes log. */
+function adapterLogLine(entry: Record<string, unknown>): void { console.log(JSON.stringify({ component: "slack-adapter", ...entry })); }
+
 /**
  * The Slack Lambda, for every Slack workspace through its company (slack-company-wiring.ts): the team's binding, its company's token (the install's own workspace may use the
  * install's token, slack-workspace-tokens.ts), and link checks. #1650: there is no handler without a company; a half-configured Lambda serves Slack nothing. Link notices are
@@ -1802,7 +1805,7 @@ export function createAwsSlackHandlerFromEnvironment(env: NodeJS.ProcessEnv = pr
   const functionName = env.BROKER_FUNCTION_NAME ?? "";
   const lambda = new LambdaClient(clientConfiguration);
   const wiring = functionName === "" ? undefined : slackCompanyDependenciesFromEnvironment(env, {
-    documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(clientConfiguration),
+    documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(clientConfiguration), log: adapterLogLine,
     ...brokerNoticeInvoker((payload) => lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload)) }))),
   });
   if (wiring === undefined) return make({});

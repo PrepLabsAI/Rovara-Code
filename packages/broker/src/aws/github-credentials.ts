@@ -1,8 +1,8 @@
 // The GitHub App credentials as the broker and the plan evidence job build them: one definition, from the same environment
 // (GITHUB_APP_CREDENTIAL_REF, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_SECRET_ARN) and the same secret.
 import { GetSecretValueCommand, type SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { AgentXError, agentXError, companyScoped, GITHUB_DISCONNECTED_MESSAGE, GITHUB_WEBHOOK_SECRET_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, REPOSITORY_ACCESS_STATES, type ClientRepositoriesResponse, type RepositoryAccessState } from "@agentx/contracts";
-import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { AgentXError, agentXError, companyScoped, GITHUB_DISCONNECTED_MESSAGE, GITHUB_PERMISSION_LEVELS, type GithubPermissionLevel, GITHUB_WEBHOOK_SECRET_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, REPOSITORY_ACCESS_STATES, type ClientRepositoriesResponse, type RepositoryAccessState } from "@agentx/contracts";
+import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { boundedCompanyReads } from "./company-check.js";
 import { isConditional } from "./broker-shared.js";
@@ -168,10 +168,13 @@ const installationSchema = z.object({ installationId: installationIdSchema, acco
 /** Guided onboarding PR 3: an installation's state as GitHub's webhook last said (absent on a row written before: active). */
 export const InstallationStateSchema = z.enum(["active", "suspended", "uninstalled"]);
 export type InstallationState = z.infer<typeof InstallationStateSchema>;
+/** The permissions GitHub last said the installation holds (permission name to level), kept with when it said so, so the company's read makes no GitHub call. Absent: never recorded. */
+const permissionsSchema = z.record(z.string().regex(/^[a-z_]{1,64}$/), z.enum(GITHUB_PERMISSION_LEVELS)).refine((row) => Object.keys(row).length <= 100);
 const bindingSchema = installationSchema.extend({
   entityType: z.literal("GITHUB_INSTALLATION_BINDING"), companyId: OrgIdSchema,
   boundAt: z.iso.datetime(), boundBy: bindingText,
   state: InstallationStateSchema.optional(), stateAt: z.iso.datetime().optional(), accountType: z.enum(["User", "Organization"]).optional(),
+  permissions: permissionsSchema.optional(), permissionsAt: z.iso.datetime().optional(),
 });
 /** Guided onboarding PR 1: the company's own list of the installations bound to it (written in the binding's transaction), for its Connections read. */
 export const companyInstallationKey = (companyId: string, installationId: number) => ({ pk: `ORG#${companyId}#GITHUB_INSTALLATIONS`, sk: `INSTALLATION#${installationId}` });
@@ -223,6 +226,7 @@ export const LIFECYCLE_TRANSITIONS = {
 } as const satisfies Record<string, { from: readonly InstallationState[]; to: InstallationState }>;
 export type LifecycleAction = keyof typeof LIFECYCLE_TRANSITIONS;
 export type LifecycleOutcome = { outcome: "unbound" } | { outcome: "unchanged"; companyId: string } | { outcome: "marked"; companyId: string; from: InstallationState; to: InstallationState };
+export type PermissionsOutcome = { outcome: "unbound" | "unchanged" } | { outcome: "recorded"; companyId: string };
 export type DisconnectOutcome = { outcome: "not_found" } | { outcome: "disconnected"; accountLogin: string; accountType?: "User" | "Organization" };
 const DELIVERY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const stateOf = (row: { state?: InstallationState | undefined }): InstallationState => row.state ?? "active";
@@ -395,6 +399,34 @@ export class GithubInstallationBindings {
   }
 
   /**
+   * The installation's granted permissions, as GitHub just said them (the App's installation read at a claim or in the daily refresh, or a signed `installation` webhook's own payload): kept on the
+   * binding, with the time, for the company's connection read. The binding (whichever company holds it) is found by the installation id alone; when the caller names the account it must be the
+   * binding's. Only a newer answer replaces an older one. An unbound installation writes nothing. `accountType`, when the caller has just read it from GitHub, fills in a binding that was written
+   * before its type was kept (the settings address GitHub's owner approves at depends on it); a type already kept is never changed.
+   */
+  async recordPermissions(installationId: number, permissions: Readonly<Record<string, GithubPermissionLevel>>, accountLogin?: string, accountType?: "User" | "Organization"): Promise<PermissionsOutcome> {
+    return this.run(async (send) => {
+      installationIdSchema.parse(installationId); permissionsSchema.parse(permissions);
+      if (accountLogin !== undefined) bindingText.parse(accountLogin);
+      const row = await this.binding(send, installationId);
+      if (row === undefined) return { outcome: "unbound" };
+      if (accountLogin !== undefined && accountLogin.toLowerCase() !== row.accountLogin.toLowerCase()) return { outcome: "unchanged" };
+      const at = new Date(this.clock()).toISOString();
+      const fillType = accountType !== undefined && row.accountType === undefined;
+      try {
+        await send(new UpdateCommand({ TableName: this.tableName, Key: bindingKey(installationId), UpdateExpression: `SET #permissions = :permissions, permissionsAt = :at${fillType ? ", accountType = :type" : ""}`,
+          ConditionExpression: "companyId = :company AND boundAt = :boundAt AND (attribute_not_exists(permissionsAt) OR permissionsAt <= :at)",
+          ExpressionAttributeNames: { "#permissions": "permissions" },
+          ExpressionAttributeValues: { ":permissions": permissions, ":at": at, ":company": row.companyId, ":boundAt": row.boundAt, ...(fillType ? { ":type": accountType } : {}) } }));
+        return { outcome: "recorded", companyId: row.companyId };
+      } catch (error) {
+        if (isConditional(error)) return { outcome: "unchanged" };
+        throw error;
+      }
+    });
+  }
+
+  /**
    * Guided onboarding PR 3: a company owner unbinds the company's installation (the route checked the role and that no project uses it). One conditional
    * transaction on exactly the binding that was read: the binding and the company's list row go, an audit row naming the person stays (with the claim audits, history is kept).
    * Another company's, or none: not_found, nothing written.
@@ -508,7 +540,7 @@ export class GithubInstallationBindings {
   }
 
   /** Guided onboarding PR 1: the installations bound to `companyId`, from its list, each re-checked against its binding row (a row the binding no longer backs is left out). */
-  async companyInstallations(companyId: string): Promise<Array<z.infer<typeof companyInstallationSchema> & { state: InstallationState; accountType?: "User" | "Organization" }>> {
+  async companyInstallations(companyId: string): Promise<Array<z.infer<typeof companyInstallationSchema> & { state: InstallationState; accountType?: "User" | "Organization"; permissions?: Record<string, GithubPermissionLevel> }>> {
     return this.run(async send => {
       OrgIdSchema.parse(companyId);
       const pk = companyInstallationKey(companyId, 1).pk;
@@ -526,7 +558,7 @@ export class GithubInstallationBindings {
       for (const row of rows) {
         const binding = await this.binding(send, row.installationId);
         if (binding?.companyId === companyId) listed.push({ ...row, accountLogin: binding.accountLogin, boundAt: binding.boundAt, boundBy: binding.boundBy, state: stateOf(binding),
-          ...(binding.accountType === undefined ? {} : { accountType: binding.accountType }) });
+          ...(binding.accountType === undefined ? {} : { accountType: binding.accountType }), ...(binding.permissions === undefined ? {} : { permissions: binding.permissions }) });
       }
       return listed;
     });

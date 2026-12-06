@@ -251,7 +251,7 @@ export interface CoreTaskEntry {
 export async function stopCoreTaskAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string): Promise<"stopped" | "refused"> {
   if (entry === undefined || !TASK_ID.test(taskId)) return "refused";
   const answer = await entry.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/cancel`, headers: {}, body: JSON.stringify({ requestId: randomUUID() }) }, caller);
-  return answer?.statusCode === 200 ? "stopped" : "refused";
+  return answer !== undefined && isCoreSuccess(answer) ? "stopped" : "refused";
 }
 
 /**
@@ -398,15 +398,22 @@ export function coreTaskEntryFrom(
 const CORE_SIGN_IN_AGAIN = "your Rovara sign-in has ended; run agentx login <url> again";
 const CORE_ANSWER_UNREADABLE = "The core engine's answer could not be read.";
 
-/** The core's answer as the developer task routes return it: the value for a 200, else the AgentXError it names (a code outside the closed list, or a body that is not one, is a fixed error). */
+/** Whether a core answer is a success: any 2xx (a saved message answers 201, a started run 202, a no-content answer 204), never only 200. */
+export function isCoreSuccess(answer: BrokerResponse): boolean {
+  return answer.statusCode >= 200 && answer.statusCode < 300;
+}
+
+/** The core's answer as the developer task routes return it: the value for any 2xx (`undefined` for an empty body, as a 204 has), else the AgentXError it names (a code outside the closed list, or a body that is not one, is a fixed error). */
 export function coreAnswerValue(answer: BrokerResponse): unknown {
+  // A success with nothing to say (204, or an empty body) has no value; it is not "could not be read".
+  if (isCoreSuccess(answer) && answer.body.trim() === "") return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(answer.body);
   } catch {
     throw agentXError("RUNTIME_UNAVAILABLE", CORE_ANSWER_UNREADABLE);
   }
-  if (answer.statusCode === 200) return parsed;
+  if (isCoreSuccess(answer)) return parsed;
   // The core's sign-in refusal is the developer routes' own.
   if (answer.statusCode === 401) throw agentXError("AUTH_REQUIRED", CORE_SIGN_IN_AGAIN);
   const error = (parsed as { error?: { code?: unknown; message?: unknown } } | null)?.error;
@@ -421,7 +428,8 @@ export function coreAnswerValue(answer: BrokerResponse): unknown {
  */
 export async function serveCoreTaskRoute(entry: CoreTaskEntry | undefined, request: BrokerRequest, caller: CoreEntryCaller, taskId: string, missing: () => Promise<unknown>): Promise<unknown> {
   if (entry === undefined) return await missing();
-  return coreAnswerValue(await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId));
+  // A success with no body (204) answers `{}`, never `undefined`: a caller reads `undefined` as "not the core's" (the Slack keep press falls back to the old handler on it).
+  return coreAnswerValue(await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId)) ?? {};
 }
 
 
@@ -444,7 +452,7 @@ export async function involvedOnCore(entry: CoreTaskEntry | undefined, request: 
   if (entry === undefined) return none;
   const answer = await entry.route(request, caller);
   if (answer === undefined || answer.statusCode === 401 || answer.statusCode === 404) return none;
-  return coreAnswerValue(answer);
+  return coreAnswerValue(answer) ?? none;
 }
 
 /**

@@ -88,15 +88,21 @@ export const LINEAR_UNAVAILABLE = "Linear could not be reached just now; try aga
 
 /** Said in the company's Linear status when the workspace has approved fewer permissions than Rovara asks for now. Fixed words: nothing in them comes from Linear or a person. */
 export const LINEAR_REAPPROVE_NOTICE = "Rovara now asks Linear for permissions this workspace has not approved. A company owner or admin can reconnect Linear in Company settings, Connections to approve them. Until then Rovara works with the permissions it has.";
+/** What each scope Rovara asks Linear for lets it do, in words a person reads. */
+const LINEAR_SCOPE_NAMES: Readonly<Record<(typeof LINEAR_SCOPES)[number], string>> = {
+  "read": "Read issues and projects", "write": "Update issues and projects", "comments:create": "Comment on issues", "issues:create": "Create issues",
+  "app:assignable": "Be assigned issues", "app:mentionable": "Be mentioned in issues and comments",
+};
 /**
- * The one fixed line saying so, only for a connected workspace whose recorded scopes name some, but not all, of the scopes Rovara asks for (`LINEAR_SCOPES`). A connection with no recorded scopes says nothing:
- * the record never guesses, so nobody is asked to reconnect for a scope list that was not kept.
+ * The one fixed line saying so, only for a connected workspace whose recorded scopes name some, but not all, of the scopes Rovara asks for (`LINEAR_SCOPES`), and `missing`: the scopes it
+ * lacks as a person reads them. A connection with no recorded scopes says nothing: the record never guesses, so nobody is asked to reconnect for a scope list that was not kept.
  */
-export function linearReapproveFields(row: { status: string; scope?: string | undefined }): { reapprove?: string } {
+export function linearReapproveFields(row: { status: string; scope?: string | undefined }): { reapprove?: string; missing?: string[] } {
   if (row.status !== "connected" || row.scope === undefined) return {};
   const granted = new Set(row.scope.split(/[\s,]+/u).filter((scope) => scope !== ""));
   if (granted.size === 0) return {};
-  return LINEAR_SCOPES.every((scope) => granted.has(scope)) ? {} : { reapprove: LINEAR_REAPPROVE_NOTICE };
+  const missing = LINEAR_SCOPES.filter((scope) => !granted.has(scope)).map((scope) => LINEAR_SCOPE_NAMES[scope]);
+  return missing.length === 0 ? {} : { reapprove: LINEAR_REAPPROVE_NOTICE, missing };
 }
 
 export type LinearConnectionStatus = "connected" | "needs_reconnect" | "disconnected";

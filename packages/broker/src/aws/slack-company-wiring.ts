@@ -10,6 +10,8 @@ import { companyMembershipFromDynamo, ownPartitionRow, type CompanyMembershipRea
 import { namedCompany } from "./company-layout.js";
 import { createSlackWorkspaceBindings, slackWorkspaceTeam } from "./slack-workspace-binding.js";
 import { createSlackWorkspaceTokens, type SlackWorkspaceTokens } from "./slack-workspace-tokens.js";
+import { recordObservedScopes } from "./slack-company-install.js";
+import { setSlackScopesObserver } from "./slack-web.js";
 import { slackLinkNotice, slackOutsiderNotice, type SlackWorkspaceAccess } from "./slack-person.js";
 
 type Sender = { send(command: never): Promise<unknown> };
@@ -43,6 +45,8 @@ export interface SlackCompanyClients {
   linkNotice?: (teamId: string, userId: string) => Promise<string | undefined>;
   /** The same for the outsider's reply in a shared channel. */
   outsiderNotice?: (teamId: string, channelId: string, threadTs: string) => Promise<string | undefined>;
+  /** The consumer's own log sink (this module adds no console call); with none, the scopes-refresh log is dropped. */
+  log?: (entry: Record<string, unknown>) => void;
 }
 
 
@@ -70,6 +74,9 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
   const bindings = createSlackWorkspaceBindings({ client: clients.documentClient, tableName });
   const tokens = createSlackWorkspaceTokens({
     bindings, environment, installTeamId,
+    // Slack's `x-oauth-scopes` header on this process's own calls keeps the install's recorded scopes current (best effort and never awaited; every role that builds this wiring is granted the one UpdateItem it needs, infra/lib/slack-company-workspaces.ts SLACK_INSTALL_RECORD_KEYS; a refused write is logged).
+    onScopes: (workspace, scopes) => recordObservedScopes({ documentClient: clients.documentClient, tableName, now: Date.now }, workspace.companyId, workspace.teamId, scopes),
+    ...(clients.log === undefined ? {} : { log: (entry: Record<string, unknown>) => clients.log!({ component: "slack-scopes", ...entry }) }),
     // #1649: the install's own workspace, when its company has no token of its own, uses the install's Slack app secret (a consumer without read access on it gets none).
     async installToken() {
       const answer = await clients.secrets.send(new GetSecretValueCommand({ SecretId: `agentx/${environment}/slack` }) as never) as { SecretString?: string };
@@ -89,6 +96,7 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
       }
     },
   });
+  setSlackScopesObserver((token, header) => tokens.observeScopes?.(token, header));
   let store: DocumentStore | undefined;
   const storeOnce = (): DocumentStore => (store ??= createDynamoStoreFromSettings({ tableName, ...(env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION }) }, clients.dynamo));
   const lazyStore = new Proxy({} as DocumentStore, { get: (_target, field) => {

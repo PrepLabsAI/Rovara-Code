@@ -1,5 +1,6 @@
 // The chat tool's web API, as far as the channel adapter needs it: who the bot is, post a message, post one only a person sees, and open a socket connection. Every call goes to the tool's own host over https with a
 // token read when the call is made (so a rotation takes effect at once). An error names the tool's error code and nothing else: never a token, never the text that was sent.
+import { observeSlackScopes } from "./scopes-observer.js";
 const API = "https://slack.com/api/";
 const TIMEOUT_MS = 10_000;
 
@@ -55,6 +56,7 @@ export function slackWeb(options: SlackWebOptions): SlackWeb {
     } catch {
       throw new SlackApiError("unreachable");
     }
+    observeSlackScopes(token, response);
     if (response.status === 429) {
       const wait = Number(response.headers.get("retry-after"));
       throw new SlackApiError("ratelimited", Number.isFinite(wait) && wait > 0 ? Math.min(wait, 3_600) : undefined);

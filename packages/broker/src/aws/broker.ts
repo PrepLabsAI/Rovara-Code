@@ -7253,7 +7253,7 @@ function slackRequestQueue(queueUrl: string): SlackRequestQueue {
   };
 }
 // L2-2 PR 18c: Slack through each workspace's company (slack-company-wiring.ts); without it, every Slack path refuses (#1650).
-const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager,
+const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager, log: brokerLogLine,
   ...(process.env.DEVELOPER_TOKEN_ISSUER ? { linkOrigin: process.env.DEVELOPER_TOKEN_ISSUER } : {}),
   // The web app's origin (WEB_APP_ORIGIN, read from this environment): a Slack link notice then points at the person's Account page in the app.
   });

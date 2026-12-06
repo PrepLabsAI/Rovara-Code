@@ -7,13 +7,15 @@ import { ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import {
-  companyInstallKey, handleSlackWorkspaceRemoved, SLACK_REAPPROVE_NOTICE, routeSlackInstall, SLACK_ADMIN_ONLY, SLACK_COMPANY_HAS_WORKSPACE, SLACK_ENTERPRISE_REFUSED, SLACK_INSTALL_BOT_SCOPES,
+  companyInstallKey, handleSlackWorkspaceRemoved, recordObservedScopes, SLACK_MISSING_NOTICE, SLACK_REAPPROVE_NOTICE, SLACK_SCOPES_WRITE_INTERVAL_MS, slackMissingScopes, routeSlackInstall, SLACK_ADMIN_ONLY, SLACK_COMPANY_HAS_WORKSPACE, SLACK_ENTERPRISE_REFUSED, SLACK_INSTALL_BOT_SCOPES,
   SLACK_NOT_CONNECTED, SLACK_NOT_SET_UP, SLACK_OWNER_ONLY, SLACK_WORKSPACE_TAKEN, START_AGAIN, type SlackInstallWiring,
 } from "../../packages/broker/src/aws/slack-company-install.js";
 import { handleSlackInstallRequest, slackInstallSecretsFromSecretsManager, slackInstallThroughLambda, type SlackInstallIdentityDependencies } from "../../packages/broker/src/aws/slack-install-identity.js";
 import { slackWorkspaceRemovalOf } from "../../packages/broker/src/aws/slack-workspace-removal.js";
 import { createSlackWorkspaceBindings } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { createSlackWorkspaceTokens } from "../../packages/broker/src/aws/slack-workspace-tokens.js";
+import { SLACK_SCOPE_NAMES } from "../../packages/broker/src/aws/slack-scope-names.js";
+import { setSlackScopesObserver, slackWebFetch } from "../../packages/broker/src/aws/slack-web.js";
 import { createSlackAdapterFront, createSlackIngressHandler, type SlackIngressDependencies } from "../../packages/broker/src/aws/slack-ingress.js";
 import { SLACK_BOT_SCOPES } from "../../packages/cli/src/init/slack-app.js";
 import { COMPANY_A_ID as A, COMPANY_B_ID as B } from "../../packages/testing/src/isolation/two-company.js";
@@ -537,7 +539,8 @@ describe("status read", () => {
     await w.connect("acme-code");
     w.as(PERSON, A, "member");
     const answer = await w.read();
-    expect(answer.body.workspace).toEqual({ teamId: "T0ACME", teamName: "Acme", state: "connected", connectedAt: TIME, scopes: [...SLACK_INSTALL_BOT_SCOPES].sort(), connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } });
+    // A member is given no permission details (the scopes, or a missing-permission line: the banner they feed is for an owner or admin).
+    expect(answer.body.workspace).toEqual({ teamId: "T0ACME", teamName: "Acme", state: "connected", connectedAt: TIME, connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } });
     expect(answer.raw).not.toContain("xoxb");
     expect((await w.read(w.b)).body.workspace).toBeNull();
   });
@@ -584,6 +587,95 @@ describe("granted scopes (direct messages and the Seen reaction need a workspace
     const w = world({ "odd-code": { team: ACME, scope: "  ,,A B,xoxb-secret-1,chat:write,chat:write" } });
     await w.connect("odd-code");
     expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ scopes: ["chat:write"] });
+  });
+});
+
+describe("Code API 1.32: missing scopes, named, and kept current from Slack's own header", () => {
+  const withoutScopes = (...gone: string[]) => SLACK_INSTALL_BOT_SCOPES.filter((scope) => !gone.includes(scope)).join(",");
+  const workspaceOf = async (w: ReturnType<typeof world>) => (await w.read()).body.workspace as Record<string, unknown>;
+  it("every scope Rovara asks for has a plain name", () => {
+    expect(Object.keys(SLACK_SCOPE_NAMES).sort()).toEqual([...SLACK_INSTALL_BOT_SCOPES].sort());
+    for (const name of Object.values(SLACK_SCOPE_NAMES)) expect(name).toMatch(/^[A-Z][A-Za-z /'-]+$/);
+  });
+  it("direct messages and the reaction missing: the fixed line, and the two named", async () => {
+    const w = world({ "old-code": { team: ACME, scope: withoutScopes("im:history", "reactions:write") } });
+    await w.connect("old-code");
+    expect(await workspaceOf(w)).toMatchObject({ reapprove: SLACK_REAPPROVE_NOTICE, missing: ["Read direct messages to Rovara", "Add the eyes reaction to messages it has seen"] });
+  });
+  it("only a company owner or admin is told: a member gets no scopes, no line and no names, decided by Code from the live role", async () => {
+    const w = world({ "old-code": { team: ACME, scope: withoutScopes("im:history", "canvases:write") } });
+    await w.connect("old-code");
+    for (const role of ["owner", "admin"] as const) {
+      w.as(PERSON, A, role);
+      expect(await workspaceOf(w), role).toMatchObject({ reapprove: SLACK_REAPPROVE_NOTICE, missing: ["Write plans to Slack canvases", "Read direct messages to Rovara"], scopes: withoutScopes("im:history", "canvases:write").split(",").sort() });
+    }
+    w.as(PERSON, A, "member");
+    const member = await workspaceOf(w);
+    expect(member).toMatchObject({ teamId: "T0ACME", state: "connected" });
+    for (const field of ["reapprove", "missing", "reapproveUrl", "scopes"]) expect(member, field).not.toHaveProperty(field);
+  });
+  it("any other scope missing is told too, with the general line and its name; none missing says nothing; a disconnected one says nothing", async () => {
+    const w = world({ "canvas-code": { team: ACME, scope: withoutScopes("canvases:write", "commands") }, "full-code": { team: ACME } });
+    await w.connect("canvas-code");
+    const view = await workspaceOf(w);
+    expect(view).toMatchObject({ reapprove: SLACK_MISSING_NOTICE, missing: ["Write plans to Slack canvases", "Use the /rovara command"] });
+    expect(view).not.toHaveProperty("reapproveUrl");
+    await w.connect("full-code");
+    const full = await workspaceOf(w);
+    expect(full).not.toHaveProperty("reapprove"); expect(full).not.toHaveProperty("missing");
+    w.db.set({ ...w.db.get(companyInstallKey(A).pk, "WORKSPACE")!, scopes: ["chat:write"], status: "disconnected", disconnectedAt: TIME, disconnectedBy: "slack" });
+    expect(await workspaceOf(w)).not.toHaveProperty("missing");
+    expect(slackMissingScopes({})).toEqual(["Read direct messages to Rovara", "Add the eyes reaction to messages it has seen"]);
+  });
+  // The header a Web API answer carries; the observer is the broker's wiring (slack-company-wiring.ts), here wired the same way over the world's own table.
+  function observed(w: ReturnType<typeof world>) {
+    const tokens = createSlackWorkspaceTokens({ bindings: createSlackWorkspaceBindings({ client: w.db, tableName: "State" }), environment: "test", readSecret: async (name) => w.sm.store.get(name), now: w.nowMs,
+      onScopes: (workspace, scopes) => recordObservedScopes({ documentClient: w.db, tableName: "State", now: w.nowMs }, workspace.companyId, workspace.teamId, scopes) });
+    const before = setSlackScopesObserver((token, header) => tokens.observeScopes?.(token, header));
+    let header = "";
+    const slackCall = async () => {
+      const token = await tokens.tokenForCompany(A, "T0ACME");
+      await slackWebFetch("auth.test", token!, {}, async () => new Response(JSON.stringify({ ok: true }), { headers: { "x-oauth-scopes": header } }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { slackCall, say: (scopes: readonly string[]) => { header = scopes.join(","); }, restore: () => { setSlackScopesObserver(before); } };
+  }
+  it("the scopes header of a bot call updates the record: the line clears when a scope is approved and appears when one is taken away, at most once in ten minutes", async () => {
+    const w = world({ "old-code": { team: ACME, scope: withoutScopes("im:history", "reactions:write") } });
+    await w.connect("old-code");
+    expect(await workspaceOf(w)).toMatchObject({ reapprove: SLACK_REAPPROVE_NOTICE });
+    const calls = observed(w);
+    try {
+      w.tick(SLACK_SCOPES_WRITE_INTERVAL_MS + 1);
+      calls.say(SLACK_INSTALL_BOT_SCOPES);
+      await calls.slackCall();
+      const approved = await workspaceOf(w);
+      expect(approved.scopes).toEqual([...SLACK_INSTALL_BOT_SCOPES].sort());
+      expect(approved).not.toHaveProperty("reapprove"); expect(approved).not.toHaveProperty("missing");
+      // A scope taken away a minute later is not written yet (one write in ten minutes), by this process or any other.
+      w.tick(60_000);
+      calls.say(SLACK_INSTALL_BOT_SCOPES.filter((scope) => scope !== "chat:write"));
+      await calls.slackCall();
+      expect(await workspaceOf(w)).not.toHaveProperty("reapprove");
+      expect(await recordObservedScopes({ documentClient: w.db, tableName: "State", now: w.nowMs }, A, "T0ACME", ["chat:write"])).toBe(false);
+      w.tick(SLACK_SCOPES_WRITE_INTERVAL_MS);
+      await calls.slackCall();
+      expect(await workspaceOf(w)).toMatchObject({ reapprove: SLACK_MISSING_NOTICE, missing: ["Post messages"] });
+    } finally { calls.restore(); }
+  });
+  it("a header with no scope names changes nothing, and a record that is not connected, or another team's, is never written", async () => {
+    const w = world();
+    await w.connect("acme-code");
+    const at = { documentClient: w.db, tableName: "State", now: () => w.nowMs() + 2 * SLACK_SCOPES_WRITE_INTERVAL_MS };
+    expect(await recordObservedScopes(at, A, "T0BETA", ["chat:write"])).toBe(false);
+    expect(await recordObservedScopes(at, A, "T0ACME", [...SLACK_INSTALL_BOT_SCOPES].sort())).toBe(false);
+    w.db.set({ ...w.db.get(companyInstallKey(A).pk, "WORKSPACE")!, status: "disconnected", disconnectedAt: TIME, disconnectedBy: "slack" });
+    expect(await recordObservedScopes(at, A, "T0ACME", ["chat:write"])).toBe(false);
+    expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ scopes: [...SLACK_INSTALL_BOT_SCOPES].sort() });
+    const calls = observed(w);
+    try { calls.say([" ", "NOT A SCOPE", "xoxb-secret"]); await calls.slackCall(); } finally { calls.restore(); }
+    expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ scopes: [...SLACK_INSTALL_BOT_SCOPES].sort() });
+    expect(JSON.stringify([...w.db.items.values()])).not.toContain("NOT A SCOPE");
   });
 });
 
