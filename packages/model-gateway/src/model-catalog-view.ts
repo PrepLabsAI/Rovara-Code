@@ -4,7 +4,7 @@
 //
 //   Rovara AI      seeds (the allow-list env, as before) + the catalog's offered models; the deploy's disabled list (as before) changed by the operator's hide and unhide; a seed the catalog knows and
 //                  has not offered (no exact price, or a probe that FAILED for its current version) is held back. A seed still waiting for its check stays offered and usable.
-//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
+//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS, and the retiring models until their date: openAiKeySeeds) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
 //   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
 //   A retiring model (the provider's LEGACY), seed or discovered, is offered but listed after every model that is not retiring, so it is never the first name a default falls back to.
 //   OpenRouter     its own live list, minus hidden.

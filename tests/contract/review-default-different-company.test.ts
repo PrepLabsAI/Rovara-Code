@@ -2,7 +2,7 @@
 // One test per rule.
 import { describe, expect, it } from "vitest";
 import { resolveStageModel, type StageModelInput } from "../../packages/broker/src/core/model-selection/resolver.js";
-import { candidatesOf } from "../../packages/broker/src/core/second-review/model-ranking.js";
+import { candidatesOf, criticCapabilityTier } from "../../packages/broker/src/core/second-review/model-ranking.js";
 import { reviewDefaultExtras, STAGE_POOL_MAX } from "../../packages/broker/src/core/model-selection/review-default-pool.js";
 import { EffectiveStageModelSchema } from "../../packages/contracts/src/stage-models.js";
 
@@ -126,5 +126,16 @@ describe("rule 5: the models the company can use reach the stage pool, within it
     const added = reviewDefaultExtras({ servable: [...many, gemini], approved: undefined, forbidden: [], have: new Set(), size: 0 });
     expect(added.filter((model) => model.provider === "openai")).toHaveLength(3);
     expect(added).toContainEqual(gemini);
+  });
+});
+
+describe("OpenAI's GPT-6 line in the capability tiers (gpt-5 is retired 2026-12-11)", () => {
+  it("gpt-6.2-sol and gpt-6.2-astra are frontier (with Opus); gpt-6.1-terra and gpt-6-luna are small (with Haiku and the minis), not 'unknown'", () => {
+    const tier = (modelId: string) => criticCapabilityTier({ provider: "openai", modelId });
+    const frontier = criticCapabilityTier(opus);
+    expect([tier("gpt-6.2-sol"), tier("gpt-6.2-astra"), tier("gpt-6-sol")]).toEqual([frontier, frontier, frontier]);
+    const small = tier("gpt-5-mini");
+    expect([tier("gpt-6.1-terra"), tier("gpt-6-luna")]).toEqual([small, small]);
+    expect(tier("gpt-6-cyber")).toBeGreaterThan(small);
   });
 });

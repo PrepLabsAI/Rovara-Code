@@ -27,6 +27,18 @@ describe("the probe request is the route's own shape, tiny", () => {
     expect(JSON.parse(probeRequest("openai", { name: "gpt-9", id: "gpt-9" })!.body.toString())).toMatchObject({ model: "gpt-9", max_completion_tokens: PROBE_MAX_OUTPUT_TOKENS, stream: false, tools: [{ type: "function", function: { name: PROBE_TOOL.name } }] });
     expect(JSON.parse(probeRequest("anthropic", { name: "claude-y", id: "claude-y" })!.body.toString())).toMatchObject({ model: "claude-y", max_tokens: PROBE_MAX_OUTPUT_TOKENS });
   });
+  it("OpenAI's GPT-6 models are probed on /v1/responses, as the agent route sends them (tool calls need Responses); every other model on Chat Completions", () => {
+    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]) {
+      const r = probeRequest("openai", { name: id, id })!;
+      expect(r.kind, id).toBe("openai-responses");
+      expect(r.path, id).toBe("/v1/responses");
+      const sent = JSON.parse(r.body.toString()) as Record<string, unknown>;
+      expect(sent, id).toMatchObject({ model: id, max_output_tokens: PROBE_MAX_OUTPUT_TOKENS, stream: false, store: false, tools: [{ type: "function", name: PROBE_TOOL.name }] });
+      expect(sent.messages, id).toBeUndefined();
+    }
+    const chat = probeRequest("openai", { name: "gpt-5.4", id: "gpt-5.4" })!;
+    expect([chat.kind, chat.path]).toEqual(["openai", "/v1/chat/completions"]);
+  });
   it("no request for a malformed Bedrock id", () => { expect(probeRequest("rovara", { name: "x", id: "../x" })).toBeUndefined(); });
 });
 
@@ -46,6 +58,17 @@ describe("reading the answer", () => {
   it("passes an OpenAI tool call and counts hidden reasoning tokens as redacted reasoning", () => {
     const answer = ok({ choices: [{ message: { tool_calls: [{ function: { name: "probe_ok" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 70, completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 150 } } });
     expect(classifyProbe("openai", answer)).toMatchObject({ passed: true, reasoning: "redacted", inputTokens: 70, outputTokens: 200 });
+  });
+  it("passes a Responses tool call (a function_call item), counts a reasoning item as redacted reasoning, and reads a cut-off, a refusal and a failure", () => {
+    const whole = (output: unknown[], extra: Record<string, unknown> = {}) => ok({ status: "completed", output, usage: { input_tokens: 70, output_tokens: 200 }, ...extra });
+    expect(classifyProbe("openai-responses", whole([{ type: "reasoning", summary: [] }, { type: "function_call", call_id: "c1", name: "probe_ok", arguments: "{}" }]))).toMatchObject({ passed: true, reasoning: "redacted", inputTokens: 70, outputTokens: 200 });
+    expect(classifyProbe("openai-responses", whole([{ type: "function_call", name: "probe_ok" }]))).toMatchObject({ passed: true, reasoning: "none" });
+    expect(classifyProbe("openai-responses", whole([{ type: "function_call", name: "other_tool" }]))).toMatchObject({ passed: false, reason: "wrong_tool" });
+    expect(classifyProbe("openai-responses", whole([{ type: "message", content: [{ type: "output_text", text: "hi" }] }]))).toMatchObject({ passed: false, reason: "no_tool_call" });
+    expect(classifyProbe("openai-responses", whole([{ type: "reasoning" }], { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }))).toMatchObject({ passed: false, reason: "stopped_early" });
+    expect(classifyProbe("openai-responses", whole([{ type: "message", content: [{ type: "refusal", refusal: "no" }] }]))).toMatchObject({ passed: false, reason: "refused" });
+    expect(classifyProbe("openai-responses", ok({ status: "completed", usage: {} }))).toMatchObject({ passed: false, reason: "unreadable" });
+    expect(classifyProbe("openai-responses", { status: 404, json: {} })).toMatchObject({ passed: false, reason: "refused" });
   });
   it.each([
     ["no tool call (the DeepSeek V3.2 case)", "converse", { output: { message: { content: [{ text: "done" }] } }, stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } }, "no_tool_call"],

@@ -55,6 +55,28 @@ describe("the catalog job end to end, with fakes", () => {
     await runCatalogJob(r.config, r.ports);
     expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(0);
   });
+  it("OpenAI: a discovered GPT-6 model is probed on /v1/responses and offered (seeds are probed too, once each); an older model on /v1/chat/completions (the agent route's own choice, so a Responses-only model is no longer failed on Chat Completions)", async () => {
+    const posted: string[] = [];
+    const byModel = new Map<string, string[]>();
+    const http: JsonFetch = async (r) => {
+      if (r.method === "GET") return { status: 200, json: { data: [{ id: "gpt-6.2-astra" }, { id: "gpt-5.4" }] } };
+      posted.push(new URL(r.url).pathname);
+      const model = String((JSON.parse(r.body!.toString()) as { model?: unknown }).model);
+      byModel.set(model, [...(byModel.get(model) ?? []), new URL(r.url).pathname]);
+      return r.url.endsWith("/v1/responses")
+        ? { status: 200, json: { status: "completed", output: [{ type: "reasoning" }, { type: "function_call", name: "probe_ok", arguments: "{}" }], usage: { input_tokens: 80, output_tokens: 40 } } }
+        : { status: 200, json: { choices: [{ message: { tool_calls: [{ function: { name: "probe_ok" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 80, completion_tokens: 40 } } };
+    };
+    const r = rig({ http, prices: () => row });
+    r.ports.keys = { openai: async () => "fixture-credential" };
+    r.config.sources = ["openai"] as CatalogSource[];
+    expect(await runCatalogJob(r.config, r.ports)).toBe(1);
+    expect(byModel.get("gpt-6.2-astra")).toEqual(["/v1/responses"]);
+    expect(byModel.get("gpt-5.4")).toEqual(["/v1/chat/completions"]);
+    // Every model of the catalog is probed exactly once (the seeds included: a seed is offered while it waits and held back only when its probe fails).
+    expect(posted).toHaveLength(byModel.size);
+    expect([...byModel.values()].every((paths) => paths.length === 1)).toBe(true);
+  });
   it("an unpriced model is discovered but not probed and not offered (no spend, no guess)", async () => {
     const r = rig({ prices: () => undefined });
     await runCatalogJob(r.config, r.ports);

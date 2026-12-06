@@ -84,6 +84,16 @@ describe("the start check", () => {
       expect((await effective(store, offered).route())?.alias).toBe("zai.glm-5");
       expect(await readCompanyEngineModel(store, A)).toBe("zai.glm-5");
     });
+    it("a saved model its maker has retired and the gateway no longer offers is refused with the replacement named, not the generic words; the row is never rewritten", async () => {
+      const store = new MemoryDocumentStore();
+      await store.put({ item: row(A, "gpt-5-mini") });
+      const offered = reader({ [A]: ["gpt-6.2-sol", "gpt-6.1-terra"] });
+      const refused = await companyEngineModelStartCheck({ store, companyId: A, offered, effective: effective(store, offered) })();
+      expect(refused).toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining("Switch to gpt-6.1-terra in Company settings, AI and spending.") as string });
+      expect(refused?.message).toContain("gpt-5-mini");
+      expect(refused?.message).not.toContain(ENGINE_MODEL_NOT_OFFERED);
+      expect(await readCompanyEngineModel(store, A)).toBe("gpt-5-mini");
+    });
     it("never chosen, default not offered: the best offered model (the gateway's first) is the route and the start goes on; nothing is stored", async () => {
       const store = new MemoryDocumentStore();
       const before = store.size;

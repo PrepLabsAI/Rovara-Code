@@ -12,8 +12,9 @@
 //                                                  route to another provider and never a pause (a broken record is not the company's choice).
 //                Never a silent fall back: a source this client cannot speak to is a pause, never another provider's path.
 //   The models   The company cannot choose a learning model on OpenAI (the company's learning model setting is a Claude engine name), so Code names one per call, from the models the gateway offers an OpenAI company
-//                (offered-models.ts OPENAI_KEY_AGENT_MODELS: gpt-5, gpt-5-mini, gpt-5-codex). The reflector writes the lessons people read, so it gets gpt-5; the judges answer one short JSON
-//                verdict (60 to about 400 tokens) over text that is already cleaned, so they get gpt-5-mini, the cheaper one (the gateway's price snapshot: $0.25 in, $2 out per million).
+//                (offered-models.ts OPENAI_KEY_AGENT_MODELS: gpt-6.2-sol, gpt-6.1-terra). The reflector writes the lessons people read, so it gets gpt-6.2-sol; the judges answer one short JSON
+//                verdict (60 to about 400 tokens) over text that is already cleaned, so they get gpt-6.1-terra, the cheaper one ($1 in, $5 out per million: developers.openai.com/api/docs/pricing). Until 2026-12-11 these were gpt-5 and gpt-5-mini,
+//                which OpenAI shuts down that day (replacements named by OpenAI: developers.openai.com/api/docs/deprecations).
 import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import type { LearningProvider } from "../lessons/gateway-learning-wire.js";
 
@@ -21,7 +22,7 @@ import type { LearningProvider } from "../lessons/gateway-learning-wire.js";
 export type LearningPurpose = "reflect" | "judge" | "distill" | "outcome";
 
 /** One OpenAI model per purpose. */
-export const OPENAI_LEARNING_MODELS: Readonly<Record<LearningPurpose, string>> = Object.freeze({ reflect: "gpt-5", distill: "gpt-5", judge: "gpt-5-mini", outcome: "gpt-5-mini" });
+export const OPENAI_LEARNING_MODELS: Readonly<Record<LearningPurpose, string>> = Object.freeze({ reflect: "gpt-6.2-sol", distill: "gpt-6.2-sol", judge: "gpt-6.1-terra", outcome: "gpt-6.1-terra" });
 
 /** The provider the saved AI choice learns on, or undefined when no path serves it. Throws for a record that does not read (a fault, see above). */
 export function learningProviderOfChoice(ai: { source?: unknown; state?: unknown }): LearningProvider | undefined {
