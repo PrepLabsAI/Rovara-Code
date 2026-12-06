@@ -85,7 +85,7 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     // The host cannot name the base commit, so nothing on the host confirms the last read: the install runs behind the checkout's own lockfile guard (the corepack line is harmless and runs as it is).
     const guarded = (sent.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never));
     expect(guarded[0]).toBe(PNPM_LINES[0]);
-    expect(guarded[1]).toMatch(/^\[ "\$\(git ls-files -s \| awk .* = "[a-f0-9]{64}" \] \|\| \{ echo "Rovara did not run this install: [^"]*" >&2; exit 1; \}; pnpm install --frozen-lockfile$/u);
+    expect(guarded[1]).toMatch(/^\{ command -v git .*? >&2; exit 1; \}; \[ "\$\(git ls-files -s \| awk .* = "[a-f0-9]{64}" \] \|\| \{ echo "Rovara did not run this install: [^"]*" >&2; exit 1; \}; pnpm install --frozen-lockfile$/u);
     // The end of the preparation keeps what was installed on the task, and the pull request's Test setup line says it.
     await w.h.flow.recordResult({ workspaceId: second.task.workspaceId, operationId: sent.operation.id, fence: sent.workspace.fence, status: "SUCCEEDED", outcome: { kind: "prepared", setup: { setup: "ok", readinessSkipped: true } } });
     const task = (await readTask(w.h.deps, second.task.taskId))!;

@@ -198,7 +198,9 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   // What was not tested beyond the requirement rows (design 2.1 rule 2: "not tested" is above the fold): a planned scenario or check the table lists, and a mocked service that no dependency row explains.
   const dependenciesKnown = (pack?.environment.dependencies?.length ?? 0) > 0;
   // A check with a recorded result that gave no verdict (it could not run, or was already failing) is already a row of the checks above ("Couldn't run", "Already failing"): it is said once there, never again as "not tested".
-  const recordedCheckIds = new Set(proofCheckResults(workflow).map((result) => result.checkId));
+  // Only a result that is one of those rows is dropped here (a selected check): a result with no answer at all ("unknown"), or for a check the policy no longer lists, is no row of those lists, so it stays listed.
+  const selectedIds = new Set(workflowSelectedChecks(workflow.checkPolicy).map((check) => check.id));
+  const recordedCheckIds = new Set(proofCheckResults(workflow).filter((result) => selectedIds.has(result.checkId) && result.status === "FAILED" && (result.couldNotRun === true || result.alreadyFailing === true)).map((result) => result.checkId));
   const otherNotTested: Array<{ kind: "scenario" | "check" | "mocked_service"; text: string }> = [
     ...(parts?.table.notTested ?? []).flatMap((item) => (item.kind === "claim" || (item.kind === "check" && recordedCheckIds.has(item.id)) ? [] : [{ kind: item.kind, text: `${item.text} (${item.reason})` }])),
     ...(pack === undefined || dependenciesKnown ? [] : pack.notTested.filter((item) => item.kind === "mocked_service").map((item) => ({ kind: "mocked_service" as const, text: `${item.text === "" ? item.id : item.text} (${item.reason})` }))),

@@ -97,43 +97,116 @@ function withWholePatchFacts(entry: ChangedFileEntry, deletions: number | undefi
   return { ...rest, ...(removedOnlyImports === true && entry.removed === deletions ? { removedOnlyImports } : {}), ...(commentsOnly === true && whole ? { commentsOnly } : {}) };
 }
 
-/** How a file's language writes a comment on a line of its own, by extension: `//` and block comments, `#`, or `--`. A language not listed here is never read as comment-only (unknown is not "no behaviour"). */
+/**
+ * How a file's language writes a comment, by extension: `//` and block comments, `#`, or `--`. A language not listed here is never read as comment-only (unknown is not "no behaviour"). The brace languages (the slash
+ * list) do not read leading whitespace; every other listed language does (Python, YAML, a shell here-document), so only trailing whitespace may differ there.
+ */
 const SLASH_COMMENT_EXTENSIONS = new Set(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "java", "kt", "kts", "swift", "go", "rs", "c", "cc", "cpp", "cxx", "h", "hpp", "cs", "scala", "dart", "php", "groovy", "gradle"]);
 const HASH_COMMENT_EXTENSIONS = new Set(["py", "rb", "sh", "bash", "zsh", "yml", "yaml", "toml", "r", "pl", "ex", "exs", "php", "tf", "cfg", "ini"]);
 const DASH_COMMENT_EXTENSIONS = new Set(["sql", "lua", "hs"]);
-const SLASH_COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*\/|\*(?:\s|$))/u;
-const HASH_COMMENT_LINE = /^\s*#(?!!)/u;
-const DASH_COMMENT_LINE = /^\s*--/u;
+/** A quote character: a line with one may hold a string whose inside whitespace is its value, so only its ends are trimmed. */
+const QUOTE = /["'`]/u;
+/** A `#` line of a hash language that is code: a shebang, or a PHP attribute (`#[...]`). */
+const HASH_CODE_LINE = /^#(?:!|\[)/u;
 
-/** Whether the added or removed line `text` (without its `+` or `-`) is blank or a whole-line comment in the language of `path`; undefined when the language's comments are not known. */
-function commentOrBlank(path: string, text: string): boolean | undefined {
+interface CommentStyle { slash: boolean; hash: boolean; dash: boolean }
+
+function commentStyleOf(path: string): CommentStyle | undefined {
   const extension = path.toLowerCase().split(".").at(-1) ?? "";
-  if (SLASH_COMMENT_EXTENSIONS.has(extension) || HASH_COMMENT_EXTENSIONS.has(extension) || DASH_COMMENT_EXTENSIONS.has(extension)) {
-    if (text.trim() === "") return true;
-    return (SLASH_COMMENT_EXTENSIONS.has(extension) && SLASH_COMMENT_LINE.test(text)) || (HASH_COMMENT_EXTENSIONS.has(extension) && HASH_COMMENT_LINE.test(text)) || (DASH_COMMENT_EXTENSIONS.has(extension) && DASH_COMMENT_LINE.test(text));
+  const style = { slash: SLASH_COMMENT_EXTENSIONS.has(extension), hash: HASH_COMMENT_EXTENSIONS.has(extension), dash: DASH_COMMENT_EXTENSIONS.has(extension) };
+  return style.slash || style.hash || style.dash ? style : undefined;
+}
+
+/**
+ * Reads one line of a file, given whether a block comment is open before it: whether the whole line is blank or comment, and whether a block comment is open after it. A block comment opens only where a line STARTS with
+ * the block-comment opener (the same characters inside code or a string, as in a glob, open nothing), and a line that has code after the block comment's closer is code.
+ */
+function readCommentLine(style: CommentStyle, text: string, inBlock: boolean): { comment: boolean; inBlock: boolean } {
+  const trimmed = text.trim();
+  if (trimmed === "") return { comment: true, inBlock };
+  const skipped = style.slash ? skipBlockComments(trimmed, inBlock) : { rest: trimmed, inBlock: false };
+  if (skipped.inBlock || skipped.rest === "") return { comment: true, inBlock: skipped.inBlock };
+  const { rest } = skipped;
+  return { comment: (style.slash && rest.startsWith("//")) || (style.hash && rest.startsWith("#") && !HASH_CODE_LINE.test(rest)) || (style.dash && rest.startsWith("--")), inBlock: false };
+}
+
+/** What is left of a line after the block comments it starts with (or the one still open from the line before), and whether one is still open at its end. */
+function skipBlockComments(text: string, inBlock: boolean): { rest: string; inBlock: boolean } {
+  let rest = text;
+  let open = inBlock;
+  while (open || rest.startsWith("/*")) {
+    const end = rest.indexOf("*/", open ? 0 : 2);
+    if (end < 0) return { rest: "", inBlock: true };
+    rest = rest.slice(end + 2).trim();
+    open = false;
   }
-  return undefined;
+  return { rest, inBlock: false };
 }
 
-interface CodeLines { added: string[]; removed: string[]; known: boolean }
+/** The code (not blank, not comment) a hunk adds and takes out, line by line in order. */
+interface CodeHunk { added: string[]; removed: string[] }
+/** `known`: the language's comments are known and nothing so far says the comment structure changed around code. `oldBlock` and `newBlock`: whether a block comment is open in the old and the new file at the line being read. */
+interface CodeLines { style: CommentStyle | undefined; known: boolean; hunks: CodeHunk[]; oldBlock: boolean; newBlock: boolean }
 
-/** Notes one added or removed hunk line that is code (not blank, not a comment), with its whitespace taken out, so a change that only moves whitespace nets to nothing. */
-function noteCodeLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry, line: string): void {
-  const here = all.get(file) ?? { added: [], removed: [], known: true };
-  all.set(file, here);
+function codeLinesOf(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry): CodeLines {
+  let here = all.get(file);
+  if (here === undefined) { const style = commentStyleOf(file.path); here = { style, known: style !== undefined, hunks: [], oldBlock: false, newBlock: false }; all.set(file, here); }
+  return here;
+}
+
+/** A hunk ends where the next starts or the file ends: a block comment left open in only one of the two versions means a change of the comment structure around code (code commented out or back in), which is not read as a comment change. */
+function endHunk(lines: CodeLines): void {
+  if (lines.oldBlock !== lines.newBlock) lines.known = false;
+  lines.oldBlock = false;
+  lines.newBlock = false;
+}
+
+/** A new hunk of the file's patch starts. */
+function startHunk(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry): void {
+  const here = codeLinesOf(all, file);
+  endHunk(here);
+  here.hunks.push({ added: [], removed: [] });
+}
+
+/** Notes a context line (unchanged): it moves the block-comment state of both versions; a line of code that a block comment covers in only one of them has been commented out or back in. */
+function noteContextLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry, line: string): void {
+  const here = codeLinesOf(all, file);
+  if (here.style === undefined) return;
   const text = line.slice(1);
-  const comment = commentOrBlank(file.path, text);
-  if (comment === undefined) { here.known = false; return; }
-  if (!comment) (line.startsWith("+") ? here.added : here.removed).push(text.replace(/\s+/gu, ""));
+  if (here.oldBlock !== here.newBlock && text.trim() !== "") here.known = false;
+  here.oldBlock = readCommentLine(here.style, text, here.oldBlock).inBlock;
+  here.newBlock = readCommentLine(here.style, text, here.newBlock).inBlock;
 }
 
-/** Marks a file whose whole patch only adds, removes or moves comments and whitespace: what it changes is not behaviour. */
+/**
+ * Notes one added or removed hunk line. A blank or comment line is nothing; a code line is kept, trimmed of the whitespace its language does not read (in a brace language all of it on a line with no quote, only the ends on a line with one; elsewhere only the end of the line), so a
+ * line that only moves whitespace nets to nothing, while a line whose indentation means something (Python, YAML) or whose inside whitespace may sit in a string is a change.
+ */
+function noteCodeLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry, line: string): void {
+  const here = codeLinesOf(all, file);
+  if (here.style === undefined) return;
+  if (here.hunks.length === 0) here.hunks.push({ added: [], removed: [] });
+  const added = line.startsWith("+");
+  const text = line.slice(1);
+  const read = readCommentLine(here.style, text, added ? here.newBlock : here.oldBlock);
+  if (added) here.newBlock = read.inBlock; else here.oldBlock = read.inBlock;
+  if (read.comment) return;
+  const hunk = here.hunks.at(-1)!;
+  (added ? hunk.added : hunk.removed).push(here.style.slash ? (QUOTE.test(text) ? text.trim() : text.replace(/\s+/gu, "")) : text.trimEnd());
+}
+
+/** Reads one line of a hunk for the comment-only rule: added and removed lines are code or comment, a context line moves the block-comment state. */
+function noteCommentLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry, line: string): void {
+  if (line.startsWith("+") || line.startsWith("-")) noteCodeLine(all, file, line);
+  else if (line.startsWith(" ")) noteContextLine(all, file, line);
+}
+
+/** Marks a file whose whole patch only adds, removes or moves comments and whitespace: what it changes is not behaviour. In every hunk, the code lines it adds are exactly the code lines it takes out, in the same order. */
 function markCommentsOnly(file: ChangedFileEntry, lines: CodeLines | undefined): void {
-  if (lines === undefined || !lines.known || file.added === undefined || file.removed === undefined) return;
-  if (lines.added.length !== lines.removed.length) return;
-  const left = [...lines.added].sort();
-  const right = [...lines.removed].sort();
-  if (left.every((entry, index) => entry === right[index])) file.commentsOnly = true;
+  if (lines === undefined || file.added === undefined || file.removed === undefined) return;
+  endHunk(lines);
+  if (!lines.known) return;
+  if (lines.hunks.every((hunk) => hunk.added.length === hunk.removed.length && hunk.added.every((entry, index) => entry === hunk.removed[index]))) file.commentsOnly = true;
 }
 
 /** A line of package.json that sets a `test` script (`test`, `test:unit`, ...), added or removed. */
@@ -260,6 +333,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       inHunk = true;
       current.added ??= 0;
       current.removed ??= 0;
+      startHunk(codeLines, current);
       continue;
     }
     if (!inHunk) continue;
@@ -268,13 +342,12 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       if (SKIP_MARKER.test(line)) skipped.add(current);
       if (COVERAGE_PRAGMA.test(line) || excludesTests(line, current.path)) excluded.add(current);
       noteTestDefinition(definitions, current, line);
-      noteCodeLine(codeLines, current, line);
     } else if (line.startsWith("-")) {
       current.removed = (current.removed ?? 0) + 1;
       noteRemovedLine(removedOther, current, line);
       noteTestDefinition(definitions, current, line);
-      noteCodeLine(codeLines, current, line);
     }
+    noteCommentLine(codeLines, current, line);
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
     if (CI_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) ciScript.add(current);
     if ((line.startsWith("+") || line.startsWith("-")) && API_ROUTE_LINE.test(line)) apiRoute.add(current);

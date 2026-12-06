@@ -162,6 +162,32 @@ describe("1. A: the install ended with exit 127 because pnpm was never enabled (
     expect(changed.stderr).toContain("Rovara did not run this install");
   });
 
+  it("a corepack that cannot enable is NOT swallowed: the step fails with its own words and exit code (no `|| true`), so the setup records that step, not the install after it", () => {
+    expect(ENABLE_PACKAGE_MANAGER_LINE).not.toContain("|| true");
+    const failing = tmp("rv-image-");
+    writeFileSync(join(failing, "corepack"), "#!/bin/sh\necho 'Internal Error: EACCES: permission denied, symlink /usr/local/bin/pnpm' >&2\nexit 1\n");
+    chmodSync(join(failing, "corepack"), 0o755);
+    for (const tool of ["bash", "sh", "mkdir"]) symlinkSync(spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(), join(failing, tool));
+    const home = tmp("rv-home-");
+    const ran = runLikeSetup(ENABLE_PACKAGE_MANAGER_LINE, { cwd: home, pathFolders: [failing], userBase: join(tmp("rv-workspace-"), ".agentx-python"), home });
+    expect(ran.status).toBe(1);
+    expect(ran.stderr).toContain("EACCES");
+  });
+
+  it("the guard says a missing git, awk or hash tool as that, never as a lockfile mismatch and never as 127 (the exit 127 of beta is the install line's pnpm, the last command of the line)", () => {
+    const repo = tmp("rv-repo-");
+    const home = tmp("rv-home-");
+    const guarded = guardedInstallLine("pnpm install --frozen-lockfile", "a".repeat(64));
+    for (const missing of [["git"], ["awk"], ["sha256sum", "shasum"]]) {
+      const image = fakeImage();
+      for (const tool of missing) rmSync(join(image.folder, tool), { force: true });
+      const ran = runLikeSetup(guarded, { cwd: repo, pathFolders: [image.folder], userBase: undefined, home });
+      expect(ran.status, missing.join()).toBe(1);
+      expect(ran.stderr).toContain("has no git, awk or sha256sum");
+      expect(ran.stderr).not.toContain("not the same as at its last good read");
+    }
+  });
+
   it("a yarn line gets the same line first; an npm line none", () => {
     expect(stepsOfInstallLines(["yarn install --frozen-lockfile"], "repo/demo").map((step) => step.args.at(-1))[0]).toBe(ENABLE_PACKAGE_MANAGER_LINE);
     expect(stepsOfInstallLines(["npm ci"], "repo/demo")).toHaveLength(1);
@@ -216,6 +242,35 @@ describe("2. A: the live repository read failed in every run (the dispatcher had
     const dispatcher = infra.slice(infra.indexOf('"Dispatcher",'), infra.indexOf("dispatchQueue.grantConsumeMessages(dispatcher)"));
     expect(dispatcher).toContain('["packages/environment/src/scan/thread.ts", "scan-thread.js"]');
   });
+
+  it("every control-plane Lambda whose bundle holds the detected install (the task start's repository scan) ships the scan thread, in the infra call and in the test deploy (derived from the bundles: a Lambda that starts scanning later fails here until its thread ships)", async () => {
+    const infra = readFileSync(join(REPO_ROOT, "infra/lib/control-plane.ts"), "utf8");
+    const callOf = (entry: string): string => {
+      const start = infra.indexOf(`"${entry}"`);
+      expect(start, entry).toBeGreaterThan(-1);
+      let depth = 0;
+      for (let at = infra.lastIndexOf("packagedFunction(", start); at < infra.length; at += 1) {
+        if (infra[at] === "(") depth += 1;
+        if (infra[at] === ")" && --depth === 0) return infra.slice(infra.lastIndexOf("packagedFunction(", start), at);
+      }
+      throw new Error("no end of the call");
+    };
+    // The file that runs the guarded scan for a task that has no saved setup (the detected install, called at the task's preparation). A Lambda whose bundle holds it starts the scan thread; the broker's HTTP scan routes are in
+    // other bundles that only carry them unused (the Slack Lambda bundles the engine but never serves them), so they are not the signal.
+    const SCAN_CALLERS = /packages\/broker\/src\/core\/environment\/detected-install\.ts$/u;
+    const reachesScan: string[] = [];
+    for (const [name, spec] of Object.entries(CONTROL_PLANE_LAMBDAS)) {
+      const bundle = await build({ entryPoints: [join(REPO_ROOT, spec.entry)], bundle: true, platform: "node", target: "node22", write: false, metafile: true, logLevel: "silent", external: ["@aws-sdk/*", "@smithy/*"] });
+      if (Object.keys(bundle.metafile.inputs).some((input) => SCAN_CALLERS.test(input))) reachesScan.push(name);
+    }
+    // Positive control: the two Lambdas that scan today are found by the bundles themselves.
+    expect(reachesScan).toEqual(expect.arrayContaining(["broker", "dispatcher"]));
+    for (const name of reachesScan) {
+      const spec = CONTROL_PLANE_LAMBDAS[name as keyof typeof CONTROL_PLANE_LAMBDAS] as { entry: string; builtFiles?: Array<{ name: string }> };
+      expect(spec.builtFiles?.map((file) => file.name), `${name} (test deploy)`).toContain("scan-thread.js");
+      expect(callOf(spec.entry), `${name} (infra packagedFunction)`).toContain('"scan-thread.js"');
+    }
+  }, 120_000);
 });
 
 // ---- the pull request: shape B (tests already failing on main) and shape A (the check could not run)
@@ -276,6 +331,23 @@ describe("3. B: a check that was already failing before the change is not a fail
     expect(lineOf(body, "**Proven**")).toContain("1 failed");
     expect(lineOf(body, "**Risk**")).toContain("Medium");
     expect(lineOf(body, "**Risk**")).toContain("1 check failed on the latest code");
+  });
+
+  it("a requirement with BOTH an already-failing check and a check the change broke still reads failed (the table, the verdict, the counts and the risk)", () => {
+    const own = { id: "own", label: "Lint passes", command: { cwd: CWD, executable: "uvx", args: ["ruff", "check"], timeoutSeconds: 60 } };
+    const plan = planOf({ claims: [{ id: "1", text: "The project's checks pass" }], checks: { proposed: [suite, own], proves: { suite: ["1"], own: ["1"] } } });
+    const workflow = workflowWith([suite, own], [{ checkId: "suite", status: "FAILED", alreadyFailing: true }, { checkId: "own", status: "FAILED" }]);
+    const parts = proofParts(workflow, { plan, planOnly: true }, COMMENT_ONLY)!;
+    expect(parts.table.rows[0]).toMatchObject({ result: "failed" });
+    expect(requirementsOf(parts)![0]).toMatchObject({ result: "failed" });
+    expect(requirementsOf(parts)![0]!.checkAlreadyFailing).toBeUndefined();
+    const body = bodyOf(workflow, plan, COMMENT_ONLY);
+    expect(body).toContain("A requirement is not met");
+    expect(lineOf(body, "**Proven**")).toContain("1 failed");
+    expect(lineOf(body, "**Proven**")).not.toContain(ALREADY_FAILING_WORDS);
+    expect(lineOf(body, "**Risk**")).toContain("1 check failed on the latest code");
+    // The already-failing check is still named as already failing, not as one of the failures.
+    expect(body).toContain("**Already failing before this change**");
   });
 
   it("the table reads the check as not checked (never failed) and says why, once per kind: the claim, the check", () => {
@@ -355,6 +427,35 @@ describe("4. B: 'the change adds no test' is not said for a comment or whitespac
     expect(flagged("run.sh", "+# explain\n echo hi").commentsOnly).toBe(true);
   });
 
+  it("a real code change is not hidden by comments beside it: commenting code out or in, a line moved or reordered, a line indented in Python, a string's inner whitespace, code after a block comment, a continued expression", () => {
+    // Code commented out: only the opener and closer are added, the code between them is context.
+    expect(flagged("src/a.ts", "+/*\n run();\n+*/\n export const a = 1;").commentsOnly).toBeUndefined();
+    // Code commented back in: the opener and closer are taken out.
+    expect(flagged("src/a.ts", "-/*\n run();\n-*/\n export const a = 1;").commentsOnly).toBeUndefined();
+    // A block comment that closes after a line of code is code.
+    expect(flagged("src/a.ts", "+/* note */ run();\n export const a = 1;").commentsOnly).toBeUndefined();
+    expect(flagged("src/a.ts", "+/**\n+ * note\n+ */ run();\n export const a = 1;").commentsOnly).toBeUndefined();
+    // A line that starts with an asterisk outside a block comment is code (a continued product), not a comment.
+    expect(flagged("src/a.ts", "+  * factor;\n export const a = 1;").commentsOnly).toBeUndefined();
+    // Two lines swapped is a change of order, however equal the lines are.
+    expect(flagged("src/a.ts", "-first();\n-second();\n+second();\n+first();\n export const a = 1;").commentsOnly).toBeUndefined();
+    // Python reads indentation: a line moved out of its block is code, a trailing-space change is not.
+    expect(flagged("app/calc.py", "-    total = a + b\n+total = a + b\n def add(a, b):").commentsOnly).toBeUndefined();
+    expect(flagged("app/calc.py", "-    total = a + b\n+    total = a + b   \n def add(a, b):").commentsOnly).toBe(true);
+    // A string's inside whitespace is its value.
+    expect(flagged("src/a.ts", "-const s = \"a  b\";\n+const s = \"a b\";\n export const a = 1;").commentsOnly).toBeUndefined();
+    // A brace language's code outside strings may be reformatted.
+    expect(flagged("src/a.ts", "-  return a+b;\n+    return a + b;\n export const a = 1;").commentsOnly).toBe(true);
+    // A glob in a context line opens no block comment: the code line after it that changes is still a change.
+    expect(flagged("src/a.ts", " files: [\"src/**/*.ts\"],\n-  run(a);\n+  run(b);").commentsOnly).toBeUndefined();
+    // A JSDoc line edited inside its comment (the opener is in the hunk) is a comment change; a code line edited beside it is not.
+    expect(flagged("src/a.ts", " /**\n- * old words\n+ * new words\n  */\n export const a = 1;").commentsOnly).toBe(true);
+    expect(flagged("src/a.ts", " /**\n- * old words\n+ * new words\n  */\n-export const a = 1;\n+export const a = 2;").commentsOnly).toBeUndefined();
+    // Several hunks: one real change among comment hunks is a real change.
+    const twoHunks = `${hunk("src/a.ts", "+// why\n export const a = 1;")}\n@@ -20,1 +21,1 @@\n-run(a);\n+run(b);`;
+    expect(parseChangedFiles(twoHunks).files[0]!.commentsOnly).toBeUndefined();
+  });
+
   it("the host's own counts must be the patch's (a cut patch is not the whole change)", () => {
     const whole = changedFilesFromHostFiles("app", [{ path: "app/calc.py", status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n+# note\n def add(a, b):" }], true);
     expect(whole.files[0]!.commentsOnly).toBe(true);
@@ -387,6 +488,11 @@ describe("5. A: a check that could not run is said once", () => {
     // The check is still listed where its result belongs: the first things-to-check item, and the Checks table.
     expect(body.split("\n").filter((line) => line.includes("- Unit tests pass for core package")).length).toBeGreaterThanOrEqual(1);
     expect(body).toContain("2 requirements are not proven (their checks couldn't run).");
+  });
+
+  it("a check whose recorded result gave no answer (unknown) is no row of 'Couldn't run', so it is still listed as not tested", () => {
+    const unknown = workflowWith([CALC, pnpmTest], [{ checkId: "calc", status: "PASS" }, { checkId: "unit", status: "UNKNOWN" }]);
+    expect(bodyOf(unknown, A_PLAN, code)).toMatch(/Something was not tested|things were not tested/u);
   });
 
   it("a check that has no recorded result at all (removed, never run) is still listed as not tested", () => {

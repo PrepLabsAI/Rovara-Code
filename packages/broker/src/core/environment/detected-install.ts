@@ -1,6 +1,6 @@
 // A task on a project with NO saved setup still prepares its own workspace (owner, 2026-12-06: Rovara never refuses or blocks a task because of project setup). For each repository with no saved setup, the install lines
 // Get ready itself would detect (the free scan: lockfiles and package.json, `scanRepositoryOf`) become the task's setup steps, best effort: the preparation runs them in its best-effort mode, so a failed step is recorded as
-// "Setup couldn't finish" and the task goes on. A repository whose package manager is pnpm or yarn first gets its package manager enabled through corepack (a failure of that line changes nothing: it is tried and left).
+// "Setup couldn't finish" and the task goes on. A repository whose package manager is pnpm or yarn first gets its package manager enabled through corepack (a failure of that line is a failed setup step like any other: recorded and shown, and the install lines after it do not run).
 // Nothing here throws: a scan that cannot be made (no code host, a fault) adds no step, and the task starts and runs as it did before. Nothing is saved: the next task detects again (the scan is remembered by commit).
 //
 // A code host that cannot answer is not a reason to install nothing (beta 2026-12-06: the host's quota was spent at that second, the scan said "unavailable" and the task ran with no install while a good scan of the same repository
@@ -20,9 +20,11 @@ import type { ScanRepo } from "@preplabsai/rovara-code-api";
  * The line that makes `pnpm` and `yarn` available where Node ships corepack. The task sandbox runs as the image's non-root `node` user, which cannot write the folder `corepack enable` links into by default (/usr/local/bin): the plain
  * `corepack enable || true` failed there without a word, and the install line after it died with exit 127 (`pnpm: command not found`), so nothing was installed and the check `pnpm test` could not run either (beta 2026-12-06).
  * So the links go into `bin` of the sandbox's Python user base (PYTHONUSERBASE, under the workspace, kept between the setup, the agent and the checks, and on PATH after the image's own folders: a tool the image has is never replaced), which
- * must exist first (`corepack enable --install-directory` refuses a folder that is not there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`. Its failure is still ignored: the install line after it then fails in its own words.
+ * must exist first (`corepack enable --install-directory` refuses a folder that is not there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`.
+ * Its failure is NOT swallowed: the line is a setup step of its own, so when it fails the preparation records "Setup step N failed (exit E)" with this command, and the pull request's "Test setup" line says so. (`|| true` hid the real
+ * reason: the install after it failed with 127 and the report named the install, not the missing package manager.) The install lines after a failed step do not run, as for any failed setup step.
  */
-export const ENABLE_PACKAGE_MANAGER_LINE = 'mkdir -p "${PYTHONUSERBASE:-$HOME/.local}/bin" && corepack enable pnpm yarn --install-directory "${PYTHONUSERBASE:-$HOME/.local}/bin" || true';
+export const ENABLE_PACKAGE_MANAGER_LINE = 'mkdir -p "${PYTHONUSERBASE:-$HOME/.local}/bin" && corepack enable pnpm yarn --install-directory "${PYTHONUSERBASE:-$HOME/.local}/bin"';
 const COMMIT = /^[a-f0-9]{40,64}$/u;
 const NEEDS_COREPACK = /(?:^|[\s;&|])(?:pnpm|yarn)(?=\s|$)/u;
 
@@ -47,6 +49,9 @@ const DECIDING_NAME_PATTERN = `^(${[...INSTALL_DECIDING_NAMES].map((name) => nam
 /** What the checkout guard says when the checkout's lockfiles differ from the last good read (fixed words: no quote, no shell character). */
 const GUARD_SKIPPED_WORDS = "Rovara did not run this install: the lockfiles or manifests in this checkout are not the same as at its last good read of the repository";
 
+/** What the checkout guard says when the environment lacks a tool it needs to read the checkout (fixed words: no quote, no shell character). */
+const GUARD_TOOLS_WORDS = "Rovara did not run this install: this environment has no git, awk or sha256sum to confirm the lockfiles with";
+
 /** The sha256 of the install-deciding files as `git ls-files -s` lists them in a checkout: one `<content id> <path>` line each, sorted byte by byte. */
 export function installFilesDigest(files: readonly InstallFileVersion[]): string {
   const lines = files.map((file) => `${file.id} ${file.path}\n`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -61,7 +66,9 @@ export function guardedInstallLine(line: string, digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("the digest is not a sha256");
   // sha256sum is GNU's (the image has it); a host without it (macOS) has `shasum -a 256`, which prints the same digest.
   const listed = `git ls-files -s | awk '{ split($0, part, "\\t"); name = part[2]; sub(/.*\\//, "", name); if (name ~ /${DECIDING_NAME_PATTERN}/) print $2 " " part[2] }' | LC_ALL=C sort | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64`;
-  return `[ "$(${listed})" = "${digest}" ] || { echo "${GUARD_SKIPPED_WORDS}" >&2; exit 1; }; ${line}`;
+  // A tool the guard needs that is missing is said as that, never as "the lockfiles differ": the pipeline's status is its last command's, so a missing git, awk or hash tool would otherwise read as a mismatch.
+  const tools = `{ command -v git >/dev/null 2>&1 && command -v awk >/dev/null 2>&1 && { command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; }; } || { echo "${GUARD_TOOLS_WORDS}" >&2; exit 1; }`;
+  return `${tools}; [ "$(${listed})" = "${digest}" ] || { echo "${GUARD_SKIPPED_WORDS}" >&2; exit 1; }; ${line}`;
 }
 
 /** The steps and, one for one, the lines they run (what the pull request says was installed). With `guard`, each install line runs behind the checkout guard (the line shown is the install line itself). */
