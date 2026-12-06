@@ -7,7 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
-import { isStaticReaderCommand, planQualityFindings } from "../../developer/plan-quality.js";
+import { isStaticReaderCommand, planQualityFindings, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { commandNamesDocument } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
@@ -146,7 +146,7 @@ const proofMatchesRecorded = (proof: TestProof, recordedCheckIds: readonly strin
 export const NOT_TESTED_REASONS = {
   claimNothingLinked: "no check or scenario names it",
   claimPartLinkedDidNotRun: "a linked check or scenario did not run",
-  claimStaticOnly: "only checks that read files prove it",
+  claimStaticOnly: "its checks only read files; nothing ran the code",
   claimDidNotRun: "its checks or scenarios did not run",
   scenarioNotExercised: "it was not exercised",
   checkCouldNotRun: "it could not run",
@@ -185,7 +185,7 @@ function boundTestProof(testProof: unknown, candidateDigest: string | undefined)
 
 const oneLine = (text: string, max: number) => inertLine(text, max);
 
-export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about a document's text are proven when a check that reads the file passes: this change has no behaviour to run.";
+export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about the text of a file (a document, a comment, a docstring) are proven when a check that reads the file passes: text has no behaviour to run.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
@@ -289,6 +289,20 @@ function evidenceProves(contentOnly: boolean, evidence: readonly ProofEvidence[]
   return readsOnly || (childResults.length > 0 && childResults.every((entry) => entry.result === "proven"));
 }
 
+/** The files a text-only requirement names: a leaf says comment, docstring or documentation line and names a file; a parent counts when every leaf under it does. Undefined for a requirement about behaviour. */
+function textFilesOf(claim: PlanClaim): string[] | undefined {
+  const children = claim.children ?? [];
+  const own = children.length === 0 ? textRequirementFiles(claim.text) : children.flatMap((child) => textFilesOf(child) ?? []);
+  return own.length > 0 && children.every((child) => textFilesOf(child) !== undefined) ? [...new Set(own)] : undefined;
+}
+
+/** `evidenceProves` for one claim: a text-only requirement (a comment, a docstring, a documentation line) is proven by a passing check that reads a file it names, in any change; anything else keeps the rule of its change. */
+function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }> }): boolean {
+  const files = textFilesOf(claim);
+  const readers = files === undefined ? input.readers : new Set([...input.readers, ...input.proposed.filter((check) => readsOneOf(check.command, files)).map((check) => check.id)]);
+  return evidenceProves(input.contentOnly || files !== undefined, input.evidence, input.checksUsed, readers, input.childResults);
+}
+
 /** A check that only reads files and names one of the changed documents (none when the documents are unknown). */
 const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[0], documents: readonly string[]): boolean => documents.length > 0 && isStaticReaderCommand(command) && commandNamesDocument(command, documents);
 
@@ -365,7 +379,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       evidence.push({ kind: "scenario", label: oneLine(titleOfScenario(scenarioId), LABEL_MAX), state: scenarioState(scenarioId) });
     }
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
-    const provenOnEvidence = evidenceProves(contentOnly, evidence, checksUsed, readers, childResults);
+    // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.
+    const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers, proposed, childResults });
     // A failure is never hidden by a proof beside it.
     const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed"
       : provenOnEvidence ? "proven"

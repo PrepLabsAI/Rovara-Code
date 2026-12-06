@@ -7,6 +7,7 @@ import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, planQ
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
+import { isTestSuiteRun } from "../build-step/check-results.js";
 import {
   PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
   type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
@@ -47,9 +48,18 @@ function applicationPlanWasNegotiated(operation: OperationRecord): boolean {
 const proposalWithout = (proposal: WorkflowCheckProposal | undefined, ids: readonly string[]): WorkflowCheckProposal | undefined =>
   proposal === undefined ? undefined : { ...proposal, proposed: proposal.proposed.filter((check) => !ids.includes(check.id)) };
 
+/**
+ * The proposed checks the plan said should FAIL on the unchanged code (they test the new behaviour) that PASSED there: they would pass with or without the change, so they test nothing new and are left out (a check that
+ * "works" but cannot tell the change from no change must not stand as proof). A run of the project's own test suite stays: it guards what already works, whatever the plan predicted for it.
+ */
+export function passesBeforeAsItShouldNot(plan: PlanDocument, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }>): string[] {
+  const expected = plan.checks?.expectOnBase ?? {};
+  return (plan.checks?.proposed ?? []).filter((check) => expected[check.id] === "fail" && tried.some((entry) => entry.checkId === check.id && entry.class === "passed") && !isTestSuiteRun({ command: check.command })).map((check) => check.id);
+}
+
 /** What dropping the plan's flagged own checks leaves: the plan, the proposal's ids to remove, the findings of the remaining plan, and one plain note per dropped check. Undefined when no check is flagged. */
-function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean }): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
-  const flagged = flaggedOwnCheckIds(plan, findings);
+function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean }, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }> = []): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
+  const flagged = [...new Set([...flaggedOwnCheckIds(plan, findings), ...passesBeforeAsItShouldNot(plan, tried)])];
   if (flagged.length === 0) return undefined;
   const { plan: reduced, dropped } = withoutChecks(plan, flagged);
   // The findings of what is left: the other findings stay; coverage is judged again without the dropped checks (a claim only they proved is now said to be unproved).
@@ -68,7 +78,7 @@ interface PlanState { plan: PlanDocument; canonical: string; proposal: WorkflowC
 
 /** What the plan step goes on with once Rovara's own flagged checks are dropped (the state as it was when none is flagged). */
 function afterDrops(state: PlanState, needs: { docsOnly: boolean }): PlanState {
-  const dropped = dropFlaggedChecks(state.plan, state.findings, needs);
+  const dropped = dropFlaggedChecks(state.plan, state.findings, needs, state.tried);
   if (dropped === undefined) return state;
   return {
     plan: dropped.plan, canonical: canonicalPlanJson(dropped.plan), proposal: proposalWithout(state.proposal, dropped.droppedIds), findings: dropped.findings, notes: [...state.notes, ...dropped.notes],

@@ -14,7 +14,7 @@ export interface RequirementProofSummary {
   proven: number;
   results: Array<{
     id: string; /** G1204-177: the requirement's own words (the plan's claim text, plain and cut), so a page never has to make a title up from the id ("Requirement 1.1.1"). */ title?: string; result: VerdictRequirement["result"]; basis?: "file_content";
-    /** G1206: why a requirement that is not (fully) tested is not, in the table's fixed words ("only checks that read files prove it", "a linked check or scenario did not run", "no check or scenario names it"). A page says THIS, never "no check covered it" beside a check that passed. */
+    /** G1206: why a requirement that is not (fully) tested is not, in the table's fixed words ("its checks only read files; nothing ran the code", "a linked check or scenario did not run", "no check or scenario names it"). A page says THIS, never "no check covered it" beside a check that passed. */
     reason?: string;
   }>;
 }

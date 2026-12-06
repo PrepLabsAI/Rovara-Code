@@ -149,7 +149,9 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
   // The plan's units: its requirements. A criterion under one is listed in the table but counted inside it (a requirement is no better than its weakest criterion), so the count is the plan's "4 requirements", not 8 rows.
   return parts.table.rows.filter((row) => parts.criteria?.has(row.claimId) !== true).map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
-    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }) };
+    // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested".
+    const couldNotRun = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
+    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }), ...(couldNotRun ? { checkCouldNotRun: true as const } : {}) };
   });
 }
 

@@ -38,12 +38,12 @@ function kindOfFile(file: ChangedFileEntry): TestChangeKind | undefined {
 const samePath = (left: string, right: string): boolean => { const a = normalize(left); const b = normalize(right); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
 
 /**
- * A test file the plan lists as a file it changes that the change only ADDS to: it gains lines (new tests), loses no test definition and skips none, and takes out no more lines than it adds (a widened import, a renamed
- * helper). A rename, or a file the plan does not list, is judged as before: a plan entry in `expectedTestChanges` is how it is planned.
+ * A test file the plan lists as a file it changes that the change only ADDS to: it gains lines (new tests), loses no test definition and skips none, and takes out fewer lines than it adds (a widened import, a renamed
+ * helper; an edit that swaps lines one for one is an update of existing tests). A rename, or a file the plan does not list, is judged as before: a plan entry in `expectedTestChanges` is how it is planned.
  */
 function addsToPlannedFile(file: ChangedFileEntry, plannedFiles: readonly string[]): boolean {
   const added = file.added ?? 0;
-  return file.renamedFrom === undefined && added > 0 && file.testsRemoved !== true && file.testsSkipped !== true && (file.testNamesRemoved ?? []).length === 0 && (file.removed ?? 0) <= added
+  return file.renamedFrom === undefined && added > 0 && file.testsRemoved !== true && file.testsSkipped !== true && (file.testNamesRemoved ?? []).length === 0 && (file.removed ?? 0) < added
     && plannedFiles.some((planned) => samePath(planned, file.path));
 }
 

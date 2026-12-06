@@ -48,7 +48,7 @@ export const PROOF_LEVEL_LAST = 4;
 
 const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: checkedNotProvenRowWords(), failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
 /** The Result cell: a row proven only by reading a file says so (G1204-100/109), so "proven" is never read as "a test failed on the old code". */
-const resultWords = (row: ProofRow): string => (row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason) : RESULT_WORDS[row.result]);
+const resultWords = (row: ProofRow): string => (row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ not proven (its check couldn't run)" : row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason) : RESULT_WORDS[row.result]);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 
 /** The plan's proposed checks the task's owner removed (a retry that kept only some of them): the proposed checks the task no longer selects. */

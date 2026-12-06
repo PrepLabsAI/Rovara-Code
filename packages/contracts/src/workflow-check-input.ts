@@ -55,21 +55,22 @@ export const WORKFLOW_BUILTIN_CHECK_TEXT_MAX = 300;
 
 /**
  * The fixed script of each built-in kind: `$1` is the literal text, `$2` the file (relative to the check's folder).
- * `file-contains` reads a double quote and a single quote as the same character, on both sides: a planner and a coder differ on quote style (`import { x } from '../src'` against `"../src"`), never on meaning, and a check that
- * fails only for that would block correct work (beta 2026-12-06). Nothing else is loosened, and `file-not-contains` stays exact. A file that is not a plain readable file fails both kinds (`test -f`, no symbolic link).
+ * `file-contains` is exact. In a JavaScript, TypeScript or Python source file a quoted text is checked with a double quote and a single quote read as the same character, on both sides (`QUOTE_FREE_FILE_CONTAINS`): a
+ * planner and a coder differ on quote style there (`import { x } from '../src'` against `"../src"`), never on meaning, and a check that fails only for that would block correct work (beta 2026-12-06). Everywhere else a quote
+ * can change the meaning (JSON, shell, SQL, YAML, a document's prose), so the check stays exact. `file-not-contains` is always exact.
  */
 const BUILTIN_SCRIPTS: Record<WorkflowBuiltinCheckKind, string> = {
   // A symbolic link may point outside the repository, so neither kind follows one (the check fails).
-  "file-contains": 'test -f "$2" && test -r "$2" && test ! -L "$2" && tr \'"\' "\'" < "$2" | grep -qF -e "$(printf %s "$1" | tr \'"\' "\'")"',
+  "file-contains": 'test ! -L "$2" && grep -qF -e "$1" -- "$2"',
   // grep exits 1 for "no match" and 2 for a trouble (such as a missing file); only "no match" passes.
   "file-not-contains": 'test ! -L "$2" && { grep -qF -e "$1" -- "$2"; test "$?" -eq 1; }',
 };
 
-/** The scripts a built-in check was written with before, still read as that kind (a plan stored with one keeps running as it was written). */
-const EARLIER_BUILTIN_SCRIPTS: Record<WorkflowBuiltinCheckKind, readonly string[]> = {
-  "file-contains": ['test ! -L "$2" && grep -qF -e "$1" -- "$2"'],
-  "file-not-contains": [],
-};
+/** The `file-contains` script that reads both quote characters as one (see above). A file that is not a plain readable file fails it; no symbolic link is followed. */
+const QUOTE_FREE_FILE_CONTAINS = 'test -f "$2" && test -r "$2" && test ! -L "$2" && tr \'"\' "\'" < "$2" | grep -qF -e "$(printf %s "$1" | tr \'"\' "\'")"';
+
+/** The source files in which a quote's style is never its meaning. */
+const QUOTE_STYLE_FILE = /\.(?:[cm]?[jt]sx?|py)$/u;
 
 const SECRET_FILE_NAME = /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_.*|.*\.pem|.*\.key)$/u;
 /**
@@ -95,14 +96,15 @@ export type WorkflowBuiltinCheckInput = z.infer<typeof WorkflowBuiltinCheckInput
 
 /** The command a built-in check runs. */
 export function builtinFileCheckCommand(input: Pick<WorkflowBuiltinCheckInput, "kind" | "cwd" | "path" | "text">): { cwd: string; executable: string; args: string[] } {
-  return { cwd: input.cwd, executable: "sh", args: ["-c", BUILTIN_SCRIPTS[input.kind], "sh", input.text, input.path] };
+  const loose = input.kind === "file-contains" && /["']/u.test(input.text) && QUOTE_STYLE_FILE.test(input.path);
+  return { cwd: input.cwd, executable: "sh", args: ["-c", loose ? QUOTE_FREE_FILE_CONTAINS : BUILTIN_SCRIPTS[input.kind], "sh", input.text, input.path] };
 }
 
 /** What a stored command is when AgentX wrote it for a built-in check; undefined for any other command. */
 export function builtinFileCheckOf(command: { executable: string; args: readonly string[] }): { kind: WorkflowBuiltinCheckKind; text: string; path: string } | undefined {
   const [flag, script, name, text, path, ...rest] = command.args;
   if (command.executable !== "sh" || flag !== "-c" || name !== "sh" || text === undefined || path === undefined || rest.length > 0) return undefined;
-  const kind = WORKFLOW_BUILTIN_CHECK_KINDS.find((candidate) => BUILTIN_SCRIPTS[candidate] === script || EARLIER_BUILTIN_SCRIPTS[candidate].includes(script ?? ""));
+  const kind = script === QUOTE_FREE_FILE_CONTAINS ? "file-contains" : WORKFLOW_BUILTIN_CHECK_KINDS.find((candidate) => BUILTIN_SCRIPTS[candidate] === script);
   return kind === undefined ? undefined : { kind, text, path };
 }
 

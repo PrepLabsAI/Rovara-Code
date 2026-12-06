@@ -62,17 +62,38 @@ type InstallLine = ScanRepo["install"][number];
 /** The files the install lines came from (the lockfile or manifest each was read from), each once. */
 const sourceFilesOf = (install: readonly InstallLine[]): string[] => [...new Set(install.flatMap((line) => { const file = (line.source as { file?: unknown } | undefined)?.file; return typeof file === "string" && file !== "" ? [file] : []; }))];
 
-/** Whether every file the last good scan's install lines came from reads the same at the commit it was made at and at the base now. Any read that fails or any difference is "not confirmed". */
+/** The files whose presence or content decides which install line a repository gets (a lockfile or manifest of any ecosystem the scanner reads): a new, removed or changed one means the install lines may differ. */
+const INSTALL_DECIDING_NAMES: ReadonlySet<string> = new Set([
+  "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+  "pyproject.toml", "poetry.lock", "uv.lock", "requirements.txt", "requirements-dev.txt", "Pipfile", "Pipfile.lock",
+  "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "build.gradle", "build.gradle.kts",
+]);
+/** The most files one fallback may read at two commits: a longer list is "not confirmed" (the call count of a host that is already failing stays small). */
+const LOCKFILE_COMPARE_MAX = 8;
+
+/** The paths of the install-deciding files in a repository at one commit, sorted; undefined when the host cannot list it or the list was cut. */
+async function installFilesAt(handle: ScanRepositoryHandle, revision: string): Promise<string[] | undefined> {
+  if (handle.host.repositoryTree === undefined) return undefined;
+  const tree = await handle.host.repositoryTree(handle.repository, revision, handle.scope, { timeoutMs: 8_000 });
+  if (!tree.complete) return undefined;
+  return tree.entries.filter((entry) => entry.kind === "file" && INSTALL_DECIDING_NAMES.has(entry.path.split("/").at(-1) ?? "")).map((entry) => entry.path).sort();
+}
+
+/**
+ * Whether the install lines of the last good scan still hold at the base now: every file they came from reads the same at the commit it was made at and at the base now, AND the set of install-deciding files (lockfiles and
+ * manifests) is the same at both commits, so a lockfile added or removed since (a package manager switched) is not missed. Any read that fails, a list that was cut, or any difference is "not confirmed".
+ */
 async function lockfilesUnchanged(handle: ScanRepositoryHandle, last: { scan: ScanRepo; commit: string }, head: string): Promise<boolean> {
   const files = sourceFilesOf(last.scan.install);
-  if (files.length === 0) return false;
+  if (files.length === 0 || files.length > LOCKFILE_COMPARE_MAX) return false;
   try {
     for (const file of files) {
       const options = { maxBytes: 256 * 1024, timeoutMs: 8_000 };
       const [before, now] = await Promise.all([handle.host.fileAtRevision(handle.repository, file, last.commit, handle.scope, options), handle.host.fileAtRevision(handle.repository, file, head, handle.scope, options)]);
       if (before === undefined || before !== now) return false;
     }
-    return true;
+    const [thenFiles, nowFiles] = await Promise.all([installFilesAt(handle, last.commit), installFilesAt(handle, head)]);
+    return thenFiles !== undefined && nowFiles !== undefined && thenFiles.length === nowFiles.length && thenFiles.every((path, index) => path === nowFiles[index]);
   } catch {
     return false;
   }

@@ -46,6 +46,8 @@ export interface VerdictRequirement {
   text: string;
   result: VerdictRequirementResult;
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | undefined;
+  /** `not_tested` only: every check that names it could not run, so it reads "Not proven (its check couldn't run)", never "not tested". */
+  checkCouldNotRun?: true | undefined;
 }
 
 export interface VerdictSecondReviewFinding { text: string; file?: string | undefined; line?: number | undefined }
@@ -361,6 +363,22 @@ function serviceClass(dependency: EvidenceDependency, asOf: string): ServiceClas
 
 const ROW_STATUSES: readonly string[] = ["passed", "failed", "blocked", "not_run", "pending", "known_failing"];
 
+/** The verdict's items about the plan's requirements: not met, partly tested, not tested, not proven because their check could not run, and checked but not proven. */
+function requirementItems(requirements: readonly VerdictRequirement[], add: (kind: PrExceptionKind, title: string, detail?: string, lines?: readonly string[]) => void): void {
+  const line = (requirement: VerdictRequirement) => `${raw(requirement.id, 20)}: ${raw(requirement.text, 100)}`;
+  const failedRequirements = requirements.filter((requirement) => requirement.result === "failed");
+  const partly = requirements.filter((requirement) => requirement.result === "partly_tested");
+  const untested = requirements.filter((requirement) => requirement.result === "not_tested");
+  const couldNot = untested.filter((requirement) => requirement.checkCouldNotRun === true);
+  const notTested = untested.filter((requirement) => requirement.checkCouldNotRun !== true);
+  const weak = requirements.filter((requirement) => requirement.notProvenReason !== undefined && requirement.result !== "failed" && requirement.result !== "not_tested" && requirement.result !== "partly_tested");
+  if (failedRequirements.length > 0) add("requirement_failed", failedRequirements.length === 1 ? "A requirement is not met." : `${failedRequirements.length} requirements are not met.`, "", failedRequirements.map(line));
+  if (partly.length > 0) add("requirement_partly_tested", partly.length === 1 ? "A requirement is only partly tested." : `${partly.length} requirements are only partly tested.`, "", partly.map(line));
+  if (notTested.length > 0) add("requirement_not_tested", notTested.length === 1 ? "A requirement is not tested." : `${notTested.length} requirements are not tested.`, "", notTested.map(line));
+  if (couldNot.length > 0) add("requirement_not_proven", couldNot.length === 1 ? "Not proven (its check couldn't run)." : `${couldNot.length} requirements are not proven (their checks couldn't run).`, "", couldNot.map(line));
+  if (weak.length > 0) add("requirement_not_proven", weak.length === 1 ? "A requirement was checked but is not proven." : `${weak.length} requirements were checked but are not proven.`, "A check that passed is not proof: it does not show the new tests fail on the original code.", weak.map((requirement) => `${line(requirement)} (${NOT_PROVEN_WORDS[requirement.notProvenReason!]})`));
+}
+
 /** The rerun sentence as the first part of the Proven line, or nothing. */
 function rerunPart(rerun: string | undefined): string[] {
   return rerun === undefined ? [] : [raw(rerun, 600)];
@@ -378,10 +396,13 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
 
   // Checks
   const rowsOf = (...statuses: TestingRowStatus[]) => input.checks.filter((row) => statuses.includes(row.status));
-  const rowLine = (row: VerdictCheckRow) => `${raw(row.label, 80)}${row.detail !== undefined && row.status === "blocked" ? `: couldn't run: ${raw(row.detail, 160)}` : row.reason === undefined ? "" : `: ${TESTING_REASON_TEXT[row.reason]}`}`;
+  const rowLine = (row: VerdictCheckRow) => `${raw(row.label, 80)}${row.detail !== undefined && row.status === "blocked" ? `: ${raw(row.detail, 160)}` : row.reason === undefined ? "" : `: ${TESTING_REASON_TEXT[row.reason]}`}`;
+  /** Why one check that did not give a verdict could not run, in the row's own plain words, without a closing full stop. */
+  const whyOf = (row: VerdictCheckRow): string => (row.detail !== undefined ? raw(row.detail, 160) : row.reason === undefined ? "it did not run" : TESTING_REASON_TEXT[row.reason]).replace(/\.+$/u, "");
   const failed = rowsOf("failed"); const blocked = rowsOf("blocked"); const notRun = rowsOf("not_run", "pending"); const known = rowsOf("known_failing");
   if (failed.length > 0) add("check_failed", failed.length === 1 ? "A check failed." : `${failed.length} checks failed.`, "The code is at fault, not the environment.", failed.map(rowLine));
-  if (blocked.length > 0) add("check_blocked", blocked.length === 1 ? "A check was blocked." : `${blocked.length} checks were blocked.`, "The environment gave no verdict, so the code is not shown to be fine.", blocked.map(rowLine));
+  // A check that could not run says so, with its reason (owner and website wording): never "blocked", never "the environment gave no verdict".
+  if (blocked.length > 0) add("check_blocked", blocked.length === 1 ? `Couldn't run: ${whyOf(blocked[0]!)}.` : `${blocked.length} checks couldn't run.`, "", blocked.length === 1 ? [raw(blocked[0]!.label, 80)] : blocked.map(rowLine));
   if (notRun.length > 0) add("check_not_run", notRun.length === 1 ? "A check did not run." : `${notRun.length} checks did not run.`, "", notRun.map(rowLine));
   if (known.length > 0) add("check_already_failing", known.length === 1 ? "A check was already failing before this change." : `${known.length} checks were already failing before this change.`, "", known.map(rowLine));
   const madeRows = input.checks.filter((row) => row.status === "passed" && row.madeByRovara === true);
@@ -407,17 +428,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   if (input.requirementsPending === true) add("requirements_pending", "The requirements are being checked against the latest change.", "Their results are not known yet for this code.");
   const requirements = input.requirements;
   const counts = requirements === undefined ? undefined : requirementCounts(requirements);
-  if (requirements !== undefined) {
-    const line = (requirement: VerdictRequirement) => `${raw(requirement.id, 20)}: ${raw(requirement.text, 100)}`;
-    const failedRequirements = requirements.filter((requirement) => requirement.result === "failed");
-    const partly = requirements.filter((requirement) => requirement.result === "partly_tested");
-    const notTested = requirements.filter((requirement) => requirement.result === "not_tested");
-    const weak = requirements.filter((requirement) => requirement.notProvenReason !== undefined && requirement.result !== "failed" && requirement.result !== "not_tested" && requirement.result !== "partly_tested");
-    if (failedRequirements.length > 0) add("requirement_failed", failedRequirements.length === 1 ? "A requirement is not met." : `${failedRequirements.length} requirements are not met.`, "", failedRequirements.map(line));
-    if (partly.length > 0) add("requirement_partly_tested", partly.length === 1 ? "A requirement is only partly tested." : `${partly.length} requirements are only partly tested.`, "", partly.map(line));
-    if (notTested.length > 0) add("requirement_not_tested", notTested.length === 1 ? "A requirement is not tested." : `${notTested.length} requirements are not tested.`, "", notTested.map(line));
-    if (weak.length > 0) add("requirement_not_proven", weak.length === 1 ? "A requirement was checked but is not proven." : `${weak.length} requirements were checked but are not proven.`, "A check that passed is not proof: it does not show the new tests fail on the original code.", weak.map((requirement) => `${line(requirement)} (${NOT_PROVEN_WORDS[requirement.notProvenReason!]})`));
-  }
+  if (requirements !== undefined) requirementItems(requirements, add);
   // Counts that are not whole numbers cannot be printed as a count: the list is read as not read (never as 0 files).
   const others = input.notTested ?? [];
   if (others.length > 0) {
@@ -569,7 +580,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   const tests = input.checks.reduce((sum, row) => sum + (row.status === "passed" ? row.passedTests ?? 0 : 0), 0);
   const checkParts = [
     `${passedRows + madePassed} of ${input.checks.length} passed${tests > 0 ? ` (${number(tests)} tests)` : ""}`,
-    ...(madePassed > 0 ? [`${madePassed} with a Rovara-made mock`] : []), ...(failed.length > 0 ? [`${failed.length} failed`] : []), ...(blocked.length > 0 ? [`${blocked.length} blocked`] : []),
+    ...(madePassed > 0 ? [`${madePassed} with a Rovara-made mock`] : []), ...(failed.length > 0 ? [`${failed.length} failed`] : []), ...(blocked.length > 0 ? [`${blocked.length} couldn't run`] : []),
     ...(notRun.length > 0 ? [`${notRun.length} not run`] : []), ...(known.length > 0 ? [`${known.length} already failing`] : []),
   ];
   const checksSummary = input.checks.length === 0 ? "Checks: none recorded" : `Checks: ${checkParts.join(", ")}`;

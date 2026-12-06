@@ -23,8 +23,10 @@ import { detectedInstallLine, type EnvironmentUse } from "../../packages/broker/
 import { lastGoodScanOf, scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { prepareLinesOf } from "../../packages/broker/src/core/prepare/outcome.js";
 import { flaggedOwnCheckIds } from "../../packages/broker/src/developer/plan-self-check.js";
+import { passesBeforeAsItShouldNot } from "../../packages/broker/src/core/plan/process.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
+import { requirementsOf } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
 import { observedTestChanges } from "../../packages/broker/src/core/proof/test-change-check.js";
 import type { ChangedFileEntry } from "../../packages/broker/src/core/proof/verification-report.js";
@@ -112,16 +114,26 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const base = { store: w.h.store, companyId: w.h.deps.companyId };
     // The host answers the commit but cannot list the tree (so the scan is unavailable): the base is unchanged, so the last good scan stands.
     const treeDown = Object.assign(Object.create(w.host) as FakeCodeHost, { repositoryTree: async () => { throw new Error("tree unavailable"); } });
+    // The host that answers the tree only after the two scan tries failed (the install lines are then confirmed against the lockfiles' tree at both commits).
+    const treeBackAfterScans = () => { let calls = 0; return Object.assign(Object.create(w.host) as FakeCodeHost, { repositoryTree: async (...args: Parameters<NonNullable<FakeCodeHost["repositoryTree"]>>) => { calls += 1; if (calls <= 2) throw new Error("tree unavailable"); return w.host.repositoryTree(...args); } }); };
     const same = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
     expect(same.detected?.[0]?.installed).toEqual(PNPM_LINES);
     // The base moved and the lockfile is the same: still stands.
     w.model.commit("main", { "README.md": "readme two" });
-    const movedSameLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    const movedSameLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeBackAfterScans()) }, "payments", projectOf, pinsFor("demo"));
     expect(movedSameLock.detected?.[0]?.installed).toEqual(PNPM_LINES);
     expect(movedSameLock.detected?.[0]?.why).toContain("last good read");
+    // The base moved and the host cannot list the tree either: the lockfiles cannot be confirmed, so nothing is installed.
+    const unconfirmed = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    expect(unconfirmed.setup).toEqual([]);
+    // A lockfile of ANOTHER package manager appeared (the install line would now be the wrong one): nothing is installed, though the lockfile the lines came from is unchanged.
+    w.model.commit("main", { "yarn.lock": "a new lock" });
+    const movedOtherLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeBackAfterScans()) }, "payments", projectOf, pinsFor("demo"));
+    expect(movedOtherLock.setup).toEqual([]);
+    expect(movedOtherLock.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.baseMoved }]);
     // The base moved and the lockfile changed: nothing is installed, and the row says why.
     w.model.commit("main", { "pnpm-lock.yaml": "a different lock" });
-    const movedNewLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    const movedNewLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeBackAfterScans()) }, "payments", projectOf, pinsFor("demo"));
     expect(movedNewLock.setup).toEqual([]);
     expect(movedNewLock.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.baseMoved }]);
   });
@@ -219,7 +231,8 @@ describe("4. Rovara's own text check does not block correct work for a quote sty
   });
 
   it("a text that has a double quote itself, a leading dash and a percent sign is looked for literally; a missing file, a directory and a symbolic link fail", async () => {
-    expect(await runCheck("file-contains", undefined, '--x "100%" ok', "a --x '100%' ok b\n")).toBe(0);
+    expect(await runCheck("file-contains", "f.ts", '--x "100%" ok', "a --x '100%' ok b\n")).toBe(0);
+    expect(await runCheck("file-contains", "f.ts", "needle", "needle\n")).toBe(0);
     expect(await runCheck("file-contains", undefined, "needle", undefined)).not.toBe(0);
     expect(await runCheck("file-contains", undefined, "needle", "needle\n", true)).not.toBe(0);
     // The not-contains kind stays exact: a different quote style is a different text, and a missing file never passes.
@@ -228,10 +241,39 @@ describe("4. Rovara's own text check does not block correct work for a quote sty
     expect(await runCheck("file-not-contains", undefined, "needle", undefined)).not.toBe(0);
   });
 
+  it("quote style is read as the same only in JavaScript, TypeScript and Python files; JSON, shell, markdown and the like stay exact", async () => {
+    for (const file of ["a.js", "a.ts", "a.tsx", "a.mjs", "a.py"]) {
+      expect(await runCheck("file-contains", file, 'say "hi"', "say 'hi'\n"), file).toBe(0);
+    }
+    for (const file of ["a.json", "a.sh", "a.md", "a.yaml", "a.sql", "a.txt", "Makefile"]) {
+      expect(await runCheck("file-contains", file, 'say "hi"', "say 'hi'\n"), file).not.toBe(0);
+      expect(await runCheck("file-contains", file, 'say "hi"', 'say "hi"\n'), file).toBe(0);
+    }
+    // A text with no quote is the plain exact script everywhere, and both scripts read as the built-in kind.
+    const plain = builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.ts", text: "needle" });
+    const quoted = builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.ts", text: "'needle'" });
+    expect(plain.args[1]).not.toBe(quoted.args[1]);
+    expect(builtinFileCheckOf(quoted)).toEqual({ kind: "file-contains", text: "'needle'", path: "a.ts" });
+  });
+
   it("a check stored with the earlier script still reads as the same built-in kind", () => {
     const earlier = { executable: "sh", args: ["-c", 'test ! -L "$2" && grep -qF -e "$1" -- "$2"', "sh", "text", "a.txt"] };
     expect(builtinFileCheckOf(earlier)).toEqual({ kind: "file-contains", text: "text", path: "a.txt" });
     expect(builtinFileCheckOf(builtinFileCheckCommand({ kind: "file-contains", cwd: ".", path: "a.txt", text: "text" }))).toEqual({ kind: "file-contains", text: "text", path: "a.txt" });
+  });
+
+  it("a check that should fail now but passed on the unchanged code tests nothing new and is left out; a test-suite run, and a check that failed as predicted, stay", () => {
+    const text = builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/demo", path: "app/calc.py", text: "x" });
+    const proposed = [
+      { id: "proposed-1", label: "text", command: { ...text, timeoutSeconds: 30 } },
+      { id: "proposed-2", label: "suite", command: { cwd: "repo/demo", executable: "uv", args: ["run", "pytest"], timeoutSeconds: 60 } },
+      { id: "proposed-3", label: "text 2", command: { ...text, timeoutSeconds: 30 } },
+      { id: "proposed-4", label: "text 3", command: { ...text, timeoutSeconds: 30 } },
+    ];
+    const plan = { checks: { proposed, expectOnBase: { "proposed-1": "fail", "proposed-2": "fail", "proposed-3": "fail", "proposed-4": "pass" } } } as never;
+    const tried = [{ checkId: "proposed-1", class: "passed" }, { checkId: "proposed-2", class: "passed" }, { checkId: "proposed-3", class: "failed" }, { checkId: "proposed-4", class: "passed" }] as never;
+    expect(passesBeforeAsItShouldNot(plan, tried)).toEqual(["proposed-1"]);
+    expect(passesBeforeAsItShouldNot(plan, [])).toEqual([]);
   });
 
   it("flagging: lint and a broken dry run drop a check, a check that works but did the other thing on the unchanged code does not", () => {
@@ -262,22 +304,41 @@ describe("4. Rovara's own text check does not block correct work for a quote sty
   });
 });
 
-describe("5. a requirement that only a passing file-reading check covers says why it is not proven (L6)", () => {
-  it("the check passed, the requirement is not tested, and the reason is the table's own words, never 'no check covered it'", () => {
-    const check = { id: "proposed-1", label: 'app/calc.py contains "No-setup check L6 1206."', command: builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/calc", path: "app/calc.py", text: "No-setup check L6 1206." }) };
-    const plan = { schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: "Comment is at the top of app/calc.py" }], notChanging: [], risks: [], decisions: [], checks: { proposed: [{ ...check, command: { ...check.command, timeoutSeconds: 30 } }], proves: { "proposed-1": ["1"] } } } as never;
-    const candidate = createCandidateManifest([{ repositoryId: "calc", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
-    const workflow = WorkflowSnapshotSchema.parse({
-      ...createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId: "a".repeat(64), now: "2026-12-06T12:00:00.000Z", definitionVersion: "1.1.0" }), stage: "VERIFY", state: "RUNNING", candidate,
-      checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [{ ...check, command: { ...check.command, timeoutSeconds: 30 } }], selectedProposedIds: ["proposed-1"] },
-      verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: [{ checkId: "proposed-1", status: "PASS" }] },
-    });
-    const parts = proofParts(workflow, { plan, planOnly: true }, { files: [{ repository: "calc", path: "app/calc.py", added: 1, removed: 0 }], complete: true });
-    expect(parts?.table.rows[0]?.evidence).toEqual([expect.objectContaining({ kind: "check", state: "passed" })]);
-    const summary = requirementSummaryOf(parts);
-    expect(summary?.results).toEqual([expect.objectContaining({ id: "1", result: "not_tested", reason: "only checks that read files prove it" })]);
-    // A requirement nothing names says that instead, and a proven one carries no reason.
-    const nothing = requirementSummaryOf(proofParts(workflow, { plan: { ...(plan as object), checks: { proposed: [], proves: {} } } as never, planOnly: true }, { files: [{ repository: "calc", path: "app/calc.py", added: 1, removed: 0 }], complete: true }));
+describe("5. a requirement about the text of a file is proven by a passing check that reads it; a requirement about behaviour still needs a run (L6)", () => {
+  const candidate = createCandidateManifest([{ repositoryId: "calc", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
+  const textCheck = { id: "proposed-1", label: 'app/calc.py contains "No-setup check L6 1206."', command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/calc", path: "app/calc.py", text: "No-setup check L6 1206." }), timeoutSeconds: 30 } };
+  const planOf = (claim: string, checks = [textCheck]) => ({ schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: claim }], notChanging: [], risks: [], decisions: [], checks: { proposed: checks, proves: { [checks[0]!.id]: ["1"] } } }) as never;
+  const files = { files: [{ repository: "calc", path: "app/calc.py", added: 1, removed: 0 }], complete: true };
+  const workflowOf = (checks = [textCheck], status: "PASS" | "FAILED" = "PASS") => WorkflowSnapshotSchema.parse({
+    ...createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId: "a".repeat(64), now: "2026-12-06T12:00:00.000Z", definitionVersion: "1.1.0" }), stage: "VERIFY", state: "RUNNING", candidate,
+    checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: checks, selectedProposedIds: checks.map((check) => check.id) },
+    verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: checks.map((check) => ({ checkId: check.id, status })) },
+  });
+  const summaryOf = (plan: never, workflow = workflowOf()) => requirementSummaryOf(proofParts(workflow, { plan, planOnly: true }, files));
+
+  it("L6: 'A comment ... is at the top of app/calc.py' with a passing check that reads app/calc.py is proven, by reading the file", () => {
+    const plan = planOf("A comment 'No-setup check L6 1206.' is at the top of app/calc.py");
+    const parts = proofParts(workflowOf(), { plan, planOnly: true }, files);
+    expect(parts?.table.rows[0]).toMatchObject({ result: "proven", basis: "file_content" });
+    expect(requirementSummaryOf(parts)?.results).toEqual([expect.objectContaining({ id: "1", result: "proven", basis: "file_content" })]);
+    expect(requirementSummaryOf(parts)?.results[0]).not.toHaveProperty("reason");
+    // The same words for a docstring and a documentation line, in any file.
+    expect(summaryOf(planOf("The docstring of app/calc.py says it adds numbers"))?.results[0]).toMatchObject({ basis: "file_content" });
+    expect(summaryOf(planOf("A documentation line in app/calc.py names the unit"))?.results[0]).toMatchObject({ basis: "file_content" });
+  });
+
+  it("a failing check never proves it, a check that reads another file never proves it, and a requirement about behaviour is not tested, with the table's plain reason", () => {
+    expect(summaryOf(planOf("A comment 'x' is at the top of app/calc.py"), workflowOf([textCheck], "FAILED"))?.results[0]).toMatchObject({ result: "failed" });
+    const other = { ...textCheck, command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: "repo/calc", path: "app/other.py", text: "x" }), timeoutSeconds: 30 } };
+    expect(summaryOf(planOf("A comment 'x' is at the top of app/calc.py", [other]), workflowOf([other]))?.results[0]).toMatchObject({ result: "not_tested", reason: "its checks only read files; nothing ran the code" });
+    // A feature about comments is behaviour: no file named, or words that do not say comment, docstring or documentation line.
+    expect(summaryOf(planOf("Users can add a comment to a post"))?.results[0]).toMatchObject({ result: "not_tested", reason: "its checks only read files; nothing ran the code" });
+    expect(summaryOf(planOf("add() in app/calc.py returns the sum"))?.results[0]).toMatchObject({ result: "not_tested", reason: "its checks only read files; nothing ran the code" });
+    // A requirement whose only check could not run is not proven for that reason (never "not tested"); the verdict reads it from the row.
+    const couldNot = WorkflowSnapshotSchema.parse({ ...workflowOf(), verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: [{ checkId: "proposed-1", status: "FAILED", programNotFound: true }] } });
+    expect(requirementsOf(proofParts(couldNot, { plan: planOf("add() in app/calc.py returns the sum"), planOnly: true }, files))).toEqual([expect.objectContaining({ result: "not_tested", checkCouldNotRun: true })]);
+    // A requirement nothing names says that instead.
+    const nothing = requirementSummaryOf(proofParts(workflowOf(), { plan: { ...(planOf("A comment is in app/calc.py") as object), checks: { proposed: [], proves: {} } } as never, planOnly: true }, files));
     expect(nothing?.results[0]).toMatchObject({ result: "not_tested", reason: "no check or scenario names it" });
   });
 });

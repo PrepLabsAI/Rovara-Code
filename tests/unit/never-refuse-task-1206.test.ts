@@ -171,7 +171,8 @@ describe("what each surface says", () => {
     ], requirements: [], dependencies: [], testedIn: "sandbox", changed: { source: "host", files: 1, added: 1, removed: 0, complete: true, testsAdded: 0, codeChanged: true }, risk: { level: "low", reasons: [], judged: true },
     reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false }, secondReview: { state: "agreed" } } as unknown as PrVerdictInput;
     const text = JSON.stringify(prVerdictOf(input).items);
-    expect(text).toContain("Tests: couldn't run: pnpm isn't installed");
+    expect(text).toContain("Couldn't run: pnpm isn't installed");
+    expect(text).not.toMatch(/was blocked|no verdict/u);
     expect(text).toContain("already failing before this change");
   });
 });

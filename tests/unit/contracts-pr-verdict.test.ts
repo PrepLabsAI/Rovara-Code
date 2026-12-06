@@ -316,11 +316,26 @@ describe("rule V9: nothing a repository, person or model wrote can change the pa
   });
 });
 
+describe("a check or a requirement that could not run says that, in the website's words (never 'blocked', 'no verdict' or 'not tested')", () => {
+  it("one check that could not run reads 'Couldn't run: <reason>'; several read a count and name each reason", () => {
+    const one = verdict({ checks: [pass("a"), { label: "E2E", status: "blocked", reason: "check_command_broken", detail: "needs secret E2E_DUMMY_API_TOKEN" }] });
+    expect(one.items.find((item) => item.kind === "check_blocked")).toMatchObject({ title: "Couldn't run: needs secret E2E_DUMMY_API_TOKEN.", detail: "", lines: ["E2E"] });
+    const two = verdict({ checks: [{ label: "E2E", status: "blocked", reason: "check_command_broken", detail: "pnpm isn't installed" }, { label: "Lint", status: "blocked", reason: "check_command_broken", detail: "needs secret X" }] });
+    expect(two.items.find((item) => item.kind === "check_blocked")).toMatchObject({ title: "2 checks couldn't run.", lines: ["E2E: pnpm isn't installed", "Lint: needs secret X"] });
+    for (const v of [one, two]) { expect(v.items.flatMap((item) => [item.title, item.detail, ...item.lines]).join(" ")).not.toMatch(/blocked|no verdict/iu); expect(v.drawers.checks).not.toMatch(/blocked/iu); }
+  });
+  it("a requirement whose only check could not run reads 'Not proven (its check couldn't run)', not 'not tested'; one nothing names still reads not tested", () => {
+    const v = verdict({ requirements: [{ id: "R1", text: "It works", result: "not_tested", checkCouldNotRun: true }, { id: "R2", text: "Other", result: "not_tested" }] });
+    expect(v.items.find((item) => item.title === "Not proven (its check couldn't run).")?.lines).toEqual(["R1: It works"]);
+    expect(v.items.find((item) => item.kind === "requirement_not_tested")).toMatchObject({ title: "A requirement is not tested.", lines: ["R2: Other"] });
+  });
+});
+
 describe("bad news is never only in a fold (the drawers repeat counts and result words)", () => {
   // Mutant X8: a drawer summary says "all passed" while an item above says otherwise. Killed here: each bad status must be named in the Checks summary.
   it("the Checks summary carries failed, blocked, not run and already failing counts", () => {
     const v = verdict({ checks: [pass("a"), { label: "b", status: "failed" }, { label: "c", status: "blocked", reason: "timed_out" }, { label: "d", status: "not_run", reason: "check_not_run" }, { label: "e", status: "pending", reason: "full_suite_pending" }, { label: "f", status: "known_failing", reason: "known_failing_only" }] });
-    expect(v.drawers.checks).toBe("Checks: 1 of 6 passed, 1 failed, 1 blocked, 2 not run, 1 already failing");
+    expect(v.drawers.checks).toBe("Checks: 1 of 6 passed, 1 failed, 1 couldn't run, 2 not run, 1 already failing");
   });
   it("the Reviews summary carries accepted findings, a blocking second review, a partial review and a same-model review", () => {
     const v = verdict({
