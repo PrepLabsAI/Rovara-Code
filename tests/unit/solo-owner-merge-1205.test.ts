@@ -109,9 +109,10 @@ describe("who is the only person: onlyOwnerAmong and the hosted reader", () => {
     expect(onlyOwnerAmong(people(owner1, member), "o1")).toBe(false);
   });
 
-  it("a person who left does not count; a role the core does not know holds no approval power", () => {
+  it("a person who left does not count; any other live member row does, of any role (a role the core does not know, a service or bot identity: fail closed)", () => {
     expect(onlyOwnerAmong(people(owner1, { ...admin, revokedAt: "2026-12-01T00:00:00.000Z" }), "o1")).toBe(true);
-    expect(onlyOwnerAmong(people(owner1, { personId: "x", role: "auditor" }), "o1")).toBe(true);
+    expect(onlyOwnerAmong(people(owner1, { personId: "x", role: "auditor" }), "o1")).toBe(false);
+    expect(onlyOwnerAmong(people(owner1, { personId: "bot", role: "service" }), "o1")).toBe(false);
   });
 
   it("a non-owner solo member can't: the presser must be a live owner", () => {
@@ -161,6 +162,15 @@ describe("who is the only person: onlyOwnerAmong and the hosted reader", () => {
     expect(await left.isSoleOwner(ORG as OrgId, ID("a"))).toBe(true);
     const { reader: stillThere } = reader([{ personId: ID("a"), role: "owner" }, gone], { [ID("a")]: "owner", [ID("b")]: "admin" });
     expect(await stillThere.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+  });
+
+  it("the hosted reader: an owner of a different company, and an owner whose membership ended, are refused, and a row of any role counts as a person", async () => {
+    const elsewhere = hostedSoloOwner({ company: ORG, membershipOf: async () => ({ companyId: "org_bbbbbbbbbbbbbbbbbbbb", role: "owner" }), store: { listMembers: async () => ({ members: [{ companyId: ORG, personId: ID("a"), role: "owner" }], more: false }) } });
+    expect(await elsewhere.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+    const { reader: ended } = reader([{ personId: ID("a"), role: "owner", revokedAt: "2026-12-01T00:00:00.000Z" }], { [ID("a")]: undefined });
+    expect(await ended.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+    const { reader: odd } = reader([{ personId: ID("a"), role: "owner" }, { personId: ID("b"), role: "auditor" }], { [ID("a")]: "owner", [ID("b")]: "auditor" as OrgRole });
+    expect(await odd.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
   });
 
   it("the hosted reader: another company, a list that is too long, a list that cannot be read, and a row of another company are all 'no' or an error, never a waiver", async () => {
@@ -213,6 +223,29 @@ describe("GitHub's own rules are never waived", () => {
     expect(hostHoldOf({ state: "open", mergeableState: "blocked" })).toBe("blocked");
     expect(hostHoldOf({ state: "open", mergeableState: "unknown" })).toBe("unknown");
     expect(hostHoldOf({ state: "merged", mergeableState: "blocked" })).toBe("clear");
+    // A state this code does not know is not known to be clear.
+    expect(hostHoldOf({ state: "open", mergeableState: "has_hooks" as never })).toBe("unknown");
+  });
+
+  it("a second person joining after the check and before the claim stops the press: nothing is merged, claimed or audited as waived", async () => {
+    const w = await soloWorld();
+    const prepared = await prepareMerge(w.deps, { taskId: TASK_ID, requestId: randomUUID(), presserPersonId: "owner-1" });
+    // The press asks twice while it judges (its readiness, then the merge's own check) and sees one person; the question right before the claim sees the newcomer.
+    const answers = [true, true, false];
+    const joining: SoloOwnerReader = { isSoleOwner: async () => answers.shift() ?? false };
+    await expect(pressAsOwner({ ...w.deps, soloOwner: joining }, prepared, { presserPersonId: "owner-1" })).rejects.toThrow(SOLO_OWNER_WORDS.changed);
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.world.audit.events).toEqual([]);
+    expect(w.world.timeline.lines).toEqual([]);
+  });
+
+  it("the waiver's audit facts and Activity line carry no secret, and say who, which task and pull request, and why", async () => {
+    const w = await soloWorld();
+    await w.press();
+    const fact = w.world.audit.events.find((event) => event.action === MERGE_APPROVAL_WAIVED_AUDIT)!;
+    expect(fact).toMatchObject({ actor: { type: "person", id: "owner-1" }, subject: { type: "task", id: TASK_ID }, details: { basis: SOLO_OWNER_BASIS, rule: "second_approval", number: w.pr.number } });
+    expect(typeof fact.at).toBe("string");
+    expect(JSON.stringify([fact, w.world.timeline.lines])).not.toMatch(/token|secret|password|@/iu);
   });
 });
 
@@ -266,10 +299,13 @@ describe("mergeReadiness with the waiver on", () => {
   });
   const waived = (extra: Partial<ReadinessInput> = {}): Partial<ReadinessInput> => ({ soloOwnerWaiver: true, ...extra });
 
-  it("waives only the refusals that say nobody else approved it, and the presser's missing GitHub link", () => {
+  it("waives only the refusals that say nobody else approved it, never the presser's own linked GitHub account", () => {
+    const linked = { presser: { hostUserId: "7" } };
     for (const reason of ["none", "self_only", "unlinked_requester", "stale", "no_write"] as const) {
-      expect(mergeReadiness(input({ approved: false, reason }))).toMatchObject({ ready: false });
-      expect(mergeReadiness(input({ approved: false, reason }, waived()))).toEqual({ ready: true });
+      expect(mergeReadiness(input({ approved: false, reason }, linked))).toMatchObject({ ready: false });
+      expect(mergeReadiness(input({ approved: false, reason }, waived(linked)))).toEqual({ ready: true });
+      // A presser with no linked account is refused with and without the waiver (the install's own rule, not an approval rule).
+      expect(mergeReadiness(input({ approved: false, reason }, waived()))).toEqual({ ready: false, message: M.linkGithub });
     }
     for (const reason of ["changes_requested", "no_owner"] as const) expect(mergeReadiness(input({ approved: false, reason }, waived()))).toMatchObject({ ready: false });
   });

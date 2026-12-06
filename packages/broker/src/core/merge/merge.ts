@@ -286,13 +286,14 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
 
 /**
  * What the person pressing Merge holds up, after every pull request's own gates: they must have a linked GitHub account, whether the org allows self-approval or not (controller ruling 2026-10-26), and with self-approval off they must not be
- * the only approver of any pull request. The solo-owner waiver asks for no approval to tell the presser's from a reviewer's, so neither is asked of it.
+ * the only approver of any pull request. The solo-owner waiver asks for no approval to tell the presser's from a reviewer's, so the only-approver check is not asked of it; the linked-account rule stays.
  */
 function presserRefusal(input: ReadinessInput, open: readonly MergePullRequestFacts[]): string | undefined {
-  if (input.soloOwnerWaiver === true && !input.allowSelfApproval) return undefined;
-  // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked.
-  if (input.presser.hostUserId === undefined && (input.requirePresserAccount !== false || !input.allowSelfApproval)) return M.linkGithub;
-  if (input.allowSelfApproval || input.presser.hostUserId === undefined) return undefined;
+  const waived = input.soloOwnerWaiver === true && !input.allowSelfApproval;
+  // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked. The waiver asks no such check, but the controller ruling
+  // (every presser has a linked GitHub account when the install requires it) is not an approval rule and is never waived.
+  if (input.presser.hostUserId === undefined && (input.requirePresserAccount !== false || (!input.allowSelfApproval && !waived))) return M.linkGithub;
+  if (input.allowSelfApproval || waived || input.presser.hostUserId === undefined) return undefined;
   const presserAccounts = [input.presser.hostUserId, ...(input.presser.otherHostUserIds ?? [])];
   const onlyApprover = open.some((pr) => {
     const approval = input.approvals.get(pullRequestKey(pr));
@@ -1011,6 +1012,8 @@ async function mergeTask(
   const merged: string[] = [...mergedBefore];
   for (const step of plan) {
     const { entry, url, headSha } = step;
+    // The second approval is waived only for a company of one: asked again right before each claim, so a person who joined since the check is never merged past.
+    if (waived && !await deps.soloOwner?.isSoleOwner(tracked.orgId, who.decidedBy).catch(() => false)) throw agentXError("MERGE_NOT_READY", SOLO_OWNER_WORDS.changed);
     const claim = await claimMerge(
       deps, tracked, { repositoryId: entry.repositoryId, number: entry.number, url, repositoryKey: requireRepositoryKey(providerOf(step.codeHost), url) }, headSha, who.decidedBy,
       { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived },

@@ -3,12 +3,11 @@
 //
 // What this waives, and nothing else: the second-approver part of Rovara's OWN approval rule (`mergeReadiness`'s `soloOwnerWaiver`). It applies only when ALL of these hold:
 //   - self-approval is off (with it on there is no second approver to waive: an approval from a writer is still what counts);
-//   - the person pressing is a live owner of the company, and no other live member could approve (no other owner, admin or member: the roles Rovara's approval rule counts, `isKnownOrgRole`), read live (`SoloOwnerReader`);
+//   - the person pressing is a live owner of THIS company, and no other live member row exists, of any role (an owner, an admin, a member, a service or bot identity, a role the core does not know: fail closed), read live at press time (`SoloOwnerReader`);
 //   - every other gate passes: the readiness with the waiver on is `ready` (proof, checks, CI, conflicts, code owners, an approver's request for changes, the draft, the second-review wait, the grown change's reviews);
 //   - the code host does not hold the pull request itself: GitHub's real branch protection and required reviews are never bypassed. A pull request GitHub reports as `blocked`, or whose state it has not said, keeps the lock.
 // An approval someone asked for changes on (`changes_requested`) is never waived, and a reviewer's approval that does count is still honoured.
 import type { OrgId, ChangeRequestStatus } from "@agentx/contracts";
-import { isKnownOrgRole } from "@agentx/contracts";
 import type { Readiness } from "./merge.js";
 
 /** The audit action written, atomically with the claim, for a pull request merged without the second approval. */
@@ -22,6 +21,8 @@ export const SOLO_OWNER_WORDS = {
   /** The readiness answer's note when the second approval is waived (Code's own sentence; the website shows it as sent). */
   note: "You are the only person in this company, so Rovara doesn't need a second approval to merge this.",
   githubRequires: "GitHub itself requires a review (or another branch rule) before this pull request can merge, so Rovara can't waive the second approval. Get it approved on GitHub.",
+  /** The company's people changed (or could not be read) between the check and the merge itself. */
+  changed: "The people in this company changed just now, so Rovara can't waive the second approval. Press Merge again in a minute, or get the pull request approved.",
   unreadable: "Rovara couldn't read GitHub's branch rules for this pull request just now, so it can't waive the second approval. Try again in a minute.",
 } as const;
 
@@ -33,24 +34,28 @@ export interface SoloOwnerReader {
 export interface CompanyPerson { personId: string; role: string; revokedAt?: string | undefined }
 
 /**
- * The decision over the company's people. `people` is EVERY member row of the company (a list that was cut short is "incomplete", never a partial answer). The presser must be a live owner; any other live member whose
- * role Rovara's approval rule counts (`isKnownOrgRole`: owner, admin, member) could approve, so the company is not a company of one. A role the core does not know holds no approval power and does not count.
+ * The decision over the company's people. `people` is EVERY member row of the company (a list that was cut short is "incomplete", never a partial answer). The presser must be a live owner; any other live member row,
+ * of ANY role (a role the core does not know, a service or bot identity: fail closed), means the company is not a company of one. An ended membership (`revokedAt`) does not count. A pending invite is not a member (nobody can approve
+ * through it; whoever accepts it is read at the next press), and the Rovara operator is no member row.
  */
 export function onlyOwnerAmong(people: { complete: boolean; members: readonly CompanyPerson[] }, presserId: string): boolean {
   if (!people.complete) return false;
   const live = people.members.filter((member) => member.revokedAt === undefined);
   const presser = live.find((member) => member.personId === presserId);
   if (presser?.role !== "owner") return false;
-  return !live.some((member) => member.personId !== presserId && isKnownOrgRole(member.role));
+  return !live.some((member) => member.personId !== presserId);
 }
 
-/** What the code host says about a pull request, for the waiver: `clear` (it would merge as far as its own rules go), `blocked` (a branch rule or required review holds it), `unknown` (it has not said). */
+/** The states the host names that hold nothing of its own (Rovara's other gates judge conflicts, a branch behind, failing checks and a draft). Anything else, a state added later included, is not known to be clear. */
+const CLEAR_HOST_STATES: ReadonlySet<string> = new Set(["clean", "unstable", "behind", "conflicted", "draft"]);
+
+/** What the code host says about a pull request, for the waiver: `clear` (it would merge as far as its own rules go), `blocked` (a branch rule or required review holds it), `unknown` (it has not said, or said something this code does not know: fail closed). */
 export type HostHold = "clear" | "blocked" | "unknown";
 export function hostHoldOf(status: Pick<ChangeRequestStatus, "mergeableState" | "state">): HostHold {
   // A pull request that is not open holds nothing here (the readiness refuses it on its own).
   if (status.state !== "open") return "clear";
   if (status.mergeableState === "blocked") return "blocked";
-  return status.mergeableState === "unknown" ? "unknown" : "clear";
+  return CLEAR_HOST_STATES.has(status.mergeableState) ? "clear" : "unknown";
 }
 
 /** The members a press's answer and a read's answer carry when the second approval was waived: none when it was not (spread it). */
