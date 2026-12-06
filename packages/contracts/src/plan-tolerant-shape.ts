@@ -1,5 +1,5 @@
 // TOLERANT PLAN SHAPE (G1204-104). A planner's plan block is read strictly, and a plan that failed the format check cost a retry (money and about a minute and a half) for shapes that mean exactly one thing:
-// a single object where a list is expected, a field written in snake_case, an empty list left out, a number where an id is text. This file rewrites ONLY those shapes, before the strict reader runs, and
+// a single object where a list is expected, a field written in snake_case, an empty list left out, a number where an id is text (G1206: a decision's IDs in capitals, an option ID with spaces or underscores, a recommendation that names its option by its label). This file rewrites ONLY those shapes, before the strict reader runs, and
 // nothing else: the strict schemas (and the allow and deny rules for a check's command) read the rewritten document exactly as they read any other, so a rewrite can never make a plan or a command acceptable that
 // the rules would refuse. A value whose meaning is not clear (an `args` written as one string, an unknown field, a check with no label, a number like 1.1 that could be the id "1.1" or "1.10") is left as written and
 // the reader names it. No I/O, and the input is never changed.
@@ -122,6 +122,48 @@ function normalizeE2e(raw: unknown): unknown {
   return defined(e2e);
 }
 
+const OPTION_ID = /^[a-z][a-z0-9-]{0,30}$/u;
+/** An option's ID as the format spells it (lowercase letters, digits and hyphens, starting with a letter): `Option A` and `option_a` mean `option-a`, and a whole number n means `option-n`. A value that does not become one is as it was. */
+function optionIdOf(value: unknown): unknown {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return `option-${String(value)}`;
+  if (typeof value !== "string") return value;
+  const slug = value.trim().toLowerCase().replace(/[\s_]+/gu, "-").replace(/[^a-z0-9-]/gu, "").replace(/-{2,}/gu, "-").replace(/^-+|-+$/gu, "");
+  const named = /^[0-9]/u.test(slug) ? `option-${slug}` : slug;
+  return OPTION_ID.test(named) ? named : value;
+}
+
+/**
+ * One decision, with only the spellings that mean one thing put right: its ID in capitals (`D1`) or as a number, its claim as a whole number, its option IDs as the format spells them (when they stay one each), and a
+ * `recommended` that names its option by the spelling of its ID or by its exact label (when exactly one option is meant). A recommendation that names no option stays as written, and the reader says so.
+ */
+function normalizeDecision(raw: unknown): unknown {
+  if (!isObject(raw)) return raw;
+  const decision: Json = { ...raw };
+  if (typeof decision["id"] === "string" && /^D[1-9][0-9]?$/u.test(decision["id"])) decision["id"] = decision["id"].toLowerCase();
+  else if (typeof decision["id"] === "number" && Number.isSafeInteger(decision["id"]) && decision["id"] >= 1 && decision["id"] <= 99) decision["id"] = `d${String(decision["id"])}`;
+  decision["claimId"] = idOf(decision["claimId"]);
+  if (!Array.isArray(decision["options"])) return decision;
+  const options = (decision["options"] as unknown[]).map((option) => (isObject(option) && "id" in option ? { ...option, id: optionIdOf(option["id"]) } : option));
+  const ids = options.map((option) => (isObject(option) ? option["id"] : undefined));
+  // Two options that become the same ID are left as written: which one is meant is not clear.
+  if (!ids.every((id) => typeof id === "string") || new Set(ids).size !== ids.length) return decision;
+  decision["options"] = options;
+  const named = decision["recommended"];
+  if (typeof named !== "string" && typeof named !== "number") return decision;
+  const byId = optionIdOf(named);
+  if (typeof byId === "string" && ids.includes(byId)) { decision["recommended"] = byId; return decision; }
+  const wanted = String(named).trim().toLowerCase();
+  const byLabel = options.filter((option) => isObject(option) && typeof option["label"] === "string" && option["label"].trim().toLowerCase() === wanted);
+  if (byLabel.length === 1 && isObject(byLabel[0])) decision["recommended"] = byLabel[0]["id"];
+  return decision;
+}
+
+/** A claim's ID written as a whole number is that ID; the same down the tree. (A number with a fraction could be two IDs, so it stays.) */
+function normalizeClaims(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw;
+  return (raw as unknown[]).map((claim) => (isObject(claim) ? { ...claim, ...("id" in claim ? { id: idOf(claim["id"]) } : {}), ...("children" in claim ? { children: normalizeClaims(claim["children"]) } : {}) } : claim));
+}
+
 /**
  * The plan object the strict reader should read: the planner's object with the harmless shapes above put right. A member that is empty (null, `{}`, `[]`) in `e2e`, `checks`, `scenarioProves` or `workBreakdown` is a member
  * that is not there. Every other member, and every value inside a check or a scenario step that is not named above, is exactly as the planner wrote it.
@@ -131,6 +173,8 @@ export function tolerantPlanObject(document: Json): Json {
   for (const member of ["notChanging", "risks", "filesChanged", "notInPlan"]) if (member in plan) plan[member] = textsOf(plan[member]);
   for (const member of ["why", "claims", "decisions"]) if (member in plan) plan[member] = listOf(plan[member]);
   if (plan["decisions"] === undefined) plan["decisions"] = [];
+  if (Array.isArray(plan["decisions"])) plan["decisions"] = (plan["decisions"] as unknown[]).map(normalizeDecision);
+  if ("claims" in plan) plan["claims"] = normalizeClaims(plan["claims"]);
   for (const member of ["scenarioProves", "workBreakdown"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
   putRight(plan, "e2e", normalizeE2e);
   putRight(plan, "checks", normalizeChecks);

@@ -8,6 +8,7 @@
 //   - a message at the top of the direct message: the one running task the person may message, when there is exactly one. With none, or with several, nothing is saved and Rovara says so in fixed words (with up to five
 //     of those tasks' titles, made inert, when there are several) and asks which task;
 //   - a reply in any other thread (a notice Rovara sent, an older message), or in a card's thread of a task the person may not message: the same words as several tasks. It names no task, so none is chosen.
+// A message that asks how a task is going ("What's the status of my docs/TESTING.md task?") is answered from the task its words name among the person's recent tasks, running or finished, in `chat-task-status.ts`.
 // "Running" is a task that is open with its work running or ready to run (`workflow.state`). A commenter, a viewer or a channel member is never an owner, so their tasks are never named or chosen.
 // The words say nothing of the message. A person who is nobody the company knows never gets here: the front says its own words before anything reaches the core.
 import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
@@ -18,6 +19,7 @@ import { listTasks, readTask } from "../core/task-flow/reads.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
+import { isStatusQuestion, statusAnswerOf } from "./chat-task-status.js";
 import { messageStandingOf, postTaskMessage, taskMessageIdOf } from "./app/task-message.js";
 import { addChatThreadInput, isDirectMessage, type ChatThreadInputDeps, type ChatThreadInputResult } from "./chat-thread-input.js";
 import type { DeployedCaller } from "./dev-routes.js";
@@ -87,6 +89,23 @@ async function candidateTasks(flow: TaskFlowDeps, caller: TaskCaller): Promise<T
   return [...own, ...involved];
 }
 
+/** The person's recent tasks that they may read, newest first, finished ones too (the newest `SCAN_MAX` of their index, and the tasks they were added to). */
+async function recentTasks(flow: TaskFlowDeps, caller: TaskCaller): Promise<TaskRecord[]> {
+  const me = caller.principal.personId;
+  const { tasks: index } = await listTasks(flow, caller, { limit: SCAN_MAX });
+  const own = await readTasks(flow, index.map((row) => row.taskId), (task) => task.developerId === me);
+  const seen = new Set(own.map((task) => task.taskId));
+  const involved = await readTasks(flow, (await involvedTaskIds(flow, caller.principal)).filter((taskId) => !seen.has(taskId)).slice(0, SCAN_MAX), (task) => task.developerId !== me);
+  const all = [...own, ...involved];
+  const standings = await Promise.all(all.map((task) => messageStandingOf(flow, caller, task)));
+  return all.filter((_, at) => standings[at] !== undefined);
+}
+
+/** The words that answer a status question, or undefined when its words name none of the person's recent tasks (or reading them fails: the message then goes on as it always did). */
+async function statusAnswer(flow: TaskFlowDeps, caller: TaskCaller, text: string): Promise<string | undefined> {
+  try { return statusAnswerOf(text, await recentTasks(flow, caller)); } catch { return undefined; }
+}
+
 export async function addChatDirectMessage(deps: ChatThreadInputDeps, deployed: DeployedCaller, input: ChatDirectMessage): Promise<ChatDirectMessageResult> {
   const { companyId } = deployed.principal;
   const notAllowed: ChatDirectMessageResult = { outcome: "task", result: { outcome: "refused", notice: "not_allowed" } };
@@ -100,6 +119,9 @@ export async function addChatDirectMessage(deps: ChatThreadInputDeps, deployed: 
   const caller: TaskCaller = { principal: deployed.principal, ...(deployed.client === undefined ? {} : { client: deployed.client }) };
   const candidates = await candidateTasks(flow, caller);
   if (input.inThread) return await inThread(deps, deployed, flow, caller, candidates, input);
+  // G1205-248: "What's the status of my X task?" is a question about a task, answered from the task the words name among the person's recent ones, running or finished; it is never saved as a message. Words that name no task go on as before.
+  const status = isStatusQuestion(input.text) ? await statusAnswer(flow, caller, input.text) : undefined;
+  if (status !== undefined) return { outcome: "words", words: status };
   return await atTop(flow, deployed, caller, await messageable(flow, caller, candidates.filter(isRunning)), input);
 }
 

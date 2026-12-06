@@ -217,3 +217,49 @@ describe("a plan that cannot be read names the exact field and the shape it must
     expect(planRepairFieldLines(["the plan: e2e scenarios 1 surprise is missing", "claim 1: text is empty", "the plan: checks needs a `checks` list"])).toEqual([]);
   });
 });
+
+describe("G1206: the ids a model spells a little differently are the ids it meant (plan retries; nothing is invented, nothing is cut)", () => {
+  const decision = PLAN_REPAIR_CLAIMS_EXAMPLE.decisions[0];
+  const withDecision = (change: Record<string, unknown>, ...dropped: string[]) => ({ ...BODY, decisions: [{ ...without(decision, ...dropped), ...change }] });
+  const read = (document: unknown) => { const result = parsePlanDocument(answerOf(document), worker); return result.ok ? result.plan : undefined; };
+
+  it("a decision id in capitals, or a number, is the lowercase id the format spells", () => {
+    expect(read(withDecision({ id: "D1" }))?.decisions[0]?.id).toBe("d1");
+    expect(read(withDecision({ id: 2 }))?.decisions[0]?.id).toBe("d2");
+  });
+
+  it("a claim id written as a whole number, and the claim a decision is about as one, are the same ids", () => {
+    const document = { ...BODY, claims: [{ id: 1, text: "README.md ends with the new line", children: [{ id: "1.1", text: "Nothing else in README.md changes" }] }], decisions: [{ ...decision, claimId: 1 }] };
+    const plan = read(document);
+    expect(plan?.claims[0]?.id).toBe("1");
+    expect(plan?.decisions[0]?.claimId).toBe("1");
+  });
+
+  it("option ids with capitals, spaces or underscores are the hyphenated lowercase id, in the options and in `recommended` alike", () => {
+    const options = [{ id: "No Blank_Line", label: "No blank line", consequence: "The new line follows the last line directly" }, { id: "Blank Line", label: "A blank line first", consequence: "The new line is set apart" }];
+    const plan = read(withDecision({ options, recommended: "No Blank_Line" }));
+    expect(plan?.decisions[0]?.options.map((option) => option.id)).toEqual(["no-blank-line", "blank-line"]);
+    expect(plan?.decisions[0]?.recommended).toBe("no-blank-line");
+  });
+
+  it("a recommendation that names its option by its exact label is that option; one that names none is still refused, in words", () => {
+    const options = [{ id: "keep", label: "Keep it", consequence: "Nothing changes" }, { id: "drop", label: "Drop it", consequence: "It goes away" }];
+    expect(read(withDecision({ options, recommended: "Drop it" }))?.decisions[0]?.recommended).toBe("drop");
+    expect(read(withDecision({ options, recommended: "Neither" }))).toBeUndefined();
+    expect(errorsOf(withDecision({ options, recommended: "Neither" })).join("\n")).toContain("recommended");
+  });
+
+  it("two options that spell one id are left as written (which one is meant is not clear), and are refused", () => {
+    const options = [{ id: "Keep It", label: "A", consequence: "a" }, { id: "keep_it", label: "B", consequence: "b" }];
+    expect(read(withDecision({ options, recommended: "keep_it" }))).toBeUndefined();
+  });
+
+  it("a text longer than its limit is never cut to fit, and an id that cannot become one is left as it is", () => {
+    expect(read(withDecision({ question: "x".repeat(5_000) }))).toBeUndefined();
+    expect(read(withDecision({ id: "decision one!!" }))).toBeUndefined();
+  });
+
+  it("the strict reader's own ids pass through unchanged", () => {
+    expect(tolerantPlanObject(JSON.parse(JSON.stringify({ ...BODY, decisions: PLAN_REPAIR_CLAIMS_EXAMPLE.decisions })) as Record<string, unknown>)).toEqual({ ...BODY, decisions: PLAN_REPAIR_CLAIMS_EXAMPLE.decisions });
+  });
+});

@@ -21,6 +21,7 @@ import { checkCitations, type CitationRef } from "../citations/citation-check.js
 import { frameUntrusted, plainLine, storedWords } from "./frame.js";
 import { ANSWER_SYSTEM_RULES, parseTurn, type FinalAnswer } from "./protocol.js";
 import { AnswerModelRefused, type AnswerAccess, type AnswerCodeSource, type AnswerModel, type AnswerModelSession } from "./ports.js";
+import { codeWasUnreadable, repositoryOverviewWithin } from "./overview.js";
 import { createAnswerRate } from "./rate.js";
 import { createAnswerThreads, type ThreadTurn } from "./thread.js";
 import { TOOL_WORDS, createToolbox } from "./tools.js";
@@ -100,10 +101,13 @@ function checkedWords(outcome: AnswerOutcome, checked: AnswerCheck | undefined) 
   return { sources, usedSources, text };
 }
 
-function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean): string | undefined {
+/** The one line of a "not found" answer: out of room, the code could not be read (never "I don't know": the code was not looked at), or the plain "I don't know". */
+const notFoundWords = (ranOut: boolean, unreadable: boolean): string => (ranOut ? ANSWER_WORDS.ranOut : unreadable ? ANSWER_WORDS.codeUnreadable : ANSWER_WORDS.notFound);
+
+function honestyWords(outcome: AnswerOutcome, flagged: number, ranOut: boolean, unreadable: boolean): string | undefined {
   const lines: string[] = [];
   if (flagged > 0) lines.push(ANSWER_WORDS.wikiOutdated);
-  if (outcome === "not_found") lines.push(ranOut ? ANSWER_WORDS.ranOut : ANSWER_WORDS.notFound);
+  if (outcome === "not_found") lines.push(notFoundWords(ranOut, unreadable));
   else if (outcome === "partly") lines.push(ANSWER_WORDS.partly);
   return lines.length === 0 ? undefined : lines.join(" ");
 }
@@ -124,12 +128,13 @@ function hasQuestionRoom(budget: QuestionBudget, ceiling: number, now: number): 
 }
 
 /** What the model reads this turn: the question, the door's context, the thread so far and each lookup's result, every one of them framed as data. */
-function transcriptOf(input: { question: string; context: string | undefined; taskFrame?: string | undefined; briefing?: string | undefined; thread: readonly ThreadTurn[]; exchanges: readonly Exchange[]; exhausted: boolean }): string {
+function transcriptOf(input: { question: string; context: string | undefined; taskFrame?: string | undefined; briefing?: string | undefined; overview?: string | undefined; thread: readonly ThreadTurn[]; exchanges: readonly Exchange[]; exhausted: boolean }): string {
   const parts: string[] = [];
   if (input.taskFrame !== undefined) parts.push(input.taskFrame);
   parts.push(frameUntrusted({ from: "the person who asked", item: "question", text: input.question, maxBytes: 4_096 }));
   if (input.context !== undefined) parts.push(frameUntrusted({ from: "the message the question came with", item: "context", text: input.context, maxBytes: 6_000 }));
   if (input.briefing !== undefined) parts.push(frameUntrusted({ from: "the team's notes on this project", item: "team-knowledge", text: input.briefing, maxBytes: BRIEFING_FRAME_BYTES }));
+  parts.push(...[input.overview].filter((text): text is string => text !== undefined));
   for (const turn of input.thread) {
     parts.push(frameUntrusted({ from: "an earlier question in this conversation", item: "earlier-question", text: turn.record.question, maxBytes: 2_048 }));
     parts.push(frameUntrusted({ from: "an earlier answer in this conversation", item: "earlier-answer", text: turn.record.answer, maxBytes: 3_000 }));
@@ -316,6 +321,8 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       }
 
       const briefing = await briefingFor({ project, question: request.question, repos: code.projectRepositories });
+      // G1205-244: the repositories' names, top-level files and manifests, so a project with an empty wiki still gives the model something to open.
+      const overview = await repositoryOverviewWithin(code, heads);
       const exchanges: Exchange[] = [];
       const signal = AbortSignal.timeout(Math.max(1, budget.deadline - deps.now()));
       let final: FinalAnswer | undefined;
@@ -323,7 +330,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       let bad = 0;
       for (let turn = 0; ; turn += 1) {
         if (session === undefined || !hasQuestionRoom(budget, ceilingCents, deps.now())) { ranOut = true; break; }
-        const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, thread, exchanges, exhausted: toolbox.exhausted });
+        const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
         let reply;
         try {
           budget.turns += 1;
@@ -384,7 +391,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
 
       const { sources, usedSources, text } = checkedWords(outcome, checked);
       const flagged = final !== undefined ? await flagOutdated({ project, answerId, final, droppedPlaces: checked?.droppedPlaces ?? [], seen: toolbox.claimsSeen, heads, code }) : 0;
-      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined);
+      const honesty = honestyWords(outcome, flagged, ranOut && final === undefined, codeWasUnreadable({ heads, overview, lookupsAnswered: toolbox.codeAnswered }));
       const unconfirmed = unconfirmedWords(outcome, final);
       const wikiPages = [...toolbox.pagesRead.entries()].slice(0, 20).map(([pageId, title]) => ({ pageId, title: plainLine(title, 120) || pageId }));
       const wantsTask = outcome === "partly" || outcome === "not_found" || final?.points_at_change === true;

@@ -217,23 +217,26 @@ describe("B8: the planner is told how its cited line must match, and a line that
     expect(prompt).toContain("leave out any line number, arrow or other mark your file reader printed in front of it");
   });
 
-  it("validation is unchanged: an anchor with its indentation dropped is not found", async () => {
+  it("G1206: an anchor with its indentation dropped is the same line (white space is not what the check protects against); words that are not the whole line are still not found", async () => {
     const plan = { schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: "c", evidence: [{ kind: "code", path: "repo/app/a.ts", startLine: 1, endLine: 2, anchor: "return 1;" }] }], notChanging: [], risks: [], decisions: [] } as unknown as PlanDocument;
     const read = async () => ({ lineCount: 2, lines: ["function f() {", "    return 1;"] });
     const checked = await checkCodeCitations(plan, "/w", [{ path: "repo/app" }], read);
-    expect(checked.issues).toEqual([expect.stringContaining("the anchor line is not in the file")]);
+    expect(checked.issues).toEqual([]);
+    const part = { ...plan, claims: [{ id: "1", text: "c", evidence: [{ kind: "code", path: "repo/app/a.ts", startLine: 1, endLine: 2, anchor: "return" }] }] } as unknown as PlanDocument;
+    expect((await checkCodeCitations(part, "/w", [{ path: "repo/app" }], read)).issues).toEqual([expect.stringContaining("the anchor line is not in the file")]);
   });
 });
 
-describe("B8 (real beta misses): the retry names the file's own line the anchor came from, and the matching is not loosened", () => {
+describe("B8 (real beta misses): the retry names the file's own line the anchor came from; the matching is loosened only for white space and quote style", () => {
   const planWith = (path: string, anchor: string, startLine = 1, endLine = 2): PlanDocument => ({ schemaVersion: 1, title: "t", why: [], claims: [{ id: "1", text: "c", evidence: [{ kind: "code", path, startLine, endLine, anchor }] }], notChanging: [], risks: [], decisions: [] } as unknown as PlanDocument);
   const issuesOf = async (path: string, anchor: string, lines: string[], range: [number, number] = [1, 2]): Promise<string[]> =>
     (await checkCodeCitations(planWith(path, anchor, range[0], range[1]), "/w", [{ path: "repo/app" }], async () => ({ lineCount: lines.length, lines }))).issues;
 
-  it("indentation dropped (the known-failing test file): the retry says the line and how many spaces come before it, and the issue is still raised", async () => {
-    const issues = await issuesOf("repo/app/tests/test_calc.py", "# INTENTIONALLY BROKEN: this test always fails.", ["def test_known_broken():", "    # INTENTIONALLY BROKEN: this test always fails."]);
+  it("indentation dropped (the known-failing test file): G1206, it is the same line now, so there is no issue to retry; the same words with a character changed still raise it", async () => {
+    const lines = ["def test_known_broken():", "    # INTENTIONALLY BROKEN: this test always fails."];
+    expect(await issuesOf("repo/app/tests/test_calc.py", "# INTENTIONALLY BROKEN: this test always fails.", lines)).toEqual([]);
+    const issues = await issuesOf("repo/app/tests/test_calc.py", "# INTENTIONALLY BROKEN: this test always fails", lines);
     expect(issues).toHaveLength(1);
-    expect(issues[0]).toContain('Line 2 of the file is "# INTENTIONALLY BROKEN: this test always fails." with 4 spaces before it');
   });
 
   it("one sentence out of a longer line (the ci-gated README): the retry gives the whole line to copy", async () => {
@@ -259,9 +262,10 @@ describe("B8 (real beta misses): the retry names the file's own line the anchor 
     expect(none).toBe("evidence 1#1 repo/app/a.md: the anchor line is not in the file; copy one exact line from the lines you cite.");
   });
 
-  it("an exact line still matches, and the unindented anchor is still refused (nothing loosened)", async () => {
+  it("an exact line still matches; G1206: the unindented anchor is the same line, and an anchor that is only part of the line is still refused", async () => {
     expect(await issuesOf("repo/app/a.py", "    return 1", ["def f():", "    return 1"])).toEqual([]);
-    expect(await issuesOf("repo/app/a.py", "return 1", ["def f():", "    return 1"])).toHaveLength(1);
+    expect(await issuesOf("repo/app/a.py", "return 1", ["def f():", "    return 1"])).toEqual([]);
+    expect(await issuesOf("repo/app/a.py", "return", ["def f():", "    return 1"])).toHaveLength(1);
   });
 });
 

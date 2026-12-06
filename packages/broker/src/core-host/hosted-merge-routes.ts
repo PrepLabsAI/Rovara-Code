@@ -8,6 +8,8 @@
 //   G1204-168: the GET also carries `draft: [{ repositoryId, number, headSha, code, words, canMarkReady, whyNot? }]` (optional; an older client ignores it): why each open draft pull request is still a draft, in plain words,
 //   and whether "Mark ready for review" is offered, and
 //   POST /v1/app/tasks/{taskId}/merge/ready    { expectedHeads }: "Mark ready for review" (same WHERE and WHO as a press): takes the named draft pull requests out of draft, at any autonomy. It NEVER merges.
+//   G1205-242: when the merge waits for another approver, the GET also carries the optional `approvers: [{ name, role }]` (the display names of the company's owners, admins and the project's administrators who can approve, the
+//   task's requester left out); additive, an older client ignores it.
 //   SOLO-OWNER-MERGE (owner 2026-12-05): when the company's only person is its owner, the second approval Rovara's own rule asks for is waived (`core/merge/solo-owner.ts`); the GET then also carries the optional
 //   `approval: "sole_owner"` and `approvalNote` (Code's sentence), and the press writes the audit fact `task.merge_approval_waived` with its claim, the task's Activity line, and `approvalWaived` on its `task.merge_result`. GitHub's own rules are never waived.
 //
@@ -112,6 +114,11 @@ export interface HostedMergeWiring {
   afterMerge(taskId: string): Promise<void>;
   /** PR-SYNC-1: a person opened the task page (the readiness read): a touch that ends the 3-day idle pause of its pull requests. Best effort; absent: nothing is recorded. */
   touch?(taskId: string): Promise<void>;
+  /**
+   * G1205-242: the people of THIS company whose role lets them approve a merge of a task of this project (company owners and admins, and the project's administrators), live members only, with the name the company knows
+   * each by. Read when a merge waits for another approver. A read that throws or is absent: the answer carries no `approvers`.
+   */
+  approvers?(project: string): Promise<ReadonlyArray<{ personId: string; name: string; role: string }>>;
 }
 
 export interface HostedMergeInput {
@@ -382,6 +389,27 @@ async function draftLinesOf(input: HostedMergeInput, deps: MergeDependencies, re
   }
 }
 
+/** The two refusals that say a merge waits for someone else's approval, as the head and tail of their words around the one name they carry. */
+const WAITING_FOR_APPROVER = [M.needsOtherApproval, M.needsWriteApproval].map((words) => words("\u0000").split("\u0000") as [string, string]);
+const waitsForApprover = (message: string | undefined): boolean => message !== undefined && WAITING_FOR_APPROVER.some(([head, tail]) => message.includes(head) && message.includes(tail));
+/** Most people named in one answer. */
+const APPROVERS_MAX = 10;
+
+/**
+ * G1205-242: who could approve, for a merge that waits for another approver: the display names (and roles) of the company's members whose role lets them approve, the task's own requester left out (their approval does
+ * not count). Additive (an older client ignores `approvers`). Empty, and never an error, when the merge waits for nothing of the kind, the install cannot say, or the read fails.
+ */
+async function approversOf(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, view: Readiness): Promise<Array<{ name: string; role: string }>> {
+  if (view.ready || !waitsForApprover(view.message) || wiring.approvers === undefined) return [];
+  try {
+    const found = await wiring.approvers(task.project);
+    return found.filter((person) => person.personId !== task.developerId && person.name !== "").slice(0, APPROVERS_MAX).map((person) => ({ name: person.name, role: person.role }));
+  } catch {
+    input.log?.({ event: "hosted_merge.approvers_unreadable" });
+    return [];
+  }
+}
+
 /** The readiness answer (a page open is a touch): whether this person may merge, whether it would merge now, the status line of each pull request, and why each draft is a draft. */
 async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, may: Basis | undefined): Promise<BrokerResponse> {
   await wiring.touch?.(task.taskId).catch(() => undefined);
@@ -392,7 +420,8 @@ async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, ta
   const branch = branchLinesOf(await branchStatusesOf(input, task), gate === undefined);
   const view = await readinessView(input, deps, task);
   const draft = await draftLinesOf(input, deps, task, true, gate);
-  return json(200, { mayMerge: true, ...view, pullRequests, branch, ...(draft.length === 0 ? {} : { draft }) });
+  const approvers = await approversOf(input, wiring, task, view);
+  return json(200, { mayMerge: true, ...view, ...(approvers.length === 0 ? {} : { approvers }), pullRequests, branch, ...(draft.length === 0 ? {} : { draft }) });
 }
 
 const ReadyBodySchema = z.object({ expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS) }).strict();

@@ -5,10 +5,12 @@
 // Every test fails without the change: the core had no direct message at all.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
+import { change, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { isStatusQuestion, statusAnswerOf } from "../../packages/broker/src/core-host/chat-task-status.js";
 import { recordTaskThread } from "../../packages/broker/src/core/channel/threads.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
@@ -346,5 +348,69 @@ describe("which task a direct message may go to is exactly who may message it (o
     expect(await addChatDirectMessage(t.deps, me, t.message())).toEqual({ outcome: "words", words: DIRECT_MESSAGE_WORDS.none });
     expect(await addChatDirectMessage(t.deps, me, cardReply(t))).toEqual({ outcome: "words", words: DIRECT_MESSAGE_WORDS.which });
     expect(await t.notes(task.taskId)).toEqual([]);
+  });
+});
+
+describe("G1205-248: a status question is answered from the task its words name, running or finished", () => {
+  const ASK = "What's the status of my docs/TESTING.md task?";
+  const finish = async (t: Awaited<ReturnType<typeof setup>>, taskId: string) => { await t.world.store.update({ key: taskKey(taskId), ops: [change.set("closedAt", new Date(t.world.clock.now).toISOString())] }); };
+
+  it("names the finished task the question is about, ignoring two unrelated running tasks, and saves nothing", async () => {
+    const t = await setup();
+    const testing = await t.startTask(t.owner, "Add docs/TESTING.md explaining how to run the tests");
+    await finish(t, testing.taskId);
+    const one = await t.startTask(t.owner, "Add a /health endpoint");
+    const two = await t.startTask(t.owner, "Rename the billing module");
+    const answer = await addChatDirectMessage(t.deps, t.owner, t.message({ text: ASK }));
+    expect(answer.outcome).toBe("words");
+    const words = (answer as { words: string }).words;
+    expect(words).toContain("docs/TESTING.md");
+    expect(words).toContain("is closed");
+    expect(words).not.toContain("can't tell which");
+    expect(words).not.toContain("health");
+    for (const task of [testing, one, two]) expect(await t.notes(task.taskId)).toEqual([]);
+  });
+
+  it("names a running task by its words too, with where it is", async () => {
+    const t = await setup();
+    await t.startTask(t.owner, "Add a /health endpoint");
+    await t.startTask(t.owner, "Rename the billing module");
+    const answer = await addChatDirectMessage(t.deps, t.owner, t.message({ text: "how is the billing module task going?" }));
+    expect((answer as { words: string }).words).toMatch(/Rename the billing module" is (running|about to run|waiting|stopped)/u);
+  });
+
+  it("asks which one only when two tasks genuinely match, naming just those two", async () => {
+    const t = await setup();
+    await t.startTask(t.owner, "Add docs/TESTING.md for the api");
+    await t.startTask(t.owner, "Rewrite docs/TESTING.md for the web app");
+    await t.startTask(t.owner, "Rename the billing module");
+    const answer = await addChatDirectMessage(t.deps, t.owner, t.message({ text: ASK }));
+    const words = (answer as { words: string }).words;
+    expect(words).toContain("Which of these?");
+    expect(words.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(2);
+    expect(words).not.toContain("billing");
+  });
+
+  it("falls through to the ordinary routing when no task matches, and a note that is not a question still goes to the one running task", async () => {
+    const t = await setup();
+    const task = await t.startTask(t.owner, "Add a /health endpoint");
+    expect(await addChatDirectMessage(t.deps, t.owner, t.message({ text: "What's the status of my kubernetes task?" }))).toEqual({ outcome: "task", result: { outcome: "captured", notice: "note_saved" } });
+    expect(await t.notes(task.taskId)).toHaveLength(1);
+    expect(await addChatDirectMessage(t.deps, t.owner, t.message({ text: "also mention docs/TESTING.md", messageId: "1700000009.000009", conversation: { channel: "slack", tenant: TEAM, space: DM, thread: "1700000009.000009" } }))).toEqual({ outcome: "task", result: { outcome: "captured", notice: "note_saved" } });
+  });
+
+  it("never names a task the person may not read", async () => {
+    const t = await setup();
+    const theirs = await t.startTask(t.other, "Add docs/TESTING.md explaining how to run the tests");
+    await finish(t, theirs.taskId);
+    await t.startTask(t.owner, "Add a /health endpoint");
+    const answer = await addChatDirectMessage(t.deps, t.owner, t.message({ text: ASK }));
+    expect(JSON.stringify(answer)).not.toContain("TESTING");
+  });
+
+  it("reads status questions and matches words without any store", () => {
+    for (const text of [ASK, "any update on the migration?", "is the billing task done?", "where's my export task"]) expect(isStatusQuestion(text), text).toBe(true);
+    for (const text of ["also log the request id", "please add a retry"]) expect(isStatusQuestion(text), text).toBe(false);
+    expect(statusAnswerOf(ASK, [])).toBeUndefined();
   });
 });

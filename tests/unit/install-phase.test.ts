@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { PREPARE_PHASES_FEATURE, WORKER_INVOCATION_FEATURES, decideWorkflow } from "@agentx/contracts";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
-import { isInstallPhase } from "../../packages/broker/src/core/task-flow/install-phase.js";
+import { clonePhaseFields, isInstallPhase, withoutIdleClonePhase } from "../../packages/broker/src/core/task-flow/install-phase.js";
 import { OPERATION_SK_PREFIX, operationEventPrefix, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { prepareWatchKey } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
 import { taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -98,7 +98,8 @@ describe("the clone phase and the old worker", () => {
     expect((await prepareOf(other, plain.task.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort" });
     await other.h.registerProject({ ...definition, name: "bare" });
     const bare = await other.h.flow.start(other.h.owner, { requestId: newRequestId(), project: "bare", instructions: "Fix it", workflow: true });
-    expect((await prepareOf(other, bare.task.workspaceId)).dispatch.payload, "nothing to run, no phase to wait for").toEqual({ setupMode: "best_effort" });
+    // The repository has no saved setup: the stored operation asks for the clone phase (G1205-246); see the next block for what the dispatcher sends.
+    expect((await prepareOf(other, bare.task.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort", phase: "clone" });
   });
 });
 
@@ -254,5 +255,55 @@ describe("the install phase", () => {
     // The install's late answer changes nothing (the workspace is closed under a new fence).
     expect(await finish(w, install.operation, prepared({ setup: SETUP_OK }))).toEqual({ duplicate: true });
     expect(await workspaceOf(w)).toMatchObject({ status: "CLOSED" });
+  });
+});
+
+describe("a project with no saved setup takes the clone phase (G1205-246: a question task never pays for the install)", () => {
+  const unset = [{ repo: "demo", state: "not_set_up" }];
+  const nothing = { setup: [], readiness: [] };
+
+  it("with no saved setup and nothing detected to install, the stored preparation asks for the clone phase and the worker is sent one pass: no phase, no install pending", async () => {
+    const w = await world({ mode: "never" });
+    expect((await prepareOf(w, w.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort", phase: "clone" });
+    const job = await nextJob(w);
+    expect(job.invocation.kind).toBe("prepare");
+    expect(job.invocation.payload).not.toHaveProperty("phase");
+    expect(job.invocation.payload).toMatchObject({ setupMode: "best_effort", project: { setup: [], readiness: [] } });
+  });
+
+  it("asks for the clone phase when a repository has no saved setup, though nothing is known to install yet", () => {
+    expect(clonePhaseFields(true, {}, { ...nothing, pins: unset })).toEqual({ phase: "clone" });
+    expect(clonePhaseFields(true, {}, { setup: [{}], readiness: [], pins: [] })).toEqual({ phase: "clone" });
+  });
+
+  it("never for a project with a dev container, a task that is not a workflow, or nothing unset and nothing to run", () => {
+    expect(clonePhaseFields(true, { devcontainer: {} }, { ...nothing, pins: unset })).toEqual({});
+    expect(clonePhaseFields(false, {}, { ...nothing, pins: unset })).toEqual({});
+    expect(clonePhaseFields(true, {}, { ...nothing, pins: [{ state: "saved" }] })).toEqual({});
+    expect(clonePhaseFields(true, {}, nothing)).toEqual({});
+  });
+
+  it("the dispatcher keeps the phase when the worker has lines to run (setup or readiness), and drops it only when both are empty lists", () => {
+    const kept = (forWorker: { setup?: unknown; readiness?: unknown }) => { const payload: Record<string, unknown> = { phase: "clone" }; withoutIdleClonePhase(payload, forWorker); return payload["phase"]; };
+    expect(kept({ setup: [{}], readiness: [] })).toBe("clone");
+    expect(kept({ setup: [], readiness: [{}] })).toBe("clone");
+    expect(kept({ setup: [], readiness: [] })).toBeUndefined();
+    // A shape this does not know is left as it was: only an empty pair of lists is known to need nothing.
+    expect(kept({})).toBe("clone");
+    const install: Record<string, unknown> = { phase: "install" };
+    withoutIdleClonePhase(install, { setup: [], readiness: [] });
+    expect(install["phase"]).toBe("install");
+  });
+
+  it("a question task's setup is not news: an answered task's view carries no setup notice and no setup failure, while an ordinary task's still does", async () => {
+    const w = await world({ mode: "never" });
+    const task = await taskOf(w);
+    const failed = { setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 0, reason: "exited", summary: "it stopped" }], steps: [] };
+    const base = { ...task, setupOutcome: failed } as typeof task;
+    expect(await taskViewOf(w.h.deps, base)).toHaveProperty("setupFailure");
+    const answered = { ...base, workflow: { ...task.workflow, outcome: "ANSWERED" } } as typeof task;
+    const view = await taskViewOf(w.h.deps, answered);
+    expect(view).not.toHaveProperty("setupFailure");
+    expect(view).not.toHaveProperty("setupRecheck");
   });
 });

@@ -14,7 +14,7 @@ export interface AnswerRepositoryHandle {
   name: string;
   defaultBranch: string;
   repository: RepositoryRef;
-  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree">>;
+  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree" | "directoryEntries">>;
   scope: HostScope;
 }
 
@@ -26,6 +26,12 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     // A repository that is not the project's, or a commit that is not a full hash, is never asked of the host.
     if (handle === undefined || !READABLE_COMMIT.test(commit)) return undefined;
     return await handle.host.fileAtRevision(handle.repository, path, commit, handle.scope, { ...(readOptions.untilLine === undefined ? {} : { untilLine: readOptions.untilLine }), timeoutMs: readOptions.timeoutMs, maxBytes: ANSWER_FILE_MAX_BYTES });
+  };
+  const list: NonNullable<AnswerCodeSource["list"]> = async (repository, path, commit, options) => {
+    const handle = byName.get(repository);
+    if (handle === undefined || !READABLE_COMMIT.test(commit) || handle.host.directoryEntries === undefined) return undefined;
+    const read = await handle.host.directoryEntries(handle.repository, path, commit, handle.scope, { timeoutMs: options.timeoutMs });
+    return read.entries.map((entry) => ({ name: entry.name, kind: entry.kind === "file" ? "file" as const : entry.kind === "dir" ? "dir" as const : "other" as const }));
   };
   return {
     repositories: handles.map((handle) => handle.name),
@@ -44,5 +50,6 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
       return heads;
     },
     read,
+    ...(handles.some((handle) => handle.host.directoryEntries !== undefined) ? { list } : {}),
   };
 }

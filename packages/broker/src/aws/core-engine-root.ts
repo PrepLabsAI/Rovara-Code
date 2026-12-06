@@ -129,6 +129,7 @@ import { readUpkeepCap, type UpkeepCapReader } from "../core/upkeep/cap.js";
 import { upkeepCapReaderFromEnvironment } from "../core-host/upkeep-cap-http.js";
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { listProjectMembers } from "./admin-actions.js";
+import { hostedMergeApprovers } from "./hosted-merge-approvers.js";
 import { type KnowledgeApi } from "../core-host/knowledge-api.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, type CoreLessons, type CoreLessonsOptions } from "../core-host/lessons.js";
@@ -1321,6 +1322,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           merge: {
             projectGrantRole: (personId, project, companyId) => projectGrantRole(personId, project, companyId),
             merge: (audit) => withFeedbackMergeReads(hostedMergeDependencies({ runtime, registry, audit, settings: inputs.codeSettings, defaults: DEFAULT_CODE_SETTINGS, now: () => now().getTime(), policyHook: hookSettings !== undefined || hookProblem, soloOwner: soloOwnerOf(runtime.companyId), taskPeople }), runtime.flow.deps, registry),
+            // G1205-242: who could approve a merge that waits for another approver (names of the company's owners, admins and the project's administrators); absent with no sign-in table.
+            ...(inputs.signInTableName === undefined || inputs.signInTableName === "" ? {} : { approvers: hostedMergeApprovers({
+              company: runtime.companyId, store: new CompanySignInStore({ documentClient: inputs.documentClient, tableName: inputs.signInTableName, now: () => now().getTime() }), membershipOf, displayNameOf,
+              projectAdmins: async (project: string) => (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, runtime.companyId)).filter((member) => member.role === "administrator").map((member) => member.developerId),
+            }) }),
             afterMerge: (taskId) => wakeMergeTrackingForPerson(runtime.flow.deps.store, taskId, now().getTime()),
             touch: (taskId) => touchHumanActivity(runtime.flow.deps.store, taskId, now().getTime(), "page"),
           },

@@ -41,6 +41,8 @@ export interface Toolbox {
   readonly claimsSeen: ReadonlyMap<string, WikiClaimSeen>;
   /** Whether any wiki text was shown (a hit or a page); false means the wiki gave nothing and the code had to carry the answer. */
   readonly wikiShown: boolean;
+  /** Code reads the code host answered (a file that was not there counts); 0 with reads tried means the host never answered. */
+  readonly codeAnswered: number;
   /** Drops presentation from a discarded attempt, retaining the whole-question lookup budget. */
   resetPresentation(): void;
 }
@@ -65,6 +67,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
   const pagesRead = new Map<string, string>();
   const claimsSeen = new Map<string, WikiClaimSeen>();
   let wikiShown = false;
+  let codeAnswered = 0;
   const pageCache = new Map<string, Awaited<ReturnType<WikiStore["readPage"]>>>();
   const frame = (from: string, item: string, text: string): string => frameUntrusted({ from, item, text, maxBytes: ANSWER_LIMITS.resultBytes });
 
@@ -148,7 +151,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     if (to < from) return frame("the project's code", "file", TOOL_WORDS.noFile);
     files.add(key);
     let text: string | undefined;
-    try { text = await code.read(call.repo, call.path, commit, { untilLine: to, timeoutMs }); } catch { return frame("the project's code", "file", TOOL_WORDS.unavailable); }
+    try { text = await code.read(call.repo, call.path, commit, { untilLine: to, timeoutMs }); codeAnswered += 1; } catch { return frame("the project's code", "file", TOOL_WORDS.unavailable); }
     if (text === undefined || typeof text !== "string") return frame("the project's code", "file", TOOL_WORDS.noFile);
     if (text.includes("\u0000")) return frame("the project's code", "file", TOOL_WORDS.notText);
     if (holdsPrivateKey(text)) return frame("the project's code", "file", TOOL_WORDS.noFile);
@@ -178,6 +181,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     get pagesRead() { return pagesRead; },
     get claimsSeen() { return claimsSeen; },
     get wikiShown() { return wikiShown; },
+    get codeAnswered() { return codeAnswered; },
     resetPresentation() {
       pagesRead.clear();
       claimsSeen.clear();

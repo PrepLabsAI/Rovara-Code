@@ -51,6 +51,7 @@ import type { DispatchMessage } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project-registries/prepare.js";
 import { withDetectedInstall } from "../environment/detected-install.js";
+import { withoutIdleClonePhase } from "./install-phase.js";
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { readEffectiveAddresses } from "../addresses/store.js";
@@ -705,6 +706,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     const prepared = await preparedProject(deps, project.definition, spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
     if (typeof prepared === "string") return prepared;
     const { forWorker, registries, rebuildBuild } = prepared;
+    // G1205-246: a clone phase asked for because a repository has no saved setup is one pass after all when the lines detected for it are none: there is no install to put off.
+    withoutIdleClonePhase(payload, forWorker);
     payload = {
       ...payload,
       project: forWorker,

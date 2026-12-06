@@ -12,6 +12,7 @@ import { mergeReadiness, mergeStateOf, prepareMerge, riskOfTask, type ReadinessI
 import { MERGE_APPROVAL_WAIVED_AUDIT, SOLO_OWNER_BASIS, SOLO_OWNER_WORDS, hostHoldOf, onlyOwnerAmong, type SoloOwnerReader } from "../../packages/broker/src/core/merge/solo-owner.js";
 import { readMergeTracking, taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
 import { hostedSoloOwner, type MemberPages } from "../../packages/broker/src/aws/hosted-solo-owner.js";
+import { hostedMergeApprovers } from "../../packages/broker/src/aws/hosted-merge-approvers.js";
 import { CODE_AUDIT_ACTIONS } from "@preplabsai/rovara-code-api";
 import { ORG, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, type MergeWorld } from "../support/merge-world.js";
 
@@ -365,7 +366,7 @@ describe("mergeReadiness with the waiver on", () => {
 // ---- the hosted route: the answer, the audit row of the result, and who may press
 
 const OWNER = "owner-1";
-async function hostedRoute(options: { sole?: boolean; host?: HostState } = {}) {
+async function hostedRoute(options: { sole?: boolean; host?: HostState; approvers?: HostedMergeWiring["approvers"] } = {}) {
   const state = { value: options.host ?? "clear" };
   const world: MergeWorld = await mergeWorld({ allowSelfApproval: false, codeHost: (model) => ruledHost(model, state) });
   await world.seedTracking(noApproval);
@@ -374,7 +375,7 @@ async function hostedRoute(options: { sole?: boolean; host?: HostState } = {}) {
   const audit = { stage: () => [], record: async (event: AuditEvent) => { audited.push(event); } };
   const flow = { store: world.store, companyId: ORG, access: { canAct: async (principal: { personId: string }) => principal.personId === OWNER, canRead: async () => true } } as never;
   const wiring: HostedMergeWiring = {
-    projectGrantRole: async () => undefined, afterMerge: async () => undefined,
+    projectGrantRole: async () => undefined, afterMerge: async () => undefined, ...(options.approvers === undefined ? {} : { approvers: options.approvers }),
     // As hosted: every presser needs a linked GitHub account (the owner's is "7").
     merge: () => ({ ...world.deps, people: { ...world.deps.people, hostAccountOf: async () => "7" }, requirePresserAccount: true, requirePassingCi: true, soloOwner: owner(options.sole ?? true) }),
   };
@@ -421,5 +422,65 @@ describe("the hosted merge route for a solo owner", () => {
     expect((await w.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: SOLO_OWNER_WORDS.githubRequires });
     expect((await w.call("POST", { requestId: randomUUID(), ...w.shown })).status).toBe(409);
     expect(w.merges).not.toHaveBeenCalled();
+  });
+});
+
+describe("G1205-242: the merge read names who can approve when it waits for another approver", () => {
+  const people = [
+    { personId: OWNER, name: "Priya Shah", role: "owner" },
+    { personId: "admin-2", name: "Sam Lee", role: "admin" },
+    { personId: "admin-3", name: "Alex Kim", role: "admin" },
+  ];
+  it("lists the display names and roles of the others who can approve, the task's own requester left out, and is additive (everything else in the answer is as before)", async () => {
+    const w = await hostedRoute({ sole: false, approvers: async () => people });
+    const read = await w.call("GET");
+    expect(read.body).toMatchObject({ mayMerge: true, ready: false, message: M.needsOtherApproval("the owner"), approvers: [{ name: "Sam Lee", role: "admin" }, { name: "Alex Kim", role: "admin" }] });
+    expect(JSON.stringify(read.body["approvers"])).not.toMatch(/admin-2|owner-1|personId/u);
+    const plain = await (await hostedRoute({ sole: false })).call("GET");
+    expect(plain.body["approvers"]).toBeUndefined();
+    expect({ ...read.body, approvers: undefined }).toEqual({ ...plain.body, approvers: undefined });
+  });
+
+  it("carries no list when the merge waits for nothing of the kind, when nobody else can approve, or when the read of people fails (the answer is never an error for it)", async () => {
+    const ready = await (await hostedRoute({ sole: true, approvers: async () => people })).call("GET");
+    expect(ready.body).toMatchObject({ ready: true });
+    expect(ready.body["approvers"]).toBeUndefined();
+    const blocked = await (await hostedRoute({ host: "blocked", approvers: async () => people })).call("GET");
+    expect(blocked.body["approvers"]).toBeUndefined();
+    const alone = await (await hostedRoute({ sole: false, approvers: async () => [people[0]!] })).call("GET");
+    expect(alone.body["approvers"]).toBeUndefined();
+    const failing = await (await hostedRoute({ sole: false, approvers: async () => { throw new Error("people unreadable"); } })).call("GET");
+    expect(failing).toMatchObject({ status: 200, body: { mayMerge: true, ready: false, message: M.needsOtherApproval("the owner") } });
+    expect(failing.body["approvers"]).toBeUndefined();
+  });
+
+  it("is capped, and a person without a name is never listed", async () => {
+    const many = Array.from({ length: 25 }, (_, index) => ({ personId: `p${String(index)}`, name: index === 0 ? "" : `Person ${String(index)}`, role: "admin" }));
+    const read = await (await hostedRoute({ sole: false, approvers: async () => many })).call("GET");
+    expect((read.body["approvers"] as unknown[]).length).toBe(10);
+    expect(JSON.stringify(read.body["approvers"])).not.toContain('"name":""');
+  });
+});
+
+describe("G1205-242: who can approve, from the company's own member list", () => {
+  const members = (rows: Array<{ personId: string; role: OrgRole; revokedAt?: string }>): MemberPages => ({
+    listMembers: async (company: OrgId) => ({ members: rows.map((row) => ({ companyId: company, ...row })), more: false }),
+  });
+  const build = (rows: Array<{ personId: string; role: OrgRole; revokedAt?: string }>, extra: { admins?: string[]; membership?: Record<string, { companyId: OrgId; role: OrgRole }> } = {}) => hostedMergeApprovers({
+    company: ORG, store: members(rows), membershipOf: async (id) => extra.membership?.[id], projectAdmins: async () => extra.admins ?? [], displayNameOf: async (id) => ({ a: "Ana", b: "Ben", c: "  ", d: "Dee" } as Record<string, string>)[id],
+  });
+  it("lists live owners and admins whose role passes the merge row, by name, and no developer, member or revoked person", async () => {
+    const found = await build([{ personId: "a", role: "owner" }, { personId: "b", role: "admin" }, { personId: "c", role: "admin" }, { personId: "d", role: "admin", revokedAt: "2026-12-01T00:00:00Z" }, { personId: "e", role: "member" }])("alpha");
+    expect(found.map((person) => [person.name, person.role])).toEqual([["Ana", "owner"], ["Ben", "admin"]]);
+  });
+  it("adds a project administrator whose live membership is in this company, and never one of another company or none", async () => {
+    const found = await build([{ personId: "a", role: "owner" }], { admins: ["d", "x", "y"], membership: { d: { companyId: ORG, role: "member" }, x: { companyId: "org_zzzzzzzzzzzzzzzzzzzz", role: "member" } } })("alpha");
+    expect(found.map((person) => person.name)).toEqual(["Ana", "Dee"]);
+  });
+  it("throws when a row names another company or the list is longer than the cap, so the answer carries no list", async () => {
+    const other: MemberPages = { listMembers: async () => ({ members: [{ companyId: "org_zzzzzzzzzzzzzzzzzzzz", personId: "a", role: "owner" }] as never, more: false }) };
+    await expect(hostedMergeApprovers({ company: ORG, store: other, membershipOf: async () => undefined, projectAdmins: async () => [], displayNameOf: async () => "x" })("alpha")).rejects.toThrow();
+    const endless: MemberPages = { listMembers: async (company: OrgId) => ({ members: [{ companyId: company, personId: "a", role: "member" }] as never, more: true, cursor: "next" }) };
+    await expect(hostedMergeApprovers({ company: ORG, store: endless, membershipOf: async () => undefined, projectAdmins: async () => [], displayNameOf: async () => "x" })("alpha")).rejects.toThrow();
   });
 });
