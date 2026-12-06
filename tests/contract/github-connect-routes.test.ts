@@ -149,7 +149,8 @@ describe("claim with an installation id", () => {
     expect((await w.bindings.ownersOf([101]))[0]).toBe(A);
     expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).toMatchObject({ companyId: A, boundBy: PERSON });
     expect([...w.db.items.values()].find((row) => row.entityType === "GITHUB_INSTALLATION_CLAIM_AUDIT")).toMatchObject({ companyId: A, actor: PERSON, installationId: 101 });
-    expect(w.logs).toEqual([{ companyId: A, event: "github.binding_claimed", installationId: 101, actor: PERSON }]);
+    // (This world's GitHub has no installation to read, so the snapshot's own failure line is there too; it is pinned in the claim tests below.)
+    expect(w.logs.filter((entry) => (entry as { event?: string }).event !== "github.permissions_snapshot_failed")).toEqual([{ companyId: A, event: "github.binding_claimed", installationId: 101, actor: PERSON }]);
     const everything = JSON.stringify([...w.db.items.values()]) + JSON.stringify(w.logs) + answer.raw;
     expect(everything).not.toContain(tokenFor("alice-code"));
     expect(everything).not.toContain("alice-code");
@@ -160,6 +161,40 @@ describe("claim with an installation id", () => {
       if (JSON.stringify(request).includes(CLIENT_SECRET)) expect(request.url).toBe("https://github.com/login/oauth/access_token");
     }
     expect((await w.read()).body).toEqual({ installations: [{ installationId: 101, accountLogin: "acme", status: "active", accountType: "Organization", connectedAt: TIME, connectedBy: { kind: "person", personId: PERSON, name: "Ada Admin" } }], requestId: "company-test" });
+  });
+  it("Code API 1.32: a claim keeps the permissions GitHub says the installation holds (the App's own read), a later claim refreshes them, and the admin's read says what is missing", async () => {
+    const w = world({ "alice-code": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] }, "alice-again": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] } });
+    const wiring = w.deps.developer.githubConnect!;
+    const real = wiring.github;
+    const granted: Record<number, Record<string, "read" | "write">> = { 101: { contents: "write", pull_requests: "read", issues: "write", metadata: "read", checks: "write" } };
+    const asked: number[] = [];
+    wiring.github = { appSlug: () => real.appSlug(), oauthClient: () => real.oauthClient(), userControlledInstallations: (code) => real.userControlledInstallations(code),
+      installationPermissions: async (id) => { asked.push(id); return granted[id]; } };
+    await w.claim({ state: await w.startState(), code: "alice-code", installationId: 101 });
+    expect(asked).toEqual([101]);
+    expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).toMatchObject({ permissions: granted[101] });
+    expect((await w.read()).body).toMatchObject({ missing: ["Pull requests: Read and write"], reapproveUrl: "https://github.com/organizations/acme/settings/installations/101" });
+    // The owner approved them in GitHub; the same claim again (idempotent) takes the new snapshot.
+    w.tick(60_000);
+    granted[101] = { ...granted[101]!, pull_requests: "write" };
+    expect((await w.claim({ state: await w.startState(), code: "alice-again", installationId: 101 })).body).toMatchObject({ alreadyConnected: true });
+    expect((await w.read()).body).not.toHaveProperty("reapprove");
+  });
+  it("a claim still succeeds when GitHub's installation read fails or the wiring cannot ask, and records no permissions", async () => {
+    for (const installationPermissions of [async () => { throw Object.assign(new Error("GitHub is down: token ghs_not_for_logs"), { name: "AgentXError" }); }, undefined]) {
+      const w = world();
+      const wiring = w.deps.developer.githubConnect!;
+      const real = wiring.github;
+      wiring.github = { appSlug: () => real.appSlug(), oauthClient: () => real.oauthClient(), userControlledInstallations: (code) => real.userControlledInstallations(code),
+        ...(installationPermissions === undefined ? {} : { installationPermissions }) };
+      const answer = await w.claim({ state: await w.startState(), code: "alice-code", installationId: 101 });
+      expect(answer.status).toBe(200);
+      // A failed read is told in the log by its class only, never with what the error said.
+      expect((w.logs as Array<Record<string, unknown>>).filter((entry) => entry.event === "github.permissions_snapshot_failed")).toEqual(installationPermissions === undefined ? [] : [{ event: "github.permissions_snapshot_failed", installationId: 101, errorName: "AgentXError" }]);
+      expect(JSON.stringify(w.logs)).not.toContain("ghs_not_for_logs");
+      expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).not.toHaveProperty("permissions");
+      expect((await w.read()).body).not.toHaveProperty("reapprove");
+    }
   });
   it("guided onboarding PR 3: after GitHub's uninstall mark, a claim with a new installation id binds, and the same id comes back only through a claim", async () => {
     const w = world({ "a1": { id: 7, login: "alice", installations: [ACME], admins: ["acme"] }, "a2": { id: 7, login: "alice", installations: [{ ...ACME, id: 104 }], admins: ["acme"] },
@@ -183,7 +218,7 @@ describe("claim with an installation id", () => {
     const before = rows();
     const again = await w.claim({ state: await w.startState(), code: "a2", installationId: 101 });
     expect(again.status).toBe(200); expect(again.body.alreadyConnected).toBe(true);
-    expect(rows()).toBe(before); expect(w.logs).toHaveLength(1);
+    expect(rows()).toBe(before); expect(w.logs.filter((entry) => (entry as { event?: string }).event !== "github.permissions_snapshot_failed")).toHaveLength(1);
   });
   it("an id the person cannot reach, or only reads through a plain org membership, is the uniform refusal and binds nothing", async () => {
     const w = world();

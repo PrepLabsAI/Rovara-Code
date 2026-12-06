@@ -155,10 +155,13 @@ describe("complete", () => {
     const withScope = (scope: string | undefined, status = "connected") => { const next: Record<string, unknown> = { ...row(), status }; delete next.scope; w.db.set({ ...next, ...(scope === undefined ? {} : { scope }) }); };
     withScope("read,write,comments:create,issues:create");
     const old = await w.call("GET", BASE);
-    expect(old.body).toMatchObject({ status: "connected", reapprove: LINEAR_REAPPROVE_NOTICE });
+    // Code API 1.32: `missing` names each permission it lacks as a person reads it.
+    expect(old.body).toMatchObject({ status: "connected", reapprove: LINEAR_REAPPROVE_NOTICE, missing: ["Be assigned issues", "Be mentioned in issues and comments"] });
+    expect(old.body).not.toHaveProperty("reapproveUrl");
     expect(old.raw).not.toMatch(/tok_/);
     withScope("read write comments:create issues:create app:assignable app:mentionable");
     expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
+    expect((await w.call("GET", BASE)).body.missing).toBeUndefined();
     withScope(undefined);
     expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
     withScope("");
@@ -166,7 +169,8 @@ describe("complete", () => {
     withScope("read", "needs_reconnect");
     expect((await w.call("GET", BASE)).body).toMatchObject({ status: "needs_reconnect" });
     expect((await w.call("GET", BASE)).body.reapprove).toBeUndefined();
-    expect(linearReapproveFields({ status: "connected", scope: "read" })).toEqual({ reapprove: LINEAR_REAPPROVE_NOTICE });
+    expect(linearReapproveFields({ status: "connected", scope: "read" })).toEqual({ reapprove: LINEAR_REAPPROVE_NOTICE,
+      missing: ["Update issues and projects", "Comment on issues", "Create issues", "Be assigned issues", "Be mentioned in issues and comments"] });
   });
   // The words are for the people who can fix it: the role check is on the server (the status stays readable by any member, without this one line).
   it.each([["owner", true], ["admin", true], ["member", false]] as const)("the re-approve line goes to a %s: %s; another company's person never reads it", async (role, told) => {
@@ -178,6 +182,7 @@ describe("complete", () => {
     const own = await w.call("GET", BASE);
     expect(own.body).toMatchObject({ status: "connected", workspace: { name: "Acme Linear" } });
     expect(own.body.reapprove === undefined).toBe(!told);
+    expect(own.body.missing === undefined).toBe(!told);
     if (told) expect(own.body.reapprove).toBe(LINEAR_REAPPROVE_NOTICE);
     w.as(PERSON_B, B, "owner");
     const other = await w.call("GET", BASE);

@@ -1,6 +1,9 @@
 // Spec 025 FR-034, E13: the Slack Web API calls the notifier makes. The token goes only in the
 // Authorization header; an error carries Slack's error code (lowercase letters and _) or the HTTP
 // status, never the token or the request body.
+import { observeSlackScopes } from "../plugins/channel/slack/scopes-observer.js";
+export { setSlackScopesObserver, type SlackScopesObserver } from "../plugins/channel/slack/scopes-observer.js";
+
 export class SlackPostError extends Error {
   constructor(readonly slackError: string, method = "chat.postMessage") {
     super(`Slack ${method} failed: ${slackError}`);
@@ -12,11 +15,22 @@ export class SlackPostError extends Error {
  * Spec 062 FR-042: the broker's one Slack Web API transport. With a body it is a JSON POST; without one, a GET with
  * the query. The token goes only in the Authorization header. Callers read and judge the answer themselves.
  */
-export function slackWebFetch(
+export async function slackWebFetch(
   method: string,
   token: string,
   request: { body?: unknown; query?: Record<string, string>; signal?: AbortSignal; redirect?: "error" | "follow" | "manual" },
   fetchImplementation: typeof fetch = fetch,
+): Promise<Response> {
+  const response = await slackWebRequest(method, token, request, fetchImplementation);
+  observeSlackScopes(token, response);
+  return response;
+}
+
+function slackWebRequest(
+  method: string,
+  token: string,
+  request: { body?: unknown; query?: Record<string, string>; signal?: AbortSignal; redirect?: "error" | "follow" | "manual" },
+  fetchImplementation: typeof fetch,
 ): Promise<Response> {
   const query = request.query === undefined ? "" : `?${new URLSearchParams(request.query).toString()}`;
   const url = `https://slack.com/api/${method}${query}`;

@@ -13,6 +13,7 @@ import { PROJECT_ADDRESSES_EXAMPLE, ProjectAddressChangeRequestSchema, ProjectAd
 import { ENVIRONMENT_EXAMPLE, EnvironmentBuildStartRequestSchema, EnvironmentBuildStartedSchema, EnvironmentBuildsSchema, EnvironmentRestoreRequestSchema, EnvironmentRevisionsSchema, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
 import { ROUTE_NOT_SERVED_MESSAGE } from "./errors.js";
 import { PROJECT_SECRETS_EXAMPLE, ProjectSecretDeleteRequestSchema, ProjectSecretPutRequestSchema, ProjectSecretStatusSchema, ProjectSecretsViewSchema } from "./project-secrets.js";
+import { COMPANY_GITHUB_EXAMPLE, COMPANY_LINEAR_EXAMPLE, COMPANY_SLACK_EXAMPLE, CompanyGithubReadSchema, CompanyLinearReadSchema, CompanySlackReadSchema } from "./company-connections.js";
 import { SLACK_CHANNEL_PICKER_EXAMPLE, SLACK_PROJECT_CHANNEL_EXAMPLE, SlackChannelPickerViewSchema, SlackProjectChannelViewSchema } from "./slack-channel.js";
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
@@ -294,7 +295,8 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/company/github/connect", requires: "full" },
   { method: "POST", path: "/v1/dev/company/github/claim", requires: "full" },
   { method: "POST", path: "/v1/dev/company/github/choose", requires: "full" },
-  { method: "GET", path: "/v1/dev/company/github", requires: "full" },
+  // Code API 1.32: the three connected-app status reads (GitHub, Slack, Linear) also name `reapprove`, `missing` and `reapproveUrl` whenever the app lacks a permission Rovara needs (GitHub always with `reapproveUrl`), and GitHub gives installation ids and operator records to an owner or admin only. All optional and read tolerantly: an older Code serves none of them.
+  { id: "company.github.read", method: "GET", path: "/v1/dev/company/github", requires: "full", response: CompanyGithubReadSchema, errors: [{ code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: COMPANY_GITHUB_EXAMPLE } },
   // Guided onboarding PR 3: disconnect one installation (live owner, refused while the company's projects use it).
   { method: "DELETE", path: "/v1/dev/company/github/{installationId}", requires: "full" },
   // L4-GH: a person links their own GitHub account to themselves (the web app only; Code checks the live membership and the GitHub user authorization itself).
@@ -306,7 +308,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/company/slack/install", requires: "full" },
   { method: "POST", path: "/v1/dev/company/slack/install/complete", requires: "full" },
   { method: "POST", path: "/v1/dev/company/slack/disconnect", requires: "full" },
-  { method: "GET", path: "/v1/dev/company/slack", requires: "full" },
+  { id: "company.slack.read", method: "GET", path: "/v1/dev/company/slack", requires: "full", response: CompanySlackReadSchema, errors: [{ code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: COMPANY_SLACK_EXAMPLE } },
   // Guided onboarding PR 5: a project's Slack channel (live owner/admin or the project's admin to link, unlink and pick; any member to read).
   { id: "slack.channels.list", method: "GET", path: "/v1/dev/company/slack/channels", requires: "full", response: SlackChannelPickerViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "SLACK_NOT_CONNECTED", status: 409 }], example: { response: SLACK_CHANNEL_PICKER_EXAMPLE } },
   { id: "slack.channel.read", method: "GET", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full", response: SlackProjectChannelViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: SLACK_PROJECT_CHANNEL_EXAMPLE } },
@@ -319,7 +321,7 @@ export const ROUTES: readonly Route[] = [
   // (owner/admin or the project's admin).
   { method: "POST", path: "/v1/dev/company/linear/connect", requires: "full" },
   { method: "POST", path: "/v1/dev/company/linear/complete", requires: "full" },
-  { method: "GET", path: "/v1/dev/company/linear", requires: "full" },
+  { id: "company.linear.read", method: "GET", path: "/v1/dev/company/linear", requires: "full", response: CompanyLinearReadSchema, errors: [{ code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: COMPANY_LINEAR_EXAMPLE } },
   { method: "DELETE", path: "/v1/dev/company/linear", requires: "full" },
   { method: "GET", path: "/v1/dev/company/linear/projects/{project}", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/linear/projects/{project}", requires: "full" },

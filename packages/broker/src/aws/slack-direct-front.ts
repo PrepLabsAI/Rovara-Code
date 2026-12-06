@@ -7,6 +7,8 @@
 import { OrgIdSchema, SlackMessageTimestampSchema, SlackTeamIdSchema, SlackUserIdSchema, orgScoped, when } from "@agentx/contracts";
 import { slackCompanyPerson, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
+import { failureFields } from "./failure-fields.js";
+export { failureFields } from "./failure-fields.js";
 import { THREAD_INPUT_WORDS, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
 
 /** A direct message as the front reads it, checked. `threadTs` is set only for a reply in a thread. */
@@ -46,16 +48,6 @@ const CLAIM_SECONDS = 14 * 24 * 60 * 60;
  * next retry (one minute, then five) is handled; the broker saves a message once by its own id, so a delivery that did land is not saved twice.
  */
 const PENDING_SECONDS = 30;
-
-/**
- * What a failure says about itself, for the log and nothing else: the error's class name, a document store's own code, and the AWS error's name when the store's message carries it (`the put failed: AccessDeniedException`).
- * Never the message's text beyond that one name, a token or anything from the direct message.
- */
-export function failureFields(error: unknown): Record<string, string> {
-  const code = typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : undefined;
-  const aws = error instanceof Error ? /^the [A-Za-z]{1,20} failed: ([A-Za-z]{3,60})$/u.exec(error.message)?.[1] : undefined;
-  return { errorName: error instanceof Error ? error.name : "unknown", ...(code === undefined ? {} : { errorCode: code.slice(0, 60) }), ...(aws === undefined ? {} : { awsError: aws }) };
-}
 
 const asRecord = (value: unknown): Record<string, unknown> => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {});
 

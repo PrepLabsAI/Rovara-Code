@@ -4,7 +4,8 @@
 //   POST /v1/dev/company/github/connect   {}                                              owner/admin: a single-use state and the two GitHub addresses
 //   POST /v1/dev/company/github/claim     { state, code?, installationId?, setupAction? }  owner/admin: spend the state, check GitHub, bind or list
 //   POST /v1/dev/company/github/choose    { ticket, installationId }                      owner/admin: bind one installation from a claim's checked list
-//   GET  /v1/dev/company/github                                                           any member: the company's bound installations (no tokens), each with its status
+//   GET  /v1/dev/company/github                                                           any member: the company's bound installations (no tokens), each with its account and status; owner/admin also the installation ids
+//                                                                                         and which of Rovara's permissions an installation still lacks (a stored snapshot, no GitHub call)
 //   DELETE /v1/dev/company/github/{installationId}                                        owner: unbind (guided onboarding PR 3)
 //
 // Rules (design section 3, the common brief's shared security rules):
@@ -25,7 +26,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { routeNotServed, agentXError, companyLog, ON_THE_WEBSITE_MESSAGE, OrgIdSchema } from "@agentx/contracts";
+import { routeNotServed, agentXError, companyLog, ON_THE_WEBSITE_MESSAGE, OrgIdSchema, type GithubPermissionLevel } from "@agentx/contracts";
+import { githubConnectionsView } from "./github-connection-view.js";
+import { failureFields } from "./failure-fields.js";
 import { Membership, membershipKey } from "./company-check.js";
 import { githubUninstallUrl, projectsUsingInstallation } from "./github-lifecycle.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -55,9 +58,11 @@ const STATE_PROVIDER = "github-install";
 const TICKET_PROVIDER = "github-install-ticket";
 
 export interface GithubConnectWiring {
-  bindings: Pick<GithubInstallationBindings, "claimPerson" | "companyInstallations" | "ownersOf" | "disconnect">;
+  bindings: Pick<GithubInstallationBindings, "claimPerson" | "companyInstallations" | "ownersOf" | "disconnect" | "recordPermissions">;
   github: {
     appSlug(): Promise<string>;
+    /** What the installation has been granted, as GitHub says now (the App's installation read). Absent in a wiring that cannot ask; a failure never fails a claim. */
+    installationPermissions?(installationId: number): Promise<Record<string, GithubPermissionLevel> | undefined>;
     oauthClient(): Promise<{ clientId: string; clientSecret: string } | undefined>;
     userControlledInstallations(code: string): Promise<{ user: { id: number; login: string }; installations: ControlledInstallation[] }>;
   };
@@ -163,6 +168,20 @@ async function spend(ctx: GithubConnectContext, secret: string, who: { companyId
   } catch { return undefined; }
 }
 
+/**
+ * Keeps what GitHub says the installation has been granted (the App's installation read) on its binding, for the company's "missing permissions" line. Best effort: the claim has
+ * already succeeded, so a GitHub or store failure leaves the last snapshot (or none) and says nothing.
+ */
+async function snapshotPermissions(ctx: GithubConnectContext, installationId: number, accountLogin: string): Promise<void> {
+  try {
+    const permissions = await ctx.wiring.github.installationPermissions?.(installationId);
+    if (permissions !== undefined) await ctx.wiring.bindings.recordPermissions(installationId, permissions, accountLogin);
+  } catch (error) {
+    // The snapshot is refreshed by the next claim, GitHub's installation webhook or the reconciler's daily refresh; the log names the error's class only (never a token or GitHub's words).
+    try { ctx.wiring.log({ event: "github.permissions_snapshot_failed", installationId, ...failureFields(error) }); } catch { /* the log never fails a claim */ }
+  }
+}
+
 /** Binds one checked installation, as the person. The answers after the GitHub check: connected (new or already this company's) or 409 taken. */
 async function bind(ctx: GithubConnectContext, companyId: string, personId: string, installation: { installationId: number; accountLogin: string; accountType: string; suspended?: boolean }, githubUser: { id: number; login: string }) {
   let outcome: PersonClaimOutcome;
@@ -174,6 +193,7 @@ async function bind(ctx: GithubConnectContext, companyId: string, personId: stri
   if (outcome === "taken") throw agentXError("GITHUB_INSTALLATION_TAKEN", GITHUB_TAKEN);
   if (outcome === "bound") companyLog(companyId, ctx.wiring.log)({ event: "github.binding_claimed", installationId: installation.installationId, actor: personId });
   if (outcome === "reconnected") companyLog(companyId, ctx.wiring.log)({ event: "github.binding_reconnected", installationId: installation.installationId, actor: personId });
+  await snapshotPermissions(ctx, installation.installationId, installation.accountLogin);
   return {
     status: "connected" as const, alreadyConnected: outcome === "already_bound",
     installation: { installationId: installation.installationId, accountLogin: installation.accountLogin, accountType: installation.accountType },
@@ -198,7 +218,7 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
 
   if (url.pathname === GITHUB_CONNECT_PATH) {
     if (request.method !== "GET") throw routeNotServed("not found");
-    return readConnections(ctx, member.companyId);
+    return readConnections(ctx, member.companyId, roleMay(member.role, "company.connect"));
   }
   if (request.method !== "POST") throw routeNotServed("not found");
 
@@ -263,8 +283,11 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
   throw routeNotServed("not found");
 }
 
-/** Any member: the company's bound installations, who connected each and when. No tokens; names only of the company's own people. */
-async function readConnections(ctx: GithubConnectContext, companyId: string): Promise<unknown> {
+/**
+ * Any member: the company's bound installations, who connected each and when. No tokens; names only of the company's own people. Only an owner or admin (`mayFix`) is also given the
+ * installation ids, the operator records and the missing-permission fields (github-connection-view.ts). Nothing here asks GitHub: the permissions are the stored snapshot.
+ */
+async function readConnections(ctx: GithubConnectContext, companyId: string, mayFix: boolean): Promise<unknown> {
   try {
     const rows = await ctx.wiring.bindings.companyInstallations(companyId);
     const people = [...new Set(rows.map((row) => row.boundBy).filter((by) => /^[a-f0-9]{64}$/.test(by)))];
@@ -278,10 +301,7 @@ async function readConnections(ctx: GithubConnectContext, companyId: string): Pr
       const name = response.Item?.displayName;
       if (typeof name === "string" && name.length > 0 && name.length <= 200) names.set(personId, name);
     }
-    return { installations: rows.map((row) => ({
-      installationId: row.installationId, accountLogin: row.accountLogin, status: row.state, ...(row.accountType === undefined ? {} : { accountType: row.accountType }), connectedAt: row.boundAt,
-      connectedBy: /^[a-f0-9]{64}$/.test(row.boundBy) ? { kind: "person" as const, personId: row.boundBy, ...(names.has(row.boundBy) ? { name: names.get(row.boundBy)! } : {}) } : { kind: "operator" as const },
-    })) };
+    return githubConnectionsView(rows, names, mayFix);
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", CONNECTIONS_UNAVAILABLE); }
 }
 

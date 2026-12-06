@@ -241,7 +241,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
   const secrets = new SecretsManagerClient(region);
   const slackSecret = cachedSecret(secrets, required(env, "SLACK_SECRET_ARN"), parseSlackSignInSecret);
   const now = () => Date.now();
-  const log = (entry: Record<string, unknown>) => console.log(JSON.stringify(entry));
+  const log = identityLogLine;
   const jwksFor = remoteJwksCache();
   const oidcSettings = config.oidcSettings;
   const oidcSecretId = env.DEVELOPER_OIDC_SECRET_ID ?? "";
@@ -378,10 +378,13 @@ export function createCompanySlackDirectory(options: {
   });
 }
 
+/** This Lambda's one JSON log line, shared by the handler and the Slack company wiring's scopes log. */
+function identityLogLine(entry: Record<string, unknown>): void { console.log(JSON.stringify(entry)); }
+
 /** L2-2 PR 18c: the company directory for every Slack workspace (slack-company-wiring.ts); with no wiring, none. */
 function identityFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createDeveloperIdentityHandler> {
   const region = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
   const dynamo = new DynamoDBClient(region);
-  const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(region) });
+  const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(region), log: identityLogLine });
   return wiring === undefined ? createAwsDeveloperIdentityHandler(env) : createAwsDeveloperIdentityHandler(env, wiring.workspaces);
 }

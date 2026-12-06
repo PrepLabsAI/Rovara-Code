@@ -2,12 +2,19 @@
 import { OrgIdSchema, SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
 import { SlackWorkspaceRefused, slackWorkspaceTeam, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
 import { namedCompany } from "./company-layout.js";
+import { grantedScopesOf } from "./slack-install-identity.js";
+import { failureFields } from "./failure-fields.js";
 
 export interface SlackWorkspaceTokens {
   tokenForEvent(teamId: string): Promise<{ companyId: string; token: string } | undefined>;
   tokenForCompany(companyId: string, teamId: string): Promise<string | undefined>;
   /** L2-2 PR 18c: drop this process's cached token for the team (the verified removal event, #836); the next call reads the binding and secret again. */
   forget?(teamId: string): void;
+  /**
+   * Slack's `x-oauth-scopes` header from a Web API answer made with a token this process loaded: when the scopes differ from the last this process wrote, they go to `onScopes`, at
+   * most once per install in SCOPES_WRITE_INTERVAL_MS. A token this process did not load, or a header that names no scope, changes nothing. Never throws, never waits.
+   */
+  observeScopes?(token: string, scopesHeader: string): void;
 }
 export interface SlackTokenDependencies {
   bindings: Pick<SlackWorkspaceBindings, "requireCompany">;
@@ -21,12 +28,27 @@ export interface SlackTokenDependencies {
   installTeamId?: string;
   installToken?: () => Promise<string | undefined>;
   now?: () => number;
+  /** Writes the scopes Slack's header reported to the install's record (slack-company-install.ts recordObservedScopes); true when it wrote. A throw is a failure to try again after the interval. */
+  onScopes?: (workspace: { companyId: string; teamId: string }, scopes: readonly string[]) => Promise<boolean>;
+  /** Where a refused or failed scopes write is told (structured: event, company, team, error name; never a token or the scopes header). A failure of the log itself is ignored. */
+  log?: (entry: Record<string, unknown>) => void;
 }
+/** At most one write of observed scopes per install in this time. */
+export const SCOPES_WRITE_INTERVAL_MS = 600_000;
 const validToken = (value: unknown): value is string => typeof value === "string" && value.length <= 4096 && /^xoxb-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value);
 
 export function createSlackWorkspaceTokens(deps: SlackTokenDependencies): SlackWorkspaceTokens {
   const now = deps.now ?? Date.now;
   const cache = new Map<string, { token: string; expires: number }>();
+  /** Which install each cached token belongs to, for the scopes header; it holds exactly the tokens in `cache`. */
+  const owners = new Map<string, { companyId: string; teamId: string }>();
+  const lastTried = new Map<string, number>();
+  const lastWritten = new Map<string, string>();
+  const evict = (key: string): void => {
+    const held = cache.get(key);
+    if (held !== undefined) owners.delete(held.token);
+    cache.delete(key);
+  };
   const load = async (team: string, askingCompany?: string): Promise<{ companyId: string; token: string } | undefined> => {
     const started = now();
     try {
@@ -37,7 +59,7 @@ export function createSlackWorkspaceTokens(deps: SlackTokenDependencies): SlackW
       const key = `${company}/${team}`;
       const found = cache.get(key);
       if (found !== undefined && found.expires > now()) return { companyId: company, token: found.token };
-      if (found !== undefined) cache.delete(key);
+      if (found !== undefined) evict(key);
       const raw = await deps.readSecret(`agentx/${deps.environment}/slack-workspaces/${company}/${team}`);
       if (now() - started > 10_000) return undefined;
       let token: unknown;
@@ -51,15 +73,31 @@ export function createSlackWorkspaceTokens(deps: SlackTokenDependencies): SlackW
         token = (value as { botToken?: unknown }).botToken;
       }
       if (!validToken(token) || now() - started > 10_000) return undefined;
-      if (cache.size >= 1000) { const oldest = cache.keys().next().value; if (oldest !== undefined) cache.delete(oldest); }
+      if (cache.size >= 1000) { const oldest = cache.keys().next().value; if (oldest !== undefined) evict(oldest); }
       cache.set(key, { token, expires: now() + 300_000 });
+      owners.set(token, { companyId: company, teamId: team });
       return { companyId: company, token };
     } catch { return undefined; }
   };
   return {
     forget(team) {
       if (!slackWorkspaceTeam(team)) return;
-      for (const key of [...cache.keys()]) if (key.endsWith(`/${team}`)) cache.delete(key);
+      for (const key of [...cache.keys()]) if (key.endsWith(`/${team}`)) evict(key);
+    },
+    observeScopes(token, scopesHeader) {
+      const who = owners.get(token);
+      const scopes = deps.onScopes === undefined || who === undefined ? undefined : grantedScopesOf(scopesHeader);
+      if (deps.onScopes === undefined || who === undefined || scopes === undefined) return;
+      const key = `${who.companyId}/${who.teamId}`;
+      const joined = scopes.join(",");
+      const tried = lastTried.get(key);
+      if (lastWritten.get(key) === joined || (tried !== undefined && now() - tried < SCOPES_WRITE_INTERVAL_MS)) return;
+      lastTried.set(key, now());
+      const told = (error: unknown): void => {
+        try { deps.log?.({ event: "slack.scopes_refresh_failed", companyId: who.companyId, teamId: who.teamId, ...failureFields(error) }); } catch { /* the log never breaks the call */ }
+      };
+      // Not awaited: the Slack call this rides on never waits for, or fails with, the write. A rejection (or a throw before the promise) is logged and the write is tried again after the interval.
+      try { deps.onScopes(who, scopes).then((wrote) => { if (wrote) lastWritten.set(key, joined); }, told); } catch (error) { told(error); }
     },
     tokenForEvent: (team) => load(team),
     async tokenForCompany(company, team) {

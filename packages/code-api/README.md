@@ -26,6 +26,10 @@ The subpath ships compiled JavaScript and TypeScript types only. It holds the co
 
 One table of actions and who may take each: company roles, roles in the project asked about, relation to the task asked about, and (for the few rows a script token may reach) the token permission it needs. `standingOf` turns the facts a caller just read into a standing (unknown words hold nothing; a company role that does not parse gives no standing at all; a key is a required input and never defaults to a person) and `can(standing, row, { companyId, project })` answers yes or no. Pure, browser-safe, never throws. A client uses the same table to decide what to show; Code decides what is allowed. Changing who is in a row does not change the API shape; changing the table's types does.
 
+## The company's connected-app reads (`src/company-connections.ts`)
+
+`company.github.read`, `company.slack.read` and `company.linear.read` are the three status reads behind the Connections page. Each may carry `reapprove` (one plain sentence), `missing` (the permissions the app lacks, as a person reads them) and `reapproveUrl` whenever the connected app lacks a permission Rovara needs; all three are optional and read tolerantly. GitHub always gives `reapproveUrl` (the installation's own GitHub settings page, where its owner approves the permissions) with `reapprove`; Slack and Linear are fixed from Rovara and give none. The permission fields (with Slack's granted `scopes`), and GitHub's installation ids and operator records, are given only to a company owner or admin, decided by Code from the person's live role, for all three apps alike; any member still sees the account name and status. GitHub's missing permissions are compared from a stored snapshot (the permissions GitHub last said the installation holds), never a live GitHub call.
+
 ## The event formats (`src/events/`)
 
 `AuditEventV2` (an entry of the audit trail) and `UsageEventV1` (a charge: an AI call or machine time, revised from an estimate to a final amount under one id) are the formats of the shared event log.

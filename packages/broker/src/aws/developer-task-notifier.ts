@@ -1823,7 +1823,7 @@ export function createAwsNotifierHandler(workspaces?: SlackCallerWorkspaces) {
     update: slack.update,
     postEphemeral: slack.postEphemeral,
     now: Date.now,
-    log: (entry) => console.log(JSON.stringify({ component: "developer-task-notifier", ...entry })),
+    log: notifierLogLine,
     deliveryFailed: () => console.log(JSON.stringify({
       _aws: { Timestamp: Date.now(), CloudWatchMetrics: [{ Namespace: requiredEnvironment("AGENTX_METRICS_NAMESPACE"), Dimensions: [[]], Metrics: [{ Name: "SlackDeliveryFailed", Unit: "Count" }] }] },
       component: "developer-task-notifier", event: "metric", SlackDeliveryFailed: 1,
@@ -1868,11 +1868,14 @@ export const handler = (event: { Records?: unknown[] }, context?: { getRemaining
   return awsHandler(event, context);
 };
 
+/** The notifier's one JSON log line, shared by its handler and the Slack company wiring's scopes log. */
+function notifierLogLine(entry: Record<string, unknown>): void { console.log(JSON.stringify({ component: "developer-task-notifier", ...entry })); }
+
 /** L2-2 PR 18d: the notifier, posting in each task's company's workspace (slack-company-wiring.ts). #1650: with no wiring it posts nothing to Slack. */
 export function notifierFromEnvironment(env: NodeJS.ProcessEnv, make: (workspaces?: SlackCallerWorkspaces) => ReturnType<typeof createNotifierHandler> = createAwsNotifierHandler): ReturnType<typeof createNotifierHandler> {
   const region = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
   const dynamo = new DynamoDBClient(region);
   const documentClient = DynamoDBDocumentClient.from(dynamo);
-  const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo, secrets: new SecretsManagerClient(region) });
+  const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo, secrets: new SecretsManagerClient(region), log: notifierLogLine });
   return wiring === undefined ? make() : make(wiring.workspaces);
 }
