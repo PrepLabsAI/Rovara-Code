@@ -16,11 +16,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { SCAN_WORDS } from "@preplabsai/rovara-code-api";
 import {
-  ALREADY_FAILING_WORDS, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, parseCommandLine, prVerdictOf, type PlanDocument, type PrVerdictInput, type WorkflowSnapshot,
+  ALREADY_FAILING_WORDS, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, formatCommandLine, parseCommandLine, setupFailureHeadline, prVerdictOf, type PlanDocument, type PrVerdictInput, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
-import { ENABLE_PACKAGE_MANAGER_LINE, guardedInstallLine, installFilesDigest, stepsOfInstallLines } from "../../packages/broker/src/core/environment/detected-install.js";
+import { ENABLE_PACKAGE_MANAGER_LINE, guardedInstallLine, installFilesDigest, installGuardLine, stepsOfInstallLines } from "../../packages/broker/src/core/environment/detected-install.js";
+import { setupOutcomeLogOf } from "../../packages/broker/src/core/prepare/outcome.js";
+import { outcomeFailureOf } from "../../packages/worker/src/prepare-best-effort.js";
+import { SHELL_SESSION_SCRIPT } from "../../packages/worker/src/shell-session.js";
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { changedFilesFromHostFiles, parseChangedFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
@@ -48,6 +51,26 @@ function runLikeSetup(line: string, options: { cwd: string; pathFolders: readonl
   const notFound = (run.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
   return { status: notFound ? 127 : run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "" };
 }
+
+/**
+ * Runs setup lines the way the worker's setup session does (worker/src/shell-session.ts, the real script): each line its own `bash` started by the container wrapper, under `set -e -o pipefail`, with what the lines before it
+ * exported or defined carried in the session's state file. Stops at the first failing line, as the setup does. The result is that line's (or the last line's).
+ */
+function runSessionLike(lines: readonly string[], options: { cwd: string; pathFolders: readonly string[]; userBase: string | undefined; home: string }): { status: number | null; stdout: string; stderr: string } {
+  const userBin = options.userBase === undefined ? [] : [join(options.userBase, "bin")];
+  const env: NodeJS.ProcessEnv = { PATH: [...options.pathFolders, ...userBin].join(delimiter), HOME: options.home, ...(options.userBase === undefined ? {} : { PYTHONUSERBASE: options.userBase }) };
+  const state = join(tmp("rv-session-"), "state");
+  let last = { status: 0 as number | null, stdout: "", stderr: "" };
+  for (const line of lines) {
+    const run = spawnSync("bash", ["-c", 'eval "$1"', "bash", SHELL_SESSION_SCRIPT, state, line], { cwd: options.cwd, env, encoding: "utf8" });
+    last = { status: run.status, stdout: run.stdout ?? "", stderr: run.stderr ?? "" };
+    if (run.status !== 0) break;
+  }
+  return last;
+}
+
+/** The major version of the bash these tests run (the image's is 5; macOS's own is 3.2, which has no `command_not_found_handle`). */
+const bashMajor = (): number => Number(spawnSync("bash", ["-c", "echo ${BASH_VERSINFO[0]}"], { encoding: "utf8" }).stdout.trim());
 
 /** The image's tools as a PATH folder, without `pnpm`; and a `corepack` that behaves as the image's does for the non-root `node` user: it may link only into a folder it is told to (`--install-directory`, which must exist), never into its default one. */
 function fakeImage(): { folder: string; readonlyDefault: string } {
@@ -162,16 +185,82 @@ describe("1. A: the install ended with exit 127 because pnpm was never enabled (
     expect(changed.stderr).toContain("Rovara did not run this install");
   });
 
-  it("a corepack that cannot enable is NOT swallowed: the step fails with its own words and exit code (no `|| true`), so the setup records that step, not the install after it", () => {
-    expect(ENABLE_PACKAGE_MANAGER_LINE).not.toContain("|| true");
+  it("a corepack that cannot enable is said plainly and never stops the setup: the step exits 0 with 'Rovara couldn't enable pnpm or yarn: <reason>', and the install still runs with a pnpm already on PATH", () => {
     const failing = tmp("rv-image-");
     writeFileSync(join(failing, "corepack"), "#!/bin/sh\necho 'Internal Error: EACCES: permission denied, symlink /usr/local/bin/pnpm' >&2\nexit 1\n");
     chmodSync(join(failing, "corepack"), 0o755);
-    for (const tool of ["bash", "sh", "mkdir"]) symlinkSync(spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(), join(failing, tool));
+    for (const tool of ["bash", "sh", "mkdir", "tail", "tr", "cut", "printf"]) {
+      const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+      if (found.startsWith("/")) symlinkSync(found, join(failing, tool));
+    }
     const home = tmp("rv-home-");
-    const ran = runLikeSetup(ENABLE_PACKAGE_MANAGER_LINE, { cwd: home, pathFolders: [failing], userBase: join(tmp("rv-workspace-"), ".agentx-python"), home });
-    expect(ran.status).toBe(1);
-    expect(ran.stderr).toContain("EACCES");
+    const where = { cwd: home, pathFolders: [failing], userBase: join(tmp("rv-workspace-"), ".agentx-python"), home };
+    const ran = runLikeSetup(ENABLE_PACKAGE_MANAGER_LINE, where);
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("Rovara couldn't enable pnpm or yarn: Internal Error: EACCES: permission denied");
+    // No pnpm anywhere: the install line after it (same setup session) exits 127 and its output names the program, and with a bash that has `command_not_found_handle` (4+, the image's) why it is missing too.
+    const missing = runSessionLike([ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"], where);
+    expect(missing.status).toBe(127);
+    expect(missing.stderr).toMatch(/command not found: pnpm \(Rovara couldn't enable pnpm or yarn: Internal Error: EACCES|pnpm: command not found/u);
+    if (bashMajor() >= 4) expect(missing.stderr).toContain("command not found: pnpm (Rovara couldn't enable pnpm or yarn: Internal Error: EACCES");
+    // A pnpm already on PATH (the image's, or the user's own): the install runs.
+    writeFileSync(join(failing, "pnpm"), "#!/bin/sh\necho \"image pnpm $@ ran\"\n");
+    chmodSync(join(failing, "pnpm"), 0o755);
+    const installed = runSessionLike([ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"], where);
+    expect(installed.status, installed.stderr).toBe(0);
+    expect(installed.stdout).toContain("image pnpm install --frozen-lockfile ran");
+  });
+
+  it("no corepack at all is said plainly too, and the step still exits 0", () => {
+    const bare = tmp("rv-image-");
+    for (const tool of ["bash", "sh", "mkdir"]) symlinkSync(spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(), join(bare, tool));
+    const home = tmp("rv-home-");
+    const ran = runLikeSetup(ENABLE_PACKAGE_MANAGER_LINE, { cwd: home, pathFolders: [bare], userBase: undefined, home });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("Rovara couldn't enable pnpm or yarn: this environment has no corepack");
+  });
+
+  it("a repository that pins yarn berry gets the corepack yarn in setup, not the image's yarn classic that comes first on the sandbox's PATH", () => {
+    const image = fakeImage();
+    writeFileSync(join(image.folder, "yarn"), "#!/bin/sh\necho \"yarn classic $@ ran\"\n");
+    chmodSync(join(image.folder, "yarn"), 0o755);
+    const home = tmp("rv-home-");
+    const repo = tmp("rv-repo-");
+    writeFileSync(join(repo, "package.json"), "{\"packageManager\":\"yarn@4.5.0\"}\n");
+    const userBase = join(tmp("rv-workspace-"), ".agentx-python");
+    const where = { cwd: repo, pathFolders: [image.folder], userBase, home };
+    // Without the line, the image's yarn classic answers (its folder is before the user base on PATH).
+    expect(runLikeSetup("yarn install --immutable", where).stdout).toContain("yarn classic");
+    const ran = runSessionLike([ENABLE_PACKAGE_MANAGER_LINE, "yarn install --immutable"], where);
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toContain("yarn install --immutable ran");
+    expect(ran.stdout).not.toContain("yarn classic");
+  });
+
+  it("with a guard, the guard is a step of its own before the install, so a failed install step's headline names the install line itself (the shown command is cut at 120 characters)", () => {
+    const digest = "a".repeat(64);
+    const guard = parseCommandLine(installGuardLine(digest), "repo/demo", 120);
+    const install = parseCommandLine("pnpm install --frozen-lockfile", "repo/demo", 600);
+    expect(formatCommandLine(install)).toBe("pnpm install --frozen-lockfile");
+    const failed = outcomeFailureOf("setup", 2, install, { exitCode: 127, stdout: "", stderr: "command not found: pnpm\n", durationMs: 1 } as never);
+    expect(setupFailureHeadline({ stage: "setup", step: 3, reason: failed.reason, exitCode: failed.exitCode!, command: failed.command! })).toBe("Setup step 3 failed: `pnpm install --frozen-lockfile` (exit 127)");
+    // The guard's own headline, when the guard is what failed, starts with words that say what it is.
+    const guardFailed = outcomeFailureOf("setup", 0, guard, { exitCode: 1, stdout: "", stderr: "Rovara did not run this install\n", durationMs: 1 } as never);
+    expect(guardFailed.command).toMatch(/^: Rovara checks the lockfiles are the ones of its last read; /u);
+    expect(guardedInstallLine("pnpm install --frozen-lockfile", digest)).toBe(`${installGuardLine(digest)}; pnpm install --frozen-lockfile`);
+  });
+
+  it("an exit 127 is logged with the program that was not found and why pnpm or yarn could not be enabled (fixed fields only, never the output)", () => {
+    const outcome = { setup: "failed" as const, readinessSkipped: true as const, failed: [{ stage: "setup" as const, index: 2, reason: "exited" as const, exitCode: 127, command: "pnpm install --frozen-lockfile", outputTail: "command not found: pnpm (Rovara couldn't enable pnpm or yarn: Internal Error: EACCES: permission denied, symlink /secret/path)" }] };
+    const entry = setupOutcomeLogOf("task-1", outcome);
+    expect(entry).toEqual({ event: "prepare.setup_outcome", taskId: "task-1", setup: "failed", stage: "setup", step: 3, reason: "exited", exitCode: 127, missingCommand: "pnpm", packageManagerEnabled: false, packageManagerError: "EACCES" });
+    expect(JSON.stringify(entry)).not.toContain("/secret/path");
+    // bash's own words (a bash without the handler) still name the program.
+    expect(setupOutcomeLogOf("task-1", { ...outcome, failed: [{ ...outcome.failed[0]!, outputTail: "bash: line 1: pnpm: command not found" }] })).toMatchObject({ missingCommand: "pnpm" });
+    expect(setupOutcomeLogOf("task-1", { ...outcome, failed: [{ ...outcome.failed[0]!, outputTail: "bash: line 1: pnpm: command not found" }] })).not.toHaveProperty("packageManagerEnabled");
+    // Another exit is not read for a program name; a setup that finished is logged with its state only.
+    expect(setupOutcomeLogOf("task-1", { ...outcome, failed: [{ ...outcome.failed[0]!, exitCode: 1 }] })).not.toHaveProperty("missingCommand");
+    expect(setupOutcomeLogOf("task-1", { setup: "ok" })).toEqual({ event: "prepare.setup_outcome", taskId: "task-1", setup: "ok" });
   });
 
   it("the guard says a missing git, awk or hash tool as that, never as a lockfile mismatch and never as 127 (the exit 127 of beta is the install line's pnpm, the last command of the line)", () => {
@@ -454,6 +543,20 @@ describe("4. B: 'the change adds no test' is not said for a comment or whitespac
     // Several hunks: one real change among comment hunks is a real change.
     const twoHunks = `${hunk("src/a.ts", "+// why\n export const a = 1;")}\n@@ -20,1 +21,1 @@\n-run(a);\n+run(b);`;
     expect(parseChangedFiles(twoHunks).files[0]!.commentsOnly).toBeUndefined();
+  });
+
+  it("Opus review: a space that separates two names or two symbols is code (`return x` is not `returnx`, `j + ++k` is not `j++ + k`), and a line inside a string of several lines is its value, not a comment", () => {
+    expect(flagged("src/a.ts", "-  return x;\n+  returnx;\n export const a = 1;").commentsOnly).toBeUndefined();
+    expect(flagged("src/a.ts", "-  i = j + ++k;\n+  i = j++ + k;\n export const a = 1;").commentsOnly).toBeUndefined();
+    expect(flagged("src/a.ts", "-  i = a - -b;\n+  i = a --b;\n export const a = 1;").commentsOnly).toBeUndefined();
+    expect(flagged("src/a.ts", "-  f(a,b);\n+  f( a, b );\n export const a = 1;").commentsOnly).toBe(true);
+    // A Python triple-quoted string, a template literal, a shell here-document and a YAML block scalar: a line in them that starts like a comment is the string's text.
+    expect(flagged("app/q.py", " SQL = \"\"\"\n-# select 1\n+# select 2\n \"\"\"").commentsOnly).toBeUndefined();
+    expect(flagged("src/a.ts", " const t = `\n-// one\n+// two\n `;").commentsOnly).toBeUndefined();
+    expect(flagged("run.sh", " cat <<EOF > out\n-# one\n+# two\n EOF").commentsOnly).toBeUndefined();
+    expect(flagged("ci.yml", "   run: |\n-    # one\n+    # two\n     echo hi").commentsOnly).toBeUndefined();
+    // A backtick inside a comment is no string: the comment change still reads as one.
+    expect(flagged("src/a.ts", "-// use `a`\n+// use `b`\n export const a = 1;").commentsOnly).toBe(true);
   });
 
   it("the host's own counts must be the patch's (a cut patch is not the whole change)", () => {

@@ -69,3 +69,28 @@ export function withoutUnsupportedPhase(kind: string, payload: Record<string, un
 
 /** START: the worker's clone phase says its install is still to run (`installPending: true` in the result); any other shape, and every older worker, reads as nothing pending. */
 export const installPendingOfResult = (result: unknown): { installPending?: true } => ((result as { installPending?: unknown } | undefined)?.installPending === true ? { installPending: true } : {});
+
+/** A program name a shell said it could not find: `command not found: pnpm` (the setup session's own words) or bash's `...: pnpm: command not found`. Only a plain program name, so nothing else of the output is kept. */
+const MISSING_COMMAND = /command not found: ([A-Za-z0-9][A-Za-z0-9._+-]{0,63})\b|([A-Za-z0-9][A-Za-z0-9._+-]{0,63}): command not found/u;
+/** The package manager line's own words when pnpm or yarn could not be enabled (detected-install.ts). */
+const PACKAGE_MANAGER_NOT_ENABLED = "Rovara couldn't enable pnpm or yarn";
+/** An error code a tool printed (`EACCES`, `ENOENT`): fixed upper-case letters only. */
+const ERROR_CODE = /\b(E[A-Z]{2,15})\b/u;
+
+/**
+ * The log line for a stored setup outcome (beta 2026-12-06: an exit 127 could not be tied to a command from the logs). Fixed fields only: the state, and for the step that stopped the setup its stage, number, reason and exit code; for an
+ * exit 127 the program that was not found and whether pnpm or yarn could not be enabled (with the error code, when one was printed). Never the command or the output itself.
+ */
+export function setupOutcomeLogOf(taskId: string, outcome: SetupOutcome): Record<string, unknown> {
+  const failure = setupFailureViewOf(outcome);
+  const tail = failure?.outputTail ?? "";
+  const missing = failure?.exitCode === 127 ? MISSING_COMMAND.exec(tail) : null;
+  const notEnabled = failure?.exitCode === 127 && tail.includes(PACKAGE_MANAGER_NOT_ENABLED);
+  const code = notEnabled ? ERROR_CODE.exec(tail.slice(tail.indexOf(PACKAGE_MANAGER_NOT_ENABLED)))?.[1] : undefined;
+  return {
+    event: "prepare.setup_outcome", taskId, setup: outcome.setup,
+    ...(failure === undefined ? {} : { stage: failure.stage, step: failure.step, reason: failure.reason, ...(failure.exitCode === undefined ? {} : { exitCode: failure.exitCode }) }),
+    ...(missing === null ? {} : { missingCommand: missing[1] ?? missing[2] }),
+    ...(notEnabled ? { packageManagerEnabled: false, ...(code === undefined ? {} : { packageManagerError: code }) } : {}),
+  };
+}

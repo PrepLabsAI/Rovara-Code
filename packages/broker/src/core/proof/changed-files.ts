@@ -106,6 +106,20 @@ const HASH_COMMENT_EXTENSIONS = new Set(["py", "rb", "sh", "bash", "zsh", "yml",
 const DASH_COMMENT_EXTENSIONS = new Set(["sql", "lua", "hs"]);
 /** A quote character: a line with one may hold a string whose inside whitespace is its value, so only its ends are trimmed. */
 const QUOTE = /["'`]/u;
+/**
+ * A code line that may open or close a string of several lines (a triple quote, a backtick template or raw string, a shell here-document, a YAML block scalar): the lines inside such a string are its value, even when they start
+ * like a comment (`# ...` in a Python triple-quoted string, `// ...` in a template literal). A hunk that shows one is not read as comment-only.
+ */
+const MULTILINE_STRING = /"""|'''|`|<<|[:-]\s*[|>][-+0-9]*\s*(?:#.*)?$/u;
+/** A character of a name or a number (an identifier, a keyword, a literal). */
+const WORD_CHARACTER = /[\p{L}\p{N}_$]/u;
+/**
+ * A brace-language code line with the whitespace that cannot change its meaning taken out: its ends, and a space between a name and a symbol (`a + b` is `a+b`). A space between two names or two symbols stays (one space):
+ * `return x` is not `returnx`, and `j + ++k` is not `j++ + k`.
+ */
+function squeezed(text: string): string {
+  return text.trim().replace(/\s+/gu, (space: string, at: number, whole: string) => (WORD_CHARACTER.test(whole[at - 1] ?? "") === WORD_CHARACTER.test(whole[at + space.length] ?? "") ? " " : ""));
+}
 /** A `#` line of a hash language that is code: a shebang, or a PHP attribute (`#[...]`). */
 const HASH_CODE_LINE = /^#(?:!|\[)/u;
 
@@ -174,8 +188,10 @@ function noteContextLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFil
   if (here.style === undefined) return;
   const text = line.slice(1);
   if (here.oldBlock !== here.newBlock && text.trim() !== "") here.known = false;
+  const read = readCommentLine(here.style, text, here.newBlock);
   here.oldBlock = readCommentLine(here.style, text, here.oldBlock).inBlock;
-  here.newBlock = readCommentLine(here.style, text, here.newBlock).inBlock;
+  here.newBlock = read.inBlock;
+  if (!read.comment && MULTILINE_STRING.test(text)) here.known = false;
 }
 
 /**
@@ -191,8 +207,9 @@ function noteCodeLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEn
   const read = readCommentLine(here.style, text, added ? here.newBlock : here.oldBlock);
   if (added) here.newBlock = read.inBlock; else here.oldBlock = read.inBlock;
   if (read.comment) return;
+  if (MULTILINE_STRING.test(text)) here.known = false;
   const hunk = here.hunks.at(-1)!;
-  (added ? hunk.added : hunk.removed).push(here.style.slash ? (QUOTE.test(text) ? text.trim() : text.replace(/\s+/gu, "")) : text.trimEnd());
+  (added ? hunk.added : hunk.removed).push(here.style.slash ? (QUOTE.test(text) ? text.trim() : squeezed(text)) : text.trimEnd());
 }
 
 /** Reads one line of a hunk for the comment-only rule: added and removed lines are code or comment, a context line moves the block-comment state. */

@@ -1,6 +1,6 @@
 // A task on a project with NO saved setup still prepares its own workspace (owner, 2026-12-06: Rovara never refuses or blocks a task because of project setup). For each repository with no saved setup, the install lines
 // Get ready itself would detect (the free scan: lockfiles and package.json, `scanRepositoryOf`) become the task's setup steps, best effort: the preparation runs them in its best-effort mode, so a failed step is recorded as
-// "Setup couldn't finish" and the task goes on. A repository whose package manager is pnpm or yarn first gets its package manager enabled through corepack (a failure of that line is a failed setup step like any other: recorded and shown, and the install lines after it do not run).
+// "Setup couldn't finish" and the task goes on. A repository whose package manager is pnpm or yarn first gets its package manager enabled through corepack (that line never fails: when corepack cannot enable it, it says so plainly and the install lines still run with whatever is on PATH).
 // Nothing here throws: a scan that cannot be made (no code host, a fault) adds no step, and the task starts and runs as it did before. Nothing is saved: the next task detects again (the scan is remembered by commit).
 //
 // A code host that cannot answer is not a reason to install nothing (beta 2026-12-06: the host's quota was spent at that second, the scan said "unavailable" and the task ran with no install while a good scan of the same repository
@@ -19,12 +19,28 @@ import type { ScanRepo } from "@preplabsai/rovara-code-api";
 /**
  * The line that makes `pnpm` and `yarn` available where Node ships corepack. The task sandbox runs as the image's non-root `node` user, which cannot write the folder `corepack enable` links into by default (/usr/local/bin): the plain
  * `corepack enable || true` failed there without a word, and the install line after it died with exit 127 (`pnpm: command not found`), so nothing was installed and the check `pnpm test` could not run either (beta 2026-12-06).
- * So the links go into `bin` of the sandbox's Python user base (PYTHONUSERBASE, under the workspace, kept between the setup, the agent and the checks, and on PATH after the image's own folders: a tool the image has is never replaced), which
- * must exist first (`corepack enable --install-directory` refuses a folder that is not there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`.
- * Its failure is NOT swallowed: the line is a setup step of its own, so when it fails the preparation records "Setup step N failed (exit E)" with this command, and the pull request's "Test setup" line says so. (`|| true` hid the real
- * reason: the install after it failed with 127 and the report named the install, not the missing package manager.) The install lines after a failed step do not run, as for any failed setup step.
+ * So the links go into `bin` of the sandbox's Python user base (PYTHONUSERBASE, under the workspace, kept between the setup, the agent and the checks, and on PATH after the image's own folders: a tool the image has is never replaced
+ * there), which must exist first (`corepack enable --install-directory` refuses a folder that is not there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`.
+ *
+ * Owner rule (2026-12-06): setup never stops a task, and an environment failure is reported, not hidden and not a stop. So this line never fails:
+ * - When corepack is missing or cannot link, it says so in plain words ("Rovara couldn't enable pnpm or yarn: <reason>") and the install lines still run, with whatever pnpm or yarn is already on PATH. (A failed setup step would end
+ *   the setup: the install AND the checks after it would not run.)
+ * - When the links are made, that folder goes FIRST on PATH for the rest of the SETUP only (the setup lines share one shell session that carries exported variables; the checks and the agent start from the sandbox's own PATH). The image's
+ *   yarn is yarn classic and comes first on the sandbox's PATH, so without this a repository that pins yarn berry (`packageManager: "yarn@4..."`) would install with yarn 1; the corepack shim reads `packageManager` and runs the pinned one.
+ * - A command the later setup lines cannot find is named in fixed words (`command not found: pnpm`), with the reason pnpm or yarn could not be enabled when there is one, through bash's `command_not_found_handle` (a function the
+ *   session carries to the next lines). That is the end of the failed step's output the preparation records, so an exit 127 says which command and why.
  */
-export const ENABLE_PACKAGE_MANAGER_LINE = 'mkdir -p "${PYTHONUSERBASE:-$HOME/.local}/bin" && corepack enable pnpm yarn --install-directory "${PYTHONUSERBASE:-$HOME/.local}/bin"';
+export const ENABLE_PACKAGE_MANAGER_LINE = [
+  'B="${PYTHONUSERBASE:-$HOME/.local}/bin"',
+  'command_not_found_handle() { echo "command not found: $1${ROVARA_PACKAGE_MANAGER_NOTE:+ ($ROVARA_PACKAGE_MANAGER_NOTE)}" >&2; return 127; }',
+  'if ! command -v corepack >/dev/null 2>&1; then export ROVARA_PACKAGE_MANAGER_NOTE="Rovara couldn\'t enable pnpm or yarn: this environment has no corepack"; '
+    + 'elif why="$(mkdir -p "$B" 2>&1 && corepack enable pnpm yarn --install-directory "$B" 2>&1)"; then export PATH="$B:$PATH"; '
+    + 'else export ROVARA_PACKAGE_MANAGER_NOTE="Rovara couldn\'t enable pnpm or yarn: $(printf \'%s\' "$why" | tail -n 2 | tr -s \'\\n\\t\' \'  \' | cut -c1-200)"; fi',
+  'if [ -n "${ROVARA_PACKAGE_MANAGER_NOTE:-}" ]; then echo "$ROVARA_PACKAGE_MANAGER_NOTE. The install still runs, with any pnpm or yarn already on PATH." >&2; fi',
+].join("; ");
+
+/** What the pull request says the line above did (the line itself is long shell; what it does is this). */
+export const ENABLE_PACKAGE_MANAGER_SHOWN = "corepack enable pnpm yarn";
 const COMMIT = /^[a-f0-9]{40,64}$/u;
 const NEEDS_COREPACK = /(?:^|[\s;&|])(?:pnpm|yarn)(?=\s|$)/u;
 
@@ -59,27 +75,39 @@ export function installFilesDigest(files: readonly InstallFileVersion[]): string
 }
 
 /**
- * An install line that runs only when the checkout's install-deciding files (every lockfile and manifest git tracks, paths and content ids) hash to `digest`, the last good read's; otherwise it runs nothing and fails with
- * plain words. No repository text is in the line: the digest is hex, the names and words are fixed.
+ * The checkout guard, a setup step of its own that comes before the install lines: it passes only when the checkout's install-deciding files (every lockfile and manifest git tracks, paths and content ids) hash to `digest`, the
+ * last good read's; otherwise it fails with plain words, and the setup's install lines after it do not run (a failed setup step ends the setup). No repository text is in the line: the digest is hex, the names and words are fixed.
+ * It is its own step so that a failed install step's headline names the install line itself ("Setup step 3 failed: `pnpm install --frozen-lockfile` (exit 127)"): a step's shown command is cut at 120 characters, and the guard in
+ * front of the install line used all of them. The step starts with a no-op (`:`) that says what it is, so its own headline reads as that.
  */
-export function guardedInstallLine(line: string, digest: string): string {
+export function installGuardLine(digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("the digest is not a sha256");
   // sha256sum is GNU's (the image has it); a host without it (macOS) has `shasum -a 256`, which prints the same digest.
   const listed = `git ls-files -s | awk '{ split($0, part, "\\t"); name = part[2]; sub(/.*\\//, "", name); if (name ~ /${DECIDING_NAME_PATTERN}/) print $2 " " part[2] }' | LC_ALL=C sort | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64`;
   // A tool the guard needs that is missing is said as that, never as "the lockfiles differ": the pipeline's status is its last command's, so a missing git, awk or hash tool would otherwise read as a mismatch.
   const tools = `{ command -v git >/dev/null 2>&1 && command -v awk >/dev/null 2>&1 && { command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; }; } || { echo "${GUARD_TOOLS_WORDS}" >&2; exit 1; }`;
-  return `${tools}; [ "$(${listed})" = "${digest}" ] || { echo "${GUARD_SKIPPED_WORDS}" >&2; exit 1; }; ${line}`;
+  return `: Rovara checks the lockfiles are the ones of its last read; ${tools}; [ "$(${listed})" = "${digest}" ] || { echo "${GUARD_SKIPPED_WORDS}" >&2; exit 1; }`;
 }
 
-/** The steps and, one for one, the lines they run (what the pull request says was installed). With `guard`, each install line runs behind the checkout guard (the line shown is the install line itself). */
+/** The guard and an install line as one shell line, in the order setup runs them (the guard first, then the line only when it passed). */
+export const guardedInstallLine = (line: string, digest: string): string => `${installGuardLine(digest)}; ${line}`;
+
+/**
+ * The steps, and the lines the pull request says ran (the install lines, after the package manager line when one needs it). With `guard`, the checkout guard is the first step, and the install lines run only when it passed (the
+ * guard is not one of the lines shown as installed: the row's words say the install ran only if the checkout's lockfiles were the same).
+ */
 function installPlanOf(lines: readonly string[], cwd: string, guard?: string): { steps: ProjectCommand[]; run: string[] } {
   const steps: ProjectCommand[] = [];
   const run: string[] = [];
   for (const line of lines) {
-    try { steps.push(parseCommandLine(guard === undefined ? line : guardedInstallLine(line, guard), cwd, ENVIRONMENT_STEP_SECONDS)); run.push(line); } catch { /* a line that does not read is not run */ }
+    try { steps.push(parseCommandLine(line, cwd, ENVIRONMENT_STEP_SECONDS)); run.push(line); } catch { /* a line that does not read is not run */ }
   }
   if (steps.length === 0) return { steps: [], run: [] };
-  return lines.some((line) => NEEDS_COREPACK.test(line)) ? { steps: [parseCommandLine(ENABLE_PACKAGE_MANAGER_LINE, cwd, 120), ...steps], run: [ENABLE_PACKAGE_MANAGER_LINE, ...run] } : { steps, run };
+  const enable = lines.some((line) => NEEDS_COREPACK.test(line));
+  return {
+    steps: [...(guard === undefined ? [] : [parseCommandLine(installGuardLine(guard), cwd, 120)]), ...(enable ? [parseCommandLine(ENABLE_PACKAGE_MANAGER_LINE, cwd, 120)] : []), ...steps],
+    run: [...(enable ? [ENABLE_PACKAGE_MANAGER_SHOWN] : []), ...run],
+  };
 }
 
 /** The plain words a row carries for why a repository got no install step, or why its steps came from an earlier read. Fixed words, never repository text. */
