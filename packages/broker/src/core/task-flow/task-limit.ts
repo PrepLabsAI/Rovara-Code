@@ -22,9 +22,9 @@ export function taskLimitFreezeOps(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "
   };
 }
 
-/** The planning allowance and the mark of its last card go with the plan's approval: the limit is the plan's from then on. */
+/** The planning allowance and the mark of its last card go with the plan's approval, and so do the steps added past a spending stop (`task-limit-lift.ts`): the limit is the plan's from then on, a new first limit. */
 export const planningEndedOps = (task: Record<string, unknown>): Array<ReturnType<typeof change.remove>> =>
-  ["planningAllowanceMicros", "planningMoreRevision"].filter((name) => task[name] !== undefined).map((name) => change.remove(name));
+  ["planningAllowanceMicros", "planningMoreRevision", "keepGoingAddedMicros", "keepGoingRevision"].filter((name) => task[name] !== undefined).map((name) => change.remove(name));
 
 /** The limit of a plan priced from its own size, at the moment of approval: spent so far plus the up-to figure. */
 async function planFrozen(flow: Pick<TaskFlowDeps, "taskSpendUsd">, task: TaskRecord, estimate: { highUsd: number; runLimitUsd?: number }, maximum: number | undefined): Promise<{ micros: number; usd: number } | undefined> {

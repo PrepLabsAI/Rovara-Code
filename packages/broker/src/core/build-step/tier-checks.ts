@@ -35,7 +35,8 @@ import { pathsIn, planFiles } from "../decisions/plan-facts.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
-import { checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
+import { checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
 
 export type TierChecksOutcome = "not_owed" | "checked" | "unavailable";
@@ -260,7 +261,16 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     const checking = await checkingModelOf(deps, task.workspaceId);
     where.phase = "floor";
     // Every reviewer call is counted against the task's spend when the install meters it; a refusal is an unavailable reviewer (fail closed).
-    const meterFor = (purpose: TierReviewPurpose) => (deps.tierReviewMeter === undefined ? undefined : (prompt?: string) => deps.tierReviewMeter!({ taskId: task.taskId, purpose, model: checking.model, promptChars: input.patchText.length, ...(prompt === undefined ? {} : { prompt }) }));
+    // Every call is also COUNTED, before it is made and whether or not this pass can write its result (`tier-review-budget.ts`): a pass whose result never lands pays again on the next tick, and only a count stops that.
+    const meterFor = (purpose: TierReviewPurpose) => async (prompt?: string): Promise<TierMeterAnswer> => {
+      const room = deps.tierReviewMeter === undefined ? true : await deps.tierReviewMeter({ taskId: task.taskId, purpose, model: checking.model, promptChars: input.patchText.length, ...(prompt === undefined ? {} : { prompt }) });
+      if (room !== true) return room;
+      const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head });
+      if (reserved === "ok") return true;
+      if (reserved === "unreadable") return "unavailable";
+      log(deps, { event: "tier_review.call_limit", taskId: task.taskId, purpose, limit: reserved, max: reserved === "head" ? REVIEWER_CALLS_PER_HEAD_MAX : REVIEWER_CALLS_PER_TASK_MAX, head });
+      return reserved === "task" ? "task_call_limit" : "call_limit";
+    };
     // The floor: a small change is put to the one strongest-available reviewer once per head and patch. Without a reviewer wired, nothing is asked and the gate keeps refusing.
     let floor: ReviewerFloorResult | undefined;
     if (lighter && draft?.tier !== undefined && draft.tier.level === "small" && draft.tier.headSha === head && floorOwed(draft, head, input.patchText) && call !== undefined) {
@@ -271,7 +281,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     const reviewedHead = open.every((entry) => entry.candidateDigest === workflow.candidate?.digest && targets.some((target) => target.repositoryId === entry.repositoryId && target.headSha === entry.headSha));
     let unreviewed: GrownReviewResult | undefined;
     if (lighter && !reviewedHead && draft?.tier?.level === "small" && call !== undefined && !ownQuickChecks(draft).some((check) => check.detail?.includes(reviewAttempt("small", head)) === true)) {
-      unreviewed = await runCodeReview({ call, model: checking, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)?.(prompt) ?? Promise.resolve(true) });
+      // Kept and reused like the grown reviews (its own level word): a pass whose write does not land reads the review it paid for instead of asking again.
+      unreviewed = await grownReviewsOnce(deps, { taskId: task.taskId, head, level: UNREVIEWED_SMALL_LEVEL }, () => runCodeReview({ call, model: checking, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt) }));
     }
     // The quick checks of this head, by kind.
     const tierNow = draft?.tier;
@@ -304,7 +315,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // A failed check of this head (a failed review included) holds it: nothing is asked again for it, and no review record is written while it stands.
     // An install with no reviewer to call (Code's laptop) cannot run them: for a task that ran its whole plan that is recorded for the head, so the person is told and the task never waits on a run that cannot happen.
     if (grew && level !== "small" && draft?.tier?.headSha === head && !tierReviewRecorded(draft, level, head) && !attempted && blockingFailure(draft, head) === undefined && (call !== undefined || !lighter)) {
-      grown = { level, result: await grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)?.(prompt) ?? Promise.resolve(true), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter) };
+      // Reviews of this head and level that already RAN and were paid for (a pass whose write of their result did not land) are used as they were, never asked again; a fresh run is kept at once, before the record is written.
+      const result = await grownReviewsOnce(deps, { taskId: task.taskId, head, level }, () => grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter));
+      grown = { level, result };
     }
     const withReview = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {
       if (current === undefined || grown === undefined) return current;
@@ -469,6 +482,8 @@ const stopWords: Readonly<Record<CapLimit, string>> = {
 /** What the grown reviews found, in one sentence for the person. */
 function growthOutcome(level: TierLevel, result: GrownReviewResult): string {
   if (result.completed) return result.mustFix === 0 ? `The ${level} reviews ran on the current version and found nothing that must be fixed.` : `The ${level} reviews found ${String(result.mustFix)} things that must be fixed before it can merge.`;
+  if (result.failure === "task_call_limit") return `Rovara has already asked the reviewer as many times as it will for this task by itself, so the ${level} reviews were not run. Retry the reviews to let it ask again, send the change back to coding, or close the task.`;
+  if (result.failure === "call_limit") return `Rovara has already asked the reviewer as many times as it will for this version, so the ${level} reviews were not run again. It can't be merged until a new version is reviewed.`;
   return result.failure === "cap" ? `${stopWords[result.capLimit ?? "task"]} stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
 }
 
