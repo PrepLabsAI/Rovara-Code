@@ -253,7 +253,7 @@ describe("failing tests, links, the scan, reviews and what was not tested", () =
   });
 
   it("the Code and Security review rows: state, the findings that can block (an advisory or pre-existing remark is not one), and whether the owner accepted each", () => {
-    const base = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "p", version: "1", readOnly: true, recordedAt: AT };
+    const base = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "anthropic", version: "claude-opus-5-5", readOnly: true, recordedAt: AT };
     const finding = { text: "The version is public", origin: "INTRODUCED", severity: "MEDIUM", file: "src/health.ts", line: 4 };
     const security = { ...base, role: "SECURITY", status: "FINDINGS", findings: [finding, { text: "old", origin: "PRE_EXISTING" }] };
     const code = { ...base, role: "CRITIC", status: "PASS", findings: [{ text: "style remark", origin: "INTRODUCED", advisory: true }] };
@@ -311,7 +311,7 @@ describe("customer text is plain (no control, direction or invisible characters)
       { ...failing("unit", names, false), label: `Unit ${evil}` },
       { checkId: "scan", kind: "security", findings: { tool: `semgrep${evil}`, newCount: 1, bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 }, items: [{ ruleId: `r${evil}`, severity: "high", path: `src/${evil}.ts`, line: 3, message: `bad${evil}call` }] } },
     ], { notTested: [{ kind: "claim", id: "c", text: `refund${evil}`, reason: `no${evil}test` }] });
-    const security = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "p", version: "1", readOnly: true, recordedAt: AT, role: "SECURITY", status: "FINDINGS", findings: [{ text: `leak${evil}`, origin: "INTRODUCED", file: `src/${evil}.ts`, line: 2 }] };
+    const security = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "anthropic", version: "claude-opus-5-5", readOnly: true, recordedAt: AT, role: "SECURITY", status: "FINDINGS", findings: [{ text: `leak${evil}`, origin: "INTRODUCED", file: `src/${evil}.ts`, line: 2 }] };
     const plan = planDocument({ claims: [{ id: "1", text: `Claim${evil}` }], notChanging: [`Keep${evil}`], checks: { proposed: [], proves: { unit: ["1", "nc1"] } } });
     const answer = view({ workflow: workflowOf({ results: [{ checkId: "unit", status: "FAILED" }], reviews: [security] }), pack, plan });
     const text = stringsOf(answer);
@@ -335,7 +335,7 @@ describe("a state never reads better than the stored facts", () => {
   });
 
   it("a review that saw part of the diff reads Partial, one whose blocking findings are all accepted reads Findings accepted, open findings read Findings", () => {
-    const base = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "p", version: "1", readOnly: true, recordedAt: AT };
+    const base = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "anthropic", version: "claude-opus-5-5", readOnly: true, recordedAt: AT };
     const finding = { text: "The version is public", origin: "INTRODUCED", severity: "MEDIUM", file: "src/health.ts", line: 4 };
     const fingerprint = createHash("sha256").update(JSON.stringify(["SECURITY", finding.text, finding.file, finding.line])).digest("hex");
     const states = (reviews: unknown[], accepted?: unknown[]) => view({ workflow: workflowOf({ reviews, ...(accepted === undefined ? {} : { accepted }) }) }).reviews.map((row) => row.state);
@@ -379,7 +379,7 @@ describe("missing parts are said, ids are words, and who may see code", () => {
     const scan = { tool: "semgrep", newCount: 1, bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 }, items: [{ ruleId: "r1", severity: "high", path: "src/secret-module.ts", line: 3, message: "bad call" }] };
     const pack = packOf([{ ...failing("unit", ["tests/secret-module.test.ts::one"]), outputTailRef: ref }, { checkId: "scan", kind: "security", findings: scan }]);
     const finding = { text: "uses the secret module", origin: "INTRODUCED", severity: "HIGH", file: "src/secret-module.ts", line: 9 };
-    const review = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "p", version: "1", readOnly: true, recordedAt: AT, role: "SECURITY", status: "FINDINGS", findings: [finding] };
+    const review = { operationId: randomUUID(), candidateDigest: DIGEST, provider: "anthropic", version: "claude-opus-5-5", readOnly: true, recordedAt: AT, role: "SECURITY", status: "FINDINGS", findings: [finding] };
     const workflow = workflowOf({ results: [{ checkId: "unit", status: "FAILED" }], reviews: [review] });
     const full = view({ workflow, pack, links: evidenceViewOf(pack, "t1", () => "available") });
     expect(JSON.stringify(full)).toContain("secret-module");
@@ -464,7 +464,7 @@ async function world() {
       ...record.workflow!, artifacts: [...(record.workflow!.artifacts ?? []), ...artifacts], decisions: [...(record.workflow!.decisions ?? []), ...decisions], candidate: { schemaVersion: 1, digest: DIGEST, repositories: [{ repositoryId: "demo", commitSha: SHA, treeSha: "b".repeat(40) }] },
       checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [chk("unit", "pytest -q", "test"), chk("build", "npm run build", "build")] },
       verification: { candidateDigest: DIGEST, producer: "w", environmentId: "e", recordedAt: AT, results: [{ checkId: "unit", status: "PASS" }, { checkId: "build", status: "FAILED" }] },
-      reviews: [{ role: "CRITIC", candidateDigest: DIGEST, status: "PASS", findings: [], operationId: randomUUID(), provider: "p", version: "1", readOnly: true, recordedAt: AT }],
+      reviews: [{ role: "CRITIC", candidateDigest: DIGEST, status: "PASS", findings: [], operationId: randomUUID(), provider: "anthropic", version: "claude-opus-5-5", readOnly: true, recordedAt: AT }],
     };
     await fake.store.put({ item: { ...(await fake.store.get(taskKey(task.taskId)))!, workflow } as never });
     if (options.pack !== undefined) await blobs.put(evidencePackKey({ ownerKey: record.ownerKey, workspaceId: record.workspaceId, taskId: task.taskId }, DIGEST), Buffer.from(JSON.stringify(options.pack)), { contentType: "application/json", metadata: {}, retention: "evidence-std" }, { overwrite: true });

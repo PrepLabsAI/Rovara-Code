@@ -222,7 +222,7 @@ export async function recordCritiqued(
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
     // After the last check, a blocking point about one of Rovara's own proposed checks is a note (the check stays and runs); only a check whose dry run was broken is left out, and said so in plain words.
     const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read), await brokenCheckIdsOf(deps, workflow));
-    // No silent weak gate: a plan check by a model that is not rated "full" for it (or not rated at all) gives notes only: its blocking points are recorded as notes with the rating used, and its verdict cannot send the plan back.
+    // No silent weak gate: a plan check by a model that is not rated "full" for it (or not rated at all) gives notes only: its blocking points are recorded as notes, and its verdict cannot send the plan back.
     const gated = gatedPlanCheck(model, own);
     const submitted = withKeptChecks(submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,

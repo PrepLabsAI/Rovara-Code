@@ -19,6 +19,7 @@ import {
   workflowFindingAccepted,
   reviewCleared,
   reviewNoteFindings,
+  reviewGateOfReport,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
@@ -235,7 +236,7 @@ function workflowReviewLines(workflow: WorkflowSnapshot, listed: number, accepte
   const reviewWord = (role: "CRITIC" | "SECURITY") => {
     const review = (workflow.reviews ?? []).find((entry) => entry.role === role && entry.candidateDigest === workflow.candidate?.digest);
     if (review === undefined || !reviewCleared(review, workflow.acceptedFindings)) return review?.status === "FINDINGS" ? "did not pass" : "could not finish";
-    if (review.gate !== undefined) return "gave notes only (not blocking)";
+    if (reviewGateOfReport(review) !== undefined) return "gave notes only (not blocking)";
     return review.status === "FINDINGS" ? "passed after the owner accepted its findings" : "passed";
   };
   const accepted = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === workflow.candidate?.digest);

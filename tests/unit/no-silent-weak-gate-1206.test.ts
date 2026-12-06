@@ -1,10 +1,10 @@
 // No silent weak gate (owner decision 2026-12-06): a model that is not rated "full" for a checking job (plan check, code review, security review) cannot block in it. Its findings are notes, the task and the pull request
-// say so, and the task records the model and the rating used. A "full" model blocks as it always did. Until an owner can accept a weaker gatekeeper, an unrated model is notes only.
+// say so, and the model is read from each report (nothing new is stored). A "full" model blocks as it always did. Until an owner can accept a weaker gatekeeper, an unrated model is notes only.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
-  gatedPlanCheck, reviewGateLine, reviewGateOf, reviewNoteFindings, submitWorkflowReview, type WorkflowSnapshot,
+  GATE_RATINGS_AS_OF, GATE_RATINGS_STATUS, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
+  gatedPlanCheck, reviewGateLine, reviewGateOfReport, reviewNoteFindings, submitWorkflowReview, ungatedBlockingFindings, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
 import { startReview } from "../../packages/broker/src/core/build-step/start.js";
@@ -26,7 +26,7 @@ const GLM = { provider: "amazon-bedrock", modelId: "zai.glm-4.7" };
 const OPUS = { provider: "anthropic", modelId: "claude-opus-5-5" };
 const UNKNOWN = { provider: "someone", modelId: "brand-new-model-1" };
 const FINDING = { text: "The new route returns the secret", origin: "INTRODUCED", severity: "HIGH", file: "src/route.ts", line: 4 };
-const GLM_SECURITY_LINE = "Security review by GLM 4.7 (not yet rated for security review): findings shown as notes, not blocking.";
+const GLM_SECURITY_LINE = "Security review by GLM 4.7 (not yet rated for security review): findings shown as notes, not blocking. To make it block, choose a model rated for this job.";
 
 describe("the ratings are data read by one function", () => {
   it("a rated full model is full in every gating job, whichever route reaches it; a model not in the list is unrated; a listed weak one is notes only", () => {
@@ -48,17 +48,38 @@ describe("the ratings are data read by one function", () => {
     expect(reviewGateFor(GLM, "security_review")).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateFor(UNKNOWN, "code_review")).toEqual({ job: "code_review", rating: "unrated" });
     const report = (over: Record<string, unknown>) => ({ role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS", ...over });
-    expect(reviewGateOf(report({}))).toEqual({ gate: { job: "security_review", rating: "notes only" } });
-    expect(reviewGateOf(report({ role: "CRITIC", provider: UNKNOWN.provider, version: UNKNOWN.modelId, status: "PASS" }))).toEqual({ gate: { job: "code_review", rating: "unrated" } });
-    expect(reviewGateOf(report({ status: "UNKNOWN" }))).toEqual({});
-    expect(reviewGateOf(report({ provider: OPUS.provider, version: OPUS.modelId }))).toEqual({});
-    expect(reviewGateOf({})).toEqual({});
+    expect(reviewGateOfReport(report({}))).toEqual({ job: "security_review", rating: "notes only" });
+    expect(reviewGateOfReport(report({ role: "CRITIC", provider: UNKNOWN.provider, version: UNKNOWN.modelId, status: "PASS" }))).toEqual({ job: "code_review", rating: "unrated" });
+    expect(reviewGateOfReport(report({ status: "UNKNOWN" }))).toBeUndefined();
+    expect(reviewGateOfReport(report({ provider: OPUS.provider, version: OPUS.modelId }))).toBeUndefined();
+    expect(reviewGateOfReport({})).toBeUndefined();
   });
 
   it("the sentence says the model, the job and that the findings are notes, not blocking", () => {
     expect(reviewGateLine({ job: "security_review", rating: "notes only" }, GLM)).toBe(GLM_SECURITY_LINE);
-    expect(reviewGateLine({ job: "code_review", rating: "unrated" }, UNKNOWN)).toBe("Code review by Brand New Model 1 (not yet rated for code review): findings shown as notes, not blocking.");
-    expect(reviewGateLine({ job: "plan_check", rating: "unrated" }, UNKNOWN)).toBe("Plan check by Brand New Model 1 (not yet rated for plan check): points shown as notes, not blocking.");
+    expect(reviewGateLine({ job: "code_review", rating: "unrated" }, UNKNOWN)).toBe("Code review by Brand New Model 1 (not yet rated for code review): findings shown as notes, not blocking. To make it block, choose a model rated for this job.");
+    expect(reviewGateLine({ job: "plan_check", rating: "unrated" }, UNKNOWN)).toBe("Plan check by Brand New Model 1 (not yet rated for plan check): points shown as notes, not blocking. To make it block, choose a model rated for this job.");
+  });
+});
+
+describe("the models the pilot and the owner run on keep blocking; weak open models do not", () => {
+  const rated = (provider: string, modelId: string, job: "code_review" | "security_review") => gateRatingFor({ provider, modelId }, job);
+  it("the pilot's models, the next ones and the Claude 5 models are full for code and security review, over every route", () => {
+    const full: Array<[string, string]> = [
+      ["openai", "gpt-5"], ["openai", "gpt-5.2"], ["openai", "gpt-6-sol"], ["openai", "gpt-6.1-sol"], ["openai", "gpt-6.2-sol"], ["openai", "gpt-6.2-astra"],
+      ["amazon-bedrock", "us.openai.gpt-6.2-sol"], ["amazon-bedrock", "openai.gpt-6.2-sol"], ["amazon-bedrock", "global.openai.gpt-6.1-sol"], ["openrouter", "openai/gpt-6.2-sol"],
+      ["anthropic", "claude-sonnet-5-5"], ["anthropic", "claude-opus-5-5"], ["anthropic", "claude-fable-5-2"],
+      ["amazon-bedrock", "us.anthropic.claude-sonnet-5-5-v1:0"], ["amazon-bedrock", "global.anthropic.claude-opus-5-5-v1:0"], ["amazon-bedrock", "us.anthropic.claude-fable-5-2-v1:0"],
+    ];
+    for (const [provider, modelId] of full) for (const job of ["code_review", "security_review"] as const) expect(`${provider}/${modelId}/${job}: ${rated(provider, modelId, job)}`).toBe(`${provider}/${modelId}/${job}: full`);
+  });
+  it("GLM and other weak open models are not full, over every route; the table says it is not measured and dated", () => {
+    for (const [provider, modelId] of [["amazon-bedrock", "zai.glm-5"], ["amazon-bedrock", "us.zai.glm-5"], ["openrouter", "z-ai/glm-5"], ["amazon-bedrock", "zai.glm-4.7"]] as const) {
+      expect(rated(provider, modelId, "code_review")).not.toBe("full");
+      expect(rated(provider, modelId, "security_review")).not.toBe("full");
+    }
+    expect(GATE_RATINGS_STATUS).toBe("not yet measured");
+    expect(GATE_RATINGS_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
   });
 });
 
@@ -69,7 +90,7 @@ const report = (role: "CRITIC" | "SECURITY", model: { provider: string; modelId:
 describe("an unrated checker cannot block; a full checker can", () => {
   it("a gated review blocks nothing, even a HIGH security finding that is never a note otherwise; the same review without the gate blocks", () => {
     const full = report("SECURITY", OPUS);
-    const gated = report("SECURITY", GLM, { gate: { job: "security_review", rating: "notes only" } });
+    const gated = report("SECURITY", GLM);
     expect(blockingFindings(full)).toHaveLength(1);
     expect(reviewCleared(full, undefined)).toBe(false);
     expect(blockingFindings(gated)).toEqual([]);
@@ -78,10 +99,12 @@ describe("an unrated checker cannot block; a full checker can", () => {
     expect(findingBlocks(FINDING, "SECURITY")).toBe(true);
     expect(reviewFindingBlocks(FINDING, gated)).toBe(false);
     expect(reviewFindingBlocks(FINDING, full)).toBe(true);
+    // The second review is its own check: the gate is not applied to it yet, so what it would have blocked on is unchanged.
+    expect(ungatedBlockingFindings(gated)).toHaveLength(1);
   });
 
   it("a gated review's findings are listed as notes; a full review's are not", () => {
-    const gated = report("SECURITY", GLM, { gate: { job: "security_review", rating: "unrated" } });
+    const gated = report("SECURITY", UNKNOWN);
     expect(reviewNoteFindings(gated).map((finding) => finding.text)).toEqual([FINDING.text]);
     expect(reviewNoteFindings(report("SECURITY", OPUS))).toEqual([]);
     const nit = { text: "Rename x", origin: "INTRODUCED", severity: "LOW", blocking: false };
@@ -94,7 +117,7 @@ describe("an unrated checker cannot block; a full checker can", () => {
       verification: { candidateDigest: code.digest, producer: "broker", environmentId: "test", recordedAt: NOW, results: [{ checkId: "unit", status: "PASS" }] },
     });
     const pass = report("CRITIC", OPUS, { status: "PASS", findings: [] });
-    const withGated = submitWorkflowReview(submitWorkflowReview(reviewing(), pass, NOW), report("SECURITY", GLM, { gate: { job: "security_review", rating: "notes only" } }), NOW);
+    const withGated = submitWorkflowReview(submitWorkflowReview(reviewing(), pass, NOW), report("SECURITY", GLM), NOW);
     expect(withGated).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
     const withFull = submitWorkflowReview(submitWorkflowReview(reviewing(), pass, NOW), report("SECURITY", OPUS), NOW);
     expect(withFull).toMatchObject({ stage: "REVIEW", state: "BLOCKED" });
@@ -136,41 +159,47 @@ describe("the broker records the model and the rating on the task", () => {
     const workflow = await ends(h, [raw("CRITIC", OPUS), raw("SECURITY", GLM, { status: "FINDINGS", findings: [FINDING] })]);
     expect([workflow.stage, workflow.state]).toEqual(["PULL_REQUEST", "READY"]);
     const security = workflow.reviews!.find((review) => review.role === "SECURITY")!;
-    expect(security).toMatchObject({ provider: GLM.provider, version: GLM.modelId, gate: { job: "security_review", rating: "notes only" }, status: "FINDINGS" });
+    expect(security).toMatchObject({ provider: GLM.provider, version: GLM.modelId, status: "FINDINGS" });
     expect(security.findings).toHaveLength(1);
-    // The review by a full model carries no gate.
-    expect(workflow.reviews!.find((review) => review.role === "CRITIC")!.gate).toBeUndefined();
+    // Nothing new is stored: the record holds exactly the keys a build before this one reads (a strict reader would reject any other).
+    expect(Object.keys(security).sort()).toEqual(["candidateDigest", "findings", "operationId", "provider", "readOnly", "recordedAt", "role", "status", "version"]);
+    expect(reviewGateOfReport(security)).toEqual({ job: "security_review", rating: "notes only" });
+    expect(reviewGateOfReport(workflow.reviews!.find((review) => review.role === "CRITIC")!)).toBeUndefined();
     expect(reviewGateLines(workflow)).toEqual([GLM_SECURITY_LINE]);
     // Said on the task: the "Reviewed by" line is followed by the gate sentence.
     expect(reviewModelLines(workflow, false)).toEqual([expect.stringContaining("Reviewed by"), GLM_SECURITY_LINE]);
   });
 
-  it("the same finding from a model rated full blocks, and the review carries no gate", async () => {
+  it("the same finding from a model rated full blocks, and the review is under no gate", async () => {
     const h = await seeded();
     const workflow = await ends(h, [raw("CRITIC", OPUS), raw("SECURITY", OPUS, { status: "FINDINGS", findings: [FINDING] })]);
     expect([workflow.stage, workflow.state]).toEqual(["IMPLEMENT", "READY"]);
-    expect(workflow.reviews!.find((review) => review.role === "SECURITY")!.gate).toBeUndefined();
+    expect(reviewGateOfReport(workflow.reviews!.find((review) => review.role === "SECURITY")!)).toBeUndefined();
     expect(reviewGateLines(workflow)).toEqual([]);
   });
 
-  it("a worker cannot award itself a gate or remove one: the broker's rating is the one stored", async () => {
+  it("a worker cannot award itself a gate or remove one: the rating is the table's, read from the model the report names", async () => {
     const h = await seeded();
     const workflow = await ends(h, [raw("CRITIC", UNKNOWN, { status: "FINDINGS", findings: [{ ...FINDING, text: "A bug" }], gate: undefined }), raw("SECURITY", OPUS, { gate: { job: "security_review", rating: "unrated" } })]);
-    expect(workflow.reviews!.find((review) => review.role === "CRITIC")!.gate).toEqual({ job: "code_review", rating: "unrated" });
-    expect(workflow.reviews!.find((review) => review.role === "SECURITY")!.gate).toBeUndefined();
+    const [critic, security] = [workflow.reviews!.find((review) => review.role === "CRITIC")!, workflow.reviews!.find((review) => review.role === "SECURITY")!];
+    expect(reviewGateOfReport(critic)).toEqual({ job: "code_review", rating: "unrated" });
+    expect(reviewGateOfReport(security)).toBeUndefined();
+    expect("gate" in security).toBe(false);
   });
 });
 
 describe("the plan check follows the same rule", () => {
   const outcome = { verdict: "revise" as const, points: [{ id: "p1", severity: "blocking" as const, text: "Wrong file" }, { id: "p2", severity: "note" as const, text: "Naming" }], selectedProposedIds: ["x"] };
 
-  it("a plan check by a full model keeps its blocking point and verdict, and records no gate", () => {
+  it("a plan check by a full model keeps its blocking point and verdict, and is under no gate", () => {
     expect(gatedPlanCheck(OPUS, outcome)).toEqual({ verdict: "revise", points: outcome.points });
+    expect(reviewGateFor(OPUS, "plan_check")).toBeUndefined();
   });
 
-  it("a plan check by a model that is not rated records its blocking point as a note, cannot ask for a revision, and records the rating", () => {
+  it("a plan check by a model that is not rated records its blocking point as a note and cannot ask for a revision", () => {
     const gated = gatedPlanCheck(UNKNOWN, outcome);
-    expect(gated).toEqual({ verdict: "ok", points: [{ id: "p1", severity: "note", text: "Wrong file" }, { id: "p2", severity: "note", text: "Naming" }], gate: { job: "plan_check", rating: "unrated" } });
+    expect(gated).toEqual({ verdict: "ok", points: [{ id: "p1", severity: "note", text: "Wrong file" }, { id: "p2", severity: "note", text: "Naming" }] });
+    expect(reviewGateFor(UNKNOWN, "plan_check")).toEqual({ job: "plan_check", rating: "unrated" });
   });
 });
 
@@ -181,7 +210,7 @@ describe("the task page and the checks view say it", () => {
   });
 
   it("a gated review row lists its findings as notes with the gate sentence and the model; it never reads as findings", () => {
-    const rows = view([report("CRITIC", OPUS, { status: "PASS", findings: [] }), report("SECURITY", GLM, { gate: { job: "security_review", rating: "notes only" } })]).reviews;
+    const rows = view([report("CRITIC", OPUS, { status: "PASS", findings: [] }), report("SECURITY", GLM)]).reviews;
     const security = rows.find((row) => row.role === "security")!;
     expect(security.findings).toEqual([]);
     expect(security.notes).toEqual([expect.objectContaining({ text: FINDING.text, file: "src/route.ts", line: 4 })]);
@@ -198,9 +227,9 @@ describe("the task page and the checks view say it", () => {
   });
 
   it("the plan check by a model that is not rated says its points are notes", () => {
-    const critique = { status: "done" as const, revisions: 0, critiques: [{ verdict: "ok" as const, points: [{ id: "p1", severity: "note" as const, text: "Check the route name" }], model: { ...UNKNOWN, company: "other" as const }, gate: { job: "plan_check" as const, rating: "unrated" as const } }] };
+    const critique = { status: "done" as const, revisions: 0, critiques: [{ verdict: "ok" as const, points: [{ id: "p1", severity: "note" as const, text: "Check the route name" }], model: { ...UNKNOWN, company: "other" as const } }] };
     const lines = critiqueLines(critique, "Payments");
-    expect(lines[0]).toBe("Plan check by Brand New Model 1 (not yet rated for plan check): points shown as notes, not blocking.");
-    expect(critiqueLines({ ...critique, critiques: [{ ...critique.critiques[0]!, gate: undefined }] }, "Payments").some((line) => line.includes("not yet rated"))).toBe(false);
+    expect(lines[0]).toBe("Plan check by Brand New Model 1 (not yet rated for plan check): points shown as notes, not blocking. To make it block, choose a model rated for this job.");
+    expect(critiqueLines({ ...critique, critiques: [{ ...critique.critiques[0]!, model: { ...OPUS, company: "anthropic" as const } }] }, "Payments").some((line) => line.includes("not yet rated"))).toBe(false);
   });
 });

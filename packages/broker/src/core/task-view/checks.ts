@@ -8,7 +8,7 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, reviewGateOfReport, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
@@ -269,7 +269,7 @@ const ROLES = [["CRITIC", "code"], ["SECURITY", "security"]] as const;
 function reviewStateOf(report: WorkflowReviewReport, accepted: WorkflowSnapshot["acceptedFindings"]): ReviewState {
   if (reviewDidNotFinish(report)) return "unfinished";
   // A review by a model that is not rated "full" cannot block: its findings are notes (`gate`), so it reads as passed, with the gate line beside it.
-  if (report.status === "FINDINGS" && report.gate !== undefined) return report.partialDiff === true ? "partial" : "passed";
+  if (report.status === "FINDINGS" && reviewGateOfReport(report) !== undefined) return report.partialDiff === true ? "partial" : "passed";
   if (report.status === "FINDINGS") return blockingFindings(report, accepted).length > 0 ? "findings" : "findings_accepted";
   if (report.status === "PASS") return report.partialDiff === true ? "partial" : "passed";
   return "unfinished";
@@ -290,7 +290,8 @@ function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", na
     ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
   }));
-  const gate = report.gate === undefined ? undefined : { model: words(`${report.provider}/${report.version}`, 120), rating: report.gate.rating, line: words(reviewGateLine(report.gate, { provider: report.provider, modelId: report.version }), 300) };
+  const reviewGate = reviewGateOfReport(report);
+  const gate = reviewGate === undefined ? undefined : { model: words(`${report.provider}/${report.version}`, 120), rating: reviewGate.rating, line: words(reviewGateLine(reviewGate, { provider: report.provider, modelId: report.version }), 300) };
   return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }), ...(gate === undefined ? {} : { gate }) };
 }
 

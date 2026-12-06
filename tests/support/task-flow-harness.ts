@@ -29,6 +29,8 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import type { TaskStartCaller, TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createTaskFlow, TASK_FLOW_INDEXES, type TaskFlow } from "../../packages/broker/src/core/task-flow/flow.js";
 
+import "./gate-stand-ins.js";
+
 // The model a plan check records when the harness names none ("unknown/unknown"): a stand-in for the install's own model, so in these tests it may block as a checker (review-gate.ts).
 registerStandInGateRatings([{ provider: "unknown", modelId: "unknown" }]);
 

@@ -11,7 +11,7 @@
 // Everything fails closed: a record that does not parse writes nothing; a row that cannot be read is left alone. Logs carry event names and error names only.
 import { createHash } from "node:crypto";
 import {
-  INDEX_EXPIRY_ATTRIBUTE, SecondOpinionSchema, SecondReviewTrackRowSchema, blockingFindings, change, queryAll, reviewCleared, secondReviewModelKey, summarizeSecondReviewTrack, when, workflowFindingFingerprint,
+  INDEX_EXPIRY_ATTRIBUTE, SecondOpinionSchema, SecondReviewTrackRowSchema, ungatedBlockingFindings, change, queryAll, reviewCleared, secondReviewModelKey, summarizeSecondReviewTrack, when, workflowFindingFingerprint,
   type DocumentChange, type JsonValue, type SecondReviewTrackRecord, type SecondReviewTrackRow,
 } from "@agentx/contracts";
 import { z } from "zod";
@@ -48,7 +48,7 @@ export const findingKey = (finding: { text: string; file?: string | undefined })
 /** The hash of a cited file's path, as a row keeps it and as the changed-files port's answer is compared. */
 export const fileHash = (file: string): string => sha("file", normalFile(file));
 const trackedFindingsOf = (stored: StoredOpinion): SecondReviewTrackRow["findings"] =>
-  blockingFindings(stored.opinion.report!).map((finding) => ({ fp: workflowFindingFingerprint("CRITIC", finding), outcome: "open" as const, key: findingKey(finding), ...(finding.file === undefined ? {} : { file: fileHash(finding.file) }) }));
+  ungatedBlockingFindings(stored.opinion.report!).map((finding) => ({ fp: workflowFindingFingerprint("CRITIC", finding), outcome: "open" as const, key: findingKey(finding), ...(finding.file === undefined ? {} : { file: fileHash(finding.file) }) }));
 /** Everything the round raises, blocking or not, by exact fingerprint and by stable key: what a finding of the round before must be absent from to count as fixed. */
 const raisedBy = (stored: StoredOpinion): Set<string> => new Set(stored.opinion.report!.findings.flatMap((finding) => [workflowFindingFingerprint("CRITIC", finding), findingKey(finding)]));
 

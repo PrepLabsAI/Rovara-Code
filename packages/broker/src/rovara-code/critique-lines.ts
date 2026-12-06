@@ -1,6 +1,6 @@
 // What a person reads about the plan check, under the plan. Kept apart from the critic's model choice so the message wording can use it without the model routing.
 import { plainPointOf } from "../core/decisions/plain-point.js";
-import { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, reviewGateLine, type WorkflowCritique } from "@agentx/contracts";
+import { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, reviewGateFor, reviewGateLine, type WorkflowCritique } from "@agentx/contracts";
 
 export { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE };
 
@@ -20,8 +20,8 @@ export function standingBlockingPoints(critique: WorkflowCritique | undefined): 
   return critique.critiques.at(-1)?.points.filter((point) => point.severity === "blocking").length ?? 0;
 }
 
-/** The plain sentence for a plan check whose model is not rated to block (none when it is), the same words every surface uses. */
-const gateLinesOf = (check: { gate?: Parameters<typeof reviewGateLine>[0] | undefined; model: Parameters<typeof reviewGateLine>[1] }): string[] => (check.gate === undefined ? [] : [reviewGateLine(check.gate, check.model)]);
+/** The plain sentence for a plan check whose model is not rated to block (none when it is), the same words every surface uses. Read from the critique's own model; nothing extra is stored. */
+const gateLinesOf = (check: { model: Parameters<typeof reviewGateLine>[1] }): string[] => { const gate = reviewGateFor(check.model, "plan_check"); return gate === undefined ? [] : [reviewGateLine(gate, check.model)]; };
 
 /**
  * The lines a person reads about the plan check, under the plan: the same-model note, how many problems the second model found (and what they were), and when the check stopped short.

@@ -13,7 +13,7 @@ import {
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
-  blockingFindings, change, reviewFindingBlocks, reviewGateOf, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
+  ungatedBlockingFindings, change, reviewFindingBlocks, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
   flakyHoldFactOf, branchConflictStopMessage, type WorkflowTestChanges,
 } from "@agentx/contracts";
 import { testStrengthFact } from "./mutation-check.js";
@@ -431,8 +431,8 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     const reportsAsGiven = reviews.map((review) => {
       const { sameModelAsBuild: _reported, modelFailure: _failure, gate: _reportedGate, ...report } = recordOf(review);
       void _reported; void _failure; void _reportedGate;
-      // No silent weak gate: a review that ran on a model not rated "full" for its job is recorded with the rating used, and its findings are notes (the broker's own record, never the worker's say).
-      return { ...report, ...reviewGateOf(report) };
+      // No silent weak gate: nothing is added here. Whether the findings of a review are notes is read from the model the report records (`reviewGateOfReport`), so no new key enters the strict record; a `gate` a worker sent is dropped.
+      return report;
     });
     // Plan-checked test changes: when the code review was asked about test changes the plan did not name, its answers are read and its findings set right here (a no, or no answer, is a blocking finding).
     const answered = applyTestChangeAnswers(workflow, candidate.digest, reportsAsGiven);
@@ -472,7 +472,7 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     const blockedReport = opinion?.opinion.blocked === true ? opinion.opinion.report : undefined;
     if (blockedReport !== undefined) {
       // The block is kept IN the workflow (secondReviewBlock), so accepting the first review's findings can never clear it.
-      next = WorkflowSnapshotSchema.parse({ ...next, secondReviewBlock: { candidateDigest: candidate.digest, findings: blockingFindings(blockedReport, workflow.acceptedFindings).slice(0, 20).map(secondReviewBlockFinding) } });
+      next = WorkflowSnapshotSchema.parse({ ...next, secondReviewBlock: { candidateDigest: candidate.digest, findings: ungatedBlockingFindings(blockedReport, workflow.acceptedFindings).slice(0, 20).map(secondReviewBlockFinding) } });
     }
   } catch {
     secondOpinion = undefined;
