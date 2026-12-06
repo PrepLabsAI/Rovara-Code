@@ -10,7 +10,7 @@ import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-qualit
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import {
   PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
-  type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
+  type DroppedCheckWhy, type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
 } from "../../developer/plan-self-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
@@ -57,9 +57,16 @@ export function passesBeforeAsItShouldNot(plan: PlanDocument, tried: ReadonlyArr
   return (plan.checks?.proposed ?? []).filter((check) => expected[check.id] === "fail" && tried.some((entry) => entry.checkId === check.id && entry.class === "passed") && !isTestSuiteRun({ command: check.command })).map((check) => check.id);
 }
 
+/** The true reason one dropped check was left out: lint refused its command, its dry run could not run it, or it passed on the unchanged code although the plan said it should fail (the first that applies, in that order). */
+function droppedWhy(id: string, findings: readonly PlanQualityFinding[], passesBefore: readonly string[]): DroppedCheckWhy {
+  const named = (code: PlanQualityFinding["code"]) => findings.some((finding) => finding.code === code && (finding.checkIds ?? []).includes(id));
+  return named("check-command-lint") ? "lint" : named("check-broken-on-base") ? "broken" : passesBefore.includes(id) ? "passes-before" : "broken";
+}
+
 /** What dropping the plan's flagged own checks leaves: the plan, the proposal's ids to remove, the findings of the remaining plan, and one plain note per dropped check. Undefined when no check is flagged. */
 function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean }, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }> = []): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
-  const flagged = [...new Set([...flaggedOwnCheckIds(plan, findings), ...passesBeforeAsItShouldNot(plan, tried)])];
+  const passesBefore = passesBeforeAsItShouldNot(plan, tried);
+  const flagged = [...new Set([...flaggedOwnCheckIds(plan, findings), ...passesBefore])];
   if (flagged.length === 0) return undefined;
   const { plan: reduced, dropped } = withoutChecks(plan, flagged);
   // The findings of what is left: the other findings stay; coverage is judged again without the dropped checks (a claim only they proved is now said to be unproved).
@@ -71,7 +78,7 @@ function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFin
   });
   const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...mismatches, ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
   const uncovered = remaining.some((finding) => finding.code === "claim-not-covered" || finding.code === "claim-static-only");
-  return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered) })) };
+  return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered, droppedWhy(check.id, findings, passesBefore)) })) };
 }
 
 interface PlanState { plan: PlanDocument; canonical: string; proposal: WorkflowCheckProposal | undefined; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[]; tried: Array<{ checkId: string; class: PlanDryRunClass }> }

@@ -66,6 +66,8 @@ export interface ChangedFileEntry {
   testsSkipped?: true | undefined;
   /** Plan-checked test changes: the tests a test file's diff takes out (names read from the removed test definitions, not put back by an added one); at most 20. A removal inside a file that also gains lines shows here, test ids or not. */
   testNamesRemoved?: string[] | undefined;
+  /** A test file whose diff (read line by line from its patch) takes out lines, and every line it takes out is an import or a blank line: nothing it removes is a test, an assertion or a helper's body. Absent when no patch was read. */
+  removedOnlyImports?: true | undefined;
   /** package.json: a line of the `test` scripts was added or removed (Plan 6 Task 16): what a fix looks like that makes the tests not run. */
   testCommandChanged?: true | undefined;
   /** TE-B3: package.json: a line of another script CI runs (`pretest`, `posttest`, `ci`, `coverage`, `verify`, `check`) was added or removed. */

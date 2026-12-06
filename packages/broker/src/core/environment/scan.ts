@@ -22,8 +22,39 @@ export interface ScanRepositoryHandle {
   defaultBranch: string;
   repository: { url: string };
   scope: HostScope;
-  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree">>;
+  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree" | "setupFileVersions">>;
 }
+
+/** The files whose presence or content decides which install line a repository gets (a lockfile or manifest of any ecosystem the scanner reads): a new, removed or changed one means the install lines may differ. */
+export const INSTALL_DECIDING_NAMES: ReadonlySet<string> = new Set([
+  "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+  "pyproject.toml", "poetry.lock", "uv.lock", "requirements.txt", "requirements-dev.txt", "Pipfile", "Pipfile.lock",
+  "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "build.gradle", "build.gradle.kts",
+]);
+/** The most install-deciding files one repository's last good read records with their content ids; a repository with more is never confirmed by them. */
+export const INSTALL_FILES_MAX = 300;
+const OBJECT_ID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+
+/** One install-deciding file at a commit: its path and the host's content id (git's blob id: the same bytes give the same id, here and in a checkout). */
+export interface InstallFileVersion { path: string; id: string }
+
+/**
+ * Every install-deciding file (lockfiles and manifests, at any depth) at one commit with its content id, sorted by path, from ONE tree read. Undefined when the host cannot list content ids, cannot answer, cut the list, or there
+ * are more than `INSTALL_FILES_MAX`: "not known" is never an empty set.
+ */
+export async function installFileVersionsAt(handle: Pick<ScanRepositoryHandle, "host" | "repository" | "scope">, revision: string): Promise<InstallFileVersion[] | undefined> {
+  if (handle.host.setupFileVersions === undefined) return undefined;
+  try {
+    const read = await handle.host.setupFileVersions(handle.repository, revision, handle.scope, { match: (path) => INSTALL_DECIDING_NAMES.has(path.split("/").at(-1) ?? ""), max: INSTALL_FILES_MAX + 1, timeoutMs: HOST_TIMEOUT_MS });
+    if (!read.complete || read.files.length > INSTALL_FILES_MAX || read.files.some((file) => !OBJECT_ID.test(file.id))) return undefined;
+    return read.files.map((file) => ({ path: file.path, id: file.id })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether two lists of install-deciding files are the same files with the same content. */
+export const sameInstallFiles = (left: readonly InstallFileVersion[], right: readonly InstallFileVersion[]): boolean => left.length === right.length && left.every((file, index) => file.path === right[index]!.path && file.id === right[index]!.id);
 
 export interface ScanDeps {
   store: Pick<DocumentStore, "get" | "put">;
@@ -63,17 +94,26 @@ export async function scanRepositoryOf(deps: ScanDeps, handle: ScanRepositoryHan
  * The last scan that read this repository, with the commit it was made at (written by `computeScan` each time a scan is remembered by commit). A row made for another address, of another scanner version, expired or
  * unreadable is nothing. Read through the schema, never trusted blindly.
  */
-export async function lastGoodScanOf(deps: Pick<ScanDeps, "store" | "orgId" | "project" | "now">, handle: Pick<ScanRepositoryHandle, "name" | "repository">): Promise<{ scan: ScanRepo; commit: string } | undefined> {
+export async function lastGoodScanOf(deps: Pick<ScanDeps, "store" | "orgId" | "project" | "now">, handle: Pick<ScanRepositoryHandle, "name" | "repository">): Promise<{ scan: ScanRepo; commit: string; installFiles?: InstallFileVersion[] } | undefined> {
   try {
     const row = await deps.store.get(environmentScanLastKey(deps.orgId, deps.project, handle.name));
     const expires = row?.[INDEX_EXPIRY_ATTRIBUTE];
     if (row === undefined || typeof expires !== "number" || expires * 1000 <= deps.now() || row["urlHash"] !== urlHashOf(handle.repository.url)) return undefined;
     const read = ScanRepoSchema.safeParse(row["scan"]);
     const commit = row["commit"];
-    return read.success && read.data.digest !== "" && read.data.state !== "unavailable" && read.data.scannerVersion === SCANNER_VERSION && typeof commit === "string" && COMMIT.test(commit) ? { scan: { ...read.data, repo: handle.name }, commit } : undefined;
+    if (!(read.success && read.data.digest !== "" && read.data.state !== "unavailable" && read.data.scannerVersion === SCANNER_VERSION && typeof commit === "string" && COMMIT.test(commit))) return undefined;
+    const installFiles = installFilesOfRow(row["installFiles"]);
+    return { scan: { ...read.data, repo: handle.name }, commit, ...(installFiles === undefined ? {} : { installFiles }) };
   } catch {
     return undefined;
   }
+}
+
+/** The install-deciding files a last-good row recorded, read strictly (anything else is "not recorded"). */
+function installFilesOfRow(value: unknown): InstallFileVersion[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > INSTALL_FILES_MAX) return undefined;
+  const files = value.map((entry) => (typeof entry === "object" && entry !== null ? entry as Record<string, unknown> : {}));
+  return files.every((file) => typeof file["path"] === "string" && file["path"] !== "" && typeof file["id"] === "string" && OBJECT_ID.test(file["id"])) ? files.map((file) => ({ path: file["path"] as string, id: file["id"] as string })) : undefined;
 }
 
 /** The remembered scan of this repository at this commit, if there is a live one of this scanner version (read through the schema; the name is the project's own, so a repository renamed since reads under its new name). */
@@ -128,10 +168,17 @@ async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promis
   return scan;
 }
 
-/** Remembers this scan as the repository's last good one (a fallback for a task that cannot ask the code host later). Only a scan that read the repository; a row that cannot be written changes nothing. */
+/**
+ * Remembers this scan as the repository's last good one (a fallback for a task that cannot ask the code host later), with the install-deciding files at that commit and their content ids when the host can list them (one cached
+ * tree read; a task that cannot even name the base commit later checks its own checkout against them before it installs). Only a scan that read the repository; a row that cannot be written changes nothing.
+ */
 async function keepLastGood(deps: ScanDeps, handle: ScanRepositoryHandle, commit: string, scan: ScanRepo): Promise<void> {
   if (scan.digest === "" || scan.state === "unavailable") return;
   try {
-    await deps.store.put({ item: { ...environmentScanLastKey(deps.orgId, deps.project, handle.name), entityType: "ENV_SCAN", orgId: deps.orgId, project: deps.project, urlHash: urlHashOf(handle.repository.url), commit, scan: JSON.parse(JSON.stringify(scan)) as never, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SCAN_LAST_GOOD_SECONDS } });
+    const installFiles = await installFileVersionsAt(handle, commit);
+    await deps.store.put({ item: {
+      ...environmentScanLastKey(deps.orgId, deps.project, handle.name), entityType: "ENV_SCAN", orgId: deps.orgId, project: deps.project, urlHash: urlHashOf(handle.repository.url), commit, scan: JSON.parse(JSON.stringify(scan)) as never,
+      ...(installFiles === undefined || installFiles.length === 0 ? {} : { installFiles: installFiles as never }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SCAN_LAST_GOOD_SECONDS,
+    } });
   } catch { /* only a missed fallback */ }
 }

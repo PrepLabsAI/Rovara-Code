@@ -18,17 +18,18 @@ import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.j
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { excusableProposedIds, isTestSuiteRun, verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
-import { DETECTED_INSTALL_WORDS, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
+import { DETECTED_INSTALL_WORDS, guardedInstallLine, installFilesDigest, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
 import { detectedInstallLine, type EnvironmentUse } from "../../packages/broker/src/core/environment/derive.js";
 import { lastGoodScanOf, scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { prepareLinesOf } from "../../packages/broker/src/core/prepare/outcome.js";
-import { flaggedOwnCheckIds } from "../../packages/broker/src/developer/plan-self-check.js";
+import { droppedCheckSentence, flaggedOwnCheckIds } from "../../packages/broker/src/developer/plan-self-check.js";
 import { passesBeforeAsItShouldNot } from "../../packages/broker/src/core/plan/process.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
 import { requirementsOf } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { judgeBuiltTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
 import { observedTestChanges } from "../../packages/broker/src/core/proof/test-change-check.js";
+import { changedFilesFromHostFiles, parseChangedFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import type { ChangedFileEntry } from "../../packages/broker/src/core/proof/verification-report.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import type { TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
@@ -81,7 +82,10 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     w.useHost(hostWithout(w.host, "baseBranchHead"));
     await w.h.flow.dispatchOnce({ maxMessages: 10 });
     const sent = await w.prepareJob(second.task.taskId, second.task.workspaceId);
-    expect((sent.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never))).toEqual(PNPM_LINES);
+    // The host cannot name the base commit, so nothing on the host confirms the last read: the install runs behind the checkout's own lockfile guard (the corepack line is harmless and runs as it is).
+    const guarded = (sent.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never));
+    expect(guarded[0]).toBe(PNPM_LINES[0]);
+    expect(guarded[1]).toMatch(/^\[ "\$\(git ls-files -s \| awk .* = "[a-f0-9]{64}" \] \|\| \{ echo "Rovara did not run this install: [^"]*" >&2; exit 1; \}; pnpm install --frozen-lockfile$/u);
     // The end of the preparation keeps what was installed on the task, and the pull request's Test setup line says it.
     await w.h.flow.recordResult({ workspaceId: second.task.workspaceId, operationId: sent.operation.id, fence: sent.workspace.fence, status: "SUCCEEDED", outcome: { kind: "prepared", setup: { setup: "ok", readinessSkipped: true } } });
     const task = (await readTask(w.h.deps, second.task.taskId))!;
@@ -89,6 +93,7 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const lines = prepareLinesOf(task);
     expect(lines.join("\n")).toContain("detected its install from the repository's files and ran: corepack enable || true; pnpm install --frozen-lockfile");
     expect(lines.join("\n")).toContain("last good read");
+    expect(lines.join("\n")).toContain("it runs only if the checkout's lockfiles and manifests are the same as at that read");
     expect(lines.join("\n")).not.toContain("nothing was installed there before this work started");
   });
 
@@ -123,9 +128,13 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const movedSameLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeBackAfterScans()) }, "payments", projectOf, pinsFor("demo"));
     expect(movedSameLock.detected?.[0]?.installed).toEqual(PNPM_LINES);
     expect(movedSameLock.detected?.[0]?.why).toContain("last good read");
-    // The base moved and the host cannot list the tree either: the lockfiles cannot be confirmed, so nothing is installed.
-    const unconfirmed = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    // The base moved and the host cannot list the tree or the files' content ids either: the lockfiles cannot be confirmed, so nothing is installed.
+    const blind = Object.assign(Object.create(treeDown) as FakeCodeHost, { setupFileVersions: async () => { throw new Error("tree unavailable"); } });
+    const unconfirmed = await withDetectedInstall({ ...base, codeHosts: registryOf(blind) }, "payments", projectOf, pinsFor("demo"));
     expect(unconfirmed.setup).toEqual([]);
+    // With the content ids (one tree read), the same move is confirmed without reading the lockfiles themselves.
+    const byIds = await withDetectedInstall({ ...base, codeHosts: registryOf(treeDown) }, "payments", projectOf, pinsFor("demo"));
+    expect(byIds.detected?.[0]?.installed).toEqual(PNPM_LINES);
     // A lockfile of ANOTHER package manager appeared (the install line would now be the wrong one): nothing is installed, though the lockfile the lines came from is unchanged.
     w.model.commit("main", { "yarn.lock": "a new lock" });
     const movedOtherLock = await withDetectedInstall({ ...base, codeHosts: registryOf(treeBackAfterScans()) }, "payments", projectOf, pinsFor("demo"));
@@ -334,6 +343,9 @@ describe("5. a requirement about the text of a file is proven by a passing check
     // A feature about comments is behaviour: no file named, or words that do not say comment, docstring or documentation line.
     expect(summaryOf(planOf("Users can add a comment to a post"))?.results[0]).toMatchObject({ result: "not_tested", reason: "its checks only read files; nothing ran the code" });
     expect(summaryOf(planOf("add() in app/calc.py returns the sum"))?.results[0]).toMatchObject({ result: "not_tested", reason: "its checks only read files; nothing ran the code" });
+    // A requirement that names a comment AND a file but says what the code does is behaviour: reading the file never proves it.
+    expect(summaryOf(planOf("Users can post a comment through app/calc.py"))?.results[0]).toMatchObject({ result: "not_tested" });
+    expect(summaryOf(planOf("app/calc.py returns 404 when a comment is missing"))?.results[0]).toMatchObject({ result: "not_tested" });
     // A requirement whose only check could not run is not proven for that reason (never "not tested"); the verdict reads it from the row.
     const couldNot = WorkflowSnapshotSchema.parse({ ...workflowOf(), verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: "2026-12-06T12:00:00.000Z", results: [{ checkId: "proposed-1", status: "FAILED", programNotFound: true }] } });
     expect(requirementsOf(proofParts(couldNot, { plan: planOf("add() in app/calc.py returns the sum"), planOnly: true }, files))).toEqual([expect.objectContaining({ result: "not_tested", checkCouldNotRun: true })]);
@@ -348,7 +360,7 @@ describe("6. tests added to the test file the plan lists are not 'existing tests
   const PLANNED = ["packages/core/src/index.js", "packages/core/test/core.test.js"];
 
   it("L2: a test added to the planned test file, with its import line widened (one line out, seven in), is not a change to an existing test", () => {
-    const edited = file("packages/core/test/core.test.js", { added: 7, removed: 1 });
+    const edited = file("packages/core/test/core.test.js", { added: 7, removed: 1, removedOnlyImports: true });
     expect(observedTestChanges([edited], [], true, PLANNED)).toEqual([]);
     expect(observedTestChanges([edited], [], true, ["core.test.js"])).toEqual([]);
     // The plan did not list the file: it is an update, as before.
@@ -365,17 +377,103 @@ describe("6. tests added to the test file the plan lists are not 'existing tests
     expect(observedTestChanges([file("packages/core/test/new-name.test.js", { added: 3, removed: 0, renamedFrom: "packages/core/test/core.test.js" })], [], true, PLANNED)).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
   });
 
+  it("a removed line that is not an import (an assertion, a helper's body) is an update of existing tests, however many lines are added; so is a file whose patch was not read", () => {
+    const parsedOf = (removedLine: string) => parseChangedFiles([
+      "## demo", "### diff", "diff --git a/packages/core/test/core.test.js b/packages/core/test/core.test.js", "--- a/packages/core/test/core.test.js", "+++ b/packages/core/test/core.test.js", "@@ -1,3 +1,9 @@",
+      removedLine, "+import { isNonEmptyString, trim } from \"../src/index.js\";", "+", "+it(\"trims\", () => {", "+  expect(trim(\" a \")).toBe(\"a\");", "+});", "+// more", "+// more",
+    ].join("\n")).files;
+    // The widened import: the only line out is an import, so the new test is a new test.
+    const widened = parsedOf("-import { isNonEmptyString } from \"../src/index.js\";");
+    expect(widened[0]).toMatchObject({ removed: 1, removedOnlyImports: true });
+    expect(observedTestChanges(widened, [], true, PLANNED)).toEqual([]);
+    // An assertion taken out of an existing test while a new test is added: an update, though seven lines came in for one out.
+    const weakened = parsedOf("-  expect(isNonEmptyString(\"\")).toBe(false);");
+    expect(weakened[0]?.removedOnlyImports).toBeUndefined();
+    expect(observedTestChanges(weakened, [], true, PLANNED)).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
+    // A host file whose patch was not given: the removed lines are not known to be imports.
+    const unread = changedFilesFromHostFiles("demo", [{ path: "packages/core/test/core.test.js", status: "modified", additions: 7, deletions: 1 }], true).files;
+    expect(observedTestChanges(unread, [], true, PLANNED)).toEqual([{ test: "packages/core/test/core.test.js", change: "update" }]);
+  });
+
   it("the build step reads the plan's files list: clear with the file listed, an extra builder turn without it (and a request with no approved plan lists nothing)", async () => {
     const deps = { companyId: TEST_COMPANY, log: () => undefined } as unknown as TaskFlowDeps;
     const task = { taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6" } as unknown as TaskRecord;
     const workflow = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId: task.taskId, ownerId: "a".repeat(64), now: "2026-12-06T12:00:00.000Z", definitionVersion: "1.1.0" }) });
     const factsOf = (plannedFiles: string[]): TestChangeFacts => ({
       plan: async () => ({ sha256: "a".repeat(64), plannedFiles }),
-      files: async () => ({ files: [file("packages/core/test/core.test.js", { added: 7, removed: 1 })], complete: true }),
+      files: async () => ({ files: [file("packages/core/test/core.test.js", { added: 7, removed: 1, removedOnlyImports: true })], complete: true }),
       pack: async () => undefined,
     });
     const digest = "c".repeat(64);
     expect((await judgeBuiltTestChanges(deps, task, workflow, digest, {}, factsOf(PLANNED)))?.step.step).toBe("clear");
     expect((await judgeBuiltTestChanges(deps, task, workflow, digest, {}, factsOf([])))?.step.step).toBe("builder_turn");
+  });
+});
+
+describe("Opus review: the unknown base commit is confirmed by the checkout itself, and a dropped check's note gives its true reason", () => {
+  const git = (cwd: string, ...args: string[]) => { const run = spawnSync("git", args, { cwd, encoding: "utf8" }); expect(run.status, run.stderr).toBe(0); return run.stdout.trim(); };
+  let dir: string | undefined;
+  afterEach(async () => { if (dir !== undefined) await rm(dir, { recursive: true, force: true }); dir = undefined; });
+
+  it("the guard runs the install only when the checkout's lockfiles and manifests are the ones the last good read recorded", async () => {
+    dir = await mkdtemp(join(tmpdir(), "rv-guard-"));
+    git(dir, "init", "-q");
+    await writeFile(join(dir, "package.json"), "{\"private\":true}\n");
+    await writeFile(join(dir, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+    await writeFile(join(dir, "README.md"), "readme\n");
+    git(dir, "add", ".");
+    // What the host's tree read gives: each install-deciding file with its git content id.
+    const recorded = ["package.json", "pnpm-lock.yaml"].map((path) => ({ path, id: git(dir!, "hash-object", path) }));
+    const run = (line: string) => spawnSync("bash", ["-c", line], { cwd: dir, encoding: "utf8" });
+    const ok = run(guardedInstallLine("echo installed", installFilesDigest(recorded)));
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout.trim()).toBe("installed");
+    // A file that does not decide the install changes nothing.
+    await writeFile(join(dir, "README.md"), "readme two\n");
+    git(dir, "add", ".");
+    expect(run(guardedInstallLine("echo installed", installFilesDigest(recorded))).status).toBe(0);
+    // The lockfile changed: nothing runs, and it says why.
+    await writeFile(join(dir, "pnpm-lock.yaml"), "lockfileVersion: 9\npackages: {}\n");
+    git(dir, "add", ".");
+    const changed = run(guardedInstallLine("echo installed", installFilesDigest(recorded)));
+    expect(changed.status).toBe(1);
+    expect(changed.stdout).toBe("");
+    expect(changed.stderr).toContain("Rovara did not run this install");
+    // A lockfile of another package manager appeared (same pnpm lockfile as recorded): nothing runs.
+    await writeFile(join(dir, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+    await writeFile(join(dir, "yarn.lock"), "# yarn\n");
+    git(dir, "add", ".");
+    expect(run(guardedInstallLine("echo installed", installFilesDigest(recorded))).status).toBe(1);
+    // A nested manifest counts too.
+    await rm(join(dir, "yarn.lock"));
+    git(dir, "add", "-A");
+    expect(run(guardedInstallLine("echo installed", installFilesDigest(recorded))).status).toBe(0);
+    await writeFile(join(dir, "pkg-a.json"), "{}\n");
+    await (await import("node:fs/promises")).mkdir(join(dir, "packages", "a"), { recursive: true });
+    await writeFile(join(dir, "packages", "a", "package.json"), "{}\n");
+    git(dir, "add", ".");
+    expect(run(guardedInstallLine("echo installed", installFilesDigest(recorded))).status).toBe(1);
+    expect(() => guardedInstallLine("echo x", "not-a-digest")).toThrow();
+  });
+
+  it("a last good read that recorded no lockfile list, with a host that cannot name the base commit, installs nothing and says why", async () => {
+    const w = await world();
+    // A host that cannot list content ids: the last good row is written without them.
+    const noIds = Object.assign(Object.create(w.host) as FakeCodeHost, { setupFileVersions: undefined });
+    const deps = { store: w.h.store, orgId: w.h.deps.companyId, project: "payments", now: () => Date.now() };
+    await scanRepositoryOf(deps, handleOf(noIds));
+    const last = await lastGoodScanOf(deps, handleOf(noIds));
+    expect(last?.installFiles).toBeUndefined();
+    const registry = createAdapterRegistry();
+    registry.register("code-host", "fake", hostWithout(noIds, "baseBranchHead"));
+    const used = await withDetectedInstall({ store: w.h.store, companyId: w.h.deps.companyId, codeHosts: registry }, "payments", { repositories: [{ ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" } }] }, pinsFor("demo"));
+    expect(used.setup).toEqual([]);
+    expect(used.detected).toEqual([{ repo: "demo", installed: [], why: DETECTED_INSTALL_WORDS.baseUnknown }]);
+  });
+
+  it("the note for a dropped check gives the true reason, never 'could not be made to work'", () => {
+    expect(droppedCheckSentence("README names it", false, "passes-before")).toBe("Rovara removed its own check \"README names it\": it passed on the unchanged code, so it can't show this change works.");
+    expect(droppedCheckSentence("Tests", true, "broken")).toBe("Rovara removed its own check \"Tests\": it could not run on the unchanged code. Part of the plan is now checked less than planned.");
+    expect(droppedCheckSentence("Tests", false, "lint")).not.toContain("could not be made to work");
   });
 });

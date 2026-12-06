@@ -22,7 +22,7 @@ export const EVIDENCE_RESULT_WORDS: Record<(typeof EVIDENCE_RESULTS)[number], st
   verified: "Verified",
   code_failed: "Code failed checks",
   partially_verified: "Partly verified",
-  blocked_by_environment: "Blocked by the environment",
+  blocked_by_environment: "Checks couldn't run",
 };
 /** The five levels, in words. Never better than the weakest required stage (the writer's rule; the renderer only prints the level it is given). */
 export const EVIDENCE_LEVEL_WORDS: Record<(typeof EVIDENCE_LEVELS)[number], string> = {

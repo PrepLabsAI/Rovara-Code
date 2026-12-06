@@ -2,7 +2,7 @@
 // that works (beta 2026-12-06: a critic's "no build check" removed the one real test check and the task then ran with nothing but a text match). So a blocking point about a proposed check becomes a plain note that keeps the
 // critic's words, and the check stays selected. A check is left out only when its own dry run says it is broken (the command could not run on the unchanged code, which the worker tells apart from an environment that cannot run
 // it: only built-in file checks, grep, test and awk are tried at all) or when lint flagged it (both are dropped where the plan is stored, `core/plan/process.ts`); `brokenIds` is the same dry-run fact read again here, and only a check in it
-// is left out and said so, with "could not be made to work" (the one place those words are true).
+// is left out and said so, in words that give that reason ("it could not run on the unchanged code").
 import { PLAN_CRITIC_REVISIONS_MAX, type PlanCritique, type WorkflowSnapshot } from "@agentx/contracts";
 import { droppedCheckSentence } from "../../developer/plan-self-check.js";
 
@@ -33,7 +33,7 @@ export function withoutFlaggedOwnChecks(workflow: WorkflowSnapshot, points: read
     // A working check is kept: the remark stays as a note (in the critic's own words) and the check runs.
     if (!brokenIds.has(check.id)) return { ...point, severity: "note" };
     dropped.add(check.id);
-    return { ...point, severity: "note", text: droppedCheckSentence(check.label, point.claimId !== undefined) };
+    return { ...point, severity: "note", text: droppedCheckSentence(check.label, point.claimId !== undefined, "broken") };
   });
   if (dropped.size === 0) return { points: next };
   const selected = workflow.checkPolicy?.selectedProposedIds ?? proposed.map((check) => check.id);

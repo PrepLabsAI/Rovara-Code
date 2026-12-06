@@ -5,11 +5,13 @@
 //
 // A code host that cannot answer is not a reason to install nothing (beta 2026-12-06: the host's quota was spent at that second, the scan said "unavailable" and the task ran with no install while a good scan of the same repository
 // was in the store). So: the scan is asked once more, with the minute's guard row skipped; if the host still cannot answer, the repository's LAST GOOD scan stands in for it when it was made at the base commit the host shows now,
-// or when the lockfile it came from has not changed since (read at both commits), or when the host cannot even name the base commit (said plainly, the install is best effort and a stale line fails visibly). Otherwise nothing
-// is installed and the row says why. Every outcome is kept as a `DetectedInstallRow` that the pull request's "Test setup" line prints: what was installed, or why nothing was.
+// or when every lockfile and manifest (the set, and each one's content) is the same at both commits. When the host cannot even name the base commit, nothing on the host can confirm it, so the checkout confirms it: each install
+// line runs behind a guard that compares the checkout's own lockfiles and manifests (paths and git content ids, `git ls-files -s`) with those the last good read recorded, and runs nothing, failing visibly with its reason, when
+// they differ. A last good read that recorded no such list installs nothing. Otherwise nothing is installed and the row says why. Every outcome is kept as a `DetectedInstallRow` that the pull request's "Test setup" line prints: what was installed, or why nothing was.
 import { parseCommandLine, type ProjectCommand, type RegistryView, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
-import { lastGoodScanOf, scanRepositoryOf, type ScanDeps, type ScanRepositoryHandle } from "./scan.js";
+import { createHash } from "node:crypto";
+import { INSTALL_DECIDING_NAMES, installFileVersionsAt, lastGoodScanOf, sameInstallFiles, scanRepositoryOf, type InstallFileVersion, type ScanDeps, type ScanRepositoryHandle } from "./scan.js";
 import { ENVIRONMENT_STEP_SECONDS, environmentRepositoriesOf } from "./store.js";
 import type { DetectedInstallRow, EnvironmentUse } from "./derive.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
@@ -35,12 +37,33 @@ export function stepsOfInstallLines(lines: readonly string[], cwd: string): Proj
   return installPlanOf(lines, cwd).steps;
 }
 
-/** The steps and, one for one, the lines they run (what the pull request says was installed). */
-function installPlanOf(lines: readonly string[], cwd: string): { steps: ProjectCommand[]; run: string[] } {
+/** The awk pattern of the install-deciding file names (fixed words, never repository text). */
+const DECIDING_NAME_PATTERN = `^(${[...INSTALL_DECIDING_NAMES].map((name) => name.replaceAll(".", "\\.")).join("|")})$`;
+/** What the checkout guard says when the checkout's lockfiles differ from the last good read (fixed words: no quote, no shell character). */
+const GUARD_SKIPPED_WORDS = "Rovara did not run this install: the lockfiles or manifests in this checkout are not the same as at its last good read of the repository";
+
+/** The sha256 of the install-deciding files as `git ls-files -s` lists them in a checkout: one `<content id> <path>` line each, sorted byte by byte. */
+export function installFilesDigest(files: readonly InstallFileVersion[]): string {
+  const lines = files.map((file) => `${file.id} ${file.path}\n`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return createHash("sha256").update(lines.join("")).digest("hex");
+}
+
+/**
+ * An install line that runs only when the checkout's install-deciding files (every lockfile and manifest git tracks, paths and content ids) hash to `digest`, the last good read's; otherwise it runs nothing and fails with
+ * plain words. No repository text is in the line: the digest is hex, the names and words are fixed.
+ */
+export function guardedInstallLine(line: string, digest: string): string {
+  if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("the digest is not a sha256");
+  const listed = `git ls-files -s | awk '{ split($0, part, "\\t"); name = part[2]; sub(/.*\\//, "", name); if (name ~ /${DECIDING_NAME_PATTERN}/) print $2 " " part[2] }' | LC_ALL=C sort | sha256sum | cut -c1-64`;
+  return `[ "$(${listed})" = "${digest}" ] || { echo "${GUARD_SKIPPED_WORDS}" >&2; exit 1; }; ${line}`;
+}
+
+/** The steps and, one for one, the lines they run (what the pull request says was installed). With `guard`, each install line runs behind the checkout guard (the line shown is the install line itself). */
+function installPlanOf(lines: readonly string[], cwd: string, guard?: string): { steps: ProjectCommand[]; run: string[] } {
   const steps: ProjectCommand[] = [];
   const run: string[] = [];
   for (const line of lines) {
-    try { steps.push(parseCommandLine(line, cwd, ENVIRONMENT_STEP_SECONDS)); run.push(line); } catch { /* a line that does not read is not run */ }
+    try { steps.push(parseCommandLine(guard === undefined ? line : guardedInstallLine(line, guard), cwd, ENVIRONMENT_STEP_SECONDS)); run.push(line); } catch { /* a line that does not read is not run */ }
   }
   if (steps.length === 0) return { steps: [], run: [] };
   return lines.some((line) => NEEDS_COREPACK.test(line)) ? { steps: [parseCommandLine(ENABLE_PACKAGE_MANAGER_LINE, cwd, 120), ...steps], run: [ENABLE_PACKAGE_MANAGER_LINE, ...run] } : { steps, run };
@@ -51,10 +74,11 @@ export const DETECTED_INSTALL_WORDS = {
   nothingToInstall: "the repository has no install file Rovara knows (a lockfile or a package manifest)",
   unreadable: "Rovara could not read the repository just now, and had no earlier read of it to use",
   baseMoved: "Rovara could not read the repository just now, and its lockfile could not be confirmed unchanged since the last read",
+  baseUnknown: "Rovara could not read the repository just now or name its base commit, and its last read did not record the lockfiles needed to confirm it in the checkout",
   noHost: "the repository's code host is not connected",
   partial: "Rovara could only read part of the repository",
   lastRead: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}) of the same lockfile`,
-  lastReadUnconfirmed: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}); the base commit could not be confirmed`,
+  lastReadCheckout: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}); it runs only if the checkout's lockfiles and manifests are the same as at that read`,
 } as const;
 
 type InstallLine = ScanRepo["install"][number];
@@ -62,12 +86,6 @@ type InstallLine = ScanRepo["install"][number];
 /** The files the install lines came from (the lockfile or manifest each was read from), each once. */
 const sourceFilesOf = (install: readonly InstallLine[]): string[] => [...new Set(install.flatMap((line) => { const file = (line.source as { file?: unknown } | undefined)?.file; return typeof file === "string" && file !== "" ? [file] : []; }))];
 
-/** The files whose presence or content decides which install line a repository gets (a lockfile or manifest of any ecosystem the scanner reads): a new, removed or changed one means the install lines may differ. */
-const INSTALL_DECIDING_NAMES: ReadonlySet<string> = new Set([
-  "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb",
-  "pyproject.toml", "poetry.lock", "uv.lock", "requirements.txt", "requirements-dev.txt", "Pipfile", "Pipfile.lock",
-  "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "build.gradle", "build.gradle.kts",
-]);
 /** The most files one fallback may read at two commits: a longer list is "not confirmed" (the call count of a host that is already failing stays small). */
 const LOCKFILE_COMPARE_MAX = 8;
 
@@ -83,7 +101,12 @@ async function installFilesAt(handle: ScanRepositoryHandle, revision: string): P
  * Whether the install lines of the last good scan still hold at the base now: every file they came from reads the same at the commit it was made at and at the base now, AND the set of install-deciding files (lockfiles and
  * manifests) is the same at both commits, so a lockfile added or removed since (a package manager switched) is not missed. Any read that fails, a list that was cut, or any difference is "not confirmed".
  */
-async function lockfilesUnchanged(handle: ScanRepositoryHandle, last: { scan: ScanRepo; commit: string }, head: string): Promise<boolean> {
+async function lockfilesUnchanged(handle: ScanRepositoryHandle, last: { scan: ScanRepo; commit: string; installFiles?: InstallFileVersion[] }, head: string): Promise<boolean> {
+  // The last good read recorded every lockfile and manifest with its content id: one tree read at the base now confirms them all, whatever their size.
+  if (last.installFiles !== undefined && handle.host.setupFileVersions !== undefined) {
+    const now = await installFileVersionsAt(handle, head);
+    return now !== undefined && sameInstallFiles(last.installFiles, now);
+  }
   const files = sourceFilesOf(last.scan.install);
   if (files.length === 0 || files.length > LOCKFILE_COMPARE_MAX) return false;
   try {
@@ -113,7 +136,7 @@ async function baseHeadOf(handle: ScanRepositoryHandle): Promise<string | undefi
  * The scan whose install lines a task with no saved setup runs, and the words about where it came from. A live scan stands. When the host cannot answer (`unavailable`): ask once more, skipping the guard row; if it still
  * cannot, the repository's last good scan stands in under the rules at the top of this file. Never throws.
  */
-export async function installScanOf(deps: ScanDeps, handle: ScanRepositoryHandle): Promise<{ scan: ScanRepo; why?: string }> {
+export async function installScanOf(deps: ScanDeps, handle: ScanRepositoryHandle): Promise<{ scan: ScanRepo; why?: string; guard?: string }> {
   let scan = await scanRepositoryOf(deps, handle);
   if (scan.state === "unavailable") {
     deps.log?.({ event: "detected_install.scan_unavailable_retry", repository: handle.name });
@@ -127,8 +150,13 @@ export async function installScanOf(deps: ScanDeps, handle: ScanRepositoryHandle
   }
   const head = await baseHeadOf(handle);
   if (head === undefined) {
-    deps.log?.({ event: "detected_install.used_last_good", repository: handle.name, commit: last.commit, baseConfirmed: false });
-    return { scan: last.scan, why: DETECTED_INSTALL_WORDS.lastReadUnconfirmed(last.commit) };
+    // Nothing on the host can confirm the last read: the checkout does, before each install line runs. A last read that recorded no lockfile list installs nothing.
+    if (last.installFiles === undefined) {
+      deps.log?.({ event: "detected_install.unavailable", repository: handle.name, lastGood: true, baseKnown: false });
+      return { scan, why: DETECTED_INSTALL_WORDS.baseUnknown };
+    }
+    deps.log?.({ event: "detected_install.used_last_good", repository: handle.name, commit: last.commit, baseConfirmed: false, checkoutGuard: true });
+    return { scan: last.scan, why: DETECTED_INSTALL_WORDS.lastReadCheckout(last.commit), guard: installFilesDigest(last.installFiles) };
   }
   if (head === last.commit || await lockfilesUnchanged(handle, last, head)) {
     deps.log?.({ event: "detected_install.used_last_good", repository: handle.name, commit: last.commit, baseConfirmed: true, sameCommit: head === last.commit });
@@ -163,7 +191,7 @@ export async function withDetectedInstall(deps: DetectedInstallDeps, project: st
         host: codeHostForRecord(deps.codeHosts, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
       };
       const found = await installScanOf({ store: deps.store, orgId: deps.companyId, project, now: () => (deps.now?.() ?? new Date()).getTime(), log: deps.log }, handle);
-      const plan = installPlanOf(found.scan.install.map((line) => line.text), paths.get(repository.name) ?? `repo/${repository.name}`);
+      const plan = installPlanOf(found.scan.install.map((line) => line.text), paths.get(repository.name) ?? `repo/${repository.name}`, found.guard);
       added.push(...plan.steps);
       detected.push(rowOf(repository.name, plan.run, found.why, found.scan));
     } catch {

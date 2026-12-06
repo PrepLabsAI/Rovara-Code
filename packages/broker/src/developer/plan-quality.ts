@@ -431,6 +431,8 @@ function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: st
 
 /** A requirement about the TEXT of a file, not its behaviour: it names a comment, a docstring or a line of documentation. */
 const TEXT_REQUIREMENT_WORDS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?)\b/iu;
+/** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
+const BEHAVIOUR_WORDS = /\b(?:users?|customers?|visitors?|can|cannot|returns?|responds?|calls?|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?)\b/iu;
 /** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
 const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7})(?=$|[\s'"`),:;]|\.(?:\s|$))/gu;
 
@@ -440,7 +442,9 @@ const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7}
  * ("users can add a comment") still needs a run.
  */
 export function textRequirementFiles(text: string): string[] {
-  if (!TEXT_REQUIREMENT_WORDS.test(text)) return [];
+  // The words outside any quoted text decide: a requirement that also says what the code DOES (a user, a return value, a request, a "when") is behaviour, whatever file it names, and needs a run.
+  const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
+  if (!TEXT_REQUIREMENT_WORDS.test(outsideQuotes) || BEHAVIOUR_WORDS.test(outsideQuotes)) return [];
   return [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file)))];
 }
 

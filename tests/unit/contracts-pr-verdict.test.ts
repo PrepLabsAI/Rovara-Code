@@ -123,7 +123,7 @@ describe("rule V1: the result is never better than its worst row", () => {
     expect(v.result).toBe(VERDICT_RESULT_WORDS.checks_passed);
     expect(v.heading).not.toContain("Verified");
     expect(verdict({ testing: undefined, checks: [pass("a"), { label: "b", status: "failed" }] }).result).toBe("Checks failed");
-    expect(verdict({ testing: undefined, checks: [{ label: "b", status: "blocked", reason: "timed_out" }] }).result).toBe("Checks could not run");
+    expect(verdict({ testing: undefined, checks: [{ label: "b", status: "blocked", reason: "timed_out" }] }).result).toBe("Checks couldn't run");
     expect(verdict({ testing: undefined, checks: [pass("a"), { label: "b", status: "not_run", reason: "check_not_run" }] }).result).toBe("Some checks did not run");
     expect(verdict({ testing: undefined, checks: [] }).result).toBe("No checks recorded");
   });

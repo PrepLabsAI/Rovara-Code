@@ -152,7 +152,7 @@ export interface PrVerdictItem {
 export const VERDICT_RESULT_WORDS = {
   // G1204-100: the description is written once, when the pull request opens, and the "Rovara" Check is still running then (it waits for the project's CI and any full suite). So the heading says whose checks passed
   // (Rovara's own, in its sandbox), never a bare "Checks passed" that a reader takes for the whole gate. The Check says the gate's own state in its own title and text (rovara-check.ts).
-  checks_passed: "Rovara's checks passed", checks_not_tested: TEST_RESULT_WORDS.allSkipped, checks_failed: "Checks failed", checks_could_not_run: "Checks could not run", checks_incomplete: "Some checks did not run", no_checks: "No checks recorded", review_only: "Not verified: no tests ran",
+  checks_passed: "Rovara's checks passed", checks_not_tested: TEST_RESULT_WORDS.allSkipped, checks_failed: "Checks failed", checks_could_not_run: "Checks couldn't run", checks_incomplete: "Some checks did not run", no_checks: "No checks recorded", review_only: "Not verified: no tests ran",
 } as const;
 export type VerdictResultKind = TestingResult | keyof typeof VERDICT_RESULT_WORDS;
 

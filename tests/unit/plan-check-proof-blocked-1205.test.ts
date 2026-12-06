@@ -77,11 +77,12 @@ describe("B2: Rovara drops its own flagged check before asking for approval, and
     expect(kept.selectedProposedIds).toBeUndefined();
     expect(kept.points[0]).toMatchObject({ severity: "note", text: points[0]!.text });
     expect(kept.points[0]!.text).not.toContain("could not be made to work");
-    // A check whose own dry run was broken is left out, and only then do the words say it could not be made to work.
+    // A check whose own dry run was broken is left out, and the words say that true reason.
     const out = withoutFlaggedOwnChecks(workflow, points, new Set(["proposed-1"]));
     expect(out.selectedProposedIds).toEqual(["proposed-2"]);
     expect(out.points[0]).toMatchObject({ severity: "note" });
     expect(out.points[0]!.text).toContain("Rovara removed its own check");
+    expect(out.points[0]!.text).toContain("it could not run on the unchanged code");
     expect(out.points[0]!.text).not.toMatch(/awk|regex|backtick/u);
     // A point that names no check stays blocking; before the last check nothing is changed.
     expect(out.points[1]).toMatchObject({ severity: "blocking" });

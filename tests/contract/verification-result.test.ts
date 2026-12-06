@@ -11,7 +11,7 @@ const view = (over: Record<string, unknown> = {}) => ({ schemaVersion: 1, result
 describe("testing result words", () => {
   it("has exactly the four results in their fixed words", () => {
     expect(TESTING_RESULTS).toEqual(["verified", "code_failed", "partially_verified", "blocked_by_environment"]);
-    expect(Object.values(TESTING_RESULT_LABELS)).toEqual(["Verified", "Code failed", "Partially verified", "Blocked by environment"]);
+    expect(Object.values(TESTING_RESULT_LABELS)).toEqual(["Verified", "Code failed", "Partially verified", "Checks couldn't run"]);
   });
 
   it("gives every reason one sentence, and the three kinds of reason do not overlap", () => {
