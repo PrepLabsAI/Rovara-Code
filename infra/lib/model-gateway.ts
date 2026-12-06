@@ -87,8 +87,8 @@ export const MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY = "rovaraModelGatewayRovaraAi";
 export const MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY = "rovaraModelGatewayRovaraAiExempt";
 /**
  * `-c rovaraModelGatewayRovaraAiDisabled=<model>,...`: models Rovara's AI lists but does not offer a company's agents yet
- * (GATEWAY_AGENT_MODELS_DISABLED; "" holds none back). Absent: the gateway's default (Sonnet 5.5, Opus 5.5 and Fable 5.2 until the
- * account's one-time Marketplace enable), and the template is exactly as without it.
+ * (GATEWAY_AGENT_MODELS_DISABLED; "" holds none back). Absent: none held back (the gateway has no typed default list; the release context
+ * names production's hold, scripts/model-gateway-release/context.ts), and the template is exactly as without it.
  */
 export const MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY = "rovaraModelGatewayRovaraAiDisabled";
 /**

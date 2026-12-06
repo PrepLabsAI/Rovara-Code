@@ -5,8 +5,8 @@
 //   POST /v1/service/companies/<company>/test-model   body { provider: "openai"|"anthropic"|"openrouter", model, confirm?: true, costMicros?: <the previewed cost> }
 //
 //   no confirm       answers `preview` with the most the call can cost (the model's exact listed price on the probe's token bounds). Nothing is sent, nothing is spent, no key is opened.
-//   confirm: true    needs `costMicros` equal to the preview recomputed now (a price that moved since the preview is refused with the new cost, never charged), then audits the request FIRST (a row that cannot be
-//                    written means no call), sends the one request with the company's key, audits the result with what it cost, and answers `done` with whether the tool call worked and its cost.
+//   confirm: true    needs `costMicros` equal to the preview recomputed now (a price that moved since the preview is refused with the new cost, never charged), then spends the signed call's one use (its `jti`:
+//                    a confirm cannot be replayed within the token's seconds, on this task or another), audits the request FIRST (a row that cannot be written means no call), sends the one request with the company's key, audits the result with what it cost, and answers `done` with whether the tool call worked and its cost.
 //
 // The audit row holds the company, the provider, the model, the confirmed cost and the result word. Never a key, a prompt or any provider text. A model with no exact price is refused (no cost can be shown).
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -53,6 +53,8 @@ export interface TestModelOptions {
   http: JsonFetch;
   /** Writes one audit row; throws when it could not be written (the call is then not made). */
   audit(row: TestModelAudit): Promise<void>;
+  /** Spends a confirmed call's one use by its token id (an atomic, durable write): true the first time, false for a replay; throws when it could not be written (the call is then not made). */
+  consume(jti: string): Promise<boolean>;
   now?: () => number;
 }
 
@@ -61,26 +63,26 @@ const refused = { status: 401, body: { error: { type: "unauthorized", message: "
 const bad = (code: string, status = 400) => ({ status, body: { state: "refused", reason: code } });
 const usd = (micros: number): number => micros / 1_000_000;
 
-export async function answerTestModel(options: TestModelOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>>; body: Buffer | undefined }): Promise<{ status: number; body: unknown }> {
-  const target = TEST_MODEL_PATH.exec(request.url);
-  if (target === null) return { status: 404, body: { error: { type: "not_found" } } };
-  if (request.method !== "POST") return { status: 405, body: { error: { type: "not_found" } } };
-  const auth = request.headers.authorization;
-  if (typeof auth !== "string" || !auth.startsWith("Bearer ") || request.headers["x-api-key"] !== undefined) return refused;
-  let claims: Claims | undefined;
-  try { claims = await options.verify(auth.slice(7)); } catch { return refused; }
-  if (claims === undefined || claims.cid !== target[1]) return refused;
-  if (request.body === undefined) return bad("too_large", 413);
+type Reply = { status: number; body: unknown };
+interface Asked { provider: Provider; model: string; confirm: boolean; costMicros: number | undefined }
+/** The request's body as the one thing it may be (a provider, a model, and optionally `confirm` and the previewed cost), or the fixed refusal. */
+function askedOf(body: Buffer): Asked | Reply {
   let input: Record<string, unknown> | undefined;
-  try { input = record(JSON.parse(request.body.toString("utf8"))); } catch { input = undefined; }
-  const keys = input === undefined ? [] : Object.keys(input);
-  if (input === undefined || keys.some((k) => k !== "provider" && k !== "model" && k !== "confirm" && k !== "costMicros")) return bad("bad_request");
+  try { input = record(JSON.parse(body.toString("utf8"))); } catch { input = undefined; }
+  if (input === undefined || Object.keys(input).some((k) => k !== "provider" && k !== "model" && k !== "confirm" && k !== "costMicros")) return bad("bad_request");
   const provider = PROVIDERS.find((p) => p === input.provider);
   const model = typeof input.model === "string" && MODEL.test(input.model) ? input.model : undefined;
   if (provider === undefined || model === undefined) return bad("bad_request");
   if (input.confirm !== undefined && typeof input.confirm !== "boolean") return bad("bad_request");
   if (input.costMicros !== undefined && !whole(input.costMicros)) return bad("bad_request");
+  return { provider, model, confirm: input.confirm === true, costMicros: input.costMicros as number | undefined };
+}
+const isReply = (value: Asked | Reply | Quote): value is Reply => Object.hasOwn(value, "status");
+interface Quote { cost: number; inMicros: number; outMicros: number; built: NonNullable<ReturnType<typeof probeRequest>> }
 
+/** What the call would cost at most, from the model's exact listed price, and the request it would send; or the fixed refusal (no key connected, no exact price, not offered, not testable, too dear). */
+async function quoteOf(options: TestModelOptions, claims: Claims, asked: Asked): Promise<Quote | Reply> {
+  const { provider, model } = asked;
   // The company's own key must be connected for this provider (read as existence only: no key is opened for a preview).
   try { if (!await options.keys.connected(claims.iss, claims.cid, provider)) return bad("no_key", 409); } catch { return bad("unavailable", 503); }
   const found = record(await Promise.resolve(options.prices.priceFor(provider, model)).catch(() => undefined));
@@ -93,32 +95,58 @@ export async function answerTestModel(options: TestModelOptions, request: { meth
   if (built === undefined) return bad("not_testable", 422);
   const cost = probeWorstCaseMicros({ inputMicrosPerMTok: inMicros, outputMicrosPerMTok: outMicros });
   if (cost > TEST_MODEL_MAX_COST_MICROS) return { status: 422, body: { state: "refused", reason: "too_dear", maxCostMicros: cost, maxCostUsd: usd(cost) } };
+  return { cost, inMicros, outMicros, built };
+}
 
-  if (input.confirm !== true) {
-    return { status: 200, body: { state: "preview", provider, model, maxCostMicros: cost, maxCostUsd: usd(cost), needsConfirm: true,
-      note: "One small request on your own key. You pay your provider at most this much; nothing is sent until you confirm." } };
-  }
-  // A confirm names the cost it was shown; a price that moved since (or a confirm that skipped the preview) is refused, never charged.
-  if (input.costMicros !== cost) return { status: 409, body: { state: "price_changed", maxCostMicros: cost, maxCostUsd: usd(cost) } };
-
-  const row = { companyId: claims.cid, provider, model, costMicros: cost } as const;
-  try { await options.audit({ step: "requested", ...row }); } catch { return bad("unavailable", 503); }
-  let outcome: string; let spent = 0;
+/** The one request on the company's own key, and what it cost: a refused key is marked refused (and costs nothing); a failure to answer costs nothing. */
+async function callOnCompanyKey(options: TestModelOptions, claims: Claims, asked: Asked, quote: Quote): Promise<{ outcome: string; spent: number }> {
+  const { provider } = asked;
   try {
     const key = async (): Promise<string> => { const k = await options.keys.keyFor(claims.iss, claims.cid, provider); if (k === undefined) throw new Error("no key"); return k; };
     const ports = { http: options.http, key };
-    const answer = provider === "anthropic" ? await anthropicMessages(ports)(built.body)
-      : provider === "openrouter" ? await openRouterChat(ports)(built.body)
-        : await openAiChat(ports)(built.body, built.path);
-    if (answer.status === 401 || answer.status === 403) { try { await options.keys.refused?.(claims.iss, claims.cid, provider); } catch { /* a warning never changes a call */ } outcome = "key_refused"; }
-    else {
-      const read = classifyProbe(built.kind, answer);
-      outcome = read.passed ? "passed" : read.retry === true ? "provider_busy" : read.reason ?? "failed";
-      spent = read.retry === true && answer.status !== 200 ? 0 : probeCostMicros(read, { inputMicrosPerMTok: inMicros, outputMicrosPerMTok: outMicros });
-    }
-  } catch { outcome = "no_answer"; spent = 0; }
+    const answer = provider === "anthropic" ? await anthropicMessages(ports)(quote.built.body)
+      : provider === "openrouter" ? await openRouterChat(ports)(quote.built.body)
+        : await openAiChat(ports)(quote.built.body, quote.built.path);
+    if (answer.status === 401 || answer.status === 403) { try { await options.keys.refused?.(claims.iss, claims.cid, provider); } catch { /* a warning never changes a call */ } return { outcome: "key_refused", spent: 0 }; }
+    const read = classifyProbe(quote.built.kind, answer);
+    const outcome = read.passed ? "passed" : read.retry === true ? "provider_busy" : read.reason ?? "failed";
+    const prices = { inputMicrosPerMTok: quote.inMicros, outputMicrosPerMTok: quote.outMicros };
+    return { outcome, spent: read.retry === true && answer.status !== 200 ? 0 : probeCostMicros(read, prices) };
+  } catch { return { outcome: "no_answer", spent: 0 }; }
+}
+
+/** A confirmed test: the cost it names must be the cost now; the signed call's one use is spent; the request is audited BEFORE the call and the result after. */
+async function confirmed(options: TestModelOptions, claims: Claims, asked: Asked, quote: Quote): Promise<Reply> {
+  // A confirm names the cost it was shown; a price that moved since (or a confirm that skipped the preview) is refused, never charged.
+  if (asked.costMicros !== quote.cost) return { status: 409, body: { state: "price_changed", maxCostMicros: quote.cost, maxCostUsd: usd(quote.cost) } };
+  // One use per signed call: a captured confirm cannot be sent again (each send would spend the company's key again). Failing to record the use is a refusal, never a call.
+  try { if (!await options.consume(claims.jti)) return bad("already_used", 409); } catch { return bad("unavailable", 503); }
+  const row = { companyId: claims.cid, provider: asked.provider, model: asked.model, costMicros: quote.cost } as const;
+  try { await options.audit({ step: "requested", ...row }); } catch { return bad("unavailable", 503); }
+  const { outcome, spent } = await callOnCompanyKey(options, claims, asked, quote);
   try { await options.audit({ step: "result", ...row, costMicros: spent, outcome }); } catch { /* the request row stands; a lost result row never changes the answer */ }
-  return { status: 200, body: { state: "done", provider, model, passed: outcome === "passed", result: outcome, costMicros: spent, costUsd: usd(spent) } };
+  return { status: 200, body: { state: "done", provider: asked.provider, model: asked.model, passed: outcome === "passed", result: outcome, costMicros: spent, costUsd: usd(spent) } };
+}
+
+export async function answerTestModel(options: TestModelOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>>; body: Buffer | undefined }): Promise<Reply> {
+  const target = TEST_MODEL_PATH.exec(request.url);
+  if (target === null) return { status: 404, body: { error: { type: "not_found" } } };
+  if (request.method !== "POST") return { status: 405, body: { error: { type: "not_found" } } };
+  const auth = request.headers.authorization;
+  if (typeof auth !== "string" || !auth.startsWith("Bearer ") || request.headers["x-api-key"] !== undefined) return refused;
+  let claims: Claims | undefined;
+  try { claims = await options.verify(auth.slice(7)); } catch { return refused; }
+  if (claims === undefined || claims.cid !== target[1]) return refused;
+  if (request.body === undefined) return bad("too_large", 413);
+  const asked = askedOf(request.body);
+  if (isReply(asked)) return asked;
+  const quote = await quoteOf(options, claims, asked);
+  if (isReply(quote)) return quote;
+  if (!asked.confirm) {
+    return { status: 200, body: { state: "preview", provider: asked.provider, model: asked.model, maxCostMicros: quote.cost, maxCostUsd: usd(quote.cost), needsConfirm: true,
+      note: "One small request on your own key. You pay your provider at most this much; nothing is sent until you confirm." } };
+  }
+  return confirmed(options, claims, asked, quote);
 }
 
 export function createTestModelHandler(options: TestModelOptions): (req: IncomingMessage, res: ServerResponse) => Promise<void> {

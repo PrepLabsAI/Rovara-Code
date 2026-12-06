@@ -9,6 +9,7 @@
 //   CATALOG#RETIRE#<SOURCE>#<name>       an operator's dated retirement from the vendor's own page (the day, the vendor's replacement, the page), for a provider whose list gives no date; written with its audit row
 //   CATALOG#USED#<source>#<name>         the day a company's agent call last used the model (OpenRouter only: one of the two ways a model joins its catalog); one tiny item a model, rewritten at most daily
 //   CATALOG#TEST#...                     one audit row per company's "Test this model" (the confirmed cost, the model, the company; never a key or any text)
+//   CATALOG#TESTUSED#<jti>               the one use of a confirmed test's signed call (a replay finds it and is refused)
 //
 // The serving process reads the catalogs and the overlay (GetItem and Query on the table, which it already holds). The price job writes the catalogs, the spend and the request stamps. An
 // operator writes the overlay, the audit and the requests with their own credentials (docs: the operator's runbook in model-catalog-operator.ts).
@@ -223,5 +224,10 @@ export class DynamoModelTestAudit {
   async record(row: { step: "requested" | "result"; companyId: string; provider: string; model: string; costMicros: number; outcome?: string }): Promise<void> {
     const at = this.now();
     await this.db.put(this.table, { pk: PRICES_PARTITION, sk: `CATALOG#TEST#${at12(at)}#${randomUUID()}`, step: row.step, companyId: row.companyId, provider: row.provider, model: row.model, costMicros: row.costMicros, ...(row.outcome === undefined ? {} : { outcome: row.outcome }), at });
+  }
+  /** Spends a signed call's one use: true the first time its token id is seen (a conditional write, so another serving task sees it too), false for a replay. Throws when the write cannot be made. */
+  async consume(jti: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9-]{1,64}$/u.test(jti)) return false;
+    return this.db.put(this.table, { pk: PRICES_PARTITION, sk: `CATALOG#TESTUSED#${jti}`, at: this.now() }, (e) => `attribute_not_exists(${e.name("pk")})`);
   }
 }

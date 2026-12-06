@@ -21,13 +21,13 @@ const claims = { iss: "install", cid: CID, aud: "rovara-model-gateway-test-model
 
 interface Seen { url: string; auth: string; body: string }
 function rig(over: Partial<TestModelOptions> & { answer?: { status: number; json: unknown }; price?: unknown; connected?: boolean } = {}) {
-  const seen: Seen[] = []; const audits: TestModelAudit[] = []; const refused: string[] = []; const keyReads: string[] = [];
+  const seen: Seen[] = []; const used = new Set<string>(); const audits: TestModelAudit[] = []; const refused: string[] = []; const keyReads: string[] = [];
   const options: TestModelOptions = {
     verify: async (t) => (t === "good" ? claims as never : undefined),
     keys: { connected: async () => over.connected ?? true, keyFor: async (_i, _c, provider) => { keyReads.push(provider); return COMPANY_KEY; }, refused: async (_i, _c, provider) => { refused.push(provider); } },
     prices: { priceFor: () => (Object.hasOwn(over, "price") ? over.price : priceRow) },
     http: async (r) => { seen.push({ url: r.url, auth: (r.headers as Record<string, string>).authorization ?? (r.headers as Record<string, string>)["x-api-key"] ?? "", body: r.body?.toString() ?? "" }); return over.answer ?? { status: 200, json: r.url.endsWith("/v1/responses") ? responsesOk : chatOk }; },
-    audit: async (row) => { audits.push(row); }, now: () => T, ...over,
+    audit: async (row) => { audits.push(row); }, consume: async (jti) => { if (used.has(jti)) return false; used.add(jti); return true; }, now: () => T, ...over,
   };
   const call = (body: unknown, extra: { token?: string; cid?: string; method?: string; raw?: string } = {}) => answerTestModel(options, {
     method: extra.method ?? "POST", url: `/v1/service/companies/${extra.cid ?? CID}/test-model`,
@@ -97,6 +97,32 @@ describe("a confirmed test makes one call on the company's own key, audited befo
     expect(kept.audits[1]).toMatchObject({ step: "result", outcome: "passed", companyId: CID });
     expect(JSON.stringify(kept.audits)).not.toContain(COMPANY_KEY);
     expect(JSON.stringify(kept.audits)).not.toMatch(/probe_ok|prompt|tool/u);
+  });
+  it("a confirm cannot be replayed: the signed call's one use is spent first, so the same confirm sent again is refused and nothing more is spent", async () => {
+    const r = rig();
+    expect((await r.call({ ...ask, confirm: true, costMicros: COST })).body).toMatchObject({ state: "done", passed: true });
+    const again = await r.call({ ...ask, confirm: true, costMicros: COST });
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ state: "refused", reason: "already_used" });
+    expect(r.seen).toHaveLength(1); expect(r.keyReads).toEqual(["openai"]); expect(r.audits.map((a) => a.step)).toEqual(["requested", "result"]);
+    // A preview spends nothing of it: the same signed call may preview and then confirm once.
+    const p = rig();
+    await p.call(ask); await p.call(ask);
+    expect((await p.call({ ...ask, confirm: true, costMicros: COST })).body).toMatchObject({ state: "done" });
+  });
+  it("a use that cannot be recorded means no call at all, and nothing is audited or opened", async () => {
+    const r = rig({ consume: async () => { throw new Error("table down"); } });
+    const answer = await r.call({ ...ask, confirm: true, costMicros: COST });
+    expect(answer.status).toBe(503);
+    expect(r.seen).toEqual([]); expect(r.keyReads).toEqual([]); expect(r.audits).toEqual([]);
+  });
+  it("a token for another company, an unsigned call, or a token of another kind is refused before anything else (no preview, no key, no audit)", async () => {
+    const r = rig();
+    for (const extra of [{ cid: OTHER }, { token: "none" }, { token: "bad" }]) {
+      const answer = await r.call({ ...ask, confirm: true, costMicros: COST }, extra);
+      expect(answer.status, JSON.stringify(extra)).toBe(401);
+    }
+    expect(r.seen).toEqual([]); expect(r.keyReads).toEqual([]); expect(r.audits).toEqual([]);
   });
   it("a request audit that cannot be written means no call at all", async () => {
     const r = rig({ audit: async () => { throw new Error("table down"); } });
@@ -179,6 +205,17 @@ describe("the audit and the use feed are plain items in the prices table", () =>
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => String(row.sk).startsWith("CATALOG#TEST#"))).toBe(true);
     expect(JSON.stringify(rows)).not.toMatch(/key|secret/iu);
+  });
+  it("DynamoModelTestAudit spends a signed call's one use once, durably: the first token id is accepted, a replay (even from another task) is not, and a malformed id never is", async () => {
+    const { wire, db } = dynamo();
+    const first = new DynamoModelTestAudit(db, "gw-prices", () => T);
+    const otherTask = new DynamoModelTestAudit(db, "gw-prices", () => T + 1000);
+    expect(await first.consume("3f2b8c1e-aaaa-4bbb-8ccc-0123456789ab")).toBe(true);
+    expect(await first.consume("3f2b8c1e-aaaa-4bbb-8ccc-0123456789ab")).toBe(false);
+    expect(await otherTask.consume("3f2b8c1e-aaaa-4bbb-8ccc-0123456789ab")).toBe(false);
+    expect(await otherTask.consume("another-token-id")).toBe(true);
+    expect(await first.consume("../x#y")).toBe(false);
+    expect(wire.items("gw-prices").map((row) => String(row.sk)).sort()).toEqual(["CATALOG#TESTUSED#3f2b8c1e-aaaa-4bbb-8ccc-0123456789ab", "CATALOG#TESTUSED#another-token-id"]);
   });
   it("DynamoModelUse notes a model at most once a day and answers the models used in the last 30 days", async () => {
     const { db } = dynamo();

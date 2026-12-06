@@ -220,7 +220,7 @@ function testModelService(input: { companyKeys: LearningKeySource | undefined; s
   const audit = new DynamoModelTestAudit(input.db, input.config.tables.prices, input.now);
   return createTestModelHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([input.install]), readJwks: createJwksReader(input.fetchFn), now: input.now }, TEST_MODEL_TOKEN_KIND),
-    keys: input.companyKeys, prices: input.prices, openRouter: input.openRouter, http: jsonFetcher(input.fetchFn), audit: (row) => audit.record(row), now: input.now,
+    keys: input.companyKeys, prices: input.prices, openRouter: input.openRouter, http: jsonFetcher(input.fetchFn), audit: (row) => audit.record(row), consume: (jti) => audit.consume(jti), now: input.now,
   });
 }
 

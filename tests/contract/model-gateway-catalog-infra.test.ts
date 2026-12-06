@@ -4,6 +4,7 @@ import { App, type Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
 import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
+import { offeredModelsFor, parseDisabledAgentModels } from "../../packages/model-gateway/src/offered-models.js";
 import { ROVARA_AI_ALLOWED_PROVIDERS as PROCESS_PROVIDERS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
 import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MODELS_MAX_CEILING as PROCESS_CEILING, ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS } from "../../packages/model-gateway/src/agent-ai.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
@@ -201,12 +202,25 @@ describe("the release pipeline turns the catalog on for beta only", () => {
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
   });
-  it("beta holds no model back from agents; production keeps the gateway's default list", () => {
-    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: "", production: undefined });
+  it("beta holds no model back from agents; production holds back the three Marketplace-gated Claude models, written out (no typed default in the gateway)", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: "", production: "claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2" });
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe("");
-    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY in modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))).toBe(false);
+    expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe("claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2");
     expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe("");
-    expect(taskEnv(pipelineSynth("production"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBeUndefined();
+    expect(taskEnv(pipelineSynth("production"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe("claude-sonnet-5-5,claude-opus-5-5,claude-fable-5-2");
+  });
+  // PROD MUST NOT CHANGE: what production's gateway offers a company on Rovara's AI, from the settings the release pipeline gives it (the built-in lists, no catalog), is today's list: same names, same order.
+  // (Prices come from the price snapshot, not from this code; the order and the names are what the lists and the hold decide.)
+  it("production's offered list for a Rovara AI company is pinned to today's: two Claude models, then the Bedrock coding models, none of the three held-back ones", () => {
+    const env = taskEnv(pipelineSynth("production"), "ServeTask");
+    const resolved = parseRovaraAiModels(String(env[GATEWAY_ENV.rovaraAiModels]), "us-east-1");
+    const offered = offeredModelsFor("rovara", { models: resolved }, parseDisabledAgentModels(String(env[GATEWAY_ENV.agentModelsDisabled])));
+    expect(offered.ok && offered.models).toEqual([
+      "claude-haiku-4-5", "claude-haiku-5-5",
+      "qwen.qwen3-coder-480b-a35b-v1:0", "qwen.qwen3-coder-30b-a3b-v1:0", "qwen.qwen3-235b-a22b-2507-v1:0", "mistral.devstral-2-123b", "mistral.mistral-large-3-675b-instruct", "deepseek.v3-v1:0",
+      "moonshotai.kimi-k2.5", "zai.glm-5", "zai.glm-4.7", "us.amazon.nova-2-lite-v1:0", "openai.gpt-oss-120b-1:0", "openai.gpt-oss-20b-1:0", "us.amazon.nova-pro-v1:0", "moonshot.kimi-k2-thinking",
+      "minimax.minimax-m2.5", "us.moonshotai.kimi-k3", "us.moonshotai.kimi-k3.1", "us.amazon.ergo-1.0",
+    ]);
   });
   it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
     const beta = pipelineSynth("beta");
