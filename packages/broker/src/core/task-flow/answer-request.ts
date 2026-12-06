@@ -9,13 +9,16 @@
 // One request id is one answer: the id is kept under the task's request key, with the answer's audit line and the owner's live access fence, in the SAME transaction as the workflow's move,
 // so a repeat (or a race of two) answers nothing more and answers the task as it is now; the same id used with other answers, or for another action on the task, is refused. The round the
 // person was asked is checked (a form left open over a newer round is refused, the stale-form guard), and the body is checked at runtime with fixed words before anything is written.
+//
+// A refused answer (a reader who is not the owner, an option the question does not have, a round that is not the one waiting) leaves ONE audit fact per person, Ask and reason (`task.questions_refused`):
+// who, which Ask and why, never the words. Its event id is made of those four, and its facts carry no time or request id, so a replayed refusal names the same event and the trail keeps it once.
 import { z } from "zod";
 import {
-  INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, IntentAnswerRefusal, IntentAnswerSchema, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, askMayAnswer, openAskOf, when,
+  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, AskOptionIdSchema, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, askMayAnswer, openAskOf, when,
   type AskSurface, type OpenAsk, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { developerIdOf } from "../sessions/create.js";
-import { stageAudit } from "./admission.js";
+import { recordAudit, stageAudit } from "./admission.js";
 import { taskNotFound } from "./access.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
@@ -33,11 +36,20 @@ export const ANSWERS_BODY_INVALID = "Answers need a request ID (a UUID), the rou
 export const ANSWERS_REQUEST_NAMESPACE = "task-answers:";
 export const ANSWERS_TASK_CHANGED = "The task changed while you were answering. Read it again.";
 
+/**
+ * One answer as the body gives it: Understand's answer shape (`IntentAnswerSchema`), with the option id in the stored option's own shape (`AskOptionIdSchema`) so a design round stored with ids other than
+ * a to d stays answerable (read-compat). `parseTaskAnswers` holds every other Ask to a to d, and each flow's own move checks the id against the question asked.
+ */
+const TaskAnswerSchema = z
+  .object({ questionId: z.string().regex(/^q[1-3]$/), optionId: AskOptionIdSchema.optional(), text: z.string().min(1).max(INTENT_ANSWER_MAX_CHARS).optional() })
+  .strict()
+  .refine((answer) => answer.optionId !== undefined || answer.text !== undefined, { message: "an answer picks an option or says something" });
+
 /** The body, checked at runtime before anything is read for it. Nothing else is taken. */
 export const TaskAnswersRequestSchema = z.object({
   requestId: z.string().uuid(),
   round: z.number().int().min(1).max(1_000_000),
-  answers: z.array(IntentAnswerSchema).min(1).max(INTENT_QUESTIONS_MAX),
+  answers: z.array(TaskAnswerSchema).min(1).max(INTENT_QUESTIONS_MAX),
 }).strict();
 export type TaskAnswersRequest = z.infer<typeof TaskAnswersRequestSchema>;
 
@@ -110,10 +122,37 @@ function moveOf(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnaps
   }
 }
 
-/** The body, or the fixed refusal (no field value, no cause). */
-export function parseTaskAnswers(value: unknown): TaskAnswersRequest {
+/** The id an Ask is known by in the audit trail: its flow and round (`design:1`), or `none` when the task waits on no Ask. */
+const askIdOf = (asked: OpenAsk | undefined): string => (asked === undefined ? "none" : `${asked.family}:${String(asked.round)}`);
+
+/** Why an answer was refused, as a reason code the audit trail keeps (never the person's words). */
+type AnswerRefusal = "not_owner" | "unknown_option" | "stale_round";
+
+/** The one audit fact a refused answer leaves: who, which Ask, why. A replay names the same event id with the same facts (the trail keeps one); a sink that fails does not change the refusal. */
+async function auditRefusal(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord, asked: OpenAsk | undefined, reason: AnswerRefusal): Promise<void> {
+  const askId = askIdOf(asked);
+  const person = caller.principal.personId;
+  await recordAudit(deps, { eventId: `task.questions_refused:${task.taskId}:${askId}:${person}:${reason}`, actor: { type: "person", id: person }, action: "task.questions_refused", subject: { type: "task", id: task.taskId }, details: { project: task.project, askId, reason } });
+}
+
+/** Whether an answer picks an option its question (one that was asked) does not have: a forged or stale option id. The flow's own move refuses it; this only names it for the audit. */
+function namesUnknownOption(workflow: WorkflowSnapshot, asked: OpenAsk, answers: TaskAnswersRequest["answers"]): boolean {
+  const assessment = workflow.intent?.assessment;
+  const questions: ReadonlyArray<{ id: string; options?: ReadonlyArray<{ id: string }> | undefined }> = asked.family === "design" ? asked.questions : assessment?.kind === "questions" ? assessment.questions : [];
+  return answers.some((answer) => {
+    const question = questions.find((candidate) => candidate.id === answer.questionId);
+    return question !== undefined && answer.optionId !== undefined && question.options?.some((option) => option.id === answer.optionId) !== true;
+  });
+}
+
+/**
+ * The body, or the fixed refusal (no field value, no cause). An option id other than a to d is the body's fault unless the open Ask is a design round (read-compat for one stored before Code assigned the ids):
+ * Understand's answers are held to a to d exactly as before.
+ */
+export function parseTaskAnswers(value: unknown, asked?: OpenAsk): TaskAnswersRequest {
   const parsed = TaskAnswersRequestSchema.safeParse(value);
-  if (!parsed.success) throw agentXError("CONFIG_INVALID", ANSWERS_BODY_INVALID);
+  const storedIds = asked?.family === "design";
+  if (!parsed.success || (!storedIds && parsed.data.answers.some((answer) => answer.optionId !== undefined && !(ASK_OPTION_IDS as readonly string[]).includes(answer.optionId)))) throw agentXError("CONFIG_INVALID", ANSWERS_BODY_INVALID);
   return parsed.data;
 }
 
@@ -131,17 +170,20 @@ export async function answerRequestTaken(deps: TaskFlowDeps, task: Pick<TaskReco
 /**
  * Takes the owner's answers to the round of questions now asked, once per request id. `body` is read only after the caller was judged (a body that is not JSON throws there). Throws the
  * missing task's refusal for a caller who may not read the task, `FORBIDDEN` (fixed words) for a reader who is not its owner, the fixed body refusal, `INTENT_NOT_WAITING` for a task not
- * waiting for these answers (another round, or none), and `IDEMPOTENCY_CONFLICT` for a reused request id. Nothing is written on a refusal.
+ * waiting for these answers (another round, or none), and `IDEMPOTENCY_CONFLICT` for a reused request id. Nothing is written on a refusal but its one audit fact (`auditRefusal`; none for a body that does not parse or a caller who may not read the task).
  */
 export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller, taskId: string, body: () => unknown): Promise<AnswerResult> {
   const task = await readTask(deps, taskId);
   // The task is read and the caller judged before the body, so someone who may not see the task learns nothing from what they sent.
   const standing = await answerStandingOf(deps, caller, task);
   if (standing === undefined || task === undefined) throw taskNotFound();
-  if (standing.authority === "reader") throw agentXError("FORBIDDEN", ANSWER_NOT_YOURS);
   const asked = task.workflow === undefined ? undefined : openAskOf(task.workflow);
+  if (standing.authority === "reader") {
+    await auditRefusal(deps, caller, task, asked, "not_owner");
+    throw agentXError("FORBIDDEN", ANSWER_NOT_YOURS);
+  }
   const facts = { taskOwner: standing.authority === "owner", projectAdmin: standing.authority === "admin" };
-  const request = parseTaskAnswers(body());
+  const request = parseTaskAnswers(body(), asked);
   const payloadHash = hashJson({ action: "answers", round: request.round, answers: request.answers });
   const workspace = await readWorkspace(deps, task.workspaceId);
   const location = await workspaceKeys({ store: deps.store, companyId: task.companyId }, task.workspaceId);
@@ -158,12 +200,16 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
   // A repeat is answered before the round is checked: the first answer moved the round on, and its repeat must answer the same, not "not waiting".
   if (await repeat()) return { task: await now(), repeated: true };
   const workflow = task.workflow;
-  if (workflow === undefined || asked === undefined) throw agentXError("INTENT_NOT_WAITING", INTENT_NOT_WAITING_MESSAGE);
+  if (workflow === undefined || asked === undefined || request.round !== asked.round) {
+    await auditRefusal(deps, caller, task, asked, "stale_round");
+    throw agentXError("INTENT_NOT_WAITING", INTENT_NOT_WAITING_MESSAGE);
+  }
+  if (namesUnknownOption(workflow, asked, request.answers)) await auditRefusal(deps, caller, task, asked, "unknown_option");
   const at = iso(deps);
   const surface = answerSurfaceOf(caller);
   const move = moveOf(deps, { ...task, workflow }, asked, { round: request.round, answers: request.answers, actorId: standing.actorId, name: caller.principal.displayName, surface, at, personId: caller.principal.personId });
   const next = move.next;
-  const fact = askAuditFact({ askId: `${asked.family}:${String(asked.round)}`, family: asked.family, answers: request.answers, by: developerIdOf(caller.principal), surface, at, facts });
+  const fact = askAuditFact({ askId: askIdOf(asked), family: asked.family, answers: request.answers, by: developerIdOf(caller.principal), surface, at, facts });
   const applied = await commitWorkflow(deps, task, next, [
     ...move.items,
     { kind: "put", item: { ...requestKey, entityType: "IDEMPOTENCY", action: "answers", payloadHash, taskId: task.taskId, requestId: request.requestId }, condition: when.absent() },

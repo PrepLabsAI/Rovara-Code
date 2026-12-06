@@ -121,6 +121,17 @@ describe("questions, retry and resume", () => {
     await expect(answerTaskOnRequest(deps, caller("reader"), w.taskId, body([{ questionId: "q1", optionId: "a" }]))).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(answerTaskOnRequest(deps, caller("nobody"), w.taskId, body([{ questionId: "q1", optionId: "a" }]))).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     expect((await workflowOf(w)).revision).toBe(asking.revision);
+    // Each refusal leaves one audit fact (who, which Ask, why; never the words), and a replay names the same event (same id, same facts), so the trail keeps it once.
+    await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q1", optionId: "zz" }]))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    const refused = events.filter((event) => event.action === "task.questions_refused");
+    expect(refused.map((event) => [event.actor.id, event.details])).toEqual([
+      ["asker", { project: "payments", askId: "design:1", reason: "stale_round" }],
+      ["asker", { project: "payments", askId: "design:1", reason: "unknown_option" }],
+      ["reader", { project: "payments", askId: "design:1", reason: "not_owner" }],
+      ["asker", { project: "payments", askId: "design:1", reason: "unknown_option" }],
+    ]);
+    expect(refused[3]!.eventId).toBe(refused[1]!.eventId);
+    expect(new Set(refused.map((event) => event.eventId)).size).toBe(3);
     expect(await mayAnswerQuestions(deps, caller("asker"), asked)).toBe(true);
     expect(await mayAnswerQuestions(deps, caller("reader"), asked)).toBe(false);
     // The Ask's own rule: a project administrator answers a high-risk design's question (auth, money, data...), never a low-risk one's, and never as the owner.
@@ -153,6 +164,31 @@ describe("questions, retry and resume", () => {
     const again = await nextJob(w);
     expect((again.invocation.payload as { prompt: string }).prompt).toContain("A person answered your question card");
     expect((await workflowOf(w)).designReview).toMatchObject({ status: "resolving" });
+  });
+
+  it("answers a design round stored before Code assigned the option ids (read-compat): the stored ids are taken, and only they", async () => {
+    const w = await world({ holdAnswerable: true });
+    const resolveRun = await toPlannerRun(w);
+    w.results.set(`${resolveRun.operation.id}:plan.md`, askingAnswer(await workflowOf(w)));
+    await finish(w, resolveRun.operation, { kind: "ended" });
+    // The round as an older broker stored it: the model's own option ids, not a to d.
+    const stored = (await w.h.store.get(taskKey(w.taskId)))!;
+    const workflow = stored["workflow"] as WorkflowSnapshot;
+    const rounds = workflow.designReview!.rounds;
+    const last = rounds.at(-1)!;
+    const oldShape = { ...last, questions: last.questions!.map((question) => ({ ...question, options: [{ ...question.options[0]!, id: "opt-one" }, { ...question.options[1]!, id: "second" }], recommended: "second" })) };
+    await w.h.store.put({ item: { ...stored, workflow: { ...workflow, designReview: { ...workflow.designReview!, rounds: [...rounds.slice(0, -1), oldShape] } } as never } });
+    const asking = await workflowOf(w);
+    expect(designQuestionsOf(asking)?.items[0]?.options.map((option) => option.id)).toEqual(["opt-one", "second"]);
+
+    const deps: TaskFlowDeps = { ...w.h.deps, access: { ...w.h.deps.access, ownerActing: async () => ({ actorId: asking.ownerId }), canAct: async () => true } };
+    const caller: TaskCaller = { principal: testOwnerPrincipal({ companyId: COMPANY, personId: "asker", displayName: "asker" }) };
+    const body = (optionId: string) => () => ({ requestId: newRequestId(), round: 1, answers: [{ questionId: "q1", optionId }] });
+    // An a-to-d id the stored card never showed is not one of its options.
+    await expect(answerTaskOnRequest(deps, caller, w.taskId, body("b"))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(await answerTaskOnRequest(deps, caller, w.taskId, body("second"))).toMatchObject({ repeated: false });
+    expect((await workflowOf(w)).designReview!.rounds.at(-1)!.answers).toMatchObject({ answers: [{ questionId: "q1", optionId: "second" }] });
+    expect(openAskOf(await workflowOf(w))).toBeUndefined();
   });
 
   it("retries a review step that blocked: the same round is made due again, and what the blocked round cost is not counted twice", async () => {

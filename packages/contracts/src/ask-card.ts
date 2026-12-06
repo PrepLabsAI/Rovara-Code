@@ -17,8 +17,13 @@ export const AskLine = (max: number) => z.string().min(1).max(max).regex(NO_HIDD
 export const AskOptionSchema = z.object({ id: z.string().min(1).max(16), label: AskLine(80), consequence: AskLine(120) }).strict();
 export type AskOption = z.infer<typeof AskOptionSchema>;
 
-/** The ids an ask's options get, in the order given: Code assigns them (a model's own are replaced), and the answer path takes exactly these. */
+/** The ids an ask's options get, in the order given: Code assigns them to every question asked from now on (a model's own are replaced where the question is read, `readDesignResolve`). */
 export const ASK_OPTION_IDS = ["a", "b", "c", "d"] as const;
+/**
+ * An option id as the one answer path takes it in a request body: the stored option's own id shape (`AskOptionSchema.id`), not only `ASK_OPTION_IDS`. Read-compat: a design round stored before Code assigned
+ * the ids keeps the ids its card showed, and a task waiting on it must still be answerable. The answered question's stored options decide which id is right; this only bounds the shape.
+ */
+export const AskOptionIdSchema = AskOptionSchema.shape.id;
 
 /** What an ask is about. The kind decides the default rule (below) and the icon, never the layout. */
 export const ASK_KINDS = ["clarify", "plan", "choice", "risk", "spend", "setup", "merge", "delete"] as const;
@@ -31,6 +36,10 @@ export const ASK_WHO = ["task_owner", "task_owner_or_admins"] as const;
 export const AskWhoSchema = z.enum(ASK_WHO);
 export type AskWho = z.infer<typeof AskWhoSchema>;
 
+/**
+ * The DEFAULT-AFTER rule is a contract only in this slice: nothing reads `defaultAfter` to pick for a person (no executor, no sweep), and a policy carries no reversibility flag yet. It is allowed only for a
+ * low-risk ask (`askPolicyProblems`, enforced when a policy is read), and the later slice that adds the executor adds the "easy to undo" fact it must also check. Until then every ask waits for a person.
+ */
 /** The least wait before a default may apply, in hours, and the most. */
 export const ASK_DEFAULT_MIN_HOURS = 4;
 export const ASK_DEFAULT_MAX_HOURS = 72;

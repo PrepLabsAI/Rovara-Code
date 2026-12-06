@@ -80,6 +80,12 @@ describe("the one open Ask of a task", () => {
     expect(designAskPolicy({ reasons: ["bug_fix"] }).risk).toBe("low");
   });
 
+  it("never carries a default in this slice: no flow's Ask may be decided for a person (the default rule has no executor yet)", () => {
+    expect(openAskOf({ ...base, designReview: review() })?.policy.defaultAfter).toBeUndefined();
+    expect(openAskOf({ ...base, designReview: review({ reasons: ["auth"] }) })?.policy.defaultAfter).toBeUndefined();
+    expect(openAskOf({ stage: "UNDERSTAND", state: "WAITING", intent: { rounds: 1, assessment: { kind: "questions" } } })?.policy.defaultAfter).toBeUndefined();
+  });
+
   it("is closed once answered, and is not an Ask in any other state", () => {
     expect(openAskOf({ ...base, designReview: review({}, true) })).toBeUndefined();
     expect(openAskOf({ ...base, designReview: review({ status: "resolving" }) })).toBeUndefined();
