@@ -8,19 +8,22 @@ import { committedResponse, ownerMoveConflict } from "./committed-response.js";
 // the coding step lists only the others) and the owner's per-finding instructions kept whole beside the workflow (`owner-note.ts`). With every finding accepted and no other review problem the draft pull request is due,
 // committed with the decision as a passing review's result commits it.
 //
-// What it holds, each one tested: who acts (owner or co-owner), the revision and the candidate the person saw, one answer per finding, a reason for every accept (a security finding too), the same request id once, and
+// Who may accept (owner decision G1206): the task's owner or a co-owner, and also an administrator of the task's project and an owner of the company (`loadTaskAsFindingsAcceptor`, read live); those two may only accept, never
+// send a finding to coding (paid work stays the owner's), and each accept records the person, the way and their role (`finding-accept.ts`, the audit line).
+//
+// What it holds, each one tested: who acts (owner or co-owner; a project administrator or company owner to accept), the revision and the candidate the person saw, one answer per finding, a reason for every accept (a security finding too), the same request id once, and
 // the money and access of whatever starts: a fix is a round of paid coding (cap, `Admission`, access); the pull request needs the project to take new work and the person to be allowed to have it run. A decision that
 // starts nothing (another review still blocks) writes only the decision.
 import {
   WorkflowResolveFindingsInputSchema, WorkflowTransitionError, agentXError, openReviewFindings, resolveWorkflowReviewFindings, sendBackProblems, workflowFindingProblem,
-  type WorkflowResolveFindingsInput, type WorkflowSnapshot,
+  type TransactItem, type WorkflowResolveFindingsInput, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { pressedRowItem } from "./dispatch-rows.js";
+import { dispatchRowItem, pressedRowItem } from "./dispatch-rows.js";
 import { findingAcceptItem, type FindingAcceptMethod } from "./finding-accept.js";
 import { ownerNoteItem, ownerRoundPlaceOf } from "./owner-note.js";
-import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsOwner, ownerWords, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsFindingsAcceptor, ownerWords, type FindingsAcceptorRole, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import { tellLessons } from "./lessons-tell.js";
 import { acceptedOfRole, requirePageForSecurityAccept } from "./security-accept.js";
@@ -29,6 +32,8 @@ import { iso, log } from "./support.js";
 
 export const FINDINGS_OUT_OF_DATE = "these findings are out of date; refresh the task and try again";
 export const REQUEST_ID_USED = "this request ID was already used for another decision on this task; use a new one";
+/** A project administrator or company owner who is not the task's owner answered a finding with a fix: refused, nothing written. Fixed words. */
+export const FINDINGS_FIX_OWNER_ONLY = "Only the task owner can send findings back to coding. A project admin or org owner can accept them.";
 
 /** The step the answers made due, if any. */
 type Due = "IMPLEMENT" | "REVIEW" | "PUBLISH";
@@ -39,7 +44,7 @@ type Due = "IMPLEMENT" | "REVIEW" | "PUBLISH";
  */
 export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, taskId: string, value: unknown, via: FindingAcceptMethod = "api-token"): Promise<TaskView> {
   const request = parseBody(WorkflowResolveFindingsInputSchema, value);
-  const { task, acting } = await loadTaskAsOwner(deps, caller, taskId);
+  const { task, acting, role } = await loadTaskAsFindingsAcceptor(deps, caller, taskId);
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", CLOSED_TASK);
   const workflow = task.workflow;
   if (workflow === undefined || task.purpose !== undefined) throw agentXError("NOT_FOUND", "this task does not have a workflow record");
@@ -49,6 +54,7 @@ export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskAct
     if (prior.source !== "FINDINGS" || prior.workflowRevision !== request.expectedRevision || !sameAnswers(workflow, request, prior.reason)) throw agentXError("IDEMPOTENCY_CONFLICT", REQUEST_ID_USED);
     return committedResponse(() => taskViewOf(deps, task));
   }
+  refuseFixUnlessOwner(role, request);
   // Accepting a security finding is the web page's (DEC 236h): refused before anything else is read or written.
   const now = iso(deps);
   requirePageForSecurityAccept(caller, via, workflow, request);
@@ -57,7 +63,7 @@ export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskAct
   if (request.expectedRevision !== workflow.revision || workflow.candidate?.digest !== request.candidateDigest) throw agentXError("CHANGE_STALE", FINDINGS_OUT_OF_DATE, { reason: "stale", writes: "none" });
   let next: WorkflowSnapshot;
   try {
-    next = resolveWorkflowReviewFindings(workflow, request, { actorId: acting.actorId }, { now }, acting.authority);
+    next = resolveWorkflowReviewFindings(workflow, request, engineActor(acting.actorId, role), { now }, acting.authority);
   } catch (error) {
     if (error instanceof WorkflowTransitionError) throw agentXError("CONFIG_INVALID", error.message);
     throw error;
@@ -75,14 +81,14 @@ export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskAct
   if (due === "IMPLEMENT" || due === "REVIEW") await admitRound(deps, options, { task, caller, requestId: request.requestId });
   else if (due !== undefined) await requireMayStartWork(deps, task);
   const committed = await commitWorkflow(deps, task, next, [
-    ...(due === undefined ? [] : [pressedRowItem(deps, task.taskId, next.revision, due, now, caller.principal.personId)]),
+    ...dueRowItems(deps, { taskId: task.taskId, revision: next.revision, due, now, by: caller.principal.personId, role }),
     ...(acting.items ?? []),
-    ...(accepts === 0 ? [] : [findingAcceptItem({ taskId: task.taskId, requestId: request.requestId, candidateDigest: request.candidateDigest, person: caller.principal, method: via, fingerprints: request.resolutions.filter((resolution) => resolution.action === "ACCEPT").map((resolution) => resolution.findingId), at: now, now: deps.now?.() ?? new Date() })]),
+    ...(accepts === 0 ? [] : [findingAcceptItem({ taskId: task.taskId, requestId: request.requestId, candidateDigest: request.candidateDigest, person: caller.principal, method: via, role, fingerprints: request.resolutions.filter((resolution) => resolution.action === "ACCEPT").map((resolution) => resolution.findingId), at: now, now: deps.now?.() ?? new Date() })]),
     ...(fixes === 0 ? [] : [ownerNoteItem({ taskId: task.taskId, requestId: request.requestId, ...fixInstructions(workflow, next, request), now: deps.now?.() ?? new Date(), place: ownerRoundPlaceOf(next) })]),
     ...stageAudit(deps, {
       eventId: `task.findings_resolved:${task.taskId}:${request.requestId}`, actor: { type: "person", id: caller.principal.personId }, action: "task.findings_resolved", subject: { type: "task", id: task.taskId },
       // Counts only: the findings' text is reviewer output and the reasons are the owner's words, kept on the workflow.
-      details: { project: task.project, revision: workflow.revision, accepted: accepts, toFix: fixes, securityAccepted: acceptedOfRole(workflow, request, "SECURITY"), method: via },
+      details: { project: task.project, revision: workflow.revision, accepted: accepts, toFix: fixes, securityAccepted: acceptedOfRole(workflow, request, "SECURITY"), method: via, acceptorRole: role },
     }),
   ]);
   if (!committed) {
@@ -98,6 +104,20 @@ export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskAct
       .catch((error: unknown) => log(deps, { event: "task_actions.findings_start_deferred", taskId: task.taskId, kind: due, error: error instanceof Error ? error.name : "unknown" }));
   }
   return committedResponse(async () => taskViewOf(deps, (await readTask(deps, task.taskId)) ?? task));
+}
+
+/** Someone who is not the task's owner only accepts: a fix is paid coding, which stays the owner's to start. Refused before anything is written, in fixed words. */
+function refuseFixUnlessOwner(role: FindingsAcceptorRole, request: WorkflowResolveFindingsInput): void {
+  if (role !== "task_owner" && request.resolutions.some((resolution) => resolution.action !== "ACCEPT")) throw agentXError("FORBIDDEN", FINDINGS_FIX_OWNER_ONLY, { reason: "owner_only", writes: "none" });
+}
+
+/** The actor the engine records: the owner as the owner rule gave them, anyone else (a project administrator, a company owner) as `PROJECT_ADMIN` under their own id. */
+const engineActor = (actorId: string, role: FindingsAcceptorRole): { actorId: string; role?: "PROJECT_ADMIN" } => (role === "task_owner" ? { actorId } : { actorId, role: "PROJECT_ADMIN" });
+
+/** The dispatch row of the step the answers made due: the owner's press charges the step to them; anyone else's accept leaves it to the task's own owner (the host's fixed choice), never charged to a person who is not an owner. */
+function dueRowItems(deps: TaskFlowDeps, input: { taskId: string; revision: number; due: Due | undefined; now: string; by: string; role: FindingsAcceptorRole }): TransactItem[] {
+  if (input.due === undefined) return [];
+  return [input.role === "task_owner" ? pressedRowItem(deps, input.taskId, input.revision, input.due, input.now, input.by) : dispatchRowItem(deps, input.taskId, input.revision, input.due, input.now)];
 }
 
 /**

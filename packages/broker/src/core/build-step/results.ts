@@ -30,7 +30,7 @@ import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
-import { recordDetectedChecks } from "./detected-checks.js";
+import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
@@ -166,7 +166,9 @@ function withStoppedRunProgress(blocked: WorkflowSnapshot, run: { workflow: Work
 async function measuredResultsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, entries: Parameters<typeof verificationResultsOf>[1]): Promise<ReturnType<typeof verificationResultsOf>> {
   const proposed = workflow.checkPolicy?.proposed ?? [];
   const predicted = proposed.length === 0 ? undefined : (await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined))?.structured?.checks?.expectOnBase;
-  return verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted));
+  // The detected test commands (`detected-<n>`, recorded as proposed checks of the task) count as passed only when their output shows tests ran, in this round as in the build that first ran them.
+  const detected = new Set(proposed.filter((check) => DETECTED_CHECK_ID.test(check.id)).map((check) => check.id));
+  return verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected);
 }
 
 /**

@@ -101,6 +101,7 @@ export * from "./secret-paths.js";
 export * from "./finding-restatement.js";
 export * from "./review-output.js";
 export * from "./review-risk.js";
+export * from "./tests-ran.js";
 export * from "./release.js";
 export * from "./session.js";
 export * from "./ssm-parameters.js";

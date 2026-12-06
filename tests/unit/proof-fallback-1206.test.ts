@@ -89,6 +89,28 @@ describe("fix 1: a revision never loses a good check list", () => {
     expect(planRevisionChecks(first.result.selfCheck, "plan", 1)?.proves["proposed-1"]).toEqual(["1"]);
   });
 
+  it("the earlier list comes back only for an unreadable revision of the SAME version: another version's list, a first answer, or a readable revision never takes it", async () => {
+    const first = await run({ checks: proposed(3), none_reason: null });
+    if (first.result.kind !== "plan_again") throw new Error("the first plan should be sent back");
+    const bad = { checks: [{ ...proposed(1)[0]!, cwd: "/elsewhere" }], none_reason: null };
+    // Nothing came back: the plan holds no kept check (it is sent back for its unreadable checks, carrying no list, or planned with none) and no "kept" note is written.
+    const nothingKept = (got: Awaited<ReturnType<typeof run>>) => {
+      if (got.result.kind === "plan_again") expect(planRevisionChecks(got.result.selfCheck, "plan", 1)).toBeUndefined();
+      else if (got.result.kind === "planned") expect(got.result.proposal).toMatchObject({ proposed: [], proposalNote: WORKFLOW_PROPOSED_CHECKS_UNREADABLE });
+      else throw new Error(`unexpected ${got.result.kind}`);
+      expect((got.record.notes ?? []).some((note) => note.code === "checks-kept")).toBe(false);
+    };
+    // The list was kept for version 1; the plan being written is version 2 (a later plan of the same task): nothing comes back.
+    nothingKept(await run(bad, { ...(first.result.selfCheck as object), version: 2 }));
+    // Not a revision (no revision used yet), although the record holds a list for this version: nothing comes back.
+    nothingKept(await run(bad, { ...(first.result.selfCheck as object), used: 0 }));
+    // A revision whose own checks read (here one check) keeps its own, never the earlier three.
+    const readable = await run({ checks: proposed(1, ["1", "2"]), none_reason: null }, first.result.selfCheck);
+    if (readable.result.kind !== "planned") throw new Error("expected a plan");
+    expect(readable.result.proposal?.proposed).toHaveLength(1);
+    expect(readable.record.notes.some((note) => note.code === "checks-kept")).toBe(false);
+  });
+
   it("without an earlier list (the first answer, or a record from before) unreadable checks stay unreadable, as before", async () => {
     const lone = await run({ checks: [{ ...proposed(1)[0]!, cwd: "/elsewhere" }], none_reason: null }, { artifactType: "plan", version: 1, used: 1 });
     expect(lone.result.kind).toBe("planned");
@@ -188,7 +210,7 @@ describe("fix 3: a review block lists the blocking findings and the moves that w
     expect(why?.reason).toBe("The code review found 7 problems that block this change: Problem number 1 (src/file1.ts:1); Problem number 2 (src/file2.ts:2); Problem number 3 (src/file3.ts:3); Problem number 4 (src/file4.ts:4); Problem number 5 (src/file5.ts:5); and 2 more.");
     expect(why?.next).toBe("Accept these findings, send the change back with a note, or close the task.");
     expect(why?.actions).toEqual(["findings.accept", "task.send_back", "task.close"]);
-    expect(why?.acceptBy).toBe("Only the task owner can accept these findings.");
+    expect(why?.acceptBy).toBe("The task owner, a project admin or an org owner can accept these findings.");
     expect(why?.next).not.toContain("change the plan");
     // The wire schema the website reads carries it.
     const wire = TaskBlockedWireSchema.parse(why);
@@ -200,7 +222,7 @@ describe("fix 3: a review block lists the blocking findings and the moves that w
     const security = blockedWhyOf({ workflow: blocked([review("SECURITY", [finding("Token written to the log", "src/log.ts")])]) });
     expect(security?.reason).toBe("The security review found 1 problem that blocks this change: Token written to the log (src/log.ts).");
     expect(security?.findings).toEqual([{ title: "Token written to the log", role: "security", risk: true, file: "src/log.ts" }]);
-    expect(security?.acceptBy).toBe("Only the task owner can accept these findings, and a security finding only on the task page in the Rovara web app.");
+    expect(security?.acceptBy).toBe("The task owner, a project admin or an org owner can accept these findings, and a security finding only on the task page in the Rovara web app.");
     const both = blockedWhyOf({ workflow: blocked([review("CRITIC", [finding("Null deref")]), review("SECURITY", [finding("Open redirect", "a.ts")])]) });
     expect(both?.reason).toMatch(/^The code and security reviews found 2 problems/u);
     const note = review("CRITIC", [finding("Null deref"), { text: "Naming nit", origin: "INTRODUCED", blocking: false, severity: "LOW" }]);

@@ -13,6 +13,8 @@ import { approvedPlanFiles } from "./plan-input.js";
 
 /** The id of the n-th detected check, once it is recorded in the task's check policy. */
 export const detectedCheckId = (position: number): string => `detected-${String(position)}`;
+/** The id shape `detectedCheckId` makes: a proposed check with this id is one Rovara detected. */
+export const DETECTED_CHECK_ID = /^detected-[1-9]\d*$/u;
 
 /** Whether a task is one the detected command may stand in for: it selects no check, proposes none, the plan did not say none applies, and no browser round is required. */
 export function wantsDetectedChecks(workflow: Pick<WorkflowSnapshot, "checkPolicy" | "e2e">): boolean {

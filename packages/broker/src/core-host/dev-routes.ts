@@ -61,7 +61,7 @@ import { coreTaskRuleOf } from "./task-rule-paths.js";
 import { readTaskEvidenceFile, taskEvidenceFileRoute } from "./task-evidence-file-routes.js";
 import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
-import type { TaskActionsOptions } from "../core/task-flow/owner-round.js";
+import { loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import type { StandingOptions, TaskStanding } from "../core/task-view/index.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
@@ -903,14 +903,15 @@ async function handleTaskCancel(ctx: RouteContext, taskId: string): Promise<Brok
 async function handleTaskAction(ctx: RouteContext, taskId: string, actionName: string): Promise<BrokerResponse | undefined> {
   // Not wired here: the caller of these routes (the engine boundary) tells a person who may read the task that it is not on the core yet, and anyone else that there is no such task.
   if (ctx.target.actions === undefined) return undefined;
-  // The task is read first, so someone who may not see it reads "no such task" whatever they sent (a body the move refuses would otherwise tell them the task exists).
-  await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+  // The task is read first, so someone who may not see it reads "no such task" whatever they sent (a body the move refuses would otherwise tell them the task exists). Review findings also take a project admin or an org owner (G1206).
+  const load = actionName === "workflow/review-findings" ? loadFindingsTask : loadOwnedTask;
+  await load(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
   // The body as JSON, judged by the move's own schema (its words name the field), as the old workflow routes do.
   const body = jsonBodyOf(ctx.request);
   // Each move re-checks who acts (owner or co-owner, else "no such task"), the revision they saw, and the round's money, and writes nothing on a refusal.
   const publication = await performTaskAction(ctx.target, ctx.taskCaller, taskId, actionName, body);
   return await committedResponse(async () => {
-    const record = await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+    const record = await load(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
     return json(200, { ...publicationAnswer(publication), task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership) });
   });
 }
@@ -928,18 +929,21 @@ async function handleTaskRule(ctx: RouteContext, taskId: string): Promise<Broker
   });
 }
 
+/** The task, for a caller who may answer its review findings (the move's own rule, `loadTaskAsFindingsAcceptor`); "no such task" otherwise, as `loadOwnedTask` answers. */
+const loadFindingsTask = async (deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<TaskRecord> => (await loadTaskAsFindingsAcceptor(deps, caller, taskId)).task;
+
 async function handleTaskPageFindings(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
   // The web page's own act: anyone else (the CLI's token, an AI tool's, another full-access client) is refused before anything is read, whatever they sent.
   if (ctx.caller.webApp !== true) throw agentXError("FORBIDDEN", SECURITY_ACCEPT_ON_THE_PAGE, { reason: "security_accept_on_page" });
   // Served only with the owner moves' own wiring (the money cap and the company's owner rule); otherwise fixed words, the same for every task id.
   const actions = requireWired(ctx.target.actions);
-  // The task's owner (or a People co-owner) only: anyone else, another company's task, or none, reads "no such task" whatever they sent.
-  await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+  // The task's owner (or a People co-owner), a project admin of its project or an owner of its company (G1206): anyone else, another company's task, or none, reads "no such task" whatever they sent.
+  await loadFindingsTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
   const body = jsonBodyOf(ctx.request);
-  // The move re-checks the owner, the revision and digest they saw, and the round's money, then the security-accept rule (the web app's client, `via: "page"`); a refusal writes nothing.
+  // The move re-checks who accepts, the revision and digest they saw, and the round's money, then the security-accept rule (the web app's client, `via: "page"`); a refusal writes nothing.
   await actions.resolveFindings({ ...ctx.taskCaller, webApp: true }, taskId, body, "page");
   return await committedResponse(async () => {
-    const record = await loadOwnedTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
+    const record = await loadFindingsTask(ctx.target.runtime.flow.deps, ctx.taskCaller, taskId);
     return json(200, { task: await taskViewFor(ctx.target, record, ctx.caller, ctx.membership) });
   });
 }

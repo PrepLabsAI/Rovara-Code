@@ -8,6 +8,7 @@
 //     start (`machine.start`) and the model proxy hold the money of the round itself.
 //   - access: the person the task runs for must still be allowed to have it run (`TaskAccess.checkStep`), and an archived project takes no new work.
 import {
+  AgentXError,
   WORKFLOW_BLOCK_REASONS,
   agentXError,
   errorMessageOf,
@@ -27,6 +28,8 @@ import { PLANNING_REFUSED_WORDS, inPlanningPhase } from "./planning-allowance.js
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { newId } from "./support.js";
+import { taskOwnerKey } from "../../developer/task-records.js";
+import { isSystemPrincipal } from "../system-runs/access.js";
 
 /** The `Admission` action name of one more round of work on a task a person asked for. Cloud's adapter answers it; Code's default allows it. */
 export const OWNER_ROUND_ADMISSION_ACTION = "task.round";
@@ -65,6 +68,31 @@ export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, ta
   const acting = deps.access.ownerActing === undefined ? defaultOwnerActing(caller.principal, identity) : await deps.access.ownerActing(caller.principal, identity);
   if (acting === undefined) throw taskNotFound();
   return { task, acting };
+}
+
+/** Who accepts a task's blocking review findings (owner decision G1206): its owner (or a co-owner), an administrator of its project, or an owner of the company. Recorded with every accept. */
+export type FindingsAcceptorRole = "task_owner" | "project_admin" | "org_owner";
+
+/**
+ * `loadTaskAsOwner`, extended for one move only, answering blocking review findings (owner decision G1206): a Danger or risk dispute can be accepted by the task's owner (or a co-owner), and also by an administrator of
+ * the task's project and an owner of the company, each read live for this request (the company role from the live membership the principal carries, the project grant from `TaskAccess.projectAdministers`; a read that fails
+ * is "not an administrator", never more authority). The owner rule is asked first and answers exactly as before; only a caller it refuses is asked the other two. Such a person acts under their own actor id (never as the
+ * owner, never with an owner authority), and the engine lets them only accept (`WORKFLOW_FINDINGS_FIX_OWNER_ONLY`). A script token, a system owner, another company, or a caller who is none of these keeps the owner rule's
+ * own "no such task", with nothing read beyond the task.
+ */
+export async function loadTaskAsFindingsAcceptor(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing; role: FindingsAcceptorRole }> {
+  try {
+    return { ...(await loadTaskAsOwner(deps, caller, taskId)), role: "task_owner" };
+  } catch (error) {
+    if (!(error instanceof AgentXError) || error.code !== "TASK_NOT_FOUND") throw error;
+    const { principal } = caller;
+    const task = await readTask(deps, taskId);
+    if (task === undefined || caller.scriptToken !== undefined || isSystemPrincipal(principal) || principal.companyId !== deps.companyId || task.companyId !== deps.companyId) throw error;
+    const role: FindingsAcceptorRole | undefined = principal.roles.includes(OWNER_ROLE) ? "org_owner"
+      : await deps.access.projectAdministers?.(principal, task.project).catch(() => false) === true ? "project_admin" : undefined;
+    if (role === undefined) throw error;
+    return { task, acting: { actorId: taskOwnerKey(principal.personId, task.taskId) }, role };
+  }
 }
 
 /**

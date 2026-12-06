@@ -9,6 +9,7 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { detectedChecksFor } from "../../packages/broker/src/core/build-step/detected-checks.js";
 import { createHarness, definition, newRequestId } from "../support/task-flow-harness.js";
 import { recordBuilt } from "../../packages/broker/src/core/build-step/results.js";
+import { verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { toDocument, type OperationRecord } from "../../packages/broker/src/core/task-flow/records.js";
@@ -31,7 +32,7 @@ async function fixture(policy: Record<string, unknown>, payload: Record<string, 
   const ended = (checks: unknown) => ({ status: "SUCCEEDED" as const, outcome: { kind: "built" as const, result: { checks, workflowCandidateRepositories: candidate.repositories, workflowCheckCandidateRepositories: candidate.repositories } } });
   return { ...h, task, operation, report, ended };
 }
-const entry = { id: "readiness:0", label: "cd packages/core && pnpm test", source: "project", before: "passed", after: "passed", class: "passing", output: "", durationMs: 5 };
+const entry = { id: "readiness:0", label: "cd packages/core && pnpm test", source: "project", before: "passed", after: "passed", class: "passing", output: " Test Files  1 passed (1)\n      Tests  5 passed (5)\n", durationMs: 5 };
 const lost = { required: [], optional: [], proposed: [], selectedOptionalIds: [], proposalNote: "Rovara could not read the proposed checks" };
 
 describe("a build that ran the detected test command (G1206)", () => {
@@ -58,6 +59,35 @@ describe("a build that ran the detected test command (G1206)", () => {
     await recordBuilt(h.deps, h.task, h.operation, h.ended(h.report("project", [entry])));
     const workflow = (await readTask(h.deps, h.task.taskId))!.workflow!;
     expect(workflow.checkPolicy?.proposed).toEqual([]);
+  });
+});
+
+describe("a later round or a retry that runs the detected check as a selected check (G1206 review: the same tests-ran guard)", () => {
+  const recorded = { ...lost, proposed: [{ id: "detected-1", label: "Detected test: cd packages/core && pnpm test", command: detected, kind: "test" }] };
+  const noTests = { ...entry, output: "No tests found, exiting with code 0\n" };
+
+  it.each(["IMPLEMENT", "CHECKS"] as const)("%s: a pass whose output shows no test ran is never recorded as a pass; one that shows tests ran is", async (mode) => {
+    for (const [output, status] of [[noTests, "UNKNOWN"], [entry, "PASS"]] as const) {
+      // The policy already holds the detected check (an earlier build ran it), so this round is sent it as `readiness`, with no `detectedChecks` and so no worker-side guard.
+      const h = await fixture(recorded, { readiness: [detected] });
+      if (mode === "CHECKS") {
+        const candidate = createCandidateManifest([{ repositoryId: "demo", commitSha: "a".repeat(40), treeSha: "b".repeat(40), baseCommitSha: "c".repeat(40) }]);
+        h.task.workflow = { ...h.task.workflow!, stage: "VERIFY", candidate } as never;
+        await h.store.update({ key: taskKey(h.task.taskId), ops: [change.set("workflow", toDocument(h.task.workflow))] });
+        (h.operation as { workflowMode: string }).workflowMode = "CHECKS";
+      }
+      await recordBuilt(h.deps, h.task, h.operation, h.ended(h.report("project", [output])));
+      const workflow = (await readTask(h.deps, h.task.taskId))!.workflow!;
+      expect(workflow.verification).toMatchObject({ results: [{ checkId: "detected-1", status }] });
+      if (status === "UNKNOWN") expect(workflow.stage === "REVIEW" && workflow.state !== "BLOCKED").toBe(false);
+    }
+  });
+
+  it("a check the plan or the project selected keeps its pass from the exit code alone, as before", () => {
+    const check = { id: "proposed-1", command: detected };
+    expect(verificationResultsOf([check], [noTests as never], new Set(["proposed-1"]), new Set(), new Set())).toEqual([{ checkId: "proposed-1", status: "PASS" }]);
+    expect(verificationResultsOf([{ ...check, id: "detected-1" }], [noTests as never], new Set(["detected-1"]), new Set(), new Set(["detected-1"]))).toEqual([{ checkId: "detected-1", status: "UNKNOWN" }]);
+    expect(verificationResultsOf([{ ...check, id: "detected-1" }], [{ ...noTests, output: "" } as never], new Set(["detected-1"]), new Set(), new Set(["detected-1"]))).toEqual([{ checkId: "detected-1", status: "UNKNOWN" }]);
   });
 });
 

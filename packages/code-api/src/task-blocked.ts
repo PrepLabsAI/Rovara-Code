@@ -4,7 +4,7 @@ import { z } from "zod";
 
 /**
  * The next moves `blocked.actions` names today: `step.retry` is "Retry this step", `plan.change` is "Change the plan", `secret.add` is "Add the project secret", `task.close` closes the task. A task held back by a review
- * (code 1.39) names `findings.accept` ("Accept these findings": `POST /v1/app/tasks/{taskId}/review-findings`, the task owner on the web page), `task.send_back` ("Send back with a note":
+ * (code 1.39) names `findings.accept` ("Accept these findings": `POST /v1/app/tasks/{taskId}/review-findings`: the task owner, a project admin or an org owner, on the web page), `task.send_back` ("Send back with a note":
  * `POST /v1/dev/tasks/{taskId}/workflow/send-back`) and `task.close` ("Close the task": `POST /v1/dev/tasks/{taskId}/close`).
  */
 export const BLOCKED_ACTION_IDS = ["step.retry", "plan.change", "secret.add", "task.close", "findings.accept", "task.send_back"] as const;
@@ -22,7 +22,7 @@ export const TaskBlockedWireSchema = z.object({
    * `security`), `risk: true` when it is a risk (a security finding, or a HIGH one; the risks are listed first) and, when the reviewer said where, `file` and `line`. `reason` already lists them in words. Absent for every other block.
    */
   findings: z.array(z.object({ title: z.string().max(200).optional(), role: z.string().max(20).optional(), risk: z.literal(true).optional(), file: z.string().max(300).optional(), line: z.number().int().positive().optional() }).passthrough()).max(5).optional().catch(undefined),
-  /** A review block: who can accept the findings, in a sentence (only the task owner; a security finding only on the task page in the web app). */
+  /** A review block: who can accept the findings, in a sentence (the task owner, a project admin or an org owner; a security finding only on the task page in the web app). */
   acceptBy: z.string().max(300).optional().catch(undefined),
   /** A review block: how many blocking findings there are besides the ones listed. */
   moreFindings: z.number().int().min(1).max(100).optional().catch(undefined),

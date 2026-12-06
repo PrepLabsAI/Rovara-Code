@@ -480,4 +480,28 @@ describe("journey 14: reviews in depth", () => {
     expect(body).not.toContain("Checked by rerunning the tests Rovara found and ran");
     w.proof.assertAllCore();
   }, 180_000);
+
+  it("who may accept a review block's findings (owner decision G1206): a plain member is told there is no such task, an org owner may not send findings to coding, and a project admin accepts them on the task page, named so on the pull request", async () => {
+    world = await createJourneyWorld();
+    const taskId = await reviewed(world, { CODE: [findings("Code", 1)], SECURITY: [] }, 3);
+    const flow = await flowOf(world, taskId);
+    expect({ stage: flow.stage, state: flow.state }).toEqual({ stage: "REVIEW", state: "BLOCKED" });
+    const page = `/v1/app/tasks/${taskId}/review-findings`;
+    const member = world.addWebPerson({ name: "Mia Member", subject: "mia", role: "member", grant: "developer" });
+    const orgOwner = world.addWebPerson({ name: "Olga Owner", subject: "olga", role: "owner", grant: "developer" });
+    const admin = world.addWebPerson({ name: "Pat Admin", subject: "pat", role: "member", grant: "administrator" });
+    const refused = await member.ask("POST", page, answers(flow, "ACCEPT", "Known."));
+    expect({ status: refused.status, code: (refused.body.error as { code: string }).code }, "a plain member who is not the owner").toEqual({ status: 404, code: "TASK_NOT_FOUND" });
+    const fix = await orgOwner.ask("POST", page, answers(flow, "FIX", "Trim it."));
+    expect({ status: fix.status, code: (fix.body.error as { code: string }).code }, "an org owner may only accept").toEqual({ status: 403, code: "FORBIDDEN" });
+    const untouched = await flowOf(world, taskId);
+    expect({ revision: untouched.revision, accepted: untouched.acceptedFindings ?? [] }, "nothing was written").toEqual({ revision: flow.revision, accepted: [] });
+    const accepted = await admin.ask("POST", page, answers(flow, "ACCEPT", "Known."));
+    expect(accepted.status, JSON.stringify(accepted.body).slice(0, 300)).toBe(200);
+    const after = await flowOf(world, taskId);
+    expect({ stage: after.stage, state: after.state, last: sources(after).at(-1) }, "accepted by the project admin").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/PROJECT_ADMIN" });
+    const pullRequest = await world.publish();
+    expect(pullRequest.draft.body ?? "").toContain("— accepted: Known. (by Pat Admin (project admin) via the task page)");
+    world.proof.assertAllCore();
+  }, 180_000);
 });

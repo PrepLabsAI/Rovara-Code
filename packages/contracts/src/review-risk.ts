@@ -4,9 +4,12 @@ export function findingIsRisk(finding: { severity?: string | undefined }, role: 
   return role === "SECURITY" || finding.severity === "HIGH";
 }
 
-/** Who can accept the blocking findings of a review block, in a sentence: only the task owner (or a co-owner) can, and a security finding only on the task page of the Rovara web app. */
+/**
+ * Who can accept the blocking findings of a review block, in a sentence (owner decision G1206): the task owner (or a co-owner), a project admin of the task's project, or an org owner; a security finding only on the
+ * task page of the Rovara web app.
+ */
 export function reviewAcceptorsSentence(includesSecurity: boolean): string {
   return includesSecurity
-    ? "Only the task owner can accept these findings, and a security finding only on the task page in the Rovara web app."
-    : "Only the task owner can accept these findings.";
+    ? "The task owner, a project admin or an org owner can accept these findings, and a security finding only on the task page in the Rovara web app."
+    : "The task owner, a project admin or an org owner can accept these findings.";
 }
