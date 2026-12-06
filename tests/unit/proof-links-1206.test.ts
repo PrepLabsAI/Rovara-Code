@@ -8,8 +8,9 @@ import type { PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { PROOF_LEVEL_LAST, proofParts } from "../../packages/broker/src/core/proof/proof-section.js";
-import { TESTS_RAN_PROOF_EXPLANATION, buildProofTable, changedTestFilesOf, isSuitePassRequirement } from "../../packages/broker/src/core/proof/proof-table.js";
+import { TESTS_RAN_PROOF_EXPLANATION, buildProofTable, changedTestFilesOf, isSuitePassRequirement, packageRootOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { inertLine, inertPlanLine } from "../../packages/broker/src/core/proof/inert-text.js";
+import { proofWords } from "../../packages/broker/src/core-host/app/proof-report.js";
 import { pullRequestTitle, workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 
@@ -157,6 +158,18 @@ describe("what the test proof must MEASURE before a suite run proves behaviour",
       expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
     }
   });
+  it("a failure on the original code the worker could not tell (a crash, an environment fault) is no measurement: checked, not proven", () => {
+    const unrecognized = { ...proofOf(A_PLAN, "could_not_run_on_old"), items: proofOf(A_PLAN, "could_not_run_on_old").items.map((item) => (item.verdict === "could_not_run_on_old" ? { ...item, reason: "unrecognized_failure_on_old" as const } : item)) };
+    const workflow = workflowWith(A_PLAN.checks!.proposed);
+    const parts = proofParts(workflow, { plan: A_PLAN, planOnly: true, testProof: unrecognized }, A_FILES)!;
+    expect(Object.fromEntries(parts.table.rows.map((row) => [row.claimId, row.result]))).toEqual({ "1": "passed", "2": "passed", "3": "passed", "3.1": "passed", "3.2": "passed", "3.3": "passed", "4": "proven" });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
+  });
+  it("a new test that did not run at all on the original code (its own report) measured that it needed the new code", () => {
+    const missing = { ...proofOf(A_PLAN, "could_not_run_on_old"), items: proofOf(A_PLAN, "could_not_run_on_old").items.map((item) => (item.verdict === "could_not_run_on_old" ? { ...item, granularity: "test" as const, test: "packages/core/test/core.test.js > clampNumber", reason: "test_missing_on_old" as const } : item)) };
+    const workflow = workflowWith(A_PLAN.checks!.proposed);
+    expect(proofParts(workflow, { plan: A_PLAN, planOnly: true, testProof: missing }, A_FILES)!.table.rows.find((row) => row.claimId === "1")?.result).toBe("proven");
+  });
   it("a test that fails with an assertion on the original code is proven by the proof itself, as before", () => {
     const { rows, parts } = resultsOf(A_PLAN, A_FILES, {}, "proves_change");
     expect(rows["1"]).toBe("proven");
@@ -205,6 +218,16 @@ describe("B: the suite linked to a requirement runs the criteria under it, so no
     expect(planQualityFindings(B_PLAN, { kind: "plan" }).filter((finding) => finding.code === "claim-static-only")).toEqual([]);
   });
 
+  it("the realistic proof of B (the updated expectation fails on an assertion on the original code) proves every row too", () => {
+    const { rows, parts } = resultsOf(B_PLAN, B_FILES, {}, "proves_change");
+    expect(rows).toEqual({ "1": "proven", "1.1": "proven", "2": "proven", "2.1": "proven" });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 2, proven: 2 });
+  });
+
+  it("an updated test that passes on the original code too proves no behaviour", () => {
+    expect(resultsOf(B_PLAN, B_FILES, {}, "does_not_prove").rows).toEqual({ "1": "passed", "1.1": "passed", "2": "proven", "2.1": "passed" });
+  });
+
   it("with no test the change updated, the behaviour is checked, not proven, and 'the tests pass' is proven by the run", () => {
     const { rows } = resultsOf(B_PLAN, files({ path: "packages/core/src/index.js", added: 1, removed: 1 }));
     expect(rows).toEqual({ "1": "passed", "1.1": "passed", "2": "proven", "2.1": "passed" });
@@ -216,6 +239,31 @@ describe("B: the suite linked to a requirement runs the criteria under it, so no
   });
 });
 
+describe("the package of a changed file, from its path", () => {
+  it("monorepo packages, nested packages, other workspace folders and single-package repositories", () => {
+    expect(packageRootOf("packages/core/src/index.ts")).toBe("packages/core");
+    expect(packageRootOf("packages/core/test/core.test.ts")).toBe("packages/core");
+    expect(packageRootOf("packages/core/index.js")).toBe("packages/core");
+    expect(packageRootOf("packages/web/ui/src/button.tsx")).toBe("packages/web/ui");
+    expect(packageRootOf("packages/test/src/a.ts")).toBe("packages/test");
+    expect(packageRootOf("tools/cli/test/cli.test.ts")).toBe("tools/cli");
+    expect(packageRootOf("module-a/src/test/java/ATest.java")).toBe("module-a");
+    for (const path of ["src/index.ts", "test/index.test.ts", "tests/a.test.ts", "index.js", "internal/clamp/clamp_test.go", "packages/index.ts"]) expect(packageRootOf(path)).toBe("");
+  });
+  it("a test counts only for code changed in its own package; a repository-level test counts for code anywhere in it", () => {
+    const entry = (path: string) => ({ repository: "mono", path, added: 3 });
+    // Nested packages: a sibling package's test is no test of this change.
+    expect(changedTestFilesOf([entry("packages/web/ui/src/button.tsx"), entry("packages/web/forms/test/form.test.tsx")])).toEqual([]);
+    expect(changedTestFilesOf([entry("packages/web/ui/src/button.tsx"), entry("packages/web/ui/test/button.test.tsx")])).toHaveLength(1);
+    // A workspace folder that is not `packages` (pnpm-workspace `tools/*`): the package's own code counts, another package's does not.
+    expect(changedTestFilesOf([entry("tools/cli/index.ts"), entry("tools/cli/test/cli.test.ts")])).toHaveLength(1);
+    expect(changedTestFilesOf([entry("tools/other/index.ts"), entry("tools/cli/test/cli.test.ts")])).toEqual([]);
+    // A single-package repository, and a monorepo's top-level tests.
+    expect(changedTestFilesOf([entry("src/clamp.ts"), entry("test/clamp.test.ts")])).toHaveLength(1);
+    expect(changedTestFilesOf([entry("packages/core/src/clamp.ts"), entry("tests/clamp.test.ts")])).toHaveLength(1);
+  });
+});
+
 describe("what a requirement that says the tests pass looks like", () => {
   it("is read from its words, not from any requirement that mentions a test", () => {
     for (const text of ["Tests pass with pnpm test in core package", "Core package tests pass with pnpm", "The test suite passes", "Run the core package's tests with pnpm", "All existing tests pass.", "The tests still pass"]) expect(isSuitePassRequirement(text)).toBe(true);
@@ -223,13 +271,27 @@ describe("what a requirement that says the tests pass looks like", () => {
   });
 });
 
-describe("angle-bracket text is escaped, never stripped (B: 'Hi, <name>!' became 'Hi, !')", () => {
+describe("angle-bracket text is kept as inert text, never stripped (B: 'Hi, <name>!' became 'Hi, !')", () => {
+  const J = "\u200D";
   it("the quoted request and plan lines keep it as text that GitHub shows and cannot run", () => {
-    expect(inertPlanLine("returns 'Hi, <name>!' instead of 'Hello, <name>!'")).toBe("returns 'Hi, &lt;name>!' instead of 'Hello, &lt;name>!'");
+    // A zero-width joiner after a `<` that could open a tag: no tag, comment or closing tag can form, and no entity is written (the same words are plain text on the app's proof page).
+    expect(inertPlanLine("returns 'Hi, <name>!' instead of 'Hello, <name>!'")).toBe(`returns 'Hi, <${J}name>!' instead of 'Hello, <${J}name>!'`);
     expect(inertLine("returns 'Hi, <name>!'", 200)).toBe("returns 'Hi, &lt;name>!'");
-    // Nothing that was inert before is live now: tags and comments are text, a URL in angle brackets is still unwrapped, an unclosed one is escaped.
-    expect(inertPlanLine("<script>x</script> <!-- hide --> <https://example.test/a> a < b")).toBe("&lt;script>x&lt;/script> &lt;!-- hide --> https://‍example.test/a a &lt; b");
+    // Nothing that was inert before is live now: tags and comments are text, a URL in angle brackets is still unwrapped, a `<` that opens nothing is left alone.
+    expect(inertPlanLine("<script>x</script> <!-- hide --> <https://example.test/a> a < b")).toBe(`<${J}script>x<${J}/script> <${J}!-- hide --> https://‍example.test/a a < b`);
+    expect(inertPlanLine("<?php x ?> <A HREF=y>")).not.toMatch(/<[!/?A-Za-z]/u);
     expect(inertLine("<img src=x onerror=y> <!-- x", 200)).not.toMatch(/<[^&]/u);
+    // A `&lt;` the writer typed is not turned into a bracket.
+    expect(inertPlanLine("write &lt; for <")).toBe("write &lt; for <");
+  });
+
+  it("the app's proof page shows the bracket, never an entity's letters", () => {
+    expect(proofWords("Check <name> passes")).toBe(`Check <${J}name> passes`);
+    expect(proofWords("Check <name> passes")).not.toContain("&lt;");
+  });
+
+  it("a `&lt;` typed in a title survives as typed", () => {
+    expect(pullRequestTitle("Show &lt; and <b> literally", true)).toBe("Rovara: Show &lt; and <b> literally");
   });
 
   it("the pull request title shows <name> as the plain text a title is", () => {
@@ -241,6 +303,7 @@ describe("angle-bracket text is escaped, never stripped (B: 'Hi, <name>!' became
   it("the description's opening line quotes the request with the text kept", () => {
     const workflow = workflowWith([suite()]);
     const body = workflowPullRequestBody({ title: "change greet(name) so it returns \"Hi, <name>!\"" }, workflow, "# Plan\n", undefined, {});
+    // The description is markdown: the quoted request is written with an entity there, which GitHub shows as the bracket.
     expect(body).toContain("Hi, &lt;name>!");
     expect(body).not.toContain("Hi, !");
   });

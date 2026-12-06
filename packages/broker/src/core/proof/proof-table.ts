@@ -216,7 +216,7 @@ function boundTestProof(testProof: unknown, candidateDigest: string | undefined)
 const oneLine = (text: string, max: number) => inertLine(text, max);
 
 export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about the text of a file (a document, a comment, a docstring) are proven when a check that reads the file passes: text has no behaviour to run.";
-export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated pass now and could not run on the original code (they needed the new code); none was shown failing there on an assertion.";
+export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated pass now and could not load or run on the original code (something they use was missing there); none was shown failing there on an assertion.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
@@ -356,9 +356,21 @@ export const allAlreadyFailing = (evidence: readonly ProofEvidence[]): boolean =
 /** A test file the change added tests to or updated, with the repository the code host names it in; `sole`: the change touched no other repository, so which repository a suite ran in cannot matter. */
 export interface ChangedTestFile { repository: string; path: string; sole: boolean }
 
-/** The folder that holds a package of a monorepo (`packages/core`); none for a file outside one (a repository's own `src`, `test`, `tests`). */
+/** The folders that hold the packages of a monorepo (`packages/*`), and the folders a package keeps its code or tests in. */
 const PACKAGE_DIRS = new Set(["packages", "apps", "libs", "services", "modules", "crates", "plugins"]);
-const packageRootOf = (path: string): string => { const parts = path.replace(/^(?:\.\/)+/u, "").split("/"); return parts.length >= 3 && PACKAGE_DIRS.has(parts[0]!) ? `${parts[0]}/${parts[1]}` : ""; };
+const SOURCE_OR_TEST_DIRS = new Set(["src", "lib", "test", "tests", "__tests__", "spec", "specs", "source", "e2e"]);
+/**
+ * The package a file belongs to, from its path alone (the changed-file list holds no manifests): the folders before its first code or test folder (`packages/core/src/a.ts` and `packages/core/test/a.test.ts`: `packages/core`;
+ * `packages/web/ui/src/a.ts`: `packages/web/ui`; `tools/cli/test/a.test.ts`: `tools/cli`; `module-a/src/test/java/A.java`: `module-a`). With no such folder, a file under a monorepo's packages folder belongs to `packages/<name>`;
+ * anything else (a single-package repository's `src`, `test` or root files) is the repository's own: `""`. A package folder's own name never ends the search (`packages/test/src/a.ts` is `packages/test`).
+ */
+export function packageRootOf(path: string): string {
+  const parts = path.replace(/^(?:\.\/)+/u, "").split("/").slice(0, -1);
+  const from = parts.length >= 2 && PACKAGE_DIRS.has(parts[0]!) ? 2 : 0;
+  const at = parts.findIndex((part, index) => index >= from && SOURCE_OR_TEST_DIRS.has(part));
+  if (at >= 0) return parts.slice(0, at).join("/");
+  return from === 2 ? `${parts[0]}/${parts[1]}` : "";
+}
 
 /**
  * The test files a change added tests to or updated (a test path with lines added that the change does not delete from or skip), in the package of code the change also changed: a test in a package whose code the change left alone is no
@@ -366,10 +378,10 @@ const packageRootOf = (path: string): string => { const parts = path.replace(/^(
  */
 export function changedTestFilesOf(files: readonly ChangedFileEntry[] | undefined): ChangedTestFile[] {
   const all = files ?? [];
-  const codeRoots = new Set(all.filter((file) => !isTestPath(file.path) && (file.added ?? 0) + (file.removed ?? 0) > 0).map((file) => `${file.repository}\u0000${packageRootOf(file.path)}`));
-  const codeInRepository = (repository: string): boolean => [...codeRoots].some((key) => key.startsWith(`${repository}\u0000`));
+  const code = all.filter((file) => !isTestPath(file.path) && (file.added ?? 0) + (file.removed ?? 0) > 0).map((file) => ({ repository: file.repository, path: file.path.replace(/^(?:\.\/)+/u, "") }));
   const brought = (file: ChangedFileEntry): boolean => isTestPath(file.path) && (file.added ?? 0) > 0 && file.testsRemoved !== true && file.testsSkipped !== true;
-  const sameCode = (file: ChangedFileEntry): boolean => { const root = packageRootOf(file.path); return root === "" ? codeInRepository(file.repository) : codeRoots.has(`${file.repository}\u0000${root}`); };
+  // The test's package holds changed code: a changed file under the test's package folder (any changed file of the repository for a test that belongs to the repository itself).
+  const sameCode = (file: ChangedFileEntry): boolean => { const root = packageRootOf(file.path); return code.some((entry) => entry.repository === file.repository && (root === "" || entry.path.startsWith(`${root}/`))); };
   const sole = new Set(all.map((file) => file.repository)).size <= 1;
   return all.filter((file) => brought(file) && sameCode(file)).map((file) => ({ repository: file.repository, path: file.path, sole }));
 }
@@ -403,21 +415,27 @@ function testsRunBy(plan: PlanDocument, cwd: string, changed: readonly ChangedTe
 /** The test proof's items when it is the recorded checks' own (it names exactly their `readiness:<index>` ids); none otherwise. */
 const proofItemsOf = (proof: TestProof | undefined, recorded: readonly string[] | undefined): TestProof["items"] => (proof !== undefined && proofMatchesRecorded(proof, recorded) ? proof.items : []);
 /** The recorded check ids the test proof gives this verdict. */
-const checksWith = (items: TestProof["items"], recorded: readonly string[] | undefined, verdict: TestProof["items"][number]["verdict"]): Set<string> => new Set(items.filter((item) => item.verdict === verdict).flatMap((item) => checkIdOfProofItem(item.checkId, recorded) ?? []));
+const checksWith = (items: TestProof["items"], recorded: readonly string[] | undefined, verdict: TestProof["items"][number]["verdict"], reasons?: ReadonlySet<TestProof["items"][number]["reason"]>): Set<string> =>
+  new Set(items.filter((item) => item.verdict === verdict && (reasons === undefined || reasons.has(item.reason))).flatMap((item) => checkIdOfProofItem(item.checkId, recorded) ?? []));
+/**
+ * The reasons of a `could_not_run_on_old` verdict that MEASURE that the new tests needed the new code: the original code could not load or compile what they use (a missing file, export or symbol: `load_failure_on_old`), or a new test
+ * did not run there at all (`test_missing_on_old`, from the check's own report). A failure the worker could not tell (`unrecognized_failure_on_old`: a crash, a port in use, a flaky environment) is no measurement of the code and proves nothing.
+ */
+const NEEDED_NEW_CODE_REASONS: ReadonlySet<TestProof["items"][number]["reason"]> = new Set(["load_failure_on_old", "test_missing_on_old"]);
 
 /** What decides whether a passing run of the project's test suite proves a requirement. */
 interface SuiteFacts {
   /** The plan's runs of the test suite (a check whose command the plan does not list is never taken for one), each with the folder it runs in. */
   checks: ReadonlyMap<string, string>;
   changedTests: readonly ChangedTestFile[];
-  /** The checks whose new tests the test proof MEASURED not to pass on the original code: they could not load or run there (a missing file or symbol), so they needed the new code. A check with no test proof, or one the proof could not
-   * compare (not checked, not a test runner), or one it showed passing on the original code, is not here: what was not measured is not assumed. */
+  /** The checks whose new tests the test proof MEASURED not to pass on the original code: they could not load or run there (a missing file or symbol, `NEEDED_NEW_CODE_REASONS`), so they needed the new code. A check with no test proof,
+   * one the proof could not compare (not checked, not a test runner), one that failed there in a way the worker could not tell, or one it showed passing on the original code, is not here: what was not measured is not assumed. */
   neededNewCode: ReadonlySet<string>;
 }
 function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): SuiteFacts {
   const items = proofItemsOf(proof, input.recordedCheckIds);
   const checks = new Map([...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
-  return { checks, changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old") };
+  return { checks, changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
 }
 /**
  * Whether a passing run of the test suite proves the claim. A requirement that says only that the tests pass is proven by the run passing. Any other needs the change's own tests behind the run (a changed test in the package and repository
