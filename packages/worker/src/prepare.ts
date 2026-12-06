@@ -585,7 +585,10 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     if (await sandbox?.dispose() === false) throw new Error("the task sandbox could not be removed after the readiness commands, so the workspace was not checked for links and is not complete");
     // SECRETS (round 3, R2): a process that shed the sweep's marker could still write the value after the last command's search; the sandbox is gone now, so one last search of the workspace closes that.
     await secrets.finalCheck(canonicalRoot);
-    await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
+    // Best effort (owner, 2026-12-06: setup never stops a task): a link out of the workspace that a setup step or a readiness command left is removed here, not refused, and only here: the sandbox is gone (just above), so no
+    // process of the repository's can swap a folder on the link's path between the check and the removal. A devcontainer outlives the preparation, so with one the link is refused as before.
+    if (budget !== undefined && target === undefined) await removeEscapingLinks(canonicalRoot, options);
+    else await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     if (budget !== undefined) {
       // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
       if (savedEnv?.used() === true && (setupFailure !== undefined || readiness?.ready === false)) throw new Error(setupFailure?.summary ?? "a readiness check failed on the saved environment");
@@ -752,23 +755,33 @@ async function runSetupSteps(input: {
 }
 
 /**
- * The link check after a setup step. Strict (the setup check): a link that leaves the workspace fails the preparation, as always. Best effort (a task's own start): setup never stops a task (owner, 2026-12-06), so the links that
- * leave the workspace are removed (the link only, never what it points at), the step is recorded as the one that stopped the setup, and the task goes on (beta 2026-12-06: a package manager shim linked to corepack's
- * own files failed every preparation with "workspace path escapes its root"). A link that cannot be removed still fails the preparation: the workspace would keep it.
+ * The link check after a setup step. Strict (the setup check): a link that leaves the workspace fails the preparation, as always. Best effort (a task's own start): setup never stops a task (owner, 2026-12-06), so the step is
+ * recorded as the one that stopped the setup (no later step runs on top of the link) and the task goes on (beta 2026-12-06: a package manager shim linked to corepack's own files failed every preparation with "workspace path
+ * escapes its root"). Nothing is removed here: the setup's sandbox is still running, and a process it left could swap a folder on the link's path for a link out of the workspace between a check and an `unlink` (Node has no
+ * `unlinkat`), which would delete a file outside it. The links go in `removeEscapingLinks`, after the sandbox is gone.
  */
 async function setupStepLinksFailure(input: { canonicalRoot: string; budget: SetupBudget | undefined; options: PrepareWorkspaceOptions }, index: number, command: ProjectCommand): Promise<SetupOutcomeFailure | undefined> {
-  const check = (onRefused?: (entryPath: string) => Promise<void>) => assertContainedSymlinks(input.canonicalRoot, input.canonicalRoot, input.options.trustedRuntimeBackingOwner, input.options.venvLinkPolicy, onRefused);
-  if (input.budget === undefined) { await check(); return undefined; }
-  let removed = 0;
-  await check(async (entryPath) => { await removeRefusedLink(input.canonicalRoot, entryPath); removed += 1; });
-  if (removed === 0) return undefined;
-  (input.options.onDiagnostic ?? logPreparationDiagnostic)(`setup step ${String(index + 1)} left ${String(removed)} link(s) to outside the workspace; removed`);
-  return { ...outcomeFailureOf("setup", index, command, { exitCode: 0, stdout: "", stderr: "" }), reason: "exited", summary: `setup step ${String(index + 1)} left a link to outside the workspace; Rovara removed it and stopped the setup` };
+  let refused = 0;
+  const onRefused = input.budget === undefined ? undefined : async (): Promise<void> => { refused += 1; };
+  await assertContainedSymlinks(input.canonicalRoot, input.canonicalRoot, input.options.trustedRuntimeBackingOwner, input.options.venvLinkPolicy, onRefused);
+  if (refused === 0) return undefined;
+  (input.options.onDiagnostic ?? logPreparationDiagnostic)(`setup step ${String(index + 1)} left ${String(refused)} link(s) to outside the workspace; the setup stopped and they are removed at the end of the preparation`);
+  return { ...outcomeFailureOf("setup", index, command, { exitCode: 0, stdout: "", stderr: "" }), reason: "exited", summary: `setup step ${String(index + 1)} left a link to outside the workspace; Rovara stopped the setup and removed the link` };
 }
 
 /**
- * Removes one refused link, and only a link. The setup's sandbox is still alive while this runs, so a process it left could swap a folder on the link's path for a link to somewhere else between the check and the removal;
- * the removal is therefore done only if, right now, the entry is still a link and its folder still resolves inside the workspace (`unlink` never follows the link itself). A failure here fails the preparation: the workspace would keep the link.
+ * Best effort's last link check, run only once no process of the repository's is left (the sandbox removed, no devcontainer): every link out of the workspace is removed, the link only and never what it points at.
+ * A link that cannot be removed, or a folder that cannot be read, still fails the preparation: the workspace cannot be shown free of such links.
+ */
+async function removeEscapingLinks(canonicalRoot: string, options: PrepareWorkspaceOptions): Promise<void> {
+  let removed = 0;
+  await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy, async (entryPath) => { await removeRefusedLink(canonicalRoot, entryPath); removed += 1; });
+  if (removed > 0) (options.onDiagnostic ?? logPreparationDiagnostic)(`removed ${String(removed)} link(s) to outside the workspace`);
+}
+
+/**
+ * Removes one refused link, and only a link: only if the entry is still a link and its folder resolves inside the workspace (`unlink` never follows the link itself). Called only when nothing else can change the workspace
+ * (`removeEscapingLinks`), so these checks cannot be raced; they guard against a mistake, not a process.
  */
 async function removeRefusedLink(canonicalRoot: string, entryPath: string): Promise<void> {
   if (!(await lstat(entryPath)).isSymbolicLink()) throw new Error("workspace path escapes its root");
@@ -1115,7 +1128,7 @@ export async function assertContainedSymlinks(
   directory = rootPath,
   runtimeBackingOwner?: Readonly<{ uid: number; gid: number }>,
   venvLinkPolicy?: VenvLinkPolicy,
-  /** Best-effort setup only (`setupStepLinksFailure`): called with a link that would be refused, instead of throwing. */
+  /** Best effort only (`setupStepLinksFailure`, `removeEscapingLinks`): called with a link that would be refused, instead of throwing. */
   onRefused?: (entryPath: string) => Promise<void>,
 ): Promise<void> {
   // The workspace's own uv-managed Pythons (`.agentx-cache/uv-python`) are an allowed interpreter folder: its cache starts empty in a seeded workspace, so a venv link into it dangles until setup runs.

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -684,14 +684,17 @@ describe("best effort preparation (W-PREP)", () => {
     await expect(prepareWorkspace({ rootPath: fine.root, project: fine.project, materializer: clone(fine.source.directory), commandRunner: async () => ok })).resolves.toMatchObject({ complete: true });
   });
 
-  it("best effort still throws when a command planted a link out of the workspace", async () => {
+  it("best effort removes a link out of the workspace that a failed command planted, once no command can run, and goes on (owner rule 2026-12-06: setup never stops a task)", async () => {
     const { project: definition, root, source } = await project("be-link", { setup: setup("be-link", "install") });
     const outside = await mkdtemp(join(tmpdir(), "agentx-best-effort-outside-"));
-    await expect(prepareWorkspace({
+    await writeFile(join(outside, "keep.txt"), "kept\n");
+    const manifest = await prepareWorkspace({
       rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {},
       commandRunner: async () => { await symlink(outside, join(root, "repo/be-link/escape")); return { exitCode: 1, stdout: "", stderr: "failed after planting" }; },
-    })).rejects.toThrow("workspace path escapes its root");
-    expect((await stored(root)).complete).toBe(false);
+    });
+    expect(manifest).toMatchObject({ complete: true, setupOutcome: { setup: "failed" } });
+    await expect(lstat(join(root, "repo/be-link/escape"))).rejects.toThrow();
+    expect(await readdir(outside)).toEqual(["keep.txt"]);
   });
 
   it("best effort still throws when the task sandbox cannot be removed", async () => {

@@ -144,6 +144,44 @@ describe("a setup step that leaves a link out of the workspace never fails a tas
     expect(readdirSync(outside)).toEqual(["keep.txt"]);
   });
 
+  it("best effort: nothing is removed while the setup's sandbox may still run (a swapped folder could turn the unlink outside the workspace); the link goes only at the end", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rv-prep-late-"));
+    const outside = await mkdtemp(join(tmpdir(), "rv-prep-late-outside-"));
+    const link = join(root, "repo/app/escape");
+    const seen: boolean[] = [];
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: project(), materializer: clone(await fixture()), bestEffort: {},
+      onDiagnostic: (message) => { if (message.startsWith("setup step 1 left")) seen.push(lstatSync(link).isSymbolicLink()); },
+      commandRunner: async (command) => {
+        if (command.executable === "enable-package-manager") await symlink(outside, link);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(seen).toEqual([true]);
+    expect(manifest.complete).toBe(true);
+    expect(() => lstatSync(link)).toThrow();
+  });
+
+  it("best effort: a link a READINESS command leaves is removed at the end too, and the preparation completes (owner rule: setup never stops a task)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rv-prep-ready-"));
+    const outside = await mkdtemp(join(tmpdir(), "rv-prep-ready-outside-"));
+    await writeFile(join(outside, "keep.txt"), "kept\n");
+    const diagnostics: string[] = [];
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: project(), materializer: clone(await fixture()), bestEffort: {},
+      onDiagnostic: (message) => { diagnostics.push(message); },
+      commandRunner: async (command) => {
+        if (command.executable === "pnpm" && command.args[0] === "test") await symlink(outside, join(root, "repo/app/from-test"));
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(manifest.complete).toBe(true);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "ok" });
+    expect(() => lstatSync(join(root, "repo/app/from-test"))).toThrow();
+    expect(readdirSync(outside)).toEqual(["keep.txt"]);
+    expect(diagnostics).toContain("removed 1 link(s) to outside the workspace");
+  });
+
   it("strict (the setup check) still refuses it, as before", async () => {
     const root = await mkdtemp(join(tmpdir(), "rv-prep-strict-"));
     const outside = await mkdtemp(join(tmpdir(), "rv-prep-strict-outside-"));
