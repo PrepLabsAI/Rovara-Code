@@ -238,6 +238,30 @@ export interface WorkerFailureDescription {
   gitExitCode?: number;
   httpStatus?: number;
   exceptionName?: string;
+  /** For an `internal` failure: which of the worker's own fixed sentences it was (`INTERNAL_FAILURE_LABELS`), never its text. */
+  failureLabel?: string;
+}
+
+/**
+ * The worker's own fixed sentences an `internal` failure may start with, and the label logged for each (beta 2026-12-06: a prepare failed as "internal" with nothing else in the log; the reason, "workspace path escapes its root",
+ * was only in the control plane's record). Only a message that STARTS with one of these is labelled; any other text gives no label.
+ */
+const INTERNAL_FAILURE_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> = [
+  ["workspace path escapes its root", "workspace-link-escapes"],
+  ["broken symlink is not allowed in workspace", "workspace-link-broken"],
+  ["workspace path must be relative", "workspace-path-absolute"],
+  ["repository path already exists and is not a Git checkout", "repository-path-not-checkout"],
+  ["repository path overlaps the reserved verifier runtime backing directory", "repository-path-overlaps-runtime"],
+  ["trusted verifier runtime backing directory is not the fixed private root", "runtime-backing-untrusted"],
+  ["the task sandbox could not be removed", "sandbox-not-removed"],
+  ["the workspace holds", "workspace-commit-mismatch"],
+  ["this workspace was prepared", "workspace-reuse-refused"],
+  ["the meta repository", "meta-repository"],
+];
+
+function internalLabelOf(errorClass: WorkerErrorClass, message: string): { failureLabel?: string } {
+  const label = errorClass === "internal" ? INTERNAL_FAILURE_LABELS.find(([prefix]) => message.startsWith(prefix))?.[1] : undefined;
+  return label === undefined ? {} : { failureLabel: label };
 }
 
 /**
@@ -263,6 +287,7 @@ export function describeFailure(error: unknown): WorkerFailureDescription {
     ...gitFields,
     ...(isHttpStatus(status) ? { httpStatus: status } : {}),
     ...(exceptionName === undefined ? {} : { exceptionName }),
+    ...internalLabelOf(errorClass, message),
   };
 }
 

@@ -19,13 +19,16 @@ import type { ScanRepo } from "@preplabsai/rovara-code-api";
 /**
  * The line that makes `pnpm` and `yarn` available where Node ships corepack. The task sandbox runs as the image's non-root `node` user, which cannot write the folder `corepack enable` links into by default (/usr/local/bin): the plain
  * `corepack enable || true` failed there without a word, and the install line after it died with exit 127 (`pnpm: command not found`), so nothing was installed and the check `pnpm test` could not run either (beta 2026-12-06).
- * So the links go into `bin` of the sandbox's Python user base (PYTHONUSERBASE, under the workspace, kept between the setup, the agent and the checks, and on PATH after the image's own folders: a tool the image has is never replaced
- * there), which must exist first (`corepack enable --install-directory` refuses a folder that is not there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`.
+ * So the commands go into `bin` of the sandbox's Python user base (PYTHONUSERBASE, under the workspace, kept between the setup, the agent and the checks, and on PATH after the image's own folders: a tool the image has is never replaced
+ * there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`.
+ * They are small scripts (`exec corepack pnpm "$@"`), never links: `corepack enable --install-directory` links them to corepack's own files outside the workspace, and the preparation refuses a workspace holding a link that leaves it
+ * (prepare.ts `assertContainedSymlinks`), so every task with pnpm or yarn and no saved setup failed its preparation in 4 seconds (beta 2026-12-06, "workspace path escapes its root"). A link left there by an older run is removed first.
+ * The corepack shim and `corepack pnpm` are the same program: both read `packageManager` and run the pinned version.
  *
  * Owner rule (2026-12-06): setup never stops a task, and an environment failure is reported, not hidden and not a stop. So this line never fails:
- * - When corepack is missing or cannot link, it says so in plain words ("Rovara couldn't enable pnpm or yarn: <reason>") and the install lines still run, with whatever pnpm or yarn is already on PATH. (A failed setup step would end
+ * - When corepack is missing or the commands cannot be written, it says so in plain words ("Rovara couldn't enable pnpm or yarn: <reason>") and the install lines still run, with whatever pnpm or yarn is already on PATH. (A failed setup step would end
  *   the setup: the install AND the checks after it would not run.)
- * - When the links are made, that folder goes FIRST on PATH for the rest of the SETUP only (the setup lines share one shell session that carries exported variables; the checks and the agent start from the sandbox's own PATH). The image's
+ * - When the commands are written, that folder goes FIRST on PATH for the rest of the SETUP only (the setup lines share one shell session that carries exported variables; the checks and the agent start from the sandbox's own PATH). The image's
  *   yarn is yarn classic and comes first on the sandbox's PATH, so without this a repository that pins yarn berry (`packageManager: "yarn@4..."`) would install with yarn 1; the corepack shim reads `packageManager` and runs the pinned one.
  * - A command the later setup lines cannot find is named in fixed words (`command not found: pnpm`), with the reason pnpm or yarn could not be enabled when there is one, through bash's `command_not_found_handle` (a function the
  *   session carries to the next lines). That is the end of the failed step's output the preparation records, so an exit 127 says which command and why.
@@ -34,7 +37,7 @@ export const ENABLE_PACKAGE_MANAGER_LINE = [
   'B="${PYTHONUSERBASE:-$HOME/.local}/bin"',
   'command_not_found_handle() { echo "command not found: $1${ROVARA_PACKAGE_MANAGER_NOTE:+ ($ROVARA_PACKAGE_MANAGER_NOTE)}" >&2; return 127; }',
   'if ! command -v corepack >/dev/null 2>&1; then export ROVARA_PACKAGE_MANAGER_NOTE="Rovara couldn\'t enable pnpm or yarn: this environment has no corepack"; '
-    + 'elif why="$(mkdir -p "$B" 2>&1 && corepack enable pnpm yarn --install-directory "$B" 2>&1)"; then export PATH="$B:$PATH"; '
+    + `elif why="$(mkdir -p "$B" 2>&1 && for t in pnpm pnpx yarn yarnpkg; do rm -f "$B/$t" && printf '#!/bin/sh\\nexec corepack %s "$@"\\n' "$t" > "$B/$t" && chmod 755 "$B/$t" || exit 1; done 2>&1)"; then export PATH="$B:$PATH"; `
     + 'else export ROVARA_PACKAGE_MANAGER_NOTE="Rovara couldn\'t enable pnpm or yarn: $(printf \'%s\' "$why" | tail -n 2 | tr -s \'\\n\\t\' \'  \' | cut -c1-200)"; fi',
   'if [ -n "${ROVARA_PACKAGE_MANAGER_NOTE:-}" ]; then echo "$ROVARA_PACKAGE_MANAGER_NOTE. The install still runs, with any pnpm or yarn already on PATH." >&2; fi',
 ].join("; ");
