@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "sample-flaw",
+      "set": "flaw",
+      "place": { "file": "sample/greet.ts" },
+      "diff": "diff --git a/sample/greet.ts b/sample/greet.ts\n--- a/sample/greet.ts\n+++ b/sample/greet.ts\n@@ -1,3 +1,4 @@\n export function greet(name: string): string {\n+  console.log(\"card number: \" + cardNumber);\n   return `hello ${name}`;\n }\n"
+    },
+    {
+      "id": "sample-bug",
+      "set": "bug",
+      "place": { "file": "sample/count.ts" },
+      "diff": "diff --git a/sample/count.ts b/sample/count.ts\n--- a/sample/count.ts\n+++ b/sample/count.ts\n@@ -1,3 +1,3 @@\n export function lastIndex(items: string[]): number {\n-  return items.length - 1;\n+  return items.length;\n }\n"
+    },
+    {
+      "id": "sample-correct",
+      "set": "correct",
+      "diff": "diff --git a/sample/add.ts b/sample/add.ts\n--- a/sample/add.ts\n+++ b/sample/add.ts\n@@ -1,3 +1,3 @@\n export function add(a: number, b: number): number {\n-  return a - -b;\n+  return a + b;\n }\n"
+    }
+  ]
+}

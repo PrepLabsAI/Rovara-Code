@@ -37,6 +37,7 @@ import { applyCloudBoundary, byoCustomerAssumeConditions } from "./model-gateway
 import { GATEWAY_SERVICE_ARN_OUTPUT, addDeployedCodeSha } from "./model-gateway-deployed-sha.js";
 import { grantProviderKeySecrets, providerKeyParameters } from "./model-keys.js";
 import type { AgentXNaming } from "./naming.js";
+import { maybeAddGatingTestSchedules, type RovaraAiGatingTestProps } from "./gating-test-schedule.js";
 
 /**
  * The model gateway's infrastructure (migration plan v3.2, 7.4; packages/model-gateway). Every model call of every task
@@ -249,7 +250,7 @@ const ROVARA_AI_COMPANY = /^org_[0-9a-z]{20}$/u;
  * GATEWAY_CATALOG_SOURCES. `openAiKeySecretArn` / `anthropicKeySecretArn` name Rovara's OWN discovery keys (never a company's; a secret under the default aws/secretsmanager key, or one whose key policy lets the job's role decrypt):
  * each adds that provider to the job and grants the job GetSecretValue on exactly that ARN.
  */
-export interface RovaraAiCatalogProps { readonly openAiKeySecretArn?: string; readonly anthropicKeySecretArn?: string; readonly probeDailyCapMicros?: number }
+export interface RovaraAiCatalogProps { readonly openAiKeySecretArn?: string; readonly anthropicKeySecretArn?: string; readonly probeDailyCapMicros?: number; /** The gating test's weekly and new-model schedule (gating-test-schedule.ts). Absent: none. Never set from context, so absent on production. */ readonly gatingTest?: RovaraAiGatingTestProps }
 export interface RovaraAiProps { readonly models: string; readonly exempt?: string; readonly disabled?: string; readonly modelsMax?: number; readonly catalog?: RovaraAiCatalogProps }
 /** The allow-list's Bedrock ids, checked as the process checks them (agent-ai.ts parseRovaraAiModels; a contract test holds the two together). */
 /** DEC 243c: any other model, called through Converse: `<provider>.<model>` in this Region, or its `<geo>.` profile (bedrock-converse.ts BEDROCK_CONVERSE_ID). */
@@ -837,6 +838,9 @@ export class CloudModelGatewayStack extends Stack {
         securityGroups: [fetchGroup],
       })],
     });
+
+    // The gating test's two rules, only when the stack is given the property (never from context): see gating-test-schedule.ts for what turning it on needs.
+    maybeAddGatingTestSchedules(this, props.rovaraAi, { env, cluster, taskDefinition: fetchTask as ecs.ITaskDefinition, containerName: "price-fetch", securityGroup: fetchGroup });
 
     this.catalogRunNowOutputs(rovaraAi, { cluster, fetchTask, vpc, fetchGroup });
 
