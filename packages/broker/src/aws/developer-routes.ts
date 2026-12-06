@@ -3023,11 +3023,11 @@ function routeProjectSecretsPath(deps: DeveloperRouteDependencies, caller: Devel
 const routeCoreOwnedPaths = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined =>
   routeProjectSecretsPath(deps, caller, request, url) ?? routeModelPolicyPath(deps, caller, request, url);
 
-/** MODEL POLICY (slice 3): `GET /v1/dev/company/model-policy/preview` and `PUT /v1/dev/company/model-policy` are the core host's alone (core-host/agent-model-routes.ts): the core reads the live role, plans Preview and Save the same way, and audits the Save. */
+/** MODEL POLICY (slice 3): `GET /v1/dev/company/model-policy` (the record now), `GET .../model-policy/preview` and `PUT /v1/dev/company/model-policy` are the core host's alone (core-host/agent-model-routes.ts): the core reads the live role, plans Preview and Save the same way, and audits the Save. */
 function routeModelPolicyPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
   const preview = url.pathname === "/v1/dev/company/model-policy/preview" && request.method === "GET";
-  const save = url.pathname === "/v1/dev/company/model-policy" && request.method === "PUT";
-  if (!preview && !save) return undefined;
+  const record = url.pathname === "/v1/dev/company/model-policy" && (request.method === "GET" || request.method === "PUT");
+  if (!preview && !record) return undefined;
   return forwardToCore(deps, caller, request, "The company's model rules are not available on this install.");
 }
 

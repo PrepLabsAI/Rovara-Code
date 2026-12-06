@@ -376,7 +376,7 @@ function owns(path: string, method: string, query: string): boolean {
   if (INBOX_PATH.test(path)) return inboxOwns(path, method);
   if (path === AGENT_MODELS_PATH) return method === "GET" || method === "POST";
   if (path === MODEL_POLICY_PREVIEW_PATH) return method === "GET";
-  if (path === MODEL_POLICY_PATH) return method === "PUT";
+  if (path === MODEL_POLICY_PATH) return method === "GET" || method === "PUT";
   if (HOSTED_ROUTE_MATCHERS.some((matches) => matches(path, method))) return true;
   return SESSIONS.test(path) || DECISIONS.test(path) || SCRIPT_TOKENS.test(path) || coreTaskRuleOf(path, method) !== undefined || parityTaskRoute(path, method) !== undefined || taskScreenRoute(path, method) !== undefined || taskEvidenceFileRoute(path, method) !== undefined;
 }
@@ -1023,7 +1023,7 @@ async function handleDecisionsAndModelsRoute(ctx: RouteContext): Promise<RouteOu
     return await modelPolicyRoute({
       method: ctx.request.method, body: ctx.request.body, query: ctx.request.path.split("?")[1], principal: ctx.caller.principal, role: ctx.membership.role, choice,
       audit: ctx.target.wiring.auditFor === undefined ? undefined : ctx.target.wiring.auditFor(ctx.caller, ctx.target.runtime.flow.deps.audit),
-    }, ctx.path === MODEL_POLICY_PATH ? "save" : "preview");
+    }, ctx.path === MODEL_POLICY_PREVIEW_PATH ? "preview" : ctx.request.method === "PUT" ? "save" : "record");
   }
   return UNMATCHED;
 }

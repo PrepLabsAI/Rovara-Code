@@ -4,7 +4,7 @@
 // of the record as it is writes nothing (idempotent); two first writes made at once make one record, never two.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MODEL_RULES, STAGE_IDS, agentModelIdentity, orgSettingsKey, type AuditEvent, type AuditSink, type ModelRules, type OrgId, type Principal, type StageId } from "@agentx/contracts";
-import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
+import { createAgentModelChoice, gatewayModelSelectionSeams, onOwnKeyOf } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
 import { readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -162,5 +162,35 @@ describe("the old engine-model row of an own-key company", () => {
     expect(await w.jobs()).toEqual(before);
     const stages: StageId[] = [...STAGE_IDS];
     expect(stages).toHaveLength(7);
+  });
+});
+
+// ---- Final review (Opus): an own-key company is never moved onto Rovara's AI by a missing field ----
+describe("whether the company is on its own key, as the hosted core reads it", () => {
+  it("is 'unknown' when the gateway attests nothing (no reviewer row, or an empty one), true when every reviewer model is its own key, false when one is Rovara's", () => {
+    expect(onOwnKeyOf({})).toBe("unknown");
+    expect(onOwnKeyOf({ reviewerAccess: { models: [] } })).toBe("unknown");
+    expect(onOwnKeyOf({ reviewerAccess: { models: [{ ownKey: true }, { ownKey: true }] } })).toBe(true);
+    expect(onOwnKeyOf({ reviewerAccess: { models: [{ ownKey: true }, {}] } })).toBe(false);
+  });
+
+  it("the hosted seams always answer: a view that cannot say is 'unknown', and the first write then starts the company on never; only a known Rovara-AI company starts on fallback", async () => {
+    const seams = gatewayModelSelectionSeams({ offered: { list: async () => [] }, defaultModel: async () => "gpt-5" });
+    expect(await seams.onOwnKey!()).toBe("unknown");
+    const start = async (answer: unknown): Promise<ModelRules> => {
+      const store = new MemoryDocumentStore();
+      const audit: AuditSink = { stage: () => [], async record() {} };
+      const reader = createFakeOfferedModels();
+      reader.answer(answer);
+      const clock = Date.parse("2026-12-06T12:00:00.000Z");
+      const choice = createAgentModelChoice({ store, companyId: ORG, audit, approvers: createLocalOwnerApprovers({ owner, now: () => new Date(clock) }), reader, defaultModel: async () => "gpt-5", now: () => clock });
+      const saved = await choice.service().save(owner, { expectedRevision: 0, pins: { build: { model: agentModelIdentity("gpt-5.1") } } }, { fresh: true });
+      expect(saved.ok).toBe(true);
+      return (await readModelSelectionPolicy(store, ORG)).rules;
+    };
+    const names = ["gpt-5", "gpt-5.1"];
+    expect((await start({ version: 1, models: names.map((model) => ({ model })) })).rovaraAi).toBe("never");
+    expect((await start(offeredOnOwnKey(names))).rovaraAi).toBe("never");
+    expect(await start({ version: 1, models: names.map((model) => ({ model })), reviewerAccess: { companyId: ORG, companyLimitUsd: 10, models: names.map((model) => ({ model, provider: "bedrock" })) } })).toEqual(DEFAULT_MODEL_RULES);
   });
 });

@@ -5,8 +5,10 @@
 //         an owner or an administrator of the company (the live role from membership, never a claim). The model must be on the gateway's list now; a less-safe change needs the company's approval rule.
 //
 // The company record's own two routes (model system slice 3), on the dev/company family:
+//   GET /v1/dev/company/model-policy                                              any member: the record as it reads now (`ModelPolicyCurrent`; before the first Save, what that Save's migration would write). Changes nothing
 //   GET /v1/dev/company/model-policy/preview?draft=<url-encoded ModelPolicyDraft>   any member: the record before and after the draft and each change in fixed words (changes nothing)
 //   PUT /v1/dev/company/model-policy  <ModelPolicyDraft>                          owner or admin (the same rule as the engine-model PUT): the Save, against the revision the draft names, audited with before and after.
+//        The draft is a MERGE: a job it does not name keeps its pin (kept-from-before pins included), `null` is the explicit "Let Rovara pick", and no `rules` keeps the rules.
 //        An accept of a model Rovara has not rated for a checking job needs an OWNER (the live role), whatever the admin's other rights.
 //
 // The company is the caller's membership (the dev routes read it); the rule, the list and the setting are that company's own. Every refusal is a fixed sentence: no company id or cause is echoed (a refused model is named only back to the caller who named it).
@@ -14,7 +16,7 @@ import { routeNotServed, agentXError, type AuditSink, type OrgRole, type Princip
 import type { BrokerResponse } from "../handler.js";
 import { OfferedModelsUnavailable, OFFERED_MODELS_UNAVAILABLE, type AgentModelChoice } from "./gateway-model-selection.js";
 import { roleMay } from "../developer/role-may.js";
-import type { PreviewResult, SaveResult } from "../core/model-selection/service.js";
+import type { PreviewResult, RecordResult, SaveResult } from "../core/model-selection/service.js";
 
 export const AGENT_MODELS_PATH = "/v1/app/agent-models";
 export const MODEL_POLICY_PATH = "/v1/dev/company/model-policy";
@@ -82,10 +84,16 @@ function draftOf(query: string | undefined): unknown {
   try { return JSON.parse(raw) as unknown; } catch { throw agentXError("CONFIG_INVALID", BODY_INVALID); }
 }
 
-/** `GET .../model-policy/preview` (any member) and `PUT .../model-policy` (owner or admin). The service plans both the same way, so what Preview shows is what Save writes. */
-export async function modelPolicyRoute(request: AgentModelRequest, which: "preview" | "save"): Promise<BrokerResponse> {
+/** `GET .../model-policy` and `GET .../model-policy/preview` (any member; neither writes) and `PUT .../model-policy` (owner or admin). The service plans Preview and Save the same way, so what Preview shows is what Save writes. */
+export async function modelPolicyRoute(request: AgentModelRequest, which: "record" | "preview" | "save"): Promise<BrokerResponse> {
   let service;
   try { service = request.choice.service(request.audit); } catch { throw agentXError("RUNTIME_UNAVAILABLE", "The model setting could not be read just now."); }
+  if (which === "record") {
+    if (request.method !== "GET") throw routeNotServed();
+    const result: RecordResult = await service.record();
+    if (!result.ok) throw refusalOf(result);
+    return json(200, { record: result.current });
+  }
   if (which === "preview") {
     if (request.method !== "GET") throw routeNotServed();
     const result: PreviewResult = await service.preview(draftOf(request.query), principalOf(request));

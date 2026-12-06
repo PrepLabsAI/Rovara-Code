@@ -209,12 +209,17 @@ describe("the company record is the one source of truth", () => {
     expect(w.audits()[0]).toMatchObject({ action: "model.policy.changed", company: A, changes: [{ key: "model", before: "zai.glm-5", after: "claude-sonnet-5-5" }] });
   });
 
-  it("the row has the record's key and version 2, rules start at the defaults, and an own-key company starts on never", async () => {
+  it("the row has the record's key and version 2; a company known to run on Rovara's AI starts on fallback, an own-key one, or one the gateway says nothing about, on never", async () => {
+    // The gateway attests nothing about the company's key (no reviewer row): not known, so never (an own-key company is never moved onto Rovara's AI by a missing field).
     const w = world();
     expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
     expect(w.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({
-      entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 1, rules: { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" },
+      entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 1, rules: { sources: "all", rovaraAi: "never", makersAllowed: "all", minimumTier: "small" },
     });
+    const rovara = world();
+    rovara.h.deps.developer.companyEngineModel!.offered = async () => ({ ...offeredAnswer(["claude-sonnet-5-5", "zai.glm-5"]), reviewerAccess: { companyId: A, companyLimitUsd: 10, models: [{ model: "zai.glm-5", provider: "bedrock" }, { model: "claude-sonnet-5-5", provider: "bedrock" }] } });
+    expect((await rovara.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(rovara.h.db.get(`ORG#${A}#SETTINGS`, "MODEL_SELECTION_POLICY")).toMatchObject({ rules: { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" } });
     const own = world();
     own.h.deps.developer.companyEngineModel!.offered = async () => ({ ...offeredAnswer(["claude-sonnet-5-5", "zai.glm-5"]), reviewerAccess: { companyId: A, companyLimitUsd: 10, models: [{ model: "zai.glm-5", provider: "openai", ownKey: true }, { model: "claude-sonnet-5-5", provider: "anthropic", ownKey: true }] } });
     expect((await own.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
@@ -278,5 +283,43 @@ describe("the company record is the one source of truth", () => {
     expect(failed.raw).not.toContain("dynamodb.internal");
     expect(await failing.settingOf(A)).toBeUndefined();
     expect(failing.audits()).toEqual([]);
+  });
+});
+
+// ---- Final review (Opus): the adapter's first write is the same migration as the Save; the old row with no updatedAt is still deleted ----
+describe("the engine-model adapter's first write", () => {
+  const recordOf = (w: ReturnType<typeof world>, company: string) => readModelSelectionPolicy({ get: async (key: { pk: string; sk: string }) => w.h.db.get(key.pk, key.sk) } as never, company);
+  it("runs the 2.4 migration: a job it does not set that runs on the default today is pinned keptFromBefore on that model, so the pick rule cannot move it", async () => {
+    const w = world();
+    // A company that saved its build step on its own (the hosted version 1 shape), and nothing else.
+    w.h.db.set({ ...orgSettingsKey(A, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 1, revision: 3, rankingVersion: "g3-v1",
+      stepOverrides: { build: { model: { provider: "amazon-bedrock", modelId: "zai.glm-5" }, locked: false } }, updatedAt: TIME, updatedBy: PERSON_B });
+    const saved = await readModelSelectionPolicy({ get: async (key: { pk: string; sk: string }) => w.h.db.get(key.pk, key.sk) } as never, A);
+    const buildModel = saved.pins.build!.model!;
+    expect((await w.call("PUT", { model: "claude-sonnet-5-5" })).status).toBe(200);
+    const record = await recordOf(w, A);
+    expect(record.revision).toBe(4);
+    // The steps the engine model stands for that were not set on their own: the engine model, by the person.
+    for (const stage of ["understand", "plan", "pull_request"] as const) expect(record.pins[stage], stage).toMatchObject({ via: "engine-model", by: PERSON });
+    // The build step stays the person's own.
+    expect(record.pins.build).toMatchObject({ model: buildModel, by: PERSON_B });
+    // The reviews checked a build on another model and ran on the default (the install's, offered): kept from before, on that model, by the migration.
+    for (const stage of ["code_review", "security_review"] as const) expect(record.pins[stage], stage).toMatchObject({ model: { modelId: "claude-sonnet-5-5" }, keptFromBefore: true, by: "migration" });
+    // The plan check follows the plan step's model (a rule, not a default), exactly as the Save's migration treats it.
+    expect(record.pins.plan_check).toBeUndefined();
+    // A second write is not a migration: nothing more is kept.
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    const again = await recordOf(w, A);
+    expect(again.pins.code_review).toEqual(record.pins.code_review);
+    expect(again.pins.plan_check).toBeUndefined();
+  });
+
+  it("deletes an old engine-model row that has no updatedAt (attribute_not_exists), instead of refusing every write forever", async () => {
+    const w = world();
+    w.h.db.set({ ...legacyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "claude-sonnet-5-5", updatedBy: PERSON });
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    expect(w.h.db.get(legacyEngineModelKey(A).pk, legacyEngineModelKey(A).sk)).toBeUndefined();
+    expect(await w.settingOf(A)).toBe("zai.glm-5");
+    expect((await recordOf(w, A)).revision).toBe(1);
   });
 });

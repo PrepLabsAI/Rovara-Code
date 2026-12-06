@@ -11,13 +11,13 @@ import { createHash } from "node:crypto";
 import {
   ACCEPT_WORDS_VERSION, ModelPolicyDraftSchema, ModelSelectionBodySchema, STAGE_EDIT_GROUPS, STAGE_IDS, STAGE_REFERENCE, StageModelOverridesSchema, canonicalModelName, modelCompany, modelDisplayName, sameModelOrUnrecognised,
   type ApprovalRequest, type Approvers, type AuditSink, type InvocationModelRoute, type ModelChoiceView, type ModelFallback, type ModelIdentifier, type ModelPin, type ModelPinInput, type ModelPins, type ModelPolicyChange,
-  type ModelPolicyPreview, type ModelRules, type ModelSelectionState, type ModelStepView, type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
+  type ModelPolicyCurrent, type ModelPolicyPreview, type ModelRules, type ModelSelectionState, type ModelStepView, type OrgId, type Principal, type StageId, type StageModelChoice, type StageModelRefusalCode, type DocumentStore, type ThinkingLevel,
 } from "@agentx/contracts";
 import { usdPerMillion, type ModelPrices } from "../cost/price-table.js";
 import { stagedAudit } from "../second-review/mode.js";
 import { classifyStageChoiceChange, weakerChecker } from "./classify.js";
 import { migrateRecord, type MigrationFacts } from "./migration.js";
-import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinToSetting, pinsToOverrides, policyWrite, readModelSelectionPolicy, type ModelSelectionPolicy, type StepOverrides } from "./policy-store.js";
+import { DEFAULT_PIN_SOURCE, PolicyUnreadable, pinsToOverrides, policyWrite, readModelSelectionPolicy, type ModelSelectionPolicy, type StepOverrides } from "./policy-store.js";
 import { newAccepts, viewJson } from "./policy-audit.js";
 import { describeChanges, ruleLessSafe, sameChoice, type RecordView } from "./policy-words.js";
 import { NO_RATINGS, belowTheBar, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
@@ -40,8 +40,9 @@ export interface ModelSelectionSeams {
   installModel(): Promise<ModelIdentifier | undefined>;
   /** How a call to the model reaches it (the proxy alias and the request format). Undefined: it cannot be routed. */
   route(model: ModelIdentifier): Promise<InvocationModelRoute | undefined>;
-  /** Whether the company is on its own key today (nothing of its code has gone to Rovara's AI): the migration then starts it on `rovaraAi: "never"`. Absent: a laptop has no Rovara AI, so no. */
-  onOwnKey?(): Promise<boolean>;
+  /** Whether the company is on its own key today (nothing of its code has gone to Rovara's AI): the migration then starts it on `rovaraAi: "never"`, as it does for "unknown" (and for a seam that throws).
+   * Only `false` (known to run on Rovara's AI already) starts it on "fallback". Absent: a laptop, which has no Rovara AI to fall back to, so false. */
+  onOwnKey?(): Promise<boolean | "unknown">;
 }
 
 export interface ModelSelectionDependencies {
@@ -104,6 +105,7 @@ type ChangeRefused = { ok: false; code: ChangeFailure; words: string; cause?: Mo
 export type ChangeResult = { ok: true; revision: number; lessSafe: string[] } | ChangeRefused;
 export type SaveResult = { ok: true; revision: number; lessSafe: string[]; changes: ModelPolicyChange[] } | ChangeRefused;
 export type PreviewResult = { ok: true; preview: ModelPolicyPreview; lessSafe: string[] } | ChangeRefused;
+export type RecordResult = { ok: true; current: ModelPolicyCurrent } | ChangeRefused;
 
 export interface ModelSelectionService {
   choose(input: {
@@ -120,6 +122,8 @@ export interface ModelSelectionService {
   /** What a change to the company record would do: the record before and after, and each change with its effects in fixed words. Changes nothing; a token may read it. */
   /** `as`: the person the page is open for (their roles decide whether an accept in the draft stands); absent, a person with no say, so a token sees what a non-owner's Save would do. */
   preview(body: unknown, as?: Principal): Promise<PreviewResult>;
+  /** The record as it reads now, the one a page draws and drafts against: the stored version 2 record, or (before the first Save) what the first Save's migration would write. Changes nothing; any member, or a token, may read it. */
+  record(): Promise<RecordResult>;
   /** The Save: the same plan as `preview`, refused when the revision is stale, written with the migration of the old settings on the first write and an audit event holding before and after. The owner's own act on a fresh page. */
   save(owner: Principal, body: unknown, context: { fresh: boolean }): Promise<SaveResult>;
   /** What the installed prices say for a model (the picker and a page show it). */
@@ -296,12 +300,6 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
   /** The pins a person made: a pin the migration kept from before is the install default written down, not a setting anyone chose, so it counts as nothing set where a change is judged. */
   const personPins = (pins: ModelPins): ModelPins => Object.fromEntries(Object.entries(pins).filter(([, pin]) => pin?.keptFromBefore !== true));
   const samePin = (a: ModelPin | undefined, b: ModelPin | undefined): boolean => (a === undefined || b === undefined ? a === b : sameChoice(a, b) && JSON.stringify(a.accept) === JSON.stringify(b.accept));
-  /** What a pin asks of the choice function, without who made it (the shape a person's change is made in). */
-  const inputsOf = (pins: ModelPins): Partial<Record<StageId, ModelPinInput>> => {
-    const out: Partial<Record<StageId, ModelPinInput>> = {};
-    for (const [stage, pin] of Object.entries(pins) as Array<[StageId, ModelPin]>) { const choice = choiceOf(pinToSetting(pin)); if (choice !== null) out[stage] = choice; }
-    return out;
-  };
 
   /** The approval request a less-safe change is asked under, bound to exactly this change (the stages and the setting they get, and the rules). */
   function approvalRequest(next: StepOverrides, rules: ModelRules, revision: number, owner: Principal): ApprovalRequest {
@@ -319,7 +317,8 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
       if (CHECKING.has(stage) && found.step.sameModelAsChecked) continue;
       installDefault[stage] = found.step.model;
     }
-    const onOwnKey = await (deps.seams.onOwnKey?.() ?? Promise.resolve(false)).catch(() => false);
+    // Not known is never a yes to Rovara's AI: a seam that fails reads as "unknown", and the migration starts the company on "never".
+    const onOwnKey = await (deps.seams.onOwnKey?.() ?? Promise.resolve(false)).catch((): "unknown" => "unknown");
     return { installDefault, onOwnKey };
   }
 
@@ -340,7 +339,28 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     ctx: Context; at: string; migrated: boolean; legacyEngine: ModelSelectionPolicy["legacyEngine"];
     base: RecordView; next: RecordView; nextOverrides: StepOverrides; changes: ModelPolicyChange[]; personChanges: number; lessSafe: Set<string>;
   }
-  type Draft = { rules: ModelRules; pins: Partial<Record<StageId, ModelPinInput>> };
+  /** A change, MERGED onto the current record: no `rules` keeps them; a job not named keeps its pin as it is (a pin kept from before stays kept); a job named `null` is "Let Rovara pick" (its pin goes). */
+  type Draft = { rules?: ModelRules | undefined; pins: Partial<Record<StageId, ModelPinInput | null>> };
+
+  /** The record as the first write would make it: the migration of 2.4 when the row is not version 2 yet (what a company saved is already a pin; the install-default jobs are kept; an own-key or unknown company
+   * starts on "never"), else the stored record as it is. Reads only. */
+  async function migratedBase(ctx: Context, at: string): Promise<RecordView> {
+    const policy = ctx.policy;
+    const migration = migrateRecord(policy, policy.stored === "v2" ? { installDefault: {}, onOwnKey: false } : await migrationFacts(ctx), at);
+    return { rules: migration.rules, pins: migration.pins };
+  }
+
+  /** The draft's pins merged onto the current ones. A job not named keeps its pin exactly as it is (who made it, when, kept from before, an accept); only an explicit null clears it. */
+  function mergedPins(drafted: Draft, base: RecordView, owner: Principal, at: string): ModelPins | ChangeRefused {
+    const pins: ModelPins = {};
+    for (const stage of STAGE_IDS) {
+      const input = drafted.pins[stage];
+      const made = input === undefined ? base.pins[stage] : input === null ? undefined : pinFrom(stage, input, base.pins[stage], owner, at);
+      if (made !== undefined && "ok" in made) return made;
+      if (made !== undefined) pins[stage] = made;
+    }
+    return pins;
+  }
 
   async function plan(owner: Principal, expectedRevision: number, edit: (base: RecordView) => Draft | ChangeRefused): Promise<{ ok: true; planned: Planned } | ChangeRefused> {
     let ctx: Context;
@@ -348,21 +368,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     const policy = ctx.policy;
     if (expectedRevision !== policy.revision) return refuse("stale", STALE);
     const at = new Date(deps.now()).toISOString();
-    // The migration of 2.4 on the first write of version 2: what a company saved is already a pin; the install-default jobs are kept; an own-key company starts on "never". A record already at version 2 is left alone.
-    const migration = migrateRecord(policy, policy.stored === "v2" ? { installDefault: {}, onOwnKey: false } : await migrationFacts(ctx), at);
     const stored: RecordView = { rules: policy.rules, pins: policy.pins };
-    const base: RecordView = { rules: migration.rules, pins: migration.pins };
+    const base = await migratedBase(ctx, at);
     const drafted = edit(base);
     if ("ok" in drafted) return drafted;
-    const pins: ModelPins = {};
-    for (const stage of STAGE_IDS) {
-      const input = drafted.pins[stage];
-      if (input === undefined) continue;
-      const made = pinFrom(stage, input, base.pins[stage], owner, at);
-      if ("ok" in made) return made;
-      pins[stage] = made;
-    }
-    const next: RecordView = { rules: drafted.rules, pins };
+    const pins = mergedPins(drafted, base, owner, at);
+    if ("ok" in pins) return pins;
+    const next: RecordView = { rules: drafted.rules ?? base.rules, pins };
     const changed = new Set(STAGE_IDS.filter((stage) => !samePin(base.pins[stage], pins[stage])));
     for (const stage of STAGE_IDS) {
       const pin = pins[stage];
@@ -446,6 +458,13 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return { ok: true, lessSafe: [...lessSafe], preview: { revision, before: { revision, ...base }, after: { revision: revision + (personChanges === 0 ? 0 : 1), ...next }, changes } };
   }
 
+  async function record(): Promise<RecordResult> {
+    let ctx: Context;
+    try { ctx = await context(true); } catch { return refuse("settings_unreadable", "The model setting could not be read just now."); }
+    const base = await migratedBase(ctx, new Date(deps.now()).toISOString());
+    return { ok: true, current: { revision: ctx.policy.revision, rules: base.rules, pins: base.pins, migratesOnSave: ctx.policy.stored !== "v2" } };
+  }
+
   async function save(owner: Principal, body: unknown, ctxIn: { fresh: boolean }): Promise<SaveResult> {
     const parsed = ModelPolicyDraftSchema.safeParse(body);
     if (!parsed.success) return refuse("invalid", NOT_A_CHANGE);
@@ -463,11 +482,11 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     if (!ctxIn.fresh) return REAUTH();
     // A choice that sets nothing is not a setting: clearing a step is its own action.
     if (body.action === "set" && Object.values(body.choice).every((value) => value === undefined)) return refuse("invalid", "Choose a model, a thinking level, a backup or a rule for the step; to go back to the default, clear it.");
-    const planned = await plan(owner, body.expectedRevision, (base) => {
-      const pins = inputsOf(base.pins);
-      // A group of steps shares one setting (the plan and understand steps): the change is made to the whole group.
-      for (const member of groupOf(body.stage)) { if (body.action === "clear") delete pins[member]; else pins[member] = { ...body.choice }; }
-      return { rules: base.rules, pins };
+    const planned = await plan(owner, body.expectedRevision, () => {
+      // A group of steps shares one setting (the plan and understand steps): the change is made to the whole group. Every other job keeps its pin (the draft is a merge).
+      const pins: Draft["pins"] = {};
+      for (const member of groupOf(body.stage)) pins[member] = body.action === "clear" ? null : { ...body.choice };
+      return { pins };
     });
     if (!planned.ok) return planned;
     const saved = await commit(owner, planned.planned);
@@ -482,6 +501,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     state,
     apply,
     preview,
+    record,
     save,
     priceOf: (model) => deps.prices.find(model),
   };

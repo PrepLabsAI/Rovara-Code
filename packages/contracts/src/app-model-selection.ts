@@ -118,15 +118,22 @@ export type ModelPins = z.infer<typeof ModelPinsSchema>;
 export const ModelPolicyRecordSchema = z.object({ version: z.literal(2), revision: Revision, rules: ModelRulesSchema, pins: ModelPinsSchema }).strict();
 export type ModelPolicyRecord = z.infer<typeof ModelPolicyRecordSchema>;
 
-/** What the Save bar sends: the whole record it wants (rules and pins), against the revision it was drawn from. A pin the person did not touch comes back as it was; `accept: true` is an owner's accept. */
+/**
+ * What the Save bar sends, against the revision it was drawn from. A MERGE onto the current record: `rules` absent keeps the rules as they are; a job absent from `pins` keeps its pin as it is (a pin kept from before
+ * stays kept); a job set to `null` is the explicit "Let Rovara pick" (its pin is removed). A pin that names the same choice as the current one keeps who made it; `accept: true` is an owner's accept.
+ */
 export const ModelPinInputSchema = StageModelChoiceSchema.extend({ accept: z.literal(true).optional() }).strict();
 export type ModelPinInput = z.infer<typeof ModelPinInputSchema>;
-export const ModelPolicyDraftSchema = z.object({ expectedRevision: Revision, rules: ModelRulesSchema, pins: z.partialRecord(StageIdSchema, ModelPinInputSchema) }).strict();
+export const ModelPolicyDraftSchema = z.object({ expectedRevision: Revision, rules: ModelRulesSchema.optional(), pins: z.partialRecord(StageIdSchema, ModelPinInputSchema.nullable()) }).strict();
 export type ModelPolicyDraft = z.infer<typeof ModelPolicyDraftSchema>;
 
 /** What a record reads as to a person: the rules and, per job, the pinned model. */
 export const ModelPolicyViewSchema = z.object({ revision: Revision, rules: ModelRulesSchema, pins: ModelPinsSchema }).strict();
 export type ModelPolicyView = z.infer<typeof ModelPolicyViewSchema>;
+/** `GET /v1/dev/company/model-policy`: the record as it reads now (what the page draws and drafts against). `migratesOnSave`: the stored row is not version 2 yet, so the pins kept from before and the rules shown are
+ * what the first Save will write (the migration of design 2.4); nothing is written by the read. */
+export const ModelPolicyCurrentSchema = ModelPolicyViewSchema.extend({ migratesOnSave: z.boolean() }).strict();
+export type ModelPolicyCurrent = z.infer<typeof ModelPolicyCurrentSchema>;
 
 /** One thing a Save changes, in fixed words: what it is, what it was, what it becomes, and what that does. The same words are shown by Preview and kept by Save. */
 export const ModelPolicyChangeSchema = z.object({ what: Line, before: Line, after: Line, effects: z.array(Line).max(8) }).strict();

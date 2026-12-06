@@ -34,23 +34,27 @@ export class OfferedModelsUnavailable extends Error {
   constructor() { super(OFFERED_MODELS_UNAVAILABLE); this.name = "OfferedModelsUnavailable"; }
 }
 
-/** Whether a gateway list says the company is on its own key only: it attests at least one model it may use for a review, and every one is served by a key of its own. An absent attestation is "not known to be". The company's source order is the real signal; the record reads it when the pick rule lands (design 2.4, slice 4). */
-export const onOwnKeyOf = (list: { reviewerAccess?: { models: ReadonlyArray<{ ownKey?: true | undefined }> } | undefined }): boolean =>
-  list.reviewerAccess !== undefined && list.reviewerAccess.models.length > 0 && list.reviewerAccess.models.every((entry) => entry.ownKey === true);
+/**
+ * Whether a gateway list says the company is on its own key: true when it attests at least one model it may use for a review and every one is served by a key of its own; false when it attests one served by Rovara;
+ * "unknown" when it attests none (an older gateway, or no reviewer row). The migration reads "unknown" as own key ("never"): an own-key company is never moved onto Rovara's AI by a missing field (design 2.4).
+ * The company's source order is the real signal; the record reads it when the pick rule lands (slice 4).
+ */
+export const onOwnKeyOf = (list: { reviewerAccess?: { models: ReadonlyArray<{ ownKey?: true | undefined }> } | undefined }): boolean | "unknown" =>
+  list.reviewerAccess === undefined || list.reviewerAccess.models.length === 0 ? "unknown" : list.reviewerAccess.models.every((entry) => entry.ownKey === true);
 
 export interface OfferedModelsView {
   /** The list now. Throws OfferedModelsUnavailable (fixed words) when it cannot be read. */
   list(): Promise<readonly OfferedAgentModel[]>;
   /** Whether the same list says the company is on its own key (`onOwnKeyOf`). Throws as `list` does. Absent: not known. */
-  onOwnKey?(): Promise<boolean>;
+  onOwnKey?(): Promise<boolean | "unknown">;
 }
 
 /** One company's list, read through the reader once per TTL, bounded in time, checked against the contract, and never reused after a failure. */
 export function createOfferedModelsView(input: { reader: OfferedModelsReader; companyId: OrgId; now: () => number; ttlMs?: number; timeoutMs?: number }): OfferedModelsView {
-  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean } | undefined;
+  let held: { at: number; models: readonly OfferedAgentModel[]; ownKey: boolean | "unknown" } | undefined;
   const ttl = input.ttlMs ?? OFFERED_MODELS_TTL_MS;
   const view: OfferedModelsView = {
-    async onOwnKey() { await view.list(); return held?.ownKey === true; },
+    async onOwnKey() { await view.list(); return held?.ownKey ?? "unknown"; },
     async list() {
       const now = input.now();
       if (held !== undefined && now >= held.at && now - held.at < ttl) return held.models;
@@ -92,7 +96,8 @@ export function gatewayModelSelectionSeams(input: { offered: OfferedModelsView; 
     async listUnreadable() { try { await input.offered.list(); return false; } catch { return true; } },
     async installModel() { return agentModelIdentity(await input.defaultModel()); },
     async route(model) { try { const name = await onList(model); return name === undefined ? undefined : gatewayRouteOf(name, (await input.offered.list()).find(entry => entry.model === name)); } catch { return undefined; } },
-    ...(input.offered.onOwnKey === undefined ? {} : { onOwnKey: () => input.offered.onOwnKey!() }),
+    // Always answered on the hosted core (Rovara's AI exists here): a view that cannot say is "not known", which the migration reads as own key, never as a yes to Rovara's AI.
+    async onOwnKey() { return input.offered.onOwnKey === undefined ? "unknown" : input.offered.onOwnKey(); },
   };
 }
 

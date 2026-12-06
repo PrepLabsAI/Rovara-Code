@@ -112,7 +112,7 @@ export function companyEngineModelRoute(input: {
 export type EngineModelOfferedReader = (companyId: OrgId) => Promise<unknown>;
 
 /** The gateway's offered model ids for the company (the models the engine model may be), in the gateway's order, with the name people read for each (the gateway's own, else Code's prettified id). */
-export interface OfferedEngineModelList { ids: string[]; names: ReadonlyMap<string, string>; /** The company is on its own key today: the gateway says every model it may use for a review is served by a key of its own (and says at least one). */ onOwnKey: boolean }
+export interface OfferedEngineModelList { ids: string[]; names: ReadonlyMap<string, string>; /** The company is on its own key today: the gateway says every model it may use for a review is served by a key of its own (and says at least one); "unknown" when it says none (`onOwnKeyOf`). */ onOwnKey: boolean | "unknown" }
 /** Throws (no cause) when the list cannot be read or is not the contract. */
 export async function offeredEngineModelList(reader: EngineModelOfferedReader, companyId: OrgId): Promise<OfferedEngineModelList> {
   let answer: unknown;

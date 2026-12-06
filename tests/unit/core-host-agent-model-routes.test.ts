@@ -143,11 +143,31 @@ type PolicyAnswer = { error?: { code: string; message: string; reason?: string }
 const policyBody = (answer: { body: string } | undefined) => JSON.parse(answer!.body) as PolicyAnswer;
 
 describe("the company record: Preview and Save on the dev/company routes", () => {
-  it("owns exactly GET preview and PUT save, and leaves every other method to the old broker", async () => {
+  it("owns exactly GET preview, GET record and PUT save, and leaves every other method to the old broker", async () => {
     const t = setup();
     const owner = t.person(FAKE_COMPANY, "owner");
     for (const method of ["PUT", "POST", "DELETE"]) expect(await t.routes.route({ ...previewAt(draftOf({})), method }, owner)).toBeUndefined();
-    for (const method of ["GET", "POST", "DELETE"]) expect(await t.routes.route({ ...savePolicy({}), method }, owner)).toBeUndefined();
+    for (const method of ["POST", "DELETE", "PATCH"]) expect(await t.routes.route({ ...savePolicy({}), method }, owner)).toBeUndefined();
+  });
+
+  it("GET record is any member's, writes nothing, and before the first Save shows what that Save's migration would write (an unknown own key on never)", async () => {
+    const t = setup();
+    const member = t.person(FAKE_COMPANY, "member");
+    const answer = await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, member);
+    expect(answer?.statusCode).toBe(200);
+    const record = (JSON.parse(answer!.body) as { record: { revision: number; migratesOnSave: boolean; rules: { rovaraAi: string }; pins: Record<string, { keptFromBefore?: boolean; by: string }> } }).record;
+    expect(record).toMatchObject({ revision: 0, migratesOnSave: true, rules: { rovaraAi: "never" } });
+    expect(record.pins["build"]).toMatchObject({ keptFromBefore: true, by: "migration" });
+    expect(t.world.audit.filter((event) => event.action === "model.policy.changed")).toEqual([]);
+    expect(bodyOf(await t.routes.route(get(), t.person(FAKE_COMPANY, "owner"))).state!.revision).toBe(0);
+    // After a Save the read is the stored record, and a Save that names one job keeps every other pin (the draft is a merge).
+    const owner = t.person(FAKE_COMPANY, "owner");
+    expect(policyBody(await t.routes.route(savePolicy({ expectedRevision: 0, pins: { code_review: pin("claude-opus-5-5") } }), owner)).revision).toBe(1);
+    expect(policyBody(await t.routes.route(savePolicy({ expectedRevision: 1, pins: { security_review: pin("claude-opus-5-5") } }), owner)).revision).toBe(2);
+    const after = (JSON.parse((await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, member))!.body) as { record: { revision: number; migratesOnSave: boolean; pins: Record<string, { model?: unknown; keptFromBefore?: boolean }> } }).record;
+    expect(after).toMatchObject({ revision: 2, migratesOnSave: false });
+    expect(after.pins["code_review"]?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
+    expect(after.pins["build"]).toMatchObject({ keptFromBefore: true });
   });
 
   it("Preview is any member's, changes nothing (no revision, no audit), and shows before, after and each change in fixed words", async () => {
@@ -257,10 +277,11 @@ describe("the company record: Preview and Save on the dev/company routes", () =>
     expect((await read()).find((step) => step.stage === "security_review")?.setting?.model).toEqual(agentModelIdentity("claude-opus-5-5"));
   });
 
-  it("a script token is refused both routes", async () => {
+  it("a script token is refused all three routes", async () => {
     const t = setup();
     const token = t.person(FAKE_COMPANY, "owner", { scriptToken: { tokenId: "tok_1" } });
     expect((await t.routes.route(previewAt(draftOf({})), token))?.statusCode).toBe(403);
     expect((await t.routes.route(savePolicy(draftOf({})), token))?.statusCode).toBe(403);
+    expect((await t.routes.route({ method: "GET", path: MODEL_POLICY_PATH, headers: {}, body: "" }, token))?.statusCode).toBe(403);
   });
 });

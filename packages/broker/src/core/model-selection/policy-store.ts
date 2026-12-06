@@ -28,8 +28,9 @@ export interface ModelSelectionPolicy {
   stepOverrides: StepOverrides;
   /** What the row is today: absent, the hosted version 1 shape, or version 2. A write always makes version 2. */
   stored: "none" | "v1" | "v2";
-  /** Set only when the old engine-model row was read: the first write of version 2 deletes it in the same transaction. */
-  legacyEngine?: { model: string; at: string };
+  /** Set only when the old engine-model row was read: the first write of version 2 deletes it in the same transaction. `stamp`: the row's `updatedAt` exactly as stored, or absent when the row has none (the delete is
+   * conditional on it either way: equal to it, or `updatedAt` not existing), so a row written without one is still deleted. */
+  legacyEngine?: { model: string; at: string; stamp?: JsonValue | undefined };
 }
 
 export const modelSelectionPolicyKey = (orgId: OrgId) => orgSettingsKey(orgId, "MODEL_SELECTION_POLICY");
@@ -61,14 +62,16 @@ function pinOfSetting(setting: NonNullable<StepOverrides[StageId]>, by: string, 
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 /** The old engine-model row, exactly as the old reader accepted it (this company's, version 1, a well formed model); undefined when absent; anything else is unreadable. Read only to migrate it. */
-async function readLegacyEngine(store: Pick<DocumentStore, "get">, orgId: OrgId): Promise<{ model: string; by: string; at: string } | undefined> {
+async function readLegacyEngine(store: Pick<DocumentStore, "get">, orgId: OrgId): Promise<{ model: string; by: string; at: string; stamp?: JsonValue } | undefined> {
   const key = legacyEngineModelKey(orgId);
   let row: StoredDocument | undefined;
   try { row = await store.get(key); } catch { throw new PolicyUnreadable(); }
   if (row === undefined) return undefined;
   const model = row["model"];
   if (row["pk"] !== key.pk || row["sk"] !== key.sk || row["entityType"] !== "COMPANY_ENGINE_MODEL" || row["orgId"] !== orgId || row["version"] !== 1 || typeof model !== "string" || !isCoreAgentModelId(model)) throw new PolicyUnreadable();
-  return { model, by: isText(row["updatedBy"]) ? row["updatedBy"] : "unknown", at: isText(row["updatedAt"]) ? row["updatedAt"] : new Date(0).toISOString() };
+  // The stamp the delete is conditional on is `updatedAt` exactly as stored (whatever it holds), or nothing when the row has none.
+  const stamp = row["updatedAt"];
+  return { model, by: isText(row["updatedBy"]) ? row["updatedBy"] : "unknown", at: isText(stamp) ? stamp : new Date(0).toISOString(), ...(stamp === undefined ? {} : { stamp }) };
 }
 
 /** Version 2: the record as it is stored. */
@@ -103,7 +106,7 @@ export async function readModelSelectionPolicy(store: Pick<DocumentStore, "get">
   }
   return {
     revision, rules: DEFAULT_MODEL_RULES, pins, stepOverrides: pinsToOverrides(pins), stored: item === undefined ? "none" : "v1",
-    ...(legacy === undefined ? {} : { legacyEngine: { model: legacy.model, at: legacy.at } }),
+    ...(legacy === undefined ? {} : { legacyEngine: { model: legacy.model, at: legacy.at, ...(legacy.stamp === undefined ? {} : { stamp: legacy.stamp }) } }),
   };
 }
 
@@ -119,10 +122,13 @@ export function policyRow(input: { orgId: OrgId; revision: number; rules: ModelR
 export const revisionCondition = (seenRevision: number) => (seenRevision === 0 ? when.or(when.absent(), when.eq("revision", 0)) : when.eq("revision", seenRevision));
 
 /** The transaction steps that write the next record, conditional on `seenRevision`; they also delete the old engine-model row when the migration folded it into pins. */
-export function policyWrite(input: { orgId: OrgId; seenRevision: number; rules: ModelRules; pins: ModelPins; by: string; at: string; legacyEngine?: { at: string } | undefined }): TransactItem[] {
+export function policyWrite(input: { orgId: OrgId; seenRevision: number; rules: ModelRules; pins: ModelPins; by: string; at: string; legacyEngine?: { stamp?: JsonValue | undefined } | undefined }): TransactItem[] {
   const put: TransactItem = { kind: "put", item: policyRow({ ...input, revision: input.seenRevision + 1 }), condition: revisionCondition(input.seenRevision) };
-  return input.legacyEngine === undefined ? [put] : [put, { kind: "delete", key: legacyEngineModelKey(input.orgId), condition: when.eq("updatedAt", input.legacyEngine.at) }];
+  return input.legacyEngine === undefined ? [put] : [put, { kind: "delete", key: legacyEngineModelKey(input.orgId), condition: legacyEngineCondition(input.legacyEngine.stamp) }];
 }
+
+/** The old engine-model row is deleted only as it was read: its `updatedAt` equal to the one read, or (a row written without one) still without one. A row changed since makes the whole write stale. */
+export const legacyEngineCondition = (stamp: JsonValue | undefined) => (stamp === undefined ? when.notExists("updatedAt") : when.eq("updatedAt", stamp));
 
 /**
  * A read-only copy of the company record whose pins are `pins` (a choice made through a list of models the sources still offer reads the record with the others left out; the saved record is never changed).

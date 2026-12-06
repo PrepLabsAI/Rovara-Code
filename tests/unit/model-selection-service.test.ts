@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
-  ModelSelectionStateSchema, canonicalModelName, modelSelectionLines, orgSettingsKey,
+  ModelSelectionStateSchema, agentModelIdentity, canonicalModelName, legacyEngineModelKey, modelSelectionLines, orgSettingsKey, when,
   type Approvers, type AuditEvent, type ModelProviderAdapter, type AuditSink, type InvocationModelRoute, type ModelIdentifier, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { createModelPrices, type CatalogPrices } from "../../packages/broker/src/core/cost/price-table.js";
@@ -12,7 +12,7 @@ import { MODEL_USABILITY_KEY, createUsableModels, withoutUnusable } from "../../
 import { learnModelNotEnabled, modelsNotEnabled } from "../../packages/broker/src/core/model-selection/learn-not-enabled.js";
 import { migrateRecord } from "../../packages/broker/src/core/model-selection/migration.js";
 import type { ModelRatingsReader } from "../../packages/broker/src/core/model-selection/ratings.js";
-import { readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
+import { pinsToOverrides, policyWrite, readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
@@ -41,8 +41,8 @@ interface Options {
   defaultReviewDefault?: "install-model" | "different-company";
   /** What the models are rated for as checkers (absent: no rating data). */
   ratings?: ModelRatingsReader;
-  /** The company is on its own key today (the migration starts it on `rovaraAi: "never"`). */
-  onOwnKey?: boolean;
+  /** The company is on its own key today (the migration starts it on `rovaraAi: "never"`); "unknown" when the host cannot say; "throws" for a seam that fails. */
+  onOwnKey?: boolean | "unknown" | "throws";
 }
 
 function world(options: Options = {}) {
@@ -57,7 +57,7 @@ function world(options: Options = {}) {
     async canServe(model) { return !state.down.has(key(model)) && (state.servable.some((other) => key(other) === key(model)) || (state.install !== undefined && key(state.install) === key(model))); },
     async installModel() { return state.install; },
     async route(model): Promise<InvocationModelRoute> { return { alias: key(model), api: "anthropic-messages", catalog: model.modelId }; },
-    ...(options.onOwnKey === undefined ? {} : { onOwnKey: async () => options.onOwnKey === true }),
+    ...(options.onOwnKey === undefined ? {} : { onOwnKey: async () => { if (options.onOwnKey === "throws") throw new Error("gateway down"); return options.onOwnKey as boolean | "unknown"; } }),
   };
   const usable = createUsableModels({ store, now: () => clock });
   const approvers: Approvers = options.approvers ?? { async requirement() { return { methods: ["local-session"], minApprovers: 1, selfApprovalAllowed: true }; }, async verify() { return { approved: false, reason: "unused" }; } };
@@ -324,7 +324,9 @@ describe("the model each step uses: the owner's change", () => {
     const saved = await w.selection.save(owner, draft(1, "fallback"), { fresh: true });
     expect(saved).toMatchObject({ ok: true, lessSafe: ["Lets a job your own key cannot do run on Rovara's AI"] });
     const rules = { sources: "all", rovaraAi: "fallback", makersAllowed: "all", minimumTier: "small" };
-    const overrides = { build: { model: ref(GPT), locked: false } };
+    // The draft is a merge: the pins the first write kept from before stay in the record the change is bound to.
+    const overrides = pinsToOverrides((await readModelSelectionPolicy(w.store, ORG)).pins);
+    expect(overrides.build).toEqual({ model: ref(GPT), locked: false });
     const digest = createHash("sha256").update(JSON.stringify(["model-selection", 1, overrides, rules])).digest("hex");
     expect(captured).toMatchObject({ requestId: `model-selection:${digest.slice(0, 32)}`, artifactDigest: digest, companyId: ORG });
   });
@@ -391,7 +393,7 @@ describe("the company record: the migration of 2.4 (run on the first write, neve
   it("running it twice changes nothing", async () => {
     const w = world({ onOwnKey: true });
     await seedV1(w);
-    const first = await w.selection.save(owner, draft(4, { plan: { model: ref(GPT) } }, { ...RULES, rovaraAi: "never" }), { fresh: true });
+    const first = await w.selection.save(owner, draft(4, { plan: { model: ref(OPUS) } }, { ...RULES, rovaraAi: "never" }), { fresh: true });
     expect(first).toMatchObject({ ok: true, revision: 5 });
     const row = await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"));
     // The pure step: a record that is already version 2 comes back as it is.
@@ -480,5 +482,97 @@ describe("the company record: Preview and Save", () => {
     expect(details).toContain("before");
     expect(details).toContain("after");
     expect(details).toContain("accepts");
+  });
+});
+
+// ---- Final review (Opus): unknown own key, the merge, the read, nothing written by a read, one record from concurrent first Saves, the old row with no updatedAt ----
+describe("the company record: what the final review fixed", () => {
+  it("a company whose own key is NOT KNOWN (the host cannot say, or the seam fails) starts on rovaraAi never; only a company known to run on Rovara's AI starts on fallback", async () => {
+    for (const onOwnKey of ["unknown", "throws", true] as const) {
+      const w = world({ onOwnKey });
+      expect((await w.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok, String(onOwnKey)).toBe(true);
+      expect((await readModelSelectionPolicy(w.store, ORG)).rules.rovaraAi, String(onOwnKey)).toBe("never");
+    }
+    const known = world({ onOwnKey: false });
+    expect((await known.apply({ action: "set", stage: "plan", choice: { model: ref(GPT) }, expectedRevision: 0 })).ok).toBe(true);
+    expect((await readModelSelectionPolicy(known.store, ORG)).rules.rovaraAi).toBe("fallback");
+    // The pure rule says the same, and "fallback" then needs the owner's explicit, less-safe change.
+    expect(migrateRecord({ stored: "none", rules: RULES, pins: {} }, { installDefault: {}, onOwnKey: "unknown" }, "2026-12-06T00:00:00.000Z").rules.rovaraAi).toBe("never");
+    const own = world({ onOwnKey: "unknown" });
+    expect((await own.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true })).ok).toBe(true);
+    const back = await own.selection.preview({ expectedRevision: 1, rules: RULES, pins: {} }, owner);
+    expect(back).toMatchObject({ ok: true, lessSafe: ["Lets a job your own key cannot do run on Rovara's AI"] });
+  });
+
+  it("a Save is a merge: a job the draft does not name keeps its pin (kept from before included), null is the explicit reset, and no rules keeps the rules", async () => {
+    const w = world({ onOwnKey: true });
+    // The first write: plan pinned by the person; build and pull_request kept from before; rules on never.
+    expect(await w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    const first = await readModelSelectionPolicy(w.store, ORG);
+    expect(first.pins.build).toMatchObject({ model: ref(SONNET), keptFromBefore: true, by: "migration" });
+    // A draft that names only code review: every other pin, and the rules, stay exactly as they were.
+    expect(await w.selection.save(owner, { expectedRevision: 1, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 2 });
+    const second = await readModelSelectionPolicy(w.store, ORG);
+    for (const stage of ["understand", "plan", "build", "pull_request"] as const) expect(second.pins[stage], stage).toEqual(first.pins[stage]);
+    expect(second.pins.code_review).toMatchObject({ model: ref(OPUS), by: owner.personId });
+    expect(second.rules).toEqual(first.rules);
+    // Only an explicit null clears a pin (here the kept one): Rovara picks that job again.
+    expect(await w.selection.save(owner, { expectedRevision: 2, pins: { build: null } }, { fresh: true })).toMatchObject({ ok: true, revision: 3 });
+    const third = await readModelSelectionPolicy(w.store, ORG);
+    expect(third.pins.build).toBeUndefined();
+    expect(third.pins.pull_request).toEqual(first.pins.pull_request);
+    // A draft that names nothing changes nothing and writes nothing.
+    const events = w.events.length;
+    expect(await w.selection.save(owner, { expectedRevision: 3, pins: {} }, { fresh: true })).toMatchObject({ ok: true, revision: 3, changes: [] });
+    expect(w.events).toHaveLength(events);
+  });
+
+  it("the record read and Preview never write: before the first Save they show what the migration would write, and the first write is the Save", async () => {
+    const w = world({ onOwnKey: true });
+    const read = await w.selection.record();
+    expect(read).toMatchObject({ ok: true, current: { revision: 0, migratesOnSave: true, rules: { rovaraAi: "never" }, pins: { build: { model: ref(SONNET), keptFromBefore: true } } } });
+    expect(await w.selection.preview({ expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, owner)).toMatchObject({ ok: true });
+    await w.selection.state();
+    expect(await w.store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
+    expect(w.events).toEqual([]);
+    expect(await w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    const after = await w.selection.record();
+    expect(after).toMatchObject({ ok: true, current: { revision: 1, migratesOnSave: false, pins: { plan: { model: ref(GPT), by: owner.personId } } } });
+    expect(after.ok && after.current.pins).toEqual((await readModelSelectionPolicy(w.store, ORG)).pins);
+  });
+
+  it("two first Saves at once make ONE record: one is written, the other is refused as stale", async () => {
+    const w = world({ onOwnKey: true });
+    const [a, b] = await Promise.all([
+      w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(GPT) } } }, { fresh: true }),
+      w.selection.save(owner, { expectedRevision: 0, pins: { plan: { model: ref(OPUS) } } }, { fresh: true }),
+    ]);
+    expect([a, b].filter((result) => result.ok)).toHaveLength(1);
+    expect([a, b].find((result) => !result.ok)).toMatchObject({ ok: false, code: "stale" });
+    // The one row is the winner's (its audit row rode in the same transaction; the loser's never committed).
+    const row = await readModelSelectionPolicy(w.store, ORG);
+    expect(row.revision).toBe(1);
+    expect(row.pins.plan?.model).toEqual(ref(a.ok ? GPT : OPUS));
+  });
+
+  it("the old engine-model row with no updatedAt is still folded and deleted by the first write (never a write refused forever); one changed since makes the write stale", async () => {
+    const legacy = (extra: Record<string, unknown>) => ({ ...legacyEngineModelKey(ORG), entityType: "COMPANY_ENGINE_MODEL", orgId: ORG, version: 1, model: "claude-haiku-5-5", ...extra });
+    const w = world();
+    await w.store.put({ item: legacy({}) });
+    expect((await readModelSelectionPolicy(w.store, ORG)).legacyEngine).toEqual({ model: "claude-haiku-5-5", at: new Date(0).toISOString() });
+    expect(await w.selection.save(owner, { expectedRevision: 0, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: true, revision: 1 });
+    expect(await w.store.get(legacyEngineModelKey(ORG))).toBeUndefined();
+    expect((await readModelSelectionPolicy(w.store, ORG)).pins.build).toMatchObject({ model: agentModelIdentity("claude-haiku-5-5"), via: "engine-model" });
+    // The condition itself: absent stamp is attribute_not_exists, a stamp is equality.
+    expect(policyWrite({ orgId: ORG, seenRevision: 0, rules: RULES, pins: {}, by: "x", at: "2026-12-06T00:00:00.000Z", legacyEngine: {} })[1]).toMatchObject({ kind: "delete", condition: when.notExists("updatedAt") });
+    expect(policyWrite({ orgId: ORG, seenRevision: 0, rules: RULES, pins: {}, by: "x", at: "2026-12-06T00:00:00.000Z", legacyEngine: { stamp: "2026-11-01T00:00:00.000Z" } })[1]).toMatchObject({ kind: "delete", condition: when.eq("updatedAt", "2026-11-01T00:00:00.000Z") });
+    // A row that gained an updatedAt after it was read is not the row that was read: the whole write is refused and nothing moves.
+    const raced = world();
+    await raced.store.put({ item: legacy({}) });
+    const store = raced.store;
+    const transact = store.transact.bind(store);
+    store.transact = async (items) => { await store.put({ item: legacy({ updatedAt: "2026-12-06T00:00:00.000Z" }) }); return transact(items); };
+    expect(await raced.selection.save(owner, { expectedRevision: 0, pins: { code_review: { model: ref(OPUS) } } }, { fresh: true })).toMatchObject({ ok: false, code: "stale" });
+    expect(await store.get(orgSettingsKey(ORG, "MODEL_SELECTION_POLICY"))).toBeUndefined();
   });
 });

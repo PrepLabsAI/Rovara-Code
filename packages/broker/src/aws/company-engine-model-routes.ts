@@ -18,12 +18,13 @@ import { change, companyEventStep } from "../events/company-events.js";
 
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { routeNotServed, CompanyEngineModelBodySchema, DEFAULT_MODEL_RULES, agentXError, companyLog, legacyEngineModelKey, OrgIdSchema, type CompanyEngineModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyEngineModelBodySchema, agentModelIdentity, agentModelName, agentXError, companyLog, legacyEngineModelKey, OrgIdSchema, type CompanyEngineModelView, type ModelPins, type OrgId } from "@agentx/contracts";
 import { retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { displayNamesOf, engineModelOf, engineModelPins, offeredEngineModelList, type EngineModelOfferedReader, type OfferedEngineModelList } from "../core-host/company-engine-model.js";
+import { installDefaultJobs, migrateRecord } from "../core/model-selection/migration.js";
 import { policyRow, readModelSelectionPolicy, type ModelSelectionPolicy } from "../core/model-selection/policy-store.js";
 import { roleMay } from "../developer/role-may.js";
 
@@ -85,6 +86,18 @@ const viewOf = (own: string | undefined, install: string | undefined, list: Offe
   return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), ...(note === undefined ? {} : { modelNote: note }), offered, preselect, displayNames: displayNamesOf([model, replaced ? install : undefined, ...offered, preselect], list.names) };
 };
 
+/** The jobs that run today on the default, as the hosted core runs an unpinned job: on the company's route (its engine model, else the install's when offered, else the best offered), the model the view shows. */
+function todayDefaultJobs(pins: ModelPins, own: string | undefined, install: string | undefined, list: OfferedEngineModelList): ReturnType<typeof installDefaultJobs> {
+  const today = viewOf(own, install, list).model;
+  return installDefaultJobs({ pins, today: today === null ? undefined : agentModelIdentity(today), callable: (model) => { const name = agentModelName(model); return name !== undefined && list.ids.includes(name); } });
+}
+
+/** The old engine-model row's delete, only as it was read: its `updatedAt` unchanged, or (a row written without one) still without one; else the whole write is refused and nothing moves. */
+function legacyDelete(tableName: string, company: OrgId, stamp: unknown): unknown {
+  const condition = stamp === undefined ? { ConditionExpression: "attribute_not_exists(updatedAt)" } : { ConditionExpression: "updatedAt = :legacy", ExpressionAttributeValues: { ":legacy": stamp } };
+  return { Delete: { TableName: tableName, Key: legacyEngineModelKey(company), ...condition } };
+}
+
 export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<unknown> {
   if (request.method !== "GET" && request.method !== "PUT") throw routeNotServed("not found");
   const member = await liveMembership(ctx, caller, companyId);
@@ -116,11 +129,13 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   if (chosen !== null && !list.ids.includes(chosen)) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_NOT_OFFERED_TO_COMPANY);
 
   const at = new Date(ctx.now()).toISOString();
-  const pins = engineModelPins(record.pins, chosen, caller.developerId, at);
-  // Nothing to change (the pins already say it): the answer is the view, and nothing is written or audited.
-  if (pins === undefined) return viewOf(previous, installModel(), list);
-  // The first write of version 2 starts the rules (an own-key company on "never"); a record already at version 2 keeps its own.
-  const rules = record.stored === "v2" ? record.rules : { ...DEFAULT_MODEL_RULES, ...(list.onOwnKey ? { rovaraAi: "never" as const } : {}) };
+  // Nothing to change (the pins already say it): the answer is the view, and nothing is written or audited (the migration waits for the first change).
+  if (engineModelPins(record.pins, chosen, caller.developerId, at) === undefined) return viewOf(previous, installModel(), list);
+  // The first write of version 2 is the SAME migration of design 2.4 the Save runs (`migration.ts`): every job this change does not set, that runs today on the default, becomes a pin kept from before on the model it runs
+  // on now; the rules start with an own-key (or not known) company on "never". Then the engine-model change is made on top. A record already at version 2 keeps its own rules and pins.
+  const migrated = record.stored === "v2" ? { rules: record.rules, pins: record.pins } : migrateRecord(record, { installDefault: todayDefaultJobs(record.pins, previous, installModel(), list), onOwnKey: list.onOwnKey }, at);
+  const rules = migrated.rules;
+  const pins = engineModelPins(migrated.pins, chosen, caller.developerId, at) ?? migrated.pins;
   const row = policyRow({ orgId: company, revision: record.revision + 1, rules, pins, by: caller.developerId, at });
   // The audit event of the change (an outbox row in this table, in this same transaction): the model before and after, and who.
   const audit = companyEventStep(ctx.tableName, { action: "model.policy.changed", company, at, actor: caller.developerId, changes: change("model", chosen, previous ?? null) });
@@ -129,7 +144,7 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
     : { ConditionExpression: "#revision = :seen", ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":seen": record.revision } };
   const items: unknown[] = [{ Put: { TableName: ctx.tableName, Item: row, ...guard } }, audit];
   // The old engine-model row is folded into the pins just written: it goes in the same transaction (one source of truth).
-  if (record.legacyEngine !== undefined) items.push({ Delete: { TableName: ctx.tableName, Key: legacyEngineModelKey(company), ConditionExpression: "updatedAt = :legacy", ExpressionAttributeValues: { ":legacy": record.legacyEngine.at } } });
+  if (record.legacyEngine !== undefined) items.push(legacyDelete(ctx.tableName, company, record.legacyEngine.stamp));
   try {
     await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: items as never }));
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_SETTING_UNAVAILABLE); }
