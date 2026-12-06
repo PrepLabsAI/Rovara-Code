@@ -129,10 +129,18 @@ async function memoOf(deps: ScanDeps, key: ReturnType<typeof memoKey>, name: str
   }
 }
 
-/** What a failed read of the code host says about itself, in fixed words: the error's class and code, never its message (a message can name the repository). */
-function hostFailureOf(error: unknown): { errorClass: string; errorCode?: string } {
+/**
+ * What the code host the dispatcher holds says to every call: it has no GitHub App and reads no repository (aws/worker-machines/dispatcher-core.ts: `refusingCodeHost`). A read that fails with this was never made: the answer is the
+ * same on every try, so it is told apart from a host that was asked and could not answer (beta 2026-12-06: every repository read of a task's preparation, which runs on the dispatcher, ended here).
+ */
+export const CODE_HOST_NOT_REACHED_HERE = "the code host is not reached from the dispatcher";
+/** An `AgentXError`'s message is `CODE: sentence`, so the sentence is the end of it. */
+export const hostNotReachedHere = (error: unknown): boolean => error instanceof Error && (error.message === CODE_HOST_NOT_REACHED_HERE || error.message.endsWith(`: ${CODE_HOST_NOT_REACHED_HERE}`));
+
+/** What a failed read of the code host says about itself, in fixed words: the error's class and code, never its message (a message can name the repository); and whether the read was never made (`notReachedHere`). */
+export function hostFailureOf(error: unknown): { errorClass: string; errorCode?: string; notReachedHere?: true } {
   const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  return { errorClass: error instanceof Error ? error.name : "unknown", ...(code === undefined ? {} : { errorCode: code.slice(0, 60) }) };
+  return { errorClass: error instanceof Error ? error.name : "unknown", ...(code === undefined ? {} : { errorCode: code.slice(0, 60) }), ...(hostNotReachedHere(error) ? { notReachedHere: true as const } : {}) };
 }
 
 async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promise<ScanRepo> {

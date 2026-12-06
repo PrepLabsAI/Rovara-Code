@@ -47,6 +47,7 @@ import type { CodeMilestones, SessionBindingsReader } from "../merge/seams.js";
 import type { PlaybookMode } from "../playbook/service.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
 import type { CiDefinitionReader } from "@agentx/environment";
+import type { EnvironmentUse } from "../environment/derive.js";
 import type { StructuredPlanContext, StructuredPlanInput } from "../plan/prompts.js";
 import type { SecondReview } from "../second-review/service.js";
 import type { PreviewContext } from "../cost/start-estimates.js";
@@ -522,6 +523,11 @@ export interface TaskFlowDeps {
   secondReview?: Pick<SecondReview, "prepare" | "opinionOf" | "prLines" | "mergeWait" | "operationEnded" | "releaseHold"> & Partial<Pick<SecondReview, "prStatus">>;
   /** Lane L9-wire: called once per start, before the transaction is built. Its items join the start's transaction. */
   startExtras?: (input: StartExtrasInput) => StartExtras;
+  /**
+   * Called once per start, with the repositories that have no saved setup: reads them where a code host is held (the broker), so the preparation, which is sent from the dispatcher that holds none, can run the install lines of that
+   * read (`warmInstallScans`). Best effort and bounded; it never throws and a start never fails for it. Absent: nothing is read at the start.
+   */
+  readRepositoriesAtStart?: (project: string, definition: { repositories: readonly unknown[] }, environment: Pick<EnvironmentUse, "pins">) => Promise<void>;
   /**
    * Lead 4, slice A4: write work events (`work-events/flow-events.ts`) in the transactions of the flow's own workflow changes, so the cost report can split a task's time into working and waiting and count send-backs.
    * Only `true` writes them (the core host turns it on); absent or false: every transaction is exactly what it was. A failure to make an event never fails a step.

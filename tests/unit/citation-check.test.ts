@@ -142,7 +142,7 @@ describe("shown citations: redacted and inert, no file text", () => {
     expect(shown.path).not.toContain("\n");
     expect(shown.path).not.toMatch(/@team/u);
     expect(shown.path).not.toContain("<b>");
-    expect(shownCitation({ repo: "api", path: "a.ts", commit: "<img>@x", line: 0 })).toEqual({ repo: "api", path: "a.ts", commit: "@\u200Dx" });
+    expect(shownCitation({ repo: "api", path: "a.ts", commit: "<img>@x", line: 0 })).toEqual({ repo: "api", path: "a.ts", commit: "&lt;img>@\u200Dx" });
   });
 });
 
