@@ -15,18 +15,13 @@ import { processPlanAnswer } from "../../packages/broker/src/core/plan/process.j
 import { withoutFlaggedOwnChecks } from "../../packages/broker/src/core/plan/own-check-points.js";
 import { ANSWERED_STEP, computeTaskState } from "../../packages/broker/src/core/sessions/summary.js";
 import type { SessionTaskFacts } from "../../packages/broker/src/core/sessions/facts.js";
-import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { blockedWhyOf } from "../../packages/broker/src/core/task-view/blocked-why.js";
 import { blockedOnSpend } from "../../packages/broker/src/core/task-view/state.js";
 import type { OperationRecord, TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { critiqueLines } from "../../packages/broker/src/rovara-code/critique-lines.js";
 import { planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
-import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
-import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
-import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
-import { createHarness, definition, newRequestId } from "../support/task-flow-harness.js";
+import { createHarness } from "../support/task-flow-harness.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
-import { projectMetaKey } from "@agentx/contracts";
 
 const NOW = "2026-12-05T12:00:00.000Z";
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -204,72 +199,6 @@ describe("gaps 1 and 6: a Blocked task carries the failed check, its output and 
   it("says nothing for a task that is not blocked, or that waits for money (it has its own words)", () => {
     expect(blockedWhyOf({ workflow: { ...blocked([["a", "A"]]), state: "RUNNING" } })).toBeUndefined();
     expect(blockedWhyOf({ workflow: { ...blocked([["a", "A"]]), blockReason: WORKFLOW_BLOCK_REASONS.budgetPaused } })).toBeUndefined();
-  });
-});
-
-const REPOSITORY = { name: "demo", url: "https://examplehost/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "host-app" };
-
-const HOST_URL = "https://examplehost.test/acme/app";
-const REPO_WITH_SETUP_FILES: Record<string, string> = { "README.md": "readme", "package.json": "{}", "pnpm-lock.yaml": "lock" };
-const REPO_WITHOUT: Record<string, string> = { "README.md": "readme", "docs/guide.md": "guide" };
-
-/** A harness for the deployed engine's rule: a project at a fake code host that holds `files` at its head, with the saved-setup rule on. */
-async function blindWorld(files: Record<string, string>, options: { hostDown?: boolean } = {}) {
-  const h = createHarness({ extra: () => ({ requireSavedSetup: true }) });
-  await h.registerProject({ ...definition, name: "payments", repositories: [{ ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" } }] });
-  const host = new FakeCodeHost(new FakeHostModel({ url: HOST_URL, id: "1", fullName: "acme/app", initialFiles: files }));
-  if (options.hostDown === true) host.setupFileVersions = async () => { throw new Error("host is down"); };
-  const registry = createAdapterRegistry();
-  registry.register("code-host", "fake", host);
-  h.deps.codeHosts = registry;
-  const request = () => ({ requestId: newRequestId(), project: "payments", instructions: "Add a line to the README", workflow: true as const, workflowPath: "QUICK" as const });
-  return { h, request };
-}
-
-describe("B6: a task uses the latest saved setup, and a project with none (and something to install) is refused with 'Set up the project first'", () => {
-  it("refuses the start when no repository has a saved setup and a repository holds setup files, and starts once one is saved", async () => {
-    const { h, request } = await blindWorld(REPO_WITH_SETUP_FILES);
-    await expect(h.flow.start(h.owner, request())).rejects.toThrow(/Set up the project first/u);
-    await h.store.put({ item: { ...projectMetaKey(h.deps.companyId, "payments"), entityType: "PROJECT_META", companyId: h.deps.companyId, project: "payments", incarnationRevision: 1, status: "active" } });
-    await saveEnvironment({ store: h.store, now: () => Date.now() }, {
-      orgId: h.deps.companyId, project: "payments", repository: { ...REPOSITORY, url: HOST_URL }, by: "ada",
-      body: { expectedRevision: 0, install: [{ text: "true" }], checks: [{ id: "smoke", label: "Smoke test", text: "true", kind: "smoke" }] },
-    });
-    await expect(h.flow.start(h.owner, request())).resolves.toBeDefined();
-  });
-
-  it("a repository with nothing to install (no setup file at its head) starts as it always did: it is never blocked", async () => {
-    const { h, request } = await blindWorld(REPO_WITHOUT);
-    await expect(h.flow.start(h.owner, request())).resolves.toBeDefined();
-  });
-
-  it("a code host that cannot be asked never blocks the start", async () => {
-    const { h, request } = await blindWorld(REPO_WITH_SETUP_FILES, { hostDown: true });
-    await expect(h.flow.start(h.owner, request())).resolves.toBeDefined();
-  });
-
-  it("the rule is asked before the queue: a person at their limit is refused at once, not left to wait in line and then be refused", async () => {
-    const h = createHarness({ limits: { member: 1, organization: 20 }, extra: () => ({ requireSavedSetup: true }) });
-    const repository = { ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" as const } };
-    await h.registerProject({ ...definition, name: "payments", repositories: [repository] });
-    await h.registerProject({ ...definition, name: "other", repositories: [repository] });
-    const host = new FakeCodeHost(new FakeHostModel({ url: HOST_URL, id: "1", fullName: "acme/app", initialFiles: REPO_WITH_SETUP_FILES }));
-    const registry = createAdapterRegistry();
-    registry.register("code-host", "fake", host);
-    h.deps.codeHosts = registry;
-    await h.store.put({ item: { ...projectMetaKey(h.deps.companyId, "payments"), entityType: "PROJECT_META", companyId: h.deps.companyId, project: "payments", incarnationRevision: 1, status: "active" } });
-    await saveEnvironment({ store: h.store, now: () => Date.now() }, { orgId: h.deps.companyId, project: "payments", repository: { ...REPOSITORY, url: HOST_URL }, by: "ada", body: { expectedRevision: 0, install: [{ text: "true" }], checks: [{ id: "smoke", label: "Smoke test", text: "true", kind: "smoke" }] } });
-    const ask = (project: string) => ({ requestId: newRequestId(), project, instructions: "Add a line to the README", workflow: true as const, workflowPath: "QUICK" as const });
-    expect((await h.flow.start(h.owner, ask("payments"))).queued).toBeUndefined();
-    // The one place is taken: a project with a saved setup waits in line (the control), while one without is still refused for the missing setup, and writes no waiting task.
-    expect((await h.flow.start(h.owner, ask("payments"))).queued).toBeDefined();
-    await expect(h.flow.start(h.owner, ask("other"))).rejects.toThrow(/Set up the project first/u);
-  });
-
-  it("a flow that does not set the switch starts as it always did", async () => {
-    const h = createHarness();
-    await h.registerProject();
-    await expect(h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a line", workflow: true, workflowPath: "QUICK" })).resolves.toBeDefined();
   });
 });
 

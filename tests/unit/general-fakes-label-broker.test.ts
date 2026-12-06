@@ -47,13 +47,13 @@ describe("the recorded results (core build step)", () => {
     expect(results).toEqual([
       { checkId: "check-0", status: "PASS", madeByRovara: true },
       { checkId: "check-1", status: "PASS" },
-      { checkId: "check-2", status: "FAILED", programNotFound: true, broken: true },
+      { checkId: "check-2", status: "FAILED", programNotFound: true, broken: true, reason: "npm isn't installed" },
       { checkId: "check-3", status: "FAILED", broken: true, neverStarted: true },
       { checkId: "check-4", status: "UNKNOWN" },
     ]);
   });
 
   it("a command that could not run is broken whatever the label says", () => {
-    expect(verificationResultsOf(selected.slice(0, 1), [at(0, "failed", "sh: npm: not found", { exitCode: 127, madeByRovara: true })])).toEqual([{ checkId: "check-0", status: "FAILED", broken: true, madeByRovara: true }]);
+    expect(verificationResultsOf(selected.slice(0, 1), [at(0, "failed", "sh: npm: not found", { exitCode: 127, madeByRovara: true })])).toEqual([{ checkId: "check-0", status: "FAILED", broken: true, reason: "npm isn't installed", madeByRovara: true }]);
   });
 });

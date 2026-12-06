@@ -15,6 +15,8 @@ export const CheckRowWireSchema = loose({
   state: z.string().nullish(),
   proves: z.array(z.string()).nullish(),
   what: z.string().nullish(),
+  /** Why the check gave no verdict on the change ("couldn't run: pnpm isn't installed", "couldn't run: needs secret NAME"), or "already failing before this change". */
+  reason: z.string().nullish(),
   before: z.string().nullish(),
   after: z.string().nullish(),
   ranOn: RanOnWireSchema.nullish(),

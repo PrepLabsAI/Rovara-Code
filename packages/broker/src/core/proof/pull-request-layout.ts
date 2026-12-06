@@ -8,7 +8,7 @@
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
 import {
-  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
+  EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
@@ -57,7 +57,7 @@ export interface LayoutInput {
   asOf: string;
 }
 
-const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}) }));
+const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}), ...(row.detail === undefined ? {} : { detail: row.detail }) }));
 
 /** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and one line, NOT made inert here (the table and the verdict do that once, where they print). */
 export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
@@ -70,8 +70,26 @@ export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
     const result = results.get(check.id);
     if (result === undefined || result.status === "UNKNOWN") return { label, ...cmd, status: "not_run", reason: "check_not_run" };
     if (result.status === "PASS") return { label, ...cmd, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) };
-    return result.couldNotRun === true ? { label, ...cmd, status: "blocked", reason: "check_command_broken" } : { label, ...cmd, status: "failed", reason: "check_failed" };
+    if (result.couldNotRun === true) return { label, ...cmd, status: "blocked", reason: "check_command_broken", ...(result.reason === undefined ? {} : { detail: plainText(result.reason, 160) }) };
+    return result.alreadyFailing === true ? { label, ...cmd, status: "known_failing", reason: "known_failing_only" } : { label, ...cmd, status: "failed", reason: "check_failed" };
   });
+}
+
+/** At most this many checks are named in each of the short lists under the heading; the rest are counted (all are in the Checks drawer). */
+const ENVIRONMENT_LISTED = 10;
+
+/**
+ * Owner, 2026-12-06: the checks that did not stop the task although they did not pass, said first, before anything else a reviewer reads. "Couldn't run" (the check and why: a program or a secret missing, a command that would
+ * not start) and "Already failing before this change" (it failed on the unchanged code too). Labels are inert; the reason is Rovara's own words. Nothing when every check ran and none was already failing.
+ */
+export function environmentListLines(rows: readonly TestingRow[]): string[] {
+  const named = (list: readonly TestingRow[], line: (row: TestingRow) => string): string[] => [...list.slice(0, ENVIRONMENT_LISTED).map((row) => `- ${line(row)}`), ...(list.length > ENVIRONMENT_LISTED ? [`- and ${list.length - ENVIRONMENT_LISTED} more, listed under Checks`] : [])];
+  const couldNotRun = rows.filter((row) => row.status === "blocked" && (row.reason === "check_command_broken" || row.reason === "check_could_not_start"));
+  const already = rows.filter((row) => row.status === "known_failing");
+  return [
+    ...(couldNotRun.length === 0 ? [] : ["**Couldn't run**", ...named(couldNotRun, (row) => `${inertLine(row.label, 80)}: ${row.detail === undefined ? TESTING_REASON_TEXT[row.reason!] : inertLine(row.detail, 160)}`), ""]),
+    ...(already.length === 0 ? [] : ["**Already failing before this change**", ...named(already, (row) => inertLine(row.label, 80)), ""]),
+  ];
 }
 
 /** The browser evidence lines' summary: how many pages were shown, and the lines that say something did not run, was not shown, kept no video or had console errors. */
@@ -272,6 +290,7 @@ export function layoutBlockLines(input: LayoutInput, level: number): { verdict: 
     ...(verdict.drawers.screenshots === undefined ? [] : details(verdict.drawers.screenshots, bodyOf(screenshots))),
     ...(verdict.drawers.used === undefined ? [] : details(verdict.drawers.used, bodyOf(used))),
   ];
-  const lines = [`## ${verdict.heading}`, "", ...six, "", ...list, ...(input.setupChange ?? []), ...drawers, ...(input.linearCloseLine === undefined ? [] : [input.linearCloseLine])];
+  const environment = environmentListLines(rows);
+  const lines = [`## ${verdict.heading}`, "", ...environment, ...six, "", ...list, ...(input.setupChange ?? []), ...drawers, ...(input.linearCloseLine === undefined ? [] : [input.linearCloseLine])];
   return { verdict, lines };
 }

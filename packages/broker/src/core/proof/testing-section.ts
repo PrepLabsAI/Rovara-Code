@@ -61,6 +61,11 @@ export function commandFieldsOf(command: { executable: string; args: readonly st
   return { command: commandOf(command), ...(what === undefined ? {} : { what }) };
 }
 
+/** The blocked row of a check that did not run (or could not start), with the plain reason the worker's result carries. */
+function couldNotRunRow(result: { neverStarted?: boolean | undefined; reason?: string | undefined }): { status: "blocked"; reason: "check_could_not_start" | "check_command_broken"; detail?: string } {
+  return { status: "blocked", reason: result.neverStarted === true ? "check_could_not_start" : "check_command_broken", ...(result.reason === undefined ? {} : { detail: plainText(result.reason, 160) }) };
+}
+
 function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"]; reasons: readonly TestingReason[] }, evidence: EvidencePack | undefined): TestingRow[] {
   const { workflow } = input;
   const digest = workflow.candidate?.digest;
@@ -79,7 +84,7 @@ function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"
       const passed = proof?.tests?.passed;
       rows.push({ label, ...cmd, status: "passed", ...(passed === undefined ? {} : { passedTests: passed }), ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) });
     } else if (workflowCheckResultBroken(result) || result.neverStarted === true) {
-      rows.push({ label, ...cmd, status: "blocked", reason: result.neverStarted === true ? "check_could_not_start" : "check_command_broken" });
+      rows.push({ label, ...cmd, ...couldNotRunRow(result) });
     } else if (proof?.after === "timed_out") {
       rows.push({ label, ...cmd, status: "blocked", reason: "timed_out" });
     } else if (proof?.after === "failed" && proof.class === "already_failing" && hasUnconfirmedFailingTest(proof, input.alreadyFailing)) {

@@ -898,7 +898,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const modelCheck = companyEngineModelStartCheck({ store, companyId, offered: engineOffered, effective: modelAccess });
     // A task's end reaches the gateway, which then refuses (and cuts) the task's calls: sent at once and sent again by the notify-deliver pass (`withTaskEndReconcile`) when it did not get through.
     const taskEnded = taskEndedSender({ gatewayUrl, tokens: () => inputs.taskTokens?.(), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId }) });
-    return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), taskEnded, requireSavedSetup: true, startModelCheck: async () => {
+    return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), taskEnded, startModelCheck: async () => {
       // First: the model in use (the company's own or the install's) must be one this company's sources offer; that refusal is the company's to fix. Then read THIS company's effective model and signed price on every start:
       // what fails there is the gateway's. A readiness fault throws before the start can mark in-use or audit a refusal.
       const refusal = await modelCheck();

@@ -1,4 +1,4 @@
-// A project's saved setup, for tests that start a task on the deployed engine (G1205 B6: a task on a project with no saved setup is refused with "Set up the project first"). A test about something other than setup saves a small
+// A project's saved setup, for tests that start a task on the deployed engine (a task with none prepares from the install lines Rovara detects, so tests of other behaviour save one to keep the start the plain one). A test about something other than setup saves a small
 // setup for each repository of the project the way a person's Save does, so the start is the one a customer's task makes.
 import { projectMetaKey, type DocumentStore, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";

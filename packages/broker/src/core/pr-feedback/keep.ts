@@ -1,4 +1,5 @@
 import { quiesceCritic, settleQuiescedCritic } from "./quiesce.js";
+import { workflowCheckResultCleared } from "@agentx/contracts";
 import {
   WorkflowPublishRetryRequestSchema, WORKFLOW_KEEP_PULL_REQUESTS_NOTE, completeWorkflowFeedbackReview, decideWorkflowFeedbackFindings,
   keepWorkflowPullRequests, reviewCleared, agentXError, change, when, type TransactItem, type WorkflowSnapshot,
@@ -104,7 +105,7 @@ async function requireKeepCommit(deps: TaskFlowDeps, committed: boolean, stopped
 function requireCheckedKeep(workflow: WorkflowSnapshot): void {
   const candidate = workflow.candidate;
   const checked = candidate !== undefined && workflow.verification?.candidateDigest === candidate.digest
-    && workflow.verification.results.every(r => r.status === "PASS") && (workflow.reviews?.length ?? 0) > 0
+    && workflow.verification.results.every(workflowCheckResultCleared) && (workflow.reviews?.length ?? 0) > 0
     && workflow.reviews!.every(r => r.candidateDigest === candidate.digest && reviewCleared(r, workflow.acceptedFindings));
   if (!checked) throw agentXError("CONFIG_INVALID", "The unchanged pull request's checked candidate could not be proven. Close the task or retry the fix.");
 }

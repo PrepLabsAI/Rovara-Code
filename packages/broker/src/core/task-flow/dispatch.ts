@@ -50,6 +50,7 @@ import { beforeMachine, savedEnvBuildFields } from "./saved-env-lease-step.js";
 import type { DispatchMessage } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project-registries/prepare.js";
+import { withDetectedInstall } from "../environment/detected-install.js";
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { readEffectiveAddresses } from "../addresses/store.js";
@@ -504,6 +505,15 @@ function onlyPinned<P extends { repositories: ReadonlyArray<{ name: string }> }>
 }
 
 /**
+ * A task's own preparation on a project with no saved setup runs the install lines Rovara detects for it (owner, 2026-12-06: never refuse a task for project setup). Only the best-effort preparation of a task start does,
+ * sent to a worker that takes the mode: its failed step is recorded ("Setup couldn't finish") and the task goes on. The strict setup check, a read-only or pinned preparation and an older worker are left as they were.
+ */
+async function withTaskInstallFallback(deps: TaskFlowDeps, project: string, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], environment: EnvironmentUse): Promise<EnvironmentUse> {
+  if (spec.payload["setupMode"] === undefined || spec.payload["readOnly"] === true || !features.includes(PREPARE_BEST_EFFORT_FEATURE)) return environment;
+  return withDetectedInstall({ store: deps.store, companyId: deps.companyId, codeHosts: deps.codeHosts, now: deps.now, log: (entry) => log(deps, entry) }, project, definition, environment);
+}
+
+/**
  * The Environment this workspace runs from (ENVREC): the revisions it pinned, or, for a workspace that has no pin (a setup check, a night's run, a rebuild: nothing but a task start pins when it is made), the current ones, pinned
  * now so every later step of the workspace (a publication, the check's own failing-step words) reads the same revisions. The project's own `setup` and `readiness` lists are never what a worker is sent.
  */
@@ -544,7 +554,7 @@ const withProjectSecretsGate = (forWorker: object | string, features: readonly s
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
   // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
-  const environment = await environmentFor(deps, rebuild.workspace, definition);
+  const environment = await withTaskInstallFallback(deps, rebuild.workspace.projectName, definition, spec, features, await environmentFor(deps, rebuild.workspace, definition));
   const unusable = unusableEnvironmentWords(spec, environment);
   if (unusable !== undefined) return unusable;
   const forWorker = withProjectSecretsGate(toWorker(withEnvironmentCommands(definition, environment)), features);

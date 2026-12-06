@@ -81,13 +81,13 @@ describe("the setup outcome, read tolerantly", () => {
     expect(setupOutcomePullRequestLine(undefined)).toBeUndefined();
     expect(setupOutcomePullRequestLine({ setup: "ok" })).toBeUndefined();
     const failed = setupOutcomePullRequestLine({ setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 0, reason: "exited", exitCode: 1, summary: "SECRET-LOOKING TEXT THE LINE MUST NOT COPY" }] })!;
-    expect(failed).toContain("setup did not finish");
+    expect(failed).toContain("Setup couldn't finish");
     expect(failed).toContain("setup step 1 exited 1");
     expect(failed).not.toContain("SECRET");
     expect(setupOutcomePullRequestLine({ setup: "failed", failed: [{ stage: "setup", index: 2, reason: "timed_out" }] })).toContain("setup step 3 timed out");
     const partial = setupOutcomePullRequestLine({ setup: "partial", failed: [{ stage: "readiness", index: 1, reason: "exited", exitCode: 2 }, { stage: "readiness", index: 3, reason: "timed_out" }] })!;
     expect(partial).toContain("test command 2 exited 2, and 1 more");
     for (const line of [failed, partial]) expect(line.length).toBeLessThanOrEqual(300);
-    expect(SETUP_UNFINISHED_NOTICE).toBe("Setup did not finish; work continues.");
+    expect(SETUP_UNFINISHED_NOTICE).toBe("Setup couldn't finish; work continues.");
   });
 });

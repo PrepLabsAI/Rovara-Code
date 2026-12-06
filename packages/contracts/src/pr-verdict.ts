@@ -35,6 +35,8 @@ export interface VerdictCheckRow {
   passedTests?: number | undefined;
   /** A Rovara-made mock answered this check: it is never counted as a plain pass. */
   madeByRovara?: true | undefined;
+  /** Why a check could not run, in Rovara's own plain words; shown as "couldn't run: <detail>". */
+  detail?: string | undefined;
 }
 
 export type VerdictRequirementResult = "proven" | "passed" | "failed" | "partly_tested" | "not_tested";
@@ -376,7 +378,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
 
   // Checks
   const rowsOf = (...statuses: TestingRowStatus[]) => input.checks.filter((row) => statuses.includes(row.status));
-  const rowLine = (row: VerdictCheckRow) => `${raw(row.label, 80)}${row.reason === undefined ? "" : `: ${TESTING_REASON_TEXT[row.reason]}`}`;
+  const rowLine = (row: VerdictCheckRow) => `${raw(row.label, 80)}${row.detail !== undefined && row.status === "blocked" ? `: couldn't run: ${raw(row.detail, 160)}` : row.reason === undefined ? "" : `: ${TESTING_REASON_TEXT[row.reason]}`}`;
   const failed = rowsOf("failed"); const blocked = rowsOf("blocked"); const notRun = rowsOf("not_run", "pending"); const known = rowsOf("known_failing");
   if (failed.length > 0) add("check_failed", failed.length === 1 ? "A check failed." : `${failed.length} checks failed.`, "The code is at fault, not the environment.", failed.map(rowLine));
   if (blocked.length > 0) add("check_blocked", blocked.length === 1 ? "A check was blocked." : `${blocked.length} checks were blocked.`, "The environment gave no verdict, so the code is not shown to be fine.", blocked.map(rowLine));

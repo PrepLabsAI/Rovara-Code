@@ -48,11 +48,11 @@ describe("journey: a project whose install fails still runs a task and the pull 
     await world.approvePlan(taskId);
     const pullRequest = await buildUntilPullRequest(world, taskId);
     // The pull request says what was not checked, in its "Test setup" section.
-    expect(pullRequest.draft.body).toMatch(/The project's setup did not finish \(setup step 1 exited 1\)/);
+    expect(pullRequest.draft.body).toMatch(/Setup couldn't finish: setup step 1 exited 1/);
     expect(pullRequest.draft.body).toContain("Test setup");
     // The task carries the one-line notice.
     const view = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { setupRecheck?: string; workflow: { stage: string } };
-    expect(view.setupRecheck).toBe("Setup did not finish; work continues.");
+    expect(view.setupRecheck).toBe("Setup couldn't finish; work continues.");
     expect((view as { environment?: unknown }).environment, "the task shows the Environment revision it ran").toEqual([{ repo: "demo", state: "set_up", revision: 1 }]);
     expect(view.workflow.stage).toBe("WAIT_FOR_MERGE");
     world.proof.assertAllCore();
