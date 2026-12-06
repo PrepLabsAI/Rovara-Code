@@ -47,7 +47,7 @@ import {
   type WorkflowOpenFinding,
   type WorkflowSnapshot,
   slackModalOf,
-  type ChannelAction,
+  type ChannelAction, workflowCheckResultCleared,
 } from "@agentx/contracts";
 import { requiredEnvironment, type HttpApiV2Event } from "./lambda.js";
 import { STOP_WHILE_PUBLISHING_TEXT } from "../developer/workflow-actions.js";
@@ -1547,7 +1547,7 @@ export function workflowSlackHandlers(deps: {
     const parsed = WorkflowSnapshotSchema.safeParse(task.workflow);
     if (!parsed.success || parsed.data.revision !== revision || parsed.data.stage !== "REVIEW" || parsed.data.state !== "BLOCKED"
       || parsed.data.candidate?.digest !== candidateDigest || parsed.data.verification?.candidateDigest !== candidateDigest
-      || !parsed.data.verification.results.every((result) => result.status === "PASS")) {
+      || !parsed.data.verification.results.every(workflowCheckResultCleared)) {
       throw new WorkflowInteractionRefusal(WORKFLOW_BUTTON_OUT_OF_DATE);
     }
     return parsed.data;

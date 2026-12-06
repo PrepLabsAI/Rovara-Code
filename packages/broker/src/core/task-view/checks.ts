@@ -35,6 +35,8 @@ export const CHECKS_WORDS = {
   fileNotYet: "Not available yet",
   viewFailed: "The checks could not be shown.",
   wholeRun: "Result is for the whole end-to-end run",
+  couldNotRun: "couldn't run",
+  alreadyFailing: "already failing before this change",
 } as const;
 export const PLAN_UNREADABLE_WORDS = CHECKS_WORDS.planUnreadable;
 export const REVIEW_ONLY_WORDS = CHECKS_WORDS.reviewOnly;
@@ -47,6 +49,8 @@ export interface CheckLinkView { kind: string; id?: string; href?: string; label
 export interface CheckRowView {
   id: string; label: string; kind: string; state: CheckState; proves: string[]; what?: string; before?: string; after?: string;
   ranOn?: { commit?: string; at?: string };
+  /** Why a check gave no verdict on the change ("couldn't run: pnpm isn't installed", "couldn't run: needs secret NAME") or that it "already failing before this change". */
+  reason?: string;
   failures?: Array<{ test: string; cause?: string }>; failuresNotListed?: number;
   output?: CheckLinkView; screenshots?: CheckLinkView[]; retention?: "kept" | "expired" | "withheld";
 }
@@ -149,7 +153,17 @@ function passedResult(result: VerificationResult, packed: PackCheck | undefined)
 function stateOfResult(result: VerificationResult, verified: Verified, running: boolean, packed: PackCheck | undefined): CheckState {
   if (verified.kind !== "current") return running ? "running" : "out_of_date";
   if (couldNotRun(result)) return "unverified";
-  return result.status === "PASS" ? passedResult(result, packed) : failedState(packed);
+  if (result.status === "PASS") return passedResult(result, packed);
+  return result.alreadyFailing === true ? "known_failing" : failedState(packed);
+}
+
+/** The words of a row that did not give a verdict on the change: why it could not run, or that it failed before the change too. Nothing for any other row. */
+export function reasonOf(workflow: WorkflowSnapshot, verified: Verified, checkId: string, state: CheckState): string | undefined {
+  if (verified.kind !== "current") return undefined;
+  if (state === "known_failing") return CHECKS_WORDS.alreadyFailing;
+  if (state !== "unverified") return undefined;
+  const result = workflow.verification?.results.find((entry) => entry.checkId === checkId);
+  return result === undefined ? undefined : `${CHECKS_WORDS.couldNotRun}: ${result.reason === undefined ? (result.status === "UNKNOWN" ? "it did not run" : "its command couldn't run") : words(result.reason, 160)}`;
 }
 
 /** What a kept check says when no result was recorded for it; undefined when it says nothing (not run). */
@@ -345,7 +359,7 @@ function rowOf(context: RowContext, id: string, label: string, kind: string | un
   const ran = state === "not_run" || state === "running" ? undefined : ranOnOf(context.verified);
   return {
     id: words(id, 120), label: words(label, 200), kind: kind === undefined ? "other" : words(kind, 40), state, proves: claims.map((claim) => words(claim, 60)),
-    ...opt("what", options.what), ...opt("before", own ? outcomeOf(pack?.before) : undefined), ...opt("after", own ? outcomeOf(pack?.after) : undefined), ...opt("ranOn", ran),
+    ...opt("what", options.what), ...opt("reason", own ? reasonOf(context.workflow, context.verified, resultId, state) : undefined), ...opt("before", own ? outcomeOf(pack?.before) : undefined), ...opt("after", own ? outcomeOf(pack?.after) : undefined), ...opt("ranOn", ran),
     ...failuresPart(own && context.codeDetails ? failuresOf(pack, context.budget) : undefined), ...linksOfRow(context, resultId, options.scenarioId),
   };
 }

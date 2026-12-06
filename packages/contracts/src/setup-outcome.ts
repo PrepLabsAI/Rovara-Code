@@ -89,7 +89,7 @@ export function readSetupOutcomeOrUnfinished(value: unknown): SetupOutcome | und
 export const setupFailedIn = (outcome: SetupOutcome | undefined): boolean => outcome?.setup === "failed";
 
 /** The one-line notice a task shows when its setup did not finish; the work goes on. */
-export const SETUP_UNFINISHED_NOTICE = "Setup did not finish; work continues." as const;
+export const SETUP_UNFINISHED_NOTICE = "Setup couldn't finish; work continues." as const;
 
 function failureWords(failure: SetupOutcomeFailure): string {
   const what = failure.stage === "setup" ? `setup step ${failure.index + 1}` : `test command ${failure.index + 1}`;
@@ -110,8 +110,9 @@ export function setupOutcomePullRequestLine(outcome: SetupOutcome | undefined): 
   const failures = outcome.failed ?? [];
   const first = failures[0];
   const named = first === undefined ? "" : ` (${failureWords(first)}${failures.length > 1 ? `, and ${failures.length - 1} more` : ""})`;
+  const short = first === undefined ? "it did not complete" : `${failureWords(first)}${failures.length > 1 ? `, and ${failures.length - 1} more` : ""}`;
   return outcome.setup === "failed"
-    ? `The project's setup did not finish${named}, so its test commands were not run before this work started and the checks that depend on the setup may not have been run.`
+    ? `Setup couldn't finish: ${short}. The project's test commands were not run before this work started, so the checks that depend on the setup may not have been run.`
     : `The project's setup finished, but some of its test commands failed before this work started${named}; they were already failing on the unchanged code.`;
 }
 

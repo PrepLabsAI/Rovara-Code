@@ -229,6 +229,16 @@ export const CandidateManifestSchema = z.object({
 export const AGENT_RERUN_MAX = 16;
 export const AGENT_RERUN_COMMAND_MAX = 300;
 
+/**
+ * Whether a check result leaves the task free to go on to review and the pull request (owner, 2026-12-06: a check the environment could not run, or one that already failed on the unchanged code, is not a failure of Rovara's
+ * work). A pass, a command that could not run (not installed, not runnable), or a failure the unchanged code had too. Every other result (a failure of the change, a check that did not run for want of time, an unknown) still
+ * stops the task. The proof still lists each such check as it was: this only decides that it does not block.
+ */
+export function workflowCheckResultCleared(result: { status: string; broken?: boolean | undefined; programNotFound?: boolean | undefined; neverStarted?: boolean | undefined; alreadyFailing?: boolean | undefined }): boolean {
+  // A process that never started (a hiccup of the worker) is not "could not run": it is tried once more, so it still stops the task.
+  return result.status === "PASS" || (result.status === "FAILED" && result.neverStarted !== true && (result.broken === true || result.programNotFound === true)) || (result.status === "FAILED" && result.alreadyFailing === true);
+}
+
 export const VerificationResultsSchema = z.object({
   candidateDigest: DigestSchema,
   producer: z.string().trim().min(1).max(120),
@@ -243,6 +253,10 @@ export const VerificationResultsSchema = z.object({
     broken: z.literal(true).optional(),
     /** The check's process never started (the worker failed to start it, EAGAIN say): nothing is wrong with it, and a retry may run it. */
     neverStarted: z.literal(true).optional(),
+    /** The check failed, and it failed the same way on the unchanged code (Rovara measured that before the change): not the change's failure, and it does not stop delivery. */
+    alreadyFailing: z.literal(true).optional(),
+    /** Why the check could not run, in plain words made by Rovara ("pnpm isn't installed", "needs secret STRIPE_TEST_KEY"); only on a result that could not run. Never output text. */
+    reason: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional(),
     /** General fakes (DEC 234, slice 2): a Rovara-made fake answered an outside call of this check. The check is never change proof (the proof table reads it as a `made_by_rovara` dependency). Absent on every other result. */
     madeByRovara: z.literal(true).optional(),
   }).strict()).max(100),
@@ -1230,7 +1244,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
     const verification = currentDigest !== undefined && workflow.verification?.candidateDigest === currentDigest ? workflow.verification : undefined;
     // Passing results, or a review-only verification of a task with no check to run.
     const checksPass = verification !== undefined && (verification.results.length > 0
-      ? verification.results.every((result) => result.status === "PASS")
+      ? verification.results.every(workflowCheckResultCleared)
       : verification.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy));
     const reviewsPass = currentDigest !== undefined && (["CRITIC", "SECURITY"] as const).every((role) =>
       workflow.reviews?.some((review) => review.role === role && review.candidateDigest === currentDigest && reviewCleared(review, workflow.acceptedFindings)) === true);

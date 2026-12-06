@@ -1,5 +1,5 @@
 // Port of the retired workflow/review route: a person re-runs only the exact candidate's passing checks.
-import { ContinueDeveloperTaskRequestSchema, agentXError, workflowIsReviewOnly, type ContinueDeveloperTaskRequest } from "@agentx/contracts";
+import { ContinueDeveloperTaskRequestSchema, agentXError, workflowIsReviewOnly, workflowCheckResultCleared, type ContinueDeveloperTaskRequest } from "@agentx/contracts";
 import { startReview } from "../build-step/start.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, parseBody, type TaskActionsOptions } from "./owner-round.js";
@@ -44,7 +44,7 @@ function requireReviewCandidate(workflow: TaskRecord["workflow"], request: Conti
   if (workflow === undefined || workflow.stage !== "REVIEW" || !(workflow.state === "WAITING" || retrying)
     || workflow.candidate === undefined || workflow.verification?.candidateDigest !== workflow.candidate.digest
     || (workflow.verification.results.length === 0 && !(workflow.verification.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)))
-    || workflow.verification.results.some(result => result.status !== "PASS")) {
+    || workflow.verification.results.some((result) => !workflowCheckResultCleared(result))) {
     throw agentXError("CONFIG_INVALID", "review can start or retry only when the exact candidate's checks passed and the review is waiting or blocked");
   }
   if ((retrying && (request.expectedRevision !== workflow.revision || request.candidateDigest !== workflow.candidate.digest))

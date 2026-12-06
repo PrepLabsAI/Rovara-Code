@@ -57,7 +57,7 @@ export interface LayoutInput {
   asOf: string;
 }
 
-const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}) }));
+const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}), ...(row.detail === undefined ? {} : { detail: row.detail }) }));
 
 /** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and one line, NOT made inert here (the table and the verdict do that once, where they print). */
 export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
@@ -70,7 +70,8 @@ export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
     const result = results.get(check.id);
     if (result === undefined || result.status === "UNKNOWN") return { label, ...cmd, status: "not_run", reason: "check_not_run" };
     if (result.status === "PASS") return { label, ...cmd, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) };
-    return result.couldNotRun === true ? { label, ...cmd, status: "blocked", reason: "check_command_broken" } : { label, ...cmd, status: "failed", reason: "check_failed" };
+    if (result.couldNotRun === true) return { label, ...cmd, status: "blocked", reason: "check_command_broken", ...(result.reason === undefined ? {} : { detail: plainText(result.reason, 160) }) };
+    return result.alreadyFailing === true ? { label, ...cmd, status: "known_failing", reason: "known_failing_only" } : { label, ...cmd, status: "failed", reason: "check_failed" };
   });
 }
 

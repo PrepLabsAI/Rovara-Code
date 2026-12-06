@@ -23,6 +23,10 @@ export interface ProofCheckResult {
   label?: string | undefined;
   status: "PASS" | "FAILED" | "UNKNOWN";
   couldNotRun?: boolean | undefined;
+  /** It failed, and failed the same way on the unchanged code: not the change's failure. */
+  alreadyFailing?: boolean | undefined;
+  /** Why it could not run, in Rovara's own plain words. */
+  reason?: string | undefined;
   /** General fakes: a Rovara-made fake answered an outside call of this check, so it is never Proven (the table reads it as a `made_by_rovara` dependency). */
   madeByRovara?: true | undefined;
 }

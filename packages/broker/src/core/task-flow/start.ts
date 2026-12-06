@@ -26,7 +26,6 @@ import {
   DocumentStoreError,
   type AdmissionTaskStart,
   type JsonValue,
-  type ProjectDefinition,
   type StartDeveloperTaskRequest,
   type TransactItem,
 } from "@agentx/contracts";
@@ -37,7 +36,6 @@ import { buildOperation } from "./accept.js";
 import { recordAudit, releaseAdmission, stageAdmission, stageAudit } from "./admission.js";
 import { taskWorkflowCheckPolicy } from "./check-policy.js";
 import { environmentAtStart } from "../environment/derive.js";
-import { readCurrentSetupFiles } from "../environment/snapshot.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import type { TaskStartCaller, TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
@@ -115,24 +113,6 @@ const clonePrepareFeatures = (clone: { requires: boolean; installs: boolean }): 
  * The company's model check at the start. An ordinary task is refused by it. A Get ready session (SESSION-1) needs the AI only for a repository whose lines fail, so a company whose model is not ready (a refusal, or a
  * readiness fault) still gets every repository that needs none: the session starts with its AI OFF (the worker then ends a repository that needs the AI `needs you`, in plain words), and the company is marked in use.
  */
-/** What a start on a project with no saved setup says. */
-export const SET_UP_FIRST_WORDS = "Set up the project first: open its Environment and choose Get ready, then start the task again.";
-
-/**
- * A task (not a setup or wiki run) on a project with NO saved setup in any repository would run without the install and fail on "pnpm: command not found", at the customer's cost. When the install asks for it (`requireSavedSetup`),
- * the start is refused with the words above instead, through the start's own refusal (audited, nothing written). It is refused only where it matters and never strands work (DEC 254zzz447, don't block work):
- * a repository with nothing to install (no setup file at its head), or a code host that cannot be asked, starts the task as it always did; a task that already waited in the queue is never refused on its way out of it; and the
- * refusal comes before the queue, so no task waits in line only to be refused later.
- */
-async function requireSavedSetup(deps: TaskFlowDeps, run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart; fromQueue?: unknown } | undefined, input: { definition: ProjectDefinition; environment: { pins: ReadonlyArray<{ state: string }> } }, refused: (error: AgentXError) => Promise<never>): Promise<void> {
-  const blind = deps.requireSavedSetup === true && run?.setupAgent === undefined && run?.wikiBuild === undefined && run?.fromQueue === undefined && input.environment.pins.length > 0 && input.environment.pins.every((pin) => pin.state === "not_set_up");
-  if (!blind) return;
-  const read = await readCurrentSetupFiles(deps, input.definition);
-  // Not read (no code host, a fault): the task goes on, as it did before this rule. Read, and no repository holds a file that setup is made from: nothing to install, nothing to set up first.
-  if (read.status !== "read" || read.repositories.every((repository) => "files" in repository && repository.files.length === 0)) return;
-  await refused(agentXError("CONFIG_INVALID", SET_UP_FIRST_WORDS));
-}
-
 async function modelGate(deps: Pick<TaskFlowDeps, "startModelCheck" | "markInUse">, session: boolean): Promise<{ refusal?: AgentXError; aiOff: boolean }> {
   if (deps.startModelCheck === undefined) return { aiOff: false };
   if (!session) return { ...(await deps.startModelCheck().then((refusal) => (refusal === undefined ? {} : { refusal }))), aiOff: false };
@@ -243,8 +223,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
 
   // ENVREC: the Environment of each repository, pinned the same way: a later save changes the NEXT task. A repository with no record, or one that cannot be read, installs nothing and the task starts anyway (its pull request says so).
   const environment = await environmentAtStart(deps.store, deps.companyId, request.project, environmentRepositoriesOf(project.definition.repositories));
-  // A task runs on the project's latest saved setup: with none saved where there is something to install it is not started blind, and not left to wait in the queue first (G1205 B6).
-  await requireSavedSetup(deps, run, { definition: project.definition, environment }, refused);
+  // A task is never refused for want of a saved setup (owner, 2026-12-06): with none, its own run prepares the workspace from the install lines Rovara detects (`withDetectedInstall`, at the preparation) and says so if that could not finish.
 
   const understandFirst = asWorkflow && (deps.understandFirst ?? ROVARA_CODE_V2_FOR_NEW_ORGS);
   // A workflow with no Quick or Full path is Understand's to choose on version 1.1.0; anywhere else the explicit path is required.

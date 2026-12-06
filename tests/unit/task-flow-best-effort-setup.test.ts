@@ -87,7 +87,7 @@ describe("the setup outcome the worker reports", () => {
     expect(stored.setupOutcome).toEqual(FAILED);
     expect(setupOutcomeFacts(stored)).toEqual({ setupFailedInTask: true });
     const view = await taskViewOf(h.deps, stored);
-    expect(view.setupRecheck, "one line on the task, through the line the re-check uses").toBe("Setup did not finish; work continues.");
+    expect(view.setupRecheck, "one line on the task, through the line the re-check uses").toBe("Setup couldn't finish; work continues.");
   });
 
   it("keeps the failing step's command and scrubbed output through the prepare result, and the task view shows them (SETUP-STEP-ERROR-1201)", async () => {
@@ -140,9 +140,9 @@ describe("the stored outcome is read tolerantly (a record written by a newer rel
     expect(prepareLinesOf({})).toEqual([]);
     expect(setupOutcomeNotice({})).toBeUndefined();
     for (const garbage of [{ setup: "from-the-future" }, "garbage", { setup: "failed", failed: [{ stage: "from-the-future", index: 0, reason: "exited" }] }]) {
-      expect(setupOutcomeNotice(stored(garbage)), JSON.stringify(garbage)).toBe("Setup did not finish; work continues.");
+      expect(setupOutcomeNotice(stored(garbage)), JSON.stringify(garbage)).toBe("Setup couldn't finish; work continues.");
       expect(setupOutcomeFacts(stored(garbage))).toEqual({ setupFailedInTask: true });
-      expect(prepareLinesOf(stored(garbage)).join(" ")).toContain("setup did not finish");
+      expect(prepareLinesOf(stored(garbage)).join(" ")).toContain("Setup couldn't finish");
     }
   });
 });

@@ -1,4 +1,5 @@
 import { feedbackFixContext, feedbackForReview } from "../pr-feedback/fix-context.js";
+import { workflowCheckResultCleared } from "@agentx/contracts";
 // Lane L10, the build step: starting the steps after the plan is approved. Each start reads the task fresh, answers STALE when the task is no longer where the dispatch row left it, and
 // accepts the operation in one transaction with the workflow change that makes it RUNNING (the stage machine's `acceptStep`). The request id of each is made from the task, the revision and
 // the candidate, so a recovered or repeated row is the first one's duplicate.
@@ -458,7 +459,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const candidate = workflow.candidate;
   const verification = workflow.verification;
   if (candidate === undefined || verification === undefined || verification.candidateDigest !== candidate.digest
-    || (verification.results.length === 0 && !(verification.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy))) || verification.results.some((result) => result.status !== "PASS")) {
+    || (verification.results.length === 0 && !(verification.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy))) || verification.results.some((result) => !workflowCheckResultCleared(result))) {
     return settled(deps, row, "STALE");
   }
   const receivedAt = iso(deps);

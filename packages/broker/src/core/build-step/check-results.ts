@@ -1,5 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
+import { couldNotRunReason } from "./couldnt-run.js";
 import { AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
@@ -66,23 +67,48 @@ export interface RecordedCheckResult {
   programNotFound?: true;
   broken?: true;
   neverStarted?: true;
+  /** The check failed the same way on the unchanged code (the worker's `already_failing`): not this change's failure. */
+  alreadyFailing?: true;
+  /** Plain words for a check that could not run ("pnpm isn't installed", "needs secret NAME"). */
+  reason?: string;
   madeByRovara?: true;
+}
+
+type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
+
+/** Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. */
+function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean } {
+  // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
+  const programNotFound = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
+  const neverStarted = !programNotFound && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
+  const stoppedShort = programNotFound || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
+  // A check that names a secret it was not given could not run either: its failure says nothing about the change. A program the shell could not find is the same (exit 127 above, or the words).
+  const reason = neverStarted ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: stoppedShort });
+  return { programNotFound, neverStarted, reason, broken: stoppedShort || reason !== undefined };
+}
+
+/** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
+function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): RecordedCheckResult {
+  const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
+  const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
+  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
+  const { programNotFound, neverStarted, reason, broken } = stoppedShortOf(check, entry);
+  // The worker's own measure on the unchanged code (class `already_failing`: it failed before and still fails). A command that could not run is not "already failing": it never ran.
+  const alreadyFailing = !broken && !neverStarted && entry.class === "already_failing";
+  return { checkId: check.id, status, ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}), ...madeByRovara };
 }
 
 /**
  * The worker's report as the verification's results: it reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks. An agent-claimed entry never stands in for one, and a
  * missing or unrun one is UNKNOWN. A program the worker could not start is told apart from a check that failed; the Made by Rovara label (general fakes, DEC 234) is copied from the entry, only when the worker set it.
  */
-export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[]): RecordedCheckResult[] {
+export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
   const byId = new Map(entries.filter((entry) => entry.source === "project").map((entry) => [entry.id, entry]));
   return selected.map((check, index) => {
-    const entry = byId.get(`readiness:${index}`);
-    const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
-    // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
-    const programNotFound = status === "FAILED" && entry?.output.trim() === `spawn ${check.command.executable} ENOENT`;
-    const neverStarted = status === "FAILED" && !programNotFound && entry?.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry?.output.trim() ?? "");
-    const broken = status === "FAILED" && entry !== undefined && (programNotFound || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output));
-    return { checkId: check.id, status, ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}), ...(entry?.madeByRovara === true ? { madeByRovara: true as const } : {}) };
+    const result = recordedResultOf(check, byId.get(`readiness:${index}`));
+    // A check the plan proposed exists to prove the NEW behaviour: failing on the unchanged code too is what it should do before the work, so it is never excused as "already failing".
+    if (!proposedIds.has(check.id) || result.alreadyFailing !== true) return result;
+    return Object.fromEntries(Object.entries(result).filter(([key]) => key !== "alreadyFailing")) as unknown as RecordedCheckResult;
   });
 }
 

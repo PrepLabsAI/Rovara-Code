@@ -81,7 +81,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), requestContext: { requestId: randomUUID(), http: { method } } });
     return { status: response.statusCode, body: JSON.parse(response.body) as Json };
   };
-  // A journey on the deployed engine's model gateway (the paid path) starts its tasks on a project with a saved setup, the way a customer's does: a task with none is refused ("Set up the project first").
+  // A journey on the deployed engine's model gateway (the paid path) starts its tasks on a project with a saved setup, the way a customer's does (a task with none prepares from detected install lines instead).
   if (options.modelGateway !== undefined) {
     const flow = harness.runtime.flow.deps;
     const project = await flow.projects.latest("payments");

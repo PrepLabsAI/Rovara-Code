@@ -124,6 +124,8 @@ export const TestingRowSchema = z
     passedTests: z.number().int().min(0).max(TESTING_PASSED_DETAIL_MAX).optional(),
     /** General fakes: a Rovara-made fake answered this check, so its result is said with the Made by Rovara words and is never folded into a plain count. */
     madeByRovara: z.literal(true).optional(),
+    /** A blocked row that could not run: why, in Rovara's own plain words ("pnpm isn't installed", "needs secret STRIPE_TEST_KEY"). */
+    detail: line(160).optional(),
   })
   .strict()
   .superRefine((row, context) => {

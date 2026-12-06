@@ -1,4 +1,5 @@
 // Gaps 5, 12 and 10g: the one place a workflow task's thread post is worded. Each (stage, state) has one brief,
+import { workflowCheckResultCleared } from "@agentx/contracts";
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
@@ -321,7 +322,7 @@ function madeChecksNote(workflow: WorkflowSnapshot): string {
 function checkedAndPassing(workflow: WorkflowSnapshot): boolean {
   const current = workflow.candidate?.digest;
   return current !== undefined && workflow.verification?.candidateDigest === current
-    && (workflow.verification.results ?? []).every((result) => result.status === "PASS");
+    && (workflow.verification.results ?? []).every(workflowCheckResultCleared);
 }
 
 /**
