@@ -251,13 +251,14 @@ describe("a plain close (no Stop) on a core task", () => {
 
 
 describe("stopCoreTaskAs", () => {
-  it("is 'stopped' only for the core's 200; no entry, a malformed id, a refusal or no answer are 'refused'", async () => {
+  it("is 'stopped' only for a 2xx answer; no entry, a malformed id, a refusal or no answer are 'refused'", async () => {
     const caller = { developerId: "x", sessionId: "s", name: "n" };
     const id = randomUUID();
     expect(await stopCoreTaskAs(undefined, caller, id)).toBe("refused");
     expect(await stopCoreTaskAs({ route: async () => ({ statusCode: 200, headers: {}, body: "{}" }) }, caller, "not-a-task")).toBe("refused");
     for (const statusCode of [401, 403, 404, 409, 500]) expect(await stopCoreTaskAs({ route: async () => ({ statusCode, headers: {}, body: "{}" }) }, caller, id), String(statusCode)).toBe("refused");
     expect(await stopCoreTaskAs({ route: async () => undefined }, caller, id)).toBe("refused");
+    for (const statusCode of [201, 202, 204]) expect(await stopCoreTaskAs({ route: async () => ({ statusCode, headers: {}, body: "" }) }, caller, id), String(statusCode)).toBe("stopped");
     const route = vi.fn(async () => ({ statusCode: 200, headers: {}, body: "{}" }));
     expect(await stopCoreTaskAs({ route }, caller, id)).toBe("stopped");
     expect(route).toHaveBeenCalledWith(expect.objectContaining({ method: "POST", path: `/v1/dev/tasks/${id}/cancel` }), caller);
