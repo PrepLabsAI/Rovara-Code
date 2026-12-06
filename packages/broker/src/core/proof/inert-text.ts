@@ -12,7 +12,7 @@ const breakTriggers = (text: string): string => text
 
 /**
  * A model-written plan line made inert on GitHub: images dropped, links reduced to their text, URLs in angle brackets
- * unwrapped and other HTML tags dropped, and every @ followed by a zero-width joiner so no one is mentioned or notified.
+ * unwrapped and every `<` written as an entity (a tag, a comment or `<name>` is shown as text, never run and never lost: "Hi, <name>!" stays "Hi, <name>!"; a `>` alone is harmless), and every @ followed by a zero-width joiner so no one is mentioned or notified.
  * A zero-width joiner also follows each `://` and `www`, so no bare URL becomes a link, and each `#` before a digit, so
  * no `#123` or `org/repo#123` cross-references an issue or pull request.
  */
@@ -21,7 +21,7 @@ export function inertPlanLine(line: string): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/<((?:https?|mailto):[^>]*)>/giu, "$1")
-    .replace(/<[^>]*>/gu, "")).trim();
+    .replaceAll("<", "&lt;")).trim();
 }
 
 /**

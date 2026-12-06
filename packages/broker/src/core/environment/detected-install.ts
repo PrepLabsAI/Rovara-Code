@@ -11,7 +11,7 @@
 import { parseCommandLine, type ProjectCommand, type RegistryView, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { createHash } from "node:crypto";
-import { INSTALL_DECIDING_NAMES, installFileVersionsAt, lastGoodScanOf, sameInstallFiles, scanRepositoryOf, type InstallFileVersion, type ScanDeps, type ScanRepositoryHandle } from "./scan.js";
+import { INSTALL_DECIDING_NAMES, hostFailureOf, installFileVersionsAt, lastGoodScanOf, sameInstallFiles, scanRepositoryOf, type InstallFileVersion, type ScanDeps, type ScanRepositoryHandle } from "./scan.js";
 import { ENVIRONMENT_STEP_SECONDS, environmentRepositoriesOf } from "./store.js";
 import type { DetectedInstallRow, EnvironmentUse } from "./derive.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
@@ -119,9 +119,12 @@ export const DETECTED_INSTALL_WORDS = {
   unreadable: "Rovara could not read the repository just now, and had no earlier read of it to use",
   baseMoved: "Rovara could not read the repository just now, and its lockfile could not be confirmed unchanged since the last read",
   baseUnknown: "Rovara could not read the repository just now or name its base commit, and its last read did not record the lockfiles needed to confirm it in the checkout",
+  notReadYet: "Rovara had not read the repository before this task started",
+  lastReadUnrecorded: "Rovara's last read of the repository did not record the lockfiles needed to confirm it in the checkout",
   noHost: "the repository's code host is not connected",
   partial: "Rovara could only read part of the repository",
   lastRead: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}) of the same lockfile`,
+  lastReadHere: (commit: string) => `from Rovara's last read of the repository (${commit.slice(0, 7)}), taken when the task started; it runs only if the checkout's lockfiles and manifests are the same as at that read`,
   lastReadCheckout: (commit: string) => `Rovara could not read the repository just now, so this is from its last good read (${commit.slice(0, 7)}); it runs only if the checkout's lockfiles and manifests are the same as at that read`,
 } as const;
 
@@ -166,13 +169,18 @@ async function lockfilesUnchanged(handle: ScanRepositoryHandle, last: { scan: Sc
   }
 }
 
-/** The base commit the host shows now, or undefined when it cannot be asked or answers something that is not a commit. */
-async function baseHeadOf(handle: ScanRepositoryHandle): Promise<string | undefined> {
+/**
+ * The base commit the host shows now, or undefined when it cannot be asked or answers something that is not a commit. `notHere`: the code host of this process refuses every call (the dispatcher holds none, where a task's
+ * preparation is sent from), so the repository was never read here and the words say that, not "could not read just now". A failure is logged with its class and code, never its message.
+ */
+async function baseHeadOf(handle: ScanRepositoryHandle, log: ScanDeps["log"]): Promise<{ head?: string; notHere?: true }> {
   try {
     const head = await handle.host.baseBranchHead(handle.repository, handle.defaultBranch, handle.scope);
-    return COMMIT.test(head) ? head : undefined;
-  } catch {
-    return undefined;
+    return COMMIT.test(head) ? { head } : {};
+  } catch (error) {
+    const failure = hostFailureOf(error);
+    log?.({ event: "detected_install.head_unavailable", repository: handle.name, ...failure });
+    return failure.notReachedHere === true ? { notHere: true } : {};
   }
 }
 
@@ -187,20 +195,32 @@ export async function installScanOf(deps: ScanDeps, handle: ScanRepositoryHandle
     scan = await scanRepositoryOf(deps, handle, { fresh: true });
   }
   if (scan.state !== "unavailable") return { scan, ...(scan.state === "partial" ? { why: DETECTED_INSTALL_WORDS.partial } : {}) };
+  return installFromLastGood(deps, handle, scan);
+}
+
+/** The fields a log line adds when the code host of this process was never asked (see `baseHeadOf`). */
+const notHereFields = (notHere: true | undefined): { notReachedHere?: true } => (notHere === true ? { notReachedHere: true } : {});
+
+/**
+ * The scan could not be made: the repository's last good scan stands in for it under the rules at the top of this file. `notHere` (the dispatcher's refusing code host) is worded as what it is, a read taken when the task started,
+ * not "could not read just now".
+ */
+async function installFromLastGood(deps: ScanDeps, handle: ScanRepositoryHandle, scan: ScanRepo): Promise<{ scan: ScanRepo; why?: string; guard?: string }> {
+  const { head, notHere } = await baseHeadOf(handle, deps.log);
   const last = await lastGoodScanOf(deps, handle);
+  const here = notHere === true;
   if (last === undefined) {
-    deps.log?.({ event: "detected_install.unavailable", repository: handle.name, lastGood: false });
-    return { scan, why: DETECTED_INSTALL_WORDS.unreadable };
+    deps.log?.({ event: "detected_install.unavailable", repository: handle.name, lastGood: false, ...notHereFields(notHere) });
+    return { scan, why: here ? DETECTED_INSTALL_WORDS.notReadYet : DETECTED_INSTALL_WORDS.unreadable };
   }
-  const head = await baseHeadOf(handle);
   if (head === undefined) {
     // Nothing on the host can confirm the last read: the checkout does, before each install line runs. A last read that recorded no lockfile list installs nothing.
     if (last.installFiles === undefined) {
-      deps.log?.({ event: "detected_install.unavailable", repository: handle.name, lastGood: true, baseKnown: false });
-      return { scan, why: DETECTED_INSTALL_WORDS.baseUnknown };
+      deps.log?.({ event: "detected_install.unavailable", repository: handle.name, lastGood: true, baseKnown: false, ...notHereFields(notHere) });
+      return { scan, why: here ? DETECTED_INSTALL_WORDS.lastReadUnrecorded : DETECTED_INSTALL_WORDS.baseUnknown };
     }
-    deps.log?.({ event: "detected_install.used_last_good", repository: handle.name, commit: last.commit, baseConfirmed: false, checkoutGuard: true });
-    return { scan: last.scan, why: DETECTED_INSTALL_WORDS.lastReadCheckout(last.commit), guard: installFilesDigest(last.installFiles) };
+    deps.log?.({ event: "detected_install.used_last_good", repository: handle.name, commit: last.commit, baseConfirmed: false, checkoutGuard: true, ...notHereFields(notHere) });
+    return { scan: last.scan, why: here ? DETECTED_INSTALL_WORDS.lastReadHere(last.commit) : DETECTED_INSTALL_WORDS.lastReadCheckout(last.commit), guard: installFilesDigest(last.installFiles) };
   }
   if (head === last.commit || await lockfilesUnchanged(handle, last, head)) {
     deps.log?.({ event: "detected_install.used_last_good", repository: handle.name, commit: last.commit, baseConfirmed: true, sameCommit: head === last.commit });
@@ -214,6 +234,44 @@ export async function installScanOf(deps: ScanDeps, handle: ScanRepositoryHandle
 function rowOf(repo: string, lines: readonly string[], why: string | undefined, scan: ScanRepo | undefined): DetectedInstallRow {
   const reason = why ?? (lines.length === 0 ? (scan === undefined ? DETECTED_INSTALL_WORDS.noHost : DETECTED_INSTALL_WORDS.nothingToInstall) : undefined);
   return { repo, installed: [...lines], ...(reason === undefined ? {} : { why: reason }) };
+}
+
+/** The code host's handle on a repository of the project, as the scan reads it. */
+function handleOfRepository(deps: Pick<DetectedInstallDeps, "codeHosts" | "companyId">, repository: HostedRepository): ScanRepositoryHandle | undefined {
+  if (deps.codeHosts === undefined) return undefined;
+  return {
+    name: repository.name, defaultBranch: repository.defaultBranch ?? "main", repository: { url: repository.url }, scope: { orgId: deps.companyId },
+    host: codeHostForRecord(deps.codeHosts, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
+  };
+}
+
+/** The most a task's start waits for the repositories' reads: the start answers a person, and a read that is not in by then is only a missed head start. */
+export const WARM_SCAN_WAIT_MS = 20_000;
+
+/**
+ * A task's preparation is sent from the dispatcher, which holds no code host and so cannot read the repository itself (beta 2026-12-06: "Rovara could not read the repository just now" on every task, and for a repository nobody had
+ * opened before, nothing installed at all). The broker, which does hold the code host, reads each repository that has no saved setup when the task STARTS: the scan is remembered by commit, and its last good row (with the lockfiles'
+ * content ids) is what the preparation then runs behind the checkout's own lockfile guard. Best effort and bounded: it never throws, never delays a start past `WARM_SCAN_WAIT_MS`, and writes only what a scan always writes.
+ */
+export async function warmInstallScans(deps: DetectedInstallDeps, project: string, definition: Definition, environment: Pick<EnvironmentUse, "pins">): Promise<void> {
+  const missing = new Set(environment.pins.filter((pin) => pin.state === "not_set_up").map((pin) => pin.repo));
+  if (missing.size === 0 || deps.codeHosts === undefined) return;
+  const scans = (definition.repositories as readonly HostedRepository[]).filter((repository) => missing.has(repository.name)).map(async (repository) => {
+    try {
+      const handle = handleOfRepository(deps, repository);
+      if (handle === undefined) return;
+      const scan = await scanRepositoryOf({ store: deps.store, orgId: deps.companyId, project, now: () => (deps.now?.() ?? new Date()).getTime(), log: deps.log }, handle);
+      deps.log?.({ event: "detected_install.warm_scan", repository: repository.name, state: scan.state });
+    } catch {
+      deps.log?.({ event: "detected_install.warm_scan_failed", repository: repository.name });
+    }
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([Promise.all(scans), new Promise<void>((resolve) => { timer = setTimeout(resolve, WARM_SCAN_WAIT_MS); })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**
@@ -230,10 +288,7 @@ export async function withDetectedInstall(deps: DetectedInstallDeps, project: st
   for (const repository of hosted) {
     if (deps.codeHosts === undefined) { detected.push(rowOf(repository.name, [], undefined, undefined)); continue; }
     try {
-      const handle: ScanRepositoryHandle = {
-        name: repository.name, defaultBranch: repository.defaultBranch ?? "main", repository: { url: repository.url }, scope: { orgId: deps.companyId },
-        host: codeHostForRecord(deps.codeHosts, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
-      };
+      const handle = handleOfRepository(deps, repository)!;
       const found = await installScanOf({ store: deps.store, orgId: deps.companyId, project, now: () => (deps.now?.() ?? new Date()).getTime(), log: deps.log }, handle);
       const plan = installPlanOf(found.scan.install.map((line) => line.text), paths.get(repository.name) ?? `repo/${repository.name}`, found.guard);
       added.push(...plan.steps);

@@ -15,7 +15,7 @@ import { host } from "../support/service-host.js";
 const plan = (proves: Record<string, string[]>): PlanDocument => ({
   schemaVersion: 1, title: "Append a line", why: [{ text: "The README should end with the line.", author: "Priya N." }],
   claims: [{ id: "1", text: "README.md ends with the line Beta check." }], notChanging: ["Nothing else in README.md changes."], risks: ["The line could be added twice."], decisions: [],
-  checks: { proposed: Object.keys(proves).map((id) => ({ id, label: `Check ${id}`, command: { cwd: "repo/demo", executable: "npm", args: ["test"], timeoutSeconds: 30 } })), proves },
+  checks: { proposed: Object.keys(proves).map((id) => ({ id, label: `Check ${id}`, command: { cwd: "repo/demo", executable: "npm", args: ["run", "lint"], timeoutSeconds: 30 } })), proves },
 });
 const artifactOf = (document: PlanDocument) => {
   const text = canonicalPlanJson(document);

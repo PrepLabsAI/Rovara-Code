@@ -7,7 +7,7 @@ import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, TestProofSchema, workf
 import { contentProofOf } from "./content-only.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
-import { allAlreadyFailing, buildProofTable, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
+import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -152,7 +152,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -223,7 +223,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });

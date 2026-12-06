@@ -136,6 +136,7 @@ import type { CoreAdapterModule } from "../core-host/registry.js";
 import type { TaskAccess, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { WORKSPACE_NOT_FOUND, stopWorkspaceAsAdministrator } from "../core/task-flow/stop-request.js";
 import type { RegistryTaskFlowOptions, TaskFlow } from "../core/task-flow/flow.js";
+import { warmInstallScans } from "../core/environment/detected-install.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { createCompanyArtifactReader } from "../core-host/company-artifact-reader.js";
 import { hostedEvidencePackOf, hostedKeepEvidence, hostedReviewEvidence } from "../core-host/hosted-evidence.js";
@@ -999,7 +1000,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // The per-run stop and the usage flush on Stop and close (core-money-stop): a stopped run whose usage did not arrive is marked unflushed and books nothing; its actual figure is the gateway's record, settled on the next spend read.
       // L2b: every core step on the gateway's agent model (the token's description reads the same route).
       // Configured without the task-token signer: refused here, so no task starts. The money stop is wired in every case.
-      flowOptions: { ...(inputs.taskRules === undefined ? {} : { taskSharing: { prepare: async (caller, project, wanted) => {
+      flowOptions: { readRepositoriesAtStart: (project, definition, environment) => warmInstallScans({ store: registry.require("storage"), companyId, codeHosts: registry, now, log }, project, definition, environment), ...(inputs.taskRules === undefined ? {} : { taskSharing: { prepare: async (caller, project, wanted) => {
         const latest = await createStoreProjectSource(registry.require("storage"), companyId).latest(project);
         if (latest === undefined) throw agentXError("CONFIG_INVALID", "this task's project is no longer registered; ask an admin");
         if (!wanted.shareToChannel && developerTaskPolicy(latest.definition).share !== "required") return undefined;

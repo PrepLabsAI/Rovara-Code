@@ -223,6 +223,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
 
   // ENVREC: the Environment of each repository, pinned the same way: a later save changes the NEXT task. A repository with no record, or one that cannot be read, installs nothing and the task starts anyway (its pull request says so).
   const environment = await environmentAtStart(deps.store, deps.companyId, request.project, environmentRepositoriesOf(project.definition.repositories));
+  // The preparation is sent from a process that holds no code host, so the repositories with no saved setup are read here, where one is held (`readRepositoriesAtStart`, wired to `warmInstallScans`).
+  await deps.readRepositoriesAtStart?.(request.project, project.definition, environment).catch(() => undefined);
   // A task is never refused for want of a saved setup (owner, 2026-12-06): with none, its own run prepares the workspace from the install lines Rovara detects (`withDetectedInstall`, at the preparation) and says so if that could not finish.
 
   const understandFirst = asWorkflow && (deps.understandFirst ?? ROVARA_CODE_V2_FOR_NEW_ORGS);

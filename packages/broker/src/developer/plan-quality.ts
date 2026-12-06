@@ -2,6 +2,7 @@ import {
   E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, hasShaLiteral, notChangingReference, planQualityFinding, planQualityTargetReason,
   type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
+import { isTestSuiteRun } from "../core/build-step/check-results.js";
 import { planFullCharacters } from "./plan-one-screen.js";
 import { scriptEscapedQuoteLints } from "./plan-script-quotes.js";
 import { scriptSplitArgumentLints } from "./plan-script-split.js";
@@ -419,6 +420,13 @@ export function withAncestors(id: string): string[] {
   return parts.map((_, index) => parts.slice(0, index + 1).join("."));
 }
 
+/** The IDs of every claim under the claim with this ID (any depth); none for an unknown ID or a claim with no children. */
+export function claimsUnder(claims: PlanDocument["claims"], id: string): string[] {
+  const below = (list: PlanDocument["claims"]): string[] => list.flatMap((claim) => [claim.id, ...below(claim.children ?? [])]);
+  const find = (list: PlanDocument["claims"]): PlanDocument["claims"][number] | undefined => { for (const claim of list) { if (claim.id === id) return claim; const inner = find(claim.children ?? []); if (inner !== undefined) return inner; } return undefined; };
+  return below(find(claims)?.children ?? []);
+}
+
 /** The claims with no children, in document order. */
 function leafClaimIds(claims: PlanDocument["claims"]): string[] {
   return claims.flatMap((claim) => ((claim.children ?? []).length === 0 ? [claim.id] : leafClaimIds(claim.children ?? [])));
@@ -498,7 +506,9 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
     }
   }
   for (const check of coverageChecksOf(plan)) {
-    for (const id of (plan.checks?.proves[check.id] ?? []).flatMap(withAncestors)) (isStaticReaderCommand(check.command) ? reading : runtime).add(id);
+    // A run of the project's test suite planned for a requirement runs the tests of the criteria under it too (a parent's suite run is not "a check that only reads files" for its children); any other check covers a claim and the claims above it.
+    const suite = isTestSuiteRun(check);
+    for (const id of (plan.checks?.proves[check.id] ?? []).flatMap((claim) => [...withAncestors(claim), ...(suite ? claimsUnder(plan.claims, claim) : [])])) (isStaticReaderCommand(check.command) ? reading : runtime).add(id);
   }
   const open = subjects.filter((id) => !runtime.has(id));
   const notCovered = open.filter((id) => !reading.has(id)).slice(0, CLAIM_FINDING_IDS_MAX);

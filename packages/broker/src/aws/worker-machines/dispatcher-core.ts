@@ -24,6 +24,7 @@ import { createHmac } from "node:crypto";
 import {
   CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE, CORE_DISPATCH_QUEUE_ARN_VARIABLE, CORE_DISPATCH_QUEUE_URL_VARIABLE, agentXError, type AdapterRegistry, type DocumentStore, type OrgId, type QueueService,
 } from "@agentx/contracts";
+import { CODE_HOST_NOT_REACHED_HERE } from "../../core/environment/scan.js";
 import type { TaskAccess, TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { GitHubCodeHostProvider } from "../../plugins/code-host/github/index.js";
 import type { GitHubActionsProvider } from "../../plugins/check-runner/github-actions/index.js";
@@ -171,7 +172,7 @@ export function gatewayHostsOf(read: ((project: string) => Promise<readonly stri
 }
 
 /** The words a code host call says on the dispatcher. */
-export const NO_CODE_HOST_HERE = "the code host is not reached from the dispatcher";
+export const NO_CODE_HOST_HERE = CODE_HOST_NOT_REACHED_HERE;
 /** The words a repository credential exchange says on the dispatcher. */
 export const NO_REPOSITORY_CREDENTIALS_HERE = "repository credentials are exchanged by the broker, not on the dispatcher";
 /** The words a secret read says on the dispatcher. */
