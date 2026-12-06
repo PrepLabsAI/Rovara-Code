@@ -1,6 +1,7 @@
 // Beta 2026-12-06 (a pnpm monorepo, two tasks whose `pnpm test` PASSED after the task changed or added tests): every requirement read "Checked, not proven: this kind of check can't prove it" (A), or "not tested ... its checks only
 // read files" (B), and the title and quoted request lost `<name>`. The rule: a passing run of the project's test suite proves the requirements it is planned for when the change brought tests for them (a changed test file in the folder
-// the suite ran in) and the suite passed, and proves "the tests pass" by passing; a suite with no test of the change behind it, or one the test proof shows passing on the original code too, proves nothing new.
+// the suite ran in, in the package of the code the change touched), the suite passed, AND the test proof MEASURED that those tests did not pass on the original code (could not load or run there); it proves "the tests pass" by passing.
+// A suite with no test of the change behind it, with no test proof, or with one that shows the tests passing on the original code too (or could not compare), proves nothing new: "checked, not proven".
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { PlanDocument } from "../../packages/contracts/src/index.js";
@@ -37,7 +38,7 @@ function workflowWith(proposed: Array<{ id: string; label: string; command: unkn
 }
 const files = (...entries: Array<{ path: string; added?: number; removed?: number }>) => ({ files: entries.map((entry) => ({ repository: "mono", added: 1, removed: 0, ...entry })), complete: true });
 const task = { title: "Core" } as never;
-const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown) => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true } } as never);
+const bodyOf = (workflow: WorkflowSnapshot, plan: PlanDocument, changedFiles: unknown, verdict: Verdict | "none" = "could_not_run_on_old") => workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles, proof: { plan, planOnly: true, ...(verdict === "none" ? {} : { testProof: proofOf(plan, verdict) }) } } as never);
 const proofLine = (body: string) => body.split("\n").find((line) => line.startsWith("**Proven**")) ?? "";
 
 /** A (pull request 4): clampNumber added, with its tests in the existing test file; one suite check proves every requirement; one check that only reads files covers a Not changing item. */
@@ -67,9 +68,17 @@ const B_PLAN = planOf({
 });
 const B_FILES = files({ path: "packages/core/src/index.js", added: 1, removed: 1 }, { path: "packages/core/test/core.test.js", added: 1, removed: 1 });
 
-const resultsOf = (plan: PlanDocument, changed: ReturnType<typeof files> | undefined, statuses: Record<string, "PASS" | "FAILED"> = {}) => {
+type Verdict = "proves_change" | "could_not_run_on_old" | "does_not_prove" | "not_checked" | "not_applicable";
+/** The worker's test proof for the plan's checks (`readiness:<index>`): the suite run gets `verdict`, any other check is not a test runner. */
+const proofOf = (plan: PlanDocument, verdict: Verdict) => ({
+  schemaVersion: 1 as const, candidateDigest: CODE.digest, status: "checked" as const, note: "completed" as const, changedTests: { added: 3, changed: 0, deleted: 0 }, durationMs: 1,
+  items: plan.checks!.proposed.map((check, index) => (check.id === "suite"
+    ? { checkId: `readiness:${index}`, label: check.label, granularity: "check" as const, verdict, reason: verdict === "does_not_prove" ? "passed_on_old" as const : verdict === "could_not_run_on_old" ? "load_failure_on_old" as const : verdict === "proves_change" ? "assertion_failed_on_old" as const : "infrastructure" as const }
+    : { checkId: `readiness:${index}`, label: check.label, granularity: "check" as const, verdict: "not_applicable" as const, reason: "not_a_test_check" as const })),
+});
+const resultsOf = (plan: PlanDocument, changed: ReturnType<typeof files> | undefined, statuses: Record<string, "PASS" | "FAILED"> = {}, verdict: Verdict | "none" = "could_not_run_on_old") => {
   const workflow = workflowWith(plan.checks!.proposed, statuses);
-  const parts = proofParts(workflow, { plan, planOnly: true }, changed)!;
+  const parts = proofParts(workflow, { plan, planOnly: true, ...(verdict === "none" ? {} : { testProof: proofOf(plan, verdict) }) }, changed)!;
   return { workflow, parts, rows: Object.fromEntries(parts.table.rows.map((row) => [row.claimId, row.result])) };
 };
 
@@ -112,11 +121,14 @@ describe("A: a passing suite run with tests added to the planned test file prove
       expect(resultsOf(A_PLAN, changed).rows["1"]).toBe("passed");
     }
     expect(changedTestFilesOf([{ repository: "mono", path: "packages/core/test/core.test.js", added: 3, testsSkipped: true }, { repository: "mono", path: "packages/core/test/core.test.js", added: 3, testsRemoved: true }])).toEqual([]);
-    expect(changedTestFilesOf([{ repository: "mono", path: "packages/core/test/core.test.js", added: 3 }, { repository: "mono", path: "packages/core/src/index.js", added: 3 }])).toEqual(["packages/core/test/core.test.js"]);
+    expect(changedTestFilesOf([{ repository: "mono", path: "packages/core/test/core.test.js", added: 3 }, { repository: "mono", path: "packages/core/src/index.js", added: 3 }])).toEqual([{ repository: "mono", path: "packages/core/test/core.test.js", sole: true }]);
+    // A test in a package whose code the change did not touch, and tests alone with no code change, are no test of this change.
+    expect(changedTestFilesOf([{ repository: "mono", path: "packages/other/test/other.test.js", added: 3 }, { repository: "mono", path: "packages/core/src/index.js", added: 3 }])).toEqual([]);
+    expect(changedTestFilesOf([{ repository: "mono", path: "packages/core/test/core.test.js", added: 3 }])).toEqual([]);
   });
 
   it("when the plan lists test files, a changed test file it does not list does not count; when it lists none, any test the change brought does", () => {
-    const unplanned = files({ path: "packages/core/test/extra.test.js", added: 5 });
+    const unplanned = files({ path: "packages/core/src/index.js", added: 5 }, { path: "packages/core/test/extra.test.js", added: 5 });
     expect(resultsOf(A_PLAN, unplanned).rows["1"]).toBe("passed");
     expect(resultsOf({ ...A_PLAN, filesChanged: ["packages/core/src/index.js"] }, unplanned).rows["1"]).toBe("proven");
   });
@@ -124,7 +136,7 @@ describe("A: a passing suite run with tests added to the planned test file prove
   it("a failing suite proves nothing and shows failed; the test proof showing the new tests pass on the original code too keeps the behaviour unproven", () => {
     expect(resultsOf(A_PLAN, A_FILES, { suite: "FAILED" }).rows).toMatchObject({ "1": "failed", "4": "failed" });
     const proof = { schemaVersion: 1 as const, candidateDigest: CODE.digest, status: "checked" as const, note: "completed" as const, changedTests: { added: 3, changed: 0, deleted: 0 }, durationMs: 1, items: [{ checkId: "readiness:0", label: "Core package tests pass", granularity: "check" as const, verdict: "does_not_prove" as const, reason: "passed_on_old" as const }, { checkId: "readiness:1", label: "Only expected files changed", granularity: "check" as const, verdict: "not_applicable" as const, reason: "not_a_test_check" as const }] };
-    const table = buildProofTable({ plan: A_PLAN, checkResults: [{ checkId: "suite", status: "PASS" }, { checkId: "only", status: "PASS" }], scenarioRows: [], testProof: proof, candidateDigest: CODE.digest, recordedCheckIds: ["suite", "only"], changedTestFiles: ["packages/core/test/core.test.js"] });
+    const table = buildProofTable({ plan: A_PLAN, checkResults: [{ checkId: "suite", status: "PASS" }, { checkId: "only", status: "PASS" }], scenarioRows: [], testProof: proof, candidateDigest: CODE.digest, recordedCheckIds: ["suite", "only"], changedTestFiles: [{ repository: "mono", path: "packages/core/test/core.test.js", sole: true }] });
     expect(table.rows.find((row) => row.claimId === "1")?.result).toBe("passed");
     // "The tests pass" is still the run passing.
     expect(table.rows.find((row) => row.claimId === "4")?.result).toBe("proven");
@@ -134,6 +146,49 @@ describe("A: a passing suite run with tests added to the planned test file prove
     const typecheck = { id: "suite", label: "Types", command: { cwd, executable: "pnpm", args: ["exec", "tsc", "--noEmit"], timeoutSeconds: 300 } };
     const plan = { ...A_PLAN, checks: { proposed: [typecheck], proves: { suite: ["1", "4"] } } };
     expect(resultsOf(plan, A_FILES).rows).toMatchObject({ "1": "passed", "4": "passed" });
+  });
+});
+
+describe("what the test proof must MEASURE before a suite run proves behaviour", () => {
+  it("no test proof, a proof that could not compare, or one that shows the tests passing on the original code: checked, not proven (never assumed)", () => {
+    for (const verdict of ["none", "does_not_prove", "not_checked", "not_applicable"] as const) {
+      const { rows, parts } = resultsOf(A_PLAN, A_FILES, {}, verdict);
+      expect(rows).toEqual({ "1": "passed", "2": "passed", "3": "passed", "3.1": "passed", "3.2": "passed", "3.3": "passed", "4": "proven" });
+      expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
+    }
+  });
+  it("a test that fails with an assertion on the original code is proven by the proof itself, as before", () => {
+    const { rows, parts } = resultsOf(A_PLAN, A_FILES, {}, "proves_change");
+    expect(rows["1"]).toBe("proven");
+    expect(parts.table.rows.find((row) => row.claimId === "1")?.basis).toBeUndefined();
+  });
+  it("a proof for another candidate, or one that names other checks, is no measurement", () => {
+    const workflow = workflowWith(A_PLAN.checks!.proposed);
+    const other = { ...proofOf(A_PLAN, "could_not_run_on_old"), candidateDigest: "0".repeat(64) };
+    expect(proofParts(workflow, { plan: A_PLAN, planOnly: true, testProof: other }, A_FILES)!.table.rows.find((row) => row.claimId === "1")?.result).toBe("passed");
+    const fewer = { ...proofOf(A_PLAN, "could_not_run_on_old"), items: proofOf(A_PLAN, "could_not_run_on_old").items.slice(0, 1) };
+    expect(proofParts(workflow, { plan: A_PLAN, planOnly: true, testProof: fewer }, A_FILES)!.table.rows.find((row) => row.claimId === "1")?.result).toBe("passed");
+  });
+  it("a test in the package of the code that changed counts; a test of another package, or a monorepo test outside the changed package, does not", () => {
+    const otherPackage = files({ path: "packages/core/src/index.js", added: 6 }, { path: "packages/other/test/other.test.js", added: 5 });
+    expect(resultsOf({ ...A_PLAN, filesChanged: [] }, otherPackage).rows["1"]).toBe("passed");
+  });
+  it("a requirement about the text of a file is never proven by a suite run planned for its parent; the criteria about behaviour are", () => {
+    const plan = planOf({
+      claims: [{ id: "1", text: "clampNumber limits a value", children: [{ id: "1.1", text: "value below min returns min" }, { id: "1.2", text: "A comment in packages/core/src/index.js explains the range" }] }],
+      checks: { proposed: [suite()], proves: { suite: ["1"] } },
+    });
+    const { rows } = resultsOf(plan, A_FILES);
+    expect(rows["1.1"]).toBe("proven");
+    expect(rows["1.2"]).toBe("not_tested");
+  });
+  it("two repositories changed: only the tests of the repository the suite ran in count", () => {
+    const changed = { files: [
+      { repository: "acme/e2e-monorepo", path: "packages/core/src/index.js", added: 5, removed: 0 }, { repository: "acme/e2e-monorepo", path: "packages/core/test/core.test.js", added: 5, removed: 0 },
+    ], complete: true };
+    expect(resultsOf(A_PLAN, changed).rows["1"]).toBe("proven");
+    const two = { files: [...changed.files.filter((file) => !file.path.includes("test")), { repository: "acme/elsewhere", path: "packages/core/test/core.test.js", added: 5, removed: 0 }, { repository: "acme/elsewhere", path: "packages/core/src/index.js", added: 1, removed: 0 }], complete: true };
+    expect(resultsOf(A_PLAN, two).rows["1"]).toBe("passed");
   });
 });
 
@@ -163,8 +218,8 @@ describe("B: the suite linked to a requirement runs the criteria under it, so no
 
 describe("what a requirement that says the tests pass looks like", () => {
   it("is read from its words, not from any requirement that mentions a test", () => {
-    for (const text of ["Tests pass with pnpm test in core package", "Core package tests pass with pnpm", "The test suite passes", "Run the core package's tests with pnpm"]) expect(isSuitePassRequirement(text)).toBe(true);
-    for (const text of ["Unit tests cover clampNumber behavior", "Test expectation updated to 'Hi, {name}!'", "clampNumber returns min below the range"]) expect(isSuitePassRequirement(text)).toBe(false);
+    for (const text of ["Tests pass with pnpm test in core package", "Core package tests pass with pnpm", "The test suite passes", "Run the core package's tests with pnpm", "All existing tests pass.", "The tests still pass"]) expect(isSuitePassRequirement(text)).toBe(true);
+    for (const text of ["Unit tests cover clampNumber behavior", "Test expectation updated to 'Hi, {name}!'", "clampNumber returns min below the range", "Tests pass and the endpoint returns 404 for an unknown id", "Test tokens passed to the API are rejected", "The server runs without tests", "Every test that passed before still runs, and login now returns a session"]) expect(isSuitePassRequirement(text)).toBe(false);
   });
 });
 

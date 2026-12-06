@@ -262,8 +262,8 @@ export async function warmInstallScans(deps: DetectedInstallDeps, project: strin
       if (handle === undefined) return;
       const scan = await scanRepositoryOf({ store: deps.store, orgId: deps.companyId, project, now: () => (deps.now?.() ?? new Date()).getTime(), log: deps.log }, handle);
       deps.log?.({ event: "detected_install.warm_scan", repository: repository.name, state: scan.state });
-    } catch {
-      deps.log?.({ event: "detected_install.warm_scan_failed", repository: repository.name });
+    } catch (error) {
+      deps.log?.({ event: "detected_install.warm_scan_failed", repository: repository.name, ...hostFailureOf(error) });
     }
   });
   let timer: ReturnType<typeof setTimeout> | undefined;

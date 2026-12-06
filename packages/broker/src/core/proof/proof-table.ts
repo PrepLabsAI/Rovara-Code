@@ -122,10 +122,10 @@ export interface ProofTableInput {
    */
   recordedCheckIds?: readonly string[] | undefined;
   /**
-   * The test files the change added tests to or updated (`changedTestFilesOf`, from the host's changed-file list). A passing run of the project's test suite, in a folder that holds one of them, proves the requirements it is planned for
-   * (`basis: "tests_ran"`): the change brought tests for them and they passed. Absent or none: a suite run proves only a requirement that says the tests pass.
+   * The test files the change added tests to or updated, in the package of the code it changed (`changedTestFilesOf`, from the host's changed-file list). A passing run of the project's test suite, in a folder that holds one of them, proves
+   * the requirements it is planned for (`basis: "tests_ran"`) only when the test proof MEASURED that those tests did not pass on the original code (`suiteProvesClaim`). Absent or none: a suite run proves only a requirement that says the tests pass.
    */
-  changedTestFiles?: readonly string[] | undefined;
+  changedTestFiles?: readonly ChangedTestFile[] | undefined;
   /** Design review (DR12): claim id to the existing `§3.N` subsections of the approved design that name it (`designLinksByClaim`). Absent: rows are exactly as before. */
   designLinks?: ReadonlyMap<string, readonly string[]> | undefined;
 }
@@ -216,7 +216,7 @@ function boundTestProof(testProof: unknown, candidateDigest: string | undefined)
 const oneLine = (text: string, max: number) => inertLine(text, max);
 
 export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about the text of a file (a document, a comment, a docstring) are proven when a check that reads the file passes: text has no behaviour to run.";
-export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated ran and passed; they were not shown failing on the original code.";
+export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated pass now and could not run on the original code (they needed the new code); none was shown failing there on an assertion.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
@@ -353,14 +353,33 @@ const checkCoversClaim = (planned: readonly string[], covered: ReadonlySet<strin
 /** Every piece of evidence of a requirement is a check that was already failing before the change (so none of them gives a verdict on it). */
 export const allAlreadyFailing = (evidence: readonly ProofEvidence[]): boolean => evidence.length > 0 && evidence.every((item) => item.state === "not_checked" && item.alreadyFailing === true);
 
-/** The test files a change added tests to or updated: a test path with lines added that the change does not delete from or skip. Paths as the code host names them (relative to the repository). */
-export function changedTestFilesOf(files: readonly ChangedFileEntry[] | undefined): string[] {
-  return (files ?? []).filter((file) => isTestPath(file.path) && (file.added ?? 0) > 0 && file.testsRemoved !== true && file.testsSkipped !== true).map((file) => file.path);
+/** A test file the change added tests to or updated, with the repository the code host names it in; `sole`: the change touched no other repository, so which repository a suite ran in cannot matter. */
+export interface ChangedTestFile { repository: string; path: string; sole: boolean }
+
+/** The folder that holds a package of a monorepo (`packages/core`); none for a file outside one (a repository's own `src`, `test`, `tests`). */
+const PACKAGE_DIRS = new Set(["packages", "apps", "libs", "services", "modules", "crates", "plugins"]);
+const packageRootOf = (path: string): string => { const parts = path.replace(/^(?:\.\/)+/u, "").split("/"); return parts.length >= 3 && PACKAGE_DIRS.has(parts[0]!) ? `${parts[0]}/${parts[1]}` : ""; };
+
+/**
+ * The test files a change added tests to or updated (a test path with lines added that the change does not delete from or skip), in the package of code the change also changed: a test in a package whose code the change left alone is no
+ * test of this change. A test outside any package folder (a top-level `tests`) counts for code changed anywhere in its repository. A change that touched no code (tests alone) has none. Paths as the code host names them (relative to the repository).
+ */
+export function changedTestFilesOf(files: readonly ChangedFileEntry[] | undefined): ChangedTestFile[] {
+  const all = files ?? [];
+  const codeRoots = new Set(all.filter((file) => !isTestPath(file.path) && (file.added ?? 0) + (file.removed ?? 0) > 0).map((file) => `${file.repository}\u0000${packageRootOf(file.path)}`));
+  const codeInRepository = (repository: string): boolean => [...codeRoots].some((key) => key.startsWith(`${repository}\u0000`));
+  const brought = (file: ChangedFileEntry): boolean => isTestPath(file.path) && (file.added ?? 0) > 0 && file.testsRemoved !== true && file.testsSkipped !== true;
+  const sameCode = (file: ChangedFileEntry): boolean => { const root = packageRootOf(file.path); return root === "" ? codeInRepository(file.repository) : codeRoots.has(`${file.repository}\u0000${root}`); };
+  const sole = new Set(all.map((file) => file.repository)).size <= 1;
+  return all.filter((file) => brought(file) && sameCode(file)).map((file) => ({ repository: file.repository, path: file.path, sole }));
 }
 
-const SUITE_PASS_REQUIREMENT = /\b(?:tests?|test\s+suites?|specs?)\b[^.;]*\b(?:pass(?:es|ing)?|succeed(?:s|ed)?|green)\b|\b(?:run|runs|running)\b[^.;]*\b(?:tests?|test\s+suites?|specs?)\b/iu;
-/** A requirement that says the project's tests pass ("Tests pass with pnpm test", "Core package tests pass"): the passing run of the suite is the whole proof. */
-export const isSuitePassRequirement = (text: string): boolean => SUITE_PASS_REQUIREMENT.test(text);
+// A requirement that is ONLY "the tests pass": a short line that starts with the tests (or the run of them), says they pass and goes on at most to name how ("with pnpm test", "in the core package"). A line that says anything more
+// ("Tests pass and the endpoint returns 404", "Test tokens passed to the API are rejected", "The server runs without tests") is a requirement about behaviour, and a run proves it only as it proves any other.
+const TEST_WORDS = String.raw`(?:[\w-]+(?:'s)?\s+){0,4}(?:tests?|test\s+suites?|specs?)`;
+const SUITE_PASS_REQUIREMENT = new RegExp(String.raw`^(?:${TEST_WORDS}\s+(?:(?:all|still|now|also)\s+)*(?:pass(?:es)?|succeed(?:s|ed)?|(?:is|are)\s+green)|(?:run|runs|running)\s+${TEST_WORDS}|(?:run|runs|running)\s+[\w:./ -]{1,40}\s+and\s+(?:it\s+|they\s+)?(?:pass(?:es)?|succeed(?:s|ed)?))(?:\s+(?:with|using|via|in|on|for)\s+[^.;,]{1,60})?[.!]?$`, "iu");
+/** A requirement that says only that the project's tests pass ("Tests pass with pnpm test", "Core package tests pass"): the passing run of the suite is the whole proof. */
+export const isSuitePassRequirement = (text: string): boolean => text.trim().length <= 100 && SUITE_PASS_REQUIREMENT.test(text.trim());
 
 const normalFolder = (path: string): string => path.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "").replace(/^\.$/u, "");
 /** The folder inside its repository a check runs in: a check's folder is `repo/<name>` and below (a bare `.` is the workspace itself). */
@@ -369,13 +388,16 @@ const underFolder = (path: string, folder: string): boolean => { const inner = n
 const samePlannedPath = (left: string, right: string): boolean => { const a = normalFolder(left); const b = normalFolder(right); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
 
 /**
- * The changed test files that count for a test-suite run in `cwd`: in that folder (the same package) and, when the plan lists test files it changes, one of them. A plan that lists none counts any test the change brought.
+ * The changed test files that count for a test-suite run in `cwd`: in that folder (the same package), in that repository, and, when the plan lists test files it changes, one of them. A plan that lists none counts any test the change brought.
  * An unplanned change to an existing test is the test-change gate's to judge; this only reads what the suite ran.
  */
-function testsRunBy(plan: PlanDocument, cwd: string, changed: readonly string[]): string[] {
+function testsRunBy(plan: PlanDocument, cwd: string, changed: readonly ChangedTestFile[]): ChangedTestFile[] {
   const planned = [...(plan.filesChanged ?? []), ...(plan.expectedTestChanges ?? []).map((entry) => entry.test)].filter((path) => isTestPath(path));
   const folder = insideRepository(cwd);
-  return changed.filter((path) => underFolder(normalFolder(path), folder) && (planned.length === 0 || planned.some((entry) => samePlannedPath(entry, path))));
+  // With changes in more than one repository, the suite's own repository (`repo/<name>`) is the one whose tests it ran.
+  const repositoryName = /^repo\/([^/]+)/u.exec(normalFolder(cwd))?.[1];
+  return changed.filter((file) => underFolder(normalFolder(file.path), folder) && (file.sole || (repositoryName !== undefined && file.repository.split("/").pop() === repositoryName))
+    && (planned.length === 0 || planned.some((entry) => samePlannedPath(entry, file.path))));
 }
 
 /** The test proof's items when it is the recorded checks' own (it names exactly their `readiness:<index>` ids); none otherwise. */
@@ -387,26 +409,30 @@ const checksWith = (items: TestProof["items"], recorded: readonly string[] | und
 interface SuiteFacts {
   /** The plan's runs of the test suite (a check whose command the plan does not list is never taken for one), each with the folder it runs in. */
   checks: ReadonlyMap<string, string>;
-  changedTests: readonly string[];
-  /** The test proof shows the new tests pass on the original code too (and none of them fails there): they prove nothing new. */
-  provedNothing: ReadonlySet<string>;
-  provedSomething: ReadonlySet<string>;
+  changedTests: readonly ChangedTestFile[];
+  /** The checks whose new tests the test proof MEASURED not to pass on the original code: they could not load or run there (a missing file or symbol), so they needed the new code. A check with no test proof, or one the proof could not
+   * compare (not checked, not a test runner), or one it showed passing on the original code, is not here: what was not measured is not assumed. */
+  neededNewCode: ReadonlySet<string>;
 }
 function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): SuiteFacts {
   const items = proofItemsOf(proof, input.recordedCheckIds);
   const checks = new Map([...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
-  return { checks, changedTests: input.changedTestFiles ?? [], provedNothing: checksWith(items, input.recordedCheckIds, "does_not_prove"), provedSomething: checksWith(items, input.recordedCheckIds, "proves_change") };
+  return { checks, changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old") };
 }
 /**
- * Whether a passing run of the test suite proves the claim: a requirement that says the tests pass is proven by the run passing; any other, when the change brought tests for the folder the run covers and the test proof does not show
- * them passing on the original code too.
+ * Whether a passing run of the test suite proves the claim. A requirement that says only that the tests pass is proven by the run passing. Any other needs the change's own tests behind the run (a changed test in the package and repository
+ * the run covers, `testsRunBy`) AND the test proof's measurement that they did not pass on the original code (`neededNewCode`); a proof that shows them passing there too (`does_not_prove`), or none, proves nothing: the row reads "checked, not proven".
+ * (A check the proof shows failing on an assertion on the original code is already proven by it, not here.) `passedClean`: the run passed, was not already failing, and stands on no Rovara-made mock or unconfirmed scripted reply.
  */
-function suiteProvesClaim(facts: SuiteFacts, plan: PlanDocument, checkId: string, claimText: string, passedClean: boolean): boolean {
+function suiteProvesClaim(facts: SuiteFacts, plan: PlanDocument, checkId: string, claim: PlanClaim, passedClean: boolean, provenance: ProofProvenance, statuses: ReadonlyMap<string, AgentRepliesStatus>): boolean {
   const cwd = facts.checks.get(checkId);
-  if (!passedClean || cwd === undefined) return false;
-  if (isSuitePassRequirement(claimText)) return true;
-  return !(facts.provedNothing.has(checkId) && !facts.provedSomething.has(checkId)) && testsRunBy(plan, cwd, facts.changedTests).length > 0;
+  // A run on scripted replies the task wrote and the real model did not confirm proves nothing (the reply status is read for every suite run, not only one the test proof shows failing on the old code).
+  const replies = replyStatus(checkId, provenance, statuses);
+  if (!passedClean || cwd === undefined || !suiteRunCovers(facts, checkId, claim) || replies === "unconfirmed" || replies === "disagreed") return false;
+  return isSuitePassRequirement(claim.text) || (facts.neededNewCode.has(checkId) && testsRunBy(plan, cwd, facts.changedTests).length > 0);
 }
+/** Whether a run of the test suite is evidence for the claim at all: a requirement about the text of a file is not run by any test (reading the file is its proof), so a suite planned for its parent does not reach it. */
+const suiteRunCovers = (facts: SuiteFacts, checkId: string, claim: PlanClaim): boolean => facts.checks.has(checkId) && textFilesOf(claim) === undefined;
 
 export function buildProofTable(input: ProofTableInput): ProofTable {
   const { plan } = input;
@@ -448,11 +474,11 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const covered = new Set([claim.id, ...flatClaims(claim.children ?? []).map((child) => child.id)]);
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
-    // The passing runs of the project's test suite that prove this claim: a requirement that says the tests pass is proven by the run passing; any other, when the change brought tests that the run ran (and the test proof does not show them passing on the original code too).
+    // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     for (const checkId of checkOrder) {
       // A check planned for a requirement covers the criteria under it, but only in a change with no runtime behaviour and only a check that reads a changed document: a criterion about behaviour never borrows its parent's pass.
-      if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors, suite.checks.has(checkId)))) continue;
+      if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors, suiteRunCovers(suite, checkId, claim)))) continue;
       checksUsed.push(checkId);
       const state = stateOfCheck(checkId);
       const madeByRovara = state === "passed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
@@ -460,7 +486,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
       const reason = madeByRovara ? "made_by_rovara" : replyReason;
       const label = labelOfCheck.get(checkId) ?? checkId;
-      if (suiteProvesClaim(suite, plan, checkId, claim.text, state === "passed" && reason === undefined)) suiteProves = true;
+      if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
       evidence.push({
         kind: "check",
         label: madeByRovara ? inertEvidenceText(`${MOCK_PROOF_PREFIX}${label}`, LABEL_MAX) : replies === undefined ? oneLine(label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[replies]}: ${label}`, LABEL_MAX),

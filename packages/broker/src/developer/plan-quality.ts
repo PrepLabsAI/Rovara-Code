@@ -420,9 +420,12 @@ export function withAncestors(id: string): string[] {
   return parts.map((_, index) => parts.slice(0, index + 1).join("."));
 }
 
-/** The IDs of every claim under the claim with this ID (any depth); none for an unknown ID or a claim with no children. */
+/**
+ * The IDs of every claim under the claim with this ID (any depth) that is about behaviour; none for an unknown ID or a claim with no children. A claim about the text of a file (a comment, a docstring, a documentation line that names
+ * the file) is left out: a run of the test suite does not prove it, reading the file does.
+ */
 export function claimsUnder(claims: PlanDocument["claims"], id: string): string[] {
-  const below = (list: PlanDocument["claims"]): string[] => list.flatMap((claim) => [claim.id, ...below(claim.children ?? [])]);
+  const below = (list: PlanDocument["claims"]): string[] => list.flatMap((claim) => [...(textRequirementFiles(claim.text).length === 0 ? [claim.id] : []), ...below(claim.children ?? [])]);
   const find = (list: PlanDocument["claims"]): PlanDocument["claims"][number] | undefined => { for (const claim of list) { if (claim.id === id) return claim; const inner = find(claim.children ?? []); if (inner !== undefined) return inner; } return undefined; };
   return below(find(claims)?.children ?? []);
 }
