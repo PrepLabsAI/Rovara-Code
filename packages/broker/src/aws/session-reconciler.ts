@@ -653,7 +653,7 @@ return createReconcilerHandler({
   },
   binding: (workspaceId) => workspaceBinding(documentClient, tableName, workspaceId),
   sweepStuckCancels: stuckCancelSweep(workspaces),
-  sweepStuckSetups: (now) => sweepStuckSetups(documentClient, tableName, now, (entry) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }))),
+  sweepStuckSetups: (now) => sweepStuckSetups(documentClient, tableName, now, reconcilerLine),
   // AUTOREQUALIFY AR-4: wired where the stack names the pin; a deployment without it behaves as before.
   ...(process.env.WORKER_QUALIFIED_AMI_PARAMETER === undefined ? {} : { qualifiedWorkerAmi: () => readQualifiedWorkerAmi(ssm, process.env.WORKER_QUALIFIED_AMI_PARAMETER!) }),
   renewalAgeDays: (now) => readRenewalAgeDays(documentClient, tableName, now),
@@ -672,11 +672,13 @@ return createReconcilerHandler({
   },
 });
 }
+/** The reconciler's one JSON log line, shared by the stuck-setup sweep and the daily GitHub permission refresh. */
+const reconcilerLine = (entry: Record<string, unknown>): void => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
 /** L2-2 PR 18d: the sweeps' notes post with each thread's company's token (slack-company-wiring.ts); with no wiring, none is posted (#1650). */
 // After the run, in the same invocation, one bounded step of the daily GitHub permission refresh (github-permissions-sweep-wiring.ts), where the stack wired it.
 export function reconcilerFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createAwsReconcilerHandler> {
-  const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo: new DynamoDBClient(awsClientConfiguration), secrets: new SecretsManagerClient(awsClientConfiguration) });
+  const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo: new DynamoDBClient(awsClientConfiguration), secrets: new SecretsManagerClient(awsClientConfiguration), log: reconcilerLine });
   const run = wiring === undefined ? createAwsReconcilerHandler() : createAwsReconcilerHandler(wiring.workspaces);
-  return withGithubPermissionsSweep(run, githubPermissionsSweepFromEnvironment(env, documentClient, tableName));
+  return withGithubPermissionsSweep(run, githubPermissionsSweepFromEnvironment(env, documentClient, tableName, reconcilerLine), reconcilerLine);
 }
 export const handler = reconcilerFromEnvironment(process.env);

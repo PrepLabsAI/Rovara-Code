@@ -55,24 +55,25 @@ export function githubInstallationReader(env: NodeJS.ProcessEnv, overrides: Gith
   return { installation: (id) => provider.installation(id) };
 }
 
-export function githubPermissionsSweepFromEnvironment(env: NodeJS.ProcessEnv, client: { send(command: unknown): Promise<unknown> }, tableName: string, overrides: GithubPermissionsSweepOverrides = {}): GithubPermissionsSweepStep | undefined {
+export type ReconcilerLog = (entry: Record<string, unknown>) => void;
+
+/** The reconciler's log line is passed in (session-reconciler.ts owns the one console sink), so this module adds no console call. */
+export function githubPermissionsSweepFromEnvironment(env: NodeJS.ProcessEnv, client: { send(command: unknown): Promise<unknown> }, tableName: string, log: ReconcilerLog, overrides: GithubPermissionsSweepOverrides = {}): GithubPermissionsSweepStep | undefined {
   if (tableName === "" || (env.GITHUB_APP_CREDENTIAL_REF ?? "") === "" || (env.GITHUB_APP_PRIVATE_KEY_SECRET_ARN ?? "") === "") return undefined;
   const bindings = new GithubInstallationBindings(client, tableName);
   return () => sweepGithubPermissions({
-    client, tableName, log: reconcilerLog,
+    client, tableName, log,
     // A new reader each run: the App's key lives only as long as the run.
     ...githubInstallationReader(env, overrides),
     record: (id, permissions, login, type) => bindings.recordPermissions(id, permissions, login, type),
   });
 }
 
-const reconcilerLog = (entry: Record<string, unknown>): void => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
-
 /**
  * The reconciler's run, then (in the same invocation, whether the run ended well or threw) one bounded step of the daily permission refresh. The refresh is last and on its own: a failure in it is
  * logged by its error name and never changes the run's report or its error.
  */
-export function withGithubPermissionsSweep<T>(run: () => Promise<T>, sweep: GithubPermissionsSweepStep | undefined, log: (entry: Record<string, unknown>) => void = reconcilerLog): () => Promise<T> {
+export function withGithubPermissionsSweep<T>(run: () => Promise<T>, sweep: GithubPermissionsSweepStep | undefined, log: ReconcilerLog): () => Promise<T> {
   if (sweep === undefined) return run;
   return async () => {
     try { return await run(); }

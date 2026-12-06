@@ -186,21 +186,21 @@ describe("the daily permission snapshot refresh", () => {
 
   it("is wired only where the reconciler has the table and the App's settings, and a failure in it never changes the reconciler's run", async () => {
     const secret = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x";
-    expect(githubPermissionsSweepFromEnvironment({}, { send: async () => ({}) }, "State")).toBeUndefined();
-    expect(githubPermissionsSweepFromEnvironment({ GITHUB_APP_CREDENTIAL_REF: "ref" }, { send: async () => ({}) }, "State")).toBeUndefined();
-    expect(githubPermissionsSweepFromEnvironment({ GITHUB_APP_CREDENTIAL_REF: "ref", GITHUB_APP_PRIVATE_KEY_SECRET_ARN: secret }, { send: async () => ({}) }, "")).toBeUndefined();
-    expect(githubPermissionsSweepFromEnvironment({ GITHUB_APP_CREDENTIAL_REF: "ref", GITHUB_APP_PRIVATE_KEY_SECRET_ARN: secret }, { send: async () => ({}) }, "State")).toBeTypeOf("function");
+    expect(githubPermissionsSweepFromEnvironment({}, { send: async () => ({}) }, "State", () => undefined)).toBeUndefined();
+    expect(githubPermissionsSweepFromEnvironment({ GITHUB_APP_CREDENTIAL_REF: "ref" }, { send: async () => ({}) }, "State", () => undefined)).toBeUndefined();
+    expect(githubPermissionsSweepFromEnvironment({ GITHUB_APP_CREDENTIAL_REF: "ref", GITHUB_APP_PRIVATE_KEY_SECRET_ARN: secret }, { send: async () => ({}) }, "", () => undefined)).toBeUndefined();
+    expect(githubPermissionsSweepFromEnvironment({ GITHUB_APP_CREDENTIAL_REF: "ref", GITHUB_APP_PRIVATE_KEY_SECRET_ARN: secret }, { send: async () => ({}) }, "State", () => undefined)).toBeTypeOf("function");
     const logs: Array<Record<string, unknown>> = [];
     const failing = vi.fn(async () => { throw Object.assign(new Error("State unreachable"), { name: "ProvisionedThroughputExceededException" }); });
     const run = vi.fn(async () => ({ requeued: [] }));
     // With no sweep wired the run is the run itself.
-    expect(withGithubPermissionsSweep(run, undefined)).toBe(run);
+    expect(withGithubPermissionsSweep(run, undefined, () => undefined)).toBe(run);
     const wired = withGithubPermissionsSweep(run, failing, (entry) => logs.push(entry));
     await expect(wired()).resolves.toEqual({ requeued: [] });
     expect(failing).toHaveBeenCalledTimes(1);
     expect(logs).toEqual([{ event: "reconciler.github_permissions_sweep_failed", errorName: "ProvisionedThroughputExceededException" }]);
     // A run that throws still gets its sweep step, and its own error is the one the caller sees.
-    const broken = withGithubPermissionsSweep(async () => { throw new Error("run failed"); }, async () => ({ state: "waiting" as const, read: 0, recorded: 0, failed: 0 }));
+    const broken = withGithubPermissionsSweep(async () => { throw new Error("run failed"); }, async () => ({ state: "waiting" as const, read: 0, recorded: 0, failed: 0 }), () => undefined);
     await expect(broken()).rejects.toThrow("run failed");
   });
 });
@@ -241,7 +241,7 @@ describe("the sweep's GitHub access: the App's installation read and nothing els
     const original = console.log;
     console.log = (line: unknown) => { logs.push(String(line)); };
     try {
-      const step = githubPermissionsSweepFromEnvironment(ENV, scanning(db), "State", g.overrides)!;
+      const step = githubPermissionsSweepFromEnvironment(ENV, scanning(db), "State", () => undefined, g.overrides)!;
       expect(await step()).toMatchObject({ state: "done", read: 2, recorded: 2 });
       expect(g.requests.map(({ method, url }) => `${method} ${url}`)).toEqual(["GET https://api.github.com/app/installations/101", "GET https://api.github.com/app/installations/202"]);
       for (const { authorization } of g.requests) expect(authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/u);
