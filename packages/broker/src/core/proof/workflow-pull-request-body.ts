@@ -96,7 +96,8 @@ export function fitPullRequestBody(body: string): string {
 
 /** The title of the pull request Rovara opens: the task's title made inert, without an email address, and (for Rovara Code) without a Linear issue key. At most 256 characters. */
 export function pullRequestTitle(taskTitle: string, rovaraV2: boolean): string {
-  const inert = inertTaskTitle(hideEmailAddresses(taskTitle));
+  // A title is plain text on GitHub (it is never read as markdown or HTML), so the joiner the inert line put after a `<` is taken out again: "Hi, <name>!" is shown as typed, and so is a `&lt;` the requester typed.
+  const inert = inertTaskTitle(hideEmailAddresses(taskTitle)).replaceAll("<\u200D", "<");
   // The prefix once: a task title that already starts with it (a task made from an earlier pull request's title) gets no second one.
   return `${ROVARA_TITLE_PREFIX}${(rovaraV2 ? breakLinearKeys(inert) : inert).replace(/^(?:rovara:\s*)+/iu, "")}`.slice(0, 256);
 }

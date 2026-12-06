@@ -33,7 +33,7 @@ export function requirementSummaryOf(parts: ReturnType<typeof proofParts>): Requ
   if (requirements === undefined || parts === undefined) return undefined;
   const basisOf = new Map(parts.table.rows.map((row) => [row.claimId, row.basis]));
   const whyNot = new Map(parts.table.notTested.filter((item) => item.kind === "claim").map((item) => [item.id, item.reason]));
-  return { ...provenRequirementCount(requirements), results: requirements.map((requirement) => ({ id: requirement.id, ...titleOf(requirement.text), result: requirement.notProvenReason === undefined || requirement.result !== "proven" ? requirement.result : "passed", ...(basisOf.get(requirement.id) === undefined ? {} : { basis: basisOf.get(requirement.id)! }), ...(whyNot.get(requirement.id) === undefined ? {} : { reason: whyNot.get(requirement.id)! }) })) };
+  return { ...provenRequirementCount(requirements), results: requirements.map((requirement) => ({ id: requirement.id, ...titleOf(requirement.text), result: requirement.notProvenReason === undefined || requirement.result !== "proven" ? requirement.result : "passed", ...(basisOf.get(requirement.id) !== "file_content" ? {} : { basis: "file_content" as const }), ...(whyNot.get(requirement.id) === undefined ? {} : { reason: whyNot.get(requirement.id)! }) })) };
 }
 
 /** The requirement counts of the task's current code, or undefined (not a version 2 task, no candidate, no approved plan with claims, or a read that failed). Never throws. */

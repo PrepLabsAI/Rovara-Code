@@ -146,8 +146,8 @@ describe("B3: the proof counts the checks that ran", () => {
     }) as unknown as WorkflowSnapshot;
     const summary = requirementSummaryOf(proofParts(workflow, { plan: read.plan, planOnly: true }, { files: [{ repository: "demo", path: "README.md", added: 1, removed: 0 }], complete: true }));
     expect(summary?.total).toBe(1);
-    // The requirement reads "passed" (a check covers it and passed), never "no check covered it" beside a PASSED check.
-    expect(summary?.results).toEqual([expect.objectContaining({ id: "1", result: "passed" })]);
+    // The requirement says the tests pass and the project's own test suite passed: proven by the run (1206), never "no check covered it" beside a PASSED check.
+    expect(summary?.results).toEqual([expect.objectContaining({ id: "1", result: "proven" })]);
   });
 
   it("no requirements count is sent before any check result is recorded for the code", async () => {

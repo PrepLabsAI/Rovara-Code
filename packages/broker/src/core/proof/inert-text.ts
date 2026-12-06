@@ -10,18 +10,22 @@ const breakTriggers = (text: string): string => text
   .replace(/\bwww\./giu, (match) => `${match.slice(0, 3)}\u200D.`)
   .replace(/#(?=\d)/gu, "#\u200D");
 
+/** Images dropped, links reduced to their text and URLs in angle brackets unwrapped. */
+const withoutLinks = (line: string): string => line
+  .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
+  .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
+  .replace(/<((?:https?|mailto):[^>]*)>/giu, "$1");
+
 /**
  * A model-written plan line made inert on GitHub: images dropped, links reduced to their text, URLs in angle brackets
- * unwrapped and other HTML tags dropped, and every @ followed by a zero-width joiner so no one is mentioned or notified.
+ * unwrapped and a zero-width joiner after every `<` that could start a tag, a comment or a closing tag (a tag, a comment or `<name>` is shown as the text it is, never run and never lost: "Hi, <name>!" stays "Hi, <name>!"; a `>` alone
+ * is harmless). No entity is written: the same line is plain text on the app's proof page and in a pull request title, where `&lt;` would show its own letters, and a `&lt;` the writer typed stays as typed. Every @ is followed by a
+ * zero-width joiner so no one is mentioned or notified.
  * A zero-width joiner also follows each `://` and `www`, so no bare URL becomes a link, and each `#` before a digit, so
  * no `#123` or `org/repo#123` cross-references an issue or pull request.
  */
 export function inertPlanLine(line: string): string {
-  return breakTriggers(line
-    .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/<((?:https?|mailto):[^>]*)>/giu, "$1")
-    .replace(/<[^>]*>/gu, "")).trim();
+  return breakTriggers(withoutLinks(line).replace(/<(?=[!/?A-Za-z])/gu, "<\u200D")).trim();
 }
 
 /**
@@ -31,7 +35,7 @@ export function inertPlanLine(line: string): string {
 export function inertLine(text: string, max: number): string {
   const plain = redactText(text).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   // `&` first: a character reference (`&#x40;user`, `&commat;user`) must stay text, not become an @ or a < after GitHub decodes it. Then an issue shorthand (`GH-123`) is broken up like `#123`, and a Linear magic word before an issue key (`Fixes ENG-123`, `Part of ENG-123`) is broken up so that no model-written line can close or link an issue (Plan 6 Task 20); keys and technical text are left as they are.
-  const inert = neutralizeLinearWords(inertPlanLine(plain.replaceAll("&", "&amp;")).replaceAll("<", "&lt;").replace(/\bGH-(?=\d)/giu, (match) => `${match}\u200D`)).replace(/\s+/gu, " ").trim();
+  const inert = neutralizeLinearWords(breakTriggers(withoutLinks(plain.replaceAll("&", "&amp;"))).trim().replaceAll("<", "&lt;").replace(/\bGH-(?=\d)/giu, (match) => `${match}\u200D`)).replace(/\s+/gu, " ").trim();
   const points = Array.from(inert);
   return points.length <= max ? inert : `${points.slice(0, max - 1).join("")}…`;
 }
