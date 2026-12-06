@@ -9,7 +9,7 @@
 // This file is pure: no store, no host, no clock.
 import { SECURITY_REVIEW_REASON_MAX, type FlowTier, type SecurityReviewRecord, type SecurityReviewTier, type WorkflowFlow } from "@agentx/contracts";
 import { TIER_REASON_CODES, TIER_RULES_VERSION, fitFlow, isDocsPath, isEnvFilePath, isLockfile, isManifest, isPackageSourcePath, isTestOrFixturePath } from "./change-tier.js";
-import { isApiShapePath, isCiFilePath, isHookPath, isInfraPath, isInstructionPath, isTierSensitivePath, normalizedTierPath, foldedTierPath, wordsOf } from "./sensitive-list.js";
+import { isApiShapePath, isCiFilePath, isDocsBuildConfigPath, isHookPath, isInfraPath, isInstructionPath, isTierSensitivePath, normalizedTierPath, foldedTierPath, wordsOf } from "./sensitive-list.js";
 
 /** Path words for the three things the change tier has no word for. Singular forms (`wordsOf` reads a plural as its singular). */
 const NETWORK_WORDS: ReadonlySet<string> = new Set(["http", "https", "fetch", "webhook", "socket", "websocket", "proxy", "ssrf", "network", "cors", "url"]);
@@ -76,10 +76,19 @@ const LIGHT_TEST_SOURCE = /\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|(?:^
 const LIGHT_TEST_DATA = /\.(?:json|snap|txt|md|csv|tsv|sql|ya?ml|toml|xml|graphql|gql)$/u;
 const isLightTestFile = (path: string): boolean => { const normal = normalizedTierPath(path); return LIGHT_TEST_SOURCE.test(normal) || LIGHT_TEST_DATA.test(normal); };
 
+/**
+ * A document the light check may clear: on the docs route, not inside a documentation build's setup (`.vitepress/`, `.storybook/` and the like run code when the site is built), and, for a page under `docs/` (the folder a
+ * docs site builds, where front matter, macros or components can run), only when the change tier read the diff and found it plain prose. README, CHANGELOG and CONTRIBUTING are not site pages. An `.mdx` file is never a
+ * document here (it is compiled code), nor is a docs build config: both get at least the normal review. Path-based.
+ */
+const SITE_PAGE = /^docs?\//u;
+const isLightDocsPath = (path: string, diffRead: boolean): boolean => isDocsPath(path) && !isDocsBuildConfigPath(path) && (diffRead || !SITE_PAGE.test(normalizedTierPath(path)));
+
 /** The light check, when every changed file is a document or a test and the tier does not say a document is more than prose; undefined otherwise. */
 function lightDecisionOf(paths: readonly string[], tier: SecurityTierInput["tier"]): SecurityTierDecision | undefined {
-  const cautious = tier !== undefined && tier.source !== "estimate" && tier.reasons.some((reason) => DOCS_CAUTION_CODES.has(reason.code));
-  const docs = paths.filter((path) => isDocsPath(path)).length;
+  const diffRead = tier !== undefined && tier.source !== "estimate";
+  const cautious = diffRead && tier.reasons.some((reason) => DOCS_CAUTION_CODES.has(reason.code));
+  const docs = paths.filter((path) => isLightDocsPath(path, diffRead)).length;
   const tests = paths.filter((path) => !isDocsPath(path) && isTestOrFixturePath(path) && isLightTestFile(path)).length;
   if (cautious || docs + tests !== paths.length) return undefined;
   if (tests === 0) return decision("light", "docs_only", "docs-only change");

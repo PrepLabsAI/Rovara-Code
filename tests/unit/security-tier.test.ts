@@ -98,6 +98,21 @@ describe("the security tier of a sample diff", () => {
     expect(securityTierOf({ paths, complete: true, tier: tier(["sensitive_path"], "risky", "estimate") })).toMatchObject({ level: "light" });
   });
 
+  it("MDX, a docs build's setup and a docs site page the diff did not clear are not light: they get the normal review", () => {
+    expect(classify([file("docs/guide.mdx")])).toMatchObject({ level: "normal" });
+    expect(classify([file("README.mdx")])).toMatchObject({ level: "normal" });
+    for (const path of ["docusaurus.config.ts", "mkdocs.yml", "docs/.vitepress/config.mts", "docs/.vitepress/theme/notes.md", ".storybook/intro.md", "sidebars.js", "docs/conf.py"]) {
+      expect(classify([file(path, { patch: "@@ -1,1 +1,1 @@\n-Old\n+New" })]).level, path).toBe("normal");
+      expect(securityTierOf({ paths: [path], complete: true }).level, path).toBe("normal");
+    }
+    // A page under docs/ (what a docs site builds; front matter or macros may run) is light only when the diff tier read it as plain prose; README, CHANGELOG and CONTRIBUTING are not site pages.
+    expect(securityTierOf({ paths: ["docs/guide.md"], complete: true })).toMatchObject({ level: "normal" });
+    expect(securityTierOf({ paths: ["docs/guide.md"], complete: true, tier: { level: "small", source: "estimate", reasons: [] } })).toMatchObject({ level: "normal" });
+    expect(securityTierOf({ paths: ["docs/guide.md"], complete: true, tier: { level: "small", source: "diff", reasons: [] } })).toMatchObject({ level: "light" });
+    expect(securityTierOf({ paths: ["docs/guide.md"], complete: true, tier: { level: "standard", source: "diff", reasons: [{ code: "docs_site_build" }] } })).toMatchObject({ level: "normal" });
+    expect(securityTierOf({ paths: ["README.md", "CHANGELOG.md"], complete: true })).toMatchObject({ level: "light" });
+  });
+
   it("the sentence the task shows says the tier and why", () => {
     expect(securityScopeSentence(classify([file("README.md", { patch: "@@ -1,1 +1,1 @@\n-Old\n+New" })]))).toBe("Light security check: docs-only change");
     expect(securityScopeSentence(classify([file("package.json")]))).toBe("Full security review: a dependency manifest or lock file (package.json)");

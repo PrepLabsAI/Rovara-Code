@@ -30,6 +30,50 @@ const BLOCKING_KINDS: ReadonlySet<string> = new Set(["secret", "dangerous_file",
 /** The kinds a light check is about; a `security` finding at the light level is outside it. */
 const LIGHT_KINDS: ReadonlySet<string> = new Set(["secret", "dangerous_file"]);
 
+/**
+ * The security classes a finding's words can name. Blocking must not rest on the reviewer's own label: a finding labelled "robustness" or "quality" whose text names one of these is read as a "security" finding (the level's
+ * rules then decide, so a light check still treats it as outside the check). Data, not code: plain lowercase phrases; a word ending in "*" matches any word it starts (so "deserializ*" matches "deserialization"), and every
+ * other word also matches its plural. Matched on whole words, case and punctuation ignored. Generic: no language, repository or customer is named.
+ */
+export const SECURITY_CLASS_PHRASES: Readonly<Record<string, readonly string[]>> = {
+  injection: ["injection", "injectable", "sqli"],
+  auth_bypass: [
+    "auth bypass", "authentication bypass", "authorization bypass", "authorisation bypass", "permission bypass", "access control bypass", "broken access control", "bypass* auth*", "bypass* the auth*", "bypass* permission*",
+    "bypass* the permission*", "privilege escalation", "escalat* privilege*", "unauthorized access", "unauthorised access", "unauthenticated access", "missing authorization", "missing authentication", "missing auth check", "idor",
+    "insecure direct object",
+  ],
+  secret_exposure: [
+    "secret exposure", "credential exposure", "expos* secret*", "expos* the secret*", "expos* credential*", "expos* the credential*", "expos* token*", "expos* the token*", "expos* api key*", "expos* password*", "leak* secret*",
+    "leak* the secret*", "leak* credential*", "leak* the credential*", "leak* token*", "leak* the token*", "leak* api key*", "leak* password*", "secret leak*", "credential leak*", "token leak*", "password leak*", "hardcoded secret*",
+    "hard coded secret*", "hardcoded credential*", "hard coded credential*", "hardcoded password*", "hard coded password*", "hardcoded api key*", "hardcoded token*", "committed secret*", "committed credential*", "log* the token*",
+    "log* secret*", "log* credential*", "log* password*",
+  ],
+  ssrf: ["ssrf", "server side request forgery", "request forgery"],
+  path_traversal: ["path traversal", "directory traversal", "zip slip"],
+  rce: ["rce", "remote code execution", "code execution", "command execution", "arbitrary code", "arbitrary command*", "execut* arbitrary"],
+  deserialization: ["deserializ*", "deserialis*", "unpickl*", "pickle load*"],
+  xss: ["xss", "cross site scripting"],
+};
+
+const phrasePattern = (phrase: string): string => phrase.split(" ").map((word) => (word.endsWith("*") ? `${word.slice(0, -1)}[a-z0-9]*` : `${word}s?`)).join(" ");
+const SECURITY_CLASS_PATTERNS: ReadonlyArray<{ securityClass: string; pattern: RegExp }> = Object.entries(SECURITY_CLASS_PHRASES).flatMap(([securityClass, phrases]) =>
+  phrases.map((phrase) => ({ securityClass, pattern: new RegExp(`(?:^| )${phrasePattern(phrase)}(?: |$)`, "u") })));
+
+/** The security class a finding's words name, or undefined. */
+export function securityClassNamed(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const words = text.toLowerCase().replace(/[^a-z0-9]+/gu, " ").trim();
+  return SECURITY_CLASS_PATTERNS.find((entry) => entry.pattern.test(words))?.securityClass;
+}
+
+/** The kinds the reviewer may set that never block on their own word; a finding so labelled whose text names a security class is read as `security`. */
+const LABELLED_NOTE_KINDS: ReadonlySet<string> = new Set(["robustness", "quality"]);
+
+/** A finding's kind as the gate reads it: the reviewer's label, except that a robustness or quality finding whose text names a security class is a `security` finding. */
+export function effectiveSecurityKind(finding: { kind?: string | undefined; text?: string | undefined }): string | undefined {
+  return finding.kind !== undefined && LABELLED_NOTE_KINDS.has(finding.kind) && securityClassNamed(finding.text) !== undefined ? "security" : finding.kind;
+}
+
 /** Whether a finding of this kind may block as a security finding (before the level). A finding with no kind is read as before: it may. */
 export const securityKindMayBlock = (kind: string | undefined): boolean => kind === undefined || BLOCKING_KINDS.has(kind);
 
@@ -76,14 +120,20 @@ export function securityTierFocus(tier: SecurityReviewTier): string {
 
 /**
  * A security finding read under a tier: a robustness or quality finding is a note; at the light level anything but a secret or a dangerous file type is a remark outside the check, also a note. A finding with no kind is left as it
- * is (it blocks by the old rule) except that a kind the level does not check is moved to `outside_tier`. Never makes a finding block that did not.
+ * is (it blocks by the old rule) except that a kind the level does not check is moved to `outside_tier`. The label is not the reviewer's last word: a robustness or quality finding whose text names a security class
+ * (`effectiveSecurityKind`) is read as `security` and the level's rules apply to it (it blocks at normal and full, and is outside a light check).
  */
-export function securityFindingUnderTier<T extends { kind?: SecurityFindingKind | undefined; blocking?: boolean | undefined }>(finding: T, level: SecurityReviewLevel): T {
+export function securityFindingUnderTier<T extends { kind?: SecurityFindingKind | undefined; blocking?: boolean | undefined; text?: string | undefined }>(finding: T, level: SecurityReviewLevel): T {
   const { kind } = finding;
   if (kind === undefined) return finding;
-  if (!securityKindMayBlock(kind)) return { ...finding, blocking: false };
-  if (!securityKindBlocksAt(level, kind)) return { ...finding, kind: "outside_tier" as const, blocking: false };
-  return finding;
+  const effective = effectiveSecurityKind(finding);
+  if (!securityKindMayBlock(effective)) return { ...finding, blocking: false };
+  if (!securityKindBlocksAt(level, effective)) return { ...finding, kind: "outside_tier" as const, blocking: false };
+  if (effective === kind) return finding;
+  // Relabelled: kept as the security finding it is, without the reviewer's "not blocking" (a security finding is never a note).
+  const { blocking: _blocking, ...rest } = finding;
+  void _blocking;
+  return { ...rest, kind: "security" as const } as T;
 }
 
 /** What the security reviewer's run reads from the broker's review context: the tier (the security role only), whether the answer asks for a kind, and the option the reader of the answer is given. Kept here so the run itself branches on nothing. */

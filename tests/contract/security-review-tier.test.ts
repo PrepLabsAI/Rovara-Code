@@ -2,7 +2,7 @@
 // as "security"; it is a note. Nothing changes for a review that was sent no tier (an older broker): it reads as before.
 import { describe, expect, it } from "vitest";
 import {
-  WorkflowReviewFindingSchema, WorkflowReviewReportSchema, findingBlocks, parseWorkflowReviewerResponse, reviewJsonShape, reviewerFocus, securityFindingUnderTier, securityKindBlocksAt, securityTierFocus,
+  WorkflowReviewFindingSchema, WorkflowReviewReportSchema, findingBlocks, parseWorkflowReviewerResponse, reviewJsonShape, reviewerFocus, securityClassNamed, securityFindingUnderTier, securityKindBlocksAt, securityTierFocus, SECURITY_CLASS_PHRASES,
   type SecurityReviewLevel,
 } from "@agentx/contracts";
 
@@ -91,6 +91,55 @@ describe("a security review read under a tier", () => {
   it("the finding schema accepts only the known kinds", () => {
     expect(WorkflowReviewFindingSchema.safeParse(finding("quality")).success).toBe(true);
     expect(WorkflowReviewFindingSchema.safeParse(finding("nonsense")).success).toBe(false);
+  });
+});
+
+describe("blocking does not rest on the reviewer's own label", () => {
+  it("each security class is named by a small phrase list kept in data, matched on whole words", () => {
+    expect(Object.keys(SECURITY_CLASS_PHRASES).sort()).toEqual(["auth_bypass", "deserialization", "injection", "path_traversal", "rce", "secret_exposure", "ssrf", "xss"]);
+    const cases: Array<[string, string]> = [
+      ["The query string reaches the SQL query unescaped: SQL injection", "injection"],
+      ["A caller can bypass the authorization check by sending another user's id", "auth_bypass"],
+      ["Privilege escalation through the role field", "auth_bypass"],
+      ["The handler logs the token on every request", "secret_exposure"],
+      ["The error response leaks credentials to the caller", "secret_exposure"],
+      ["A caller-chosen URL is fetched server-side (SSRF)", "ssrf"],
+      ["The file name allows path traversal out of the upload folder", "path_traversal"],
+      ["User input reaches exec(): remote code execution", "rce"],
+      ["Untrusted bytes are deserialized with pickle", "deserialization"],
+      ["The title is rendered unescaped, a stored XSS", "xss"],
+      ["Cross-site scripting through the name field", "xss"],
+    ];
+    for (const [text, securityClass] of cases) expect(securityClassNamed(text), text).toBe(securityClass);
+    for (const text of ["Missing input validation on the title", "Error handling swallows the failure", "The README does not explain the new flag", "Consider a timeout on this call", "Rename the variable", "The tokenizer is slow", "Pickled cucumbers"]) {
+      expect(securityClassNamed(text), text).toBeUndefined();
+    }
+  });
+
+  it("an exploit mislabelled robustness or quality blocks at normal and full, even when the reviewer marked it not blocking", () => {
+    for (const level of ["normal", "full"] as const) {
+      for (const kind of ["robustness", "quality"]) {
+        const result = read(level, finding(kind, { severity: "HIGH", blocking: false, text: "The id parameter is concatenated into the SQL query: SQL injection" }));
+        expect(result.status, `${level} ${kind}`).toBe("FINDINGS");
+        expect(result.findings[0]).toMatchObject({ kind: "security" });
+        expect(result.findings[0]?.blocking).toBeUndefined();
+      }
+    }
+  });
+
+  it("the README task's robustness finding still never blocks: no security class named, and at the light level even a named one is outside the check", () => {
+    const plainRobustness = finding("robustness", { severity: "HIGH", text: "The README does not describe input validation for the new option" });
+    for (const level of LEVELS) expect(read(level, plainRobustness).status, level).toBe("PASS");
+    const named = read("light", finding("robustness", { severity: "HIGH", text: "The example in the README could invite an XSS if copied" }));
+    expect(named.status).toBe("PASS");
+    expect(named.findings[0]).toMatchObject({ kind: "outside_tier", blocking: false });
+  });
+
+  it("findingBlocks reads the words too, so a stored or untiered robustness finding that names a class blocks, and one that does not stays a note", () => {
+    expect(findingBlocks({ origin: "INTRODUCED", severity: "HIGH", blocking: false, kind: "robustness", text: "Path traversal through the archive entry names" }, "SECURITY")).toBe(true);
+    expect(findingBlocks({ origin: "INTRODUCED", severity: "HIGH", blocking: false, kind: "robustness", text: "Missing input validation" }, "SECURITY")).toBe(false);
+    expect(findingBlocks({ origin: "INTRODUCED", severity: "HIGH", kind: "outside_tier", text: "Path traversal through the archive entry names" }, "SECURITY")).toBe(false);
+    expect(read(undefined, finding("robustness", { text: "Server-side request forgery via the webhook URL" })).status).toBe("FINDINGS");
   });
 });
 
