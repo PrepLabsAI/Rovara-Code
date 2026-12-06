@@ -362,9 +362,12 @@ describe("parsePlanDocument", () => {
     expect(errorsOf(answerOf((plan) => { plan["decisions"][0]["options"] = ["a", "b", "c", "d", "e"].map(option); })))
       .toEqual(["decision d1: options has too many items (at most 4)"]);
     expect(parsePlanDocument(answerOf((plan) => { plan["decisions"][0]["options"] = ["a", "b", "c", "d"].map(option); plan["decisions"][0]["recommended"] = "a"; }), { kind: "design" }).ok).toBe(true);
-    expect(errorsOf(answerOf((plan) => { plan["decisions"][0]["options"][1]["id"] = "A_1"; })))
-      .toEqual([expect.stringContaining("decision d1: option A_1 id should be lowercase letters")]);
-    expect(errorsOf(answerOf((plan) => { plan["decisions"][0]["options"][1]["id"] = "1x"; }))).toHaveLength(1);
+    // An option ID with only a spelling slip is put right (A_1 is a-1); one that names no ID, or two that would become the same ID, are still refused.
+    const spelled = parsePlanDocument(answerOf((plan) => { plan["decisions"][0]["options"][1]["id"] = "A_1"; }), { kind: "design" });
+    expect(spelled.ok && spelled.plan.decisions[0]?.options[1]?.id).toBe("a-1");
+    expect(errorsOf(answerOf((plan) => { plan["decisions"][0]["options"][1]["id"] = "!!"; })))
+      .toEqual([expect.stringContaining("decision d1: option !! id should be lowercase letters")]);
+    expect(errorsOf(answerOf((plan) => { plan["decisions"][0]["options"][0]["id"] = "A_1"; plan["decisions"][0]["options"][1]["id"] = "a-1"; }))).toHaveLength(1);
     expect(errorsOf(answerOf((plan) => { plan["decisions"][0]["options"][0]["consequence"] = "c".repeat(201); })))
       .toEqual(["decision d1: option three consequence is too long (at most 200 characters)"]);
     expect(parsePlanDocument(answerOf((plan) => { plan["decisions"][0]["options"][0]["consequence"] = "c".repeat(200); }), { kind: "design" }).ok).toBe(true);

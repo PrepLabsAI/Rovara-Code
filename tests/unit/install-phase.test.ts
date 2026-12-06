@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { PREPARE_PHASES_FEATURE, WORKER_INVOCATION_FEATURES, decideWorkflow } from "@agentx/contracts";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
-import { isInstallPhase } from "../../packages/broker/src/core/task-flow/install-phase.js";
+import { clonePhaseFields, isInstallPhase, withoutIdleClonePhase } from "../../packages/broker/src/core/task-flow/install-phase.js";
 import { OPERATION_SK_PREFIX, operationEventPrefix, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { prepareWatchKey } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
 import { taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -13,6 +13,11 @@ import { fromDocument, type OperationRecord, type WorkspaceRecord } from "../../
 import { definition, newRequestId } from "../support/task-flow-harness.js";
 import { BASE, NOW, finish, nextJob, plannedStructured, saveInstallLine, taskOf, world, type World } from "../support/design-review-flow-world.js";
 import { planDocument } from "../support/plan-documents.js";
+import { SETUP_UNFINISHED_NOTICE } from "@agentx/contracts";
+import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
+import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
+import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
+import { setupOutcomeFacts } from "../../packages/broker/src/core/prepare/outcome.js";
 
 const WITHOUT_PHASES = WORKER_INVOCATION_FEATURES.filter((feature) => feature !== PREPARE_PHASES_FEATURE);
 const prepared = (extra: Record<string, unknown> = {}) => ({ kind: "prepared", base: [{ repositoryId: "demo", baseCommitSha: BASE }], ...extra });
@@ -98,7 +103,8 @@ describe("the clone phase and the old worker", () => {
     expect((await prepareOf(other, plain.task.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort" });
     await other.h.registerProject({ ...definition, name: "bare" });
     const bare = await other.h.flow.start(other.h.owner, { requestId: newRequestId(), project: "bare", instructions: "Fix it", workflow: true });
-    expect((await prepareOf(other, bare.task.workspaceId)).dispatch.payload, "nothing to run, no phase to wait for").toEqual({ setupMode: "best_effort" });
+    // The repository has no saved setup: the stored operation asks for the clone phase (G1205-246); see the next block for what the dispatcher sends.
+    expect((await prepareOf(other, bare.task.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort", phase: "clone" });
   });
 });
 
@@ -254,5 +260,117 @@ describe("the install phase", () => {
     // The install's late answer changes nothing (the workspace is closed under a new fence).
     expect(await finish(w, install.operation, prepared({ setup: SETUP_OK }))).toEqual({ duplicate: true });
     expect(await workspaceOf(w)).toMatchObject({ status: "CLOSED" });
+  });
+});
+
+describe("a project with no saved setup takes the clone phase (G1205-246: a question task never pays for the install)", () => {
+  const unset = [{ repo: "demo", state: "not_set_up" }];
+  const nothing = { setup: [], readiness: [] };
+
+  it("with no saved setup and nothing detected to install, the stored preparation asks for the clone phase and the worker is sent one pass: no phase, no install pending", async () => {
+    const w = await world({ mode: "never" });
+    expect((await prepareOf(w, w.workspaceId)).dispatch.payload).toEqual({ setupMode: "best_effort", phase: "clone" });
+    const job = await nextJob(w);
+    expect(job.invocation.kind).toBe("prepare");
+    expect(job.invocation.payload).not.toHaveProperty("phase");
+    expect(job.invocation.payload).toMatchObject({ setupMode: "best_effort", project: { setup: [], readiness: [] } });
+  });
+
+  it("asks for the clone phase when a repository has no saved setup, though nothing is known to install yet", () => {
+    expect(clonePhaseFields(true, {}, { ...nothing, pins: unset })).toEqual({ phase: "clone" });
+    expect(clonePhaseFields(true, {}, { setup: [{}], readiness: [], pins: [] })).toEqual({ phase: "clone" });
+  });
+
+  it("never for a project with a dev container, a task that is not a workflow, or nothing unset and nothing to run", () => {
+    expect(clonePhaseFields(true, { devcontainer: {} }, { ...nothing, pins: unset })).toEqual({});
+    expect(clonePhaseFields(false, {}, { ...nothing, pins: unset })).toEqual({});
+    expect(clonePhaseFields(true, {}, { ...nothing, pins: [{ state: "saved" }] })).toEqual({});
+    expect(clonePhaseFields(true, {}, nothing)).toEqual({});
+  });
+
+  it("the dispatcher keeps the phase when the worker has lines to run (setup or readiness), and drops it only when both are empty lists", () => {
+    const kept = (forWorker: { setup?: unknown; readiness?: unknown }) => { const payload: Record<string, unknown> = { phase: "clone" }; withoutIdleClonePhase(payload, forWorker); return payload["phase"]; };
+    expect(kept({ setup: [{}], readiness: [] })).toBe("clone");
+    expect(kept({ setup: [], readiness: [{}] })).toBe("clone");
+    expect(kept({ setup: [], readiness: [] })).toBeUndefined();
+    // A shape this does not know is left as it was: only an empty pair of lists is known to need nothing.
+    expect(kept({})).toBe("clone");
+    const install: Record<string, unknown> = { phase: "install" };
+    withoutIdleClonePhase(install, { setup: [], readiness: [] });
+    expect(install["phase"]).toBe("install");
+  });
+
+  it("a question task's setup is not news: an answered task's view carries no setup notice and no setup failure, while an ordinary task's still does", async () => {
+    const w = await world({ mode: "never" });
+    const task = await taskOf(w);
+    const failed = { setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 0, reason: "exited", summary: "it stopped" }], steps: [] };
+    const base = { ...task, setupOutcome: failed } as typeof task;
+    expect(await taskViewOf(w.h.deps, base)).toHaveProperty("setupFailure");
+    const answered = { ...base, workflow: { ...task.workflow, outcome: "ANSWERED" } } as typeof task;
+    const view = await taskViewOf(w.h.deps, answered);
+    expect(view).not.toHaveProperty("setupFailure");
+    expect(view).not.toHaveProperty("setupRecheck");
+  });
+});
+
+describe("a CODE task on a project with no saved setup, end to end on the broker (G1205-246: the install starts on demand, with the lines Rovara detects)", () => {
+  const PNPM_FILES: Record<string, string> = { "README.md": "readme", "package.json": "{\"private\":true,\"packageManager\":\"pnpm@9.12.0\"}", "pnpm-lock.yaml": "lock", "pnpm-workspace.yaml": "packages:\n  - packages/*\n", "packages/a/package.json": "{\"name\":\"a\"}" };
+  const INSTALL_LINE = "pnpm install --frozen-lockfile";
+  const FAILED_SETUP = { setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 1, reason: "exited", summary: "ERR_PNPM_FETCH_404" }], steps: [] };
+
+  /** The default project (no saved setup: its repository's pin is `not_set_up`) over a code host that holds a pnpm workspace, so the dispatcher detects its install lines. */
+  async function unsetWithHost(): Promise<World> {
+    const w = await world({ mode: "never" });
+    const registry = createAdapterRegistry();
+    const host = new FakeCodeHost(new FakeHostModel({ url: definition.repositories[0]!.url, id: "1", fullName: "example/demo", initialFiles: PNPM_FILES }));
+    // The project's repository names no host, so it is served by the standard one; the fake stands in for it.
+    registry.register("code-host", "github", Object.assign(Object.create(host) as FakeCodeHost, { kind: "github" }));
+    w.h.deps.codeHosts = registry;
+    return w;
+  }
+  /** The setup lines a preparation's invocation carries, each as one command line. */
+  const setupOf = (job: Awaited<ReturnType<typeof nextJob>>): string[] => ((job.invocation.payload as { project?: { setup?: Array<{ executable: string; args: string[] }> } }).project?.setup ?? []).map((step) => [step.executable, ...step.args].join(" "));
+
+  it("clone first with the detected lines withheld, the reading steps at once, then the install with those lines before any coding; a failed install is the setup's note, never a stop or Rovara's failure, and coding goes on", async () => {
+    const w = await unsetWithHost();
+    expect((await taskOf(w)).environmentPin, "the project has no saved setup").toEqual([{ repo: "demo", state: "not_set_up" }]);
+    const clone = await nextJob(w);
+    // The clone phase is kept: there is something to install (the detected pnpm lines), so it is put off. The worker's clone phase runs none of them (tests/integration/prepare-pnpm-workspace-1206b.test.ts).
+    expect(clone.invocation).toMatchObject({ kind: "prepare", payload: { setupMode: "best_effort", phase: "clone" } });
+    expect(setupOf(clone)).toContain(INSTALL_LINE);
+    await finish(w, clone.operation, prepared({ installPending: true }));
+    expect(await workspaceOf(w)).toMatchObject({ installPending: true });
+
+    // Understand, the plan and its check are reading steps: they run on the clone, and no install is started between them.
+    await toPlanForOwner(w);
+    expect((await operationsOf(w)).filter((operation) => operation.kind === "task").map((operation) => operation.workflowMode).sort()).toEqual(["PLAN", "PLAN_CRITIQUE", "UNDERSTAND"]);
+
+    // The install phase: its own preparation, sent the same detected lines (detected again at its dispatch).
+    const install = await nextJob(w);
+    expect(install.invocation).toMatchObject({ kind: "prepare", payload: { setupMode: "best_effort", phase: "install" } });
+    expect(setupOf(install)).toContain(INSTALL_LINE);
+
+    // Coding (the first step that edits or runs a check) waits for it.
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "nothing edits or checks before the install ends").toEqual([]);
+    expect(await workspaceOf(w)).toMatchObject({ status: "BUSY", activeOperationId: install.operation.id, installPending: true });
+
+    // The install's pnpm line fails (best effort: the preparation itself succeeds and says which step stopped).
+    await finish(w, install.operation, prepared({ setup: FAILED_SETUP }));
+    expect(["READY", "BUSY"], "the workspace is released (or already holds coding), never failed").toContain((await workspaceOf(w)).status);
+    expect(await workspaceOf(w)).not.toHaveProperty("installPending");
+    const task = await taskOf(w);
+    expect((task as unknown as { setupOutcome?: unknown }).setupOutcome).toMatchObject({ setup: "failed" });
+    // Its checks that cannot run are the environment's (the auto-fix signal), never the agent's or Rovara's failure.
+    expect(setupOutcomeFacts(task as never)).toEqual({ setupFailedInTask: true });
+    const view = await viewOf(w);
+    expect(view.status).not.toMatch(/FAILED/u);
+    expect(view).toMatchObject({ setupRecheck: SETUP_UNFINISHED_NOTICE });
+    expect(view.setupFailure, "the step that stopped the setup is named").toBeDefined();
+    expect(task.workflow.state, "never a block").not.toBe("BLOCKED");
+    const coding = await nextJob(w);
+    expect(coding.invocation.payload, "coding starts once the install has run").toMatchObject({ workflowMode: "IMPLEMENT" });
+    expect(await prepares(w), "one clone and one install").toHaveLength(2);
   });
 });

@@ -25,11 +25,18 @@ export const INSTALL_STARTED_EVENT = "Installing the project's dependencies and 
 const INSTALL_PAYLOAD: Record<string, JsonValue> = { setupMode: "best_effort", phase: "install" };
 
 /**
- * What a task's first preparation adds to its payload to be the clone phase: a workflow task whose project has no dev container (owner Q1 and Q2) and whose pinned Environment has something to install or check (a project
- * with nothing to run has no install phase to wait for). Nothing for any other task, which prepares in one pass. The dispatcher sends it only to a worker that lists `prepare.phases.v1`.
+ * What a task's first preparation adds to its payload to be the clone phase: a workflow task whose project has no dev container (owner Q1 and Q2) and whose pinned Environment has something to install or check, or that has a
+ * repository with no saved setup (G1205-246: its install lines are detected at dispatch, so the install is only known to be needed once the task moves to building; a question task, which Understand answers from a read of the
+ * code, never pays for it). A project with nothing to run has no install phase to wait for: the dispatcher drops the phase again when the detected lines turn out to be none (`withoutIdleClonePhase`). Nothing for any
+ * other task, which prepares in one pass. The dispatcher sends it only to a worker that lists `prepare.phases.v1`.
  */
-export const clonePhaseFields = (workflow: boolean, project: { devcontainer?: unknown }, environment: { setup: readonly unknown[]; readiness: readonly unknown[] }): Record<string, JsonValue> =>
-  (workflow && project.devcontainer === undefined && environment.setup.length + environment.readiness.length > 0 ? { phase: "clone" } : {});
+export const clonePhaseFields = (workflow: boolean, project: { devcontainer?: unknown }, environment: { setup: readonly unknown[]; readiness: readonly unknown[]; pins?: ReadonlyArray<{ state: string }> }): Record<string, JsonValue> =>
+  (workflow && project.devcontainer === undefined && (environment.setup.length + environment.readiness.length > 0 || (environment.pins ?? []).some((pin) => pin.state === "not_set_up")) ? { phase: "clone" } : {});
+
+/** A clone phase with nothing to install after all (the worker's setup steps and readiness commands, saved and detected, are both empty) is one pass: there is no install to put off, and one pass is cheaper. Changes the payload in place. */
+export function withoutIdleClonePhase(payload: Record<string, unknown>, forWorker: { setup?: unknown; readiness?: unknown }): void {
+  if (payload["phase"] === "clone" && [forWorker.setup, forWorker.readiness].every((list) => Array.isArray(list) && list.length === 0)) delete payload["phase"];
+}
 
 /** Whether this operation is the install phase of a two-phase preparation. */
 export const isInstallPhase = (operation: Pick<OperationRecord, "kind" | "dispatch">): boolean => operation.kind === "prepare" && operation.dispatch.payload["phase"] === "install";

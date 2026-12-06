@@ -40,7 +40,48 @@ describe("checkCodeCitations", () => {
     const files = { "repo/app/README.md": ["alpha", "beta  ", "gamma"] };
     expect((await check(cite({ startLine: 1, endLine: 3, anchor: "beta" }), files)).issues).toEqual([]);
     expect((await check(cite({ startLine: 1, endLine: 3, anchor: "gamma \t" }), files)).issues).toEqual([]);
-    expect((await check(cite({ startLine: 1, endLine: 3, anchor: " beta" }), files)).issues).toEqual([expect.stringContaining("the anchor line is not in the file")]);
+    // G1206: indentation is white space too (a line copied out of a reader loses or gains it), as long as the words are the whole line.
+    expect((await check(cite({ startLine: 1, endLine: 3, anchor: " beta" }), files)).issues).toEqual([]);
+    expect((await check(cite({ startLine: 1, endLine: 3, anchor: "bet" }), files)).issues).toEqual([expect.stringContaining("the anchor line is not in the file")]);
+  });
+
+  describe("an anchor that differs from its line only by white space or quote style (G1206: plan retries)", () => {
+    const files = { "repo/app/README.md": ["// header", "    const name = \"Ada\";", "\tretries: 3,", "const title = 'it\u2019s here';", "}", "x = 1"] };
+    const issuesOf = async (anchor: string, startLine = 1, endLine = 6) => (await check(cite({ startLine, endLine, anchor }), files)).issues;
+    it("accepts the same line with its indentation, tabs or runs of spaces changed", async () => {
+      expect(await issuesOf("const name = \"Ada\";")).toEqual([]);
+      expect(await issuesOf("retries:    3,")).toEqual([]);
+      expect(await issuesOf("const   name   =   \"Ada\";")).toEqual([]);
+    });
+    it("accepts the same line with straight, curly or back-tick quotes", async () => {
+      expect(await issuesOf("const name = 'Ada';")).toEqual([]);
+      expect(await issuesOf("const name = \u201CAda\u201D;")).toEqual([]);
+      expect(await issuesOf("const title = \"it's here\";")).toEqual([]);
+    });
+    it("still refuses what protects against invented code: part of a line, other words, an ending or a printed line number added or dropped, and a one-character line", async () => {
+      const refused = [expect.stringContaining("the anchor line is not in the file")];
+      expect(await issuesOf("const name")).toEqual(refused);
+      expect(await issuesOf("const name = \"Grace\";")).toEqual(refused);
+      expect(await issuesOf("retries: 3")).toEqual(refused);
+      expect(await issuesOf("2: const name = \"Ada\";")).toEqual(refused);
+      expect(await issuesOf("  }")).toEqual(refused);
+    });
+    it("never accepts loosely a line of punctuation or braces alone, however long", async () => {
+      const punctuation = { "repo/app/a.ts": ["function a() {", "  return [\"\", ''];", "    });", "  }, {", "\t\"\",\t\"\",", "]);"] };
+      const refusedFor = async (anchor: string) => (await check(cite({ path: "repo/app/a.ts", startLine: 1, endLine: 6, anchor }), punctuation)).issues;
+      const refused = [expect.stringContaining("the anchor line is not in the file")];
+      expect(await refusedFor("});")).toEqual(refused);
+      expect(await refusedFor("},   {")).toEqual(refused);
+      expect(await refusedFor("'', '',")).toEqual(refused);
+      expect(await refusedFor("  ]);  x")).toEqual(refused);
+      // A line with words in it is still found loosely.
+      expect(await refusedFor("return ['', \"\"];")).toEqual([]);
+    });
+    it("a line found loosely moves a wrong range to it, as one found exactly does", async () => {
+      const moved = await check(cite({ startLine: 5, endLine: 6, anchor: "const name = 'Ada';" }), files);
+      expect(moved.issues).toEqual([]);
+      expect(range(moved.plan)).toEqual([2, 3]);
+    });
   });
 
   it("checks the first line of an anchor the planner wrote over several lines, as the answer's reader reads it", async () => {

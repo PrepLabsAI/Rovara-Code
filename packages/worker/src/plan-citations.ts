@@ -101,6 +101,33 @@ function repositoryOf(path: string, repositories: readonly CitationRepository[])
     .find((repository) => path === repository.path || path.startsWith(`${repository.path}/`));
 }
 
+/**
+ * A line as the matching below compares it when no line of the file is the anchor as written: white space folded (indentation, tabs against spaces, runs of spaces) and every quote mark one kind (straight, curly, back
+ * tick). These are the differences that come from copying a line out of a reader or a chat; none of them changes which line of the file the words are. Everything else (an ending, a printed line number, part of a line)
+ * is still a different line, and is never used to accept words that are only PART of a line or that no line holds.
+ */
+export function looseLine(text: string): string {
+  return text.replace(/[\u2018\u2019\u201A\u201B\u2032`"\u201C\u201D\u201E\u201F\u2033]/gu, "'").replace(/\s+/gu, " ").trim();
+}
+
+/** The shortest line the loose matching accepts: a one-character line (a brace) says nothing about which line was meant. */
+const LOOSE_MIN_CHARS = 4;
+/** The loose matching also needs a letter or a digit: a line of punctuation and braces alone (`});`, `"",`, `} , {`) is in nearly every file and says nothing about which line was meant. */
+const HAS_WORD = /[\p{L}\p{N}]/u;
+
+/** The 1-based lines of the file that hold the anchor as written (the end of the line aside), else, failing that, the lines that are the same words under `looseLine`. */
+function linesHolding(lines: readonly string[], anchor: string): number[] {
+  const wanted = anchor.trimEnd();
+  const exact: number[] = [];
+  for (const [position, line] of lines.entries()) if (line.trimEnd() === wanted) exact.push(position + 1);
+  if (exact.length > 0) return exact;
+  const key = looseLine(anchor);
+  if (key.length < LOOSE_MIN_CHARS || !HAS_WORD.test(key)) return [];
+  const loose: number[] = [];
+  for (const [position, line] of lines.entries()) if (looseLine(line) === key) loose.push(position + 1);
+  return loose;
+}
+
 /** The longest anchor the plan format keeps; a line longer than this can never be an anchor. */
 const ANCHOR_MAX = 300;
 
@@ -117,6 +144,8 @@ function indentWords(line: string): string {
  * G1205 B8: what the retry tells a planner whose anchor is not a line of the file. The beta misses were never invented text: the planner copied the line without its indentation, without its ending (a comma), or only a
  * sentence out of a longer line. So the retry names the file's own line the anchor came from (found without the indentation, as a part of a line, or as the line that holds it): the planner copies it whole. The matching
  * itself is unchanged: an anchor must still be one whole line of the file, indentation and all.
+ * (G1206: when NO line is the anchor as written, a line that is the same words with white space or quote marks aside counts as the line: `linesHolding`. An anchor that is only part of a
+ * line, or words no line holds, is still a problem.)
  */
 function nearestLineHint(lines: readonly string[], wanted: string, range: { startLine: number; endLine: number }): string {
   const key = wanted.trim();
@@ -194,8 +223,7 @@ export async function checkCodeCitations(
     let { startLine, endLine } = item;
     if (item.anchor !== undefined && file.lines !== undefined) {
       const wanted = item.anchor.trimEnd();
-      const found: number[] = [];
-      for (const [position, line] of file.lines.entries()) if (line.trimEnd() === wanted) found.push(position + 1);
+      const found = linesHolding(file.lines, item.anchor);
       if (found.some((line) => line >= startLine && line <= endLine)) {
         // The anchor is inside the cited range: the numbers are right.
       } else if (found.length === 1) {
