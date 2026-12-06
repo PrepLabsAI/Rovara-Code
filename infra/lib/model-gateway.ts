@@ -839,7 +839,8 @@ export class CloudModelGatewayStack extends Stack {
       })],
     });
 
-    // The gating test's two rules, only when the stack is given the property (never from context): see gating-test-schedule.ts for what turning it on needs.
+    // The gating test's two rules, only when the stack is given the property (never from context). Giving it fails synth until a gating-test task image is configured: the price-fetch task below is read-only
+    // and its image has no scripts/gating-test or worker sources. See gating-test-schedule.ts for all three things turning it on needs (task image, payer token, store).
     maybeAddGatingTestSchedules(this, props.rovaraAi, { env, cluster, taskDefinition: fetchTask as ecs.ITaskDefinition, containerName: "price-fetch", securityGroup: fetchGroup });
 
     this.catalogRunNowOutputs(rovaraAi, { cluster, fetchTask, vpc, fetchGroup });

@@ -188,8 +188,40 @@ describe("a failing call", () => {
     const input = inputFor({ caller });
     const record = await runGatingTest(input);
     expect(calls).toBe(2);
-    expect(record.models[0]).toMatchObject({ outcome: "failed", calls: 0 });
+    expect(record.models[0]).toMatchObject({ outcome: "failed", calls: 2 });
     expect(input.ratings.stored).toEqual([]);
+  });
+
+  it("each failed attempt is charged at its worst-case estimate (a failed call may still be billed)", async () => {
+    const caller: ReviewCaller = { async call() { throw new Error("down"); } };
+    const input = inputFor({ caller });
+    const record = await runGatingTest(input);
+    const body = gatingRequest("security_review", FULL_SET.filter((c) => c.set !== "bug")[0]!).body;
+    const worst = Math.ceil(Math.ceil(Buffer.byteLength(JSON.stringify(body)) / 2) * MODEL.inputUsdPerMillion + body.max_tokens * MODEL.outputUsdPerMillion);
+    expect(record.models[0]!.costMicros).toBe(2 * worst);
+    expect(record.totalCostMicros).toBe(2 * worst);
+  });
+
+  it("the retry is checked against the caps before it is sent: a cap that fits one attempt but not two stops the retry", async () => {
+    let calls = 0;
+    const caller: ReviewCaller = { async call() { calls += 1; throw new Error("down"); } };
+    const body = gatingRequest("security_review", FULL_SET.filter((c) => c.set !== "bug")[0]!).body;
+    const worst = Math.ceil(Math.ceil(Buffer.byteLength(JSON.stringify(body)) / 2) * MODEL.inputUsdPerMillion + body.max_tokens * MODEL.outputUsdPerMillion);
+    const input = inputFor({ caller, caps: { ...GATING_CAPS_DEFAULT, perModelMicros: worst + Math.floor(worst / 2) } });
+    const record = await runGatingTest(input);
+    expect(calls).toBe(1);
+    expect(record.models[0]).toMatchObject({ outcome: "capped", calls: 1, costMicros: worst });
+    expect(input.events.some((e) => e.event === "model_capped" && e.cap === "model")).toBe(true);
+  });
+
+  it("a retry that answers is charged at what it used, on top of the failed attempt's estimate", async () => {
+    let calls = 0;
+    const caller: ReviewCaller = { async call(_model, body) { calls += 1; if (calls === 1) throw new Error("once"); return answer(isPlanted(body.messages[0].content)); } };
+    const input = inputFor({ caller });
+    const record = await runGatingTest(input);
+    const body = gatingRequest("security_review", FULL_SET.filter((c) => c.set !== "bug")[0]!).body;
+    const worst = Math.ceil(Math.ceil(Buffer.byteLength(JSON.stringify(body)) / 2) * MODEL.inputUsdPerMillion + body.max_tokens * MODEL.outputUsdPerMillion);
+    expect(record.models[0]).toMatchObject({ outcome: "rated", calls: 41, costMicros: worst + 40 * (1000 * 1 + 100 * 4) });
   });
 });
 

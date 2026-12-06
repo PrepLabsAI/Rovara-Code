@@ -2,7 +2,7 @@
 // for "this model inside Rovara on this route". The system prompt is the one a review session carries (the contracts' worker prompt and preamble). Not sent: a task's repository rule files, context sources,
 // plan, checks and lessons (a gating case is a diff alone), and the session's read-only file tools (a case has no repository to open).
 import { createHash } from "node:crypto";
-import { AGENTX_PREAMBLE, AGENTX_WORKER_PROMPT, parseWorkflowReviewerResponse } from "@agentx/contracts";
+import { AGENTX_PREAMBLE, AGENTX_WORKER_PROMPT, parseWorkflowReviewerResponse, type WorkflowReviewContext } from "@agentx/contracts";
 import { buildReviewerRequest } from "../review.js";
 import { GATING_ROLE_OF_JOB, type GatingCase, type GatingJob } from "./cases.js";
 import type { CaseOutcome } from "./bands.js";
@@ -11,6 +11,11 @@ import type { CaseOutcome } from "./bands.js";
 export const GATING_MAX_OUTPUT_TOKENS = 4096;
 const GATING_REPOSITORY = "gating-test";
 const ZERO_COMMIT = "000000000000";
+/**
+ * The review context a gating case carries. A task's review always has one (its request at least), and its presence is what asks the reviewer for the "blocking" field and turns on note-reading (notes=true); outcomeOf reads
+ * with notes=true, so the request must ask the same way. The empty context adds no prompt section of its own (a case has no request, check output or earlier round) and yields the same answer tool a task's first round gets.
+ */
+export const GATING_REVIEW_CONTEXT: WorkflowReviewContext = Object.freeze({});
 
 /** The Anthropic Messages body the agent route takes, minus the model name (the runner adds it). */
 export interface GatingMessagesBody {
@@ -29,7 +34,7 @@ function diffTextOf(diff: string): string {
 export function gatingRequest(job: GatingJob, entry: Pick<GatingCase, "id" | "diff">): GatingRequest {
   const role = GATING_ROLE_OF_JOB[job];
   const candidateDigest = createHash("sha256").update(`${entry.id}\n${entry.diff}`).digest("hex");
-  const { prompt, answerSpec } = buildReviewerRequest({ role, candidateDigest, diffText: diffTextOf(entry.diff), structuredAnswers: true });
+  const { prompt, answerSpec } = buildReviewerRequest({ role, candidateDigest, diffText: diffTextOf(entry.diff), reviewContext: GATING_REVIEW_CONTEXT, structuredAnswers: true });
   if (answerSpec === undefined) throw new Error("the reviewer request has no answer tool");
   return {
     body: {

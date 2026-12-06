@@ -9,10 +9,13 @@ const CASE = { id: "c1", diff: "diff --git a/x.ts b/x.ts\n+let a = 1;\n" };
 describe("the reviewer request", () => {
   it("the prompt and the answer tool are the ones buildReviewerRequest makes for the same role, digest and diff", () => {
     const request = gatingRequest("security_review", CASE);
-    const direct = buildReviewerRequest({ role: "SECURITY", candidateDigest: request.body.messages[0].content.match(/Candidate digest: ([0-9a-f]{64})/u)![1]!, diffText: `### Repository gating-test: base 000000000000 to checked code\n${CASE.diff}`, structuredAnswers: true });
+    const direct = buildReviewerRequest({ role: "SECURITY", candidateDigest: request.body.messages[0].content.match(/Candidate digest: ([0-9a-f]{64})/u)![1]!, diffText: `### Repository gating-test: base 000000000000 to checked code\n${CASE.diff}`, reviewContext: {}, structuredAnswers: true });
     expect(request.body.messages[0].content).toBe(direct.prompt);
     expect(request.body.tools[0].name).toBe(direct.answerSpec!.name);
     expect(request.body.tools[0].description).toBe(direct.answerSpec!.description);
+    // With a review context (as every task has), so the answer tool asks for "blocking", as outcomeOf reads it.
+    expect(JSON.stringify(request.body.tools[0].input_schema)).toBe(JSON.stringify(direct.answerSpec!.parameters));
+    expect(request.body.tools[0].description).toContain("blocking");
     expect(request.body.messages[0].content).toContain("SECURITY");
     expect(request.body.messages[0].content).toContain(CASE.diff);
   });

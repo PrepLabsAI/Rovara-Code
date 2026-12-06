@@ -54,24 +54,36 @@ async function runJob(context: Context, job: GatingJob): Promise<JobRun> {
   for (const [index, entry] of casesOfJob(job, context.cases).entries()) {
     const request = gatingRequest(job, entry);
     const worst = costMicros(context.model, estimateTokens(Buffer.byteLength(JSON.stringify(request.body))), request.body.max_tokens);
-    const broken = context.budget.breaks(worst);
-    if (broken !== undefined) { context.log({ event: "model_capped", model: context.model.name, cap: broken }); return { ok: false, stop: "capped", cap: broken }; }
-    const result = await callTwice(context, job, index, request.body);
-    if (result === undefined) { context.log({ event: "model_failed", model: context.model.name }); return { ok: false, stop: "failed" }; }
-    context.calls += 1;
-    context.budget.charge(costMicros(context.model, result.inputTokens, result.outputTokens));
-    context.log({ event: "call_done", model: context.model.name, job, n: index, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
-    outcomes.push(outcomeOf(job, entry, result.content, request));
+    const attempt = await callTwice(context, job, index, request.body, worst);
+    if (!attempt.ok) return attempt;
+    context.log({ event: "call_done", model: context.model.name, job, n: index, inputTokens: attempt.result.inputTokens, outputTokens: attempt.result.outputTokens });
+    outcomes.push(outcomeOf(job, entry, attempt.result.content, request));
   }
   return { ok: true, score: scoreOutcomes(outcomes) };
 }
 
-/** A call that fails is made once more; a second failure ends the model's run (a provider that is down says nothing about the model). */
-async function callTwice(context: Context, job: GatingJob, n: number, body: GatingMessagesBody): Promise<CallResult | undefined> {
+type Attempt = { ok: true; result: CallResult } | ({ ok: false } & Stop);
+
+/**
+ * A call that fails is made once more; a second failure ends the model's run (a provider that is down says nothing about the model). EVERY attempt is checked against the caps before it is sent and counted as a call:
+ * a failed attempt may still have been billed, and its use is unknown, so it is charged at its worst-case estimate; an answered one is charged at what it used.
+ */
+async function callTwice(context: Context, job: GatingJob, n: number, body: GatingMessagesBody, worst: number): Promise<Attempt> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    try { return await context.caller.call(context.model.name, body); } catch { context.log({ event: "call_failed", model: context.model.name, job, n }); }
+    const broken = context.budget.breaks(worst);
+    if (broken !== undefined) { context.log({ event: "model_capped", model: context.model.name, cap: broken }); return { ok: false, stop: "capped", cap: broken }; }
+    context.calls += 1;
+    try {
+      const result = await context.caller.call(context.model.name, body);
+      context.budget.charge(costMicros(context.model, result.inputTokens, result.outputTokens));
+      return { ok: true, result };
+    } catch {
+      context.budget.charge(worst);
+      context.log({ event: "call_failed", model: context.model.name, job, n });
+    }
   }
-  return undefined;
+  context.log({ event: "model_failed", model: context.model.name });
+  return { ok: false, stop: "failed" };
 }
 
 type Measured = { ok: true; result: JobResult; rerun: boolean } | ({ ok: false } & Stop);

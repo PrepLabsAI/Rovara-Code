@@ -3,7 +3,8 @@
 //   npx tsx scripts/gating-test/run.ts --cases <cases.json> --models <models.json> --ratings <ratings.json> --audit <audit.jsonl> [--trigger weekly|new-model|manual] [--only-unmeasured] [--live]
 //
 // Without --live it only prints the plan (which models would run or be skipped, the calls and the caps) and calls nothing. With --live it needs GATING_TEST_GATEWAY_URL (the gateway's https address) and
-// GATING_TEST_TOKEN_FILE (a file holding a task token for Rovara's own payer). The four file options may instead come from GATING_TEST_CASES, _MODELS, _RATINGS and _AUDIT (the scheduled task's way). The first live run spends about 25 dollars across Rovara's models and needs the owner's go.
+// GATING_TEST_TOKEN_FILE (a file holding a task token for Rovara's own payer) and GATING_TEST_ROVARA_COMPANIES (Rovara's own company ids, the gateway's GATEWAY_ROVARA_AI_EXEMPT value): a token whose company is not
+// one of them is refused before any call. The four file options may instead come from GATING_TEST_CASES, _MODELS, _RATINGS and _AUDIT (the scheduled task's way). The first live run spends about 25 dollars across Rovara's models and needs the owner's go.
 //
 // The cases file is private (the website repository holds the real 30); scripts/gating-test/fixtures/sample-cases.json holds three made-up ones that show the shape. Customer keys are never used:
 // a model is reached through Rovara's own account (GPT-6 through Bedrock), so no provider key exists here. Nothing the run logs holds a case's text.
@@ -13,7 +14,7 @@ import {
   GATING_CAPS_DEFAULT, JsonFileRatingsWriter, JsonLinesAuditWriter, casesDigest, fingerprintOf, parseCasesFile, requestDigest, runGatingTest,
   type GatingCaps, type GatingEvent, type GatingTrigger, type ModelUnderTest,
 } from "../../packages/worker/src/verification/gating-test/index.js";
-import { gatewayCaller, tokenFromFile } from "./gateway-caller.js";
+import { gatewayCaller, parseRovaraCompanies, rovaraTokenFromFile } from "./gateway-caller.js";
 
 const USAGE = "usage: run.ts --cases <file> --models <file> --ratings <file> --audit <file> [--trigger weekly|new-model|manual] [--only-unmeasured] [--cap-model-usd n] [--cap-run-usd n] [--cap-day-usd n] [--live]";
 const TRIGGERS: readonly GatingTrigger[] = ["weekly", "new-model", "manual"];
@@ -78,9 +79,12 @@ export async function main(args: readonly string[]): Promise<void> {
   const address = process.env["GATING_TEST_GATEWAY_URL"];
   const tokenFile = process.env["GATING_TEST_TOKEN_FILE"];
   if (address === undefined || tokenFile === undefined) throw new Error("--live needs GATING_TEST_GATEWAY_URL and GATING_TEST_TOKEN_FILE");
+  // Owner decision: measurement runs only on Rovara's own Bedrock, never on a customer's key. The token's payer is checked before the first call (and on every later read); unverifiable is refused.
+  const readToken = rovaraTokenFromFile(tokenFile, parseRovaraCompanies(process.env["GATING_TEST_ROVARA_COMPANIES"]));
+  await readToken();
   await runGatingTest({
     runId: randomUUID(), trigger: options.trigger, models, cases, casesDigest: caseDigest, requestDigest: requestDigestNow,
-    caller: gatewayCaller({ address, readToken: tokenFromFile(tokenFile) }), ratings, audit: new JsonLinesAuditWriter(options.audit),
+    caller: gatewayCaller({ address, readToken }), ratings, audit: new JsonLinesAuditWriter(options.audit),
     caps: options.caps, log: logLine, now: () => new Date(), onlyUnmeasured: options.onlyUnmeasured,
   });
 }

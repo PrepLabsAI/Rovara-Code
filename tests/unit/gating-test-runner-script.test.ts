@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { gatewayCaller, tokenFromFile } from "../../scripts/gating-test/gateway-caller.js";
+import { assertRovaraPayer, gatewayCaller, parseRovaraCompanies, rovaraTokenFromFile, tokenFromFile } from "../../scripts/gating-test/gateway-caller.js";
 import { main, parseModelsFile, readOptions } from "../../scripts/gating-test/run.js";
 import { GATING_CAPS_DEFAULT, JsonFileRatingsWriter, JsonLinesAuditWriter, parseCasesFile, type GatingRating, type RunAuditRecord } from "../../packages/worker/src/verification/gating-test/index.js";
 
@@ -90,6 +90,61 @@ describe("the gateway caller", () => {
     expect(await read()).toBe("second");
     await writeFile(path, "two words");
     await expect(read()).rejects.toThrow(/one token/u);
+  });
+});
+
+describe("the payer check (owner: only Rovara's own Bedrock, never a customer's key)", () => {
+  const ROVARA = "org_aaaaaaaaaaaaaaaaaaaa";
+  const COMPANY = "org_bbbbbbbbbbbbbbbbbbbb";
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const token = (cid: string, header: Record<string, unknown> = { typ: "rovara-task+jwt", alg: "RS256" }) => [part(header), part({
+    iss: "rovara", aud: "rovara-model-gateway", jti: "11111111-1111-4111-8111-111111111111", iat: 1000, nbf: 970, exp: 1900, cid, pid: "gating-test", pay: { kind: "project", project: "gating-test" },
+    tid: "gating-test", ws: "22222222-2222-4222-8222-222222222222", op: "33333333-3333-4333-8333-333333333333", stp: "review", mdl: ["model-a"],
+  }), "c2lnbmF0dXJl"].join(".");
+  const rovara = parseRovaraCompanies(ROVARA);
+
+  it("accepts a task token of one of Rovara's own companies", () => {
+    expect(() => assertRovaraPayer(token(ROVARA), rovara)).not.toThrow();
+  });
+  it("refuses a company's token, a token of another type, and anything that is not a task token, without echoing it", () => {
+    for (const bad of [token(COMPANY), token(ROVARA, { typ: "JWT", alg: "RS256" }), token(ROVARA, { typ: "rovara-task+jwt", alg: "none" }), "TOKEN-VALUE", `${part({ typ: "rovara-task+jwt", alg: "RS256" })}.${part({ cid: ROVARA })}.x`]) {
+      const error = (() => { try { assertRovaraPayer(bad, rovara); return undefined; } catch (e) { return e as Error; } })();
+      expect(error?.message).toMatch(/not one for Rovara's own payer/u);
+      expect(error?.message).not.toContain(bad);
+    }
+  });
+  it("cannot be skipped: no company list, or a malformed one, is refused", () => {
+    expect(() => parseRovaraCompanies(undefined)).toThrow(/names no company/u);
+    expect(() => parseRovaraCompanies(" , ")).toThrow(/names no company/u);
+    expect(() => parseRovaraCompanies("acme")).toThrow(/company ids/u);
+  });
+  it("every token read is checked, so a company token swapped into the file mid-run is refused", async () => {
+    const dir = await tmp();
+    const path = join(dir, "token");
+    await writeFile(path, token(ROVARA));
+    const read = rovaraTokenFromFile(path, rovara);
+    expect(await read()).toBe(token(ROVARA));
+    await writeFile(path, token(COMPANY));
+    await expect(read()).rejects.toThrow(/not one for Rovara's own payer/u);
+  });
+  it("--live with a company's token, or without the company list, stops before any call", async () => {
+    const dir = await tmp();
+    const path = join(dir, "token");
+    await writeFile(path, token(COMPANY));
+    const saved = { ...process.env };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const args = ["--cases", join(FIXTURES, "sample-cases.json"), "--models", join(FIXTURES, "sample-models.json"), "--ratings", join(dir, "r.json"), "--audit", join(dir, "a.jsonl"), "--live"];
+    try {
+      Object.assign(process.env, { GATING_TEST_GATEWAY_URL: "https://gateway.example", GATING_TEST_TOKEN_FILE: path, GATING_TEST_ROVARA_COMPANIES: ROVARA });
+      await expect(main(args)).rejects.toThrow(/not one for Rovara's own payer/u);
+      delete process.env["GATING_TEST_ROVARA_COMPANIES"];
+      await writeFile(path, token(ROVARA));
+      await expect(main(args)).rejects.toThrow(/names no company/u);
+    } finally {
+      for (const key of ["GATING_TEST_GATEWAY_URL", "GATING_TEST_TOKEN_FILE", "GATING_TEST_ROVARA_COMPANIES"]) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await expect(readFile(join(dir, "a.jsonl"))).rejects.toThrow();
   });
 });
 
