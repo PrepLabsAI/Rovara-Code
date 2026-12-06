@@ -84,6 +84,8 @@ export interface ChangedFileEntry {
   mockUnplanned?: true | undefined;
   /** A document the change adds fenced shell commands to: the commands (one each, at most 40). Read from the host's patch; the description says which of them the project already runs. */
   documentedCommands?: string[] | undefined;
+  /** Every line the change adds or takes out of this file (read whole from its patch) is blank or a comment, or only moves whitespace: it changes no behaviour. Absent when no patch was read, or the language's comments are not known. */
+  commentsOnly?: true | undefined;
   /** The diff changes a route declaration or response model, or a schema, serializer, OpenAPI or protobuf file: the public API or the shape of a response may be different for existing callers. */
   apiShapeChanged?: true | undefined;
 }
@@ -100,6 +102,12 @@ function rerunRows(rerun: ReadonlyArray<{ command: string; status: string }> | u
   if ((rerun ?? []).length === 0) rows.notChecked.push({ label: oneLine(AUTOMATED_CHECKS_LABEL, LABEL_MAX, "A check"), reason: oneLine(noneReason ?? NOT_VERIFIED_WORDS.short, REASON_MAX, "It was not checked.") });
   return rows;
 }
+
+/** What the report says of a check that failed the same way on the unchanged code: not this change's failure, and no verdict on it either (never listed as failed, never raises the risk as a failure). */
+export const ALREADY_FAILING_REPORT_REASON = "It was already failing before this change.";
+
+/** Whether a recorded result is a failure that was there before the change (the worker measured it on the unchanged code; a command that could not run is never this). */
+const failedBefore = (result: { status: string; alreadyFailing?: true | undefined; neverStarted?: boolean | undefined }): boolean => result.status === "FAILED" && result.alreadyFailing === true && result.neverStarted !== true;
 
 /**
  * The report for the workflow's current code. Results recorded for other code are not this code's results, so the checks they named read as not checked. A check
@@ -118,6 +126,12 @@ export function verificationReport(workflow: WorkflowSnapshot, changedFiles: rea
   const madeLabel = (label: string, result: { madeByRovara?: true | undefined }) => (result.madeByRovara === true ? `${label} (${GENERAL_FAKE_MADE_NOTE})` : label);
   const missing = (label: string, reason: string) => notChecked.push({ label: labelOf(label), reason: oneLine(reason, REASON_MAX, "It was not checked.") });
 
+  /** A failed check: the change's failure, or (when it failed the same way before the change) a check nothing was proven by, never a failure of this change. */
+  const failure = (label: string, result: Parameters<typeof failedBefore>[0] & { madeByRovara?: true | undefined }, summary: string) => {
+    if (failedBefore(result)) missing(label, ALREADY_FAILING_REPORT_REASON);
+    else failed.push({ label: madeLabel(labelOf(label), result), summary });
+  };
+
   if (reviewOnly) {
     // Review only, but Rovara may have reran the tests the builder found and ran: each is a check that passed or failed (exit code). Only when it reran none is the change "not checked".
     const rows = rerunRows(recorded?.agentRerun, workflow.checkPolicy?.noneReason);
@@ -134,14 +148,14 @@ export function verificationReport(workflow: WorkflowSnapshot, changedFiles: rea
       else if (workflowCheckResultBroken(result)) {
         missing(check.label, result.programNotFound === true ? "Its program isn't installed on Rovara's machine, so it did not run." : "Its command couldn't run, so it did not check the code.");
       } else if (result.status === "PASS") passed.push({ label: madeLabel(labelOf(check.label), result) });
-      else if (result.status === "FAILED") failed.push({ label: madeLabel(labelOf(check.label), result), summary: oneLine("It failed on the latest code.", SUMMARY_MAX, "It failed.") });
+      else if (result.status === "FAILED") failure(check.label, result, oneLine("It failed on the latest code.", SUMMARY_MAX, "It failed."));
       else missing(check.label, "Rovara couldn't tell whether it passed.");
       results.delete(check.id);
     }
     // A result for a check the policy no longer lists (the policy changed after the run) is shown by its id, never dropped silently.
     for (const [checkId, result] of results) {
       if (result.status === "PASS") passed.push({ label: madeLabel(labelOf(checkId), result) });
-      else if (result.status === "FAILED" && !workflowCheckResultBroken(result) && result.neverStarted !== true) failed.push({ label: madeLabel(labelOf(checkId), result), summary: "It failed on the latest code." });
+      else if (result.status === "FAILED" && !workflowCheckResultBroken(result) && result.neverStarted !== true) failure(checkId, result, "It failed on the latest code.");
       else missing(checkId, "It was not checked.");
     }
   }

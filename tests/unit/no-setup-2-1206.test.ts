@@ -18,7 +18,7 @@ import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.j
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { excusableProposedIds, isTestSuiteRun, verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
-import { DETECTED_INSTALL_WORDS, guardedInstallLine, installFilesDigest, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
+import { DETECTED_INSTALL_WORDS, ENABLE_PACKAGE_MANAGER_LINE, ENABLE_PACKAGE_MANAGER_SHOWN, guardedInstallLine, installFilesDigest, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
 import { detectedInstallLine, type EnvironmentUse } from "../../packages/broker/src/core/environment/derive.js";
 import { lastGoodScanOf, scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { prepareLinesOf } from "../../packages/broker/src/core/prepare/outcome.js";
@@ -40,7 +40,9 @@ import { TEST_COMPANY } from "../support/test-owner.js";
 
 const HOST_URL = "https://examplehost.test/acme/app";
 const PNPM_MONOREPO: Record<string, string> = { "README.md": "readme", "package.json": "{\"private\":true}", "pnpm-lock.yaml": "lock", "pnpm-workspace.yaml": "packages:\n  - packages/*\n", "packages/a/package.json": "{\"name\":\"a\"}" };
-const PNPM_LINES = ["corepack enable || true", "pnpm install --frozen-lockfile"];
+/** The setup steps a pnpm repository gets, and what its pull request says ran (the package manager line is shown by what it does). */
+const PNPM_STEPS = [ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"];
+const PNPM_LINES = [ENABLE_PACKAGE_MANAGER_SHOWN, "pnpm install --frozen-lockfile"];
 
 /** The same host, but it cannot name the base commit (the beta case: the code host's quota was spent at that second). */
 const hostWithout = (host: FakeCodeHost, what: "baseBranchHead", times = Infinity): FakeCodeHost => {
@@ -76,7 +78,7 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const first = await w.start();
     await w.h.flow.dispatchOnce({ maxMessages: 10 });
     const warm = await w.prepareJob(first.task.taskId, first.task.workspaceId);
-    expect((warm.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never))).toEqual(PNPM_LINES);
+    expect((warm.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never))).toEqual(PNPM_STEPS);
     // The next task starts while the host is healthy; the host then fails (its budget is spent) just as the preparation is sent.
     const second = await w.start();
     w.useHost(hostWithout(w.host, "baseBranchHead"));
@@ -84,14 +86,15 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const sent = await w.prepareJob(second.task.taskId, second.task.workspaceId);
     // The host cannot name the base commit, so nothing on the host confirms the last read: the install runs behind the checkout's own lockfile guard (the corepack line is harmless and runs as it is).
     const guarded = (sent.job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never));
-    expect(guarded[0]).toBe(PNPM_LINES[0]);
-    expect(guarded[1]).toMatch(/^\[ "\$\(git ls-files -s \| awk .* = "[a-f0-9]{64}" \] \|\| \{ echo "Rovara did not run this install: [^"]*" >&2; exit 1; \}; pnpm install --frozen-lockfile$/u);
+    // The guard is a step of its own, first, so the install step is shown as the install line itself (a step's shown command is cut at 120 characters).
+    expect(guarded[0]).toMatch(/^: Rovara checks the lockfiles are the ones of its last read; \{ command -v git .*? >&2; exit 1; \}; \[ "\$\(git ls-files -s \| awk .* = "[a-f0-9]{64}" \] \|\| \{ echo "Rovara did not run this install: [^"]*" >&2; exit 1; \}$/u);
+    expect(guarded.slice(1)).toEqual(PNPM_STEPS);
     // The end of the preparation keeps what was installed on the task, and the pull request's Test setup line says it.
     await w.h.flow.recordResult({ workspaceId: second.task.workspaceId, operationId: sent.operation.id, fence: sent.workspace.fence, status: "SUCCEEDED", outcome: { kind: "prepared", setup: { setup: "ok", readinessSkipped: true } } });
     const task = (await readTask(w.h.deps, second.task.taskId))!;
     expect(task.detectedInstall).toEqual([expect.objectContaining({ repo: "demo", installed: PNPM_LINES })]);
     const lines = prepareLinesOf(task);
-    expect(lines.join("\n")).toContain("detected its install from the repository's files and ran: corepack enable || true; pnpm install --frozen-lockfile");
+    expect(lines.join("\n")).toContain(`detected its install from the repository's files and ran: ${ENABLE_PACKAGE_MANAGER_SHOWN}; pnpm install --frozen-lockfile`);
     expect(lines.join("\n")).toContain("last good read");
     expect(lines.join("\n")).toContain("it runs only if the checkout's lockfiles and manifests are the same as at that read");
     expect(lines.join("\n")).not.toContain("nothing was installed there before this work started");
@@ -103,7 +106,7 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const flaky = hostWithout(w.host, "baseBranchHead", 1);
     const used = await withDetectedInstall({ store: w.h.store, companyId: w.h.deps.companyId, codeHosts: (() => { const registry = createAdapterRegistry(); registry.register("code-host", "fake", flaky); return registry; })(), log: (entry) => logged.push(entry) }, "payments",
       { repositories: [{ ...definition.repositories[0]!, url: HOST_URL, host: { kind: "fake" } }] }, pinsFor("demo"));
-    expect(used.setup.map((step) => formatCommandLine(step))).toEqual(PNPM_LINES);
+    expect(used.setup.map((step) => formatCommandLine(step))).toEqual(PNPM_STEPS);
     expect(used.detected).toEqual([{ repo: "demo", installed: PNPM_LINES }]);
     expect(logged.map((entry) => entry["event"])).toContain("detected_install.scan_unavailable_retry");
   });

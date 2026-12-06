@@ -3,6 +3,7 @@
 //
 // At launch this is deliberately simple. Later (owner, 2026-10-22) it should also weigh how often each file changes, how far a change reaches, each project's own sensitive-path settings
 // and what past reverts of Rovara's merged pull requests teach.
+import { ALREADY_FAILING_REPORT_REASON } from "./verification-report.js";
 import { RISK_LARGE_CHANGE_LINES, RiskAssessmentSchema, type RiskAssessment, type VerificationReport } from "@agentx/contracts";
 import type { EvidenceRiskSignal } from "./evidence-risk.js";
 import { reportRanNothing } from "./agent-rerun.js";
@@ -145,6 +146,19 @@ function shown(paths: readonly string[]): string {
   return `${listed.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
+/** The reasons the checks of a report give: failures of the change, checks that could not run, and (only when nothing else passed) checks that were already failing before the change. */
+function checkReasons(report: VerificationReport): string[] {
+  const reasons: string[] = [];
+  if (report.failed.length > 0) reasons.push(`${plural(report.failed.length, "check", "checks")} failed on the latest code.`);
+  // A check that was already failing before the change is not a failure of the change and did not fail to run: it is no reason of its own. It is one only when nothing else passed on this code, so nothing checked the change at all.
+  const notRun = report.notChecked.filter((entry) => entry.reason !== ALREADY_FAILING_REPORT_REASON).length;
+  const failedBefore = report.notChecked.length - notRun;
+  if (report.reviewOnly) return reasons;
+  if (notRun > 0) reasons.push(`${plural(notRun, "check", "checks")} could not be run.`);
+  if (failedBefore > 0 && report.passed.length === 0) reasons.push(`${plural(failedBefore, "check", "checks")} already failed before this change, so nothing checked it.`);
+  return reasons;
+}
+
 /** The risk of the change: the highest matching rule wins, and each match adds its reason (at most 8, each at most 200 characters). */
 export function assessRisk(input: RiskInput): RiskAssessment {
   const high: string[] = [];
@@ -205,8 +219,7 @@ export function assessRisk(input: RiskInput): RiskAssessment {
   if (manifests.length > 0) medium.push(`Changes dependencies or build files: ${shown(manifests)}.`);
   // Review only with no rerun: nothing verified the change. A review-only task whose rerun of the builder's own tests ran has them in `passed` or `failed` instead, judged like any check.
   if (reportRanNothing(input.report)) medium.push("No tests ran on this change, so it was checked by review only.");
-  if (input.report.failed.length > 0) medium.push(`${plural(input.report.failed.length, "check", "checks")} failed on the latest code.`);
-  if (input.report.notChecked.length > 0 && !input.report.reviewOnly) medium.push(`${plural(input.report.notChecked.length, "check", "checks")} could not be run.`);
+  medium.push(...checkReasons(input.report));
   if (input.acceptedFindings.some((finding) => finding.role === "CRITIC")) medium.push("The owner accepted a code review finding.");
   if (input.reviewerRisk === "medium") medium.push("The code review rated this change medium risk.");
   // A security scan reported high findings that could not be compared with the original code (no baseline ran, or it could not be trusted): at least medium ("needs review"), never silently low.

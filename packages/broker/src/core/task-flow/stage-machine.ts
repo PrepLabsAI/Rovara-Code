@@ -73,7 +73,7 @@ import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
-import { setupAgentWireOf } from "../environment/run-state.js";
+import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
 import { closeSetupCheck } from "../workspace/task-less-check.js";
@@ -756,6 +756,8 @@ async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer:
   // W-PREP: what the task's own preparation did with the project's setup, kept once (the PR section, the task notice and the auto-fix signal read it from the task).
   if (ended.outcome?.kind === "prepared" && ended.outcome.setup !== undefined && task.setupOutcome === undefined) {
     await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("setupOutcome", toDocument(ended.outcome.setup)), change.set("updatedAt", iso(deps))], condition: when.notExists("setupOutcome") });
+    // Which step stopped the setup and, for an exit 127, which program was not found (fixed fields: never the command or its output).
+    log(deps, setupOutcomeLogOf(task.taskId, ended.outcome.setup));
   }
   // What the preparation detected to install (or why nothing), kept once for the pull request's "Test setup" line. Best effort: the task goes on whatever happens here.
   await keepDetectedInstallOnTask(deps, task);

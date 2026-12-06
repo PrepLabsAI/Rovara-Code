@@ -51,6 +51,11 @@ export interface ProofEvidence {
   state: ProofEvidenceState;
   /** Present only for a passing check excluded from Proven by its dependency provenance. */
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed";
+  /**
+   * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
+   * view (its `state` is `not_checked`).
+   */
+  alreadyFailing?: true;
 }
 
 export interface ProofRow {
@@ -150,11 +155,29 @@ export const NOT_TESTED_REASONS = {
   claimDidNotRun: "its checks or scenarios did not run",
   scenarioNotExercised: "it was not exercised",
   checkCouldNotRun: "it could not run",
+  checkAlreadyFailing: "it was already failing before this change",
+  claimAlreadyFailing: "its check was already failing before this change",
   checkDropped: "it was removed by the task owner",
 } as const;
 
-/** Why a plan check has no result: the owner removed it, or it could not run. */
-const notRunReason = (dropped: ReadonlySet<string>, checkId: string): string => (dropped.has(checkId) ? NOT_TESTED_REASONS.checkDropped : NOT_TESTED_REASONS.checkCouldNotRun);
+/** Why a plan check has no result: the owner removed it, it was already failing before the change, or it could not run. */
+const notRunReason = (dropped: ReadonlySet<string>, checkId: string, alreadyFailing: boolean): string => (dropped.has(checkId) ? NOT_TESTED_REASONS.checkDropped : alreadyFailing ? NOT_TESTED_REASONS.checkAlreadyFailing : NOT_TESTED_REASONS.checkCouldNotRun);
+
+/** Whether a recorded result is a failure that was there before the change (not a failure of the change): the check gives no verdict on it, whatever else it says. A command that could not run is `couldNotRun`, never this. */
+export const failedBeforeTheChange = (result: Pick<ProofCheckResult, "status" | "couldNotRun" | "alreadyFailing"> | undefined): boolean => result !== undefined && result.status === "FAILED" && result.couldNotRun !== true && result.alreadyFailing === true;
+
+/** The state a recorded check result gives: no result, a command that could not run and a failure that was already there before the change are "not checked" (no verdict on this change). */
+function checkStateOfResult(result: ProofCheckResult | undefined): CheckState {
+  if (result === undefined || result.couldNotRun === true || failedBeforeTheChange(result)) return "not_checked";
+  return result.status === "PASS" ? "passed" : result.status === "FAILED" ? "failed" : "not_checked";
+}
+
+/** Why a requirement with no verdict was not tested, from what is linked to it. */
+function claimNotTestedReason(evidence: readonly ProofEvidence[], staticOnly: boolean): string {
+  if (evidence.length === 0) return NOT_TESTED_REASONS.claimNothingLinked;
+  if (staticOnly) return NOT_TESTED_REASONS.claimStaticOnly;
+  return allAlreadyFailing(evidence) ? NOT_TESTED_REASONS.claimAlreadyFailing : NOT_TESTED_REASONS.claimDidNotRun;
+}
 
 export function flatClaims(claims: readonly PlanClaim[]): PlanClaim[] {
   return claims.flatMap((claim) => [claim, ...flatClaims(claim.children ?? [])]);
@@ -315,6 +338,9 @@ const inheritFrom = (contentOnly: boolean, readers: ReadonlySet<string>, checkId
 /** Whether a check planned for `planned` covers a claim: it names the claim or one under it (`covered`), or, for a check allowed to (`inheritFrom`: the claim's ancestors), a requirement above it. */
 const checkCoversClaim = (planned: readonly string[], covered: ReadonlySet<string>, inheritFrom: readonly string[]): boolean => planned.some((id) => covered.has(id) || inheritFrom.includes(id));
 
+/** Every piece of evidence of a requirement is a check that was already failing before the change (so none of them gives a verdict on it). */
+export const allAlreadyFailing = (evidence: readonly ProofEvidence[]): boolean => evidence.length > 0 && evidence.every((item) => item.state === "not_checked" && item.alreadyFailing === true);
+
 export function buildProofTable(input: ProofTableInput): ProofTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
@@ -324,11 +350,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   for (const result of input.checkResults) if (result.label !== undefined) labelOfCheck.set(result.checkId, result.label);
   for (const check of proposed) labelOfCheck.set(check.id, check.label);
   const resultOf = new Map(input.checkResults.map((result) => [result.checkId, result]));
-  const stateOfCheck = (checkId: string): CheckState => {
-    const result = resultOf.get(checkId);
-    if (result === undefined || result.couldNotRun === true) return "not_checked";
-    return result.status === "PASS" ? "passed" : result.status === "FAILED" ? "failed" : "not_checked";
-  };
+  // A failure that was already there before the change is no verdict on the change: it is "not checked", like a command that could not run (the requirement it covers is not proven, never failed).
+  const stateOfCheck = (checkId: string): CheckState => checkStateOfResult(resultOf.get(checkId));
   const provesChange = new Set((proof !== undefined && proofMatchesRecorded(proof, input.recordedCheckIds) ? proof.items : []).filter((item) => item.verdict === "proves_change").flatMap((item) => checkIdOfProofItem(item.checkId, input.recordedCheckIds) ?? []));
   const replyStatuses = mappedReplyStatuses(proof, input);
   const checkOrder = [...new Set([...proposed.map((check) => check.id), ...Object.keys(proves)])];
@@ -372,6 +395,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
         label: madeByRovara ? inertEvidenceText(`${MOCK_PROOF_PREFIX}${label}`, LABEL_MAX) : replies === undefined ? oneLine(label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[replies]}: ${label}`, LABEL_MAX),
         state: state === "passed" && provesChange.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
+        ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
       });
     }
     for (const [scenarioId, ids] of Object.entries(scenarioProves)) {
@@ -396,7 +420,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     if (result === "not_tested") {
       notTested.push({
         kind: "claim", id: claim.id, text: requirement,
-        reason: evidence.length === 0 ? NOT_TESTED_REASONS.claimNothingLinked : staticOnly.has(claim.id) ? NOT_TESTED_REASONS.claimStaticOnly : NOT_TESTED_REASONS.claimDidNotRun,
+        reason: claimNotTestedReason(evidence, staticOnly.has(claim.id)),
       });
     } else if (result === "partly_tested") {
       notTested.push({ kind: "claim", id: claim.id, text: requirement, reason: partlyReason(partChildren.map((entry) => entry.child.id), linkedDidNotRun) });
@@ -420,7 +444,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   }
   // Checks that could not run: the plan's proposed checks and every other result, none recorded or one that says it could not run.
   for (const checkId of [...new Set([...checkOrder, ...input.checkResults.map((result) => result.checkId)])]) {
-    if (stateOfCheck(checkId) === "not_checked") notTested.push({ kind: "check", id: oneLine(checkId, 60), text: oneLine(labelOfCheck.get(checkId) ?? checkId, LABEL_MAX), reason: notRunReason(dropped, checkId) });
+    if (stateOfCheck(checkId) === "not_checked") notTested.push({ kind: "check", id: oneLine(checkId, 60), text: oneLine(labelOfCheck.get(checkId) ?? checkId, LABEL_MAX), reason: notRunReason(dropped, checkId, failedBeforeTheChange(resultOf.get(checkId))) });
   }
 
   return { rows, notTested };
@@ -434,11 +458,7 @@ export function notChangingCounts(input: Pick<ProofTableInput, "plan" | "checkRe
   const total = input.plan.notChanging?.length ?? 0;
   if (total === 0) return undefined;
   const proves = input.plan.checks?.proves ?? {};
-  const stateOf = (checkId: string): CheckState => {
-    const result = input.checkResults.find((entry) => entry.checkId === checkId);
-    if (result === undefined || result.couldNotRun === true) return "not_checked";
-    return result.status === "PASS" ? "passed" : result.status === "FAILED" ? "failed" : "not_checked";
-  };
+  const stateOf = (checkId: string): CheckState => checkStateOfResult(input.checkResults.find((entry) => entry.checkId === checkId));
   const counts: NotChangingCounts = { total, checked: 0, failed: 0 };
   for (let index = 1; index <= total; index += 1) {
     const states = Object.keys(proves).filter((checkId) => proves[checkId]!.includes(`nc${String(index)}`)).map(stateOf);

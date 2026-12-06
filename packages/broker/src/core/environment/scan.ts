@@ -129,12 +129,20 @@ async function memoOf(deps: ScanDeps, key: ReturnType<typeof memoKey>, name: str
   }
 }
 
+/** What a failed read of the code host says about itself, in fixed words: the error's class and code, never its message (a message can name the repository). */
+function hostFailureOf(error: unknown): { errorClass: string; errorCode?: string } {
+  const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+  return { errorClass: error instanceof Error ? error.name : "unknown", ...(code === undefined ? {} : { errorCode: code.slice(0, 60) }) };
+}
+
 async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promise<ScanRepo> {
   const input = { repo: handle.name, commit: "" };
   let commit: string;
   try {
     commit = await handle.host.baseBranchHead(handle.repository, handle.defaultBranch, handle.scope);
-  } catch {
+  } catch (error) {
+    // The scan answers "unavailable" for any cause. Beta 2026-12-06 could not tell a host that was down from one that was never asked: the cause is now logged (class and code only).
+    deps.log?.({ event: "environment_scan.head_unavailable", repository: handle.name, ...hostFailureOf(error) });
     return emptyScan(input, "unavailable", SCAN_WORDS.unavailable);
   }
   if (!COMMIT.test(commit)) return emptyScan(input, "unavailable", SCAN_WORDS.unavailable);
@@ -149,7 +157,8 @@ async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promis
   let tree;
   try {
     tree = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: HOST_TIMEOUT_MS });
-  } catch {
+  } catch (error) {
+    deps.log?.({ event: "environment_scan.tree_unavailable", repository: handle.name, ...hostFailureOf(error) });
     return emptyScan({ ...input, commit }, "unavailable", SCAN_WORDS.unavailable);
   }
   // Files only: a symbolic link or a submodule is never read.
@@ -157,7 +166,8 @@ async function computeScan(deps: ScanDeps, handle: ScanRepositoryHandle): Promis
   const bounded = boundedReader(paths, (path) => handle.host.fileAtRevision(handle.repository, path, commit, handle.scope, { maxBytes: FILE_MAX_BYTES, timeoutMs: HOST_TIMEOUT_MS }));
   const reader = tree.complete ? bounded.reader : { ...bounded.reader, truncated: true };
   const scan = await scanGuarded(reader, { repo: handle.name, commit }, deps.entry === undefined ? {} : { entry: deps.entry });
-  if (scan.state === "unavailable") deps.log?.({ event: "environment_scan.guard_unavailable" });
+  // The host answered (the commit and the files were read) but the guard could not run the scan: not an outage of the code host. `scan-thread.js` must ship beside every Lambda that scans (infra `packagedFunction` builtFiles).
+  if (scan.state === "unavailable") deps.log?.({ event: "environment_scan.guard_unavailable", repository: handle.name, words: scan.words });
   // A whole or a deterministically cut scan (a cut tree, a cap) is the same answer next time; one that was ended by the clock or the guard has no digest and is not.
   if (scan.digest !== "") {
     try {
