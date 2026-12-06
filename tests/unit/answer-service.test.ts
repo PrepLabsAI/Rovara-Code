@@ -1196,6 +1196,7 @@ describe("G1205-244: a plain question about the repository on a project with no 
     expect(code.calls.reads.filter((read) => read.untilLine !== undefined && read.path !== "src/refund.ts")).toEqual([]);
     expect(code.calls.overview!.map((read) => read.path)).not.toContain(".env");
     expect(first).not.toContain("sk-live");
+    expect(first).not.toContain(".env");
     expect(code.calls.overview!.every((read) => read.commit === HEAD)).toBe(true);
   });
 

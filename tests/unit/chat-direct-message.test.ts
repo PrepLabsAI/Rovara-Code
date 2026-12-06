@@ -412,5 +412,6 @@ describe("G1205-248: a status question is answered from the task its words name,
     for (const text of [ASK, "any update on the migration?", "is the billing task done?", "where's my export task"]) expect(isStatusQuestion(text), text).toBe(true);
     for (const text of ["also log the request id", "please add a retry"]) expect(isStatusQuestion(text), text).toBe(false);
     expect(statusAnswerOf(ASK, [])).toBeUndefined();
+    expect(isStatusQuestion(`${"Please make the docs/TESTING.md change as follows, and tell me when it is done. ".repeat(4)}`)).toBe(false);
   });
 });

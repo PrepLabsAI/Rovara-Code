@@ -55,15 +55,16 @@ const shownNames = (entries: readonly Entry[]): string => {
   return `${shown.join(", ")}${sorted.length > shown.length ? `, and ${String(sorted.length - shown.length)} more` : ""}`;
 };
 
-/** One repository's part of the overview. Counts whether the host answered through `seen`. */
-async function repositoryPart(code: AnswerCodeSource, name: string, commit: string, seen: { answered: boolean }): Promise<string> {
+/** The two reads one repository's part is made of, each counting that the host answered through `seen`. */
+function readersOf(code: AnswerCodeSource, name: string, commit: string, seen: { answered: boolean }) {
   const timeoutMs = OVERVIEW_LIMITS.readTimeoutMs;
   const folder = async (path: string): Promise<Entry[] | undefined> => {
     if (code.list === undefined) return undefined;
     try {
       const read = await code.list(name, path, commit, { timeoutMs });
       if (read !== undefined) seen.answered = true;
-      return read === undefined ? undefined : [...read];
+      // A secret-shaped or unsafe name (.env, a key file, an odd character) is not listed either: its name is never shown to the model.
+      return read === undefined ? undefined : read.filter((entry) => !secretShapedPath(entry.name));
     } catch { return undefined; }
   };
   /** The numbered lines of one file as a lookup would show them, or undefined when it is not there, not text, or refused. */
@@ -75,25 +76,36 @@ async function repositoryPart(code: AnswerCodeSource, name: string, commit: stri
     const all = redactedLines(text).split("\n").slice(0, count);
     return all.map((line, index) => `${String(index + 1).padStart(5)}: ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`).join("\n");
   };
-  const parts: string[] = [`Repository "${name}" at commit ${commit.slice(0, 12)}. Its name, as code_read takes it, is "${name}".`];
-  const root = await folder("");
-  if (root !== undefined) parts.push(`Top level: ${root.length === 0 ? "(empty)" : shownNames(root)}`);
-  const present = new Set((root ?? []).filter((entry) => entry.kind === "file").map((entry) => entry.name));
-  const wanted = root === undefined ? BLIND_ROOT_FILES : OVERVIEW_ROOT_FILES.filter((file) => present.has(file));
-  const files = await Promise.all(wanted.map(async (file) => ({ file, text: await lines(file, isReadmeName(file) ? OVERVIEW_LIMITS.readmeLines : OVERVIEW_LIMITS.manifestLines) })));
-  for (const { file, text } of files) if (text !== undefined) parts.push(`--- ${name}/${file}\n${text}`);
-  // The usual workspace folders: what is in them, and the first package manifests, so the packages and how they depend on each other can be told without spending the model's own lookups.
-  const workspaceRoot = wanted.some((file) => MANIFESTS_WITH_WORKSPACES.includes(file));
+  return { folder, lines };
+}
+
+/** The usual workspace folders: what is in them, and the first package manifests, so the packages and how they depend on each other can be told without spending the model's own lookups. */
+async function workspaceParts(readers: ReturnType<typeof readersOf>, name: string, root: Entry[] | undefined, workspaceRoot: boolean): Promise<string[]> {
+  const parts: string[] = [];
   const folders = (root ?? []).filter((entry) => entry.kind === "dir" && WORKSPACE_FOLDERS.includes(entry.name)).slice(0, OVERVIEW_LIMITS.workspaceFolders);
   const children: string[] = [];
   for (const entry of folders) {
-    const inside = await folder(entry.name);
+    const inside = await readers.folder(entry.name);
     if (inside === undefined) continue;
     parts.push(`${entry.name}/: ${inside.length === 0 ? "(empty)" : shownNames(inside)}`);
     if (workspaceRoot) children.push(...inside.filter((child) => child.kind === "dir").map((child) => `${entry.name}/${child.name}/package.json`));
   }
-  const manifests = await Promise.all(children.slice(0, OVERVIEW_LIMITS.childManifests).map(async (path) => ({ path, text: await lines(path, OVERVIEW_LIMITS.childLines) })));
+  const manifests = await Promise.all(children.slice(0, OVERVIEW_LIMITS.childManifests).map(async (path) => ({ path, text: await readers.lines(path, OVERVIEW_LIMITS.childLines) })));
   for (const { path, text } of manifests) if (text !== undefined) parts.push(`--- ${name}/${path}\n${text}`);
+  return parts;
+}
+
+/** One repository's part of the overview. Counts whether the host answered through `seen`. */
+async function repositoryPart(code: AnswerCodeSource, name: string, commit: string, seen: { answered: boolean }): Promise<string> {
+  const readers = readersOf(code, name, commit, seen);
+  const parts: string[] = [`Repository "${name}" at commit ${commit.slice(0, 12)}. Its name, as code_read takes it, is "${name}".`];
+  const root = await readers.folder("");
+  if (root !== undefined) parts.push(`Top level: ${root.length === 0 ? "(empty)" : shownNames(root)}`);
+  const present = new Set((root ?? []).filter((entry) => entry.kind === "file").map((entry) => entry.name));
+  const wanted = root === undefined ? BLIND_ROOT_FILES : OVERVIEW_ROOT_FILES.filter((file) => present.has(file));
+  const files = await Promise.all(wanted.map(async (file) => ({ file, text: await readers.lines(file, isReadmeName(file) ? OVERVIEW_LIMITS.readmeLines : OVERVIEW_LIMITS.manifestLines) })));
+  for (const { file, text } of files) if (text !== undefined) parts.push(`--- ${name}/${file}\n${text}`);
+  parts.push(...await workspaceParts(readers, name, root, wanted.some((file) => MANIFESTS_WITH_WORKSPACES.includes(file))));
   return parts.join("\n");
 }
 

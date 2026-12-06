@@ -9,7 +9,7 @@
 //   and whether "Mark ready for review" is offered, and
 //   POST /v1/app/tasks/{taskId}/merge/ready    { expectedHeads }: "Mark ready for review" (same WHERE and WHO as a press): takes the named draft pull requests out of draft, at any autonomy. It NEVER merges.
 //   G1205-242: when the merge waits for another approver, the GET also carries the optional `approvers: [{ name, role }]` (the display names of the company's owners, admins and the project's administrators who can approve, the
-//   task's requester left out); additive, an older client ignores it.
+//   task's requester left out; only for a person who may see the company's member list or the project's administrator); additive, an older client ignores it.
 //   SOLO-OWNER-MERGE (owner 2026-12-05): when the company's only person is its owner, the second approval Rovara's own rule asks for is waived (`core/merge/solo-owner.ts`); the GET then also carries the optional
 //   `approval: "sole_owner"` and `approvalNote` (Code's sentence), and the press writes the audit fact `task.merge_approval_waived` with its claim, the task's Activity line, and `approvalWaived` on its `task.merge_result`. GitHub's own rules are never waived.
 //
@@ -399,8 +399,10 @@ const APPROVERS_MAX = 10;
  * G1205-242: who could approve, for a merge that waits for another approver: the display names (and roles) of the company's members whose role lets them approve, the task's own requester left out (their approval does
  * not count). Additive (an older client ignores `approvers`). Empty, and never an error, when the merge waits for nothing of the kind, the install cannot say, or the read fails.
  */
-async function approversOf(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, view: Readiness): Promise<Array<{ name: string; role: string }>> {
+async function approversOf(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, view: Readiness, may: Basis): Promise<Array<{ name: string; role: string }>> {
   if (view.ready || !waitsForApprover(view.message) || wiring.approvers === undefined) return [];
+  // The names come from the company's member list, so they go only to a person who may see that list (the row `company.people.list`: company owners and admins) or to the project's administrator; a task's plain-member owner is told the merge waits, not by whom.
+  if (may !== "project-admin" && !roleMay(input.role, "company.people.list")) return [];
   try {
     const found = await wiring.approvers(task.project);
     return found.filter((person) => person.personId !== task.developerId && person.name !== "").slice(0, APPROVERS_MAX).map((person) => ({ name: person.name, role: person.role }));
@@ -420,7 +422,7 @@ async function readAnswer(input: HostedMergeInput, wiring: HostedMergeWiring, ta
   const branch = branchLinesOf(await branchStatusesOf(input, task), gate === undefined);
   const view = await readinessView(input, deps, task);
   const draft = await draftLinesOf(input, deps, task, true, gate);
-  const approvers = await approversOf(input, wiring, task, view);
+  const approvers = await approversOf(input, wiring, task, view, may);
   return json(200, { mayMerge: true, ...view, ...(approvers.length === 0 ? {} : { approvers }), pullRequests, branch, ...(draft.length === 0 ? {} : { draft }) });
 }
 

@@ -366,7 +366,7 @@ describe("mergeReadiness with the waiver on", () => {
 // ---- the hosted route: the answer, the audit row of the result, and who may press
 
 const OWNER = "owner-1";
-async function hostedRoute(options: { sole?: boolean; host?: HostState; approvers?: HostedMergeWiring["approvers"] } = {}) {
+async function hostedRoute(options: { sole?: boolean; host?: HostState; approvers?: HostedMergeWiring["approvers"]; role?: "owner" | "member" | "admin" } = {}) {
   const state = { value: options.host ?? "clear" };
   const world: MergeWorld = await mergeWorld({ allowSelfApproval: false, codeHost: (model) => ruledHost(model, state) });
   await world.seedTracking(noApproval);
@@ -382,7 +382,7 @@ async function hostedRoute(options: { sole?: boolean; host?: HostState; approver
   const call = async (method: "GET" | "POST", body?: unknown) => {
     const answer = await routeHostedMerge({
       request: { method, path: `/v1/app/tasks/${TASK_ID}/merge`, headers: {}, body: body === undefined ? undefined : JSON.stringify(body) } as never, path: `/v1/app/tasks/${TASK_ID}/merge`,
-      principal: { companyId: ORG, personId: OWNER, displayName: "P", roles: [], provider: "rovara" }, companyId: ORG, role: "owner", flow, wiring, audit, now: () => world.now.value, webApp: true,
+      principal: { companyId: ORG, personId: OWNER, displayName: "P", roles: [], provider: "rovara" }, companyId: ORG, role: options.role ?? "owner", flow, wiring, audit, now: () => world.now.value, webApp: true,
     });
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Record<string, any> };
   };
@@ -452,6 +452,14 @@ describe("G1205-242: the merge read names who can approve when it waits for anot
     const failing = await (await hostedRoute({ sole: false, approvers: async () => { throw new Error("people unreadable"); } })).call("GET");
     expect(failing).toMatchObject({ status: 200, body: { mayMerge: true, ready: false, message: M.needsOtherApproval("the owner") } });
     expect(failing.body["approvers"]).toBeUndefined();
+  });
+
+  it("names the approvers only to a person who may see the company's member list: a task owner who is a plain member is told the merge waits, not by whom", async () => {
+    const member = await (await hostedRoute({ sole: false, role: "member", approvers: async () => people })).call("GET");
+    expect(member).toMatchObject({ status: 200, body: { mayMerge: true, ready: false, message: M.needsOtherApproval("the owner") } });
+    expect(member.body["approvers"]).toBeUndefined();
+    const admin = await (await hostedRoute({ sole: false, role: "admin", approvers: async () => people })).call("GET");
+    expect(admin.body["approvers"]).toHaveLength(2);
   });
 
   it("is capped, and a person without a name is never listed", async () => {
