@@ -503,6 +503,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/tasks/{taskId}/review-findings", requires: "full" },
   // DEC 254zzz94: the Merge button on a finished task (core-host/hosted-merge-routes.ts). Reading whether it would merge is a task read; the press is full access only, then the web app's own client
   // (DEC 254zzz91), the task owner / co-owner / project admin / company admin rule, Rovara's checks and GitHub's mergeable state. Additive: no existing row changed.
+  // SOLO-OWNER-MERGE (no version bump, as the merge read's `draft` before it: the row carries no schema, so the contract digest is unchanged): the merge read also names the optional `approval` ("sole_owner") and `approvalNote` (Code's own sentence) when it is ready only because the company's one person, its owner, needs no second approval; the audit list gains `task.merge_approval_waived`. Both optional: an older client ignores them.
   { method: "GET", path: "/v1/app/tasks/{taskId}/merge", requires: "tasks:read" },
   { method: "POST", path: "/v1/app/tasks/{taskId}/merge", requires: "full" },
   // PR-SYNC-2: "Update now" beside the pull request's status line: asks Rovara to bring the branch up to date at once (the website's own client, the same who-may-merge rule as the press, at any autonomy). Carries only `requires`, so it rides

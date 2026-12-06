@@ -58,6 +58,7 @@ import {
 } from "../decisions/change-tier.js";
 import { scopeHoldOf } from "../build-step/scope-question.js";
 import { inertLine } from "../proof/inert-text.js";
+import { MERGE_APPROVAL_WAIVED_AUDIT, SOLO_OWNER_BASIS, SOLO_OWNER_WORDS, hostHoldOf, waiverFact, withSoloOwnerWaiver, type HostHold, type SoloOwnerReader } from "./solo-owner.js";
 import { flowIs } from "../task-flow/flow-guard.js";
 import { ownCheckSourceOf } from "./summary-check.js";
 import { approvalStandingOf, humanApprovalOf, latestReviewers, requesterHostIds, type HumanApproval, type ApprovalRefusal, type RepositoryPermission, type RequesterAccounts } from "./approval.js";
@@ -159,6 +160,11 @@ export interface ReadinessInput {
    */
   requirePresserAccount?: boolean;
   allowSelfApproval: boolean;
+  /**
+   * The solo-owner waiver (owner 2026-12-05; `solo-owner.ts`): the second-approver part of the approval rule is not asked. Only the caller that has read that the presser is the company's only person, an owner, sets it, and only
+   * with self-approval off. Every other gate is unchanged; an approver's request for changes is never waived.
+   */
+  soloOwnerWaiver?: boolean | undefined;
   /** The name the person who asked is called by, for the words of an approval that must come from someone else. */
   requesterName: string;
   /** Whether a code owner approved, by `repositoryId#number`, where the repository has a CODEOWNERS file that covers the changed paths (read fresh; absent where nothing was read). */
@@ -191,6 +197,16 @@ function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pic
     case "stale": return M.staleApproval;
     case "changes_requested": return M.changesRequested;
   }
+}
+
+/** The refusals that only say "nobody else approved it": the solo-owner waiver does not ask for that. A request for changes, and a task nobody owns, are not among them. */
+const WAIVABLE_APPROVAL_REFUSALS: ReadonlySet<ApprovalRefusal> = new Set<ApprovalRefusal>(["none", "self_only", "unlinked_requester", "stale", "no_write"]);
+
+/** The words of the approval gate for one pull request, or undefined when it holds nothing (approved, or the second approval is waived). */
+function approvalGate(approval: HumanApproval, repository: string, input: ReadinessInput): string | undefined {
+  if (approval.approved) return undefined;
+  if (input.soloOwnerWaiver === true && !input.allowSelfApproval && WAIVABLE_APPROVAL_REFUSALS.has(approval.reason)) return undefined;
+  return approvalMessage(approval.reason, repository, input);
 }
 
 /** What a no-CI pull request waiting for Rovara's own checks says: the reviews a grown change owes when there are any (they are why it still waits), else the general promise. */
@@ -249,12 +265,13 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
     const key = pullRequestKey(pr);
     const approval = input.approvals.get(key) ?? { approved: false as const, reason: "none" as const };
     const owner = codeOwnerRefusal(input.codeOwners?.get(key));
+    const approvalWords = approvalGate(approval, pr.repositoryId, input);
     const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr), noCiWordsOf(input.growthOwedWords));
     const reason = pr.state !== "open" ? M.notOpen
       : input.recordedBases.get(key) !== pr.baseBranch ? M.baseChanged(pr.baseBranch)
       : checks !== undefined ? checks
       : pr.branch === "conflicted" ? M.conflicted(pr.baseBranch)
-      : !approval.approved ? approvalMessage(approval.reason, pr.repositoryId, input)
+      : approvalWords !== undefined ? approvalWords
       : owner !== undefined ? owner
       // Only a branch that is approved is brought up to date (an approval none counts needs no up-to-date branch yet).
       : pr.branch === "behind" && pr.behindRequired ? (input.workflow.e2e?.required === true ? M.behindByHand(pr.baseBranch) : M.behind(pr.baseBranch))
@@ -263,15 +280,26 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
   }
   // Whoever presses Merge must have a linked GitHub account, whether the org allows self-approval or not (controller ruling 2026-10-26).
   // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked.
-  if (input.presser.hostUserId === undefined && (input.requirePresserAccount !== false || !input.allowSelfApproval)) return notReady(M.linkGithub);
-  if (!input.allowSelfApproval && input.presser.hostUserId !== undefined) {
-    const presserAccounts = [input.presser.hostUserId, ...(input.presser.otherHostUserIds ?? [])];
-    for (const pr of open) {
-      const approval = input.approvals.get(pullRequestKey(pr));
-      if (approval?.approved === true && approval.approvers.length === 1 && presserAccounts.includes(approval.approvers[0]!.hostUserId)) return notReady(M.presserApproved);
-    }
-  }
-  return { ready: true };
+  const presser = presserRefusal(input, open);
+  return presser === undefined ? { ready: true } : notReady(presser);
+}
+
+/**
+ * What the person pressing Merge holds up, after every pull request's own gates: they must have a linked GitHub account, whether the org allows self-approval or not (controller ruling 2026-10-26), and with self-approval off they must not be
+ * the only approver of any pull request. The solo-owner waiver asks for no approval to tell the presser's from a reviewer's, so the only-approver check is not asked of it; the linked-account rule stays.
+ */
+function presserRefusal(input: ReadinessInput, open: readonly MergePullRequestFacts[]): string | undefined {
+  const waived = input.soloOwnerWaiver === true && !input.allowSelfApproval;
+  // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked. The waiver (only ever with self-approval off) keeps
+  // this too: the linked-account rule is not an approval rule and is never waived, whatever the install's `requirePresserAccount` says.
+  if (input.presser.hostUserId === undefined && (input.requirePresserAccount !== false || !input.allowSelfApproval)) return M.linkGithub;
+  if (input.allowSelfApproval || waived || input.presser.hostUserId === undefined) return undefined;
+  const presserAccounts = [input.presser.hostUserId, ...(input.presser.otherHostUserIds ?? [])];
+  const onlyApprover = open.some((pr) => {
+    const approval = input.approvals.get(pullRequestKey(pr));
+    return approval?.approved === true && approval.approvers.length === 1 && presserAccounts.includes(approval.approvers[0]!.hostUserId);
+  });
+  return onlyApprover ? M.presserApproved : undefined;
 }
 
 
@@ -323,6 +351,8 @@ export interface MergeDependencies {
   orderInView?: boolean;
   /** DEC 254zzz94/104: readiness needs the checks to have PASSED, never "no CI" (`ReadinessInput.requirePassingCi`). The hosted Merge button sets it; absent: today's rule. */
   requirePassingCi?: boolean;
+  /** Owner 2026-12-05: whether the person pressing is the company's only person, an owner (`solo-owner.ts`). Absent: the second approval is never waived (Code's laptop owner already self-approves; only the hosted install sets it). */
+  soloOwner?: SoloOwnerReader;
   /** Hosted policy-hook press authorization; absent keeps the existing press behavior. */
   requesterOf?(task: MergeTask): Promise<Principal | undefined>;
   personPress?(request: ApprovalRequest, presser: Principal): Promise<{ allowed: boolean; reason?: string }>;
@@ -369,7 +399,7 @@ async function approvalOfItem(
   });
 }
 
-interface StoredReadiness { readiness: Readiness; items: MergeTrackingItem[]; settings: CodeSettings; entries: PullRequestEntry[] }
+interface StoredReadiness { readiness: Readiness; items: MergeTrackingItem[]; settings: CodeSettings; entries: PullRequestEntry[]; /** The second approval was waived for the company's only person, its owner (`solo-owner.ts`). */ approvalWaived?: typeof SOLO_OWNER_BASIS }
 
 /** Every code-host account of the presser: `hostAccountsOf` when the people seam has it, else the one `hostAccountOf` gives. */
 async function presserAccountsOf(people: MergePeople, orgId: OrgId, personId: string): Promise<string[]> {
@@ -416,14 +446,30 @@ async function readinessFromItems(
   }
   const wait = deps.mergeWait?.(task);
   const owed = growthOwedOf(task.workflow, items);
-  const base = mergeReadiness({
+  const readinessInput: ReadinessInput = {
     pullRequests: facts, approvals, workflow: task.workflow, recordedBases: bases, presser, requirePresserAccount: deps.requirePresserAccount ?? true,
     allowSelfApproval: settings.allowSelfApproval, requesterName: requesterNameOf(task), ...(wait === undefined ? {} : { secondReviewWait: wait }), ...(deps.requirePassingCi === true ? { requirePassingCi: true } : {}),
     ...(owed === undefined ? {} : { growthOwedWords: owed.words }),
+  };
+  const { readiness: base, waived } = await withSoloOwnerWaiver({
+    reader: deps.soloOwner, orgId: task.orgId, presserPersonId, allowSelfApproval: settings.allowSelfApproval, strict: mergeReadiness(readinessInput),
+    lenient: () => mergeReadiness({ ...readinessInput, soloOwnerWaiver: true }), hostHolds: () => hostHoldsOfEntries(deps, task, entries),
   });
   // A change that grew owes the code and security reviews of the higher level on its current head: never ready while they are owed (the press refuses it in the same words).
   const readiness: Readiness = base.ready && owed !== undefined ? notReady(owed.words) : base;
-  return { readiness, items: [...items], settings, entries };
+  return { readiness, items: [...items], settings, entries, ...waiverFact(waived, readiness.ready) };
+}
+
+/** What the code host says of each open pull request of the task right now (the solo-owner waiver reads it, and only it): one status read each, as the press's own does. A pull request the host cannot be asked about is unknown. */
+async function hostHoldsOfEntries(deps: MergeDependencies, task: MergeTask & { orgId: OrgId }, entries: readonly PullRequestEntry[]): Promise<HostHold[]> {
+  const scope = deps.host.scope(task.orgId);
+  const holds: HostHold[] = [];
+  for (const entry of entries) {
+    const home = await deps.host.repository(task.project, task.startingRevision, entry.repositoryId, task.orgId);
+    if (home === undefined) { holds.push("unknown"); continue; }
+    holds.push(hostHoldOf(await home.codeHost.changeRequestStatus(changeRequestRef(home.url, entry.number), scope)));
+  }
+  return holds;
 }
 
 /** The task view's `merge`: whether the viewer pressing Merge now would be allowed to, from what tracking last read. Undefined where nothing is tracked. */
@@ -432,13 +478,13 @@ export async function mergeViewOf(deps: MergeDependencies, task: MergeTask, item
 }
 
 /** `mergeViewOf` with the refusal's code beside the view (the view itself is a contract that clients read strictly, so the code never goes into it). */
-export async function mergeStateOf(deps: MergeDependencies, task: MergeTask, items: readonly MergeTrackingItem[], viewerPersonId: string | undefined): Promise<{ view: MergeView; code?: ReadinessCode } | undefined> {
+export async function mergeStateOf(deps: MergeDependencies, task: MergeTask, items: readonly MergeTrackingItem[], viewerPersonId: string | undefined): Promise<{ view: MergeView; code?: ReadinessCode; approvalWaived?: typeof SOLO_OWNER_BASIS } | undefined> {
   if (items.length === 0 || task.orgId === undefined || !tracksMerge(task.workflow)) return undefined;
   const tracked = task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot };
-  const { readiness } = await readinessFromItems(deps, tracked, items, viewerPersonId);
+  const { readiness, approvalWaived } = await readinessFromItems(deps, tracked, items, viewerPersonId);
   const order = deps.orderInView === true ? await orderViewOf(deps, tracked) : undefined;
   const code = readiness.ready ? undefined : readiness.code;
-  return { view: { ...mergeViewFromReadiness(readiness), risk: riskOfTask(task.workflow, items), ...(order === undefined ? {} : { order }) }, ...(code === undefined ? {} : { code }) };
+  return { view: { ...mergeViewFromReadiness(readiness), risk: riskOfTask(task.workflow, items), ...(order === undefined ? {} : { order }) }, ...(code === undefined ? {} : { code }), ...waiverFact(approvalWaived === SOLO_OWNER_BASIS) };
 }
 
 /** MR3b: the order the Merge section shows, from the same facts the press reads. Nothing for today's repository order. Lines are cut to the view's bound, and a read that fails says "no safe order" (never a guessed order). */
@@ -619,7 +665,8 @@ export async function prepareMerge(
   };
 }
 
-export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ repositoryId: string; number: number }> };
+/** `approvalWaived`: the press merged without a second approval, as the company's only person, its owner (`solo-owner.ts`); the route writes it into its result row. */
+export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ repositoryId: string; number: number }>; approvalWaived?: typeof SOLO_OWNER_BASIS };
 
 /** DEC 254zzz104: the method the audit names for a press made by a person on the Rovara website, whose standing the caller checked (no approver proof). */
 export const WEBSITE_PRESS_METHOD = "rovara-website-press";
@@ -653,11 +700,11 @@ export async function pressMergeAsPerson(
   if (task.closedAt !== undefined || task.releasedAt !== undefined) throw agentXError("MERGE_NOT_READY", M.taskClosed);
   if (task.workflow.revision !== prepared.request.revision) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   if (await scopeHoldOf({ store: deps.store }, task)) throw agentXError("MERGE_NOT_READY", SCOPE_HELD);
-  const merged = await mergeTask(deps, task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, prepared.subject, {
+  const { pullRequests, waived } = await mergeTask(deps, task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, prepared.subject, {
     decidedBy: input.presserPersonId, occurrence: input.requestId, method: WEBSITE_PRESS_METHOD, mergeMethod: prepared.mergeMethod, requestId: input.requestId, tier: prepared.tier,
     ...(prepared.mergeOrder === undefined ? {} : { mergeOrder: prepared.mergeOrder }),
   });
-  return { status: "MERGED", pullRequests: merged };
+  return { status: "MERGED", pullRequests, ...waiverFact(waived) };
 }
 
 // ---- merging it
@@ -674,7 +721,7 @@ function refusalWords(result: Extract<MergeResult, { outcome: "refused" }>): str
 
 async function mergeableNow(
   deps: MergeDependencies, task: MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, subject: MergeSubject, presserPersonId: string, shownTier?: TierLevel,
-): Promise<{ plan: Array<{ entry: PullRequestEntry; url: string; codeHost: CodeHost; headSha: string }>; settings: CodeSettings; alreadyMerged: boolean; mergedBefore: string[]; entries: PullRequestEntry[] }> {
+): Promise<{ plan: Array<{ entry: PullRequestEntry; url: string; codeHost: CodeHost; headSha: string }>; settings: CodeSettings; alreadyMerged: boolean; mergedBefore: string[]; entries: PullRequestEntry[]; waived: boolean }> {
   // The request lists the pull requests that were unmerged when it was made. Those that merged since (a half merge being finished) are not in the way; one that is new is.
   const required = requiredPullRequests(task.workflow);
   const entries = required.filter((entry) => entry.state !== "MERGED");
@@ -692,6 +739,7 @@ async function mergeableNow(
   const approvals = new Map<string, HumanApproval>();
   const bases = new Map<string, string>();
   const codeOwners = new Map<string, CodeOwnerVerdict>();
+  const hostHolds: HostHold[] = [];
   const plan: Array<{ entry: PullRequestEntry; url: string; codeHost: CodeHost; headSha: string }> = [];
   const tierTargets: Array<TierReadTarget & { headSha: string }> = [];
   const items = new Map((await readMergeTracking(deps.store, task.taskId, task.orgId)).map((item) => [pullRequestKey(item), item]));
@@ -706,6 +754,7 @@ async function mergeableNow(
     // TE-B4: Rovara's own "Rovara" Check is not the customer's CI here either (summary-check.ts).
     const status = withoutOwnRovaraCheck(await home.codeHost.changeRequestStatus(changeRequestRef(url, entry.number), scope), await ownCheckSourceOf(home.codeHost, scope));
     if (status.id !== String(entry.number)) throw agentXError("RUNTIME_UNAVAILABLE", "The code host answered for another pull request");
+    hostHolds.push(hostHoldOf(status));
     if (status.state !== "merged" && status.headRevision !== wanted[index]!.headSha) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
     const item = items.get(key);
     const ci = readCi(status, { checksEverSeen: item?.checksEverSeen ?? status.checks.length > 0, lastRovaraPushAt: item?.lastRovaraPushAt === undefined ? undefined : Date.parse(item.lastRovaraPushAt), now: deps.now(), unreadableSince: unreadableSinceOf(item, status.headRevision), headByRovara: item?.headByRovara, missingSince: missingSinceOf(item, status.headRevision) });
@@ -724,18 +773,23 @@ async function mergeableNow(
     tierTargets.push({ host: home.codeHost, repositoryId: entry.repositoryId, repositoryUrl: url, number: entry.number, headSha: status.headRevision });
   }
   const mergedBefore = [...mergedByWorkflow, ...facts.filter((fact) => fact.state === "merged").map((fact) => fact.repositoryId)];
-  if (facts.every((fact) => fact.state === "merged")) return { plan: [], settings, alreadyMerged: true, mergedBefore, entries };
+  if (facts.every((fact) => fact.state === "merged")) return { plan: [], settings, alreadyMerged: true, mergedBefore, entries, waived: false };
   const presser = presserOf(await presserAccountsOf(deps.people, task.orgId, presserPersonId));
   const wait = deps.mergeWait?.(task);
-  const readiness = mergeReadiness({
+  const readinessInput: ReadinessInput = {
     pullRequests: facts, approvals, workflow: task.workflow, recordedBases: bases, presser, requirePresserAccount: deps.requirePresserAccount ?? true,
     allowSelfApproval: settings.allowSelfApproval, requesterName: requesterNameOf(task), codeOwners, ...(wait === undefined ? {} : { secondReviewWait: wait }), ...(deps.requirePassingCi === true ? { requirePassingCi: true } : {}),
+  };
+  // The solo owner's press reads the host again here (the statuses above), never the stored view: GitHub's own rules are judged on what it says now.
+  const { readiness, waived } = await withSoloOwnerWaiver({
+    reader: deps.soloOwner, orgId: task.orgId, presserPersonId, allowSelfApproval: settings.allowSelfApproval, strict: mergeReadiness(readinessInput),
+    lenient: () => mergeReadiness({ ...readinessInput, soloOwnerWaiver: true }), hostHolds: async () => hostHolds,
   });
   if (!readiness.ready) throw agentXError("MERGE_NOT_READY", readiness.message);
   // The change tier is computed again, from the host's view of the change as it is now: a change that has grown past the tier the person approved at is not merged.
   // Never skipped: a task with no recorded tier (one that was in flight before the tier existed, or that never had a plan) is judged as if approved at the lowest tier, so anything above small is a growth.
   await tierGate(deps, task, tierTargets.filter((_, index) => facts[index]!.state !== "merged"), scope, shownTier);
-  return { plan: plan.filter((_, index) => facts[index]!.state !== "merged"), settings, alreadyMerged: false, mergedBefore, entries };
+  return { plan: plan.filter((_, index) => facts[index]!.state !== "merged"), settings, alreadyMerged: false, mergedBefore, entries, waived };
 }
 
 export const SCOPE_HELD = "This change grew from small to risky, so it waits for a person to keep, remove or stop it, and for the code and security reviews to pass.";
@@ -887,7 +941,7 @@ type ClaimResult = { claimed: true; at: string } | { claimed: false; reason: "he
  */
 async function claimMerge(
   deps: MergeDependencies, task: { taskId: string; orgId: OrgId }, pr: { repositoryId: string; number: number; url: string; repositoryKey: string }, headSha: string, by: string,
-  audit: { occurrence: string; method: string; pressMethod: string; requestId: string },
+  audit: { occurrence: string; method: string; pressMethod: string; requestId: string; waived?: boolean },
 ): Promise<ClaimResult> {
   const now = deps.now();
   const at = new Date(now).toISOString();
@@ -895,7 +949,13 @@ async function claimMerge(
   const staged = deps.audit.stage({
     eventId, companyId: task.orgId, at, actor: { type: "person", id: by }, action: "pull_request.merge_requested", subject: { type: "change_request", id: `${pr.repositoryKey}#${String(pr.number)}` },
     // Which press merged: its request id and its method (`approvedBy`). Never a token.
-    details: { repository: pr.repositoryKey, number: pr.number, method: audit.method, approvedBy: audit.pressMethod, requestId: audit.requestId },
+    details: { repository: pr.repositoryKey, number: pr.number, method: audit.method, approvedBy: audit.pressMethod, requestId: audit.requestId, ...(audit.waived === true ? { approvalWaived: SOLO_OWNER_BASIS } : {}) },
+  });
+  // A merge without the second approval leaves its own audit fact, in the same transaction as the claim: no fact, no claim, and no merge.
+  const waivedFact = audit.waived !== true ? [] : deps.audit.stage({
+    eventId: createHash("sha256").update(`${MERGE_APPROVAL_WAIVED_AUDIT}\n${audit.occurrence}\n${pr.repositoryId}\n${String(pr.number)}${factSalt()}`).digest("hex"), companyId: task.orgId, at, actor: { type: "person", id: by },
+    action: MERGE_APPROVAL_WAIVED_AUDIT, subject: { type: "task", id: task.taskId },
+    details: { basis: SOLO_OWNER_BASIS, rule: "second_approval", repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
   });
   const items: TransactItem[] = [
     {
@@ -906,6 +966,7 @@ async function claimMerge(
       ),
     },
     ...staged,
+    ...waivedFact,
   ];
   const result = await deps.store.transact(items);
   if (result.applied) return { claimed: true, at };
@@ -936,24 +997,27 @@ const hashNumber = (seed: string): number => Number.parseInt(createHash("sha256"
 async function mergeTask(
   deps: MergeDependencies, tracked: MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, subject: MergeSubject,
   who: { decidedBy: string; occurrence: string; method: string; mergeMethod: CodeSettings["mergeMethod"]; requestId: string; tier?: TierLevel | undefined; mergeOrder?: readonly string[] },
-): Promise<Array<{ repositoryId: string; number: number }>> {
-  const { plan: checkedPlan, settings, alreadyMerged, mergedBefore, entries } = await mergeableNow(deps, tracked, subject, who.decidedBy, who.tier);
+): Promise<{ pullRequests: Array<{ repositoryId: string; number: number }>; waived: boolean }> {
+  const { plan: checkedPlan, settings, alreadyMerged, mergedBefore, entries, waived } = await mergeableNow(deps, tracked, subject, who.decidedBy, who.tier);
   // MR3: the order the person approved (bound into the digest the request carries): providers first, so a pull request is never merged before one it depends on.
   const order: MergeOrder | undefined = who.mergeOrder === undefined ? undefined : { kind: "dependencies", repositories: [...who.mergeOrder], providersOf: {} };
   const plan = order === undefined ? checkedPlan : inMergeOrder(checkedPlan.map((step) => ({ ...step, repositoryId: step.entry.repositoryId, number: step.entry.number })), order);
   // The method the person was shown is the method used: a setting changed since is a new question.
   if (settings.mergeMethod !== who.mergeMethod) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
-  if (alreadyMerged) return entries.map((entry) => ({ repositoryId: entry.repositoryId, number: entry.number }));
+  if (alreadyMerged) return { pullRequests: entries.map((entry) => ({ repositoryId: entry.repositoryId, number: entry.number })), waived: false };
   const scope = deps.host.scope(tracked.orgId);
   // A host that does not let Rovara merge is found before any claim is made or anything is merged: the person merges on the host itself.
   if (plan.some((step) => step.codeHost.merge === undefined)) throw agentXError("MERGE_NOT_READY", HOST_WILL_NOT_MERGE);
   // What an earlier run of this handler already merged counts, so a rerun that finds the second pull request refused still says the first merged.
   const merged: string[] = [...mergedBefore];
+  // The second approval is waived only for a company of one: the people are asked again ONCE, right before the first claim (after every other check of this press), so a person who joined since the check stops
+  // the press before anything is claimed or merged. Never between pull requests: stopping after one merged would leave a half merge for a reason the half-merge path does not report, and the press was decided as a whole.
+  if (waived && !await deps.soloOwner?.isSoleOwner(tracked.orgId, who.decidedBy).catch(() => false)) throw agentXError("MERGE_NOT_READY", SOLO_OWNER_WORDS.changed);
   for (const step of plan) {
     const { entry, url, headSha } = step;
     const claim = await claimMerge(
       deps, tracked, { repositoryId: entry.repositoryId, number: entry.number, url, repositoryKey: requireRepositoryKey(providerOf(step.codeHost), url) }, headSha, who.decidedBy,
-      { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId },
+      { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived },
     );
     if (!claim.claimed) {
       // Another run holds the claim, or tracking has no item for the pull request yet: whichever it is, a later run finds out (the pull request merged, the claim gone stale).
@@ -962,13 +1026,7 @@ async function mergeTask(
     const result = await step.codeHost.merge!(changeRequestRef(url, entry.number), { revision: headSha, method: settings.mergeMethod }, scope);
     if (result.outcome === "merged" || result.outcome === "already_merged") {
       merged.push(entry.repositoryId);
-      if (result.outcome === "merged" && result.fellBack && tracked.sessionId !== undefined) {
-        const other = result.method === "merge" ? "squash" : "merge";
-        await deps.store.transact([deps.timeline.statusLine({ orgId: tracked.orgId, sessionId: tracked.sessionId }, {
-          eventId: sessionEventId("merge_method", `${tracked.taskId}\n${entry.repositoryId}\n${String(entry.number)}`), at: new Date(deps.now()).toISOString(),
-          text: `Merged ${entry.repositoryId} pull request ${String(entry.number)} using ${result.method}, because ${other} isn't allowed in that repository.`,
-        })]).catch(() => undefined);
-      }
+      await activityOfMerge(deps, tracked, entry, result, waived);
       continue;
     }
     // The host said no: nothing merged, so the claim goes at once and a second press right after is not told Rovara is already merging.
@@ -988,7 +1046,24 @@ async function mergeTask(
     await deps.milestones.deliver(tracked.taskId).catch(() => undefined);
     throw agentXError("MERGE_NOT_READY", text);
   }
-  return byRepository([...mergedBeforeEntries(tracked), ...plan.map((step) => ({ repositoryId: step.entry.repositoryId, number: step.entry.number }))]);
+  return { pullRequests: byRepository([...mergedBeforeEntries(tracked), ...plan.map((step) => ({ repositoryId: step.entry.repositoryId, number: step.entry.number }))]), waived };
+}
+
+/**
+ * The task's Activity lines for a pull request that merged (best effort: the merge has happened, and the audit facts are already committed): when the host merged it another way than the project asks for, and, for a pull request merged without
+ * the second approval, the sentence that says so (`solo-owner.ts`).
+ */
+async function activityOfMerge(
+  deps: MergeDependencies, tracked: MergeTask & { orgId: OrgId }, entry: { repositoryId: string; number: number }, result: Extract<MergeResult, { outcome: "merged" | "already_merged" }>, waived: boolean,
+): Promise<void> {
+  if (tracked.sessionId === undefined || result.outcome !== "merged") return;
+  const session = { orgId: tracked.orgId, sessionId: tracked.sessionId };
+  const lines: Array<{ kind: string; text: string }> = [];
+  if (result.fellBack) lines.push({ kind: "merge_method", text: `Merged ${entry.repositoryId} pull request ${String(entry.number)} using ${result.method}, because ${result.method === "merge" ? "squash" : "merge"} isn't allowed in that repository.` });
+  if (waived) lines.push({ kind: "merge_approval_waived", text: SOLO_OWNER_WORDS.activity(entry.repositoryId, entry.number) });
+  for (const line of lines) {
+    await deps.store.transact([deps.timeline.statusLine(session, { eventId: sessionEventId(line.kind, `${tracked.taskId}\n${entry.repositoryId}\n${String(entry.number)}`), at: new Date(deps.now()).toISOString(), text: line.text })]).catch(() => undefined);
+  }
 }
 
 /** The pull requests the workflow already holds as merged (a half merge being finished): they are part of what the press answers. */

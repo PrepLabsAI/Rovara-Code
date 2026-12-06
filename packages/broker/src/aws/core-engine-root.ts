@@ -63,6 +63,7 @@ import {
 import { wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { touchHumanActivity } from "../core/branch-sync/human-activity.js";
 import { hostedMergeDependencies } from "./hosted-merge-deps.js";
+import { hostedSoloOwner } from "./hosted-solo-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../core-host/app.js";
 import { CORE_DISPATCH_QUEUE, type CodeModuleDeps } from "../core-host/code-modules.js";
 import { resolveTaskPeopleAccess, type TaskPeopleDependencies, type CheckTaskPerson } from "../developer/task-people.js";
@@ -843,6 +844,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     ? async () => undefined
     : membershipWithRoleFromDynamo(inputs.documentClient, inputs.signInTableName);
   const projectGrantRole = liveCompanyGrantRole(membershipOf, projectGrantRoleFromDynamo(inputs.documentClient, inputs.stateTableName));
+  // Owner 2026-12-05: the merge's "only person in the company" reader, over the install's own member list; with no sign-in table nobody is ever the only owner (the second approval is never waived).
+  const soloOwnerOf = (company: OrgId) => inputs.signInTableName === undefined || inputs.signInTableName === "" ? undefined
+    : hostedSoloOwner({ company, membershipOf, store: new CompanySignInStore({ documentClient: inputs.documentClient, tableName: inputs.signInTableName, now: () => now().getTime() }) });
   // L2-5 (b): each task's cap is lowered to its project's own per-task limit (model_budget_usd) when one is set.
   // The company's rules service, when the install has one, as the settings page reads it (read each time: unreadable settings or no install signer refuse).
   const engineHook = () => enginePolicyHook(hookSettings, hookProblem, inputs.policyHookInstall, inputs.policyHookFetch);
@@ -1316,7 +1320,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // DEC 254zzz94: the Merge button, over the root's own grant reader, the project's pinned repositories on the registry's code host, and the project's merge method (Code's default: squash).
           merge: {
             projectGrantRole: (personId, project, companyId) => projectGrantRole(personId, project, companyId),
-            merge: (audit) => withFeedbackMergeReads(hostedMergeDependencies({ runtime, registry, audit, settings: inputs.codeSettings, defaults: DEFAULT_CODE_SETTINGS, now: () => now().getTime(), policyHook: hookSettings !== undefined || hookProblem, taskPeople }), runtime.flow.deps, registry),
+            merge: (audit) => withFeedbackMergeReads(hostedMergeDependencies({ runtime, registry, audit, settings: inputs.codeSettings, defaults: DEFAULT_CODE_SETTINGS, now: () => now().getTime(), policyHook: hookSettings !== undefined || hookProblem, soloOwner: soloOwnerOf(runtime.companyId), taskPeople }), runtime.flow.deps, registry),
             afterMerge: (taskId) => wakeMergeTrackingForPerson(runtime.flow.deps.store, taskId, now().getTime()),
             touch: (taskId) => touchHumanActivity(runtime.flow.deps.store, taskId, now().getTime(), "page"),
           },
