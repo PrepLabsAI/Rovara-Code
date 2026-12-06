@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { MERGE_NOT_READY_MESSAGES as M, change, type AuditEvent, type CodeHost, type MergeTrackingItem, type OrgId, type OrgRole } from "@agentx/contracts";
-import type { FakeHostModel } from "@agentx/broker/fakes";
+import { FakeHostModel } from "@agentx/broker/fakes";
 import { MERGE_RESULT_AUDIT, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { mergeReadiness, mergeStateOf, prepareMerge, riskOfTask, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
 import { MERGE_APPROVAL_WAIVED_AUDIT, SOLO_OWNER_BASIS, SOLO_OWNER_WORDS, hostHoldOf, onlyOwnerAmong, type SoloOwnerReader } from "../../packages/broker/src/core/merge/solo-owner.js";
@@ -29,13 +29,15 @@ function ruledHost(model: FakeHostModel, state: { value: HostState }): CodeHost 
   } } }) as CodeHost;
 }
 
-async function soloWorld(options: { sole?: boolean | "throws"; selfApproval?: boolean; seed?: Partial<MergeTrackingItem>; host?: HostState } = {}) {
+async function soloWorld(options: { sole?: boolean | "throws"; selfApproval?: boolean; seed?: Partial<MergeTrackingItem>; host?: HostState; unlinked?: boolean; pullRequests?: Array<{ repositoryId: string; number: number }> } = {}) {
   asked.count = 0;
   const state = { value: options.host ?? "clear" };
-  const world: MergeWorld = await mergeWorld({ allowSelfApproval: options.selfApproval ?? false, codeHost: (model) => ruledHost(model, state) });
+  const world: MergeWorld = await mergeWorld({ allowSelfApproval: options.selfApproval ?? false, codeHost: (model) => ruledHost(model, state), ...(options.pullRequests === undefined ? {} : { pullRequests: options.pullRequests }) });
   await world.seedTracking(options.seed ?? noApproval);
   const reader = owner(options.sole ?? true);
-  const deps = { ...world.deps, soloOwner: reader, requirePassingCi: true };
+  // As the hosted install is: every presser needs a linked GitHub account (the owner's is "7" unless the case says it is unlinked).
+  const people = { ...world.deps.people, hostAccountOf: async () => (options.unlinked === true ? undefined : "7") };
+  const deps = { ...world.deps, people, soloOwner: reader, requirePassingCi: true, requirePresserAccount: true };
   const pr = world.prs[0]!;
   const merges = vi.spyOn(pr.model, "merge");
   const view = async () => mergeStateOf(deps, await world.task(), await readMergeTracking(world.store, TASK_ID, ORG), "owner-1");
@@ -239,6 +241,24 @@ describe("GitHub's own rules are never waived", () => {
     expect(w.world.timeline.lines).toEqual([]);
   });
 
+  it("a multi-PR press asks the people once more BEFORE the first claim and never between pull requests: a person joining after the first merged does not leave a half merge", async () => {
+    const w = await soloWorld({ pullRequests: [{ repositoryId: "app", number: 1 }, { repositoryId: "api", number: 1 }] });
+    const prepared = await prepareMerge(w.deps, { taskId: TASK_ID, requestId: randomUUID(), presserPersonId: "owner-1" });
+    const joined = { value: false };
+    const reader: SoloOwnerReader = { isSoleOwner: async () => !joined.value };
+    // Whichever pull request merges first, someone joins the company the moment it has merged.
+    const [app, api] = w.world.prs.map((pr) => pr.model) as [FakeHostModel, FakeHostModel];
+    const joining = (model: FakeHostModel) => (...args: Parameters<FakeHostModel["merge"]>) => { const answer = FakeHostModel.prototype.merge.apply(model, args); joined.value = true; return answer; };
+    w.merges.mockImplementation(joining(app));
+    const apiMerges = vi.spyOn(api, "merge").mockImplementation(joining(api));
+    const result = await pressAsOwner({ ...w.deps, soloOwner: reader }, prepared, { presserPersonId: "owner-1" });
+    expect(result.pullRequests).toHaveLength(2);
+    expect(result.approvalWaived).toBe(SOLO_OWNER_BASIS);
+    expect(w.merges).toHaveBeenCalledTimes(1);
+    expect(apiMerges).toHaveBeenCalledTimes(1);
+    expect(w.world.audit.events.filter((event) => event.action === MERGE_APPROVAL_WAIVED_AUDIT)).toHaveLength(2);
+  });
+
   it("the waiver's audit facts and Activity line carry no secret, and say who, which task and pull request, and why", async () => {
     const w = await soloWorld();
     await w.press();
@@ -246,6 +266,22 @@ describe("GitHub's own rules are never waived", () => {
     expect(fact).toMatchObject({ actor: { type: "person", id: "owner-1" }, subject: { type: "task", id: TASK_ID }, details: { basis: SOLO_OWNER_BASIS, rule: "second_approval", number: w.pr.number } });
     expect(typeof fact.at).toBe("string");
     expect(JSON.stringify([fact, w.world.timeline.lines])).not.toMatch(/token|secret|password|@/iu);
+  });
+});
+
+describe("a solo owner with no linked GitHub account", () => {
+  it("is told to link it (the next step), never to wait for a teammate, in the read and the press; nothing merges", async () => {
+    const w = await soloWorld({ unlinked: true });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: M.linkGithub } });
+    expect((await w.view())!.approvalWaived).toBeUndefined();
+    await expect(w.press()).rejects.toThrow(M.linkGithub);
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.world.audit.events).toEqual([]);
+  });
+
+  it("an unlinked owner with someone else in the company keeps Rovara's ordinary words", async () => {
+    const w = await soloWorld({ unlinked: true, sole: false });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: M.needsOtherApproval("Priya") } });
   });
 });
 
@@ -306,6 +342,8 @@ describe("mergeReadiness with the waiver on", () => {
       expect(mergeReadiness(input({ approved: false, reason }, waived(linked)))).toEqual({ ready: true });
       // A presser with no linked account is refused with and without the waiver (the install's own rule, not an approval rule).
       expect(mergeReadiness(input({ approved: false, reason }, waived()))).toEqual({ ready: false, message: M.linkGithub });
+      // ...even on an install that does not ask every presser for one: the waiver never drops the linked-account rule.
+      expect(mergeReadiness(input({ approved: false, reason }, waived({ requirePresserAccount: false })))).toEqual({ ready: false, message: M.linkGithub });
     }
     for (const reason of ["changes_requested", "no_owner"] as const) expect(mergeReadiness(input({ approved: false, reason }, waived()))).toMatchObject({ ready: false });
   });
@@ -337,7 +375,8 @@ async function hostedRoute(options: { sole?: boolean; host?: HostState } = {}) {
   const flow = { store: world.store, companyId: ORG, access: { canAct: async (principal: { personId: string }) => principal.personId === OWNER, canRead: async () => true } } as never;
   const wiring: HostedMergeWiring = {
     projectGrantRole: async () => undefined, afterMerge: async () => undefined,
-    merge: () => ({ ...world.deps, requirePassingCi: true, soloOwner: owner(options.sole ?? true) }),
+    // As hosted: every presser needs a linked GitHub account (the owner's is "7").
+    merge: () => ({ ...world.deps, people: { ...world.deps.people, hostAccountOf: async () => "7" }, requirePresserAccount: true, requirePassingCi: true, soloOwner: owner(options.sole ?? true) }),
   };
   const call = async (method: "GET" | "POST", body?: unknown) => {
     const answer = await routeHostedMerge({

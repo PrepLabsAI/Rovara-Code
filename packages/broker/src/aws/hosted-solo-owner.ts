@@ -2,7 +2,7 @@
 //   - the presser must be a live owner of THIS company (membership's own row, `membershipOf`);
 //   - every member row of the company is listed (the sign-in table's member list, 20 pages of 100 at most): a list that cannot be read, or is longer, is "no" (fail closed: the lock stays);
 //   - a row the list shows as removed is asked again live, and counts as a member when the live membership still holds it (the list is a mirror; the membership row is the truth);
-//   - any other live member whose role Rovara's approval rule counts (owner, admin, member) could approve, so the company is not a company of one.
+//   - any other live member row, of ANY role (a role Rovara does not know included: fail closed), means the company is not a company of one. A pending invite is no member row.
 // A question about another company is "no", and never reads that company's people.
 import type { OrgId, OrgRole } from "@agentx/contracts";
 import { onlyOwnerAmong, type CompanyPerson, type SoloOwnerReader } from "../core/merge/solo-owner.js";

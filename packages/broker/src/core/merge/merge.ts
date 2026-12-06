@@ -290,9 +290,9 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
  */
 function presserRefusal(input: ReadinessInput, open: readonly MergePullRequestFacts[]): string | undefined {
   const waived = input.soloOwnerWaiver === true && !input.allowSelfApproval;
-  // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked. The waiver asks no such check, but the controller ruling
-  // (every presser has a linked GitHub account when the install requires it) is not an approval rule and is never waived.
-  if (input.presser.hostUserId === undefined && (input.requirePresserAccount !== false || (!input.allowSelfApproval && !waived))) return M.linkGithub;
+  // With self-approval off the presser must be known, whatever `requirePresserAccount` says: otherwise "the only approver cannot press" could not be checked. The waiver (only ever with self-approval off) keeps
+  // this too: the linked-account rule is not an approval rule and is never waived, whatever the install's `requirePresserAccount` says.
+  if (input.presser.hostUserId === undefined && (input.requirePresserAccount !== false || !input.allowSelfApproval)) return M.linkGithub;
   if (input.allowSelfApproval || waived || input.presser.hostUserId === undefined) return undefined;
   const presserAccounts = [input.presser.hostUserId, ...(input.presser.otherHostUserIds ?? [])];
   const onlyApprover = open.some((pr) => {
@@ -1010,10 +1010,11 @@ async function mergeTask(
   if (plan.some((step) => step.codeHost.merge === undefined)) throw agentXError("MERGE_NOT_READY", HOST_WILL_NOT_MERGE);
   // What an earlier run of this handler already merged counts, so a rerun that finds the second pull request refused still says the first merged.
   const merged: string[] = [...mergedBefore];
+  // The second approval is waived only for a company of one: the people are asked again ONCE, right before the first claim (after every other check of this press), so a person who joined since the check stops
+  // the press before anything is claimed or merged. Never between pull requests: stopping after one merged would leave a half merge for a reason the half-merge path does not report, and the press was decided as a whole.
+  if (waived && !await deps.soloOwner?.isSoleOwner(tracked.orgId, who.decidedBy).catch(() => false)) throw agentXError("MERGE_NOT_READY", SOLO_OWNER_WORDS.changed);
   for (const step of plan) {
     const { entry, url, headSha } = step;
-    // The second approval is waived only for a company of one: asked again right before each claim, so a person who joined since the check is never merged past.
-    if (waived && !await deps.soloOwner?.isSoleOwner(tracked.orgId, who.decidedBy).catch(() => false)) throw agentXError("MERGE_NOT_READY", SOLO_OWNER_WORDS.changed);
     const claim = await claimMerge(
       deps, tracked, { repositoryId: entry.repositoryId, number: entry.number, url, repositoryKey: requireRepositoryKey(providerOf(step.codeHost), url) }, headSha, who.decidedBy,
       { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived },

@@ -6,7 +6,12 @@
 //   - the person pressing is a live owner of THIS company, and no other live member row exists, of any role (an owner, an admin, a member, a service or bot identity, a role the core does not know: fail closed), read live at press time (`SoloOwnerReader`);
 //   - every other gate passes: the readiness with the waiver on is `ready` (proof, checks, CI, conflicts, code owners, an approver's request for changes, the draft, the second-review wait, the grown change's reviews);
 //   - the code host does not hold the pull request itself: GitHub's real branch protection and required reviews are never bypassed. A pull request GitHub reports as `blocked`, or whose state it has not said, keeps the lock.
-// An approval someone asked for changes on (`changes_requested`) is never waived, and a reviewer's approval that does count is still honoured.
+// An approval someone asked for changes on (`changes_requested`) is never waived, and a reviewer's approval that does count is still honoured. The presser's linked GitHub account is still required.
+// Decided (Opus review, 2026-12-05):
+//   - a pending invite is not a member: nobody can approve through it. Accepting one writes a member row, which the people check right before the first claim reads, so an invite accepted mid-press stops it.
+//   - the waiver applies whether self-approval is off by default or because the company turned it off: the setting cannot tell the two apart, and in a company of one the only person who could have turned it
+//     off, or could turn it on (owner or admin confirmation), is the owner pressing Merge, so the waiver gives nobody a power they lack. A company with anyone else in it is never waived.
+//   - the people are read once for the press's readiness and once more right before the first claim, never between pull requests (a multi-PR press is never stopped half way by this check).
 import type { OrgId, ChangeRequestStatus } from "@agentx/contracts";
 import type { Readiness } from "./merge.js";
 
@@ -81,11 +86,13 @@ export interface WaiverCheck {
 export async function withSoloOwnerWaiver(check: WaiverCheck): Promise<{ readiness: Readiness; waived: boolean }> {
   const kept = { readiness: check.strict, waived: false };
   if (check.strict.ready || check.reader === undefined || check.presserPersonId === undefined || check.allowSelfApproval) return kept;
-  // Another gate (or an approval that is not "nobody else approved") blocks: the waiver changes nothing.
+  // Another gate that comes first (or an approval that is not "nobody else approved") blocks: the waiver changes nothing, and nobody is asked.
   const lenient = check.lenient();
-  if (!lenient.ready) return kept;
+  if (!lenient.ready && lenient.message === check.strict.message) return kept;
   const sole = await check.reader.isSoleOwner(check.orgId, check.presserPersonId).catch(() => false);
   if (!sole) return kept;
+  // A company of one can never get the second approval, so "waiting for a teammate" is never its next step: what still holds the merge (a GitHub account to link, a code owner, a branch behind) is said instead.
+  if (!lenient.ready) return { readiness: lenient, waived: false };
   const holds = await check.hostHolds().catch(() => undefined);
   if (holds === undefined || holds.includes("unknown")) return { readiness: { ready: false, message: SOLO_OWNER_WORDS.unreadable }, waived: false };
   if (holds.includes("blocked")) return { readiness: { ready: false, message: SOLO_OWNER_WORDS.githubRequires }, waived: false };
