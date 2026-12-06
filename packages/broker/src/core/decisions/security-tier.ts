@@ -68,11 +68,19 @@ function tierSignalOf(tier: SecurityTierInput["tier"]): SecurityTierDecision | u
   return tier.level === "risky" && tier.reasons.length === 0 ? decision("full", "tier_risky", "a change the change tier marks risky") : undefined;
 }
 
+/**
+ * A test file the light check may clear: a test source by its name, or plain test data. Anything else under a test folder (a shell script, a binary, a runner setup or config file, a helper, a file with no extension) is code the CI
+ * runs with its secrets, so it gets at least the normal review: the light check reads only for a secret or a dangerous file type.
+ */
+const LIGHT_TEST_SOURCE = /\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|(?:^|\/)test_[^/]+\.py$/u;
+const LIGHT_TEST_DATA = /\.(?:json|snap|txt|md|csv|tsv|sql|ya?ml|toml|xml|graphql|gql)$/u;
+const isLightTestFile = (path: string): boolean => { const normal = normalizedTierPath(path); return LIGHT_TEST_SOURCE.test(normal) || LIGHT_TEST_DATA.test(normal); };
+
 /** The light check, when every changed file is a document or a test and the tier does not say a document is more than prose; undefined otherwise. */
 function lightDecisionOf(paths: readonly string[], tier: SecurityTierInput["tier"]): SecurityTierDecision | undefined {
   const cautious = tier !== undefined && tier.source !== "estimate" && tier.reasons.some((reason) => DOCS_CAUTION_CODES.has(reason.code));
   const docs = paths.filter((path) => isDocsPath(path)).length;
-  const tests = paths.filter((path) => !isDocsPath(path) && isTestOrFixturePath(path)).length;
+  const tests = paths.filter((path) => !isDocsPath(path) && isTestOrFixturePath(path) && isLightTestFile(path)).length;
   if (cautious || docs + tests !== paths.length) return undefined;
   if (tests === 0) return decision("light", "docs_only", "docs-only change");
   return docs === 0 ? decision("light", "tests_only", "test-only change") : decision("light", "docs_and_tests_only", "docs and test change only");

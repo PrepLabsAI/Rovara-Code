@@ -74,6 +74,14 @@ describe("the security tier of a sample diff", () => {
     expect(classify([file("src/auth/README.md", { patch: "@@ -1,1 +1,1 @@\n-Old\n+New" })])).toMatchObject({ level: "full" });
   });
 
+  it("a file under a test folder that the CI runs (a script, a binary, a runner setup or config, a helper) is not light: the light check reads only for a secret or a dangerous file type", () => {
+    for (const path of ["tests/run.sh", "tests/bin/helper", "tests/fixtures/payload.exe", "tests/globalSetup.js", "tests/conftest.py", "tests/jest.config.js", "tests/e2e/global-setup.ts", "tests/helpers/token.ts", "tests/ci/run.js"]) {
+      expect(classify([file(path)]), path).toMatchObject({ level: "normal", code: "ordinary_code" });
+    }
+    expect(classify([file("tests/unit/cart.test.ts"), file("tests/run.sh")])).toMatchObject({ level: "normal" });
+    expect(classify([file("tests/unit/cart.test.ts"), file("tests/fixtures/cart.json"), file("tests/unit/test_cart.py"), file("tests/unit/cart_test.go")])).toMatchObject({ level: "light" });
+  });
+
   it("unknown is never light: an unreadable, incomplete or empty change is the full review", () => {
     expect(securityTierOf({ paths: undefined, complete: false })).toMatchObject({ level: "full", code: "unreadable_change" });
     expect(classify([file("README.md")], false)).toMatchObject({ level: "full", code: "unreadable_change" });
