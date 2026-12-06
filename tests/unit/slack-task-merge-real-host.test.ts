@@ -104,8 +104,9 @@ async function world(approvedBy: "approver" | "creator") {
     if (answer.mode !== "describe") throw new Error("expected a description");
     return answer.description;
   };
-  const perform = async (who: Who, confirmDigest?: string, requestKey: string = randomUUID()): Promise<ActionResult> => {
-    const binding = (await offer(who))!.binding;
+  const perform = async (who: Who, confirmDigest?: string, requestKey: string = randomUUID(), shown?: unknown): Promise<ActionResult> => {
+    // `shown`: the binding the card carried when it was posted (a chat's retry of a click sends the card it was clicked on, not a fresh one).
+    const binding = shown ?? (await offer(who))!.binding;
     const answer = await routes.taskAction(caller(PERSON[who]), { mode: "perform", actionId: "task.merge", taskId: TASK_ID, binding, confirmDigest, requestKey, conversation: CONVERSATION, actor: actorOf(who) });
     if (answer.mode !== "perform") throw new Error("expected a result");
     return answer.result;
@@ -156,7 +157,8 @@ describe("the merge pressed from Slack, on the real hosted merge with the defaul
     expect(await w.snapshot()).toBe(before);
     // The press with the confirm's digest merges, once.
     const key = randomUUID();
-    expect(await w.perform("creator", described.confirmDigest, key)).toMatchObject({ status: "done" });
+    const card = (await w.offer("creator"))!.binding;
+    expect(await w.perform("creator", described.confirmDigest, key, card)).toMatchObject({ status: "done" });
     expect(w.merges).toHaveBeenCalledTimes(1);
     // The press is audited BEFORE GitHub is asked; the result is audited after, both through the Slack surface.
     expect(w.order.indexOf(`audit:${MERGE_PRESSED_AUDIT}`)).toBeGreaterThanOrEqual(0);
@@ -169,6 +171,14 @@ describe("the merge pressed from Slack, on the real hosted merge with the defaul
     // G1205-249: the press recorded the merge itself, so the card no longer offers Merge and the same click again has nothing to press: never a second merge (the route's own stored answer for a repeated request key is checked in hosted-merge-routes.test.ts).
     expect(await w.offer("creator")).toBeUndefined();
     expect(w.merges).toHaveBeenCalledTimes(1);
+    // The same click replayed through Slack (same request key, the card it was clicked on): refused as a no-op (the merge closed the task), never a second merge, a second press audit or any write.
+    const afterMerge = await w.snapshot();
+    const audited = w.h.audit.length;
+    expect(refusedResult(await w.perform("creator", described.confirmDigest, key, card))).toMatchObject({ writes: "none" });
+    expect(w.merges).toHaveBeenCalledTimes(1);
+    expect(w.h.audit.filter((event) => event.action === MERGE_PRESSED_AUDIT)).toHaveLength(1);
+    expect(w.h.audit).toHaveLength(audited);
+    expect(await w.snapshot()).toBe(afterMerge);
   });
 
   it("(b) the presser's own approval alone: refused with the plain words, nothing is merged, nothing is written, no press is audited", async () => {
