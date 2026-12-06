@@ -1,6 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { couldNotRunReason } from "./couldnt-run.js";
+import { couldNotRunReason, missingProgramIn } from "./couldnt-run.js";
 import { AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
@@ -76,15 +76,25 @@ export interface RecordedCheckResult {
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
 
-/** Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. */
+/**
+ * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Three rules keep a failure of the change from being read as "could not run":
+ *   - a check that PASSED on the unchanged code (class `regression`) ran there, so what stops it now is the change (it deleted a script, a dependency, a config), whatever its output says;
+ *   - a check whose before could not be measured is cleared for a command that could not run only when a plain program name (never a path inside the repository, which the change may have removed) is what was not found;
+ *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`).
+ */
 function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean } {
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
-  const programNotFound = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
-  const neverStarted = !programNotFound && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
-  const stoppedShort = programNotFound || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
-  // A check that names a secret it was not given could not run either: its failure says nothing about the change. A program the shell could not find is the same (exit 127 above, or the words).
-  const reason = neverStarted ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: stoppedShort });
-  return { programNotFound, neverStarted, reason, broken: stoppedShort || reason !== undefined };
+  const spawnMissing = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
+  const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
+  // The same command ran on the unchanged code: this failure is the change's own.
+  if (entry.class === "regression") return { programNotFound: false, neverStarted, reason: undefined, broken: neverStarted };
+  const stoppedShort = spawnMissing || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
+  const tool = spawnMissing ? check.command.executable : missingProgramIn(entry.output);
+  // A check that names a secret it was not given could not run either: its failure says nothing about the change.
+  const secret = neverStarted ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
+  const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
+  const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : undefined);
+  return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined };
 }
 
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */

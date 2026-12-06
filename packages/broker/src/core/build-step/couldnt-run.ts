@@ -7,6 +7,8 @@ import { missingSecretsIn } from "../task-view/blocked-why.js";
 const PROGRAM = /^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+/-]{0,59}$/u;
 const NOT_FOUND = /(?:^|\n)(?:[^\n:]{0,40}: )?(?:line \d+: )?([A-Za-z0-9_.@+/-]{1,60}): (?:command )?not found\b/u;
 const SPAWN_MISSING = /^spawn (\S{1,60}) ENOENT$/u;
+/** A secret named in output counts only when it reads as an environment variable (capitals with an underscore): a bare uppercase word, or a token that is a value, never does. */
+const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u;
 const SECRET_NAME = "([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)";
 const ENV_MISSING = [
   new RegExp(`\\b(?:environment variable|env var|secret)\\s+\`?${SECRET_NAME}\`?\\s+(?:is\\s+|are\\s+)?(?:missing|not set|not defined|required|undefined)`, "u"),
@@ -15,7 +17,7 @@ const ENV_MISSING = [
 
 /** The secret names an output says are missing, most trusted words first (a "project secret" sentence, then an environment variable named as missing). At most four. */
 export function missingSecretNamesIn(output: string): string[] {
-  const names = new Set(missingSecretsIn(output));
+  const names = new Set(missingSecretsIn(output).filter((name) => ENV_NAME.test(name)));
   for (const pattern of ENV_MISSING) {
     const found = pattern.exec(output)?.[1];
     if (found !== undefined) names.add(found);

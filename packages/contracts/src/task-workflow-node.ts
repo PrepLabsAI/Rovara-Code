@@ -2430,7 +2430,7 @@ export function workflowSendBackOffered(workflow: {
     // Review only: there is no check to retry, so coding again is the way on, except from rewritten history.
     if (workflowIsReviewOnly(workflow.checkPolicy)) return rovaraWords(workflow.blockReason) !== WORKFLOW_HISTORY_REWRITTEN_MESSAGE;
     const failedOrdinaryCheck = current !== undefined && workflow.verification?.candidateDigest === current
-      && workflow.verification.results?.some((result) => result.status === "FAILED" && !workflowCheckResultCleared(result)) === true;
+      && workflow.verification.results?.some((result) => result.status === "FAILED" && !workflowCheckResultBroken(result) && result.alreadyFailing !== true) === true;
     const failure = workflow.e2e?.failedRound;
     const failedCurrentE2ERound = workflow.e2e?.required === true && current !== undefined && failure?.status === "FAILED"
       && failure.candidateDigest === current && failure.roundId === workflow.e2e.currentRoundId
@@ -2761,7 +2761,7 @@ export function sendBackProblems(workflow: WorkflowSnapshot, describeApplication
   // SR-1: the second review's blocking findings the owner has not accepted, as code review problems marked as the second review's.
   const secondFindings = openSecondReviewFindings(workflow).map((finding) => { const problem = workflowFindingProblem("CRITIC", finding); return { ...problem, text: `second review: ${problem.text}` }; });
   const checks = [...(workflow.checkPolicy?.required ?? []), ...(workflow.checkPolicy?.proposed ?? []), ...(workflow.checkPolicy?.optional ?? [])];
-  const failed = workflow.verification?.candidateDigest !== current ? [] : workflow.verification.results.filter((result) => result.status === "FAILED" && !workflowCheckResultCleared(result))
+  const failed = workflow.verification?.candidateDigest !== current ? [] : workflow.verification.results.filter((result) => result.status === "FAILED" && !workflowCheckResultBroken(result) && result.alreadyFailing !== true)
     .map((result) => ({ source: "check" as const, text: `${checks.find((check) => check.id === result.checkId)?.label ?? result.checkId} failed` }));
   const failure = workflow.e2e?.failedRound;
   const failedE2E = workflow.e2e?.required === true && failure?.status === "FAILED" && failure.candidateDigest === current

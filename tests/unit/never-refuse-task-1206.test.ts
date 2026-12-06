@@ -2,7 +2,7 @@
 // effort; a check that could not run (a program or a secret that is missing) and a check that already failed on the unchanged code do not stop it, and each says so; a check the change itself broke still does.
 import { describe, expect, it } from "vitest";
 import {
-  PREPARE_BEST_EFFORT_FEATURE, WORKER_INVOCATION_FEATURES, formatCommandLine, createCandidateManifest, createWorkflowSnapshot, projectMetaKey, recordWorkflowVerification, workflowCheckResultCleared, type CheckEntry, type WorkflowSnapshot,
+  PREPARE_BEST_EFFORT_FEATURE, WORKER_INVOCATION_FEATURES, formatCommandLine, createCandidateManifest, createWorkflowSnapshot, projectMetaKey, recordWorkflowVerification, sendBackProblems, workflowCheckResultCleared, workflowSendBackOffered, type CheckEntry, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
@@ -172,5 +172,44 @@ describe("what each surface says", () => {
     const text = JSON.stringify(prVerdictOf(input).items);
     expect(text).toContain("Tests: couldn't run: pnpm isn't installed");
     expect(text).toContain("already failing before this change");
+  });
+});
+
+describe("a failure of the change is never cleared as could-not-run or already-failing", () => {
+  it("a command that failed with 127 or a missing-secret line, but PASSED on the unchanged code, is the change's own failure (it deleted the script, or broke the config)", () => {
+    for (const output of ["bash: scripts/test.sh: command not found", "bash: line 1: vitest: command not found", "Error: API_KEY is not set"]) {
+      const [result] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", exitCode: output.includes("API_KEY") ? 1 : 127, output })]);
+      expect(result).toEqual({ checkId: "unit", status: "FAILED" });
+      expect(workflowCheckResultCleared(result!)).toBe(false);
+    }
+    const [spawned] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", exitCode: null, output: "spawn bash ENOENT" })]);
+    expect(workflowCheckResultCleared(spawned!)).toBe(false);
+  });
+
+  it("with no measured before, a script path inside the repository that is not found (the change may have removed it) stays a failure; a plain tool name is cleared", () => {
+    const [path] = verificationResultsOf(selected, [entry({ exitCode: 127, output: "bash: ./scripts/test.sh: not found" })]);
+    expect(workflowCheckResultCleared(path!)).toBe(false);
+    const [generic] = verificationResultsOf(selected, [entry({ exitCode: 127, output: "" })]);
+    expect(workflowCheckResultCleared(generic!)).toBe(false);
+    const [tool] = verificationResultsOf(selected, [entry({ exitCode: 127, output: "bash: line 1: pnpm: command not found" })]);
+    expect(workflowCheckResultCleared(tool!)).toBe(true);
+  });
+
+  it("with the before measured as failing too, a command that could not run is the environment's and is cleared", () => {
+    const [result] = verificationResultsOf(selected, [entry({ before: "failed", class: "already_failing", exitCode: 127, output: "bash: ./scripts/test.sh: not found" })]);
+    expect(workflowCheckResultCleared(result!)).toBe(true);
+  });
+
+  it("only a name that reads as an environment variable counts as a missing secret", () => {
+    expect(couldNotRunReason({ exitCode: 1, couldNotRun: false, output: "Project secret ABC is missing" })).toBeUndefined();
+    expect(couldNotRunReason({ exitCode: 1, couldNotRun: false, output: "Project secret STRIPE_TEST_KEY is missing" })).toBe("needs secret STRIPE_TEST_KEY");
+  });
+
+  it("an already-failing result is not offered as a fault to send back, and does not make the auto-fix code-fault; a never-started check keeps its old reading", () => {
+    const { workflow, candidate } = verifying();
+    const withResult = (result: Record<string, unknown>) => ({ ...workflow, stage: "VERIFY" as const, state: "BLOCKED" as const, candidate, verification: { candidateDigest: candidate.digest, producer: "w", environmentId: "e", recordedAt: "2026-12-06T12:01:00.000Z", results: [result] } }) as unknown as WorkflowSnapshot;
+    expect(workflowSendBackOffered(withResult({ checkId: "unit", status: "FAILED", neverStarted: true, broken: true }))).toBe(false);
+    expect(sendBackProblems(withResult({ checkId: "unit", status: "FAILED", alreadyFailing: true }), () => "").length).toBe(0);
+    expect(sendBackProblems(withResult({ checkId: "unit", status: "FAILED" }), () => "").length).toBe(1);
   });
 });

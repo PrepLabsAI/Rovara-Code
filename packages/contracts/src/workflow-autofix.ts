@@ -195,6 +195,9 @@ function fixedCodeFault(reason: string | undefined): AutoFixCode | undefined {
   return reason === WORKFLOW_BLOCK_REASONS.unplannedTestChanges ? "unplanned-test-change" : undefined;
 }
 
+/** A result the task goes on from because the unchanged code failed it the same way: not a fault to fix (a command that could not run is still the person's, as it was). */
+const failedBeforeToo = (result: { status: string; alreadyFailing?: boolean | undefined; neverStarted?: boolean | undefined }): boolean => result.status === "FAILED" && result.alreadyFailing === true && result.neverStarted !== true;
+
 function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[] {
   const signals: Signal[] = [];
   const reason = workflow.blockReason;
@@ -224,7 +227,7 @@ function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[
   // Check results of the current code only; the trusted E2E aggregate has its own signals above.
   if (current !== undefined && workflow.verification?.candidateDigest === current) {
     for (const result of workflow.verification.results) {
-      if (result.status === "PASS" || result.checkId === E2E_PROJECT_CHECK_ID) continue;
+      if (result.status === "PASS" || result.checkId === E2E_PROJECT_CHECK_ID || failedBeforeToo(result)) continue;
       if (result.neverStarted === true) signals.push(transient("check-not-started"));
       else if (workflowCheckResultBroken(result)) signals.push(person("check-broken"));
       else if (result.status === "FAILED") signals.push(failedCheckSignal(result.checkId, facts));

@@ -53,7 +53,7 @@ import { taskStageMemory } from "./pi-memory.js";
 import { assistantOutcome, eventType, failedTurn, type AssistantOutcome } from "./session-events.js";
 import { pinnedSkills, withStepTimeout, type AgentSkillFile } from "./agent-step.js";
 import { loadedKnowledgePayload } from "./knowledge/manifest.js";
-import { KNOWLEDGE_PROPOSALS_FIELD, LEARNED_LOAD_REPORT_FIELD, type CheckOutcome, type NightlyResultCallbackBody, type SecondReviewContext, type SecondReviewResult } from "@agentx/contracts";
+import { KNOWLEDGE_PROPOSALS_FIELD, LEARNED_LOAD_REPORT_FIELD, type NightlyResultCallbackBody, type SecondReviewContext, type SecondReviewResult } from "@agentx/contracts";
 import { prepareLearnedContext, withLearnedBlock } from "./learned-run.js";
 import { KNOWLEDGE_USE_REPORT_FIELD, createKnowledgeStep } from "./knowledge-run.js";
 import { createKnowledgePropose } from "./knowledge-propose-tool.js";
@@ -75,7 +75,7 @@ import { WorkerOperationCancelledError, type WorkerCancellationController } from
 import { ownerRedirectPrompt, reapprovalStop, steerStreaming } from "./steer-invocation.js";
 import type { FeedbackApprovalAuthorizer, FeedbackBundleReader } from "./callback-client.js";
 import { readCheckHistory, restoreCheckHistory } from "./verification/check-history.js";
-import { measureProjectBefore } from "./verification/project-before.js";
+import { measureProjectBefore, type MeasuredBefore } from "./verification/project-before.js";
 import { candidateUnchangedSinceBase, commitCandidateWorktree, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
 import { exportCandidateBuildSourceInScratch, type CandidateBuildSourceExport } from "./e2e-build-source-export.js";
 import { exportBaselineSource, type BaselineSourceExport } from "./baseline-source-export.js";
@@ -1810,11 +1810,11 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell })))));
     const roundBudgetMs = dependencies.checkBudgetMs?.() ?? testEnv?.budgetMs ?? CHECK_ROUND_BUDGET_MS;
     const roundStarted = Date.now();
-    const measuredBefore = new Map<string, CheckOutcome>();
+    const measuredBefore = new Map<string, MeasuredBefore>();
     const ran = await runChecks(plan, runners, { budgetMs: roundBudgetMs, signal: stop.signal });
     // A failing project check with no before is rerun once on the unchanged code, so it reads "already failing" or a regression and never a failure of unknown cause (verification/project-before.ts).
     const original = defaultOriginalCode(manifest, canonicalRoot, beforeOriginalRuns(runners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); })).originalCode;
-    const round = { ...ran, entries: await measureProjectBefore({ plan, entries: ran.entries, measured: measuredBefore, originalCode: original, runners, budgetMs: Math.max(0, roundBudgetMs - (Date.now() - roundStarted)), signal: stop.signal, onDiagnostic: (message) => { void events.append("progress", { message }).catch(() => undefined); } }) };
+    const round = { ...ran, entries: await measureProjectBefore({ plan, entries: ran.entries, measured: measuredBefore, originalCode: original, runners, budgetMs: Math.max(0, roundBudgetMs - (Date.now() - roundStarted)), signal: stop.signal, rootPath: canonicalRoot, roundStartedAtMs: roundStarted, onDiagnostic: (message) => { void events.append("progress", { message }).catch(() => undefined); } }) };
     // TE-C6: with the plan's `flakyRerun` and the evidence asked for, the failing tests of a test check that passed before are rerun once (inside what is left of the round's budget) so the evidence can name the ones that passed. The
     // checks' entries are not changed. The rerun puts the checks' report files back, so the evidence below reads the round's own reports.
     const flaky = invocation.payload.testEnvironment?.flakyRerun === true && !round.stopped && !stop.signal.aborted

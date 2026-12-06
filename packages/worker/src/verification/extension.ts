@@ -21,7 +21,7 @@ import type { AutoMutationHook } from "./auto-mutation-hook.js";
 import { mutationTurn, type MutationRound } from "./mutation-turn.js";
 import { isFullyFlaky, rerunFlaky, type FlakyCheckSpec, type FlakyRerunResult } from "./flaky-rerun.js";
 import { isWorkspaceUnsafe, type OriginalCode } from "./original-code.js";
-import { measureProjectBefore, withMeasuredProjectBefore } from "./project-before.js";
+import { measureProjectBefore, withMeasuredProjectBefore, type MeasuredBefore } from "./project-before.js";
 import type { RecordedCommand } from "./recorder.js";
 import type { CommandRecorder } from "./recorder.js";
 
@@ -166,7 +166,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
       // D-16: before results measured on the original code, kept for the extra try's round.
       const measuredBefore = new Map<string, CheckOutcome>();
       // The same for the project's own failing checks that have no before (project-before.ts), keyed by the command.
-      const measuredProjectBefore = new Map<string, CheckOutcome>();
+      const measuredProjectBefore = new Map<string, MeasuredBefore>();
 
       pi.on("tool_call", async (event, context) => { await recorder.observeCall(event, context.signal); });
       pi.on("tool_result", (event) => { recorder.observe(event); });
@@ -204,7 +204,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
           }
           const planned = withMeasuredProjectBefore(measuredBefore.size === 0 ? plan : { ...plan, measuredBefore }, measuredProjectBefore);
           const ran = await runChecks(planned, options.runners, { budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal });
-          const round = { ...ran, entries: await measureProjectBefore({ plan: planned, entries: ran.entries, measured: measuredProjectBefore, originalCode: options.originalCode, runners: options.runners, budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal, onDiagnostic: options.onDiagnostic }) };
+          const round = { ...ran, entries: await measureProjectBefore({ plan: planned, entries: ran.entries, measured: measuredProjectBefore, originalCode: options.originalCode, runners: options.runners, budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal, rootPath: options.flakyRerun?.rootPath, roundStartedAtMs: started, onDiagnostic: options.onDiagnostic }) };
           const flaky = await flakyOfRound(options, { plan, round, extraTry, started, budgetMs });
           if (await candidateMoved(options, candidateBefore)) return report(unverified("error", claim, { source: plan.source, checks: round.entries }));
           if (round.stopped || options.signal.aborted) {
