@@ -219,6 +219,8 @@ export const GROWTH_WORDS = {
   noReviewer: (level: string): string => `This change grew to ${level}, and this install has no reviewer wired for the ${level} reviews, so it can't merge through Rovara.`,
   /** The gateway cannot serve the checking model's reviews (its refusal is not the spending limit). */
   unsupported: (level: string): string => `This change grew to ${level}, and the AI source cannot run the ${level} reviews with the checking model chosen, so it can't merge yet.`,
+  /** The reviewer was asked as many times as it will be for this version (or for this task): a count, not a spending limit, so waiting or raising the limit does not help; a new version is reviewed again. */
+  callLimit: (level: string): string => `This change grew to ${level}, and Rovara has already asked the reviewer as many times as it will for this version, so it did not run the ${level} reviews again. It can't merge yet.`,
   nextRunning: "Rovara tells you when the reviews are done.",
   /** Found problems, or could not run on this version: a new version gets new reviews. */
   nextNeedsYou: "Send the change back to coding, or close the task.",

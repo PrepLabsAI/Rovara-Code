@@ -238,6 +238,7 @@ export const CODE_AUDIT_ACTIONS = [
   "task.merge_result",
   "task.merge_update_pressed",
   "task.planning_more_allowed",
+  "task.limit_lifted",
   "task.pull_request",
   "task.questions_answered",
   "task.queue_cancelled",

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { GROWTH_WORDS, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 import { tierReviewTask } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { standingFactsOf } from "../../packages/broker/src/core/task-view/index.js";
@@ -417,6 +418,22 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
     w.proof.assertAllCore();
   }, 400_000);
+
+  it("REPLAY (beta 0fc670d2: 813 background reviewer calls in three days): a review record that can never be written is paid for on every pass; the calls are counted before they are made, so the loop stops at the task's cap and the person is told", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    // The write of the review's result (the head's `review level=...` entry in the task's flow record) is refused for good, as a record that keeps failing to write was on the beta.
+    w.refuseWrites((request) => request.includes("review level=standard"));
+    const { taskId } = await build(w, FILES(4));
+    for (let pass = 0; pass < 40; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.length, "the replayed loop is bounded by the per-head cap, not by the passes").toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX);
+    expect(reviewer.calls.length, "and it did run").toBeGreaterThan(0);
+    const stopped = w.coreLogs.filter((line) => line["event"] === "tier_review.call_limit" && line["taskId"] === taskId);
+    expect(stopped.length, "the stop is logged with its reason").toBeGreaterThan(0);
+    expect(stopped[0], "naming the cap").toMatchObject({ limit: "head", max: REVIEWER_CALLS_PER_HEAD_MAX });
+    w.proof.assertAllCore();
+  }, 600_000);
 
   it("BETA 2026-12-01: a description update that failed on the pass's request allowance is asked again by a later pass (it used to be logged once and never retried)", async () => {
     world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });

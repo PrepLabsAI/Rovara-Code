@@ -68,8 +68,10 @@ function rank(finding: WorkflowReviewFinding, role: string | undefined): number 
 }
 
 /** What a finding the previous round raised and this round did not find fixed reads as in this round's report: a blocking finding of its own. */
+export const NOT_FIXED_LEAD = "Not fixed from the last review round: ";
+
 function notFixedFinding(earlier: WorkflowEarlierFinding, evidence: string): WorkflowReviewFinding {
-  const lead = "Not fixed from the last review round: ";
+  const lead = NOT_FIXED_LEAD;
   const where = safeFindingFile(earlier.file ?? "");
   return {
     text: redactText(`${lead}${earlier.text}${evidence === EARLIER_NO_ANSWER ? "" : ` (${evidence})`}`).slice(0, REVIEW_FINDING_TEXT_MAX),
