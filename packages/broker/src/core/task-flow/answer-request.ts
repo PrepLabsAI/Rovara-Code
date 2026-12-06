@@ -176,7 +176,7 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
     // The same answer committed first (a race of two): answer it. An owner who is no longer one reads a missing task, as a fresh check would; otherwise the task moved on.
     if (await repeat()) return { task: await now(), repeated: true };
     const again = await answerStandingOf(deps, caller, await readTask(deps, taskId));
-    if (again?.authority !== "owner") throw taskNotFound();
+    if (again === undefined || again.authority === "reader") throw taskNotFound();
     throw agentXError("CONFIG_INVALID", ANSWERS_TASK_CHANGED);
   }
   if (move.row !== undefined) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: move.row });

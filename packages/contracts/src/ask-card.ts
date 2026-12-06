@@ -51,7 +51,10 @@ export type AskSurface = TaskLogSurface;
  * The policy of an ask: what it is about, how risky it is, who may answer and what happens if nobody does. Code works it out from the facts it has (for a design question: the review's reasons), never from a model's words,
  * and a flow that stores a question keeps only what it cannot work out again. A policy without `who` is the task owner's; without `risk` it is low; without `defaultAfter` it waits for a person.
  */
-export const AskPolicySchema = z.object({ kind: z.enum(ASK_KINDS), risk: AskRiskSchema, who: AskWhoSchema, defaultAfter: AskDefaultSchema.optional() }).strict();
+export const AskPolicySchema = z.object({ kind: z.enum(ASK_KINDS), risk: AskRiskSchema, who: AskWhoSchema, defaultAfter: AskDefaultSchema.optional() }).strict().superRefine((policy, context) => {
+  // A policy that would let Rovara pick for the person is refused when it is read, not only when a flow remembers to ask `askPolicyProblems` (the option's membership is the card's to check, so it is passed as given here).
+  askPolicyProblems(policy, policy.defaultAfter === undefined ? [] : [policy.defaultAfter.optionId]).forEach((message) => context.addIssue({ code: "custom", path: ["defaultAfter"], message }));
+});
 export type AskPolicy = z.infer<typeof AskPolicySchema>;
 
 /** The problems of an ask card's options, in plain words (empty: well formed). */

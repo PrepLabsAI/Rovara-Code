@@ -129,6 +129,9 @@ describe("questions, retry and resume", () => {
     expect(await mayAnswerQuestions(withAdmin, caller("admin"), highRisk)).toBe(true);
     expect(await mayAnswerQuestions(withAdmin, caller("admin"), asked)).toBe(false);
     expect(await mayAnswerQuestions(withAdmin, caller("nobody"), highRisk)).toBe(false);
+    // The same rule at the answer route: an administrator who may not answer this (low-risk) Ask is told what a missing task tells them, and nothing changes.
+    await expect(answerTaskOnRequest(withAdmin, caller("admin"), w.taskId, body([{ questionId: "q1", optionId: "a" }]))).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    expect((await workflowOf(w)).revision).toBe(asking.revision);
 
     const requestId = newRequestId();
     const answerBody = () => ({ requestId, round: 1, answers: [{ questionId: "q1", optionId: "a", text: "Three, then stop" }] });

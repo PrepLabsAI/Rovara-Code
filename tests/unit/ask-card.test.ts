@@ -1,7 +1,7 @@
 // The Ask card contract (`packages/contracts/src/ask-card.ts`, `ask-open.ts`): one question shape, one rule for who may answer, one default rule, one audit fact, and the one answer to "what is this task waiting on".
 import { describe, expect, it } from "vitest";
 import {
-  ASK_NO_DEFAULT_KINDS, ASK_RISKS, ASK_SURFACES, DECISION_RISKS, DesignQuestionSchema, TASK_LOG_SURFACES, askAuditFact, askCardProblems, askMayAnswer, askPolicyProblems, askWhoOfRisk, designAskPolicy, openAskOf,
+  ASK_NO_DEFAULT_KINDS, ASK_RISKS, AskPolicySchema, ASK_SURFACES, DECISION_RISKS, DesignQuestionSchema, TASK_LOG_SURFACES, askAuditFact, askCardProblems, askMayAnswer, askPolicyProblems, askWhoOfRisk, designAskPolicy, openAskOf,
   type DesignQuestion, type WorkflowDesignReview,
 } from "@agentx/contracts";
 
@@ -41,6 +41,11 @@ describe("an Ask card's rules", () => {
     expect(askPolicyProblems({ ...ok, risk: "medium" }, ["a"])).toEqual(["only a low-risk ask may have a default"]);
     for (const kind of ASK_NO_DEFAULT_KINDS) expect(askPolicyProblems({ ...ok, kind }, ["a"]), kind).toEqual(["a merge, a risk, money or a deletion never has a default"]);
     expect([...ASK_NO_DEFAULT_KINDS].sort()).toEqual(["delete", "merge", "risk", "spend"]);
+    // The policy as read refuses what the problems list names: a stored or built policy cannot carry a default for a risk.
+    expect(AskPolicySchema.safeParse({ kind: "choice", risk: "low", who: "task_owner", defaultAfter: { optionId: "a", afterHours: 4 } }).success).toBe(true);
+    expect(AskPolicySchema.safeParse({ kind: "choice", risk: "high", who: "task_owner", defaultAfter: { optionId: "a", afterHours: 4 } }).success).toBe(false);
+    expect(AskPolicySchema.safeParse({ kind: "risk", risk: "low", who: "task_owner", defaultAfter: { optionId: "a", afterHours: 4 } }).success).toBe(false);
+    expect(AskPolicySchema.safeParse({ kind: "choice", risk: "low", who: "task_owner", defaultAfter: { optionId: "a", afterHours: 3 } }).success).toBe(false);
   });
 
   it("lets the task's owner answer any Ask, and a project administrator only where the rule says so", () => {
