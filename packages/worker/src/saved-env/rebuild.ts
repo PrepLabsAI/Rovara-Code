@@ -62,8 +62,8 @@ export interface SavedEnvRebuildDependencies {
   rootPath: string;
   controlPlaneUrl: string;
   invocation: Extract<WorkerInvocation, { kind: "prepare" }>;
-  /** The preparation's manifest: the commits the worker's own clone is at. */
-  manifest: Pick<PreparationManifest, "repositories">;
+  /** The preparation's manifest: the commits the worker's own clone is at, and whether the private package install was skipped for it (`registryCheck`). */
+  manifest: Pick<PreparationManifest, "repositories" | "registryCheck">;
   docker: DockerCli;
   /** The worker's live lease and sandbox registry: every OTHER operation active on this machine, as `{ id, rootPath }`. */
   otherOperations(): Promise<ReadonlyArray<{ id: string; rootPath: string }>>;
@@ -109,6 +109,15 @@ export function forbiddenValuesOf(deps: Pick<SavedEnvRebuildDependencies, "invoc
   return [...values];
 }
 
+/**
+ * What stops a build before it starts, in order: the clone is not at the job's commits; or the workspace was set up with no private package install (its registry-token check stopped it), which is never the project's
+ * image: it would be saved with no private packages, for good, and nothing would say so.
+ */
+function refusedBeforeBuild(sameCommits: boolean, installSkipped: boolean, failure: (reason: "not_default_branch" | "unsafe_tree", step: string) => SavedEnvBuildResult): SavedEnvBuildResult | undefined {
+  if (!sameCommits) return failure("not_default_branch", "commits");
+  return installSkipped ? failure("unsafe_tree", "registry_check") : undefined;
+}
+
 /** Runs the job: builds the image, posts the result to the broker, and returns it. Throws only when there is nothing to post a result with (no lease token). */
 export async function runSavedEnvRebuild(deps: SavedEnvRebuildDependencies): Promise<SavedEnvBuildResult> {
   const job = deps.invocation.payload.savedEnvBuild;
@@ -143,8 +152,9 @@ export async function runSavedEnvRebuild(deps: SavedEnvRebuildDependencies): Pro
     const sameCommits = prepared.size === commits.size && [...commits].every(([name, commit]) => prepared.get(name) === commit);
     // The key holds the base image's digest; the image THIS worker runs the project's commands in (AGENTX_SANDBOX_IMAGE, the worker image) must be that one. A worker left on another image (after a rollback, say) builds nothing.
     const ownImage = imageDigestOfReference(environment["AGENTX_SANDBOX_IMAGE"]);
-    if (!sameCommits) {
-      result = failure("not_default_branch", "commits");
+    const refused = refusedBeforeBuild(sameCommits, deps.manifest.registryCheck !== undefined, failure);
+    if (refused !== undefined) {
+      result = refused;
     } else if (ownImage === undefined) {
       result = failure("unsafe_tree", "base_image");
     } else if (ownImage !== job.baseImageDigest) {

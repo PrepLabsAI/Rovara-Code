@@ -5,7 +5,7 @@ import { link, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RegistryTokenLeakError, type SCAN_LIMITS, isPackageStoreContent, nextArea, workspaceHoldsToken } from "../../packages/worker/src/registry-guard.js";
+import { RegistryTokenLeakError, type SCAN_LIMITS, historyChangedError, isPackageStoreContent, nextArea, tokenFoundError, workspaceHoldsToken } from "../../packages/worker/src/registry-guard.js";
 
 const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
 const roots: string[] = [];
@@ -215,7 +215,7 @@ describe("a scan that cannot finish still fails closed, and says which area", ()
     await fill(root, "repo/dist", 5, 30_000);
     const { run, logged } = scanner({ bytes: 100_000 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
   });
 
   // MUTANT F2: the file count limit is not applied.
@@ -224,7 +224,33 @@ describe("a scan that cannot finish still fails closed, and says which area", ()
     await fill(root, "repo/src", 5, 10);
     const { run, logged } = scanner({ files: 3 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "files", area: "workspace" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "files", area: "workspace" }]);
+  });
+
+  // Owner, 2026-12-06: the stop carries what the check had covered, so the person's note and the activity record can say it (counts only: never a path).
+  it("the error carries the reason code, the area, what was covered and what the check covers in all, and the log says the same", async () => {
+    const root = await workspace();
+    await fill(root, "repo/src", 5, 10);
+    const { run, logged } = scanner({ files: 3 });
+    const error = await run(root).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RegistryTokenLeakError);
+    expect((error as RegistryTokenLeakError).skip).toEqual({ reason: "scan_files", area: "workspace", files: 4, bytes: 30, seconds: 0, limitFiles: 3, limitSeconds: 180 });
+    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "files", area: "workspace", files: 4, bytes: 30, seconds: 0, limitFiles: 3, limitSeconds: 180, packageAreas: "hot-only" }]);
+    expect(JSON.stringify(logged) + JSON.stringify((error as RegistryTokenLeakError).skip)).not.toContain("file-");
+  });
+
+  it("a scan that runs out of time says so (scan_time), with the files it had counted", async () => {
+    const root = await workspace();
+    await fill(root, "repo/src", 2, 10);
+    const { run } = scanner({ milliseconds: -1 });
+    const error = await run(root).then(() => undefined, (caught: unknown) => caught);
+    expect((error as RegistryTokenLeakError).skip).toMatchObject({ reason: "scan_time", area: "workspace", files: 0, limitSeconds: 0 });
+  });
+
+  it("a found token is a stop the preparation may go on after (its own code); a leak error made without a reason is not", () => {
+    expect(tokenFoundError().skip).toEqual({ reason: "token_found" });
+    expect(historyChangedError().skip).toEqual({ reason: "history_changed" });
+    expect(new RegistryTokenLeakError("Rovara could not remove the package registry config").skip).toBeUndefined();
   });
 
   // MUTANT F3: the hot files' total limit is not applied.
@@ -233,7 +259,7 @@ describe("a scan that cannot finish still fails closed, and says which area", ()
     for (let index = 0; index < 5; index += 1) await put(join(root, "repo/node_modules", `p${String(index)}`, "package.json"), Buffer.alloc(30_000, 97));
     const { run, logged } = scanner({ packageBytes: 100_000 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "packages" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "bytes", area: "packages" }]);
   });
 
   // MUTANT F4: the hot files' per-file limit is not applied.
@@ -242,7 +268,7 @@ describe("a scan that cannot finish still fails closed, and says which area", ()
     await put(join(root, "repo/node_modules/dep/package.json"), Buffer.alloc(50_000, 97));
     const { run, logged } = scanner({ packageFileBytes: 10_000 });
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "file_size", area: "packages" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "file_size", area: "packages" }]);
   });
 
   // MUTANT F5: hot files count against the workspace limits.
@@ -296,7 +322,7 @@ describe("the mode switch: full (the default), hot-only (registry tokens), secre
     await fill(big, "repo/node_modules/big", 5, 30_000);
     const { run, logged } = scanner({ bytes: 100_000 }, "full");
     await expect(run(big)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
     expect(await scanner({ bytes: 100_000 }, "hot-only").run(big)).toBe(false);
     expect(await scanner({ bytes: 100_000 }, "secrets").run(big)).toBe(false);
   });
@@ -360,7 +386,7 @@ describe("secrets mode: hot files plus node_modules/.cache, read fully", () => {
     await fill(root, "repo/.cache/x", 5, 30_000);
     const { run, logged } = scanner({ bytes: 100_000, cacheBytes: 1_000_000 }, "secrets");
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "bytes", area: "workspace" }]);
   });
 
   // MUTANT S5: the cache's total limit is not applied, or it uses the workspace budget.
@@ -369,7 +395,7 @@ describe("secrets mode: hot files plus node_modules/.cache, read fully", () => {
     await fill(root, "repo/node_modules/.cache/x", 5, 30_000);
     const { run, logged } = scanner({ cacheBytes: 100_000 }, "secrets");
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "bytes", area: "cache" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "bytes", area: "cache" }]);
     expect(await scanner({ files: 1, bytes: 1, packageBytes: 1 }, "secrets").run(root)).toBe(false);
   });
 
@@ -379,7 +405,7 @@ describe("secrets mode: hot files plus node_modules/.cache, read fully", () => {
     await put(join(root, "repo/node_modules/.cache/big"), Buffer.alloc(50_000, 97));
     const { run, logged } = scanner({ cacheFileBytes: 10_000 }, "secrets");
     await expect(run(root)).rejects.toBeInstanceOf(RegistryTokenLeakError);
-    expect(logged).toEqual([{ event: "registry.scan_unfinished", reason: "file_size", area: "cache" }]);
+    expect(logged).toMatchObject([{ event: "registry.scan_unfinished", reason: "file_size", area: "cache" }]);
   });
 
   // MUTANT S7: package-store content is entered in secrets mode, or the cache area is read only above the ctime line.

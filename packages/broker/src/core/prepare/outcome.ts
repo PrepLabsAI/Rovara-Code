@@ -1,7 +1,7 @@
 // W-PREP: what the task's own preparation said about the project's setup (`TaskRecord.setupOutcome`, kept from the prepare result by `handlePrepareEnded`), read where it is used: the pull request's "Test setup" section,
 // the one-line task notice, and the auto-fix signal `setupFailedInTask`. Pure: it reads the stored record only, so no read fails a description or a task view.
 import { environmentGapLines, type DetectedInstallRow, type EnvironmentPinRow } from "../environment/derive.js";
-import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupFailureViewOf, setupOutcomePullRequestLine, type AutoFixFacts, type SetupFailureView, type SetupOutcome } from "@agentx/contracts";
+import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_UNFINISHED_NOTICE, privateInstallSkipFields, privateInstallSkipNote, readSetupOutcomeOrUnfinished, setupFailedIn, setupFailureViewOf, setupOutcomePullRequestLine, type AutoFixFacts, type SetupFailureView, type SetupOutcome } from "@agentx/contracts";
 
 /** Anything that carries the task's stored outcome (a task record, a view of one). */
 type WithOutcome = { setupOutcome?: SetupOutcome | undefined; environmentPin?: readonly EnvironmentPinRow[] | undefined; detectedInstall?: readonly DetectedInstallRow[] | undefined };
@@ -30,8 +30,15 @@ export const setupFailureField = (task: WithOutcome): { setupFailure?: SetupFail
 /** The facts the auto-fix policy reads from the task's own preparation: a setup step that failed or ran out of time makes the failures of the checks that need it the environment's, not the agent's. */
 export const setupOutcomeFacts = (task: WithOutcome): Pick<AutoFixFacts, "setupFailedInTask"> => (setupFailedIn(storedOutcome(task)) ? { setupFailedInTask: true } : {});
 
-/** The one-line task notice ("Setup did not finish; work continues."), through the line the setup re-check already uses on the task view. Only a setup that did not finish says it. */
-export const setupOutcomeNotice = (task: WithOutcome): string | undefined => (setupFailedIn(storedOutcome(task)) ? SETUP_UNFINISHED_NOTICE : undefined);
+/**
+ * The task notice ("Setup couldn't finish; work continues."), through the line the setup re-check already uses on the task view. A setup that did not finish says it; a preparation that went on WITHOUT the private package install
+ * (its registry-token check stopped it, and the workspace was set up again) says why and what to do next, built from the fixed codes the worker sent (never its own words).
+ */
+export const setupOutcomeNotice = (task: WithOutcome): string | undefined => {
+  const outcome = storedOutcome(task);
+  const lines = [setupFailedIn(outcome) ? SETUP_UNFINISHED_NOTICE : undefined, outcome?.privateInstall === undefined ? undefined : privateInstallSkipNote(outcome.privateInstall)];
+  return lines.filter((line): line is string => line !== undefined).join(" ") || undefined;
+};
 
 /** The setup outcome a prepare result carries, read tolerantly (a field present but unreadable is the generic "did not finish": the worker said something went wrong), as a field to spread into the step outcome. */
 export const setupOfResult = (result: unknown): { setup?: SetupOutcome } => {
@@ -90,6 +97,8 @@ export function setupOutcomeLogOf(taskId: string, outcome: SetupOutcome): Record
   return {
     event: "prepare.setup_outcome", taskId, setup: outcome.setup,
     ...(failure === undefined ? {} : { stage: failure.stage, step: failure.step, reason: failure.reason, ...(failure.exitCode === undefined ? {} : { exitCode: failure.exitCode }) }),
+    // The private package install was skipped: why, in fixed codes and counts (files, bytes, seconds the token check had covered), never a path or a token.
+    ...(outcome.privateInstall === undefined ? {} : privateInstallSkipFields(outcome.privateInstall)),
     ...(missing === null ? {} : { missingCommand: missing[1] ?? missing[2] }),
     ...(notEnabled ? { packageManagerEnabled: false, ...(code === undefined ? {} : { packageManagerError: code }) } : {}),
   };
