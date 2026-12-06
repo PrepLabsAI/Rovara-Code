@@ -99,6 +99,8 @@ export interface CheckRunners {
 export interface CheckPlan {
   source: "project" | "agent_commands" | "none";
   readiness?: ProjectCommand[];
+  /** The readiness commands are the test commands Rovara detected (the task selected none and the builder ran none it can replay): a run of them counts only when its output shows tests ran (`showsTestsRan`). */
+  detected?: true;
   /** Per readiness command, its before (Ruling J): last known outcome, else passed at preparation, else unknown. */
   projectBefore?: CheckOutcome[];
   agentRuns?: RecordedCommand[];
@@ -147,7 +149,7 @@ export function planChecks(
   if (agentRuns.length > 0) return { source: "agent_commands", agentRuns };
   if (detected !== undefined && detected.length > 0) {
     const commands = detected.slice(0, MAX_CHECKS);
-    return { source: "project", readiness: commands, projectBefore: projectBefore(commands, history) };
+    return { source: "project", detected: true, readiness: commands, projectBefore: projectBefore(commands, history) };
   }
   return { source: "none" };
 }

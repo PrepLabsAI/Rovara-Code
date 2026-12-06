@@ -19,6 +19,7 @@ import { NEW_TESTS_STILL_UNPROVEN_LINE, newTestsFeedback, newTestsRecord, newTes
 import { ownBefore, runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
 import type { AutoMutationHook } from "./auto-mutation-hook.js";
 import { mutationTurn, type MutationRound } from "./mutation-turn.js";
+import { showsTestsRan } from "./tests-ran.js";
 import { isFullyFlaky, rerunFlaky, type FlakyCheckSpec, type FlakyRerunResult } from "./flaky-rerun.js";
 import { isWorkspaceUnsafe, type OriginalCode } from "./original-code.js";
 import { measureProjectBefore, withMeasuredProjectBefore, type MeasuredBefore } from "./project-before.js";
@@ -188,10 +189,8 @@ export function verificationExtension(options: VerificationOptions): InlineExten
         if (options.shouldRun !== undefined && !options.shouldRun()) return {};
         try {
           // Review Focus 3: a model error is no finish to check; Pi skips this hook on an abort, but not on every one.
-          if (event.outcome === "error") {
-            return report(unverified("error", claim));
-          }
-          if (event.outcome !== "completed" || options.signal.aborted) return report(unverified("stopped", claim));
+          const early = earlyStopOf(event.outcome, options.signal);
+          if (early !== undefined) return report(unverified(early, claim));
           await recorder.settled();
           await options.prepareCandidate?.();
           const candidateBefore = options.candidateIdentity === undefined ? undefined : await options.candidateIdentity();
@@ -210,6 +209,8 @@ export function verificationExtension(options: VerificationOptions): InlineExten
           if (round.stopped || options.signal.aborted) {
             return report(unverified("stopped", claim, { source: plan.source, checks: round.entries }));
           }
+          // Detected test commands stand in only when they show tests ran: a pass with no test (a "no tests found" exit 0, an empty output) is "no checks", as before, never a pass.
+          if (detectedRanNoTest(plan, round.entries)) return report(unverified("no_checks", claim));
           const entries = firstRound === undefined ? round.entries : withStandingRegressions(round.entries, firstRound.entries);
           const status = reportStatus(entries);
           const roundReport = (): CheckReport => ({
@@ -260,6 +261,17 @@ export function verificationExtension(options: VerificationOptions): InlineExten
       });
     },
   };
+}
+
+/** Why a finished turn is not checked: a model error, or a stop (a turn that did not complete, or a stopped run). Undefined: the turn is checked. */
+function earlyStopOf(outcome: string, signal: AbortSignal): "error" | "stopped" | undefined {
+  if (outcome === "error") return "error";
+  return outcome !== "completed" || signal.aborted ? "stopped" : undefined;
+}
+
+/** Detected test commands that all passed but whose output does not show a test ran: no check, as before the fallback, never a pass (`showsTestsRan`). */
+function detectedRanNoTest(plan: CheckPlan, entries: readonly CheckEntry[]): boolean {
+  return plan.detected === true && entries.every((entry) => entry.after === "passed") && !entries.every((entry) => showsTestsRan(entry.output));
 }
 
 /**

@@ -56,6 +56,15 @@ async function scannedChecksOf(deps: TaskFlowDeps, project: string, repository: 
   }
 }
 
+/** The scanned lines that read as commands, in a repository's folder, each with a plan check's timeout. A line that does not read as a command is not run. */
+function readCommands(lines: readonly string[], path: string): ProjectCommand[] {
+  const commands: ProjectCommand[] = [];
+  for (const text of lines) {
+    try { commands.push(ProjectCommandSchema.parse(parseCommandLine(text, path, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS))); } catch { /* a line that does not read as a command is not run */ }
+  }
+  return commands;
+}
+
 /** The commands for a task that wants them: at most three, each with a plan check's own timeout, in the project's repository order. Empty when no repository was scanned or none has a test line. Never throws. */
 export async function detectedChecksFor(deps: TaskFlowDeps, task: Pick<TaskRecord, "project" | "startingRevision" | "taskId">, workflow: WorkflowSnapshot): Promise<ProjectCommand[]> {
   if (!wantsDetectedChecks(workflow)) return [];
@@ -69,12 +78,7 @@ export async function detectedChecksFor(deps: TaskFlowDeps, task: Pick<TaskRecor
       const path = paths.get(repository.name);
       const checks = path === undefined ? undefined : await scannedChecksOf(deps, task.project, repository);
       if (path === undefined || checks === undefined) continue;
-      for (const text of scopedTestLines(checks, changed, path)) {
-        try {
-          const command = ProjectCommandSchema.parse(parseCommandLine(text, path, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS));
-          if (!commands.some((other) => JSON.stringify(other) === JSON.stringify(command))) commands.push(command);
-        } catch { /* a line that does not read as a command is not run */ }
-      }
+      for (const command of readCommands(scopedTestLines(checks, changed, path), path)) if (!commands.some((other) => JSON.stringify(other) === JSON.stringify(command))) commands.push(command);
     }
     return commands.slice(0, DETECTED_CHECKS_MAX);
   } catch {
