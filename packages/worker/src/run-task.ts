@@ -1812,16 +1812,25 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     const roundStarted = Date.now();
     const measuredBefore = new Map<string, MeasuredBefore>();
     const ran = await runChecks(plan, runners, { budgetMs: roundBudgetMs, signal: stop.signal });
+    // The candidate round's model-reply and fake facts are taken before the original code runs (the collectors' rule): the before reruns below are about the old code, under their own check ids, so their facts and progress
+    // lines are dropped, never counted as this change's.
+    const ranReplyFacts = replyCollector.take();
+    const ranFakeFacts = fakesCollector.take();
+    candidateFakeFactsTaken = true;
     // A failing project check with no before is rerun once on the unchanged code, so it reads "already failing" or a regression and never a failure of unknown cause (verification/project-before.ts).
     const original = defaultOriginalCode(manifest, canonicalRoot, beforeOriginalRuns(runners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); })).originalCode;
     const round = { ...ran, entries: await measureProjectBefore({ plan, entries: ran.entries, measured: measuredBefore, originalCode: original, runners, budgetMs: Math.max(0, roundBudgetMs - (Date.now() - roundStarted)), signal: stop.signal, rootPath: canonicalRoot, roundStartedAtMs: roundStarted, onDiagnostic: (message) => { void events.append("progress", { message }).catch(() => undefined); } }) };
+    replyCollector.take();
+    fakesCollector.take();
+    candidateFakeFactsTaken = false;
     // TE-C6: with the plan's `flakyRerun` and the evidence asked for, the failing tests of a test check that passed before are rerun once (inside what is left of the round's budget) so the evidence can name the ones that passed. The
     // checks' entries are not changed. The rerun puts the checks' report files back, so the evidence below reads the round's own reports.
     const flaky = invocation.payload.testEnvironment?.flakyRerun === true && !round.stopped && !stop.signal.aborted
       ? await rerunFlaky({ rootPath: canonicalRoot, commands: readiness, checks: invocation.payload.testEnvironment.checks, entries: round.entries, runners, roundStartedAtMs: roundStarted, budgetMs: Math.max(0, roundBudgetMs - (Date.now() - roundStarted)), signal: stop.signal })
       : undefined;
-    const candidateReplyFacts = replyCollector.take();
-    const candidateFakeFacts = fakesCollector.take();
+    // A flaky rerun's round replaces the replies (as before); with none, the candidate round's stand.
+    const candidateReplyFacts = replyCollector.take() ?? ranReplyFacts;
+    const candidateFakeFacts = mergeGeneralFakeFacts(ranFakeFacts, fakesCollector.take());
     candidateFakeFactsTaken = true;
     assertWorkspaceSafe();
     for (const message of repositoryChecks.notes()) await events.append("progress", { message });

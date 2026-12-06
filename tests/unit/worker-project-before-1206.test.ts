@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectCommand } from "@agentx/contracts";
 import { runChecks, planChecks, type CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { projectCheckKey, type CheckHistory } from "../../packages/worker/src/verification/check-history.js";
-import { measureProjectBefore, withMeasuredProjectBefore, type MeasuredBefore } from "../../packages/worker/src/verification/project-before.js";
+import { failureSignatureOf, measureProjectBefore, withMeasuredProjectBefore, type MeasuredBefore } from "../../packages/worker/src/verification/project-before.js";
 import type { OriginalCode } from "../../packages/worker/src/verification/original-code.js";
 
 const command = (name: string): ProjectCommand => ({ cwd: ".", executable: "node", args: [name], timeoutSeconds: 600 });
@@ -15,11 +15,11 @@ const COMMANDS = [command("unit.js"), command("lint.js")];
 const noHistory: CheckHistory = { lastOutcomes: {}, preparedKeys: [] };
 
 /** Runners whose answer depends on whether the original code is shown: `changed` maps a command's script to its exit code on the candidate, `original` on the original code. */
-function world(changed: Record<string, number>, original: Record<string, number>) {
+function world(changed: Record<string, number>, original: Record<string, number>, output: { changed?: Record<string, string>; original?: Record<string, string> } = {}) {
   let showingOriginal = false;
   const ran: Array<{ script: string; original: boolean }> = [];
   const runners: CheckRunners = {
-    runProjectCommand: async (entry) => { const script = entry.args[0]!; ran.push({ script, original: showingOriginal }); return { exitCode: (showingOriginal ? original : changed)[script] ?? 0, timedOut: false, stdout: "", stderr: "" }; },
+    runProjectCommand: async (entry) => { const script = entry.args[0]!; ran.push({ script, original: showingOriginal }); return { exitCode: (showingOriginal ? original : changed)[script] ?? 0, timedOut: false, stdout: (showingOriginal ? output.original : output.changed)?.[script] ?? "", stderr: "" }; },
     runAgentCommand: async () => ({ exitCode: 0, timedOut: false, output: "" }),
   };
   const budgets: number[] = [];
@@ -155,5 +155,29 @@ describe("failing both times is not always the same failure", () => {
     const dir = await temp();
     await reportWorld({ changed: { code: 1 }, original: { code: 1, failing: ["old"] } }, dir).run();
     await expect(readFile(join(dir, "junit.xml"), "utf8")).rejects.toThrow();
+  });
+});
+
+describe("with no test report, failed both times is compared by the output's failure lines, never by exit status alone", () => {
+  const BEFORE = "\u001b[31m FAIL \u001b[39m tests/a.test.ts > adds (12ms)\n ✓ tests/b.test.ts (3 tests) 40ms\n Tests  1 failed | 3 passed\n Duration 1.52s";
+  it("the same failing test, with other times and a new passing test file: already failing", async () => {
+    const after = " FAIL  tests/a.test.ts > adds (19ms)\n ✓ tests/b.test.ts (3 tests) 51ms\n ✓ tests/new.test.ts (2 tests) 8ms\n Tests  1 failed | 5 passed\n Duration 2.01s";
+    const w = await world({ "unit.js": 1 }, { "unit.js": 1 }, { changed: { "unit.js": after }, original: { "unit.js": BEFORE } }).round();
+    expect(w.entries[0]).toMatchObject({ before: "failed", class: "already_failing" });
+  });
+
+  it("failed before for one test and after for another: a regression (the change's to fix)", async () => {
+    const after = " FAIL  tests/a.test.ts > adds (12ms)\n FAIL  tests/b.test.ts > subtracts (2ms)\n Tests  2 failed | 2 passed";
+    const w = await world({ "unit.js": 1 }, { "unit.js": 1 }, { changed: { "unit.js": after }, original: { "unit.js": BEFORE } }).round();
+    expect(w.entries[0]).toMatchObject({ before: "failed", class: "regression" });
+  });
+
+  it("a missing secret the original code's run did not name is a regression (the change made it needed)", async () => {
+    const w = await world({ "unit.js": 1 }, { "unit.js": 1 }, { changed: { "unit.js": `${BEFORE}\nError: STRIPE_TEST_KEY is not set` }, original: { "unit.js": BEFORE } }).round();
+    expect(w.entries[0]).toMatchObject({ class: "regression" });
+  });
+
+  it("the signature keeps failure lines only, with every token that holds a digit blanked and paths kept", () => {
+    expect(failureSignatureOf("ok 1 - adds\nnot ok 2 - subtracts\nsrc/a.ts(12,5): error TS2322: Type\nDone in 3.2s")).toEqual(["not ok # - subtracts", "src/a.ts(#,#): error #: Type"]);
   });
 });

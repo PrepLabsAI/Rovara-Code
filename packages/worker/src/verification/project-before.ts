@@ -6,7 +6,11 @@
 // "Failed both times" is never read as "the same failure" when the two runs can be told apart:
 //   - a check that could not RUN on one side (exit 126 or 127, a program that would not start) and ran on the other is a different failure: the change broke it (it deleted a script) or fixed the environment;
 //   - when the check's own test report (the file its command line names) is readable on both sides, a test that fails after the change and did not fail before is a regression, whatever else failed before; a report that
-//     lists failing tests after the change and cannot be read before is the same (the old run died before it reported). Without a report there is no test to name, and the exit status is all there is.
+//     lists failing tests after the change and cannot be read before is the same (the old run died before it reported);
+//   - without a report, the failure lines of the output are compared (`failureSignatureOf`): a line that reads as a failure (FAIL, error, ×, not ok, panic, missing, not set, not found...) after the change, with every token
+//     that holds a digit blanked (counts, times, line numbers, temporary names), that no output line of the original code's run matches is a different failure, so a regression. Exit status alone is never the comparison:
+//     a suite that failed before for one test and fails after for another must not read as "already failing". Paths are kept (both runs share the workspace), so a new failing file is told apart. Comparing line by line
+//     rather than a fixed tail keeps the order of a parallel runner from mattering, and only failure lines are read, so a test file the change added (a new "PASS" line) is not a difference.
 // The check's own report files (junit, SARIF, coverage) are saved before the original code runs and put back after, so the evidence that reads them next reads THIS change's reports, never the old code's.
 import { constants } from "node:fs";
 import { lstat, open, realpath, rm } from "node:fs/promises";
@@ -25,8 +29,27 @@ export const PROJECT_BEFORE_BUDGET_SHARE = 0.5;
 /** The largest report file saved and put back around a before run. A bigger one cannot be put back, so it is never overwritten by guesswork: it is removed (the evidence then says it has none). */
 const SAVED_REPORT_MAX_BYTES = 64 * 1024 * 1024;
 
-/** What the original code answered for one command: the outcome (the check's `before`), whether the command could not run at all, and the tests that failed (undefined: no readable report). */
-export interface MeasuredBefore { outcome: CheckOutcome; couldNotRun: boolean; failing?: readonly string[] | undefined }
+/** What the original code answered for one command: the outcome (the check's `before`), whether the command could not run at all, the tests that failed (undefined: no readable report), and its output's failure lines. */
+export interface MeasuredBefore { outcome: CheckOutcome; couldNotRun: boolean; failing?: readonly string[] | undefined; signature?: readonly string[] | undefined }
+
+/** A line of check output that reads as a failure (a test runner's FAIL or ×, a compiler's or linter's error, a missing program or setting). */
+const FAILURE_LINE = /\b(?:fail(?:s|ed|ing|ure|ures)?|errors?|exception|panic(?:ked)?|not ok|missing|not set|not found|not defined|assert(?:ion)?)\b|[×✕✗✖]/iu;
+// eslint-disable-next-line no-control-regex -- ANSI colour codes are stripped before lines are compared.
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu;
+/** At most this many failure lines are kept of one output (the output is already cut to its tail). */
+const SIGNATURE_LINES_MAX = 2_000;
+
+/** The output's failure lines, normalized so two runs of the same failure match: colours removed, every token holding a digit blanked, spaces collapsed. Lines the same after that are kept once. */
+export function failureSignatureOf(output: string): string[] {
+  const lines = new Set<string>();
+  for (const line of output.replace(ANSI, "").split(/\r?\n/u)) {
+    if (!FAILURE_LINE.test(line)) continue;
+    const normal = line.replace(/[\p{L}\p{N}_.-]*\p{N}[\p{L}\p{N}_.-]*/gu, "#").replace(/\s+/gu, " ").trim();
+    if (normal !== "") lines.add(normal);
+    if (lines.size >= SIGNATURE_LINES_MAX) break;
+  }
+  return [...lines];
+}
 
 const FAILED = (outcome: CheckOutcome): boolean => outcome === "failed" || outcome === "timed_out";
 const indexOf = (entry: Pick<CheckEntry, "id">): number | undefined => { const match = /^readiness:(\d+)$/u.exec(entry.id); return match === null ? undefined : Number(match[1]); };
@@ -100,7 +123,12 @@ function classOfMeasured(entry: CheckEntry, measured: MeasuredBefore, afterFaili
   const base = classifyCheck(measured.outcome, entry.after);
   if (base !== "already_failing") return base;
   if (measured.couldNotRun !== couldNotRunBy(entry)) return "regression";
-  if (afterFailing === undefined || afterFailing.length === 0) return base;
+  if (afterFailing === undefined || afterFailing.length === 0) {
+    // No test to name: the failure lines decide. One the original code's output did not have is the change's (fail closed when the before's lines were not kept).
+    if (measured.signature === undefined) return "regression";
+    const before = new Set(measured.signature);
+    return failureSignatureOf(entry.output).some((line) => !before.has(line)) ? "regression" : base;
+  }
   if (measured.failing === undefined) return "regression";
   const before = new Set(measured.failing);
   return afterFailing.some((name) => !before.has(name)) ? "regression" : base;
@@ -153,7 +181,7 @@ async function measureOnOriginal(input: Parameters<typeof measureProjectBefore>[
         const round = await runChecks({ source: "project", readiness: [command], projectBefore: ["unknown"] }, input.runners, { budgetMs: Math.max(0, allowed - (began - started)), signal: input.signal });
         const entry = round.entries[0];
         if (entry === undefined || entry.after === "not_run" || entry.after === "unknown") continue;
-        input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(root, command, began) : undefined });
+        input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(root, command, began) : undefined, signature: failureSignatureOf(entry.output) });
       }
     });
   } catch (error) {

@@ -76,11 +76,15 @@ export interface RecordedCheckResult {
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
 
+/** The unchanged code was measured failing this check too. */
+const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.before === "failed" || entry.before === "timed_out";
+
 /**
  * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Three rules keep a failure of the change from being read as "could not run":
  *   - a check that PASSED on the unchanged code (class `regression`) ran there, so what stops it now is the change (it deleted a script, a dependency, a config), whatever its output says;
  *   - a check whose before could not be measured is cleared for a command that could not run only when a plain program name (never a path inside the repository, which the change may have removed) is what was not found;
- *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`).
+ *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`), and only when the unchanged code was measured failing too (and the worker found no failure line after the
+ *     change that it did not have, so the same secret was missing there): with an unknown before, the change itself may have made the secret needed (it removed a default), so the check stays a failure.
  */
 function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean } {
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
@@ -91,7 +95,7 @@ function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFo
   const stoppedShort = spawnMissing || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
   const tool = spawnMissing ? check.command.executable : missingProgramIn(entry.output);
   // A check that names a secret it was not given could not run either: its failure says nothing about the change.
-  const secret = neverStarted ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
+  const secret = neverStarted || !failedBefore(entry) ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
   const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
   const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : undefined);
   return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined };

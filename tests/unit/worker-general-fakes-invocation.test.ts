@@ -76,6 +76,14 @@ describe("general fakes in a real CHECKS invocation", () => {
     expect(proof?.madeByRovara).toEqual([{ checkId: "readiness:0", served: expect.any(Number) as number }]);
   });
 
+  // Never-refuse (2026-12-06): a failing check with no before is rerun once on the original code. That rerun is about the old code, under its own check ids, so its fake facts and its "Made by Rovara" line are never this change's.
+  it("the original-code rerun of a failing check adds no Made by Rovara line and no fake facts of its own", async () => {
+    const failsAfterCall: ProjectCommand = { executable: process.execPath, args: ["-e", "fetch(process.env.PAY_URL + '/charges/ch_1').then(() => process.exit(1), () => process.exit(2));"], cwd: "app", timeoutSeconds: 20 };
+    const { result, events } = await invoke({ generalFakes: { services: [{ variable: "PAY_URL" }] }, readiness: [{ executable: process.execPath, args: ["-e", "process.exit(0)"], cwd: "app", timeoutSeconds: 20 }, failsAfterCall] });
+    expect(result.checks?.checks[1]).toMatchObject({ before: "failed", after: "failed", class: "already_failing" });
+    expect(events.split("Made by Rovara: 1 outside call").length - 1).toBe(1);
+  });
+
   it("without the payload the invocation is unchanged: no fake, no label, the call fails as before (golden)", async () => {
     const { result, events } = await invoke({ readiness: [check("/charges/ch_1")] });
     expect(result.checks?.checks[0]).toMatchObject({ after: "failed" });

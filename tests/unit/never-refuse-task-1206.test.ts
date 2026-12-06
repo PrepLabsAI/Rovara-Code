@@ -15,6 +15,7 @@ import { readTask, workspaceOperations } from "../../packages/broker/src/core/ta
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { prVerdictOf, type PrVerdictInput } from "@agentx/contracts";
 import { reasonOf, rowStateOf } from "../../packages/broker/src/core/task-view/checks.js";
+import { environmentListLines } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { createHarness, definition, newRequestId } from "../support/task-flow-harness.js";
 
 const HOST_URL = "https://examplehost.test/acme/app";
@@ -89,8 +90,8 @@ describe("what a check result says", () => {
     expect(workflowCheckResultCleared(result!)).toBe(true);
   });
 
-  it("a check that names a missing secret could not run: cleared, with the secret named", () => {
-    const [result] = verificationResultsOf(selected, [entry({ exitCode: 1, output: "Error: Project secret E2E_DUMMY_API_TOKEN is missing" })]);
+  it("a check that names a missing secret, and failed on the unchanged code too, could not run: cleared, with the secret named", () => {
+    const [result] = verificationResultsOf(selected, [entry({ before: "failed", class: "already_failing", exitCode: 1, output: "Error: Project secret E2E_DUMMY_API_TOKEN is missing" })]);
     expect(result).toMatchObject({ status: "FAILED", broken: true, reason: "needs secret E2E_DUMMY_API_TOKEN" });
     expect(workflowCheckResultCleared(result!)).toBe(true);
     expect(couldNotRunReason({ exitCode: 1, couldNotRun: false, output: "STRIPE_TEST_KEY is not set" })).toBe("needs secret STRIPE_TEST_KEY");
@@ -200,6 +201,12 @@ describe("a failure of the change is never cleared as could-not-run or already-f
     expect(workflowCheckResultCleared(result!)).toBe(true);
   });
 
+  it("a missing secret with no measured before stays a failure: the change may have made the secret needed (it removed a default)", () => {
+    const [result] = verificationResultsOf(selected, [entry({ exitCode: 1, output: "Error: Project secret E2E_DUMMY_API_TOKEN is missing" })]);
+    expect(result).toEqual({ checkId: "unit", status: "FAILED" });
+    expect(workflowCheckResultCleared(result!)).toBe(false);
+  });
+
   it("only a name that reads as an environment variable counts as a missing secret", () => {
     expect(couldNotRunReason({ exitCode: 1, couldNotRun: false, output: "Project secret ABC is missing" })).toBeUndefined();
     expect(couldNotRunReason({ exitCode: 1, couldNotRun: false, output: "Project secret STRIPE_TEST_KEY is missing" })).toBe("needs secret STRIPE_TEST_KEY");
@@ -211,5 +218,19 @@ describe("a failure of the change is never cleared as could-not-run or already-f
     expect(workflowSendBackOffered(withResult({ checkId: "unit", status: "FAILED", neverStarted: true, broken: true }))).toBe(false);
     expect(sendBackProblems(withResult({ checkId: "unit", status: "FAILED", alreadyFailing: true }), () => "").length).toBe(0);
     expect(sendBackProblems(withResult({ checkId: "unit", status: "FAILED" }), () => "").length).toBe(1);
+  });
+});
+
+describe("the pull request names what could not run and what was already failing first", () => {
+  it("a short Couldn't run list (check and reason) and an Already failing list; nothing when every check ran", () => {
+    const lines = environmentListLines([
+      { label: "Unit tests", command: "pnpm test", status: "blocked", reason: "check_command_broken", detail: "pnpm isn't installed" },
+      { label: "E2E", command: "pnpm e2e", status: "blocked", reason: "check_could_not_start" },
+      { label: "Lint", command: "pnpm lint", status: "known_failing", reason: "known_failing_only" },
+      { label: "Types", command: "pnpm tsc", status: "passed" },
+    ] as never);
+    expect(lines).toEqual(["**Couldn't run**", "- Unit tests: pnpm isn't installed", "- E2E: a check could not be started", "", "**Already failing before this change**", "- Lint", ""]);
+    expect(environmentListLines([{ label: "Types", command: "pnpm tsc", status: "passed" }] as never)).toEqual([]);
+    expect(environmentListLines([{ label: "Types", command: "pnpm tsc", status: "failed", reason: "check_failed" }] as never)).toEqual([]);
   });
 });
