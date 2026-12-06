@@ -67,7 +67,7 @@ export const SETUP_RUN_NO_LONGER_SERVED = "this setup run is no longer served; s
 export async function runSetupAgentInvocation(
   invocation: Extract<WorkerInvocation, { kind: "task" }>,
   dependencies: SetupInvocationDependencies,
-  manifest: Pick<PreparationManifest, "repositories" | "meta" | "privateInstall">,
+  manifest: Pick<PreparationManifest, "repositories" | "meta" | "privateInstall" | "registryCheck">,
   canonicalRoot: string,
 ): Promise<SetupInvocationResult> {
   const setup = invocation.payload.setupAgent;
@@ -89,7 +89,7 @@ export async function runSetupAgentInvocation(
  * No credential is given to any container of the run.
  */
 export async function runEnvironmentInvocation(
-  invocation: Extract<WorkerInvocation, { kind: "task" }>, dependencies: SetupInvocationDependencies, manifest: Pick<PreparationManifest, "repositories" | "meta" | "privateInstall">, canonicalRoot: string,
+  invocation: Extract<WorkerInvocation, { kind: "task" }>, dependencies: SetupInvocationDependencies, manifest: Pick<PreparationManifest, "repositories" | "meta" | "privateInstall" | "registryCheck">, canonicalRoot: string,
   environmentRun: NonNullable<NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["environmentRun"]>, commits: NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["commits"],
   environment: NodeJS.ProcessEnv, image: string,
 ): Promise<SetupInvocationResult> {
@@ -102,7 +102,7 @@ export async function runEnvironmentInvocation(
   const price = metered && environmentRun.ai !== "off" ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
   const result = await runEnvironmentSession({
     rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
-    environmentRun, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall,
+    environmentRun, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall, registryCheck: manifest.registryCheck,
     ports: {
       startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
       createSandbox: (network, spec) => (sharedNetwork !== undefined

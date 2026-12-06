@@ -16,10 +16,12 @@ import {
   PREPARE_PIN_MOVED_MARKER,
   StoredProjectDefinitionSchema,
   agentXError,
+  privateInstallSkipNote,
   redactText,
   shellLineOf,
   type PrepareMeta,
   type PrepareRegistry,
+  type PrivateInstallSkip,
   type ProjectCommand,
   type SetupOutcome,
   type SetupOutcomeFailure,
@@ -140,6 +142,11 @@ export interface PreparationManifest {
    */
   privateInstall?: PrivateInstallEntry[];
   /**
+   * The private package install was SKIPPED for this workspace (owner, 2026-12-06: setup never blocks a task): the registry-token check found a token, or could not finish, so the workspace was wiped, cloned again
+   * and prepared with no private-registry install and no token issued (`prepareWithoutRegistry`). Why, in fixed codes and counts (never a path or a token). The result, the task page and a Get ready row say it in plain words.
+   */
+  registryCheck?: PrivateInstallSkip;
+  /**
    * START (two-phase prepare): the clone phase finished and the install phase (devcontainer-free setup steps and readiness commands) has not. The manifest is `complete` so the reading steps (understand, plan,
    * plan check, review) can run on the clone; a step that edits or runs a check must not (`assertInstalled`). Absent = the install finished or was never split off: every manifest written before this reads that way.
    */
@@ -215,8 +222,8 @@ export interface PrepareWorkspaceOptions {
   /**
    * W-PREP: best effort, for a task's own start (the invocation's `setupMode: "best_effort"`). A failed setup step stops the remaining setup steps and skips the readiness commands; failed readiness commands are
    * recorded and only the passing ones are kept as passed; the manifest is complete and `setupOutcome` says what happened, instead of the preparation throwing. The project's setup gets `budgetSeconds` in all
-   * (default 600, the owner's decision: a stuck install waits that long and then the task goes on, the outcome saying it timed out). A leaked registry token, a sandbox that cannot be removed and a link out of the
-   * workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
+   * (default 600, the owner's decision: a stuck install waits that long and then the task goes on, the outcome saying it timed out). A registry token the guard found (or a guard that could not finish) wipes the workspace and the preparation goes on from a fresh clone with no private
+   * package install and a note (`registryCheck`); a token file or container that cannot be removed, a sandbox that cannot be removed and a link out of the workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
    */
   bestEffort?: BestEffortOptions;
   /**
@@ -248,6 +255,8 @@ export interface PrepareWorkspaceOptions {
    * command or sandbox; the project's commands never see the token. Absent (a laptop, a test): the step does not run.
    */
   privateInstall?: PrivateInstallOptions;
+  /** Set only by `prepareWithoutRegistry`: this run replaces one stopped by the registry-token check, and records why (the manifest's `registryCheck`). Never given by a caller. */
+  registryCheckSkipped?: PrivateInstallSkip;
   /** The waits and log of the "Repository not found" retry (see `retryRepositoryNotFound`); tests replace them. */
   cloneRetry?: CloneRetryOptions;
   /**
@@ -331,6 +340,49 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
   if (options.bestEffort !== undefined && options.bestEffort.budget === undefined) options = { ...options, bestEffort: { ...options.bestEffort, budget: new SetupBudget(options.bestEffort) } };
   assertPhaseAllowed(options.phase, { bestEffort: options.bestEffort !== undefined, readOnly: options.readOnly === true, devcontainer: StoredProjectDefinitionSchema.parse(options.project).devcontainer !== undefined, savedEnv: options.savedEnv !== undefined });
   if (options.phase === "clone") return prepareClonePhase(options);
+  try {
+    return await prepareWithSavedEnv(options);
+  } catch (error) {
+    const skip = registrySkipOf(error, options);
+    if (skip === undefined) throw error;
+    return prepareWithoutRegistry(options, skip);
+  }
+}
+
+/**
+ * The registry-token check stopped this preparation and the workspace is tainted. Setup never stops a task (owner, 2026-12-06): when the stop is one the preparation may go on after (the check found a token, could not finish, or the
+ * install changed a repository's history: `RegistryTokenLeakError.skip`), the caller wipes the workspace, clones again and goes on WITHOUT the private-registry install. Never for a project secret, a token file or container that could
+ * not be removed, a rebuild of the project's saved image (it would save an image with no private packages), or anything unknown: those stop the preparation as before.
+ */
+function registrySkipOf(error: unknown, options: PrepareWorkspaceOptions): PrivateInstallSkip | undefined {
+  if (!(error instanceof RegistryTokenLeakError) || error instanceof ProjectSecretLeakError) return undefined;
+  return options.privateInstall?.savedEnvBuild === true ? undefined : error.skip;
+}
+
+/**
+ * Safety is unchanged: the tainted workspace is wiped, never reused, and its issued-token hashes stay in the worker's private state. What changes is what happens next: a fresh clone is prepared with no registry session and no
+ * private-install step, so no token is issued for this attempt and nothing can leave one. The reason (fixed codes and counts) goes on the manifest, which the result, the task page and a Get ready row read.
+ */
+async function prepareWithoutRegistry(options: PrepareWorkspaceOptions, skip: PrivateInstallSkip): Promise<PreparationManifest> {
+  const root = await realpath(resolve(options.rootPath));
+  // A workspace that cannot be wiped stops the preparation (its manifest is tainted, so nothing reuses it either).
+  await wipeWorkspaceForTaint(root);
+  await rm(resolve(root, MANIFEST_PATH), { force: true });
+  const { registries: _registries, registryCredentialProvider: _provider, privateInstall: _privateInstall, savedEnv: _savedEnv, ...rest } = options;
+  void _registries; void _provider; void _privateInstall; void _savedEnv;
+  (options.onDiagnostic ?? logPreparationDiagnostic)(`the registry token check stopped the preparation (${skip.reason}); the workspace was removed and is set up again with no private package install`);
+  // The seed run may have used the setup budget before it stopped: the fresh run gets the same floor a saved-environment fallback does.
+  options.bestEffort?.budget?.ensureFloor(FRESH_RUN_FLOOR_SECONDS);
+  try {
+    return await prepareWorkspaceOnce({ ...rest, registryCheckSkipped: skip });
+  } catch (error) {
+    // A strict preparation (the setup check) still fails on the project's own step; the person is told the private package install was skipped too, so a step that needed those packages is not a mystery. A new leak is never recovered twice.
+    if (error instanceof Error && !(error instanceof RegistryTokenLeakError)) error.message = `${error.message}. ${privateInstallSkipNote(skip)}`;
+    throw error;
+  }
+}
+
+async function prepareWithSavedEnv(options: PrepareWorkspaceOptions): Promise<PreparationManifest> {
   if (options.savedEnv === undefined) return prepareWorkspaceOnce(options);
   try {
     return await prepareWorkspaceOnce(options);
@@ -450,6 +502,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     return manifest;
   }
 
+  manifest = await settleRegistryCheck(canonicalRoot, manifest, options, { project: projectRegistries.length, company: companyRegistries.length });
   // HOME-CACHES S-5: a preparation that is about to run its setup (online, so the cache refills) first drops an oversized cache, or any cache when the volume is nearly full. Never after a setup step ran: a venv may point into it.
   if (manifest.completedSetupSteps.length === 0) await pruneHomeCache(canonicalRoot, { log: (event) => { (options.onDiagnostic ?? logPreparationDiagnostic)(`home cache dropped (${String(event["reason"])})`); } });
   try {
@@ -615,7 +668,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   } catch (error) {
     const message = error instanceof Error ? error.message : "workspace preparation failed";
     // The manifest is on the workspace disk: a clone, Git or devcontainer error can carry a secret (#170).
-    // A leaked registry token taints the workspace: it is not resumed, and the next attempt clones again.
+    // A leaked registry token taints the workspace: it is not resumed. `prepareWorkspace` then wipes it and goes on from a fresh clone with no registry (`prepareWithoutRegistry`); a stop it does not go on after (a token file that could not be removed) is thrown as before.
     await writeManifest(canonicalRoot, { ...manifest, complete: false, ...(error instanceof RegistryTokenLeakError ? { tainted: true } : {}), failure: secrets.scrub(registrySession === undefined ? redactText(message) : registrySession.scrub(redactText(message))) });
     // After the saved environment was used, a failure to check out or to set up is reported to the caller, who wipes and starts over without it (`prepareWorkspace`). A leaked token is never retried.
     if (savedEnv?.used() === true && !(error instanceof RegistryTokenLeakError)) throw new SeededPreparationFailure(manifest.repositories.length < project.repositories.length ? "checkout" : "setup", error);
@@ -636,6 +689,20 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
       throw removalFailure instanceof Error ? removalFailure : new RegistryTokenLeakError();
     }
   }
+}
+
+/**
+ * The manifest's `registryCheck` (why the private package install was skipped). A run that replaces one the registry-token check stopped records it, before anything else is written (every later write keeps it). A later attempt
+ * that will use the registries again (a new operation, not that replacement) tries the private install afresh: the earlier skip no longer describes the workspace once it succeeds, and a new stop records its own.
+ */
+async function settleRegistryCheck(canonicalRoot: string, manifest: PreparationManifest, options: PrepareWorkspaceOptions, registries: { project: number; company: number }): Promise<PreparationManifest> {
+  if (options.registryCheckSkipped !== undefined) return writeManifest(canonicalRoot, { ...manifest, registryCheck: options.registryCheckSkipped });
+  // The company's registries go to the install step, so they count only where that step is given.
+  const usesRegistries = registries.project > 0 || (registries.company > 0 && options.privateInstall !== undefined);
+  if (manifest.registryCheck === undefined || !usesRegistries) return manifest;
+  const { registryCheck: _earlier, ...kept } = manifest;
+  void _earlier;
+  return writeManifest(canonicalRoot, kept);
 }
 
 /**
@@ -789,7 +856,7 @@ async function removeRefusedLink(canonicalRoot: string, entryPath: string): Prom
   await unlink(entryPath);
 }
 
-/** One setup step's result; a step that cannot run at all is a failed result (#154), while a leaked registry token is not a step result: it stops the preparation and taints the workspace. */
+/** One setup step's result; a step that cannot run at all is a failed result (#154), while a leaked registry token is not a step result: it stops this run and taints the workspace (`prepareWithoutRegistry` then goes on from a fresh clone with no registry). */
 async function runStep(run: PreparationCommandRunner, command: ProjectCommand, index: number, root: string, session: ShellSession): Promise<CommandResult> {
   try {
     return await run(command, index, root, session);
@@ -824,7 +891,7 @@ async function completeBestEffort(input: {
     ...input.manifest,
     readinessResults: input.readiness?.results ?? [],
     readinessCommandKeys: passingKeys(passing),
-    setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed }),
+    setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed, privateInstall: input.manifest.registryCheck }),
     complete: true,
   })));
 }

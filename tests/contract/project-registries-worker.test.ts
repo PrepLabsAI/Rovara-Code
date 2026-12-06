@@ -230,38 +230,57 @@ describe("a preparation with registries", () => {
     expect(await leftovers(rootPath)).toEqual([]);
   });
 
-  it("stops the preparation when a setup step copied the token into the repository, so a pull request could never carry it", async () => {
+  // Owner, 2026-12-06: setup never blocks a task. A token the guard finds, or a check it cannot finish, wipes the workspace (never reused, never resumed) and the run goes on from a fresh clone with NO registry: no
+  // config file, no token issued for that attempt, and a plain note that says why.
+  const manifestOf = async (rootPath: string) => JSON.parse(await readFile(join(rootPath, ".agentx", "preparation-manifest.json"), "utf8")) as { complete: boolean; tainted?: boolean; failure?: string; registryCheck?: { reason: string; area?: string; files?: number; limitFiles?: number }; setupOutcome?: { setup: string; privateInstall?: { reason: string } } };
+
+  it("a setup step that copied the token into the repository: the workspace is wiped, the run goes on without the registry (no second token), and the failure says why", async () => {
     const f = await fixture();
     const token = fakeToken("c");
     const rootPath = await f.workspace();
+    const asked: string[] = [];
     const failure = await prepareWorkspace({
       rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op",
       project: project(['cp "$NPM_CONFIG_USERCONFIG" .npmrc']),
-      registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": token }),
+      registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": token }, asked),
     }).then(() => undefined, (error: Error) => error);
-    expect(failure?.message).toMatch(/left a package registry token where the agent can read it/);
-    expect(await readFile(join(rootPath, "repo/api/.npmrc"), "utf8")).toContain(token.slice(0, 20)); // positive control: it really was copied
+    // The copy was made (the guard found it: the reason is the positive control) and is gone: the workspace was wiped, and the clone that replaced it never held a token.
+    expect(await manifestOf(rootPath)).toMatchObject({ complete: false, registryCheck: { reason: "token_found" } });
+    expect(failure?.message).toMatch(/Couldn't finish the private package install safely: a package token was left in the workspace/);
+    expect(failure?.message).toMatch(/Work continues without private packages\. If this keeps happening, tell us\./);
+    expect(await filesCarrying(rootPath, token)).toEqual([]);
     expect(await leftovers(rootPath)).toEqual([]);
-    // The failure the broker will see does not carry it either, and the workspace is marked so it is never resumed.
+    // No token was issued for the retry: the credential was asked for once, by the first run.
+    expect(asked).toEqual(["internal-npm"]);
+    // The failure the broker will see, and the manifest, carry no token, and the workspace is not marked: the fresh clone is a clean one.
     const written = await readFile(join(rootPath, ".agentx", "preparation-manifest.json"), "utf8");
     expect(written).not.toContain(token);
-    expect(JSON.parse(written)).toMatchObject({ complete: false, tainted: true });
+    expect(failure?.message).not.toContain(token);
+    expect((await manifestOf(rootPath)).tainted).not.toBe(true);
   });
 
-  it("best effort (W-PREP) still stops when a setup step copied the token into the repository: a leak is never a recorded setup failure", async () => {
+  it("best effort (W-PREP): a leak no longer stops the run. It completes from a fresh clone with the note in its outcome, and no token is issued for the retry", async () => {
     const f = await fixture();
     const token = fakeToken("b");
     const rootPath = await f.workspace();
-    const failure = await prepareWorkspace({
-      rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", bestEffort: {},
-      project: project(['cp "$NPM_CONFIG_USERCONFIG" .npmrc']),
-      registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": token }),
-    }).then(() => undefined, (error: Error) => error);
-    expect(failure?.message).toMatch(/left a package registry token where the agent can read it/);
+    const asked: string[] = [];
+    const ran: Array<{ withToken: boolean }> = [];
+    const manifest = await prepareWorkspace({
+      rootPath, materializer: f.materializer, creationIdentity: "op", bestEffort: {},
+      commandRunner: (command, index, root) => { ran.push({ withToken: command.env?.["NPM_CONFIG_USERCONFIG"] !== undefined }); return f.commandRunner(command, index, root); },
+      project: project(['cp "$NPM_CONFIG_USERCONFIG" .npmrc || true']),
+      registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": token }, asked),
+    });
+    expect(manifest.complete).toBe(true);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "ok", privateInstall: { reason: "token_found" } });
+    expect(manifest.registryCheck).toMatchObject({ reason: "token_found" });
+    // The command ran twice: once with the registry (where the guard found the copy), and again on the fresh clone with none.
+    expect(ran).toEqual([{ withToken: true }, { withToken: false }]);
+    expect(asked).toEqual(["internal-npm"]);
+    expect(await filesCarrying(rootPath, token)).toEqual([]);
     expect(await leftovers(rootPath)).toEqual([]);
-    const written = await readFile(join(rootPath, ".agentx", "preparation-manifest.json"), "utf8");
-    expect(written).not.toContain(token);
-    expect(JSON.parse(written)).toMatchObject({ complete: false, tainted: true });
+    expect(await readFile(join(rootPath, ".agentx", "preparation-manifest.json"), "utf8")).not.toContain(token);
+    expect((await manifestOf(rootPath)).tainted).not.toBe(true);
   });
 
   describe("the guard (B2, S1)", () => {
@@ -276,13 +295,16 @@ describe("a preparation with registries", () => {
       const rootPath = await f.workspace();
       const first = fakeToken("1");
       const second = fakeToken("2");
-      await expect(attempt(f, rootPath, first, ['cp "$NPM_CONFIG_USERCONFIG" .npmrc', "echo second-step"])).rejects.toThrow(/left a package registry token/);
-      expect(await tainted(rootPath)).toBe(true);
-      expect(await filesCarrying(rootPath, first)).not.toEqual([]); // positive control: the copy is on the disk until the next attempt
-      // The retry: the copying step is NOT skipped as done; the tree is wiped and cloned again.
+      // The first run copies the token; the guard finds it, the tree is wiped and the run goes on from a fresh clone without the registry (its own `cp` then fails, so it ends with the note).
+      const failure = await attempt(f, rootPath, first, ['cp "$NPM_CONFIG_USERCONFIG" .npmrc', "echo second-step"]).then(() => undefined, (error: Error) => error);
+      expect(failure?.message).toMatch(/a package token was left in the workspace/);
+      expect(await manifestOf(rootPath)).toMatchObject({ registryCheck: { reason: "token_found" } });
+      expect(await filesCarrying(rootPath, first)).toEqual([]); // the copy is gone: the tree was wiped
+      // The next attempt: the copying step is NOT skipped as done; the tree is wiped again and cloned again.
       const manifest = await attempt(f, rootPath, second, ["test ! -e .npmrc && echo clean-clone"], ["echo ready"]);
       expect(manifest.complete).toBe(true);
       expect(manifest.completedSetupSteps).toEqual([0]);
+      expect(manifest.registryCheck).toBeUndefined();
       expect(await filesCarrying(rootPath, first)).toEqual([]);
       expect(await filesCarrying(rootPath, second)).toEqual([]);
       expect(await tainted(rootPath)).toBe(false);
@@ -312,17 +334,19 @@ describe("a preparation with registries", () => {
       const rootPath = await f.workspace();
       const first = fakeToken("3");
       const failure = await attempt(f, rootPath, first, ['cp "$NPM_CONFIG_USERCONFIG" .npmrc; exit 3']).then(() => undefined, (error: Error) => error);
-      expect(failure?.message).toMatch(/left a package registry token/);
-      expect(failure?.message).not.toMatch(/exited 3/);
-      expect(await tainted(rootPath)).toBe(true);
+      // The step's own exit 3 is not what the person is told about the first run: the leak is (the note), and the retry runs without the registry.
+      expect(failure?.message).toMatch(/a package token was left in the workspace/);
+      expect(await manifestOf(rootPath)).toMatchObject({ registryCheck: { reason: "token_found" } });
+      expect(await tainted(rootPath)).toBe(false);
       await expect(attempt(f, rootPath, fakeToken("4"), ["test ! -e .npmrc"])).resolves.toMatchObject({ complete: true });
     });
 
     it("a readiness check that copies the token is caught too", async () => {
       const f = await fixture();
       const rootPath = await f.workspace();
-      await expect(attempt(f, rootPath, fakeToken("r"), [], ['cp "$NPM_CONFIG_USERCONFIG" .npmrc'])).rejects.toThrow(/left a package registry token/);
-      expect(await tainted(rootPath)).toBe(true);
+      const failure = await attempt(f, rootPath, fakeToken("r"), [], ['cp "$NPM_CONFIG_USERCONFIG" .npmrc']).then(() => undefined, (error: Error) => error);
+      expect(failure?.message).toMatch(/a package token was left in the workspace/);
+      expect(await manifestOf(rootPath)).toMatchObject({ registryCheck: { reason: "token_found" } });
     });
 
     it.each([
@@ -338,42 +362,54 @@ describe("a preparation with registries", () => {
       const rootPath = await f.workspace();
       // Characters a URL must encode, so the pip.conf spelling differs from the raw one.
       const token = `${fakeToken("i")}+/=${fakeToken("i")}`;
-      await expect(prepareWorkspace({
-        rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project([script]),
-        registries: registries(CA, CA_PIP), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("k"), "internal-pypi": token }),
-      })).rejects.toThrow(/left a package registry token/);
-      expect(await tainted(rootPath)).toBe(true);
+      const asked: string[] = [];
+      // Each script is written so that it succeeds without the registry: the run that replaces the stopped one then completes.
+      const manifest = await prepareWorkspace({
+        rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project([`(${script}) || true`]),
+        registries: registries(CA, CA_PIP), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("k"), "internal-pypi": token }, asked),
+      });
+      expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "token_found" } });
+      expect(await filesCarrying(rootPath, token)).toEqual([]);
+      expect(await filesCarrying(rootPath, fakeToken("k"))).toEqual([]);
+      // Both tokens were asked for once, by the first run; the retry issued none.
+      expect(asked).toEqual(["internal-npm", "internal-pypi"]);
+      expect(await tainted(rootPath)).toBe(false);
     });
 
-    it("a tainted workspace is wiped even when the project moved to a newer revision since", async () => {
+    it("a tainted workspace (a crash left it so, or a stop that is not recovered) is wiped even when the project moved to a newer revision since", async () => {
       const f = await fixture();
       const rootPath = await f.workspace();
-      await expect(prepareWorkspace({ rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project(['cp "$NPM_CONFIG_USERCONFIG" .npmrc']), registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("a") }) })).rejects.toThrow(/left a package registry token/);
-      const next = await prepareWorkspace({ rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project(["test ! -e .npmrc"], [], false, 2), registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("b") }) });
+      await prepareWorkspace({ rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project(["echo first"]), registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("a") }) });
+      const path = join(rootPath, ".agentx", "preparation-manifest.json");
+      await writeFile(path, JSON.stringify({ ...(await manifestOf(rootPath)), tainted: true, complete: false }));
+      await writeFile(join(rootPath, "leftover.txt"), "from the tainted workspace");
+      const next = await prepareWorkspace({ rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project(["test ! -e ../../leftover.txt"], [], false, 2), registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("b") }) });
       expect(next).toMatchObject({ complete: true, projectRevision: 2 });
     });
 
-    it.skipIf(process.getuid?.() === 0)("a search that cannot finish is not a clean one: an unreadable folder stops the preparation", async () => {
+    it.skipIf(process.getuid?.() === 0)("a search that cannot finish is not a clean one: an unreadable folder wipes the workspace and the run goes on without the registry", async () => {
       const f = await fixture();
       const rootPath = await f.workspace();
       try {
-        const failure = await attempt(f, rootPath, fakeToken("l"), ["mkdir ../../locked && chmod 000 ../../locked"]).then(() => undefined, (error: Error) => error);
-        expect(failure?.message).toMatch(/could not finish checking/);
-        expect(await tainted(rootPath)).toBe(true);
+        // The search cannot finish: the workspace is wiped and the run goes on without the registry (the same step then runs on the fresh clone, which no search reads).
+        const manifest = await attempt(f, rootPath, fakeToken("l"), ['test -n "$NPM_CONFIG_USERCONFIG" && mkdir ../../locked && chmod 000 ../../locked || true']);
+        expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "scan_unreadable", area: "workspace" } });
+        expect(manifest.setupOutcome).toBeUndefined();
+        expect(await tainted(rootPath)).toBe(false);
       } finally {
         await chmod(join(rootPath, "locked"), 0o700).catch(() => undefined);
       }
     });
 
-    it.skipIf(process.getuid?.() === 0)("a file the scan cannot open is an unfinished scan, not a clean one: it taints the workspace and logs why", async () => {
+    it.skipIf(process.getuid?.() === 0)("a file the scan cannot open is an unfinished scan, not a clean one: it wipes the workspace, logs why and goes on without the registry", async () => {
       const f = await fixture();
       const rootPath = await f.workspace();
       const logged: string[] = [];
       const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => { logged.push(String(line)); });
       try {
-        const failure = await attempt(f, rootPath, fakeToken("y"), ['echo data > ../../sealed.txt && chmod 000 ../../sealed.txt']).then(() => undefined, (error: Error) => error);
-        expect(failure?.message).toMatch(/could not finish checking/);
-        expect(await tainted(rootPath)).toBe(true);
+        const manifest = await attempt(f, rootPath, fakeToken("y"), ['echo data > ../../sealed.txt && chmod 000 ../../sealed.txt']);
+        expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "scan_unreadable", area: "workspace", limitFiles: 600_000, limitSeconds: 180 } });
+        expect(await tainted(rootPath)).toBe(false);
       } finally {
         spy.mockRestore();
         await chmod(join(rootPath, "sealed.txt"), 0o600).catch(() => undefined);
@@ -392,13 +428,19 @@ describe("a preparation with registries", () => {
         ["a tag", "git tag sneaky"],
         ["a repository made by git init", "mkdir ../fresh && git -C ../fresh init -q"],
       ];
-      it.each(gitSteps)("stops the preparation on %s and taints the workspace", async (_name, script) => {
+      it.each(gitSteps)("on %s the workspace is wiped and the run goes on without the registry", async (_name, script) => {
         const f = await fixture();
         const rootPath = await f.workspace();
-        const failure = await attempt(f, rootPath, fakeToken("g"), [script]).then(() => undefined, (error: Error) => error);
-        expect(failure?.message).toMatch(/changed a repository's history or objects/);
-        expect(await tainted(rootPath)).toBe(true);
-        // The retry starts from a fresh clone.
+        const asked: string[] = [];
+        // The step runs again on the fresh clone with no registry (its `$NPM_CONFIG_USERCONFIG` is empty there, so a step that needs it is allowed to fail: `|| true`).
+        const manifest = await prepareWorkspace({
+          rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project([`(${script}) 2>/dev/null || true`]),
+          registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("g") }, asked),
+        });
+        expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "history_changed" } });
+        expect(asked).toEqual(["internal-npm"]);
+        expect(await tainted(rootPath)).toBe(false);
+        // The retry after that starts from a fresh clone too (nothing of the stopped run is resumed).
         await expect(attempt(f, rootPath, fakeToken("h"), ["git branch --list sneaky | wc -l | grep -q '^ *0$'"])).resolves.toMatchObject({ complete: true });
       });
 
@@ -409,11 +451,19 @@ describe("a preparation with registries", () => {
       });
     });
 
-    it("once a leak is found no later command runs (it could read the copy)", async () => {
+    it("once a leak is found no later command runs with the registry (it could read the copy): the rest run on a fresh clone with none", async () => {
       const f = await fixture();
       const rootPath = await f.workspace();
-      await expect(attempt(f, rootPath, fakeToken("z"), [], ['cp "$NPM_CONFIG_USERCONFIG" .npmrc', "echo ran > second-check.txt"])).rejects.toThrow(/left a package registry token/);
-      await expect(stat(join(rootPath, "repo/api/second-check.txt"))).rejects.toThrow();
+      const ran: Array<{ script: string; withToken: boolean }> = [];
+      const spied: PreparationCommandRunner = (command, index, root) => { ran.push({ script: command.args?.[1] ?? "", withToken: command.env?.["NPM_CONFIG_USERCONFIG"] !== undefined }); return f.commandRunner(command, index, root); };
+      await prepareWorkspace({
+        rootPath, materializer: f.materializer, commandRunner: spied, creationIdentity: "op", project: project([], ['cp "$NPM_CONFIG_USERCONFIG" .npmrc || true', "echo ran > second-check.txt"]),
+        registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("z") }),
+      });
+      // With the registry only the first check ran: the second never saw the copy. Both ran on the fresh clone, which has no registry and no copy.
+      expect(ran.map((entry) => [entry.script.startsWith("cp"), entry.withToken])).toEqual([[true, true], [true, false], [false, false]]);
+      expect(await stat(join(rootPath, "repo/api/second-check.txt"))).toBeDefined();
+      expect(await filesCarrying(rootPath, fakeToken("z"))).toEqual([]);
     });
 
     it("does not read Rovara's own config folder or private state: a clean run passes", async () => {
@@ -422,18 +472,20 @@ describe("a preparation with registries", () => {
       await expect(attempt(f, rootPath, fakeToken("n"), ["mkdir -p node_modules/.cache && echo harmless > node_modules/.cache/x"], ["echo ok"])).resolves.toMatchObject({ complete: true });
     });
 
-    it("a token issued for this workspace before, found in a file by its hash, stops a new attempt and taints the workspace", async () => {
+    it("a token issued for this workspace before, found in a file by its hash, wipes the workspace and the run goes on without the registry", async () => {
       const f = await fixture();
       const rootPath = await f.workspace();
       const old = fakeToken("o");
       await recordIssuedTokens(rootPath, [old]);
       await mkdir(join(rootPath, "leftover"), { recursive: true });
       await writeFile(join(rootPath, "leftover", "notes.txt"), `see registry\n//host/path/:_authToken=${old}\n`);
-      await expect(attempt(f, rootPath, fakeToken("p"), [])).rejects.toThrow(/left a package registry token/);
-      expect(await tainted(rootPath)).toBe(true);
+      const asked: string[] = [];
+      // The hash scan finds the old token before any command runs: the workspace is wiped and the run goes on with no registry, and no new token is asked for after the stop.
+      const manifest = await prepareWorkspace({ rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", project: project([]), registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": fakeToken("p") }, asked) });
+      expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "token_found" } });
+      expect(asked).toEqual(["internal-npm"]);
+      expect(await tainted(rootPath)).toBe(false);
       expect(await leftovers(rootPath)).toEqual([]);
-      // The next attempt wipes the leftover and succeeds.
-      await expect(attempt(f, rootPath, fakeToken("q"), [])).resolves.toMatchObject({ complete: true });
       expect(await filesCarrying(rootPath, old)).toEqual([]);
     });
 

@@ -2,13 +2,14 @@
 // command; a read-only preparation never runs it; a leak taints the workspace.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { StoredProjectDefinitionSchema, prepareRegistriesOfCompany } from "../../packages/contracts/src/index.js";
+import { StoredProjectDefinitionSchema, prepareRegistriesOfCompany, privateInstallSkipNote, readSetupOutcome } from "../../packages/contracts/src/index.js";
+import { setupOutcomeResult } from "../../packages/worker/src/prepare-best-effort.js";
 import { prepareWorkspace, type PreparationManifest, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import type { PrivateInstallOptions } from "../../packages/worker/src/private-install.js";
 import { REGISTRY_CONFIG_PREFIX } from "../../packages/worker/src/registry-config.js";
@@ -133,25 +134,149 @@ describe("the install step inside the preparation", () => {
     expect(f.events).toEqual([]);
   });
 
-  it("a token found where the agent can read it taints the workspace, and no setup command runs", async () => {
-    const f = await fixture();
-    const leaking: DockerCli = {
-      async run(args) {
-        if (args[0] === "run") await writeFile(join(f.workspace, "stray.txt"), `//npm.pkg.github.com/:_authToken=${f.token}\n`);
-        if (args[0] === "inspect") return { exitCode: 1, stdout: "", stderr: "Error: No such object" };
-        return { exitCode: 0, stdout: "", stderr: "" };
-      },
+  // Owner, 2026-12-06: setup never blocks a task. The check that no registry token was left in the workspace still wipes the workspace (never reused) when it finds one or cannot finish, but the run then goes on from a fresh
+  // clone with NO private install: no registry session, no install container, no token asked for again, and the manifest says why (fixed codes and counts; the person's words are built from them).
+  describe("a token found, or a token check that cannot finish: the workspace is wiped and the run goes on without the registry", () => {
+    const registries = prepareRegistriesOfCompany([{ host: "npm.pkg.github.com", scopes: ["@acme"] }]);
+    const setupRuns = async (f: Awaited<ReturnType<typeof fixture>>, docker: DockerCli, extra: Partial<Parameters<typeof prepareWorkspace>[0]> = {}) => {
+      const ran: Array<{ strays: boolean }> = [];
+      const manifest = await prepareWorkspace({
+        rootPath: f.workspace, project: f.project, materializer: f.materializer, registries, registryCredentialProvider: () => Promise.resolve({ token: f.token }),
+        privateInstall: { ...f.privateInstall, docker }, ...extra,
+        commandRunner: async () => { ran.push({ strays: await readFile(join(f.workspace, "stray.txt"), "utf8").then(() => true, () => false) }); return { exitCode: 0, stdout: "", stderr: "" }; },
+      });
+      return { manifest, ran };
     };
-    let ran = false;
-    await expect(prepareWorkspace({
-      rootPath: f.workspace, project: f.project, materializer: f.materializer, registries: prepareRegistriesOfCompany([{ host: "npm.pkg.github.com", scopes: ["@acme"] }]),
-      registryCredentialProvider: () => Promise.resolve({ token: f.token }), privateInstall: { ...f.privateInstall, docker: leaking },
-      commandRunner: () => { ran = true; return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); },
-    })).rejects.toThrow(/left a package registry token|package registry token/u);
-    expect(ran).toBe(false);
-    const manifest = JSON.parse(await readFile(join(f.workspace, ".agentx", "preparation-manifest.json"), "utf8")) as PreparationManifest;
-    expect(manifest.tainted).toBe(true);
-    expect(JSON.stringify(manifest)).not.toContain(f.token);
-    expect(await readdir(f.secretsRoot)).toEqual([]);
+    const NO_SUCH = { exitCode: 1, stdout: "", stderr: "Error: No such object" };
+    const onDisk = async (f: Awaited<ReturnType<typeof fixture>>) => JSON.parse(await readFile(join(f.workspace, ".agentx", "preparation-manifest.json"), "utf8")) as PreparationManifest;
+
+    it("a token found: the stray copy is wiped, the setup runs once, on the fresh clone, and no second token is asked for or written", async () => {
+      const f = await fixture();
+      const leaking: DockerCli = {
+        async run(args) {
+          if (args[0] === "run") { f.events.push("install-container"); await writeFile(join(f.workspace, "stray.txt"), `//npm.pkg.github.com/:_authToken=${f.token}\n`); }
+          return args[0] === "inspect" ? NO_SUCH : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      const { manifest, ran } = await setupRuns(f, leaking);
+      // One setup command, and it ran after the wipe: the stray copy was gone by then.
+      expect(ran).toEqual([{ strays: false }]);
+      expect(f.events).toEqual(["install-container"]);
+      expect(f.asked).toEqual(["ghnpm-1"]);
+      expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "token_found" } });
+      expect(manifest.privateInstall).toBeUndefined();
+      expect(manifest.tainted).not.toBe(true);
+      expect(await readFile(join(f.workspace, "stray.txt"), "utf8").catch(() => "gone")).toBe("gone");
+      expect(await readdir(f.secretsRoot)).toEqual([]);
+      expect(JSON.stringify(await onDisk(f))).not.toContain(f.token);
+      // The prepare result says it, in the contract's fixed words, and the note a person reads names the cause.
+      expect(setupOutcomeResult(manifest)).toEqual({ setupOutcome: { setup: "ok", privateInstall: { reason: "token_found" } } });
+      expect(privateInstallSkipNote({ reason: "token_found" })).toMatch(/^Couldn't finish the private package install safely: a package token was left in the workspace.*Work continues without private packages\. If this keeps happening, tell us\.$/u);
+    });
+
+    it("a token check that cannot finish (a file it cannot read): wiped, goes on without the registry, and the record has the files, bytes, seconds and limits", async () => {
+      if (process.getuid?.() === 0) return;
+      const f = await fixture();
+      const sealed = join(f.workspace, "sealed.txt");
+      const sealing: DockerCli = {
+        async run(args) {
+          if (args[0] === "run") { f.events.push("install-container"); await writeFile(sealed, "data"); await chmod(sealed, 0o000); }
+          return args[0] === "inspect" ? NO_SUCH : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      const logged: string[] = [];
+      const { manifest, ran } = await setupRuns(f, sealing, { onDiagnostic: (message) => { logged.push(message); } });
+      expect(ran).toHaveLength(1);
+      expect(f.events).toEqual(["install-container"]);
+      expect(f.asked).toEqual(["ghnpm-1"]);
+      expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "scan_unreadable", area: "workspace", limitFiles: 600_000, limitSeconds: 180 } });
+      expect(typeof manifest.registryCheck?.files).toBe("number");
+      expect(typeof manifest.registryCheck?.bytes).toBe("number");
+      expect(typeof manifest.registryCheck?.seconds).toBe("number");
+      // Only fixed codes and counts: no path, no file name, no token.
+      const record = JSON.stringify(await onDisk(f));
+      expect(record).not.toContain("sealed");
+      expect(record).not.toContain(f.token);
+      expect(logged.join("\n")).toMatch(/registry token check stopped the preparation \(scan_unreadable\)/u);
+      expect(logged.join("\n")).not.toContain("sealed");
+      expect(privateInstallSkipNote(manifest.registryCheck!)).toContain("the token check could not read a file or folder");
+      expect(await readdir(f.workspace)).not.toContain("sealed.txt");
+    });
+
+    it("a Get ready preparation (read-only, pinned) goes on the same way: no token for the retry, and the result says partly ready, never failed", async () => {
+      const f = await fixture();
+      const leaking: DockerCli = {
+        async run(args) {
+          if (args[0] === "run") { f.events.push("install-container"); await writeFile(join(f.workspace, "stray.txt"), `//npm.pkg.github.com/:_authToken=${f.token}\n`); }
+          return args[0] === "inspect" ? NO_SUCH : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      const manifest = await prepareWorkspace({
+        rootPath: f.workspace, project: f.project, materializer: f.materializer, readOnly: true, registries, registryCredentialProvider: () => Promise.resolve({ token: f.token }),
+        privateInstall: { ...f.privateInstall, docker: leaking, readOnlyInstall: true },
+      });
+      expect(f.events).toEqual(["install-container"]);
+      expect(f.asked).toEqual(["ghnpm-1"]);
+      expect(manifest).toMatchObject({ complete: true, registryCheck: { reason: "token_found" } });
+      expect(setupOutcomeResult(manifest).setupOutcome).toMatchObject({ setup: "ok", privateInstall: { reason: "token_found" } });
+    });
+
+    it("a task's own start (best effort) completes with the note in its outcome, and the later reads of that outcome carry the plain note", async () => {
+      const f = await fixture();
+      const leaking: DockerCli = {
+        async run(args) {
+          if (args[0] === "run") await writeFile(join(f.workspace, "stray.txt"), `//npm.pkg.github.com/:_authToken=${f.token}\n`);
+          return args[0] === "inspect" ? NO_SUCH : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      const { manifest } = await setupRuns(f, leaking, { bestEffort: {} });
+      expect(manifest.complete).toBe(true);
+      expect(manifest.setupOutcome).toMatchObject({ setup: "ok", privateInstall: { reason: "token_found" } });
+      expect(readSetupOutcome(setupOutcomeResult(manifest).setupOutcome)?.privateInstall).toEqual({ reason: "token_found" });
+    });
+
+    it("a rebuild of the project's saved image is NOT continued (it would save an image with no private packages): it fails closed and taints, as before", async () => {
+      const f = await fixture();
+      const leaking: DockerCli = {
+        async run(args) {
+          if (args[0] === "run") await writeFile(join(f.workspace, "stray.txt"), `//npm.pkg.github.com/:_authToken=${f.token}\n`);
+          return args[0] === "inspect" ? NO_SUCH : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      await expect(prepareWorkspace({
+        rootPath: f.workspace, project: f.project, materializer: f.materializer, readOnly: true, registries, registryCredentialProvider: () => Promise.resolve({ token: f.token }),
+        privateInstall: { ...f.privateInstall, docker: leaking, savedEnvBuild: true },
+      })).rejects.toThrow(/package registry token/u);
+      expect((await onDisk(f)).tainted).toBe(true);
+    });
+
+    it("a container that cannot be confirmed gone is NOT continued either: the token may still be on the machine, and a new workspace does not change that", async () => {
+      const f = await fixture();
+      const stuck: DockerCli = { async run(args) { return args[0] === "inspect" ? { exitCode: 0, stdout: "abc123\n", stderr: "" } : { exitCode: 0, stdout: "", stderr: "" }; } };
+      let ran = false;
+      await expect(prepareWorkspace({
+        rootPath: f.workspace, project: f.project, materializer: f.materializer, registries, registryCredentialProvider: () => Promise.resolve({ token: f.token }),
+        privateInstall: { ...f.privateInstall, docker: stuck }, commandRunner: () => { ran = true; return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); },
+      })).rejects.toThrow(/package install container/u);
+      expect(ran).toBe(false);
+      expect((await onDisk(f)).tainted).toBe(true);
+    });
+
+    it("a strict preparation whose own step then fails says so AND says the private install was skipped", async () => {
+      const f = await fixture();
+      const leaking: DockerCli = {
+        async run(args) {
+          if (args[0] === "run") await writeFile(join(f.workspace, "stray.txt"), `//npm.pkg.github.com/:_authToken=${f.token}\n`);
+          return args[0] === "inspect" ? NO_SUCH : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      const failure = await prepareWorkspace({
+        rootPath: f.workspace, project: f.project, materializer: f.materializer, registries, registryCredentialProvider: () => Promise.resolve({ token: f.token }),
+        privateInstall: { ...f.privateInstall, docker: leaking }, commandRunner: () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "boom" }),
+      }).then(() => undefined, (error: Error) => error);
+      expect(failure?.message).toMatch(/setup step/u);
+      expect(failure?.message).toContain("Couldn't finish the private package install safely: a package token was left in the workspace");
+      expect(failure?.message).not.toContain(f.token);
+    });
   });
 });

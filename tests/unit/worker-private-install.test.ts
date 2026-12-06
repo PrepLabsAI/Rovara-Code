@@ -454,12 +454,16 @@ describe("the fail-closed cases throw and taint; the token is gone anyway", () =
     expect(await readdir(h.secretsRoot)).toEqual([]);
     expect(h.calls.some((call) => call[0] === "network" && call[1] === "rm")).toBe(true);
     expect((error as Error).message).not.toMatch(/ghp_/u);
+    // The preparation may go on without the registry after it wipes the workspace: the error says why, in a fixed code.
+    expect((error as RegistryTokenLeakError).skip).toEqual({ reason: "token_found" });
   });
 
   it("a tracked file the install changed: failed, tainted", async () => {
     const { root, repo } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
     const h = await harness(root, { async onRun() { await writeFile(join(repo, "package-lock.json"), `${LOCK_WITH_HOST}\n`); return ok; } });
-    await expect(h.run()).rejects.toBeInstanceOf(RegistryTokenLeakError);
+    const error = await h.run().then(() => undefined, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RegistryTokenLeakError);
+    expect((error as RegistryTokenLeakError).skip).toEqual({ reason: "history_changed" });
     expect(await readdir(h.secretsRoot)).toEqual([]);
   });
 
@@ -472,8 +476,11 @@ describe("the fail-closed cases throw and taint; the token is gone anyway", () =
   it("a container that cannot be confirmed gone: tainted (it may still hold the token and write the workspace)", async () => {
     const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
     const h = await harness(root, { inspect: { exitCode: 0, stdout: "abc123\n", stderr: "" } });
-    await expect(h.run()).rejects.toBeInstanceOf(RegistryTokenLeakError);
+    const error = await h.run().then(() => undefined, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RegistryTokenLeakError);
     expect(await readdir(h.secretsRoot)).toEqual([]);
+    // Not a stop the preparation goes on after: the container may still hold the token, and a new workspace does not change that.
+    expect((error as RegistryTokenLeakError).skip).toBeUndefined();
   });
 
   it("a docker run that throws still removes the folder first", async () => {
