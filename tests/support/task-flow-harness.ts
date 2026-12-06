@@ -6,6 +6,7 @@ import {
   IMPLICIT_COMPANY_ID,
   orgProjectCatalogKey,
   projectRevisionKey,
+  registerStandInGateRatings,
   type Admission,
   type AuditEvent,
   type DocumentStore,
@@ -27,6 +28,11 @@ import { createStoreProjectSource } from "../../packages/broker/src/core/task-fl
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskStartCaller, TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createTaskFlow, TASK_FLOW_INDEXES, type TaskFlow } from "../../packages/broker/src/core/task-flow/flow.js";
+
+import "./gate-stand-ins.js";
+
+// The model a plan check records when the harness names none ("unknown/unknown"): a stand-in for the install's own model, so in these tests it may block as a checker (review-gate.ts).
+registerStandInGateRatings([{ provider: "unknown", modelId: "unknown" }]);
 
 export const COMPANY: OrgId = IMPLICIT_COMPANY_ID;
 export const SIGNING_KEY = Buffer.alloc(32, 9);

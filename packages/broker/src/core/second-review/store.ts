@@ -1,7 +1,7 @@
 // Second review by another AI company: what the broker keeps on the TASK RECORD about it, and the writes that keep it. Nothing here touches the workflow snapshot: a second review is an ADDED opinion, so
 // its operation's result never reaches `submitWorkflowReview`, `reviewCleared`, the latest-review-for-candidate lookup, the pull request's Reviews section or `requireCrossCompanyReview`. It lives beside the workflow
 // (as `reviewSameModel` does), keyed by the candidate it is about.
-import { redactText, secondReviewModelKey, type AcceptedFindingRef, SECOND_REVIEW_RESULT_KEY, SecondOpinionSchema, SecondReviewResultSchema, secondReviewDidNotRunLine, secondReviewedByLine, blockingFindings, type SecondOpinion, type SecondOpinionUnavailableReason, type SecondReviewChoice } from "@agentx/contracts";
+import { redactText, secondReviewModelKey, type AcceptedFindingRef, SECOND_REVIEW_RESULT_KEY, SecondOpinionSchema, SecondReviewResultSchema, secondReviewDidNotRunLine, secondReviewedByLine, ungatedBlockingFindings, type SecondOpinion, type SecondOpinionUnavailableReason, type SecondReviewChoice } from "@agentx/contracts";
 import { z } from "zod";
 import { mergeWaitsForSecondReview, secondOpinionOf, secondOpinionPrLines, secondOpinionPrStatus, secondOpinionShownOn, secondOpinionUnavailable, secondReviewAcknowledgement, type SecondReviewPlan } from "./plan.js";
 
@@ -132,7 +132,7 @@ export function secondReviewTaskView(task: { secondOpinion?: unknown; secondRevi
   const report = opinion.report;
   if (report === undefined) return undefined;
   // The same list the opinion blocked on: a finding the owner accepted as a risk is neither blocking nor listed.
-  const blocking = blockingFindings(report, task.workflow?.acceptedFindings);
+  const blocking = ungatedBlockingFindings(report, task.workflow?.acceptedFindings);
   // Every finding it had was accepted as a risk: nothing left to show.
   if (blocking.length === 0 && opinion.wouldHaveBlocked) return undefined;
   const name = plainLine(`${report.provider}/${report.version}`, 80);

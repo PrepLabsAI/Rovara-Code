@@ -18,6 +18,7 @@ import { evalRequestFor, loadEvalRound } from "../../packages/broker/src/core/pr
 import { rovaraPullRequestBody, rovaraStatusLines, type PullRequestBodyContext } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import type { TestProofActions } from "../../packages/broker/src/developer/test-proof-lines.js";
 import { runFinalCheckEval } from "../../packages/worker/src/verification/eval-final-check.js";
+import "../support/gate-stand-ins.js";
 import {
   createStandInWorld, evalRun, git, pythonAvailable, teamGate, unitTests, type StandInWorld,
 } from "../support/ai-builder-standin.js";

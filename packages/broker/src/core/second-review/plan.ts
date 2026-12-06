@@ -8,7 +8,7 @@
 // anything is forbidden and matches by `canonicalModelName`, so another route to a forbidden model is forbidden too.
 import { isBatchVariant } from "./model-variants.js";
 import {
-  SECOND_REVIEW_CANDIDATES_MAX, SecondOpinionSchema, secondReviewDidNotRunLine, blockingFindings, modelCompany, narrowedSecondReviewModels, secondReviewModelKey, secondReviewVerdictHolds,
+  SECOND_REVIEW_CANDIDATES_MAX, SecondOpinionSchema, secondReviewDidNotRunLine, ungatedBlockingFindings, modelCompany, narrowedSecondReviewModels, secondReviewModelKey, secondReviewVerdictHolds,
   type AcceptedFindingRef, type ModelCompany, type ModelIdentifier, type ModelSelection, type SecondOpinion, type SecondOpinionUnavailableReason, type SecondReviewChoice, type SecondReviewMode, type SecondReviewModelRef,
   type SecondReviewReplayRun, type SecondReviewSkipReason, type SecondReviewVerdict, type VerdictSecondReview, type WorkflowReviewReport,
 } from "@agentx/contracts";
@@ -190,7 +190,7 @@ export function secondOpinionOf(input: SecondOpinionInput): SecondOpinion {
   const check = acceptSecondReport(input);
   if (!check.accepted) return secondOpinionUnavailable(input.plan, check.reason);
   if (input.report.status !== "PASS" && input.report.status !== "FINDINGS") return secondOpinionUnavailable(input.plan, "no-answer", input.report);
-  const blocking = blockingFindings(input.report, input.accepted);
+  const blocking = ungatedBlockingFindings(input.report, input.accepted);
   const wouldHaveBlocked = blocking.length > 0;
   const planned = input.plan.candidates.find((candidate) => secondReviewModelKey(candidate) === secondReviewModelKey({ provider: input.report.provider, modelId: input.report.version }) || routedAs(input, candidate))!;
   const answered = modelCompany(planned) as Exclude<ModelCompany, "other">;
@@ -291,7 +291,7 @@ export function secondOpinionPrLines(opinion: SecondOpinion, accepted?: readonly
   if (opinion.unavailable) return opinion.unavailableReason === undefined ? [] : [secondReviewDidNotRunLine(opinion.unavailableReason)];
   if (opinion.report === undefined) return [];
   // The same list the opinion blocked on: a finding the owner accepted as a risk is neither blocking nor listed.
-  const blocking = blockingFindings(opinion.report, accepted);
+  const blocking = ungatedBlockingFindings(opinion.report, accepted);
   if (blocking.length === 0) return [];
   return [
     `Second review (${inertLine(`${opinion.report.provider}/${opinion.report.version}`, 80)}): ${String(blocking.length)} blocking ${blocking.length === 1 ? "finding" : "findings"}`,
@@ -308,7 +308,7 @@ export function secondOpinionPrStatus(opinion: SecondOpinion, accepted?: readonl
   if (opinion.mode !== "on") return undefined;
   if (opinion.unavailable) return opinion.unavailableReason === undefined ? undefined : { state: "did_not_run", reasonLine: secondReviewDidNotRunLine(opinion.unavailableReason) };
   if (opinion.report === undefined) return undefined;
-  const blocking = blockingFindings(opinion.report, accepted);
+  const blocking = ungatedBlockingFindings(opinion.report, accepted);
   if (blocking.length === 0) return { state: "agreed" };
   return { state: "blocking", count: blocking.length, model: `${opinion.report.provider}/${opinion.report.version}`, findings: blocking.slice(0, SECOND_OPINION_PR_FINDINGS_MAX).map((finding) => ({ text: finding.text, ...(finding.file === undefined ? {} : { file: finding.file }), ...(finding.line === undefined ? {} : { line: finding.line }) })) };
 }

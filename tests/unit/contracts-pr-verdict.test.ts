@@ -76,6 +76,7 @@ const TABLE: Array<[PrExceptionKind, Partial<PrVerdictInput>]> = [
   ["second_review_not_run", { secondReview: { state: "did_not_run", reasonLine: "Second review did not run: no other company's model is available" } }],
   ["reviews_partial", { reviews: { ...green().reviews, partialDiff: true } }],
   ["review_same_model", { reviews: { ...green().reviews, sameModel: true } }],
+  ["review_notes_only", { reviews: { ...green().reviews, notesOnly: [{ role: "security", line: "Security review by GLM 4.7 (not yet rated for security review): findings shown as notes, not blocking." }] } }],
   ["flaky_rerun", { flakyReruns: 2 }],
   ["browser_problem", { browser: { pages: 1, problems: ["- `/invoice`: Not run: the app did not start"] } }],
   ["eval_worse", { evalCheck: { label: "Worse on eval", promptChanged: true } }],
