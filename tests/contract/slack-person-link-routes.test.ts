@@ -9,7 +9,7 @@ import { companyMembershipFromDynamo, membershipKey } from "../../packages/broke
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
 import { createSlackLinkCodes, createSlackPersonResolver, SLACK_LINK_ACCOUNT_WORDS, SLACK_LINK_NOTICE, slackLinkNotice } from "../../packages/broker/src/aws/slack-person.js";
 import { SLACK_LINK_WEB_ONLY, SLACK_PEOPLE_ADMIN_ONLY } from "../../packages/broker/src/aws/slack-person-link-routes.js";
-import { safetyWords, afterSlackSignIn, confirmPending, inspectPending, slackLinkId, type SlackPersonLinkContext } from "../../packages/broker/src/aws/slack-person-link.js";
+import { safetyWords, afterSlackSignIn, confirmForOldPage, confirmPending, inspectPending, slackLinkId, type SlackPersonLinkContext } from "../../packages/broker/src/aws/slack-person-link.js";
 import { linkChatAccount, linkedPerson, listChannelLinks } from "../../packages/broker/src/core/channel/links.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { COMPANY_A_ID as A, COMPANY_B_ID as B } from "../../packages/testing/src/isolation/two-company.js";
@@ -390,5 +390,37 @@ describe("pre-review: who may link and unlink what, replay, expiry, and the safe
       expect((await w.call(method, path, body)).status, `${method} ${path}`).toBe(401);
     }
     expect(await linksOf(w, A, ADA)).toHaveLength(0);
+  });
+});
+
+describe("Opus review: a team the sign-in never proved, and the old page without the app's origin", () => {
+  it("a Slack sign-in that names no team (the install's own workspace) links only when the install's workspace IS the company's; never the company's workspace assumed", async () => {
+    const w = companyWorld();
+    // no install workspace known: nothing is linked
+    expect(await afterSlackSignIn(w.ctx(), A, ADA, { userId: U_ADA })).toBe("not_company_workspace");
+    // the install's workspace is another company's: nothing is linked
+    expect(await afterSlackSignIn({ ...w.ctx(), wiring: { ...w.wiring, signInTeamId: TEAM_B } }, A, ADA, { userId: U_ADA })).toBe("not_company_workspace");
+    expect(await linksOf(w, A, ADA)).toHaveLength(0);
+    expect(w.sent).toHaveLength(0);
+    // the install's workspace is this company's: linked, with its safety message
+    expect(await afterSlackSignIn({ ...w.ctx(), wiring: { ...w.wiring, signInTeamId: TEAM_A } }, A, ADA, { userId: U_ADA })).toBe("linked");
+    expect(await linksOf(w, A, ADA)).toHaveLength(1);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  it("the old page's confirmation (served while WEB_APP_ORIGIN is unset) audits the link and sends the safety message, as the app's does", async () => {
+    const w = companyWorld();
+    const code = await w.issue(TEAM_A, U_ADA);
+    expect(await confirmForOldPage(w.ctx(), A, ADA, code)).toEqual({ actor: { channel: "slack" } });
+    expect(await linkedPerson({ store: w.store, orgId: A, now: w.now }, { channel: "slack", tenant: TEAM_A, userId: U_ADA })).toBe(ADA);
+    expect((await pendingEvents(w.store, A)).filter((event) => event.action === "company.slack_linked")).toHaveLength(1);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.user).toBe(U_ADA);
+    // used: no live code of the company (the install's adapter codes may still be tried)
+    expect(await confirmForOldPage(w.ctx(), A, ADA, code)).toBeUndefined();
+    // another person's account, and another company's code, are refused with the page's own codes and never fall through
+    await expect(confirmForOldPage(w.ctx(), A, BEA, await w.issue(TEAM_A, U_ADA))).rejects.toMatchObject({ code: "CHANGE_STALE" });
+    await expect(confirmForOldPage(w.ctx(), A, BEA, await w.issue(TEAM_B, U_BEA))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(w.sent).toHaveLength(1);
   });
 });

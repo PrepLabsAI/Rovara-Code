@@ -16,7 +16,8 @@ export interface ChannelLinkWebDependencies {
   origin: string;
   authenticateSession(sessionId: string): Promise<DeveloperCaller | undefined>;
   preview(code: string, developerId: string): Promise<{ channel: string; maskedUserId: string } | undefined>;
-  redeem(developerId: string, code: string): Promise<ChannelLink>;
+  /** The link made (the page names only its channel). */
+  redeem(developerId: string, code: string): Promise<Pick<ChannelLink, "actor"> | { actor: { channel: string } }>;
 }
 
 const isCsrf = (value: string | undefined): value is string => value !== undefined && /^[A-Za-z0-9_-]{32,64}$/.test(value);

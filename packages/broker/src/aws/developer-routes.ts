@@ -31,7 +31,7 @@ import { isGithubConnectPath, routeGithubConnect, type GithubConnectWiring } fro
 import { isGithubLinkPath, routeGithubLink, type GithubLinkWiring } from "./github-account-link-routes.js";
 import { isLinearAccountLinkPath, routeLinearAccountLink, type LinearLinkWiring } from "./linear-account-link-routes.js";
 import { isPendingPath, isSlackPersonLinkPath, routeSlackPersonLink } from "./slack-person-link-routes.js";
-import { afterSlackSignIn, type SlackPersonLinkWiring } from "./slack-person-link.js";
+import { afterSlackSignIn, confirmForOldPage, type SlackPersonLinkWiring } from "./slack-person-link.js";
 import { isPeopleConfirmAppPath, peopleConfirmToken, routePeopleConfirmApp } from "./people-confirm-app-routes.js";
 import { SLACK_LINK_APP_PATH } from "./slack-company-wiring.js";
 import { isLinearConnectPath, routeLinearConnect, type LinearConnectWiring } from "./linear-connect-routes.js";
@@ -2907,8 +2907,19 @@ function routeReviewLinkPage(deps: DeveloperRouteDependencies, request: AdaptedH
     origin: deps.developer.issuer,
     authenticateSession: makeSessionAuthenticator(deps),
     preview: (code, personId) => deps.channelLinkCodes === undefined ? previewLinkCode(links!, code) : deps.channelLinkCodes.preview(personId, code),
-    redeem: (developerId, code) => deps.channelLinkCodes === undefined ? redeemLinkCode(links!, developerId, code) : deps.channelLinkCodes.redeem(developerId, code),
+    redeem: (developerId, code) => oldPageRedeem(deps, links, developerId, code),
   })(request, url);
+}
+
+/**
+ * The old link page's confirmation. A company's Slack code goes through Slack account linking's own confirmation (its audit row and safety message, owner decision 4), as the app's page does; a code that is no live Slack
+ * code of the person's company is then the install's adapter codes' as before.
+ */
+async function oldPageRedeem(deps: DeveloperRouteDependencies, links: DeveloperRouteDependencies["channelLinks"], developerId: string, code: string): Promise<{ actor: { channel: string } }> {
+  if (deps.channelLinkCodes === undefined) return redeemLinkCode(links!, developerId, code);
+  const ctx = slackPersonLinkContext(deps);
+  const linked = ctx === undefined ? undefined : await confirmForOldPage(ctx, await companyOrNone(deps, developerId), developerId, code);
+  return linked ?? deps.channelLinkCodes.redeem(developerId, code);
 }
 
 /** The reads and the confirmation of a People change as the signed-in caller (what the page and the app's routes both make). */

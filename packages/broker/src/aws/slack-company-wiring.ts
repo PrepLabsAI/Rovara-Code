@@ -25,6 +25,8 @@ export interface SlackCompanyWiring {
   ownOidcIssuer?: string;
   /** The web app's origin (WEB_APP_ORIGIN), when it is a plain https origin. */
   webAppOrigin?: string;
+  /** The install's own Slack workspace as the sign-in provider knows it (SLACK_TEAM_ID): the team of a Slack sign-in whose identity names no team (slack-person-link.ts afterSlackSignIn). */
+  signInTeamId?: string;
 }
 
 export interface SlackCompanyClients {
@@ -55,6 +57,9 @@ export function webAppOriginOf(value: string | undefined): string | undefined {
     return url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && (url.pathname === "/" || url.pathname === "") ? url.origin : undefined;
   } catch { return undefined; }
 }
+
+/** The install's own Slack workspace as the sign-in provider reads it (SLACK_TEAM_ID only, not the adapter's fallback), when it is a team id. */
+const signInTeamOf = (env: NodeJS.ProcessEnv): { signInTeamId?: string } => (env.SLACK_TEAM_ID !== undefined && slackWorkspaceTeam(env.SLACK_TEAM_ID) ? { signInTeamId: env.SLACK_TEAM_ID } : {});
 
 export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, clients: SlackCompanyClients): SlackCompanyWiring | undefined {
   const tableName = env.STATE_TABLE_NAME ?? "";
@@ -98,6 +103,7 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
     // The install's own OIDC issuer, for the person's verified address in the safety message's name check (slack-person-link.ts).
     ...(env.DEVELOPER_OIDC_ISSUER === undefined ? {} : { ownOidcIssuer: env.DEVELOPER_OIDC_ISSUER }),
     ...(appOrigin === undefined ? {} : { webAppOrigin: appOrigin }),
+    ...signInTeamOf(env),
     forget: (teamId) => tokens.forget?.(teamId),
     ...(signInTable === "" ? {} : { companies: companyMembershipFromDynamo(clients.documentClient, signInTable) }),
     workspaces: {

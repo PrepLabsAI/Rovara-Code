@@ -7,7 +7,7 @@
 // Refusals are DATA, not errors: the app renders a fixed sentence for each code (`SlackLinkRefusal`). Nothing here returns an address: the email hint is only `match`, `different` or `unknown`.
 import { createHash } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { ChannelLinkSchema, OrgIdSchema, SLACK_CHANNEL, SlackTeamIdSchema, SlackUserIdSchema, maskChannelUserId, orgScoped, queryAll, type ChannelLink, type DocumentStore } from "@agentx/contracts";
+import { ChannelLinkSchema, OrgIdSchema, SLACK_CHANNEL, agentXError, SlackTeamIdSchema, SlackUserIdSchema, maskChannelUserId, orgScoped, queryAll, type ChannelLink, type DocumentStore } from "@agentx/contracts";
 import { z } from "zod";
 import { linkChatAccount, linkedPerson, listChannelLinks, previewChannelLinkCode, removeChannelLink, type ChannelLinkDeps } from "../core/channel/links.js";
 import { Membership, membershipKey } from "./company-check.js";
@@ -33,6 +33,11 @@ export interface SlackPersonLinkWiring {
   webAppOrigin?: string | undefined;
   /** The install's own OIDC issuer (DEVELOPER_OIDC_ISSUER), for the person's verified address (verifiedSignInAddress). */
   ownOidcIssuer?: string | undefined;
+  /**
+   * The install's own Slack workspace as the sign-in provider knows it (SLACK_TEAM_ID). A Slack sign-in from that workspace names its user but no team (developer/providers.ts), so Connected sign-ins' Slack finish
+   * may link it to the company's workspace only when this IS that workspace; undefined: such an identity is never linked.
+   */
+  signInTeamId?: string | undefined;
   log: (entry: Record<string, unknown>) => void;
 }
 
@@ -200,6 +205,20 @@ export async function confirmPending(ctx: SlackPersonLinkContext, companyId: str
   return { ok: true, workspaceName: pending.workspace.name, ...(pending.slackDisplayName === undefined ? {} : { slackDisplayName: pending.slackDisplayName }) };
 }
 
+/**
+ * The old API-host link page's confirmation (`/review/link/<code>`, served while the web app's origin is unset, so every notice still points there): the same checks, audit row and safety message as the app's
+ * confirmation, never a bare redeem that links with neither. Undefined: no live Slack code of the person's company (expired, used, unknown, or a person in no company), so the caller may try the install's adapter codes.
+ * Throws the page's own codes: `NOT_FOUND` (a code of another company, or of a workspace no longer connected: nothing else may link it), `CHANGE_STALE` (the account is another person's, or the person holds another
+ * account of the workspace). Already this person's reads as linked, as before.
+ */
+export async function confirmForOldPage(ctx: SlackPersonLinkContext, companyId: string | undefined, personId: string, code: string): Promise<{ actor: { channel: string } } | undefined> {
+  const done = await confirmPending(ctx, companyId, personId, code);
+  if (done.ok || done.error === "already_yours") return { actor: { channel: SLACK_CHANNEL } };
+  if (done.error === "expired_or_used" || done.error === "no_company") return undefined;
+  if (done.error === "linked_to_other" || done.error === "already_have_other") throw agentXError("CHANGE_STALE", "That account is already linked.");
+  throw agentXError("NOT_FOUND", "This link has expired or was already used.");
+}
+
 // ---- Connected sign-ins: the Slack sign-in finished ----
 
 /** What Connected sign-ins' Slack finish did for the Slack side of the person: the company's channel link. */
@@ -212,7 +231,9 @@ export type SignInLinkState = "linked" | "already_yours" | "linked_to_other" | "
 export async function afterSlackSignIn(ctx: SlackPersonLinkContext, companyId: string, personId: string, account: { userId: string; teamId?: string | undefined }): Promise<SignInLinkState> {
   try {
     const workspace = await workspaceFacts(ctx, companyId);
-    if (workspace === undefined || !workspace.connected || (account.teamId !== undefined && account.teamId !== workspace.teamId)) return "not_company_workspace";
+    // The team the sign-in PROVED: its own, or (an identity of the install's workspace, which names none) the install's. Never the company's workspace assumed for an identity that names no team.
+    const team = account.teamId ?? ctx.wiring.signInTeamId;
+    if (workspace === undefined || !workspace.connected || team === undefined || team !== workspace.teamId) return "not_company_workspace";
     if (await ctx.wiring.workspaces.requireCompany(workspace.teamId).catch(() => undefined) !== companyId) return "not_company_workspace";
     if (!SlackUserIdSchema.safeParse(account.userId).success) return "unavailable";
     const outcome = await linkChatAccount(linkDepsOf(ctx, companyId), personId, { channel: SLACK_CHANNEL, tenant: workspace.teamId, userId: account.userId }, { audit: { actor: personId, by: "sign_in" } });

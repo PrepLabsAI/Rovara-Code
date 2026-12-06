@@ -708,9 +708,13 @@ export function orgChannelLinkCodeKey(orgId: OrgId, codeHash: string): OrgKey {
   return { pk: orgScoped(orgId, `CHANNEL_LINK_CODE#${codeHash}`), sk: "META" };
 }
 
-/** FR-031: a channel user ID as the confirmation shows it, such as `+91 ••• 4821`. */
+/**
+ * FR-031: a channel user ID as the confirmation shows it, such as `+91 ••• 4821`. At least three characters are always hidden: an ID too short for the first three AND the last four to leave
+ * three hidden shows only its last four (a 7-character Slack ID was shown whole: `U01 ••• 2345`), and one of six or fewer shows nothing.
+ */
 export function maskChannelUserId(userId: string): string {
   if (userId.length <= 6) return "•••";
+  if (userId.length < 10) return `••• ${userId.slice(-4)}`;
   return `${userId.slice(0, 3)} ••• ${userId.slice(-4)}`;
 }
 

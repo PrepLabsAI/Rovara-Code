@@ -7284,7 +7284,8 @@ const sqs = new SQSClient(awsClientConfiguration);
 function slackPersonLinkWiring(wiring: SlackCompanyWiring): SlackPersonLinkWiring {
   return {
     store: wiring.workspaces.store, workspaces: wiring.workspaces, slack: slackLinkSide({ token: (companyId, teamId) => wiring.workspaces.tokenForCompany(companyId, teamId) }),
-    ...(wiring.webAppOrigin === undefined ? {} : { webAppOrigin: wiring.webAppOrigin }), ...(wiring.ownOidcIssuer === undefined ? {} : { ownOidcIssuer: wiring.ownOidcIssuer }), log: brokerLogLine,
+    ...(wiring.webAppOrigin === undefined ? {} : { webAppOrigin: wiring.webAppOrigin }), ...(wiring.ownOidcIssuer === undefined ? {} : { ownOidcIssuer: wiring.ownOidcIssuer }),
+    ...(wiring.signInTeamId === undefined ? {} : { signInTeamId: wiring.signInTeamId }), log: brokerLogLine,
   };
 }
 
