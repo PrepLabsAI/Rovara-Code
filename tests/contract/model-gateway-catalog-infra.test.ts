@@ -9,8 +9,8 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MOD
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { ROVARA_AI_PROVIDER_ACCESS as PROCESS_ACCESS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { MODEL_GATEWAY_ROVARA_AI, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
-import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
+import { MODEL_GATEWAY_ROVARA_AI, MODEL_GATEWAY_ROVARA_AI_DISABLED, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
+import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Synth = { Resources: Record<string, Resource>; Outputs?: Record<string, unknown> };
@@ -180,6 +180,13 @@ describe("the release pipeline turns the catalog on for beta only", () => {
     expect(MODEL_GATEWAY_ROVARA_AI).toEqual({ beta: "catalog", production: "on" });
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
+  });
+  it("beta holds no model back from agents; production keeps the gateway's default list", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: "", production: undefined });
+    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe("");
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY in modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))).toBe(false);
+    expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe("");
+    expect(taskEnv(pipelineSynth("production"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBeUndefined();
   });
   it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
     const beta = pipelineSynth("beta");
