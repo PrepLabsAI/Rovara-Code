@@ -1,7 +1,7 @@
 // Money: the broker books the gateway's actual cost for a call (one source of price truth), prices every model the gateway offers, and a spending-limit stop says so.
 // Fakes only: no gateway, no AWS. The beta case: four Ergo calls cost $0.0754 at the gateway; the broker's table had no Ergo row and booked the Opus-rate fallback ($1.195).
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createHostedLedger, createHostedMetering } from "../../packages/broker/src/core-host/hosted-modules.js";
@@ -21,7 +21,7 @@ import { PriceRefresher } from "../../packages/model-gateway/src/price-refresh.j
 import { InMemoryPriceSnapshotStore } from "../../packages/model-gateway/src/price-snapshot.js";
 import { fetchAWS, fetchLiteLLM } from "../../packages/model-gateway/src/price-sources.js";
 import { resolvePrice } from "../../packages/model-gateway/src/price.js";
-import { applyCorrection, parseArguments, planCorrections } from "../../scripts/correct-unknown-source-bookings.js";
+import { accountGuard, applyCorrection, main as correctionMain, parseArguments, planCorrections } from "../../scripts/correct-unknown-source-bookings.js";
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 
 const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
@@ -72,6 +72,49 @@ describe("a booking with the gateway's actual cost uses it", () => {
     expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(440_000);
     await createUsageBooking({ store, metering: meterOver(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(500_000)) }).bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 10_000, 0)]);
     expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(500_000);
+  });
+  // Shared setup for the convergence cases below: one run, the gateway's figure per model, a ledger over a memory store.
+  async function convergence() {
+    const store = new MemoryDocumentStore();
+    const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY, createdAt: "2026-12-05T14:00:00.000Z" };
+    const taskId = randomUUID();
+    await store.put({ item: { ...taskPointerKey(COMPANY, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
+    const gateway = (figures: Array<[string, number]>): GatewayRunChargesReader => async () => ({ complete: true, actualMicros: figures.reduce((sum, [, micros]) => sum + micros, 0), final: true, calls: 2, indexedSinceMs: 0, byModel: new Map(figures.map(([id, micros]) => [usageModelKey(id), { micros, final: true }])) });
+    const book = (figures: Array<[string, number]>, events: ReturnType<typeof usageEvent>[], prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion })) =>
+      createUsageBooking({ store, metering: meterOver(prices), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(figures)) }).bookOperationEvents(operation, events);
+    const spent = async () => (await createHostedLedger({ store, metering: meterOver(), now: () => NOW }).taskCost(COMPANY, taskId)).micros;
+    return { book, spent, store };
+  }
+  const NO_ERGO_ROW = createModelPrices({ providers: () => [], catalog: (model) => (model.modelId === ERGO ? undefined : listPricesPerMillion(model)) });
+
+  it("checkpoints booked HIGHER than the gateway's figure (the cautious fallback): the final books nothing more, never a negative; the total stays on the high side, never under the gateway's figure", async () => {
+    const w = await convergence();
+    await w.book([], [usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false })], NO_ERGO_ROW);
+    const high = await w.spent();
+    expect(high).toBeGreaterThan(75_400);
+    await w.book([[ERGO, 75_400]], [usageEvent("amazon-bedrock", ERGO, 10_000, 0)], NO_ERGO_ROW);
+    expect(await w.spent()).toBe(high);
+    // A retried final changes nothing either.
+    await w.book([[ERGO, 75_400]], [usageEvent("amazon-bedrock", ERGO, 10_000, 0)], NO_ERGO_ROW);
+    expect(await w.spent()).toBe(high);
+  });
+  it("a retried final report is booked once (checkpoint-low run: the total is the gateway's figure, and stays so)", async () => {
+    const w = await convergence();
+    await w.book([], [usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false })]);
+    const final = usageEvent("amazon-bedrock", ERGO, 10_000, 0);
+    await w.book([[ERGO, 500_000]], [final]);
+    expect(await w.spent()).toBe(500_000);
+    await w.book([[ERGO, 500_000]], [final]);
+    await w.book([[ERGO, 500_000]], [final, final]);
+    expect(await w.spent()).toBe(500_000);
+  });
+  it("two models in one run: each model's final books that model's figure less that model's own checkpoints only", async () => {
+    const w = await convergence();
+    await w.book([], [usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false }), usageEvent("amazon-bedrock", GLM, 100_000, 0, { checkpoint: true, final: false })]);
+    const glmCheckpoint = costMicrosOf(createModelPrices({ providers: () => [], catalog: listPricesPerMillion }).find({ provider: "amazon-bedrock", modelId: GLM })!.price, { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    const figures: Array<[string, number]> = [[ERGO, 500_000], [GLM, glmCheckpoint + 7_000]];
+    await w.book(figures, [usageEvent("amazon-bedrock", ERGO, 1, 0), usageEvent("amazon-bedrock", GLM, 1, 0)]);
+    expect(await w.spent()).toBe(500_000 + glmCheckpoint + 7_000);
   });
   it("a gateway record that is not complete, started before its index or holds an estimate gives no figure", async () => {
     const base = { actualMicros: 5, final: true, calls: 1, indexedSinceMs: Date.parse("2026-12-01T00:00:00.000Z"), byModel: new Map([[usageModelKey(ERGO), { micros: 5, final: true }]]) };
@@ -196,9 +239,23 @@ describe("the one-off correction of bookings made at the fallback", () => {
     expect(skipReason({ rows: [row({ modelId: "never-heard-of" })] })).toMatch(/no price yet|no final figure/u);
   });
   it("is a dry run unless --apply is given", () => {
-    expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json"])).toMatchObject({ apply: false });
-    expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json", "--apply"])).toMatchObject({ apply: true });
+    expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json", "--expect-account", "123456789012"])).toMatchObject({ apply: false });
+    expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json", "--expect-account", "123456789012", "--apply"])).toMatchObject({ apply: true });
+    // The account to expect is always required, and must be an account id.
+    expect(typeof parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json"])).toBe("string");
+    expect(typeof parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json", "--expect-account", "prod"])).toBe("string");
     expect(typeof parseArguments(["--table", "t"])).toBe("string");
+  });
+  it("stops before any read or write when the profile's account is not the expected one, or cannot be read", async () => {
+    expect(await accountGuard("123456789012", async () => "123456789012")).toBeUndefined();
+    expect(await accountGuard("123456789012", async () => "999999999999")).toMatch(/999999999999, not the expected 123456789012: nothing was read or written/u);
+    expect(await accountGuard("123456789012", async () => undefined)).toMatch(/could not read the AWS account/u);
+    expect(await accountGuard("123456789012", async () => { throw new Error("denied"); })).toMatch(/could not read the AWS account/u);
+    const args = ["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "/nonexistent/f.json", "--expect-account", "123456789012", "--apply"];
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // A wrong account ends with exit 2 at the guard, before the charges file is even opened (it does not exist here).
+    expect(await correctionMain(args, async () => "999999999999")).toBe(2);
+    error.mockRestore();
   });
   it("applies once: the task total and the day move by the difference, a second run changes nothing", async () => {
     const store = new MemoryDocumentStore();

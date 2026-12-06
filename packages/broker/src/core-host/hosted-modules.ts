@@ -26,7 +26,7 @@ import { BROKER_UNKNOWN_MODEL_RATES } from "@preplabsai/rovara-gateway-client/pr
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, DEFAULT_PLANNING_LIMIT_USD, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
+  CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, DEFAULT_PLANNING_LIMIT_USD, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
@@ -678,7 +678,11 @@ function unknownModelBooking(entry: MeterEntry, warn: (entry: Record<string, unk
  * at the table; the worker's own figure still wins when it is higher. Holds and caps (`price`) assume the dearer geography row (`gatewayCapPrice`).
  */
 export function createHostedMetering(prices: ModelPrices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion }), options: { rateQuote?: HostedRateQuote | undefined; warn?: ((entry: Record<string, unknown>) => void) | undefined } = {}): Metering {
-  const warn = options.warn ?? ((entry: Record<string, unknown>): void => console.log(JSON.stringify({ level: "warn", component: "broker", ...entry })));
+  // The company's own log helper owns the `companyId` field (a line never carries another company's id): the one console sink of this file (tests/fixtures/company-log-sites.json).
+  const warn = options.warn ?? ((entry: Record<string, unknown>): void => {
+    const company = OrgIdSchema.safeParse(entry["companyId"]);
+    if (company.success) companyLog(company.data, (line) => console.log(JSON.stringify({ level: "warn", component: "broker", ...line })))(entry);
+  });
   const cautious = (usage: ModelUsage): Cost => ({ micros: costMicrosOf(UNKNOWN_MODEL_PRICE, usage.tokens), currency: "USD" });
   return {
     async price(usage) {
