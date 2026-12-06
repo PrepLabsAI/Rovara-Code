@@ -14,6 +14,7 @@ import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
+import { SecurityFindingKindSchema, securityKindMayBlock } from "./security-review-tier.js";
 import { customerErrorWords, readStepEnd, stepEndedWords } from "./failure-words.js";
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -308,6 +309,8 @@ export const WorkflowReviewFindingSchema = z.object({
   blocking: z.boolean().optional(),
   /** The lighter flow (0.5.18 reader): how serious the finding is in three words. Nothing writes it yet; `severity` stays as it is. */
   scale: FindingScaleSchema.optional(),
+  /** A security finding's kind (secret, dangerous_file, security, robustness, quality, outside_tier). Only the first three may block; absent on every finding stored before it and on every report from a broker that sent no security tier. */
+  kind: SecurityFindingKindSchema.optional(),
 }).strict();
 
 export type WorkflowReviewFinding = z.infer<typeof WorkflowReviewFindingSchema>;
@@ -362,8 +365,10 @@ export const WorkflowReviewReportSchema = z.object({
 
 export type WorkflowReviewReport = z.infer<typeof WorkflowReviewReportSchema>;
 
-export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string, role: string | undefined): boolean {
+export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined; kind?: string | undefined } | string, role: string | undefined): boolean {
   if (typeof finding === "string") return true;
+  // A security reviewer's robustness or quality finding never blocks as "security", whatever its severity: it is a note (scaled security review).
+  if (role === "SECURITY" && !securityKindMayBlock(finding.kind)) return false;
   // A finding the reviewer marks as a note (blocking false) never sends the work back; a HIGH one is never a note, so a contradictory answer still blocks, and neither is any
   // security reviewer's finding (security never becomes a note; only the owner's accept waives one).
   if (finding.blocking === false && finding.severity !== "HIGH" && role !== "SECURITY") return false;

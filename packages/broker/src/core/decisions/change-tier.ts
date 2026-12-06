@@ -289,10 +289,10 @@ const MANIFEST_NAMES = new Set([
   "package.json", "composer.json", "pyproject.toml", "cargo.toml", "go.mod", "go.work", "gemfile", "pipfile", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "libs.versions.toml", "mix.exs", "pubspec.yaml",
   "directory.packages.props", "directory.build.props", "directory.build.targets", "deno.json", "deno.jsonc", "import_map.json", "package.swift", "environment.yml", "environment.yaml", "conda.yml", "conda-lock.yml", "conanfile.txt", "conanfile.py", "vcpkg.json", "cartfile", "podfile", "brewfile", "setup.py", "setup.cfg",
 ]);
-const isLockfile = (path: string): boolean => LOCKFILE_NAMES.has(baseName(path)) || baseName(path).endsWith(".lock");
+export const isLockfile = (path: string): boolean => LOCKFILE_NAMES.has(baseName(path)) || baseName(path).endsWith(".lock");
 /** A `.txt` that lists dependencies: by its name (requirements, constraints, reqs, deps, pins, conanfile, pip) or by living in a requirements folder. */
 const isRequirementsFile = (path: string): boolean => /^[^/]*(?:requirement|constraint|reqs?\b|reqs?[-_.]|[-_.]reqs?\b|conanfile|depend|deps\b|[-_.]deps|pins?\b|pip)[^/]*\.txt$/u.test(baseName(path)) || PINS_FOLDER.test(path);
-const isManifest = (path: string): boolean => MANIFEST_NAMES.has(baseName(path)) || /\.csproj$/u.test(baseName(path)) || isRequirementsFile(path);
+export const isManifest = (path: string): boolean => MANIFEST_NAMES.has(baseName(path)) || /\.csproj$/u.test(baseName(path)) || isRequirementsFile(path);
 /** Vendored third-party code: an edit to it is an edit to a dependency. */
 const isVendored = (path: string): boolean => /(^|\/)(vendor|vendors|third[-_]party|third_party|node_modules|bower_components)\//u.test(normalizedTierPath(path));
 

@@ -20,6 +20,7 @@ import { DEVELOPER_INSTRUCTIONS_MAX_BYTES } from "./developer-tasks-node.js";
 import { AgentIdSchema, SkillIdSchema } from "./agent.js";
 import { MAX_RESOLVED_SKILLS, PI_TOOL_NAMES, PiToolNameSchema, StepIdSchema } from "./agent-recipe.js";
 import { ResultContractSchema, RunCheckoutSchema } from "./agent-run-node.js";
+import { SecurityReviewTierSchema } from "./security-review-tier.js";
 import { WorkflowFixPayloadSchema } from "./rovara-code.js";
 import { LiveSteerPayloadSchema } from "./live-steer.js";
 import { WIKI_BUILD_FEATURE, WikiBuildWireSchema } from "./wiki-build.js";
@@ -251,7 +252,9 @@ export const WorkflowReviewContextSchema = z.object({
   request: z.string().min(1).max(WORKFLOW_REVIEW_REQUEST_MAX_CHARS).optional(),
   checkOutput: z.string().min(1).max(WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS).optional(),
   earlier: z.array(z.object({ role: z.enum(["CRITIC", "SECURITY"]), text: z.string().min(1).max(600), file: z.string().max(500).optional(), line: z.number().int().positive().max(10_000_000).optional() }).strict()).min(1).max(20).optional(),
-}).strict().refine((value) => value.request !== undefined || value.checkOutput !== undefined || value.earlier !== undefined, "a review context carries at least one part");
+  /** How deep the security review goes for this change (light, normal or full) and why; the security reviewer's instructions and the kinds that may block follow it. Absent: the review runs as it did before the tiers. */
+  securityTier: SecurityReviewTierSchema.optional(),
+}).strict().refine((value) => value.request !== undefined || value.checkOutput !== undefined || value.earlier !== undefined || value.securityTier !== undefined, "a review context carries at least one part");
 export type WorkflowReviewContext = z.infer<typeof WorkflowReviewContextSchema>;
 
 /** The owner's review retry note, bounded like the canonical task instruction and shown only as untrusted reviewer context. */
