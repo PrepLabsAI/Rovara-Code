@@ -4,7 +4,7 @@
 // worker log names the failure with a fixed label.
 import { execFile, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
@@ -118,6 +118,30 @@ describe("a setup step that leaves a link out of the workspace never fails a tas
     expect(manifest.setupOutcome).toMatchObject({ setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 0, reason: "exited", summary: expect.stringContaining("left a link to outside the workspace") as unknown }] });
     expect(existsSync(join(root, ".agentx-python/bin/pnpm"))).toBe(false);
     expect(existsSync(join(outside, "pnpm.js"))).toBe(true);
+  });
+
+  it("best effort: a link to a FOLDER outside the workspace, nested in a real folder, is removed as a link; nothing inside the folder it pointed at is touched", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rv-prep-dir-"));
+    const outside = await mkdtemp(join(tmpdir(), "rv-prep-dir-outside-"));
+    await writeFile(join(outside, "keep.txt"), "kept\n");
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: project(), materializer: clone(await fixture()), bestEffort: {},
+      commandRunner: async (command) => {
+        if (command.executable === "enable-package-manager") {
+          await mkdir(join(root, "repo/app/a/b"), { recursive: true });
+          await symlink(outside, join(root, "repo/app/a/b/out"));
+          await symlink(join(root, "does-not-exist"), join(root, "repo/app/a/dangling"));
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(manifest.complete).toBe(true);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "failed" });
+    expect(existsSync(join(root, "repo/app/a/b"))).toBe(true);
+    expect(lstatSync(join(root, "repo/app/a/b")).isDirectory()).toBe(true);
+    expect(() => lstatSync(join(root, "repo/app/a/b/out"))).toThrow();
+    expect(() => lstatSync(join(root, "repo/app/a/dangling"))).toThrow();
+    expect(readdirSync(outside)).toEqual(["keep.txt"]);
   });
 
   it("strict (the setup check) still refuses it, as before", async () => {

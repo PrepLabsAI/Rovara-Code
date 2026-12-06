@@ -760,10 +760,20 @@ async function setupStepLinksFailure(input: { canonicalRoot: string; budget: Set
   const check = (onRefused?: (entryPath: string) => Promise<void>) => assertContainedSymlinks(input.canonicalRoot, input.canonicalRoot, input.options.trustedRuntimeBackingOwner, input.options.venvLinkPolicy, onRefused);
   if (input.budget === undefined) { await check(); return undefined; }
   let removed = 0;
-  await check(async (entryPath) => { await unlink(entryPath); removed += 1; });
+  await check(async (entryPath) => { await removeRefusedLink(input.canonicalRoot, entryPath); removed += 1; });
   if (removed === 0) return undefined;
   (input.options.onDiagnostic ?? logPreparationDiagnostic)(`setup step ${String(index + 1)} left ${String(removed)} link(s) to outside the workspace; removed`);
   return { ...outcomeFailureOf("setup", index, command, { exitCode: 0, stdout: "", stderr: "" }), reason: "exited", summary: `setup step ${String(index + 1)} left a link to outside the workspace; Rovara removed it and stopped the setup` };
+}
+
+/**
+ * Removes one refused link, and only a link. The setup's sandbox is still alive while this runs, so a process it left could swap a folder on the link's path for a link to somewhere else between the check and the removal;
+ * the removal is therefore done only if, right now, the entry is still a link and its folder still resolves inside the workspace (`unlink` never follows the link itself). A failure here fails the preparation: the workspace would keep the link.
+ */
+async function removeRefusedLink(canonicalRoot: string, entryPath: string): Promise<void> {
+  if (!(await lstat(entryPath)).isSymbolicLink()) throw new Error("workspace path escapes its root");
+  if (!pathContains(canonicalRoot, await realpath(resolve(entryPath, "..")))) throw new Error("workspace path escapes its root");
+  await unlink(entryPath);
 }
 
 /** One setup step's result; a step that cannot run at all is a failed result (#154), while a leaked registry token is not a step result: it stops the preparation and taints the workspace. */
