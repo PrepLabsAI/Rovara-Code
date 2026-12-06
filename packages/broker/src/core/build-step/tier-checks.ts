@@ -36,7 +36,7 @@ import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
 import { checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
-import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, grownReviewsOnce, reserveReviewerCall } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
 
 export type TierChecksOutcome = "not_owed" | "checked" | "unavailable";
@@ -314,7 +314,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // A failed check of this head (a failed review included) holds it: nothing is asked again for it, and no review record is written while it stands.
     // An install with no reviewer to call (Code's laptop) cannot run them: for a task that ran its whole plan that is recorded for the head, so the person is told and the task never waits on a run that cannot happen.
     if (grew && level !== "small" && draft?.tier?.headSha === head && !tierReviewRecorded(draft, level, head) && !attempted && blockingFailure(draft, head) === undefined && (call !== undefined || !lighter)) {
-      grown = { level, result: await grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter) };
+      // Reviews of this head and level that already RAN and were paid for (a pass whose write of their result did not land) are used as they were, never asked again; a fresh run is kept at once, before the record is written.
+      const result = await grownReviewsOnce(deps, { taskId: task.taskId, head, level }, () => grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter));
+      grown = { level, result };
     }
     const withReview = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {
       if (current === undefined || grown === undefined) return current;

@@ -419,12 +419,25 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     w.proof.assertAllCore();
   }, 400_000);
 
-  it("REPLAY (beta 0fc670d2: 813 background reviewer calls in three days): a review record that can never be written is paid for on every pass; the calls are counted before they are made, so the loop stops at the task's cap and the person is told", async () => {
+  it("REPLAY (beta 0fc670d2: 813 background reviewer calls in three days): a review record that can never be written is NOT paid for again on every pass: the reviews that ran are kept and used as they were", async () => {
     world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
     const w = world;
     const reviewer = installReviewer(w);
     // The write of the review's result (the head's `review level=...` entry in the task's flow record) is refused for good, as a record that keeps failing to write was on the beta.
     w.refuseWrites((request) => request.includes("review level=standard"));
+    const { taskId } = await build(w, FILES(4));
+    for (let pass = 0; pass < 40; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose).sort(), "paid for ONCE (the two reviews of the head), however many passes failed to write the result").toEqual(["code_review", "security_review"]);
+    expect(w.coreLogs.filter((line) => line["event"] === "tier_review.call_limit" && line["taskId"] === taskId), "the count was never needed").toEqual([]);
+    expect(w.coreLogs.filter((line) => line["event"] === "tier_checks.unavailable" && line["taskId"] === taskId && line["kind"] === "record_busy").length, "and the passes did fail to write").toBeGreaterThan(0);
+    w.proof.assertAllCore();
+  }, 600_000);
+
+  it("REPLAY, and the kept answer cannot be written either: the calls are counted before they are made, so the loop stops at the head's cap and the person is told", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    w.refuseWrites((request) => request.includes("review level=standard") || (request.includes("TIER_REVIEW_CALLS") && request.includes("RESULT#")));
     const { taskId } = await build(w, FILES(4));
     for (let pass = 0; pass < 40; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
     expect(reviewer.calls.length, "the replayed loop is bounded by the per-head cap, not by the passes").toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX);
