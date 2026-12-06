@@ -6,6 +6,7 @@
 //     company's milestones and session lines, and the validated CI mode reader of the runtime;
 //   - `requirePassingCi`: the checks must have passed; "no CI" shows the button only where Rovara's own checks and reviews passed on this code (owner, DEC 254zzz104, changed 2026-11-30: MARK-READY round 2);
 //   - a branch the host needs up to date makes the tracking row due now (the sync slot), as tracking's own wake.
+//   - `soloOwner` (owner 2026-12-05): who may be told "no second approval needed" (core/merge/solo-owner.ts); absent: the second approval is never waived;
 //   - the second review's merge wait (the task's second opinion and the owner's acknowledgements), and the merge order from the task's own repository edges (the company-bound evidence store);
 //   - while the install has a company rules service (the policy hook), nothing is built: that service is asked only at an approver's verdict, which a website press does not make, so a press there would
 //     merge without the company's rules. The route then says merging from Rovara is not set up (the person merges on GitHub). Asking the service for a person's press is a follow-up.
@@ -26,10 +27,11 @@ import { createMilestoneService, createRepositoryResolver, mergeTaskOf, sessionT
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
 import { personPressOf } from "../core/policy-hook/approvers.js";
+import type { SoloOwnerReader } from "../core/merge/solo-owner.js";
 
 export const HOSTED_MERGE_SETTINGS_REFUSED = "the project's merge rules could not be read";
 
-export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry: AdapterRegistry; settings: CodeSettingsReader | undefined; defaults: CodeSettings; now: () => number; policyHook: boolean; audit?: AuditSink | undefined; taskPeople: HostedTaskPeopleSource }): MergeDependencies {
+export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry: AdapterRegistry; settings: CodeSettingsReader | undefined; defaults: CodeSettings; now: () => number; policyHook: boolean; audit?: AuditSink | undefined; taskPeople: HostedTaskPeopleSource; soloOwner?: SoloOwnerReader | undefined }): MergeDependencies {
   const { runtime, registry, now } = input;
   const companyId: OrgId = runtime.companyId;
   const flow = runtime.flow.deps;
@@ -67,6 +69,7 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       personPress: (request: ApprovalRequest, presser: Principal) => personPress.decideForPerson(request, presser),
     }),
     settings,
+    ...(input.soloOwner === undefined ? {} : { soloOwner: input.soloOwner }),
     milestones: flow.milestones ?? createMilestoneService({ store, now }),
     timeline: sessionTimeline(),
     links: storeLinkedChangeRequests(store),

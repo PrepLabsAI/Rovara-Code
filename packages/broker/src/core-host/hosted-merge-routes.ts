@@ -8,6 +8,8 @@
 //   G1204-168: the GET also carries `draft: [{ repositoryId, number, headSha, code, words, canMarkReady, whyNot? }]` (optional; an older client ignores it): why each open draft pull request is still a draft, in plain words,
 //   and whether "Mark ready for review" is offered, and
 //   POST /v1/app/tasks/{taskId}/merge/ready    { expectedHeads }: "Mark ready for review" (same WHERE and WHO as a press): takes the named draft pull requests out of draft, at any autonomy. It NEVER merges.
+//   SOLO-OWNER-MERGE (owner 2026-12-05): when the company's only person is its owner, the second approval Rovara's own rule asks for is waived (`core/merge/solo-owner.ts`); the GET then also carries the optional
+//   `approval: "sole_owner"` and `approvalNote` (Code's sentence), and the press writes the audit fact `task.merge_approval_waived` with its claim, the task's Activity line, and `approvalWaived` on its `task.merge_result`. GitHub's own rules are never waived.
 //
 // What this file decides, and nothing else (every merge rule is the merge core's, core/merge/merge.ts `pressMergeAsPerson`, which runs every gate of the merge, with no approver proof):
 //   - WHERE: a press comes only from the Rovara website's own sign-in client (`webApp`, set by the broker's sign-in from the client's registration, never from a request; DEC 254zzz91). The CLI's token or an
@@ -44,6 +46,7 @@ import { goAheadOnBranchSync } from "../core/task-flow/retry.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { draftStateOf } from "../core/merge/draft-reason.js";
 import { markReadyAsPerson } from "../core/merge/mark-ready.js";
+import { SOLO_OWNER_WORDS, waiverFact, type SOLO_OWNER_BASIS } from "../core/merge/solo-owner.js";
 import { mergeTaskOf, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { grantMay, roleMay } from "../developer/role-may.js";
 
@@ -171,7 +174,7 @@ function depsOf(wiring: HostedMergeWiring, audit: AuditSink): MergeDependencies 
 }
 
 /** The merge core's view for this person, from what tracking last read (nothing is read from GitHub here), with the scope hold the press also checks. */
-type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }> };
+type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }> };
 async function readinessView(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord): Promise<Readiness> {
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return { ready: false, message: M.changing };
@@ -180,13 +183,17 @@ async function readinessView(input: HostedMergeInput, deps: MergeDependencies, r
   const items = await readMergeTracking(deps.store, task.taskId, input.companyId);
   const state = await mergeStateOf(deps, task, items, input.principal.personId);
   if (state === undefined) return { ready: false, message: M.notTrackedYet };
-  const { view } = state;
+  const { view, approvalWaived } = state;
   // What a press would merge at: the heads tracking holds for the pull requests not merged yet, and the risk level. The page sends them back with the press.
   const heads = items.filter((item) => item.state !== "merged").slice(0, MAX_PULL_REQUESTS).map((item) => ({ repositoryId: item.repositoryId, number: item.number, headSha: item.headSha }));
   const shown = { ...(view.risk === undefined ? {} : { risk: view.risk.level }), heads };
   // `reason` (optional; an older client ignores it): the one refusal a missing Checks permission explains, so the page shows that help only there.
-  return view.ready ? { ready: true, ...shown } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(state.code === undefined ? {} : { reason: state.code }), ...shown };
+  // `approval` and `approvalNote` (optional; an older client ignores them): the pull request is ready only because the company's one person, its owner, needs no second approval (additive, no version bump: this row carries no schema).
+  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(state.code === undefined ? {} : { reason: state.code }), ...shown };
 }
+
+/** `approval` and `approvalNote` of a ready answer: only when the second approval was waived. */
+const approvalOf = (approvalWaived: typeof SOLO_OWNER_BASIS | undefined): Pick<Readiness, "approval" | "approvalNote"> => (approvalWaived === undefined ? {} : { approval: approvalWaived, approvalNote: SOLO_OWNER_WORDS.note });
 
 /** Whether a refusal is the core's half merge (some pull request merged, another did not). */
 const HALF_MERGED = M.halfMerged("\u0000", "\u0001", "\u0002").split("\u0000")[1]!.split("\u0001")[0]!;
@@ -231,9 +238,12 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
     throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_WORDS.notRecorded);
   }
   let merged: Array<{ repositoryId: string; number: number }>;
+  let waived: typeof SOLO_OWNER_BASIS | undefined;
   try {
     // The task is read again inside the core, after the lock: every gate runs on the task as it is now.
-    merged = (await pressMergeAsPerson(deps, { taskId, requestId, presserPersonId: personId, presser: principal, expectedHeads, risk })).pullRequests;
+    const pressed = await pressMergeAsPerson(deps, { taskId, requestId, presserPersonId: personId, presser: principal, expectedHeads, risk });
+    merged = pressed.pullRequests;
+    waived = pressed.approvalWaived;
   } catch (error) {
     await input.audit.record(event(MERGE_RESULT_AUDIT, { outcome: error instanceof AgentXError ? error.code : "failed" })).catch(() => input.log?.({ event: "hosted_merge.audit_result_failed", companyId, taskId }));
     await release();
@@ -247,7 +257,7 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
     }
     throw (error).code === "NOT_FOUND" ? taskNotFound() : error;
   }
-  await input.audit.record(event(MERGE_RESULT_AUDIT, { outcome: "merged", merged })).catch(() => input.log?.({ event: "hosted_merge.audit_result_failed", companyId, taskId }));
+  await input.audit.record(event(MERGE_RESULT_AUDIT, { outcome: "merged", merged, ...waiverFact(waived !== undefined) })).catch(() => input.log?.({ event: "hosted_merge.audit_result_failed", companyId, taskId }));
   await wiring.afterMerge(taskId).catch(() => undefined);
   // The answer is kept under the request id (once), and the lock is given back in the same write.
   await flow.store.transact([

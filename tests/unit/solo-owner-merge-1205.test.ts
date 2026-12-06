@@ -1,0 +1,350 @@
+// Owner decision 2026-12-05 (beta walk, 5 December): a company whose only person is its owner can merge in Rovara. Rovara's own rule (self-approval off) needs an approval from someone other than whoever asked for
+// the task; in a company of one nobody else exists, so the merge panel said "Waiting for a teammate to approve the pull request on GitHub" for ever. core/merge/solo-owner.ts waives ONLY that second-approver rule, only for a
+// live owner who is the company's only person, only while every other gate passes, and never against GitHub's own branch rules or required reviews.
+// Each case below is the world on the fake GitHub host (tests/support/merge-world.ts) with self-approval OFF, the way a hosted project is by default.
+/* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { MERGE_NOT_READY_MESSAGES as M, change, type AuditEvent, type CodeHost, type MergeTrackingItem, type OrgId, type OrgRole } from "@agentx/contracts";
+import type { FakeHostModel } from "@agentx/broker/fakes";
+import { MERGE_RESULT_AUDIT, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
+import { mergeReadiness, mergeStateOf, prepareMerge, riskOfTask, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
+import { MERGE_APPROVAL_WAIVED_AUDIT, SOLO_OWNER_BASIS, SOLO_OWNER_WORDS, hostHoldOf, onlyOwnerAmong, type SoloOwnerReader } from "../../packages/broker/src/core/merge/solo-owner.js";
+import { readMergeTracking, taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
+import { hostedSoloOwner, type MemberPages } from "../../packages/broker/src/aws/hosted-solo-owner.js";
+import { CODE_AUDIT_ACTIONS } from "@preplabsai/rovara-code-api";
+import { ORG, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, type MergeWorld } from "../support/merge-world.js";
+
+type HostState = "clear" | "blocked" | "unknown";
+const asked = { count: 0 };
+const owner = (answer: boolean | "throws"): SoloOwnerReader => ({ isSoleOwner: async () => { asked.count += 1; if (answer === "throws") throw new Error("people unreadable"); return answer; } });
+const noApproval = { review: "not_requested", approval: undefined } as unknown as Partial<MergeTrackingItem>;
+
+/** The fake host answering as GitHub does about its own branch rules: `clear`, `blocked` (a required review or rule holds it) or `unknown` (not computed yet). */
+function ruledHost(model: FakeHostModel, state: { value: HostState }): CodeHost {
+  const base = githubShapedHost(model);
+  return Object.create(base, { changeRequestStatus: { value: async (...args: Parameters<CodeHost["changeRequestStatus"]>) => {
+    const status = await base.changeRequestStatus(...args);
+    return state.value === "clear" ? status : { ...status, mergeableState: state.value };
+  } } }) as CodeHost;
+}
+
+async function soloWorld(options: { sole?: boolean | "throws"; selfApproval?: boolean; seed?: Partial<MergeTrackingItem>; host?: HostState } = {}) {
+  asked.count = 0;
+  const state = { value: options.host ?? "clear" };
+  const world: MergeWorld = await mergeWorld({ allowSelfApproval: options.selfApproval ?? false, codeHost: (model) => ruledHost(model, state) });
+  await world.seedTracking(options.seed ?? noApproval);
+  const reader = owner(options.sole ?? true);
+  const deps = { ...world.deps, soloOwner: reader, requirePassingCi: true };
+  const pr = world.prs[0]!;
+  const merges = vi.spyOn(pr.model, "merge");
+  const view = async () => mergeStateOf(deps, await world.task(), await readMergeTracking(world.store, TASK_ID, ORG), "owner-1");
+  const press = async () => pressAsOwner(deps, await prepareMerge(deps, { taskId: TASK_ID, requestId: randomUUID(), presserPersonId: "owner-1" }), { presserPersonId: "owner-1" });
+  return { world, deps, reader, state, pr, merges, view, press };
+}
+
+describe("a solo owner can merge", () => {
+  it("the merge read is ready, names the waiver, and the press merges, audits it with its claim, and writes the Activity line", async () => {
+    const w = await soloWorld();
+    expect(await w.view()).toMatchObject({ view: { ready: true }, approvalWaived: SOLO_OWNER_BASIS });
+    const result = await w.press();
+    expect(result).toEqual({ status: "MERGED", pullRequests: [{ repositoryId: "app", number: w.pr.number }], approvalWaived: SOLO_OWNER_BASIS });
+    expect(w.merges).toHaveBeenCalledTimes(1);
+    // The audit rows: the claim's own fact names the waiver, and the waiver has its own fact, both staged with the claim.
+    const waived = w.world.audit.events.filter((event) => event.action === MERGE_APPROVAL_WAIVED_AUDIT);
+    expect(waived).toHaveLength(1);
+    expect(waived[0]).toMatchObject({ companyId: ORG, actor: { type: "person", id: "owner-1" }, subject: { type: "task", id: TASK_ID }, details: { basis: SOLO_OWNER_BASIS, rule: "second_approval", number: w.pr.number } });
+    expect((waived[0]!.details as Record<string, unknown>)["requestId"]).toEqual(expect.any(String));
+    expect(w.world.audit.events.find((event) => event.action === "pull_request.merge_requested")).toMatchObject({ details: { approvalWaived: SOLO_OWNER_BASIS } });
+    expect((await w.world.auditRows()).map((row) => (row as { action: string }).action)).toContain(MERGE_APPROVAL_WAIVED_AUDIT);
+    // The task's Activity: the one sentence, naming who merged and why.
+    expect(w.world.timeline.lines).toEqual([`Merged app pull request ${String(w.pr.number)} by the company owner without a second approval (only person in the company).`]);
+    expect(w.world.timeline.lines[0]).toBe(SOLO_OWNER_WORDS.activity("app", w.pr.number));
+  });
+
+  it("works too when a reviewer approved it on GitHub but no member stands behind that approval", async () => {
+    const withApproval = await soloWorld({ seed: {} });
+    expect((await withApproval.press()).approvalWaived).toBe(SOLO_OWNER_BASIS);
+  });
+
+  it("the audit action is on the closed list the audit port types", () => {
+    expect(CODE_AUDIT_ACTIONS).toContain(MERGE_APPROVAL_WAIVED_AUDIT);
+  });
+});
+
+describe("an owner with another person who could approve still needs the approval", () => {
+  it("the merge read and the press both refuse in Rovara's ordinary words, nothing is merged and nothing is audited as waived", async () => {
+    const w = await soloWorld({ sole: false });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: M.needsOtherApproval("Priya") } });
+    expect((await w.view())!.approvalWaived).toBeUndefined();
+    await expect(w.press()).rejects.toThrow(M.needsOtherApproval("Priya"));
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.world.audit.events).toEqual([]);
+    expect(w.world.timeline.lines).toEqual([]);
+  });
+
+  it("a company whose people cannot be read keeps the lock (fail closed)", async () => {
+    const w = await soloWorld({ sole: "throws" });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: M.needsOtherApproval("Priya") } });
+    await expect(w.press()).rejects.toThrow(M.needsOtherApproval("Priya"));
+    expect(w.merges).not.toHaveBeenCalled();
+  });
+
+  it("an install that gives no reader never waives", async () => {
+    const w = await soloWorld();
+    const { soloOwner, ...without } = w.deps;
+    void soloOwner;
+    expect(await mergeStateOf(without, await w.world.task(), await readMergeTracking(w.world.store, TASK_ID, ORG), "owner-1")).toMatchObject({ view: { ready: false, message: M.needsOtherApproval("Priya") } });
+  });
+});
+
+describe("who is the only person: onlyOwnerAmong and the hosted reader", () => {
+  const owner1 = { personId: "o1", role: "owner" }, admin = { personId: "a1", role: "admin" }, member = { personId: "m1", role: "member" }, owner2 = { personId: "o2", role: "owner" };
+  const people = (...members: Array<{ personId: string; role: string; revokedAt?: string }>) => ({ complete: true, members });
+
+  it("a lone owner is; another owner, an admin or a member is someone who could approve", () => {
+    expect(onlyOwnerAmong(people(owner1), "o1")).toBe(true);
+    expect(onlyOwnerAmong(people(owner1, owner2), "o1")).toBe(false);
+    expect(onlyOwnerAmong(people(owner1, admin), "o1")).toBe(false);
+    expect(onlyOwnerAmong(people(owner1, member), "o1")).toBe(false);
+  });
+
+  it("a person who left does not count; a role the core does not know holds no approval power", () => {
+    expect(onlyOwnerAmong(people(owner1, { ...admin, revokedAt: "2026-12-01T00:00:00.000Z" }), "o1")).toBe(true);
+    expect(onlyOwnerAmong(people(owner1, { personId: "x", role: "auditor" }), "o1")).toBe(true);
+  });
+
+  it("a non-owner solo member can't: the presser must be a live owner", () => {
+    expect(onlyOwnerAmong(people(member), "m1")).toBe(false);
+    expect(onlyOwnerAmong(people(admin), "a1")).toBe(false);
+    expect(onlyOwnerAmong(people(owner1, { ...member }), "m1")).toBe(false);
+    expect(onlyOwnerAmong(people(), "o1")).toBe(false);
+    expect(onlyOwnerAmong(people({ ...owner1, revokedAt: "2026-12-01T00:00:00.000Z" }), "o1")).toBe(false);
+  });
+
+  it("an incomplete list is never an answer", () => {
+    expect(onlyOwnerAmong({ complete: false, members: [owner1] }, "o1")).toBe(false);
+  });
+
+  const ID = (letter: string) => letter.repeat(64);
+  function reader(rows: Array<{ personId: string; role: string; revokedAt?: string }>, live: Record<string, OrgRole | undefined>, extra: { more?: boolean; throws?: boolean; otherCompany?: boolean } = {}) {
+    const pages = vi.fn(async (_company: string, cursor?: string) => {
+      if (extra.throws === true) throw new Error("table down");
+      const first = cursor === undefined;
+      return { members: (first || extra.more !== true ? rows : []).map((row) => ({ companyId: extra.otherCompany === true ? "org_bbbbbbbbbbbbbbbbbbbb" : ORG, ...row })), more: first && extra.more === true, ...(first && extra.more === true ? { cursor: "next" } : {}) };
+    });
+    const store: MemberPages = { listMembers: pages };
+    return { reader: hostedSoloOwner({ company: ORG, store, membershipOf: async (id) => (live[id] === undefined ? undefined : { companyId: ORG, role: live[id] }) }), pages };
+  }
+
+  it("the hosted reader: a lone owner is the only person", async () => {
+    const { reader: r } = reader([{ personId: ID("a"), role: "owner" }], { [ID("a")]: "owner" });
+    expect(await r.isSoleOwner(ORG as OrgId, ID("a"))).toBe(true);
+  });
+
+  it("the hosted reader: another live member (any role), or a non-owner presser, is not", async () => {
+    for (const role of ["owner", "admin", "member"] as const) {
+      const { reader: r } = reader([{ personId: ID("a"), role: "owner" }, { personId: ID("b"), role }], { [ID("a")]: "owner", [ID("b")]: role });
+      expect(await r.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+    }
+    const { reader: solo } = reader([{ personId: ID("c"), role: "member" }], { [ID("c")]: "member" });
+    expect(await solo.isSoleOwner(ORG as OrgId, ID("c"))).toBe(false);
+    const { reader: admin } = reader([{ personId: ID("c"), role: "admin" }], { [ID("c")]: "admin" });
+    expect(await admin.isSoleOwner(ORG as OrgId, ID("c"))).toBe(false);
+  });
+
+  it("the hosted reader: the presser's role is read live, a removed row is checked against the live membership, and the list's mirror alone never decides", async () => {
+    const { reader: demoted } = reader([{ personId: ID("a"), role: "owner" }], { [ID("a")]: "admin" });
+    expect(await demoted.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+    const gone = { personId: ID("b"), role: "admin", revokedAt: "2026-12-01T00:00:00.000Z" };
+    const { reader: left } = reader([{ personId: ID("a"), role: "owner" }, gone], { [ID("a")]: "owner", [ID("b")]: undefined });
+    expect(await left.isSoleOwner(ORG as OrgId, ID("a"))).toBe(true);
+    const { reader: stillThere } = reader([{ personId: ID("a"), role: "owner" }, gone], { [ID("a")]: "owner", [ID("b")]: "admin" });
+    expect(await stillThere.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+  });
+
+  it("the hosted reader: another company, a list that is too long, a list that cannot be read, and a row of another company are all 'no' or an error, never a waiver", async () => {
+    const { reader: r, pages } = reader([{ personId: ID("a"), role: "owner" }], { [ID("a")]: "owner" });
+    expect(await r.isSoleOwner("org_bbbbbbbbbbbbbbbbbbbb", ID("a"))).toBe(false);
+    expect(pages).not.toHaveBeenCalled();
+    const { reader: endless } = reader([{ personId: ID("a"), role: "owner" }], { [ID("a")]: "owner" }, { more: true });
+    expect(await endless.isSoleOwner(ORG as OrgId, ID("a"))).toBe(true);
+    const never = hostedSoloOwner({ company: ORG, membershipOf: async () => ({ companyId: ORG, role: "owner" }), store: { listMembers: async () => ({ members: [], more: true, cursor: "again" }) } });
+    expect(await never.isSoleOwner(ORG as OrgId, ID("a"))).toBe(false);
+    const { reader: broken } = reader([], { [ID("a")]: "owner" }, { throws: true });
+    await expect(broken.isSoleOwner(ORG as OrgId, ID("a"))).rejects.toThrow("table down");
+    const { reader: foreign } = reader([{ personId: ID("a"), role: "owner" }], { [ID("a")]: "owner" }, { otherCompany: true });
+    await expect(foreign.isSoleOwner(ORG as OrgId, ID("a"))).rejects.toThrow("another company");
+  });
+});
+
+describe("GitHub's own rules are never waived", () => {
+  it("a pull request GitHub holds (a required review or branch rule) keeps the lock and says GitHub requires it, in the read and in the press", async () => {
+    const w = await soloWorld({ host: "blocked" });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: SOLO_OWNER_WORDS.githubRequires } });
+    expect((await w.view())!.approvalWaived).toBeUndefined();
+    await expect(w.press()).rejects.toThrow(SOLO_OWNER_WORDS.githubRequires);
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.world.audit.events).toEqual([]);
+  });
+
+  it("GitHub starting to hold it between the read and the press stops the press (the press reads GitHub again)", async () => {
+    const w = await soloWorld();
+    const prepared = await prepareMerge(w.deps, { taskId: TASK_ID, requestId: randomUUID(), presserPersonId: "owner-1" });
+    w.state.value = "blocked";
+    await expect(pressAsOwner(w.deps, prepared, { presserPersonId: "owner-1" })).rejects.toThrow(SOLO_OWNER_WORDS.githubRequires);
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.world.audit.events).toEqual([]);
+  });
+
+  it("a state GitHub has not said yet, or a read that fails, keeps the lock with its own words", async () => {
+    const unknown = await soloWorld({ host: "unknown" });
+    expect(await unknown.view()).toMatchObject({ view: { ready: false, message: SOLO_OWNER_WORDS.unreadable } });
+    await expect(unknown.press()).rejects.toThrow(SOLO_OWNER_WORDS.unreadable);
+    expect(unknown.merges).not.toHaveBeenCalled();
+    const failing = await soloWorld();
+    const base = failing.deps.host;
+    const deps = { ...failing.deps, host: { ...base, repository: async (...args: Parameters<typeof base.repository>) => { throw new Error(`down ${String(args[2])}`); } } };
+    expect(await mergeStateOf(deps, await failing.world.task(), await readMergeTracking(failing.world.store, TASK_ID, ORG), "owner-1")).toMatchObject({ view: { ready: false, message: SOLO_OWNER_WORDS.unreadable } });
+  });
+
+  it("hostHoldOf: only a state GitHub names blocked holds, only an unsaid one is unknown", () => {
+    expect((["clean", "unstable", "behind", "conflicted", "draft"] as const).map((mergeableState) => hostHoldOf({ state: "open", mergeableState }))).toEqual(["clear", "clear", "clear", "clear", "clear"]);
+    expect(hostHoldOf({ state: "open", mergeableState: "blocked" })).toBe("blocked");
+    expect(hostHoldOf({ state: "open", mergeableState: "unknown" })).toBe("unknown");
+    expect(hostHoldOf({ state: "merged", mergeableState: "blocked" })).toBe("clear");
+  });
+});
+
+describe("every other gate still blocks a solo owner", () => {
+  it.each<[string, Partial<MergeTrackingItem>, string]>([
+    ["checks failing", { ...noApproval, ci: "failing", failingChecks: ["unit"] }, M.checks],
+    ["a conflict", { ...noApproval, branch: "conflicted" }, M.conflicted("main")],
+    ["a draft", { ...noApproval, draft: true }, "The pull request is a draft until Rovara has marked it ready"],
+    ["a reviewer who asked for changes", { review: "changes_requested" }, M.changesRequested],
+  ])("%s", async (_name, seed, words) => {
+    const w = await soloWorld({ seed });
+    const view = await w.view();
+    expect(view).toMatchObject({ view: { ready: false } });
+    expect((view!.view as { message: string }).message).toContain(words.slice(0, 40));
+    expect(view!.approvalWaived).toBeUndefined();
+    await expect(w.press()).rejects.toThrow();
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.world.audit.events).toEqual([]);
+  });
+
+  it("a closed task and a task that is still changing are refused first", async () => {
+    const w = await soloWorld();
+    await w.world.setWorkflow({ stage: "IMPLEMENT", state: "RUNNING" });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: M.changing } });
+    await expect(w.press()).rejects.toThrow(M.changing);
+    expect(w.merges).not.toHaveBeenCalled();
+  });
+
+  it("with self-approval ON there is no second approver to waive: an approval from a writer is still what counts", async () => {
+    const w = await soloWorld({ selfApproval: true, seed: noApproval });
+    expect(await w.view()).toMatchObject({ view: { ready: false, message: M.needsWriteApproval("app") } });
+    expect(asked.count).toBe(0);
+    await expect(w.press()).rejects.toThrow(M.needsWriteApproval("app"));
+    expect(w.merges).not.toHaveBeenCalled();
+  });
+
+  it("an ordinary approved merge never asks who is in the company, and writes no waiver", async () => {
+    const w = await soloWorld({ selfApproval: true, seed: {} });
+    expect((await w.press()).approvalWaived).toBeUndefined();
+    expect(asked.count).toBe(0);
+    expect(w.world.audit.events.map((event) => event.action)).toEqual(["pull_request.merge_requested"]);
+    expect(w.world.timeline.lines).toEqual([]);
+  });
+});
+
+describe("mergeReadiness with the waiver on", () => {
+  const facts = { repositoryId: "app", number: 1, headSha: "a".repeat(40), state: "open" as const, draft: false, baseBranch: "main", ci: "passing" as const, branch: "up_to_date" as const, behindRequired: false };
+  const input = (approval: ReadinessInput["approvals"] extends ReadonlyMap<string, infer A> ? A : never, extra: Partial<ReadinessInput> = {}): ReadinessInput => ({
+    pullRequests: [facts], approvals: new Map([["app#1", approval]]),
+    workflow: { stage: "WAIT_FOR_MERGE", state: "WAITING" }, recordedBases: new Map([["app#1", "main"]]), presser: { hostUserId: undefined }, allowSelfApproval: false, requesterName: "Priya", ...extra,
+  });
+  const waived = (extra: Partial<ReadinessInput> = {}): Partial<ReadinessInput> => ({ soloOwnerWaiver: true, ...extra });
+
+  it("waives only the refusals that say nobody else approved it, and the presser's missing GitHub link", () => {
+    for (const reason of ["none", "self_only", "unlinked_requester", "stale", "no_write"] as const) {
+      expect(mergeReadiness(input({ approved: false, reason }))).toMatchObject({ ready: false });
+      expect(mergeReadiness(input({ approved: false, reason }, waived()))).toEqual({ ready: true });
+    }
+    for (const reason of ["changes_requested", "no_owner"] as const) expect(mergeReadiness(input({ approved: false, reason }, waived()))).toMatchObject({ ready: false });
+  });
+
+  it("the presser who approved it themselves may press under the waiver, and not without it", () => {
+    const approvedByMe = { approved: true as const, by: { hostUserId: "7", login: "me" }, commitId: "a".repeat(40), approvers: [{ hostUserId: "7", login: "me" }] };
+    const presser = { hostUserId: "7" };
+    expect(mergeReadiness(input(approvedByMe, { presser }))).toEqual({ ready: false, message: M.presserApproved });
+    expect(mergeReadiness(input(approvedByMe, waived({ presser })))).toEqual({ ready: true });
+  });
+
+  it("changes nothing for the other gates, and nothing with self-approval on", () => {
+    expect(mergeReadiness(input({ approved: false, reason: "none" }, waived({ pullRequests: [{ ...facts, ci: "failing" }] })))).toEqual({ ready: false, message: M.checks });
+    expect(mergeReadiness(input({ approved: false, reason: "none" }, waived({ pullRequests: [{ ...facts, branch: "conflicted" }] })))).toEqual({ ready: false, message: M.conflicted("main") });
+    expect(mergeReadiness(input({ approved: false, reason: "none" }, waived({ allowSelfApproval: true })))).toEqual({ ready: false, message: M.needsWriteApproval("app") });
+  });
+});
+
+// ---- the hosted route: the answer, the audit row of the result, and who may press
+
+const OWNER = "owner-1";
+async function hostedRoute(options: { sole?: boolean; host?: HostState } = {}) {
+  const state = { value: options.host ?? "clear" };
+  const world: MergeWorld = await mergeWorld({ allowSelfApproval: false, codeHost: (model) => ruledHost(model, state) });
+  await world.seedTracking(noApproval);
+  await world.store.update({ key: taskRecordKey(TASK_ID), ops: [change.set(["companyId"], ORG), change.set(["developerId"], OWNER)] });
+  const audited: AuditEvent[] = [];
+  const audit = { stage: () => [], record: async (event: AuditEvent) => { audited.push(event); } };
+  const flow = { store: world.store, companyId: ORG, access: { canAct: async (principal: { personId: string }) => principal.personId === OWNER, canRead: async () => true } } as never;
+  const wiring: HostedMergeWiring = {
+    projectGrantRole: async () => undefined, afterMerge: async () => undefined,
+    merge: () => ({ ...world.deps, requirePassingCi: true, soloOwner: owner(options.sole ?? true) }),
+  };
+  const call = async (method: "GET" | "POST", body?: unknown) => {
+    const answer = await routeHostedMerge({
+      request: { method, path: `/v1/app/tasks/${TASK_ID}/merge`, headers: {}, body: body === undefined ? undefined : JSON.stringify(body) } as never, path: `/v1/app/tasks/${TASK_ID}/merge`,
+      principal: { companyId: ORG, personId: OWNER, displayName: "P", roles: [], provider: "rovara" }, companyId: ORG, role: "owner", flow, wiring, audit, now: () => world.now.value, webApp: true,
+    });
+    return { status: answer.statusCode, body: JSON.parse(answer.body) as Record<string, any> };
+  };
+  const shown = { expectedHeads: world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })), risk: riskOfTask((await world.task()).workflow, await readMergeTracking(world.store, TASK_ID, ORG)).level };
+  return { world, call, audited, shown, merges: vi.spyOn(world.prs[0]!.model, "merge") };
+}
+
+describe("the hosted merge route for a solo owner", () => {
+  it("the read is ready with `approval` and Code's own `approvalNote`, and the press merges and records the waiver on its result row", async () => {
+    const w = await hostedRoute();
+    const read = await w.call("GET");
+    expect(read).toMatchObject({ status: 200, body: { mayMerge: true, ready: true, approval: SOLO_OWNER_BASIS, approvalNote: SOLO_OWNER_WORDS.note } });
+    const requestId = randomUUID();
+    const pressed = await w.call("POST", { requestId, ...w.shown });
+    expect(pressed).toMatchObject({ status: 200, body: { status: "MERGED" } });
+    expect(w.merges).toHaveBeenCalledTimes(1);
+    const result = w.audited.find((event) => event.action === MERGE_RESULT_AUDIT);
+    expect(result).toMatchObject({ details: { outcome: "merged", approvalWaived: SOLO_OWNER_BASIS, requestId } });
+    expect(w.world.audit.events.map((event) => event.action)).toEqual(["pull_request.merge_requested", MERGE_APPROVAL_WAIVED_AUDIT]);
+    expect(w.world.timeline.lines).toHaveLength(1);
+  });
+
+  it("with another person in the company the read is the ordinary refusal, with no `approval`, and the press is refused", async () => {
+    const w = await hostedRoute({ sole: false });
+    const read = await w.call("GET");
+    expect(read.body).toMatchObject({ mayMerge: true, ready: false, message: M.needsOtherApproval("the owner") });
+    expect(read.body["approval"]).toBeUndefined();
+    expect(read.body["approvalNote"]).toBeUndefined();
+    const refused = await w.call("POST", { requestId: randomUUID(), ...w.shown });
+    expect(refused).toMatchObject({ status: 409, body: { error: { code: "MERGE_NOT_READY" } } });
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(w.audited.find((event) => event.action === MERGE_RESULT_AUDIT)).toMatchObject({ details: { outcome: "MERGE_NOT_READY" } });
+  });
+
+  it("GitHub requiring a review: the read says so plainly, the press is refused, nothing is merged", async () => {
+    const w = await hostedRoute({ host: "blocked" });
+    expect((await w.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: SOLO_OWNER_WORDS.githubRequires });
+    expect((await w.call("POST", { requestId: randomUUID(), ...w.shown })).status).toBe(409);
+    expect(w.merges).not.toHaveBeenCalled();
+  });
+});
