@@ -22,6 +22,8 @@ export const environmentRevisionKey = (orgId: OrgId, project: string, repo: stri
 export const environmentScanKey = (orgId: OrgId, project: string, urlHash: string, commit: string, scannerVersion: string): DocumentKey => keyOf(orgId, project, `ENVSCAN#${urlHash}#${commit}#${scannerVersion}`);
 /** The last answer for a repository that was NOT remembered (the host could not answer, or a limit ended the scan): repeated calls within a minute answer it again instead of reading the host again. One row per project and repository name. */
 export const environmentScanRecentKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENVSCANRECENT#${repo}`);
+/** The last scan of a repository that READ it (whole or cut the same way every time), whatever commit it was made at: what a task falls back on when the code host cannot be asked just now. One row per project and repository name, written only by `scan.ts`. */
+export const environmentScanLastKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENVSCANLAST#${repo}`);
 export const environmentCurrentKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENV#${repo}#CURRENT`);
 
 /** The part of a project repository a record is bound to. */

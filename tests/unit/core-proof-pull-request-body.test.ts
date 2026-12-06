@@ -414,11 +414,13 @@ describe("the version 2 pull request description", () => {
     const failedBody = workflowPullRequestBody(task, failing, planOf, SESSION, context());
     // A failed check and a check that could not run are above the fold, by name, and the heading says the result.
     expect(aboveFold(failedBody)).toContain("A check failed.");
-    expect(aboveFold(failedBody)).toContain("A check was blocked.");
+    expect(aboveFold(failedBody)).toContain("Couldn't run: ");
     expect(failedBody.split("\n").find((line) => line.startsWith("## "))).toContain("Checks failed");
     const tests = drawer(failedBody, "Checks: ");
     expect(tests).toContain("| Lint | `npm test` | ❌ failed");
-    expect(tests).toContain("| Types | `npm test` | ⛔ blocked");
+    expect(tests).toContain("| Types | `npm test` | ⛔ Couldn't run: ");
+    expect(failedBody).not.toContain("The environment gave no verdict");
+    expect(failedBody).not.toContain("A check was blocked");
     // The failed row is the first row of the table.
     expect(tests.indexOf("| Lint ")).toBeLessThan(tests.indexOf("| Unit tests "));
     const reviewOnly = workflowWith({

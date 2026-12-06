@@ -24,7 +24,7 @@ export const TESTING_RESULT_LABELS: Readonly<Record<TestingResult, string>> = {
   verified: "Verified",
   code_failed: "Code failed",
   partially_verified: "Partially verified",
-  blocked_by_environment: "Blocked by environment",
+  blocked_by_environment: "Checks couldn't run",
 };
 
 // ---- fixed reasons

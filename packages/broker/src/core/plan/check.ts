@@ -12,6 +12,7 @@ import {
   type ModelIdentifier, type PlanDocument, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
+import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { PLAN_REVISION_REQUEST, critiqueModelOf, planCriticBlock, planCritiquePrompt } from "../../rovara-code/critic.js";
 import { recordCatch } from "../decisions/change-tier.js";
 import { textReaderOf } from "../build-step/plan-input.js";
@@ -96,6 +97,15 @@ async function latestPlanOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot): Pro
   if (artifact === undefined || deps.artifacts === undefined) return undefined;
   const loaded = await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined);
   return loaded?.format === "structured" ? loaded.plan : undefined;
+}
+
+/** The proposed checks whose dry run on the unchanged code was `broken` (the command could not run), read from the record kept beside the latest plan. None when it cannot be read: a check is never dropped on a guess. */
+async function brokenCheckIdsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot): Promise<Set<string>> {
+  const artifact = workflow.artifacts.filter((entry) => entry.type === "plan").at(-1);
+  if (artifact === undefined || deps.artifacts === undefined) return new Set();
+  const read = textReaderOf(deps.artifacts);
+  const view = await loadPlanSelfCheck((key) => read(key, 70_000), artifact).catch(() => undefined);
+  return new Set(Object.entries(view?.tried ?? {}).filter(([, result]) => result === "broken").map(([id]) => id));
 }
 
 /**
@@ -210,8 +220,8 @@ export async function recordCritiqued(
     if (read === undefined || !read.ok) { await move(closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "done", now })); return; }
     // The model the install's rule chose for the check (kept on the operation), else the install's one model, which also wrote the plan.
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
-    // After the last check, a proposed check of Rovara's own that the check says cannot work is left out of the task and said so in plain words, never left for the customer to approve and then see fail.
-    const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read));
+    // After the last check, a blocking point about one of Rovara's own proposed checks is a note (the check stays and runs); only a check whose dry run was broken is left out, and said so in plain words.
+    const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read), await brokenCheckIdsOf(deps, workflow));
     const { points, verdict } = own;
     const submitted = withKeptChecks(submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,

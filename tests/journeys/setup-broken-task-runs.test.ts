@@ -68,7 +68,7 @@ describe("journey: a project whose install fails still runs a task and the pull 
     await planUntilCard(world, taskId, { prepared: true });
     await world.approvePlan(taskId);
     const pullRequest = await buildUntilPullRequest(world, taskId);
-    expect(pullRequest.draft.body).toContain("No setup is saved for demo, so nothing was installed there before this work started.");
+    expect(pullRequest.draft.body).toContain("No setup is saved for demo, and Rovara installed nothing there before this work started: the repository has no install file Rovara knows (a lockfile or a package manifest).");
     const view = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { environment?: unknown; workflow: { stage: string } };
     expect(view.environment).toEqual([{ repo: "demo", state: "not_set_up" }]);
     expect(view.workflow.stage).toBe("WAIT_FOR_MERGE");

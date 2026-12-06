@@ -757,6 +757,8 @@ async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer:
   if (ended.outcome?.kind === "prepared" && ended.outcome.setup !== undefined && task.setupOutcome === undefined) {
     await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("setupOutcome", toDocument(ended.outcome.setup)), change.set("updatedAt", iso(deps))], condition: when.notExists("setupOutcome") });
   }
+  // What the preparation detected to install (or why nothing), kept once for the pull request's "Test setup" line. Best effort: the task goes on whatever happens here.
+  await keepDetectedInstallOnTask(deps, task);
   if (pointer.pendingPrompt !== undefined) {
     await queueFirstRun(deps, task);
     return;
@@ -764,6 +766,19 @@ async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer:
   if (task.workflow !== undefined) {
     const row = await deps.store.get(dispatchRowKey(deps.companyId, task.taskId, task.workflow.revision));
     if (row !== undefined) await runDispatchRow(deps, row as unknown as DispatchRowRecord);
+  }
+}
+
+/** Copies the workspace's `detectedInstall` onto the task, once (the task's row is where the pull request reads it). Never throws. */
+async function keepDetectedInstallOnTask(deps: TaskFlowDeps, task: TaskRecord): Promise<void> {
+  if (task.detectedInstall !== undefined) return;
+  try {
+    const key = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
+    const detected = (await deps.store.get(key))?.["detectedInstall"];
+    if (!Array.isArray(detected) || detected.length === 0) return;
+    await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("detectedInstall", detected), change.set("updatedAt", iso(deps))], condition: when.notExists("detectedInstall") });
+  } catch (error) {
+    log(deps, { event: "detected_install.not_kept_on_task", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
 }
 

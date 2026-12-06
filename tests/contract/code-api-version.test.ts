@@ -74,6 +74,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.35": "3d8f3be3fd486b73e432ce67a92906692e37ab937a3c67b76c099fdfa3f489f6",
   // 1.36 (NEVER-REFUSE-TASK; owner 2026-12-06): a task is never refused for want of a saved setup, and a check that could not run or already failed on the unchanged code no longer stops it. The checks read's row may carry `reason` ("couldn't run: pnpm isn't installed", "couldn't run: needs secret NAME", "already failing before this change"); the row states `unverified` and `known_failing` now also come from checks that did not stop the task. Tolerant and additive: an older client ignores `reason`.
   "1.36": "8eaa30a7f0f9ffb6e09ef3bf7460e4149eb6ef8f4829bd9775bd01590e259582",
+  // 1.37 (NO-SETUP-2; owner 2026-12-06): the proof index's requirement results may carry `reason` (why a requirement that is not fully tested is not: "its checks only read files; nothing ran the code", "a linked check or scenario did not run", "no check or scenario names it"), so a page never says "no check covered it" beside a check that passed. Tolerant and additive: an older client ignores `reason`. The web app shows it once it has it.
+  "1.37": "fa27e2da8f80466833bbfe98808fa06ddb007ff05dd412c7785036db32c995e9",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

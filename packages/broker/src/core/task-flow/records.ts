@@ -21,7 +21,7 @@ import type { DeveloperTaskPointerRecord, DeveloperTaskRecord } from "../../deve
 import type { WorkspaceCharge } from "./keys.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import type { OperationModelChoice } from "./step-model.js";
-import type { EnvironmentPinRow } from "../environment/derive.js";
+import type { DetectedInstallRow, EnvironmentPinRow } from "../environment/derive.js";
 
 /** The task record: Cloud's `DEVTASK#<id>/META` item. `provider` is the identity adapter's name (a string), not Cloud's closed sign-in list. */
 /**
@@ -82,6 +82,8 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   setupAgentLimits?: SetupAgentLimits;
   /** The Environment of each repository this task started with (the revision it used, or why none): a later save changes the NEXT task, never this one (core/environment/derive.ts). */
   environmentPin?: EnvironmentPinRow[];
+  /** What this task's own preparation detected to install for each repository with no saved setup (or why nothing), copied from the workspace when the preparation ended. The pull request's "Test setup" line prints it. */
+  detectedInstall?: DetectedInstallRow[];
   /** A re-run of a setup run (DEC 254zzz431): what the project's last ended run found, bounded, fixed when the run started (core/setup-agent/carry-over.ts). Absent on a first run. */
   setupAgentCarryOver?: SetupCarryOver;
   /**
@@ -138,6 +140,8 @@ export interface WorkspaceRecord {
   playbookCommit?: string; /** Hosted only (`StandingInstructionsSeam.pinContent`): the project's How we work and the company's rules as they were when the task started; the dispatcher builds every step's block from this, never from a live read. */ standingPin?: Record<string, JsonValue>;
   /** The Environment this workspace's preparation and publications run from: pinned when the task started, or when the workspace was first dispatched (a setup check, a night's run). */
   environmentPin?: EnvironmentPinRow[];
+  /** What the task's own preparation detected to install for repositories with no saved setup (or why nothing); written when the preparation is sent. */
+  detectedInstall?: DetectedInstallRow[];
   status: WorkspaceStatus;
   /** The one operation that holds the workspace (single writer); null when none does. */
   activeOperationId: string | null;

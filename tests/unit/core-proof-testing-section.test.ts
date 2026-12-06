@@ -136,14 +136,14 @@ describe("the whole description with the view", () => {
       expect(Buffer.byteLength(lines.join("\n")), `budget ${String(budget)}`).toBeLessThanOrEqual(budget);
       const text = lines.join("\n");
       // Above the fold at every size: the result, and that 64 checks were blocked, with the first ten named and the rest counted.
-      expect(text.split("\n")[0]).toContain("Blocked by environment");
-      expect(text).toContain("**64 checks were blocked.**");
+      expect(text.split("\n")[0]).toContain("Checks couldn't run");
+      expect(text).toContain("**64 checks couldn't run.**");
       expect(text).toContain("and 54 more");
       expect(text).toContain(TESTING_REASON_TEXT.check_runner_failed);
     }
     const tight = rovaraStatusLines(workflow(), { testing: v }, reviews, 4_000).join("\n");
     expect(tight).toContain("Listed in the Rovara Check and on the task page.");
-    expect(tight).toContain("<summary>Checks: 0 of 64 passed, 64 blocked</summary>");
+    expect(tight).toContain("<summary>Checks: 0 of 64 passed, 64 couldn't run</summary>");
     // At level 4 the labels are cut to about 40 characters.
     const level4 = testingTableLines(v.rows, 4).filter((line) => line.startsWith("| "))[2]!;
     expect(Array.from(level4.split("|")[1]!.trim()).length).toBeLessThanOrEqual(40);
@@ -155,7 +155,7 @@ describe("the whole description with the view", () => {
     const flow = workflow({ stage: "VERIFY", checkPolicy: { required: checks, optional: [], selectedOptionalIds: [], proposed: [] }, ...results(...rows) }, "BLOCKED");
     const v = view({ workflow: flow, evidence: pack([{ checkId: "c0" }]) });
     const text = rovaraStatusLines(flow, { testing: v }, reviews, 3_000).join("\n");
-    expect(text.split("\n")[0]).toContain("Blocked by environment");
+    expect(text.split("\n")[0]).toContain("Checks couldn't run");
     expect(text).toContain("Check number 39");
     expect(text.indexOf("Check number 39")).toBeLessThan(text.indexOf("<details>"));
     // The passed rows fold into a count before the blocked row is touched (at a roomier budget).

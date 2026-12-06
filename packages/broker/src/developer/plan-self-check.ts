@@ -183,8 +183,11 @@ export interface PlanGroundingHold {
 
 
 
-/** The finding codes that name a proposed check Rovara itself wrote wrongly: it cannot run, runs the wrong way, or does the other thing on the unchanged code. A customer never has to judge these; Rovara fixes or drops the check. */
-const OWN_CHECK_FLAW_CODES = new Set<PlanQualityFinding["code"]>(["check-command-lint", "check-broken-on-base", "check-base-mismatch"]);
+/**
+ * The finding codes that name a proposed check Rovara itself wrote so that it cannot work: lint refuses its command, or its dry run could not run it at all. A customer never has to judge these; Rovara fixes or drops the check.
+ * A check that ran and did the other thing on the unchanged code than the plan predicted (`check-base-mismatch`) works: it stays, and the finding is told to the person (a working check is never dropped, G1206).
+ */
+const OWN_CHECK_FLAW_CODES = new Set<PlanQualityFinding["code"]>(["check-command-lint", "check-broken-on-base"]);
 
 /** The ids of the proposed checks the findings flag as Rovara's own mistake, in plan order. */
 export function flaggedOwnCheckIds(plan: PlanDocument, findings: readonly PlanQualityFinding[]): string[] {
@@ -192,10 +195,19 @@ export function flaggedOwnCheckIds(plan: PlanDocument, findings: readonly PlanQu
   return (plan.checks?.proposed ?? []).map((check) => check.id).filter((id) => flagged.has(id));
 }
 
-/** One line of plain words for a check Rovara dropped: its label (one line, cut) and that it could not be made to work. Never a command, a pattern or a quoting rule. */
-export function droppedCheckSentence(label: string, uncovered: boolean): string {
+/** Why Rovara left one of its own proposed checks out: its dry run could not run it on the unchanged code, lint refused its command, or it passed on the unchanged code although the plan said it should fail there. */
+export type DroppedCheckWhy = "broken" | "lint" | "passes-before";
+
+const DROPPED_CHECK_WHY_WORDS: Record<DroppedCheckWhy, string> = {
+  broken: "it could not run on the unchanged code",
+  lint: "its command was not written so that it can run",
+  "passes-before": "it passed on the unchanged code, so it can't show this change works",
+};
+
+/** One line of plain words for a check Rovara dropped: its label (one line, cut) and the true reason it was left out. Never a command, a pattern or a quoting rule. */
+export function droppedCheckSentence(label: string, uncovered: boolean, why: DroppedCheckWhy): string {
   const name = plainLine(label, 60);
-  return `Rovara removed its own check "${name}" because it could not be made to work.${uncovered ? " Part of the plan is now checked less than planned." : ""}`;
+  return `Rovara removed its own check "${name}": ${DROPPED_CHECK_WHY_WORDS[why]}.${uncovered ? " Part of the plan is now checked less than planned." : ""}`;
 }
 
 /**

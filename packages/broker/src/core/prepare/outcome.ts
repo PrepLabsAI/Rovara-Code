@@ -1,10 +1,10 @@
 // W-PREP: what the task's own preparation said about the project's setup (`TaskRecord.setupOutcome`, kept from the prepare result by `handlePrepareEnded`), read where it is used: the pull request's "Test setup" section,
 // the one-line task notice, and the auto-fix signal `setupFailedInTask`. Pure: it reads the stored record only, so no read fails a description or a task view.
-import { environmentGapLines, type EnvironmentPinRow } from "../environment/derive.js";
+import { environmentGapLines, type DetectedInstallRow, type EnvironmentPinRow } from "../environment/derive.js";
 import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupFailureViewOf, setupOutcomePullRequestLine, type AutoFixFacts, type SetupFailureView, type SetupOutcome } from "@agentx/contracts";
 
 /** Anything that carries the task's stored outcome (a task record, a view of one). */
-type WithOutcome = { setupOutcome?: SetupOutcome | undefined; environmentPin?: readonly EnvironmentPinRow[] | undefined };
+type WithOutcome = { setupOutcome?: SetupOutcome | undefined; environmentPin?: readonly EnvironmentPinRow[] | undefined; detectedInstall?: readonly DetectedInstallRow[] | undefined };
 
 /** The stored outcome, read tolerantly like the worker's result (a reason or a shape this release does not know never prints "undefined"; an unreadable record that is present reads as the generic "did not finish", never as nothing). */
 const storedOutcome = (task: WithOutcome): SetupOutcome | undefined => readSetupOutcomeOrUnfinished(task.setupOutcome);
@@ -15,7 +15,7 @@ const storedOutcome = (task: WithOutcome): SetupOutcome | undefined => readSetup
  */
 export const prepareLinesOf = (task: WithOutcome): readonly string[] => {
   const line = setupOutcomePullRequestLine(storedOutcome(task));
-  return [...(line === undefined ? [] : [line]), ...environmentGapLines(task.environmentPin)];
+  return [...(line === undefined ? [] : [line]), ...environmentGapLines(task.environmentPin, task.detectedInstall)];
 };
 
 /** The step that stopped the task's own setup, with its command and the scrubbed end of its output (read through the same scrubbers as it was stored), for the task page and the pull request. Absent unless the setup did not finish. */

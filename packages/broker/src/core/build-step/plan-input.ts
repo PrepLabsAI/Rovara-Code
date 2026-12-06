@@ -3,6 +3,7 @@
 import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type ExpectedTestChange, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
+import { tidyFilePaths } from "../decisions/plan-facts.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { ArtifactReader } from "../task-flow/deps.js";
 
@@ -15,6 +16,8 @@ export interface ApprovedPlan {
   structured?: PlanDocument;
   /** The existing tests the plan expects to change (a structured plan only; none when it lists none). */
   expectedTestChanges?: ExpectedTestChange[];
+  /** The files the plan says it changes (`filesChanged`, tidied; a structured plan only; none when it names none). A test file listed here may gain new tests without that being "a test the plan did not mention". */
+  plannedFiles?: string[];
   /** The owner's own request as the plan records it (its first "why" entry), for judging a test change when no plan was approved. A structured plan only. */
   request?: string;
   /**
@@ -47,6 +50,7 @@ export async function approvedCodingPlan(artifacts: ArtifactReader | undefined, 
     // The plan the Proof table lists is the one a person approved for exactly this digest, never a draft or a replan that arrived after (the claims and their checks are the approver's).
     ...(loaded.format === "structured" && approval !== undefined ? { structured: loaded.plan } : {}),
     ...(loaded.format === "structured" && (loaded.plan.expectedTestChanges?.length ?? 0) > 0 ? { expectedTestChanges: loaded.plan.expectedTestChanges! } : {}),
+    ...(loaded.format === "structured" && tidyFilePaths(loaded.plan.filesChanged ?? []).length > 0 ? { plannedFiles: tidyFilePaths(loaded.plan.filesChanged ?? []) } : {}),
     ...(loaded.format === "structured" && approval !== undefined && loaded.plan.setupChanges !== undefined && loaded.plan.setupChanges.length > 0 ? { setupChanges: loaded.plan.setupChanges } : {}),
   };
 }

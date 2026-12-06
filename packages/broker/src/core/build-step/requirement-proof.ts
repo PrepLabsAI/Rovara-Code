@@ -12,7 +12,11 @@ import { approvedCodingPlan, proofContextOf } from "./plan-input.js";
 export interface RequirementProofSummary {
   total: number;
   proven: number;
-  results: Array<{ id: string; /** G1204-177: the requirement's own words (the plan's claim text, plain and cut), so a page never has to make a title up from the id ("Requirement 1.1.1"). */ title?: string; result: VerdictRequirement["result"]; basis?: "file_content" }>;
+  results: Array<{
+    id: string; /** G1204-177: the requirement's own words (the plan's claim text, plain and cut), so a page never has to make a title up from the id ("Requirement 1.1.1"). */ title?: string; result: VerdictRequirement["result"]; basis?: "file_content";
+    /** G1206: why a requirement that is not (fully) tested is not, in the table's fixed words ("its checks only read files; nothing ran the code", "a linked check or scenario did not run", "no check or scenario names it"). A page says THIS, never "no check covered it" beside a check that passed. */
+    reason?: string;
+  }>;
 }
 
 /** The requirement's words as a title: one plain line, cut; none when the plan's claim has no text. */
@@ -28,7 +32,8 @@ export function requirementSummaryOf(parts: ReturnType<typeof proofParts>): Requ
   const requirements = requirementsOf(parts);
   if (requirements === undefined || parts === undefined) return undefined;
   const basisOf = new Map(parts.table.rows.map((row) => [row.claimId, row.basis]));
-  return { ...provenRequirementCount(requirements), results: requirements.map((requirement) => ({ id: requirement.id, ...titleOf(requirement.text), result: requirement.notProvenReason === undefined || requirement.result !== "proven" ? requirement.result : "passed", ...(basisOf.get(requirement.id) === undefined ? {} : { basis: basisOf.get(requirement.id)! }) })) };
+  const whyNot = new Map(parts.table.notTested.filter((item) => item.kind === "claim").map((item) => [item.id, item.reason]));
+  return { ...provenRequirementCount(requirements), results: requirements.map((requirement) => ({ id: requirement.id, ...titleOf(requirement.text), result: requirement.notProvenReason === undefined || requirement.result !== "proven" ? requirement.result : "passed", ...(basisOf.get(requirement.id) === undefined ? {} : { basis: basisOf.get(requirement.id)! }), ...(whyNot.get(requirement.id) === undefined ? {} : { reason: whyNot.get(requirement.id)! }) })) };
 }
 
 /** The requirement counts of the task's current code, or undefined (not a version 2 task, no candidate, no approved plan with claims, or a read that failed). Never throws. */

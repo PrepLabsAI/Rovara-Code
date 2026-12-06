@@ -131,7 +131,7 @@ export const TaskEvidenceListSchema = loose({
   failures: z.array(loose({ check: z.string().optional(), test: z.string().optional(), cause: z.string().optional() })).optional(),
   failuresNotListed: z.number().optional(),
   /** G1204-100/109: the requirements proven, counted by the pull request description's own table; a client shows this count, not its own. */
-  requirements: loose({ total: z.number().optional(), proven: z.number().optional(), results: z.array(loose({ id: z.string().optional(), result: z.string().optional(), basis: z.string().optional() })).optional() }).optional(),
+  requirements: loose({ total: z.number().optional(), proven: z.number().optional(), results: z.array(loose({ id: z.string().optional(), result: z.string().optional(), basis: z.string().optional(), reason: z.string().optional() })).optional() }).optional(),
 });
 export type TaskEvidenceList = z.infer<typeof TaskEvidenceListSchema>;
 

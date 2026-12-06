@@ -125,6 +125,8 @@ const cell = (text: string): string => text.replaceAll("|", "¦").replaceAll("`"
 
 function rowResult(row: TestingRow): string {
   if (row.status === "passed") return `${ROW_MARK.passed} ${row.passedTests === undefined ? "passed" : `${String(row.passedTests)} passed`}${row.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : ""}`;
+  // A check that could not run says so with its reason (owner and website wording), never "blocked".
+  if (row.status === "blocked" && (row.reason === "check_command_broken" || row.reason === "check_could_not_start")) return `${ROW_MARK.blocked} Couldn't run: ${row.detail === undefined ? TESTING_REASON_TEXT[row.reason] : cell(row.detail)}`;
   const word = TESTING_ROW_STATUS_LABELS[row.status];
   return `${ROW_MARK[row.status]} ${word}${row.reason === undefined ? "" : `: ${TESTING_REASON_TEXT[row.reason]}`}`;
 }

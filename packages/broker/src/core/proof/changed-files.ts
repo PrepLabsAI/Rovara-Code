@@ -54,6 +54,8 @@ const TEST_ANNOTATION = /^[+-]\s*(?:@(?:Test|ParameterizedTest)\b|\[(?:Test|Fact
 /** What a name stands for when a test is marked but its name is not on a changed line. */
 const UNNAMED_TEST = "a test the diff marks but does not name";
 const TEST_NAMES_MAX = 20;
+/** A removed line that is only an import (JavaScript, TypeScript or Python, on one line) or blank: what widening an import takes out. Anything else removed from a test file may be an assertion. */
+const IMPORT_OR_BLANK_LINE = /^-\s*(?:$|import\s|import\{|from\s+[\w.]+\s+import\s|(?:const|let|var)\s+[\w{},\s]+=\s*require\(\s*['"][^'"]+['"]\s*\)\s*;?\s*$)/u;
 
 interface TestDefinitions { removed: Set<string>; added: Set<string>; marks: number }
 
@@ -76,6 +78,22 @@ function applyRemovedTestNames(file: ChangedFileEntry, found: TestDefinitions | 
   const gone = [...found.removed].filter((name) => !found.added.has(name));
   if (gone.length === 0 && found.marks > 0) gone.push(UNNAMED_TEST);
   if (gone.length > 0) file.testNamesRemoved = gone.slice(0, TEST_NAMES_MAX);
+}
+
+/** Notes a removed hunk line that is not an import or a blank line. */
+function noteRemovedLine(removedOther: Set<ChangedFileEntry>, file: ChangedFileEntry, line: string): void {
+  if (!IMPORT_OR_BLANK_LINE.test(line)) removedOther.add(file);
+}
+
+/** Marks a test file whose diff takes lines out and every one of them is an import or a blank line. */
+function markRemovedOnlyImports(file: ChangedFileEntry, removedOther: ReadonlySet<ChangedFileEntry>): void {
+  if ((file.removed ?? 0) > 0 && !removedOther.has(file)) file.removedOnlyImports = true;
+}
+
+/** "Only imports were taken out" holds only when the patch that said so is the whole patch: the host's count of removed lines is the patch's own. */
+function withWholePatchFacts(entry: ChangedFileEntry, deletions: number | undefined): ChangedFileEntry {
+  const { removedOnlyImports, ...rest } = entry;
+  return removedOnlyImports === true && entry.removed === deletions ? { ...rest, removedOnlyImports } : rest;
 }
 
 /** A line of package.json that sets a `test` script (`test`, `test:unit`, ...), added or removed. */
@@ -168,6 +186,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   const excluded = new Set<ChangedFileEntry>();
   const created = new Set<ChangedFileEntry>();
   const definitions = new Map<ChangedFileEntry, TestDefinitions>();
+  const removedOther = new Set<ChangedFileEntry>();
   for (const line of text.split("\n")) {
     const heading = /^## (\S+)$/u.exec(line);
     if (heading !== null) {
@@ -210,6 +229,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       noteTestDefinition(definitions, current, line);
     } else if (line.startsWith("-")) {
       current.removed = (current.removed ?? 0) + 1;
+      noteRemovedLine(removedOther, current, line);
       noteTestDefinition(definitions, current, line);
     }
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
@@ -227,6 +247,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (!isTestPath(file.path) && !wasTest) continue;
     if (deleted.has(file) || (wasTest && !isTestPath(file.path)) || (file.removed ?? 0) > (file.added ?? 0)) file.testsRemoved = true;
     if (skipped.has(file)) file.testsSkipped = true;
+    markRemovedOnlyImports(file, removedOther);
     applyRemovedTestNames(file, definitions.get(file));
   }
   const known = new Set(tracked.map((file) => `${file.repository}\u0000${file.path}`));
@@ -269,7 +290,7 @@ export function changedFilesFromHostFiles(repositoryId: string, files: readonly 
       const source = counts.get(`${entry.renamedFrom ?? ""}\u0000${entry.path}`);
       if (source === undefined) return entry;
       const commands = source.patch !== undefined && isCommandDocument(source.path) ? documentedCommandsOfPatch(source.patch) : [];
-      return { ...entry, added: source.additions, removed: source.deletions, ...(commands.length === 0 ? {} : { documentedCommands: commands }) };
+      return { ...withWholePatchFacts(entry, source.deletions), added: source.additions, removed: source.deletions, ...(commands.length === 0 ? {} : { documentedCommands: commands }) };
     }),
     complete: listComplete && usable.length === files.length && parsed.complete,
   };

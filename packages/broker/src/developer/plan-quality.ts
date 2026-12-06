@@ -429,8 +429,44 @@ function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: st
   return claims.flatMap((claim) => [{ id: claim.id, text: claim.text }, ...allClaims(claim.children ?? [])]);
 }
 
-/** Whether a claim that only file checks prove is worth a "static-only" finding: not a Not changing entry, and not in a documentation-only task. */
+/** A requirement about the TEXT of a file, not its behaviour: it names a comment, a docstring or a line of documentation. */
+const TEXT_REQUIREMENT_WORDS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?)\b/iu;
+/** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
+const BEHAVIOUR_WORDS = /\b(?:users?|customers?|visitors?|can|cannot|returns?|responds?|calls?|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?)\b/iu;
+/** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
+const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7})(?=$|[\s'"`),:;]|\.(?:\s|$))/gu;
+
+/**
+ * The files a requirement names when it is about the text of a file (a comment, a docstring, a documentation line) and not about behaviour. Reading the file IS the proof of such a requirement, whatever kind of file it is
+ * (G1206, owner 2026-12-06: "A comment 'x' is at the top of app/calc.py"). Empty when the requirement does not say comment, docstring or documentation line, or names no file: a requirement about behaviour
+ * ("users can add a comment") still needs a run.
+ */
+export function textRequirementFiles(text: string): string[] {
+  // The words outside any quoted text decide: a requirement that also says what the code DOES (a user, a return value, a request, a "when") is behaviour, whatever file it names, and needs a run.
+  const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
+  if (!TEXT_REQUIREMENT_WORDS.test(outsideQuotes) || BEHAVIOUR_WORDS.test(outsideQuotes)) return [];
+  return [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file)))];
+}
+
+const samePathEnd = (left: string, right: string): boolean => { const a = left.replace(/^\.\//u, ""); const b = right.replace(/^\.\//u, ""); return a !== "" && b !== "" && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)); };
+
+/** Whether a check that only reads files reads one of these files (a built-in file check by its file, any other command by an argument that is the file's path). */
+export function readsOneOf(command: Pick<WorkflowCheck["command"], "executable" | "args">, files: readonly string[]): boolean {
+  if (files.length === 0 || !isStaticReaderCommand(command)) return false;
+  const builtin = builtinFileCheckOf(command);
+  const named = (builtin === undefined ? command.args : [builtin.path]).filter((arg) => arg.length > 0 && !arg.startsWith("-"));
+  return named.some((arg) => files.some((file) => samePathEnd(arg, file)));
+}
+
+/** Whether a claim that only file checks prove is worth a "static-only" finding: not a Not changing entry, not in a documentation-only task, and not a requirement about the text of a file that a check reading that file proves. */
 const mayBeStaticOnly = (id: string, needs: PlanQualityNeeds): boolean => needs.docsOnly !== true && notChangingReference(id) === undefined;
+
+/** Whether every check that names this requirement reads a file the requirement is about (it says comment, docstring or documentation line, and names the file): reading is then the proof. */
+function provedByReadingItsText(plan: PlanDocument, id: string, text: string | undefined): boolean {
+  const files = text === undefined ? [] : textRequirementFiles(text);
+  const proving = coverageChecksOf(plan).filter((check) => (plan.checks?.proves[check.id] ?? []).includes(id));
+  return files.length > 0 && proving.length > 0 && proving.every((check) => readsOneOf(check.command, files));
+}
 
 /** The checks that cover claims: the plan's proposed checks, and the project's own checks the plan lists as proving a claim (they run on every task, so they count like the proposed ones). */
 function coverageChecksOf(plan: PlanDocument) {
@@ -467,7 +503,8 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
   const open = subjects.filter((id) => !runtime.has(id));
   const notCovered = open.filter((id) => !reading.has(id)).slice(0, CLAIM_FINDING_IDS_MAX);
   // A Not changing item is proved by its text staying, and a documentation task has nothing to run: a file check is the honest proof there, so neither is called static-only.
-  const staticOnly = open.filter((id) => reading.has(id) && mayBeStaticOnly(id, needs)).slice(0, CLAIM_FINDING_IDS_MAX);
+  const claimText = new Map(allClaims(plan.claims).map((claim) => [claim.id, claim.text]));
+  const staticOnly = open.filter((id) => reading.has(id) && mayBeStaticOnly(id, needs) && !provedByReadingItsText(plan, id, claimText.get(id))).slice(0, CLAIM_FINDING_IDS_MAX);
   // Proved by scenarios, yet none of them asserts that the thing is gone from the page.
   const hidden = allClaims(plan.claims).filter((claim) => HIDDEN_WORDS.test(claim.text) && (scenariosProving.get(claim.id) ?? []).length > 0
     && !(scenariosProving.get(claim.id) ?? []).some((scenario) => scenario.assertions.some((assertion) => assertion.kind === "visible" && assertion.equals === false))).map((claim) => claim.id);

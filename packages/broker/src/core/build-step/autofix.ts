@@ -16,7 +16,7 @@ import {
 } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
-import { textReaderOf } from "./plan-input.js";
+import { approvedCodingPlan, textReaderOf } from "./plan-input.js";
 import { AutoFixAskSchema, autoFixRetryReason, autoFixSendBackReason, type AutoFixRecordedAskReason } from "../../developer/autofix-messages.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchRowItem, rescheduleRowItem, resolveRowItem } from "../task-flow/dispatch-rows.js";
@@ -93,6 +93,14 @@ async function proposedCheckOriginals(deps: TaskFlowDeps, workflow: WorkflowSnap
   const read = textReaderOf(deps.artifacts);
   const view = await loadPlanSelfCheck((key) => read(key, 70_000), plan);
   return Object.fromEntries(Object.entries(view.tried).map(([checkId, result]) => [checkId, result === "passed" ? "passed" as const : result === "failed" ? "failed" as const : "cannot-run" as const]));
+}
+
+/** The proposed checks the approved plan said should fail on the unchanged code (`expectOnBase: "fail"`). None when the task has no proposed check or the plan cannot be read: nothing is then assumed. */
+async function proposedMustFailBefore(deps: TaskFlowDeps, workflow: WorkflowSnapshot, stage: string): Promise<Pick<AutoFixFacts, "mustFailBefore">> {
+  if (stage !== "VERIFY" || (workflow.checkPolicy?.proposed ?? []).length === 0) return {};
+  const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
+  const ids = Object.entries(plan?.structured?.checks?.expectOnBase ?? {}).filter(([, expected]) => expected === "fail").map(([id]) => id);
+  return ids.length === 0 ? {} : { mustFailBefore: ids };
 }
 
 /**
@@ -173,7 +181,8 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
   const dayBudgetHasRoom = dayRoom === "room";
   const cause = row_?.cause;
   // W-PREP: a task whose own setup did not finish reads its unrunnable checks as the environment's (the signal `setup-failed-in-task`), never as the agent's failure.
-  const facts: AutoFixFacts = { ...(cause === undefined ? {} : { blockCause: cause }), ...setupOutcomeFacts(task) };
+  // A proposed check the plan said should fail on the unchanged code and that fails now is the change's to fix (send back), never "the original code also fails" (that asked a person: beta 2026-12-06, a text check that failed on quote style).
+  const facts: AutoFixFacts = { ...(cause === undefined ? {} : { blockCause: cause }), ...setupOutcomeFacts(task), ...(await proposedMustFailBefore(deps, workflow, stage)) };
   let first = autoFixDecision(workflow, facts, { enabled: true, spend, dayBudgetHasRoom, baselineRequests: 1, nowMs });
   // An unclear check fault is told from the code's own by what the plan's dry run found: a proposed check that already failed (or could not run) on the unchanged code is not the change's fault. The dry run is
   // recorded beside the plan the owner approved (Cloud's `proposedCheckOriginals`); a task without one leaves the fault unclear.

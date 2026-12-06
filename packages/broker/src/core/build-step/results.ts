@@ -29,7 +29,8 @@ import { toDocument, type OperationRecord, type TaskRecord } from "../task-flow/
 import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
-import { regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
+import { approvedCodingPlan } from "./plan-input.js";
+import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
 import type { E2EVerificationDiagnostic } from "../e2e/authority.js";
@@ -158,6 +159,13 @@ function withStoppedRunProgress(blocked: WorkflowSnapshot, run: { workflow: Work
   const { workflow, operation, mode, now } = run;
   const marked = mode === "IMPLEMENT" ? progressAfterStoppedRun(workflow, operation, now) : workflow.workflowDependenciesProgress ?? [];
   return marked.length > (workflow.workflowDependenciesProgress ?? []).length ? WorkflowSnapshotSchema.parse({ ...blocked, workflowDependenciesProgress: marked }) : blocked;
+}
+
+/** The recorded results of a round's checks. The plan's own prediction for each proposed check decides which may still read "already failing" (a plan that cannot be read predicts nothing: only a run of the test suite qualifies). */
+async function measuredResultsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, entries: Parameters<typeof verificationResultsOf>[1]): Promise<ReturnType<typeof verificationResultsOf>> {
+  const proposed = workflow.checkPolicy?.proposed ?? [];
+  const predicted = proposed.length === 0 ? undefined : (await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined))?.structured?.checks?.expectOnBase;
+  return verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted));
 }
 
 /**
@@ -297,7 +305,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     }
     // The worker reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks; agent-claimed entries never stand in for them, and a missing one is unknown.
     const selected = workflowSelectedChecks(workflow.checkPolicy);
-    const measured = verificationResultsOf(selected, checks.data.checks, new Set(workflow.checkPolicy?.proposed.map((check) => check.id)));
+    const measured = await measuredResultsOf(deps, workflow, selected, checks.data.checks);
     // TE-C6 (switch ROVARA_FLAKY_RERUN, 9d's decision): a check that failed ONLY on tests that passed on the worker's one rerun is recorded as passed for VERIFY, and the workflow carries the fact that B5's hold reads (the draft
     // stays a draft). Any other failure, a timeout, a check that did not run or one whose command could not run stays FAILED, exactly as before; without the seam nothing changes.
     let flakyFact: ReturnType<typeof flakyHoldFactOf>;

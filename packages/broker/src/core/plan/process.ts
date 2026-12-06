@@ -3,13 +3,14 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // answer is read as a plan document (`answer.ts`); an answer that cannot be read is sent back to the planner once by itself (the same automatic second run a plan the self-check sends back gets),
 // else it blocks planning with the problems kept for Retry planning; a readable plan is stored as canonical JSON in the object-storage point under Cloud's key layout and handed to the flow as
 // the artifact to submit. The cited code is read afterwards (`store.ts`), so a slow code host never holds a plan up.
-import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, type PlanDocument, type WorkflowCheckProposal, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
+import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, planQualityFinding, type PlanDocument, type WorkflowCheckProposal, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
+import { isTestSuiteRun } from "../build-step/check-results.js";
 import {
   PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
-  type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
+  type DroppedCheckWhy, type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
 } from "../../developer/plan-self-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
@@ -47,22 +48,44 @@ function applicationPlanWasNegotiated(operation: OperationRecord): boolean {
 const proposalWithout = (proposal: WorkflowCheckProposal | undefined, ids: readonly string[]): WorkflowCheckProposal | undefined =>
   proposal === undefined ? undefined : { ...proposal, proposed: proposal.proposed.filter((check) => !ids.includes(check.id)) };
 
+/**
+ * The proposed checks the plan said should FAIL on the unchanged code (they test the new behaviour) that PASSED there: they would pass with or without the change, so they test nothing new and are left out (a check that
+ * "works" but cannot tell the change from no change must not stand as proof). A run of the project's own test suite stays: it guards what already works, whatever the plan predicted for it.
+ */
+export function passesBeforeAsItShouldNot(plan: PlanDocument, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }>): string[] {
+  const expected = plan.checks?.expectOnBase ?? {};
+  return (plan.checks?.proposed ?? []).filter((check) => expected[check.id] === "fail" && tried.some((entry) => entry.checkId === check.id && entry.class === "passed") && !isTestSuiteRun({ command: check.command })).map((check) => check.id);
+}
+
+/** The true reason one dropped check was left out: lint refused its command, its dry run could not run it, or it passed on the unchanged code although the plan said it should fail (the first that applies, in that order). */
+function droppedWhy(id: string, findings: readonly PlanQualityFinding[], passesBefore: readonly string[]): DroppedCheckWhy {
+  const named = (code: PlanQualityFinding["code"]) => findings.some((finding) => finding.code === code && (finding.checkIds ?? []).includes(id));
+  return named("check-command-lint") ? "lint" : named("check-broken-on-base") ? "broken" : passesBefore.includes(id) ? "passes-before" : "broken";
+}
+
 /** What dropping the plan's flagged own checks leaves: the plan, the proposal's ids to remove, the findings of the remaining plan, and one plain note per dropped check. Undefined when no check is flagged. */
-function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean }): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
-  const flagged = flaggedOwnCheckIds(plan, findings);
+function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean }, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }> = []): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
+  const passesBefore = passesBeforeAsItShouldNot(plan, tried);
+  const flagged = [...new Set([...flaggedOwnCheckIds(plan, findings), ...passesBefore])];
   if (flagged.length === 0) return undefined;
   const { plan: reduced, dropped } = withoutChecks(plan, flagged);
   // The findings of what is left: the other findings stay; coverage is judged again without the dropped checks (a claim only they proved is now said to be unproved).
-  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
+  const gone = new Set(dropped.map((check) => check.id));
+  // A check that ran and did the other thing than the plan predicted works, so it stays; only the ids of dropped checks leave its finding.
+  const mismatches = findings.filter((finding) => finding.code === "check-base-mismatch").flatMap((finding) => {
+    const ids = (finding.checkIds ?? []).filter((id) => !gone.has(id));
+    return ids.length === 0 ? [] : [planQualityFinding({ code: "check-base-mismatch", checkIds: ids })];
+  });
+  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...mismatches, ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
   const uncovered = remaining.some((finding) => finding.code === "claim-not-covered" || finding.code === "claim-static-only");
-  return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered) })) };
+  return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered, droppedWhy(check.id, findings, passesBefore)) })) };
 }
 
 interface PlanState { plan: PlanDocument; canonical: string; proposal: WorkflowCheckProposal | undefined; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[]; tried: Array<{ checkId: string; class: PlanDryRunClass }> }
 
 /** What the plan step goes on with once Rovara's own flagged checks are dropped (the state as it was when none is flagged). */
 function afterDrops(state: PlanState, needs: { docsOnly: boolean }): PlanState {
-  const dropped = dropFlaggedChecks(state.plan, state.findings, needs);
+  const dropped = dropFlaggedChecks(state.plan, state.findings, needs, state.tried);
   if (dropped === undefined) return state;
   return {
     plan: dropped.plan, canonical: canonicalPlanJson(dropped.plan), proposal: proposalWithout(state.proposal, dropped.droppedIds), findings: dropped.findings, notes: [...state.notes, ...dropped.notes],

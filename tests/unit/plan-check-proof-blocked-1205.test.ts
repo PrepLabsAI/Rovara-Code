@@ -63,22 +63,30 @@ describe("B2: Rovara drops its own flagged check before asking for approval, and
     expect(findings.flatMap((finding) => finding.checkIds ?? [])).not.toContain("proposed-1");
   });
 
-  it("the plan check's last pass turns a blocking point about a proposed check into a plain note and deselects that check", () => {
+  it("the plan check's last pass turns a blocking point about a proposed check into a note and keeps a working check; only a check whose dry run was broken is left out, in plain words (G1206)", () => {
     const command = { cwd, executable: "awk", args: ["END{exit", "README.md"], timeoutSeconds: 60 };
     const workflow = { ...createWorkflowSnapshot({ taskId: TASK, ownerId: "a".repeat(64), now: NOW, definitionVersion: "1.1.0" }),
       checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [{ id: "proposed-1", label: "README names the packages folder", command }, { id: "proposed-2", label: "README has the folder line", command: { ...command, executable: "grep" } }], selectedProposedIds: ["proposed-1", "proposed-2"] },
       critique: { status: "done", critiques: [], revisions: 1 } } as unknown as WorkflowSnapshot;
-    const out = withoutFlaggedOwnChecks(workflow, [
-      { id: "p1", severity: "blocking", text: "Check README names the packages folder: the awk regex has unbalanced backticks and will exit 2", claimId: "1" },
-      { id: "p2", severity: "blocking", text: "The plan does not say why." },
-    ]);
+    const points = [
+      { id: "p1", severity: "blocking" as const, text: "Check README names the packages folder: there is no build check", claimId: "1" },
+      { id: "p2", severity: "blocking" as const, text: "The plan does not say why." },
+    ];
+    // A remark alone never removes a check: the point is a note in the critic's own words, and both checks stay selected.
+    const kept = withoutFlaggedOwnChecks(workflow, points);
+    expect(kept.selectedProposedIds).toBeUndefined();
+    expect(kept.points[0]).toMatchObject({ severity: "note", text: points[0]!.text });
+    expect(kept.points[0]!.text).not.toContain("could not be made to work");
+    // A check whose own dry run was broken is left out, and the words say that true reason.
+    const out = withoutFlaggedOwnChecks(workflow, points, new Set(["proposed-1"]));
     expect(out.selectedProposedIds).toEqual(["proposed-2"]);
     expect(out.points[0]).toMatchObject({ severity: "note" });
     expect(out.points[0]!.text).toContain("Rovara removed its own check");
+    expect(out.points[0]!.text).toContain("it could not run on the unchanged code");
     expect(out.points[0]!.text).not.toMatch(/awk|regex|backtick/u);
     // A point that names no check stays blocking; before the last check nothing is changed.
     expect(out.points[1]).toMatchObject({ severity: "blocking" });
-    const early = withoutFlaggedOwnChecks({ ...workflow, critique: { status: "done", critiques: [], revisions: 0 } } as unknown as WorkflowSnapshot, [{ id: "p1", severity: "blocking", text: "Check README names the packages folder: bad" }]);
+    const early = withoutFlaggedOwnChecks({ ...workflow, critique: { status: "done", critiques: [], revisions: 0 } } as unknown as WorkflowSnapshot, [{ id: "p1", severity: "blocking", text: "Check README names the packages folder: bad" }], new Set(["proposed-1"]));
     expect(early.selectedProposedIds).toBeUndefined();
     expect(early.points[0]).toMatchObject({ severity: "blocking" });
   });

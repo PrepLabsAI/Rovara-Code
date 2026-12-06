@@ -73,7 +73,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     expect(proofLine(body)).toContain("1 of 1 requirements proven.");
     expect(proofLine(body)).not.toContain("not tested");
     expect(body).not.toContain("A requirement is not tested");
-    expect(body).not.toContain("only checks that read files prove it");
+    expect(body).not.toContain("its checks only read files; nothing ran the code");
     expect(body).toContain("| 1: README.md contains the new line | README.md contains the new line (passed) | ✅ proven by reading the file |");
     expect(body).toContain(FILE_CONTENT_PROOF_EXPLANATION);
     // The evidence index sends the count from the very table the body uses.
@@ -94,7 +94,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     // The plan has one requirement with criteria under it: the count is the plan's unit (1), whose result is no better than its weakest criterion (the one that runs the command). The criteria's rows still say how each was proven.
     expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 checked, not proven. 3 of 3 \"Not changing\" items checked.");
     expect(body.split("\n").filter((line) => line.includes("✅ proven by reading the file"))).toHaveLength(4);
-    expect(body).not.toContain("only checks that read files prove it");
+    expect(body).not.toContain("its checks only read files; nothing ran the code");
     expect(requirementSummaryOf(parts)).toMatchObject({ total: 1, proven: 0 });
   });
 
@@ -115,7 +115,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     const body = bodyOf(workflow, QUICK_PLAN, readmeAndCode);
     expect(proofLine(body)).toContain("0 of 1 requirements proven.");
     expect(proofLine(body)).toContain("1 not tested.");
-    expect(body).toContain("only checks that read files prove it");
+    expect(body).toContain("its checks only read files; nothing ran the code");
     expect(body).not.toContain("proven by reading the file");
     // No host list and no recorded tier: unknown is never read as documents only.
     expect(proofLine(bodyOf(workflow, QUICK_PLAN, undefined))).toContain("0 of 1 requirements proven.");
