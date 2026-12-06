@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { CHAT_METHOD_PREFIX } from "../../ports/policy-defaults.js";
 import {
   TASK_LOG_ENTRIES_MAX, TASK_LOG_PERSON_MAX, TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, TASK_LOG_PLAN_NEEDED_MAX, TASK_LOG_PULL_REQUESTS_MAX, TASK_LOG_TEXT_MAX, TaskLogEntrySchema, redactText,
-  type CodeMilestone, type IntentAnswer, type IntentQuestion, type TaskLogEntry, type TaskLogSurface, type TicketUpdateMoment,
+  type CodeMilestone, type DesignQuestion, type TaskLogEntry, type TaskLogSurface, type TicketUpdateMoment,
 } from "@agentx/contracts";
 
 export { TASK_LOG_ENTRIES_MAX };
@@ -68,8 +68,19 @@ export function planSummaryEntryOf(input: { revision: number; at: string; needed
   return TaskLogEntrySchema.parse({ key: `plan:r${String(input.revision)}`, at: iso(input.at), kind: "plan_summary", revision: input.revision, needed, lines, risk });
 }
 
-/** The questions Understand asked a person in one round. */
-export function questionEntriesOf(input: { round: number; at: string; questions: readonly IntentQuestion[] }): TaskLogEntry[] {
+/** What the log keeps of a question put to a person, whichever flow asked it (Understand's `IntentQuestion` is one as it is; a design question is read through `designAskLogQuestions`). */
+export interface AskLogQuestion { id: string; text: string; options?: ReadonlyArray<{ id: string; label: string }> | undefined }
+/** One answer, whichever flow asked: the option picked and/or the words. */
+export interface AskLogAnswer { questionId: string; optionId?: string | undefined; text?: string | undefined }
+
+/** A design review's rounds are numbered 1 and 2, as Understand's are: the log entries of a design question carry the round plus this, so an Understand answer never closes a design question in the log, and the reverse. */
+export const DESIGN_ASK_LOG_ROUND_BASE = 100;
+export const designAskLogRound = (round: number): number => DESIGN_ASK_LOG_ROUND_BASE + round;
+/** A design question as the log keeps it: its question line and its options' labels. */
+export const designAskLogQuestions = (questions: readonly DesignQuestion[]): AskLogQuestion[] => questions.map((question) => ({ id: question.id, text: question.unclear, options: question.options }));
+
+/** The questions a person was asked in one round, by whichever flow. */
+export function questionEntriesOf(input: { round: number; at: string; questions: readonly AskLogQuestion[] }): TaskLogEntry[] {
   return input.questions.flatMap((question) => {
     const text = cleanLogText(question.text, TASK_LOG_TEXT_MAX);
     if (text === "") return [];
@@ -79,7 +90,7 @@ export function questionEntriesOf(input: { round: number; at: string; questions:
 }
 
 /** The answers one person gave to a round's questions: the option's words and/or what they said, with who gave them and where. */
-export function answerEntriesOf(input: { round: number; at: string; by: string; surface: TaskLogSurface; questions: readonly IntentQuestion[]; answers: readonly IntentAnswer[] }): TaskLogEntry[] {
+export function answerEntriesOf(input: { round: number; at: string; by: string; surface: TaskLogSurface; questions: readonly AskLogQuestion[]; answers: readonly AskLogAnswer[] }): TaskLogEntry[] {
   const by = cleanLogText(input.by, TASK_LOG_PERSON_MAX);
   if (by === "") return [];
   return input.answers.flatMap((answer) => {

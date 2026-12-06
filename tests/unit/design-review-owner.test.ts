@@ -2,9 +2,12 @@ import { IMPLICIT_COMPANY_ID as T1_COMPANY } from "@agentx/contracts";
 // What the owner does to a design review. The cost hold and its choices (through the approval gate), the question card, Skip, Retry, Resume, `design first`, the wait sweep (reminders, parking,
 // closing), and the design's approval that carries the task on through the plan, the build and the reviews. The worker is simulated; the broker's records are checked in the store.
 import { describe, expect, it } from "vitest";
-import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, DesignReviewBindingSchema, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, createCandidateManifest, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, DesignReviewBindingSchema, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, createCandidateManifest, openAskOf, type AuditEvent, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { answerTaskOnRequest, mayAnswerQuestions } from "../../packages/broker/src/core/task-flow/answer-request.js";
+import type { TaskCaller, TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
+import { taskLogViewFor } from "../../packages/broker/src/core/task-log/read.js";
 import { designChoicesOf } from "../../packages/broker/src/core/design-review/choice-subject.js";
-import { answerReviewQuestions, resumeParkedReview, retryBlockedReview } from "../../packages/broker/src/core/design-review/actions.js";
+import { resumeParkedReview, retryBlockedReview } from "../../packages/broker/src/core/design-review/actions.js";
 import { sweepDesignWaits, designWaitNotifyKey, designWaitRowKey } from "../../packages/broker/src/core/design-review/wait.js";
 import { designPanelOf, designQuestionsOf } from "../../packages/broker/src/core/design-review/panel.js";
 import { loadDesignProof } from "../../packages/broker/src/core/design-review/design-proof.js";
@@ -102,10 +105,47 @@ describe("questions, retry and resume", () => {
     expect(card?.items).toHaveLength(1);
     expect(card?.items[0]?.options.map((option) => option.id)).toEqual(["a", "b"]);
 
-    // A task that moved since the page was drawn refuses the answers; an answer that names no question of the card is the request's fault.
-    await expect(answerReviewQuestions(w.h.deps, { taskId: w.taskId, expectedRevision: asking.revision - 1, answers: [{ questionId: "q1", optionId: "a" }], actorId: (await workflowOf(w)).ownerId })).rejects.toMatchObject({ code: "CHANGE_STALE" });
-    await expect(answerReviewQuestions(w.h.deps, { taskId: w.taskId, expectedRevision: asking.revision, answers: [{ questionId: "q9", optionId: "a" }], actorId: (await workflowOf(w)).ownerId })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
-    await answerReviewQuestions(w.h.deps, { taskId: w.taskId, expectedRevision: asking.revision, answers: [{ questionId: "q1", optionId: "a" }], actorId: (await workflowOf(w)).ownerId });
+    // The one answer path (`answerTaskOnRequest`): the task's owner answers; a form left open over another round, an answer naming no question of the card and a person with no standing change nothing.
+    const asked = await taskOf(w);
+    const events: AuditEvent[] = [];
+    const deps: TaskFlowDeps = {
+      ...w.h.deps,
+      audit: { stage: (event) => { events.push(event); return []; }, record: async (event) => { events.push(event); } },
+      access: { ...w.h.deps.access, ownerActing: async (principal) => (principal.personId === "asker" ? { actorId: asking.ownerId } : undefined), canAct: async (principal) => principal.personId === "asker" || principal.personId === "reader" },
+    };
+    const caller = (personId: string, client?: string): TaskCaller => ({ principal: testOwnerPrincipal({ companyId: COMPANY, personId, displayName: personId }), ...(client === undefined ? {} : { client }) });
+    const body = (answers: unknown[], round = 1) => () => ({ requestId: newRequestId(), round, answers });
+    await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q1", optionId: "a" }], 2))).rejects.toMatchObject({ code: "INTENT_NOT_WAITING" });
+    await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q9", optionId: "a" }]))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q1", optionId: "zz" }]))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(answerTaskOnRequest(deps, caller("reader"), w.taskId, body([{ questionId: "q1", optionId: "a" }]))).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(answerTaskOnRequest(deps, caller("nobody"), w.taskId, body([{ questionId: "q1", optionId: "a" }]))).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    expect((await workflowOf(w)).revision).toBe(asking.revision);
+    expect(await mayAnswerQuestions(deps, caller("asker"), asked)).toBe(true);
+    expect(await mayAnswerQuestions(deps, caller("reader"), asked)).toBe(false);
+    // The Ask's own rule: a project administrator answers a high-risk design's question (auth, money, data...), never a low-risk one's, and never as the owner.
+    const withAdmin: TaskFlowDeps = { ...deps, access: { ...deps.access, projectAdministers: async (principal) => principal.personId === "admin" } };
+    const highRisk = { ...asked, workflow: { ...asked.workflow, designReview: { ...asked.workflow.designReview!, reasons: ["auth" as const] } } };
+    expect(await mayAnswerQuestions(withAdmin, caller("admin"), highRisk)).toBe(true);
+    expect(await mayAnswerQuestions(withAdmin, caller("admin"), asked)).toBe(false);
+    expect(await mayAnswerQuestions(withAdmin, caller("nobody"), highRisk)).toBe(false);
+
+    const requestId = newRequestId();
+    const answerBody = () => ({ requestId, round: 1, answers: [{ questionId: "q1", optionId: "a", text: "Three, then stop" }] });
+    expect(await answerTaskOnRequest(deps, caller("asker", "slack"), w.taskId, answerBody)).toMatchObject({ repeated: false });
+    // A repeat of the same request answers the task as it is and writes nothing more.
+    expect(await answerTaskOnRequest(deps, caller("asker", "slack"), w.taskId, answerBody)).toMatchObject({ repeated: true });
+    // The answer records who, when and from which surface, in the review, the task log and the audit event.
+    const answered = (await workflowOf(w)).designReview!.rounds[0]!.answers!;
+    expect(answered).toMatchObject({ by: { actorId: asking.ownerId }, surface: "slack", answers: [{ questionId: "q1", optionId: "a", text: "Three, then stop" }] });
+    const log = await taskLogViewFor(w.h.store, COMPANY, w.taskId);
+    expect(log.entries.filter((entry) => entry.kind === "question" || entry.kind === "answer").map((entry) => ({ kind: entry.kind, round: "round" in entry ? entry.round : undefined })))
+      .toEqual([{ kind: "question", round: 101 }, { kind: "answer", round: 101 }]);
+    expect(log.entries.find((entry) => entry.kind === "answer")).toMatchObject({ questionId: "q1", by: "asker", surface: "slack", text: "Three: Three, then stop" });
+    expect(events.filter((event) => event.action === "task.questions_answered")).toMatchObject([{ details: { family: "design", surface: "slack", optionIds: ["a"], answeredByRule: "task_owner" } }]);
+    // The Ask is closed everywhere: nothing is waiting, so a second answer is refused.
+    expect(openAskOf(await workflowOf(w))).toBeUndefined();
+    await expect(answerTaskOnRequest(deps, caller("asker"), w.taskId, body([{ questionId: "q1", optionId: "b" }]))).rejects.toMatchObject({ code: "INTENT_NOT_WAITING" });
     // The planner answers again with the owner's words, as data, and is told not to ask the same thing.
     const again = await nextJob(w);
     expect((again.invocation.payload as { prompt: string }).prompt).toContain("A person answered your question card");
