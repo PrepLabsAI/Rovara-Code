@@ -85,10 +85,11 @@ describe("init questions", () => {
     expect(collected.notes).not.toContain(BUDGET_TAG_NOTE);
   });
 
-  it("states GLM 4.7's trade-off and Claude Haiku 4.5's model-access need when chosen", async () => {
-    const { answers, notes } = await collectWithFlags({ ...base, flags: { ...everyFlag, orchestratorModel: "zai.glm-4.7", classifierModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" } });
-    expect(answers.models.orchestrator).toBe("zai.glm-4.7");
+  it("states GLM 5's trade-off and Claude Haiku 4.5's model-access need when chosen", async () => {
+    const { answers, notes } = await collectWithFlags({ ...base, flags: { ...everyFlag, orchestratorModel: "zai.glm-5", classifierModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" } });
+    expect(answers.models.orchestrator).toBe("zai.glm-5");
     expect(notes).toEqual([GLM_NOTE, HAIKU_NOTE]);
+    expect(GLM_NOTE).toContain("GLM 5");
     expect(GLM_NOTE).toContain("6 of 7");
   });
 
@@ -367,7 +368,7 @@ describe("the questions an export bundle already answered (FR-026)", () => {
     schemaVersion: 1 as const, env: "staging", region: "us-east-1", account: "123456789012", engine: "templates" as const,
       coreEngine: { modelGatewayUrl: "https://gateway.example", agentModel: "claude-sonnet-4-6" }, releaseVersion: "1.2.3",
     identity: { mode: "oidc" as const, issuer: "https://idp.example.com", audience: "api://agentx", adminClaim: "groups", adminValues: ["admins"] },
-    models: { orchestrator: "zai.glm-4.7", classifier: "c", worker: "w", providers: { worker: "openrouter" as const }, openRouter: { secretArn } },
+    models: { orchestrator: "zai.glm-5", classifier: "c", worker: "w", providers: { worker: "openrouter" as const }, openRouter: { secretArn } },
     permissionsBoundaryArn: "arn:aws:iam::123456789012:policy/team-boundary",
   };
 

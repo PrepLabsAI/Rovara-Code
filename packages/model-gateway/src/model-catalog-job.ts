@@ -8,7 +8,7 @@
 // It never spends on discovery, never probes a seed or an unpriced model, never lets one provider's failure stop another, and never fails the price job: every outcome is one fixed-word
 // log line with counts (no model names, no provider text, no key).
 import type { CredentialSource } from "./aws.js";
-import { OPENAI_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS } from "./offered-models.js";
+import { openAiKeySeeds, ANTHROPIC_KEY_AGENT_MODELS } from "./offered-models.js";
 import { applyPrices, mergeDiscovery, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./gateway-model-catalog.js";
 import { discoverAnthropic, discoverBedrock, discoverOpenAi, withoutDatedTwins } from "./model-catalog-discovery.js";
 import { anthropicMessages, anthropicModels, bedrockControl, bedrockRuntimePost, openAiChat, openAiModels, type JsonAnswer, type JsonFetch } from "./model-catalog-ports.js";
@@ -38,7 +38,7 @@ export interface CatalogJobPorts {
 export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped" });
 
 const seedsOf = (source: CatalogSource, config: CatalogJobConfig): ReadonlyMap<string, string> =>
-  source === "rovara" ? config.rovaraSeeds : new Map((source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS).map((name) => [name, name]));
+  source === "rovara" ? config.rovaraSeeds : new Map((source === "openai" ? openAiKeySeeds() : ANTHROPIC_KEY_AGENT_MODELS).map((name) => [name, name]));
 
 /** What the provider lists now (free). Throws when the list cannot be read. */
 async function discover(source: CatalogSource, config: CatalogJobConfig, ports: CatalogJobPorts): Promise<DiscoveredModel[]> {
@@ -60,7 +60,8 @@ function sender(source: CatalogSource, config: CatalogJobConfig, ports: CatalogJ
   }
   const key = ports.keys[source];
   if (key === undefined) return undefined;
-  const send = source === "openai" ? openAiChat({ http: ports.http, key }) : anthropicMessages({ http: ports.http, key });
+  if (source === "openai") { const send = openAiChat({ http: ports.http, key }); return (request) => send(request.body, request.path); }
+  const send = anthropicMessages({ http: ports.http, key });
   return (request) => send(request.body);
 }
 

@@ -3,7 +3,7 @@
 // the hard-coded seeds it always served), and the same view feeds the offered-models answer, the agent route's admission and the rate quote.
 //
 //   Rovara AI      seeds (the allow-list env, as before) + the catalog's offered models; the deploy's disabled list (as before) changed by the operator's hide and unhide; a seed with no exact price is held back.
-//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed with no exact price.
+//   OpenAI key     seeds (OPENAI_KEY_AGENT_MODELS, and the retiring models until their date: openAiKeySeeds) + the catalog's offered models, minus hidden and minus a seed with no exact price.
 //   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed with no exact price.
 //   OpenRouter     its own live list, minus hidden.
 import { modelOffered, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
