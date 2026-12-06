@@ -236,8 +236,23 @@ async function forWorker(
 /** The review's retry note, then its request, check summary and earlier findings, dropped for a worker that does not parse them (it reviews the change as before); `omitted` names each drop for the log. */
 function withoutReviewText(invocation: WorkerInvocation, features: readonly string[]): { invocation: WorkerInvocation; omitted: string[] } {
   const noteless = withoutReviewNote(invocation, features);
-  const contextless = withoutReviewContext(noteless, features);
-  return { invocation: contextless, omitted: [...(noteless === invocation ? [] : ["dispatch.review_note_omitted"]), ...(contextless === noteless ? [] : ["dispatch.review_context_omitted"])] };
+  const untiered = withoutSecurityTier(noteless, features);
+  const contextless = withoutReviewContext(untiered, features);
+  return {
+    invocation: contextless,
+    omitted: [...(noteless === invocation ? [] : ["dispatch.review_note_omitted"]), ...(untiered === noteless ? [] : ["dispatch.security_tier_omitted"]), ...(contextless === untiered ? [] : ["dispatch.review_context_omitted"])],
+  };
+}
+
+/** The review context without the security review's tier, for a worker that does not parse it (its strict schema refuses the field): it runs the one security review it always did. A context that held only the tier goes. */
+function withoutSecurityTier(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
+  if (invocation.kind !== "task" || invocation.payload.workflowReviewContext?.securityTier === undefined || features.includes("task.workflowSecurityTier.v1")) return invocation;
+  const { securityTier: _securityTier, ...context } = invocation.payload.workflowReviewContext;
+  void _securityTier;
+  const payload = { ...invocation.payload };
+  if (Object.keys(context).length === 0) delete payload.workflowReviewContext;
+  else payload.workflowReviewContext = context;
+  return { ...invocation, payload };
 }
 
 /** A review without the request, the check summary and the earlier findings, for a worker that does not parse them: it reviews the change as before. */

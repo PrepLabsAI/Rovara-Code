@@ -2,7 +2,7 @@
 // Both are text a reviewer reads as untrusted data; this file only shapes them and bounds their size. Generic: nothing here knows a language, a repository or a customer.
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
-import { redactText, workflowSelectedChecks, WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS, WORKFLOW_REVIEW_REQUEST_MAX_CHARS, type EvidencePack, type WorkflowReviewContext, type WorkflowSnapshot } from "@agentx/contracts";
+import { redactText, workflowSelectedChecks, WORKFLOW_REVIEW_CHECK_OUTPUT_MAX_CHARS, WORKFLOW_REVIEW_REQUEST_MAX_CHARS, type EvidencePack, type SecurityReviewTier, type WorkflowReviewContext, type WorkflowSnapshot } from "@agentx/contracts";
 
 /** How many failing test names and new test names one check's line lists. */
 const NAMES_LISTED = 8;
@@ -45,11 +45,12 @@ export function reviewCheckOutputOf(workflow: Pick<WorkflowSnapshot, "verificati
 }
 
 /** The whole context, or undefined when it holds nothing (so no field is sent). */
-export function reviewContextOf(input: { request?: string | undefined; checkOutput?: string | undefined; earlier?: WorkflowSnapshot["earlierReview"] | undefined }): WorkflowReviewContext | undefined {
+export function reviewContextOf(input: { request?: string | undefined; checkOutput?: string | undefined; earlier?: WorkflowSnapshot["earlierReview"] | undefined; securityTier?: SecurityReviewTier | undefined }): WorkflowReviewContext | undefined {
   const context: WorkflowReviewContext = {
     ...(input.request === undefined ? {} : { request: input.request }),
     ...(input.checkOutput === undefined ? {} : { checkOutput: input.checkOutput }),
     ...(input.earlier === undefined ? {} : { earlier: input.earlier.findings }),
+    ...(input.securityTier === undefined ? {} : { securityTier: input.securityTier }),
   };
   return Object.keys(context).length === 0 ? undefined : context;
 }
@@ -63,8 +64,8 @@ export function reviewContextField(context: WorkflowReviewContext | undefined): 
  * The context of one review start: the request, what the checks showed on exactly this code (summarised, size-capped) and, in a follow-up round, the blocking findings of the round before, so the reviewer judges the change
  * against what was asked and what ran and checks those findings one by one instead of reviewing from scratch. The pack read is best effort: without it the summary falls back to the checks' recorded outcomes.
  */
-export async function reviewContextFor(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string): Promise<WorkflowReviewContext | undefined> {
+export async function reviewContextFor(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string, securityTier?: SecurityReviewTier): Promise<WorkflowReviewContext | undefined> {
   const pack = await Promise.resolve().then(() => deps.reviewEvidence?.(task, candidateDigest)).catch(() => undefined);
   const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
-  return reviewContextOf({ request: reviewRequestOf(task.requestText), checkOutput: reviewCheckOutputOf(workflow, pack, (id) => labels.get(id) ?? id), earlier: workflow.earlierReview });
+  return reviewContextOf({ request: reviewRequestOf(task.requestText), checkOutput: reviewCheckOutputOf(workflow, pack, (id) => labels.get(id) ?? id), earlier: workflow.earlierReview, securityTier });
 }

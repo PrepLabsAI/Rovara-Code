@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPrices, mergeDiscovery, modelOffered, modelState, type CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
+import { applyPrices, catalogCheck, mergeDiscovery, modelOffered, modelState, validCatalogModel, type CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 
 const T = 1_800_000_000_000;
 const price = { inputMicrosPerMTok: 1_100_000, outputMicrosPerMTok: 3_300_000, origin: "litellm" as const, fetchedAt: T - 1000, pricedAt: T - 1000 };
@@ -23,24 +23,64 @@ describe("a model moves discovered, priced, tool_verified, offered", () => {
     expect(modelState({ ...m, probe: probe(m.version, false) }, undefined)).toBe("failed");
     expect(modelState({ ...m, version: "a.b@2", probe: probe("a.b@1") }, undefined)).toBe("priced");
   });
-  it("a discovered model that left the provider's list is no longer offered; a seed with an exact price stays offered, a seed without one does not", () => {
+  it("a discovered model that left the provider's list is no longer offered; a seed that left stays offered with an exact price and no failed probe", () => {
     const m = { ...found("a.b"), price, probe: probe("a.b"), goneAt: T };
     expect(modelState(m, undefined)).toBe("tool_verified");
-    expect(modelState({ ...m, origin: "seed", probe: undefined }, undefined)).toBe("offered");
-    expect(modelState({ ...m, origin: "seed", price: undefined, probe: undefined }, undefined)).toBe("discovered");
+    expect(modelState({ ...m, origin: "seed" }, undefined)).toBe("offered");
+    expect(modelState({ ...m, origin: "seed", price: undefined }, undefined)).toBe("discovered");
     expect(modelState({ ...m, origin: "seed" }, true)).toBe("hidden");
+  });
+  // A seed is what companies already saved as their step models: it stays offered and usable while it waits for its check, and only a probe that FAILED for its current version holds it back.
+  it("a never-probed seed is offered and waiting for check; a failed one is failed with its reason; a passed one is offered and passed", () => {
+    const seed = { ...found("zai.glm-5"), origin: "seed" as const, price };
+    expect(modelState(seed, undefined)).toBe("offered");
+    expect(modelOffered(seed, undefined)).toBe(true);
+    expect(catalogCheck(seed)).toEqual({ check: "waiting" });
+    const failed = { ...seed, probe: { ...probe(seed.version, false), reason: "no_tool_call" as const } };
+    expect(modelState(failed, undefined)).toBe("failed");
+    expect(modelOffered(failed, undefined)).toBe(false);
+    expect(catalogCheck(failed)).toEqual({ check: "failed", reason: "no_tool_call" });
+    expect(catalogCheck({ ...seed, probe: probe(seed.version, false) })).toEqual({ check: "failed", reason: "unknown" });
+    // A probe of an older version neither passes nor fails the current one: waiting again, still offered.
+    expect(modelState({ ...seed, version: "v2", probe: probe("v1", false) }, undefined)).toBe("offered");
+    expect(catalogCheck({ ...seed, version: "v2", probe: probe("v1", false) })).toEqual({ check: "waiting" });
+    expect(modelState({ ...seed, probe: probe(seed.version) }, undefined)).toBe("offered");
+    expect(catalogCheck({ ...seed, probe: probe(seed.version) })).toEqual({ check: "passed" });
+    // Never without an exact price, and an operator's hide still wins.
+    expect(modelState({ ...seed, price: undefined }, undefined)).toBe("discovered");
+    expect(modelState(seed, true)).toBe("hidden");
+  });
+  it("a discovered model is still offered only after its probe passes (waiting is not enough for a model no company has used)", () => {
+    const m = { ...found("qwen.new"), price };
+    expect(modelState(m, undefined)).toBe("priced");
+    expect(catalogCheck(m)).toEqual({ check: "waiting" });
+  });
+  it("a retiring (legacy) model is offered like any other once priced and probed; only a list that stops calling it legacy clears the word", () => {
+    const first = mergeDiscovery(undefined, "rovara", [{ name: "mistral.old-v1:0", id: "mistral.old-v1:0", version: "v", retiring: true }], new Map(), T);
+    expect(first.models[0]).toMatchObject({ retiring: true });
+    const verified = { ...first.models[0]!, price, probe: probe("v") };
+    expect(modelOffered(verified, undefined)).toBe(true);
+    const again = mergeDiscovery({ ...first, models: [verified] }, "rovara", [{ name: "mistral.old-v1:0", id: "mistral.old-v1:0", version: "v", retiring: true }], new Map(), T + 1);
+    expect(again.models[0]).toMatchObject({ retiring: true, price });
+    const cleared = mergeDiscovery(again, "rovara", [{ name: "mistral.old-v1:0", id: "mistral.old-v1:0", version: "v" }], new Map(), T + 2);
+    expect(cleared.models[0]!.retiring).toBeUndefined();
+  });
+  it("the stored record keeps `retiring` only as true", () => {
+    expect(validCatalogModel({ ...found("a.b"), retiring: true })).toBe(true);
+    expect(validCatalogModel(found("a.b"))).toBe(true);
+    for (const bad of [false, "yes", 1]) expect(validCatalogModel({ ...found("a.b"), retiring: bad })).toBe(false);
   });
 });
 
-// The rule in one table: a model is offered only when ALL of (an exact price, a passed probe for its CURRENT version, no operator hide) hold. A seed (offered before the catalog existed) keeps its
-// manual tool proof as the one waiver but still needs the price and no hide. Every other combination is not offered.
+// The rule in one table: a discovered model is offered only when ALL of (an exact price, a passed probe for its CURRENT version, no operator hide, still listed) hold. A seed needs an exact price,
+// no hide and no FAILED probe for its current version: unprobed (or probed only for an older version) it stays offered while it waits, and gone from the list it stays offered.
 describe("offered only when ALL hold: exact price, passed probe for this version, no hide (table)", () => {
   type Row = { origin: "seed" | "discovered"; price: boolean; probe: "none" | "passed" | "failed" | "older"; hidden: boolean | undefined; gone: boolean };
   const rows: Row[] = [];
   for (const origin of ["discovered", "seed"] as const) for (const priced of [true, false]) for (const probeState of ["none", "passed", "failed", "older"] as const) for (const hidden of [undefined, false, true]) for (const gone of [false, true]) rows.push({ origin, price: priced, probe: probeState, hidden, gone });
   const expected = (r: Row): boolean => {
     if (r.hidden === true || !r.price) return false;
-    if (r.origin === "seed") return true;
+    if (r.origin === "seed") return r.probe !== "failed";
     return r.probe === "passed" && !r.gone;
   };
   const model = (r: Row): CatalogModel => ({
@@ -77,9 +117,10 @@ describe("mergeDiscovery", () => {
     const seeds = new Map([["claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"], ["old.model", "old.model"]]);
     const merged = mergeDiscovery(undefined, "rovara", [{ name: "claude-haiku-4-5", id: "us.anthropic.claude-haiku-4-5-20251001-v1:0", version: "v" }], seeds, T);
     expect(merged.models.map((m) => [m.name, m.origin])).toEqual([["claude-haiku-4-5", "seed"], ["old.model", "seed"]]);
-    // Recorded as seeds; offered once priced (no probe is asked of a seed).
+    // Recorded as seeds; offered once priced (waiting for check meanwhile), held back once a probe for their version fails.
     expect(merged.models.every((m) => !modelOffered(m, undefined))).toBe(true);
     expect(merged.models.every((m) => modelOffered({ ...m, price }, undefined))).toBe(true);
+    expect(merged.models.every((m) => !modelOffered({ ...m, price, probe: probe(m.version, false) }, undefined))).toBe(true);
   });
   it("a new version of a model is a new probe: the old probe no longer verifies it", () => {
     const first = mergeDiscovery(undefined, "openai", [{ name: "gpt-9", id: "gpt-9", version: "gpt-9@1" }], new Map(), T);

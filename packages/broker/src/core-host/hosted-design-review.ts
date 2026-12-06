@@ -2,7 +2,7 @@ import { createCompanyArtifactReader } from "./company-artifact-reader.js";
 import { createHash } from "node:crypto";
 import { agentModelIdentity, type ObjectStorage } from "@agentx/contracts";
 import { createDesignReviewSteps } from "../core/design-review/steps.js";
-import { designFirstOf, retryBlockedReview } from "../core/design-review/actions.js";
+import { designAnswerMove, designFirstOf, retryBlockedReview } from "../core/design-review/actions.js";
 import type { DesignReviewRuntime } from "../core/design-review/round-ports.js";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { codeHostForRecord } from "../plugins/routing.js";
@@ -56,6 +56,6 @@ export function createHostedDesignReview(options: HostedReviewerOptions & { env:
       await options.blobs.put(key, bytes, { contentType: "text/markdown; charset=utf-8", metadata: { sha256: createHash("sha256").update(bytes).digest("hex") }, retention: "plan" });
     },
   };
-  flow.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), designFirst: (text) => designFirstOf(runtime, companyId, text) };
+  flow.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), answerQuestions: (deps, task, input) => designAnswerMove(deps, task, input), designFirst: (text) => designFirstOf(runtime, companyId, text) };
   return runtime;
 }

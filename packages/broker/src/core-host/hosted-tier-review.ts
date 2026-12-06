@@ -59,6 +59,8 @@ export interface HostedTierReviewOptions {
   roomLimit?(task: { taskId: string; companyId: OrgId; project: string }): Promise<"task" | "project">;
   /** Books the call's usage into the task's cost ledger (the workers' usage booking). */
   booking: Pick<UsageBooking, "bookUsageReport">;
+  /** Whether the live gateway enforces a task's own limit from its token (`gateway-capabilities.ts`): only then is the limit signed into the review's grant (an older gateway refuses a claim it does not know). Absent: none is signed (the meter above still holds it). */
+  taskLimitSupported?: () => Promise<boolean>;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
@@ -171,6 +173,16 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     return price === undefined || worst === undefined ? undefined : { price, worst };
   };
 
+  /**
+   * The task's own limit rides on the review's grant as `tlim`, as it does on the task's own token (`describer.ts`): the gateway's task row is then held to it on every review call, not only the broker's meter, so a limit frozen at
+   * plan approval (or lifted by Continue) binds the background reviews at the gateway too. Only where the live gateway says it enforces one, and never from a limit that cannot be read.
+   */
+  const taskLimitOf = async (task: { taskLimitMicros?: number | undefined }): Promise<{ taskLimitMicros?: number }> => {
+    const micros = task.taskLimitMicros;
+    if (options.taskLimitSupported === undefined || micros === undefined || !Number.isSafeInteger(micros) || micros <= 0) return {};
+    return await options.taskLimitSupported().catch(() => false) ? { taskLimitMicros: micros } : {};
+  };
+
   /** A log line never changes an answer: a flow whose log cannot be written (no company) still refuses and fails as it did. */
   const note = (entry: Record<string, unknown>): void => { try { log(flow, entry); } catch { /* the answer stands */ } };
   /** The limit the room is held to, for the words only: the project's when it is the lower, else the task's (a read that fails says the task's). */
@@ -222,10 +234,11 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     // A reviewer grant of the kind `tier_review` (step = kind, one model, a 120 second life, a fresh jti), bound to the task's own workspace and latest operation, with this call's priced worst case as its ceiling: the gateway
     // holds that ceiling inside the task's limit and the company's cap, refuses a call past it, and gives back what is unused.
     const slot = SLOT_OF[purpose];
+    const taskLimit = await taskLimitOf(task);
     const describer: TaskTokenDescriber = {
       describe: async () => undefined,
       describeReviewer: async () => ({ companyId, project: task.project, ...(scope.person === undefined ? {} : { person: scope.person }), payer: scope.payer, taskId, step: TIER_REVIEW_STEP,
-        ...(scope.origin === undefined ? {} : { origin: scope.origin }), models: [alias], reviewer: { kind: TIER_REVIEW_KIND, slot, ceilingUsd: Math.min(priced.worst, 1_000_000) } }),
+        ...(scope.origin === undefined ? {} : { origin: scope.origin }), models: [alias], reviewer: { kind: TIER_REVIEW_KIND, slot, ceilingUsd: Math.min(priced.worst, 1_000_000) }, ...taskLimit }),
       reviewerMinted: async () => undefined,
     };
     const minted = await mintTaskToken({ signer, issuer, describer, now: nowMs, runPrice: async () => priced.price }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);

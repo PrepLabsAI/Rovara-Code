@@ -8,8 +8,13 @@
 //
 // `hidden` is an operator overlay that wins at every state (model-catalog-overlay.ts); `failed` is a model whose probe ran and did not pass (it is never offered until an operator
 // re-runs the probe and it passes). A SEED model is one the gateway already offered before the catalog existed (the hard-coded lists: Rovara AI's allow-list, the OpenAI and
-// Anthropic key lists). It is recorded for the operator's view and stays offered as before: no probe is asked of it (its tool proof was manual), a model that later leaves the
-// provider's list stays offered, but it must still hold an exact price. Only an operator hide, or the loss of its exact price (money is never guessed), takes a seed off the list.
+// Anthropic key lists). It is recorded for the operator's view and is probed like any model, but its probe works the other way round: a discovered model is offered only once its probe
+// passes, while a seed (offered before the catalog existed, and saved by companies as their step models) stays offered while it waits for its check and is held back only when its probe
+// for its current version actually FAILED (`catalogCheck`: waiting, passed or failed, shown to people as "waiting for check" / "failed check: <reason>"). A seed still needs an exact
+// price (money is never guessed), and a seed that later leaves the provider's list stays offered (it may still be served by name), where a discovered model that is gone is not.
+//
+// RETIRING: a provider's own lifecycle word for a model it still serves but is phasing out (Bedrock's LEGACY). Such a model goes through the same gates and stays offered while the provider
+// lists it, but it is never a new default: the live view places it after every other model (model-catalog-view.ts) and the first name of a list is what a default falls back to.
 //
 // One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key). OpenRouter keeps
 // its own live list (openrouter-catalog.ts); it is not repeated here.
@@ -52,6 +57,8 @@ export interface CatalogModel {
   /** The name people read for the model: the provider's own (Bedrock `modelName`, a profile's `inferenceProfileName`, Anthropic `display_name`) when discovery had one, else the prettified id. Display only; `name` and `id` stay the keys. A seed no list has named has none (the offered list prettifies its id). */
   displayName?: string;
   origin: "seed" | "discovered";
+  /** True while the provider lists the model as retiring (Bedrock LEGACY). Still offered, never a new default. Absent: not retiring. */
+  retiring?: true;
   discoveredAt: number; seenAt: number;
   /** Set when the latest list no longer shows the model. A discovered model that is gone is no longer offered; a seed stays. */
   goneAt?: number;
@@ -61,7 +68,7 @@ export interface CatalogModel {
 export interface CatalogSnapshot { version: number; source: CatalogSource; savedAt: number; models: CatalogModel[] }
 
 /** The provider's model as discovery reports it, before any state. */
-export interface DiscoveredModel { name: string; id: string; version: string; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string }
+export interface DiscoveredModel { name: string; id: string; version: string; /** The provider lists it as retiring (Bedrock LEGACY). */ retiring?: true; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string }
 
 /** The display name stored for a discovered model: the provider's own name when it is a usable one, else the prettified id. */
 export const discoveredDisplayName = (id: string, providerName: unknown): string => gatewayDisplayName(id, typeof providerName === "string" ? providerName : undefined);
@@ -82,7 +89,7 @@ export function validCatalogProbe(value: unknown): value is CatalogProbe {
 }
 export function validCatalogModel(value: unknown): value is CatalogModel {
   const m = record(value);
-  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered")
+  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered") && (m.retiring === undefined || m.retiring === true)
     && whole(m.discoveredAt) && whole(m.seenAt) && (m.goneAt === undefined || whole(m.goneAt)) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
 }
 export function validCatalogSnapshot(value: unknown): value is CatalogSnapshot {
@@ -98,17 +105,25 @@ export const toolVerified = (model: CatalogModel): boolean => model.probe?.passe
 export const probeFailed = (model: CatalogModel): boolean => model.probe !== undefined && !model.probe.passed && model.probe.version === model.version;
 
 /**
- * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A seed is offered while it has an exact price and is not
- * hidden (its tool proof was manual); a discovered model is offered only when it is still listed, priced, tool-verified for its current version, and not hidden. No price: never offered.
+ * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). No price: never offered; a probe that failed for the current
+ * version: never offered. A discovered model is offered only with a passed probe for its current version while still listed. A seed is offered while it waits for its check (no probe yet for its
+ * current version, a throttled provider, the day's cap): a company's saved step model never stops working because a check has not run yet (catalogCheck says it is waiting).
  */
 export function modelState(model: CatalogModel, hidden: boolean | undefined): CatalogState {
   if (hidden === true) return "hidden";
-  // A seed passed a real tool-calling call by hand before the catalog existed (the one waiver of Gate B); it still needs an exact price (Gate A): never offered, and never run, on a guess.
-  if (model.origin === "seed") return model.price === undefined ? "discovered" : "offered";
   if (probeFailed(model)) return "failed";
   if (model.price === undefined) return "discovered";
+  if (model.origin === "seed") return "offered";
   if (!toolVerified(model)) return "priced";
   return model.goneAt === undefined ? "offered" : "tool_verified";
+}
+/** The words a model still waiting for its tool-calling check carries where people read its name (the offered list's display name, so the step models card and the task show it). */
+export const CHECK_WAITING_LABEL = "waiting for check";
+/** The model's tool-calling check as people read it: passed for its current version, failed for it (with the probe's fixed reason word), or still waiting for one. */
+export type CatalogCheck = { check: "passed" } | { check: "waiting" } | { check: "failed"; reason: ProbeReason | "unknown" };
+export function catalogCheck(model: CatalogModel): CatalogCheck {
+  if (probeFailed(model)) return { check: "failed", reason: model.probe?.reason ?? "unknown" };
+  return toolVerified(model) ? { check: "passed" } : { check: "waiting" };
 }
 export const modelOffered = (model: CatalogModel, hidden: boolean | undefined): boolean => modelState(model, hidden) === "offered";
 
@@ -117,6 +132,8 @@ function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: Re
   const origin: CatalogModel["origin"] = old?.origin === "seed" || seeds.has(f.name) ? "seed" : "discovered";
   const rest: CatalogModel = { ...(old ?? { name: f.name, id: f.id, version: f.version, origin, discoveredAt: now, seenAt: now }), name: f.name, id: f.id, version: f.version, origin, seenAt: now };
   delete rest.goneAt;
+  // The latest list's word on retiring wins: a model the provider stops calling legacy (or never did) is not retiring.
+  if (f.retiring === true) rest.retiring = true; else delete rest.retiring;
   // The latest list's name wins (a provider may fix a name); a list that gives none keeps the one held.
   if (f.displayName !== undefined) rest.displayName = f.displayName;
   return rest;

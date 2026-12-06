@@ -7,7 +7,7 @@ import type { WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, PullRequestResultSchema, rowStandingOf, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { routeNotServed, errorBody, PullRequestResultSchema, openAskOf, rowStandingOf, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -596,9 +596,8 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
 const hasFeedbackRound = (workflow: TaskRecord["workflow"]): boolean =>
   workflow !== undefined && (workflow.feedbackReview !== undefined || (workflow.feedbackReviewHistory?.length ?? 0) > 0 || workflow.fixSource === "feedback");
-/** Whether the task waits for answers to Understand's questions (the one state `answerIntentQuestions` takes answers in). */
-const waitsForAnswers = (workflow: TaskRecord["workflow"]): boolean =>
-  workflow !== undefined && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" && workflow.intent?.assessment?.kind === "questions";
+/** Whether the task waits for an answer to an Ask (Understand's questions, or the design review's question card): the one state `answerTaskOnRequest` takes answers in. */
+const waitsForAnswers = (workflow: TaskRecord["workflow"]): boolean => workflow !== undefined && openAskOf(workflow) !== undefined;
 
 /** A per-viewer flag whose read failed: left out of the answer (never "allowed"), and one line in the company's flow log naming the flag, the task and the error's code (never the person or the error's words). */
 const flagUnread = (deps: TaskFlowDeps, flag: "canRetryFeedback" | "canAnswerQuestions", taskId: string) => (error: unknown): undefined => {

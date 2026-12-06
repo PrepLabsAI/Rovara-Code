@@ -15,7 +15,7 @@ import {
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fromDocument, type OperationRecord, type TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
-import { retryBlockedReview, designFirstOf } from "../../packages/broker/src/core/design-review/actions.js";
+import { designAnswerMove, retryBlockedReview, designFirstOf } from "../../packages/broker/src/core/design-review/actions.js";
 import { createDesignReviewSteps } from "../../packages/broker/src/core/design-review/steps.js";
 import { putSlotKey, readSlotCeiling } from "../../packages/broker/src/core/design-review/slot-keys.js";
 import { writeDesignReviewSetting } from "../../packages/broker/src/core/design-review/playbook-store.js";
@@ -73,7 +73,7 @@ export async function world(options: { companyId?: OrgId; price?: boolean; mode?
     readArtifactText: async (operation, name) => results.get(`${operation.id}:${name}`),
     putDocument: async (key, body) => { blobs.set(key, body); },
   };
-  h.deps.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), designFirst: (text) => designFirstOf(runtime, company, text) };
+  h.deps.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), answerQuestions: (deps, task, input) => designAnswerMove(deps, task, input), designFirst: (text) => designFirstOf(runtime, company, text) };
   await h.registerProject();
   if (options.install === true) await saveInstallLine(h, company, "payments");
   // The project asks for design review, always (the owner's own setting, held to a company lock that is not there).

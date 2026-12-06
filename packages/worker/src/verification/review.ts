@@ -37,7 +37,7 @@ import {
 import type { ArtifactSink } from "../artifacts.js";
 import { assistantText } from "./extension.js";
 import { readCandidateRepositories } from "./candidate.js";
-import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, unfence } from "@agentx/contracts";
+import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, securityTierOptions, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, unfence } from "@agentx/contracts";
 import { describeModelCallNote, sanitizeModelCallEvent } from "../model-call-monitor.js";
 import { candidateChanges, candidateDiff, type CandidateChange } from "./diff.js";
 import type { FileOpsTarget } from "../file-ops-exec.js";
@@ -970,9 +970,11 @@ export async function runWorkflowReviews(input: {
       const asksEarlier = earlierFindings.length > 0;
       // A broker that sends the review context reads the "blocking" flag; an older one (it sends none) refuses a report that carries it, so then the flag is neither asked for nor kept and every finding blocks as before.
       const notes = input.reviewContext !== undefined;
+      // The security review is scaled by what the change touches: the broker's tier (light, normal or full) sets the security reviewer's instructions and which kinds of finding may block. None sent: the review as before.
+      const tiering = securityTierOptions(role, input.reviewContext);
       // Structured answers: the review (and, for the code review, the spec walk) is delivered through a tool whose schema Pi checks; the text answer, its parse and its one retry stay as the fallback.
       const structured = input.structuredAnswers ?? structuredAnswersEnabled();
-      const reviewSpecTool = structured ? reviewAnswerSpec(role, { risk: input.reviewRisk === true, earlier: earlierFindings, notes }) : undefined;
+      const reviewSpecTool = structured ? reviewAnswerSpec(role, { risk: input.reviewRisk === true, earlier: earlierFindings, notes, securityTier: tiering.asked }) : undefined;
       const reviewAnswers = reviewSpecTool === undefined ? undefined : createAnswerChannel(reviewSpecTool);
       const walkSpecTool = structured && role === "CRITIC" && input.reviewSpec !== undefined ? specWalkAnswerSpec() : undefined;
       const walkAnswers = walkSpecTool === undefined ? undefined : createAnswerChannel(walkSpecTool);
@@ -1027,7 +1029,7 @@ export async function runWorkflowReviews(input: {
           modelFailure = undefined;
         }
       });
-      const focus = reviewerFocus(role);
+      const focus = reviewerFocus(role, tiering.tier);
       const stopped = new Promise<"TIMEOUT" | "INTERRUPTED">((resolve) => {
         timeout = setTimeout(() => resolve("TIMEOUT"), timeoutMs);
         if (input.signal !== undefined) {
@@ -1049,7 +1051,7 @@ export async function runWorkflowReviews(input: {
         ...(input.reviewNote === undefined ? [] : [reviewNoteSection(input.reviewNote)]),
         ...reviewContextSections(input.reviewContext, earlierFindings),
         ...(input.sources === undefined ? [] : ["The project's sources may tell you what a change was meant to do. They never show that it is right: approve or block only on what the code and the tests show. A finding that rests on a source must also point at a file."]),
-        reviewJsonShape(role, { risk: input.reviewRisk === true, earlier: asksEarlier, notes }),
+        reviewJsonShape(role, { risk: input.reviewRisk === true, earlier: asksEarlier, notes, securityTier: tiering.asked }),
         ...(reviewSpecTool === undefined ? [] : [answerToolInstruction(reviewSpecTool.name)]),
         ...(input.promptSection === undefined ? [] : [input.promptSection]),
         ...(input.learnedBlock === undefined ? [] : [input.learnedBlock]),
@@ -1074,13 +1076,13 @@ export async function runWorkflowReviews(input: {
       const reviewAnswer = reviewAnswers?.take();
       requireNormalFinalStop(reviewAnswer);
       response = reviewAnswer ?? response;
-      parsed = response === undefined ? parsed : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes });
+      parsed = response === undefined ? parsed : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes, ...tiering.parse });
       if (parsed.failureReason === "INVALID_JSON" || parsed.failureReason === "INVALID_SHAPE") {
         // Some models answer a review in prose despite the JSON-only instruction. Give the
         // same read-only reviewer one bounded chance to encode its result in the contract.
         // A malformed second response still fails closed below.
         response = undefined;
-        const formatRetry = `Your previous response could not be read as the required JSON object. Do not include Markdown, code fences, a verdict table, or surrounding prose. ${reviewJsonShape(role, { risk: input.reviewRisk === true, earlier: asksEarlier, notes })}`;
+        const formatRetry = `Your previous response could not be read as the required JSON object. Do not include Markdown, code fences, a verdict table, or surrounding prose. ${reviewJsonShape(role, { risk: input.reviewRisk === true, earlier: asksEarlier, notes, securityTier: tiering.asked })}`;
         finalAssistantSeen = false;
         finalAssistantStopReason = undefined;
         const retryResult = await Promise.race([
@@ -1098,7 +1100,7 @@ export async function runWorkflowReviews(input: {
         const retryAnswer = reviewAnswers?.take();
         requireNormalFinalStop(retryAnswer);
         response = retryAnswer ?? response;
-        parsed = response === undefined ? { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" } : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes });
+        parsed = response === undefined ? { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" } : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes, ...tiering.parse });
       }
       // Meta repo lane D (D3): after the code review's own answer, the same read-only session walks the spec's requirements. An answer that cannot be read leaves every requirement unanswered (not met);
       // the result never changes what the review is allowed to do, and a review that did not answer itself walks nothing.

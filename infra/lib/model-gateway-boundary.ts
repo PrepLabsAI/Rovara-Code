@@ -263,6 +263,9 @@ export function cloudBoundaryStatements(scope: BoundaryScope, part: CloudStackPa
         // A system inference profile sends calls to foundation models in other Regions of its geography.
         Resource: [`arn:${p}:bedrock:*::foundation-model/*`, `arn:${p}:bedrock:${r}:${a}:inference-profile/*`],
       },
+      // The live model catalog's discovery (model-gateway.ts CatalogListBedrock on the price job's role): read-only lists, no resource scope exists for them. A role's effective permissions are
+      // its policy AND this boundary, so without this row the job's own grant never took effect and every discovery was refused (beta, 2026-12-06).
+      { Sid: "CatalogListBedrock", Effect: "Allow", Action: ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"], Resource: ["*"] },
       { Sid: "ImageToken", Effect: "Allow", Action: ["ecr:GetAuthorizationToken"], Resource: ["*"] },
       { Sid: "ImagePull", Effect: "Allow", Action: ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], Resource: [`arn:${p}:ecr:${r}:${a}:repository/${stack("gateway-images")}-*`] },
       // The daily price fetch: EventBridge runs one task in the gateway's cluster, passing the gateway's own roles.
