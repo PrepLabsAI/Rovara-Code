@@ -511,6 +511,33 @@ describe("a preparation with registries", () => {
       await expect(attempt(f, rootPath, fakeToken("w"), [])).resolves.toMatchObject({ complete: true });
       expect(await leftovers(rootPath)).toEqual([]);
     });
+
+    it("a token found while the task sandbox cannot be confirmed removed is NOT gone on after: it fails closed and taints, with no second clone", async () => {
+      const f = await fixture();
+      const rootPath = await f.workspace();
+      const token = fakeToken("k");
+      let clones = 0;
+      const materializer: RepositoryMaterializer = async (repo, target, ...rest) => { clones += 1; await f.materializer(repo, target, ...rest); };
+      // A fake Docker: a setup step in the sandbox leaves the token in the workspace, and the sandbox can never be removed (so a process in it may still run).
+      const docker = {
+        run: async (args: string[]) => {
+          if (args[0] === "exec") await writeFile(join(rootPath, "stray.txt"), `//host/path/:_authToken=${token}\n`);
+          return args[0] === "rm" && args.includes("--force") ? { exitCode: 1, stdout: "", stderr: "device or resource busy" } : { exitCode: 0, stdout: "", stderr: "" };
+        },
+      };
+      const failure = await prepareWorkspace({
+        rootPath, materializer, creationIdentity: "op", project: project(["echo install"]), taskShell: { kind: "sandbox", docker, image: "worker-image:test" },
+        registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": token }),
+      }).then(() => undefined, (error: Error) => error);
+      expect(failure?.message).toMatch(/could not remove the task sandbox/);
+      expect(failure?.message).not.toContain(token);
+      // Positive control: the token check did stop the run (the copy is still there, untouched by any wipe), and no fresh clone was made for a retry.
+      expect(await filesCarrying(rootPath, token)).toEqual([join(rootPath, "stray.txt")]);
+      expect(clones).toBe(1);
+      expect(await tainted(rootPath)).toBe(true);
+      expect(await manifestOf(rootPath)).not.toHaveProperty("registryCheck");
+      expect(await leftovers(rootPath)).toEqual([]);
+    });
   });
 
   it("a project command's own env wins over the default, and a project without registries is untouched", async () => {
