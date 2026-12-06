@@ -10,7 +10,7 @@
 //                                (`aws ecs run-task` with the stack's CatalogRunNow* outputs).
 //   probe <source> <model> ...   asks for the model's tool-calling probe again (a few cents at most; counted in the day's probe spend). Answered by the same run.
 // Every command needs a reason. hide, unhide, discover and probe each write one CATALOG#AUDIT row.
-import { isCatalogSource, isHideSource, modelState, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
+import { isCatalogSource, isHideSource, modelState, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource } from "./gateway-model-catalog.js";
 import { overlayKey, validReason, OPERATOR_ARN, type CatalogOverlay, type DynamoCatalogOperatorStore } from "./model-catalog-store.js";
 import { OFFERED_MODEL_NAME } from "./offered-models.js";
 
@@ -49,19 +49,16 @@ export async function runOperatorRequest(input: { kind: "discover" | "probe"; so
   return ports.store.request({ kind: input.kind, source: input.source, ...(input.name === undefined ? {} : { name: input.name }), reason: input.reason, actor });
 }
 
-export interface CatalogRow { source: CatalogSource; name: string; id: string; state: string; origin: string; priceInputUsdPerMillion?: number; priceOutputUsdPerMillion?: number; probe?: string; reasoning?: string }
+export interface CatalogRow { source: CatalogSource; name: string; id: string; state: string; origin: string; retiring?: true; priceInputUsdPerMillion?: number; priceOutputUsdPerMillion?: number; probe?: string; reasoning?: string }
+const priceColumns = (m: CatalogModel): Pick<CatalogRow, "priceInputUsdPerMillion" | "priceOutputUsdPerMillion"> =>
+  (m.price === undefined ? {} : { priceInputUsdPerMillion: m.price.inputMicrosPerMTok / 1_000_000, priceOutputUsdPerMillion: m.price.outputMicrosPerMTok / 1_000_000 });
+const probeColumns = (m: CatalogModel): Pick<CatalogRow, "probe" | "reasoning"> =>
+  (m.probe === undefined ? {} : { probe: m.probe.passed ? "passed" : `failed: ${m.probe.reason ?? "unknown"}`, reasoning: m.probe.reasoning });
+
 /** The operator's list: every model of every catalog with its state, hidden decisions applied. */
 export function describeCatalog(snapshots: readonly CatalogSnapshot[], overlay: CatalogOverlay): CatalogRow[] {
-  const rows: CatalogRow[] = [];
-  for (const snapshot of snapshots) {
-    for (const m of snapshot.models) {
-      const state = modelState(m, overlay.entries[overlayKey(snapshot.source, m.name)]?.hidden);
-      rows.push({
-        source: snapshot.source, name: m.name, id: m.id, state, origin: m.origin,
-        ...(m.price === undefined ? {} : { priceInputUsdPerMillion: m.price.inputMicrosPerMTok / 1_000_000, priceOutputUsdPerMillion: m.price.outputMicrosPerMTok / 1_000_000 }),
-        ...(m.probe === undefined ? {} : { probe: m.probe.passed ? "passed" : `failed: ${m.probe.reason ?? "unknown"}`, reasoning: m.probe.reasoning }),
-      });
-    }
-  }
-  return rows;
+  return snapshots.flatMap((snapshot) => snapshot.models.map((m): CatalogRow => ({
+    source: snapshot.source, name: m.name, id: m.id, state: modelState(m, overlay.entries[overlayKey(snapshot.source, m.name)]?.hidden), origin: m.origin,
+    ...(m.retiring === true ? { retiring: true as const } : {}), ...priceColumns(m), ...probeColumns(m),
+  })));
 }

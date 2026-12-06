@@ -10,12 +10,13 @@ import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type CatalogEndpointConnection, type CatalogEndpointModel } from "./endpoint-source.js";
-import { OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_MODEL, OPENAI_AGENT_UPSTREAM, toChatCompletions, type OpenAiAgentProvider } from "./agent-openai.js";
+import { agentUpstreamRequest, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_MODEL, toChatCompletions, type OpenAiAgentProvider } from "./agent-openai.js";
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
-import { ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS } from "./offered-models.js";
+import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
+import { agentModelShutDown, retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { invokeCall, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
@@ -41,6 +42,7 @@ import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
 import { cutCallMicros, errorHeadReleasesHold, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
+import type { CatalogSource, ProbeReason } from "./gateway-model-catalog.js";
 import type { EstimatedSettlement } from "./meter.js";
 import type { TokenUsage } from "./usage.js";
 import { UsageCollector } from "./usage.js";
@@ -73,7 +75,7 @@ const PAYER = /^[a-z0-9_]{1,32}$/u;
 export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
-  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden">>;
+  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed">>;
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
   rovaraAiSetting?: { enabled(): Promise<boolean> };
   /** OpenRouter's live model list (openrouter-policy.ts): what an OpenRouter-key call is priced, held and admitted from. Absent: no OpenRouter model is served. */
@@ -282,6 +284,19 @@ const AGENT_UNAVAILABLE: RouteRefusal = Object.freeze({ ok: false as const, stat
 /** DEC 254zzz84(4): with a saved fallback, a source that does not serve the call's model is passed over; when none in the order serves it and the first refused only for that, this. Fixed words. */
 /** A Rovara AI model with no exact price right now (its price row is gone, an estimate or under review). Money is never guessed, so nothing is held or sent; the company's saved choice is kept. */
 export const ROVARA_AI_MODEL_UNPRICED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "This model has no confirmed price right now, so Rovara's AI will not run it (a price is never guessed). Your saved choice is kept: choose another model, or try again when its price is back." });
+/** The probe's fixed reason word in plain words, for the refusal below (never provider text). */
+const CHECK_FAILED_WORDS: Readonly<Record<ProbeReason | "unknown", string>> = Object.freeze({
+  no_tool_call: "it did not call the tool it was asked to call", wrong_tool: "it called the wrong tool", refused: "the provider refused the call", provider_error: "the provider answered with an error",
+  unreadable: "its answer could not be read", over_cost_cap: "one call costs more than the check allows", stopped_early: "it stopped before finishing its answer", unknown: "no reason was recorded",
+});
+/**
+ * A saved model whose tool-calling check FAILED for its current version (the live catalog's probe): refused before any hold or send, naming the model, the reason and, when one exists, a model on the
+ * same source whose check passed. The company's saved choice is kept and nothing is switched. `name` is the catalog's own name and `suggestion` a name from the source's own list (both fixed shapes).
+ */
+export const agentModelCheckFailed = (name: string, reason: ProbeReason | "unknown", suggestion: string | undefined): RouteRefusal => Object.freeze({
+  ok: false as const, status: 403, code: "no_ai_key",
+  message: `Choose another model: ${name} failed check: ${reason} (${CHECK_FAILED_WORDS[reason]}), so Rovara does not run it. Your saved choice is kept and nothing was switched.${suggestion === undefined ? "" : ` A model that passed its check: ${suggestion}.`}`,
+});
 export const AGENT_MODEL_NOT_SERVED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: none of the AI sources your company set up serves this model." });
 /** DEC 240: the company chose its own Bedrock (DEC 238), and this gateway does not offer it. Nothing held or sent; no fallback. */
 export const AGENT_SOURCE_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: your own Bedrock is not available on this install." });
@@ -295,6 +310,14 @@ export const AGENT_CHAT_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as
  * model ("check the model setting") and never as a provider outage; fixed words, nothing of the provider's answer.
  */
 export const AGENT_MODEL_NOT_ON_KEY: RouteRefusal = Object.freeze({ ok: false as const, status: 404, code: "not_found_error", message: "This model isn't available on your key. Choose another model for your agents." });
+/**
+ * A model OpenAI has retired (gateway-client retired-models.ts): the call is refused, or OpenAI's 404 is answered, with the one switch to make (the replacement OpenAI names), never a bare "not available".
+ * Free. The model name is one the table holds (never the caller's words); `code` is `no_ai_key` before the call (so the next saved source may take it) and Anthropic's `not_found_error` after OpenAI's 404.
+ */
+export const retiredModelRefusal = (model: string, nowMs: number, status: 403 | 404 = 403): RouteRefusal | undefined => {
+  const words = retiredModelWords(model, nowMs);
+  return words === undefined ? undefined : { ok: false as const, status, code: status === 404 ? "not_found_error" : "no_ai_key", message: words };
+};
 /** DEC 254t (A2): a request with something an OpenAI or OpenRouter key cannot be given faithfully (images, documents, thinking, server or strict tools). Before any hold. */
 export const AGENT_CHAT_FEATURE: GuardFailure = Object.freeze({ ok: false as const, status: 400, code: "invalid_request", message: "This request uses something your company's own OpenAI or OpenRouter key does not offer for agents (only text and tools)." });
 /** DEC 254t (A3): the company's endpoint address failed the SSRF guard (at admission, or its DNS at call time). Free; fixed words, never the address. */
@@ -332,6 +355,36 @@ export function rovaraUnpricedReason(route: Pick<GatewayRoute, "chargeSource">, 
 }
 /** Whether an own-key source serves this model: a seed, or (with the live catalog) a model the catalog offers; an operator's hide wins over both. */
 const keyModelServed = (deps: Pick<GatewayDependencies, "catalog">, source: "openai" | "anthropic", seeds: readonly string[], model: string): boolean => deps.catalog?.keyModelServed(source, seeds, model) ?? seeds.includes(model);
+/**
+ * The refusal for the first of the call's models whose check failed on this catalog source, or undefined (none failed, or no live catalog: prod's answer is unchanged). The suggestion is the first of
+ * `candidates` (the source's own list, in its order) that this source can serve now (`usable`) and whose check passed.
+ */
+function checkFailedRefusal(deps: Pick<GatewayDependencies, "catalog">, source: CatalogSource | undefined, models: readonly string[], candidates: Iterable<string>, usable: (model: string) => boolean): RouteRefusal | undefined {
+  const catalog = deps.catalog;
+  if (source === undefined || catalog?.checkFailed === undefined) return undefined;
+  for (const model of models) {
+    const failed = catalog.checkFailed(source, model);
+    if (failed === undefined) continue;
+    const suggestion = [...candidates].find((name) => name !== failed.name && usable(name) && catalog.checkPassed?.(source, name) === true);
+    return agentModelCheckFailed(failed.name, failed.reason, suggestion);
+  }
+  return undefined;
+}
+/** The live catalog an own chat key's models are checked in: OpenAI's for an OpenAI key; none for OpenRouter (its own live list). */
+const CHAT_CATALOG: Readonly<Record<OpenAiAgentProvider, CatalogSource | undefined>> = Object.freeze({ openai: "openai", openrouter: undefined });
+/** Whether Rovara's AI can take a call on this allow-listed model now: not disabled, priced and not hidden (a suggested replacement must be one). */
+const rovaraUsable = (deps: Pick<GatewayDependencies, "catalog">, disabled: ReadonlySet<string> | undefined, model: string): boolean =>
+  disabled?.has(model) !== true && deps.catalog?.rovaraUnpriced?.(model) !== true && deps.catalog?.rovaraHidden?.(model) !== true;
+/**
+ * Rovara's AI's catalog refusals, whatever the saved order and before any hold or send; the company's saved choice is never changed. A model with no exact price is never run (a price is never
+ * guessed); one an operator hid takes no new call; one whose check failed is refused with the model and the reason named, and a model that passed suggested (never the generic refusal, never a
+ * silent switch). Undefined: none applies.
+ */
+function rovaraCatalogRefusal(deps: Pick<GatewayDependencies, "catalog">, models: ReadonlyMap<string, string>, disabled: ReadonlySet<string> | undefined, claimed: readonly string[]): RouteRefusal | undefined {
+  if (claimed.some((m) => models.has(m) && deps.catalog?.rovaraUnpriced?.(m) === true)) return ROVARA_AI_MODEL_UNPRICED;
+  if (claimed.some((m) => deps.catalog?.rovaraHidden?.(m) === true)) return AGENT_MODEL_NOT_SERVED;
+  return checkFailedRefusal(deps, "rovara", claimed, models.keys(), (m) => rovaraUsable(deps, disabled, m));
+}
 /** The agent route: Anthropic Messages, the R3a behaviour exactly; on the company's own key when `agentKeys` is set (DEC 236). */
 export function agentRoute(deps: GatewayDependencies): GatewayRoute {
   return deps.agentKeys !== undefined ? companyKeyAgentRoute(deps, deps.agentKeys) : installKeyAgentRoute(deps);
@@ -380,6 +433,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   let byo: { deps: ByoBedrock; row: Parameters<ByoBedrock["sessions"]["credentials"]>[0]; connection: Parameters<ByoBedrock["sessions"]["credentials"]>[1]; marker: string; transport: ProviderTransport; credentials?: AwsCredentials } | undefined;
   // DEC 254t (A2): set by admit when the company chose its own OpenAI or OpenRouter key; then only that provider's account is read.
   let chat: { provider: OpenAiAgentProvider; ai: CompanyChatAi } | undefined;
+  // The model of the own-key call being sent (the checked request's), for the words of a retired model's 404.
+  let chatModel: string | undefined;
   let claimsOf: TaskClaims | undefined;
   // DEC 254t (A3): set by admit when the company chose its own endpoint (its sealed connection, opened for this company only).
   let endpoint: { ai: CompanyEndpointAi; connection: CatalogEndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: CatalogEndpointModel; refused?: "address" | "busy" } | undefined;
@@ -452,7 +507,13 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       let connected: Connection | undefined;
       try { connected = await connect(claims, provider, signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
       catch { return hard(AGENT_UNAVAILABLE); }
-      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", OPENAI_KEY_AGENT_MODELS, m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
+      // A model OpenAI has switched off (not before its date): refused with the replacement, so the next saved source may take the call and the person is told what to switch to.
+      const nowMs = clockOf(deps);
+      // A saved model whose check failed: refused with the model and the reason named, and a model that passed suggested.
+      const openAiSeeds = openAiKeySeeds(nowMs);
+      const chatRefused = retiredCallRefusal(provider, checkModel, claims.mdl, nowMs) ?? checkFailedRefusal(deps, CHAT_CATALOG[provider], claims.mdl, openAiSeeds, (m) => keyModelServed(deps, "openai", openAiSeeds, m));
+      if (chatRefused !== undefined) return soft(chatRefused);
+      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", openAiSeeds, m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
       const saved = connected;
       return { admit() { bind(saved); chat = { provider, ai }; } };
     }
@@ -460,9 +521,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       const ai = choice.rovara;
       if (ai === undefined) return soft(ROVARA_AI_OFF);
       // DEC 254zzz263 supersedes round C R2-M2: non-exempt companies use this source billed as customer, under the same caps.
-      // Whatever the saved order: a model with no exact price is never run (a price is never guessed), and one an operator hid takes no new call. The company's saved choice is not changed.
-      if (claims.mdl.some((m) => ai.models.has(m) && deps.catalog?.rovaraUnpriced?.(m) === true)) return soft(ROVARA_AI_MODEL_UNPRICED);
-      if (claims.mdl.some((m) => deps.catalog?.rovaraHidden?.(m) === true)) return soft(AGENT_MODEL_NOT_SERVED);
+      const rovaraRefused = rovaraCatalogRefusal(deps, ai.models, choice.rovaraDisabled, claims.mdl);
+      if (rovaraRefused !== undefined) return soft(rovaraRefused);
       if (!serves(checkModel, claims, (m) => ai.models.has(m) && choice.rovaraDisabled?.has(m) !== true)) return soft(AGENT_MODEL_NOT_SERVED);
       // A per-call marker stands in for a key: the transport signs with the task role, and no key exists to leak.
       return { admit() {
@@ -475,6 +535,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     let connected: Connection | undefined;
     try { connected = await connect(claims, "anthropic", signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
     catch { return hard(AGENT_UNAVAILABLE); }
+    const anthropicFailed = checkFailedRefusal(deps, "anthropic", claims.mdl, ANTHROPIC_KEY_AGENT_MODELS, (m) => keyModelServed(deps, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, m));
+    if (anthropicFailed !== undefined) return soft(anthropicFailed);
     if (!serves(checkModel, claims, (m) => keyModelServed(deps, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, m))) return soft(AGENT_MODEL_NOT_SERVED);
     const saved = connected;
     return { admit() { bind(saved); } };
@@ -553,6 +615,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       }
       if (chat !== undefined && checked.ok) {
         if (!OPENAI_AGENT_MODEL.test(checked.model)) return AGENT_CHAT_FEATURE;
+        chatModel = checked.model;
         // Held to the model's own output limit (the price snapshot's row for this provider), else the default.
         let limit: unknown;
         try { limit = chat.ai.maxOutputTokens?.(checked.model); } catch { limit = undefined; }
@@ -562,13 +625,13 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         // Ruling (b): a larger request is CLAMPED to the row's ceiling (the dearest output the hold, the wire cap and the proof cover), never refused.
         // The clamped value is what the hold, appliedMaxOutputTokens and the forwarded body all use.
         const maxTokens = Math.min(checked.maxTokens, typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, policy?.max_completion_tokens ?? Number.POSITIVE_INFINITY);
-        let translated: Record<string, unknown> | undefined;
-        try { translated = toChatCompletions(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, checked.model, maxTokens, chat.provider, policy); } catch { translated = undefined; }
+        let translated: { body: Record<string, unknown>; path: string } | undefined;
+        try { translated = agentUpstreamRequest(JSON.parse(checked.bytes.toString("utf8")) as Record<string, unknown>, checked.model, maxTokens, chat.provider, policy); } catch { translated = undefined; }
         if (translated === undefined) return AGENT_CHAT_FEATURE;
         let forwarded: Buffer;
-        try { forwarded = Buffer.from(JSON.stringify(translated)); } catch { return AGENT_CHAT_FEATURE; }
-        // Keep admission tied to the translated body, which carries no prompt-cache write controls.
-        return { ...checked, usesPromptCache: false, maxTokens, bytes: forwarded, headers: { "content-type": "application/json" }, path: OPENAI_AGENT_UPSTREAM[chat.provider].path };
+        try { forwarded = Buffer.from(JSON.stringify(translated.body)); } catch { return AGENT_CHAT_FEATURE; }
+        // Keep admission tied to the translated body, which carries no prompt-cache write controls. Chat Completions or Responses: a per-model choice (agentUpstreamRequest).
+        return { ...checked, usesPromptCache: false, maxTokens, bytes: forwarded, headers: { "content-type": "application/json" }, path: translated.path };
       }
       if (byo !== undefined && checked.ok) {
         // Only a model the company picked, sent as the Claude id or profile it picked for it (Claude only in slice 1).
@@ -626,11 +689,15 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       if (chat !== undefined) {
         // An error answer carries no output (OpenAI and OpenRouter bill only what they generate): never charged. A refused key is the
         // company's to fix (marked on its settings page), in fixed words; nothing from the answer is echoed.
+        // A model OpenAI has switched off (our table, past its date): whichever refusal OpenAI answers it with (its status for a shut-down model is not documented), it is the model that is gone, not the key:
+        // the retired words with the replacement, and the key is not marked refused.
+        const gone = RETIRED_ANSWER_STATUSES.has(status) ? retiredAnswerRefusal(chat.provider, chatModel, clockOf(deps)) : undefined;
+        if (gone !== undefined) return { charged: false, refusal: gone };
         if (status === 401 || status === 403) {
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
-        return chatProviderFailure(status);
+        return chatProviderFailure(status, chat.provider, chatModel, clockOf(deps));
       }
       if (byo !== undefined) {
         // A Bedrock error answer carries no output: nothing used, never charged (AWS bills the customer only for what it generated).
@@ -647,7 +714,24 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   };
 }
 /** An OpenAI or OpenRouter error answer other than a refused key: free; a 404 is a model the key's endpoint does not serve (AGENT_MODEL_NOT_ON_KEY), anything else the fixed provider error. */
-const chatProviderFailure = (status: number): { charged: false; refusal: RouteRefusal } => ({ charged: false, refusal: status === 404 ? AGENT_MODEL_NOT_ON_KEY : PROVIDER_ERROR });
+const chatProviderFailure = (status: number, provider: OpenAiAgentProvider, model: string | undefined, nowMs: number): { charged: false; refusal: RouteRefusal } => ({
+  charged: false,
+  // A 404 for a model OpenAI has retired says so and names the replacement (retiredModelRefusal); any other 404 is the fixed model-not-on-key words.
+  refusal: status === 404 ? retiredAnswerRefusal(provider, model, nowMs) ?? AGENT_MODEL_NOT_ON_KEY : PROVIDER_ERROR,
+});
+/** The clock of a route: the install's, else the wall clock. */
+const clockOf = (deps: Pick<GatewayDependencies, "now">): number => deps.now?.() ?? Date.now();
+/** Own-key admission with a saved fallback: the refusal for a call naming a model OpenAI has already switched off (undefined: none does, or not an OpenAI key, or the model is not checked here). */
+function retiredCallRefusal(provider: OpenAiAgentProvider, checkModel: boolean, models: readonly string[], nowMs: number): RouteRefusal | undefined {
+  const gone = provider === "openai" && checkModel ? models.find((m) => agentModelShutDown(m, nowMs)) : undefined;
+  return gone === undefined ? undefined : retiredModelRefusal(gone, nowMs);
+}
+/** The refusal statuses OpenAI may answer a switched-off model with (undocumented): 400, 403, 404 and 410. */
+const RETIRED_ANSWER_STATUSES: ReadonlySet<number> = new Set([400, 403, 404, 410]);
+/** OpenAI's 404 for a model it has switched off, in the retired model's words (undefined: not an OpenAI call, no model, or not shut down). */
+function retiredAnswerRefusal(provider: OpenAiAgentProvider, model: string | undefined, nowMs: number): RouteRefusal | undefined {
+  return provider === "openai" && model !== undefined && agentModelShutDown(model, nowMs) ? retiredModelRefusal(model, nowMs, 404) : undefined;
+}
 /** A not_found refusal's method and pathname for the log: at most 120 printable ASCII characters, the query only as a yes/no. */
 function notFoundWhere(request: GatewayRequest): Pick<RefusedLog, "method" | "path" | "query"> {
   const at = request.url.indexOf("?");

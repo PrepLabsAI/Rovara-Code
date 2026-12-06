@@ -1,6 +1,6 @@
 // Design review stage: what the owner's plan page shows of a design review, from the stored review alone. Pure: a workflow in, a view out. Fixed words are Rovara's; a finding's text, a question and its options are model
 // words (the page shows them as untrusted text, and the contract has already cleaned them to one plain line). Nothing here is believed by the broker: the tier, the blockers and the coverage are worked out by code from codes and counts.
-import { designWaitOf, type WorkflowSnapshot } from "@agentx/contracts";
+import { designWaitOf, openAskOf, type WorkflowSnapshot } from "@agentx/contracts";
 import type { DesignReviewPanelView } from "../page-views.js";
 import { designChoiceLabel, designChoicesOf } from "./choice-subject.js";
 import { designCardFactsOf } from "./card-source.js";
@@ -51,10 +51,9 @@ export function designPanelOf(workflow: WorkflowSnapshot, options: { allowSkip: 
   };
 }
 
-/** The question card of a review that waits for answers, as the page's questions form takes it (the same form Understand's questions use). */
+/** The question card of a review that waits for answers, as the page's questions form takes it (the same form Understand's questions use). The open Ask is `openAskOf`'s: one answer to "is it waiting". */
 export function designQuestionsOf(workflow: WorkflowSnapshot): { round: number; items: Array<{ id: string; text: string; options: Array<{ id: string; label: string }> }> } | undefined {
-  const review = workflow.designReview;
-  const round = review?.rounds.at(-1);
-  if (review?.status !== "waiting_answers" || round?.questions === undefined) return undefined;
-  return { round: round.round, items: round.questions.map((question) => ({ id: question.id, text: `${question.unclear} (recommended: ${question.options.find((option) => option.id === question.recommended)?.label ?? question.recommended}; ${question.why})`, options: question.options.map((option) => ({ id: option.id, label: `${option.label}: ${option.consequence}` })) })) };
+  const asked = openAskOf(workflow);
+  if (asked?.family !== "design") return undefined;
+  return { round: asked.round, items: asked.questions.map((question) => ({ id: question.id, text: `${question.unclear} (recommended: ${question.options.find((option) => option.id === question.recommended)?.label ?? question.recommended}; ${question.why})`, options: question.options.map((option) => ({ id: option.id, label: `${option.label}: ${option.consequence}` })) })) };
 }

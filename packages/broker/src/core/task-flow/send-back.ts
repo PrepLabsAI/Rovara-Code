@@ -14,6 +14,7 @@ import { stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
 import { ownerNoteItem, ownerRoundPlaceOf } from "./owner-note.js";
+import { resetReviewerCallsByPerson } from "../build-step/tier-review-budget.js";
 import { CLOSED_TASK, NEVER_STARTED_TASK, WAITING_FOR_SPEND, admitRound, loadTaskAsOwner, ownerWords, parseBody, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import { readWorkspace, commitWorkflow, runDispatchRow } from "./stage-machine.js";
@@ -54,6 +55,9 @@ export async function sendBackToCoding(deps: TaskFlowDeps, options: TaskActionsO
   }
   // The money, access and admission checks come last, so a refusal for any other reason is the one the person reads first, and nothing has been written when one is refused.
   await admitRound(deps, options, { task, caller, requestId: request.requestId });
+  // The person's send back is one answer to the task's background reviewer-call cap (the reviews' question names it): the count starts again, once for this press and audited (`tier-review-budget.ts`). Only here and in the
+  // reviews' Retry: no automatic round reaches it.
+  await resetReviewerCallsByPerson(deps, task.taskId, caller.principal.personId);
   const committed = await commitWorkflow(deps, task, returned, [
     pressedRowItem(deps, task.taskId, returned.revision, "IMPLEMENT", now, caller.principal.personId),
     ...(acting.items ?? []),

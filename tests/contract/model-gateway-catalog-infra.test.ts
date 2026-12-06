@@ -9,8 +9,8 @@ import { parseRovaraAiModels, ROVARA_AI_MODELS_MAX as PROCESS_MAX, ROVARA_AI_MOD
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { ROVARA_AI_PROVIDER_ACCESS as PROCESS_ACCESS } from "../../packages/model-gateway/src/model-catalog-discovery.js";
 import { rovaraAiContext } from "../../infra/lib/model-gateway-app.js";
-import { MODEL_GATEWAY_ROVARA_AI, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
-import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
+import { MODEL_GATEWAY_ROVARA_AI, MODEL_GATEWAY_ROVARA_AI_DISABLED, modelGatewayCdkContext } from "../../scripts/model-gateway-release/context.js";
+import { CloudModelGatewayStack, MODEL_GATEWAY_CONTEXT_KEY, MODEL_GATEWAY_ENV, MODEL_GATEWAY_PRODUCT_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY, MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY, ModelGatewayImagesStack, ROVARA_AI_ALLOWED_PROVIDERS, ROVARA_AI_MODELS_ENV_MAX_BYTES, ROVARA_AI_MODELS_MAX, ROVARA_AI_MODELS_MAX_CEILING, ROVARA_AI_PROVIDER_ACCESS, rovaraAiModelIds, type RovaraAiProps } from "../../infra/lib/model-gateway.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Synth = { Resources: Record<string, Resource>; Outputs?: Record<string, unknown> };
@@ -109,6 +109,21 @@ describe("the catalog on the price job", () => {
     expect(byKind(probes, "CatalogProbe")).toEqual(byKind(serve, "RovaraAi"));
     expect(JSON.stringify(grants)).not.toMatch(/bedrock:\*|Create|Delete|Put|Update|Agent/u);
   });
+  // A role's effective permissions are its own policy AND its permissions boundary. Beta's price job asked for the Bedrock lists in its own policy, the boundary had no row for them, and every
+  // discovery was refused (2026-12-06), so every action the job's role is granted must also be allowed by the boundary the role carries.
+  it("on: every Bedrock action the price job's role is granted is also allowed by the permissions boundary it carries (a grant the boundary does not allow does nothing)", () => {
+    const boundary = (withCatalog.Resources.RoleBoundary!.Properties.PolicyDocument as { Statement: Statement[] }).Statement.filter((s) => s.Effect === "Allow");
+    const role = withCatalog.Resources[roleOf(withCatalog, "PriceFetchTaskRole")]!;
+    expect(role.Properties.PermissionsBoundary).toEqual({ Ref: "RoleBoundary" });
+    const allowedByBoundary = (action: string): boolean => boundary.some((b) => actions(b).some((a) => new RegExp(`^${a.replace(/\*/gu, ".*")}$`, "u").test(action)));
+    const granted = statementsOf(withCatalog, "PriceFetchTaskRole").filter((s) => s.Effect === "Allow").flatMap(actions).filter((a) => a.startsWith("bedrock:"));
+    expect([...new Set(granted)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
+    expect(granted.filter((a) => !allowedByBoundary(a))).toEqual([]);
+    // The boundary row is the same two read-only lists and nothing wider.
+    const row = boundary.find((b) => b.Sid === "CatalogListBedrock")!;
+    expect([...actions(row)].sort()).toEqual(["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
+    expect([row.Resource].flat()).toEqual(["*"]);
+  });
   it("on: the serving role gains no list action and no secret, and the job's environment names the providers and the seeds", () => {
     expect(statementsOf(withCatalog, "ServeTaskRole").flatMap(actions).filter((a) => /^bedrock:(List|Get)/u.test(a))).toEqual([]);
     const env = taskEnv(withCatalog, "PriceFetchTask");
@@ -180,6 +195,13 @@ describe("the release pipeline turns the catalog on for beta only", () => {
     expect(MODEL_GATEWAY_ROVARA_AI).toEqual({ beta: "catalog", production: "on" });
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
+  });
+  it("beta holds no model back from agents; production keeps the gateway's default list", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: "", production: undefined });
+    expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe("");
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY in modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))).toBe(false);
+    expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe("");
+    expect(taskEnv(pipelineSynth("production"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBeUndefined();
   });
   it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
     const beta = pipelineSynth("beta");

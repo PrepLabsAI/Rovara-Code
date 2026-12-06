@@ -842,7 +842,7 @@ function exportModelAnswers(options: InitExportOptions): DeployAnswers["models"]
 
 function defaultExportAgentModel(models: DeployAnswers["models"]): string {
   const workerProvider = models.providers?.worker ?? "amazon-bedrock";
-  if (workerProvider === "openai") return "gpt-5";
+  if (workerProvider === "openai") return "gpt-6.2-sol";
   if (workerProvider === "openrouter") return models.worker;
   return "claude-sonnet-4-6";
 }

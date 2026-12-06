@@ -9,6 +9,7 @@
 // one of its highest-severity raw findings' own words, and its citations are only ever the raw findings' citations. The raw findings' words are kept on the merged finding. A merge that
 // fails any check is thrown away for a code-only merge (exact duplicates only, no rewording).
 import { z } from "zod";
+import { ASK_OPTION_IDS } from "./ask-card.js";
 import { redactText } from "./redaction.js";
 import { lastFencedBlock } from "./workflow-proposed-checks.js";
 import {
@@ -484,9 +485,11 @@ export function readDesignResolve(answer: string, findingIds: readonly string[])
   if (!parsed.ok) return parsed;
   // Redacted like every other model word: a question quotes the design and the repository, which may hold a secret.
   // A question whose words are empty once cleaned is refused, never kept as the model wrote it (a whitespace-only or all-hidden string would be stored as is).
+  // The option ids are Code's, not the model's: a, b, c, d in the order given, so an answer from any surface (a button, a reply, a form) names an option the one answer path accepts.
   const questions = (parsed.value.questions ?? []).map((question): DesignQuestion => ({
     ...question, unclear: oneLine(question.unclear, 200), why: oneLine(question.why, 160),
-    options: question.options.map((option) => ({ ...option, label: oneLine(option.label, 80), consequence: oneLine(option.consequence, 120) })),
+    options: question.options.map((option, index) => ({ ...option, id: ASK_OPTION_IDS[index]!, label: oneLine(option.label, 80), consequence: oneLine(option.consequence, 120) })),
+    recommended: ASK_OPTION_IDS[Math.max(0, question.options.findIndex((option) => option.id === question.recommended))]!,
   }));
   if (questions.some((question) => question.unclear === "" || question.why === "" || question.options.some((option) => option.label === "" || option.consequence === ""))) return { ok: false, error: "A question has no readable text." };
   const questionIds = new Set(questions.map((question) => question.id));

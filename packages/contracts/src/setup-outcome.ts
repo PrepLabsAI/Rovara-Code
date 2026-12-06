@@ -55,6 +55,24 @@ export const SetupOutcomeFailureSchema = z.object({
 export type SetupOutcomeFailure = z.infer<typeof SetupOutcomeFailureSchema>;
 
 /**
+ * Why a preparation went on WITHOUT the private package install (owner, 2026-12-06: setup never blocks a task). The check that no registry token was left in the workspace found one, or could not finish; the workspace was
+ * wiped and set up again from a fresh clone, with no private-registry install and so no token issued for that attempt. Fixed codes and plain counts only: never a path, a file name or any part of a token.
+ * - `scan_*`: the token check could not finish (`scan_files`: more files than it covers; `scan_bytes`: more data than it reads; `scan_file_size`: one file too big to read; `scan_time`: it ran out of time; `scan_unreadable`: a file or folder it could not read).
+ * - `token_found`: a package token was left where the agent could read it. `history_changed`: the install changed a repository's tracked files or history.
+ * `files`, `bytes` and `seconds` are what the check had covered when it stopped; `limitFiles` and `limitSeconds` are what it covers in all.
+ */
+export const PRIVATE_INSTALL_SKIP_REASONS = ["scan_files", "scan_bytes", "scan_file_size", "scan_time", "scan_unreadable", "token_found", "history_changed"] as const;
+export type PrivateInstallSkipReason = (typeof PRIVATE_INSTALL_SKIP_REASONS)[number];
+export const PRIVATE_INSTALL_SKIP_AREAS = ["workspace", "packages", "cache"] as const;
+const skipCount = z.number().int().min(0).max(1_000_000_000_000).optional().catch(undefined);
+export const PrivateInstallSkipSchema = z.object({
+  reason: z.enum(PRIVATE_INSTALL_SKIP_REASONS),
+  area: z.enum(PRIVATE_INSTALL_SKIP_AREAS).optional().catch(undefined),
+  files: skipCount, bytes: skipCount, seconds: skipCount, limitFiles: skipCount, limitSeconds: skipCount,
+});
+export type PrivateInstallSkip = z.infer<typeof PrivateInstallSkipSchema>;
+
+/**
  * What a best-effort preparation did with the project's own commands.
  * - `ok`: every setup step and every readiness command passed.
  * - `failed`: a setup step failed or ran out of time; the later setup steps and the readiness commands were not run (`readinessSkipped`).
@@ -63,12 +81,43 @@ export type SetupOutcomeFailure = z.infer<typeof SetupOutcomeFailureSchema>;
  */
 export const SetupOutcomeSchema = z.object({
   setup: z.enum(["ok", "failed", "partial"]),
+  /** The private package install was skipped for this preparation, and why (see `PrivateInstallSkipSchema`). Read tolerantly: a value this release cannot read is absent, never an unreadable outcome. */
+  privateInstall: PrivateInstallSkipSchema.optional().catch(undefined),
   failed: z.array(SetupOutcomeFailureSchema).max(SETUP_OUTCOME_FAILURES_MAX).optional(),
   readinessSkipped: z.literal(true).optional(),
   /** The project's saved image failed first (its seed was used and the preparation started over fresh), so this outcome is the fresh run's. Never makes the outcome worse; says why the image should be looked at. */
   savedImageFailed: z.literal(true).optional(),
 });
 export type SetupOutcome = z.infer<typeof SetupOutcomeSchema>;
+
+const SKIP_CAUSES: Readonly<Record<PrivateInstallSkipReason, (skip: PrivateInstallSkip) => string>> = {
+  scan_time: (skip) => `the token check ran out of time${skip.files === undefined ? "" : ` after ${skip.files} files`}`,
+  scan_files: (skip) => `the workspace has more files than the token check covers${skip.limitFiles === undefined ? "" : ` (${skip.limitFiles})`}`,
+  scan_bytes: () => "the workspace holds more data than the token check reads",
+  scan_file_size: () => "a file was too big for the token check to read",
+  scan_unreadable: () => "the token check could not read a file or folder",
+  token_found: () => "a package token was left in the workspace, so Rovara removed the workspace and set it up again",
+  history_changed: () => "the install changed a repository's files or history, so Rovara removed the workspace and set it up again",
+};
+
+/**
+ * The plain note a person reads when the private package install was skipped, and what to do next. Built here from the fixed codes, so every surface (the task page, the pull request, a Get ready row) says the same
+ * thing and no worker text is ever copied into it. It ends with the reason code and the counts the check had reached (fixed codes and numbers only).
+ */
+export function privateInstallSkipNote(skip: PrivateInstallSkip): string {
+  const covers = skip.reason.startsWith("scan_") && skip.limitFiles !== undefined && skip.limitSeconds !== undefined ? `; the check covers up to ${skip.limitFiles} files in ${skip.limitSeconds} s` : "";
+  const counts = [skip.files === undefined ? undefined : `${skip.files} files`, skip.bytes === undefined ? undefined : `${skip.bytes} bytes`, skip.seconds === undefined ? undefined : `${skip.seconds} s`].filter((part) => part !== undefined);
+  return `Couldn't finish the private package install safely: ${SKIP_CAUSES[skip.reason](skip)}. Work continues without private packages. If this keeps happening, tell us${covers}. Details: ${[skip.reason, ...counts].join(", ")}.`;
+}
+
+/** The fields of a log line or record for a skipped private install: fixed codes and counts. */
+export const privateInstallSkipFields = (skip: PrivateInstallSkip): Record<string, string | number> => ({
+  privateInstallSkipped: skip.reason,
+  ...(skip.area === undefined ? {} : { scanArea: skip.area }),
+  ...(skip.files === undefined ? {} : { scanFiles: skip.files }),
+  ...(skip.bytes === undefined ? {} : { scanBytes: skip.bytes }),
+  ...(skip.seconds === undefined ? {} : { scanSeconds: skip.seconds }),
+});
 
 /** The outcome as a worker's result or a stored record gave it, or undefined when it is absent or unreadable (an old worker, a strict preparation, a record this release cannot read). */
 export function readSetupOutcome(value: unknown): SetupOutcome | undefined {
@@ -106,7 +155,14 @@ function failureWords(failure: SetupOutcomeFailure): string {
  * as a person counts them; the worker's own description is never copied into a pull request).
  */
 export function setupOutcomePullRequestLine(outcome: SetupOutcome | undefined): string | undefined {
-  if (outcome === undefined || outcome.setup === "ok") return undefined;
+  if (outcome === undefined) return undefined;
+  const skipped = outcome.privateInstall === undefined ? undefined : privateInstallSkipNote(outcome.privateInstall);
+  return [setupCommandsLine(outcome), skipped].filter((line): line is string => line !== undefined).join(" ") || undefined;
+}
+
+/** The part of the pull request line about the project's own setup steps and test commands (undefined when they passed). */
+function setupCommandsLine(outcome: SetupOutcome): string | undefined {
+  if (outcome.setup === "ok") return undefined;
   const failures = outcome.failed ?? [];
   const first = failures[0];
   const named = first === undefined ? "" : ` (${failureWords(first)}${failures.length > 1 ? `, and ${failures.length - 1} more` : ""})`;

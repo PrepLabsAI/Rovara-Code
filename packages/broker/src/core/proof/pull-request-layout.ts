@@ -15,6 +15,7 @@ import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence } from "./evidence-lines.js";
 import { evidencePublicAiLines, evidenceV2Lines } from "./evidence-v2-lines.js";
 import { inertLine } from "./inert-text.js";
+import { reviewGateEntries } from "./review-model-lines.js";
 import { setupDrawerSummary, setupFailureBlock, setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
@@ -187,6 +188,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     role: finding.role, text: redactText(finding.text), reason: redactText(finding.reason), ...(context.acceptedBy?.[finding.fingerprint] === undefined ? {} : { by: context.acceptedBy[finding.fingerprint]! }),
   }));
   const reviewWord = (role: "CRITIC" | "SECURITY") => ((workflow.reviews ?? []).some((review) => review.role === role && review.candidateDigest === digest && review.status === "FINDINGS") ? "passed_after_accepted" as const : "passed" as const);
+  const gatedReviews = reviewGateEntries({ ...(workflow.candidate === undefined ? {} : { candidate: workflow.candidate }), ...(workflow.reviews === undefined ? {} : { reviews: workflow.reviews }) });
   const read = context.changedFiles;
   const tests = input.testsAdded;
   const flaky = pack?.checks.reduce((sum, check) => sum + (check.tests?.flakyOnRerunCount ?? 0), 0) ?? 0;
@@ -228,7 +230,8 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     }),
     risk: { level: risk?.level ?? "high", reasons: risk?.reasons ?? ["Rovara couldn't assess this change."], judged: read !== undefined && risk !== undefined },
     weakening: { weaker: words.weakening, flags: words.flags, notCompared },
-    reviews: { code: reviewWord("CRITIC"), security: reviewWord("SECURITY"), accepted, partialDiff: workflowReviewsSawPartialDiff(workflow), sameModel: context.reviewSameModel === true },
+    reviews: { code: reviewWord("CRITIC"), security: reviewWord("SECURITY"), accepted, partialDiff: workflowReviewsSawPartialDiff(workflow), sameModel: context.reviewSameModel === true,
+      ...(gatedReviews.length === 0 ? {} : { notesOnly: gatedReviews }) },
     ...((): Pick<PrVerdictInput, "secondReview"> => { const second = context.secondReview ?? secondReviewFromLines(context.secondReviewLines); return second === undefined ? {} : { secondReview: second }; })(),
     ...(ai === undefined || (ai.eval.label as string) === "newer" ? {} : { evalCheck: { label: ai.eval.label === "No regression measured (eval)" ? "No regression measured" as const : ai.eval.label as "Improved on eval" | "Worse on eval" | "Not run", promptChanged: ai.promptWithoutEval === true } }),
     ...(noEval === undefined ? {} : { noEval }),

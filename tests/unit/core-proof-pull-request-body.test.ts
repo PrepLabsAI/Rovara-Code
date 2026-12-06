@@ -307,7 +307,7 @@ describe("a renamed file", () => {
 function workflowWith(extra: Record<string, unknown> = {}, definitionVersion: "1.0.0" | "1.1.0" = "1.1.0"): WorkflowSnapshot {
   const code = candidate("1");
   const review = (role: "CRITIC" | "SECURITY", more: Record<string, unknown> = {}) => ({
-    operationId: randomUUID(), candidateDigest: code.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now, ...more,
+    operationId: randomUUID(), candidateDigest: code.digest, role, provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], readOnly: true, recordedAt: now, ...more,
   });
   return WorkflowSnapshotSchema.parse({
     ...createWorkflowSnapshot({ taskId, ownerId, now, definitionVersion }),
@@ -470,8 +470,8 @@ describe("the version 2 pull request description", () => {
     const code = candidate("1");
     const accepted = workflowWith({
       reviews: [
-        { operationId: randomUUID(), candidateDigest: code.digest, role: "CRITIC", provider: "t", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now },
-        { operationId: randomUUID(), candidateDigest: code.digest, role: "SECURITY", provider: "t", version: "1", status: "FINDINGS", findings: [finding], readOnly: true, recordedAt: now },
+        { operationId: randomUUID(), candidateDigest: code.digest, role: "CRITIC", provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], readOnly: true, recordedAt: now },
+        { operationId: randomUUID(), candidateDigest: code.digest, role: "SECURITY", provider: "anthropic", version: "claude-opus-5-5", status: "FINDINGS", findings: [finding], readOnly: true, recordedAt: now },
       ],
       acceptedFindings: [{ candidateDigest: code.digest, role: "SECURITY", fingerprint: workflowFindingFingerprint("SECURITY", finding), text: finding.text, reason: "Handled by the payment provider", actorId: ownerId, at: now }],
     });
@@ -605,7 +605,7 @@ describe("the Tests section names the commit that was tested", () => {
       { repositoryId: "web", commitSha: "b".repeat(40), treeSha: "b".repeat(40), baseCommitSha: "e".repeat(40) },
     ]);
     const workflow = workflowWith({ candidate: two, verification: { candidateDigest: two.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: [{ checkId: "unit", status: "PASS" }] },
-      reviews: (["CRITIC", "SECURITY"] as const).map((role) => ({ operationId: randomUUID(), candidateDigest: two.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now })) });
+      reviews: (["CRITIC", "SECURITY"] as const).map((role) => ({ operationId: randomUUID(), candidateDigest: two.digest, role, provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], readOnly: true, recordedAt: now })) });
     expect(testsOf(workflowPullRequestBody(task, workflow, planOf, SESSION, context()))).toContain("- Tested on head commits: payments aaaaaaaa, web bbbbbbbb");
   });
 
@@ -766,8 +766,8 @@ describe("every text path into a version 2 pull request leaves no Linear key but
     const code = candidate("1");
     return workflowWith({
       reviews: [
-        { operationId: randomUUID(), candidateDigest: code.digest, role: "CRITIC", provider: "t", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now },
-        { operationId: randomUUID(), candidateDigest: code.digest, role: "SECURITY", provider: "t", version: "1", status: "FINDINGS", findings: [finding], readOnly: true, recordedAt: now },
+        { operationId: randomUUID(), candidateDigest: code.digest, role: "CRITIC", provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], readOnly: true, recordedAt: now },
+        { operationId: randomUUID(), candidateDigest: code.digest, role: "SECURITY", provider: "anthropic", version: "claude-opus-5-5", status: "FINDINGS", findings: [finding], readOnly: true, recordedAt: now },
       ],
       acceptedFindings: [{ candidateDigest: code.digest, role: "SECURITY", fingerprint: workflowFindingFingerprint("SECURITY", finding), text, reason, actorId: ownerId, at: now }],
     });

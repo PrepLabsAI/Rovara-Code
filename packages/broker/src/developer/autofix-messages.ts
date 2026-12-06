@@ -118,6 +118,7 @@ export function autoFixAskReasonSentence(reason: AutoFixRecordedAskReason, _capU
     case "autonomy-no-company": return "This task has no company, so Rovara doesn't re-run the checks on the merged code by itself.";
     case "head-moved": return "Someone pushed to this pull request after the base branch was merged into it, so I didn't re-run the checks on code it no longer holds.";
     case "base-merged-limit": return "I already re-ran the checks after a base branch merge three times for this task today, which is my limit.";
+    case "no-progress": return "The last fix did not lower the number of problems the reviews say must be fixed (a problem they found again counts once), so I stopped sending it back to coding.";
     case "send-back-limit": return "I already sent this back to coding twice for this plan, which is my limit.";
     case "retry-limit": return "I already retried this once for this code, which is my limit.";
     case "total-limit": return "I reached my limit of 6 automatic actions on this task.";

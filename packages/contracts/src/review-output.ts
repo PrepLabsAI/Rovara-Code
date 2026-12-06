@@ -4,6 +4,7 @@ import { NOT_FIXED_LEAD, dropRestatements } from "./finding-restatement.js";
 import { Buffer } from "node:buffer";
 import { redactText } from "./redaction.js";
 import { WorkflowReviewFindingSchema, findingBlocks, type WorkflowReviewFinding } from "./task-workflow.js";
+import { findingUnderTier, securityKindsAsked, securityTierFocus, withSecurityKinds, type SecurityReviewLevel, type SecurityReviewTier } from "./security-review-tier.js";
 
 const REVIEW_RESPONSE_MAX_BYTES = 20_000;
 const REVIEW_RESPONSE_MAX_ENTRIES = 50;
@@ -68,7 +69,6 @@ function rank(finding: WorkflowReviewFinding, role: string | undefined): number 
   return (findingBlocks(finding, role) ? 0 : 10) + (finding.severity === undefined ? 3 : SEVERITY_RANK[finding.severity]);
 }
 
-/** What a finding the previous round raised and this round did not find fixed reads as in this round's report: a blocking finding of its own. */
 function notFixedFinding(earlier: WorkflowEarlierFinding, evidence: string): WorkflowReviewFinding {
   const lead = NOT_FIXED_LEAD;
   const where = safeFindingFile(earlier.file ?? "");
@@ -132,7 +132,7 @@ function readEntry(entry: unknown): WorkflowReviewFinding | "SKIP" | undefined {
  * `notes: false`: the reader of this report predates the `blocking` flag (an older broker, whose strict report schema refuses it), so the flag is dropped from every finding and each one blocks by the old rule.
  * Absent or true: a finding may be a note.
  */
-type ParseOptions = { classify?: (finding: WorkflowReviewFinding) => WorkflowReviewFinding; role?: "CRITIC" | "SECURITY"; risk?: boolean; earlier?: readonly WorkflowEarlierFinding[]; notes?: boolean };
+type ParseOptions = { classify?: (finding: WorkflowReviewFinding) => WorkflowReviewFinding; role?: "CRITIC" | "SECURITY"; risk?: boolean; earlier?: readonly WorkflowEarlierFinding[]; notes?: boolean; securityLevel?: SecurityReviewLevel };
 const invalidShape = (): WorkflowReviewerResponse => ({ status: "UNKNOWN", findings: [], failureReason: "INVALID_SHAPE" });
 
 /**
@@ -152,9 +152,10 @@ function readAnswerParts(record: Record<string, unknown>, options: ParseOptions)
 }
 
 function withoutBlockingFlag(finding: WorkflowReviewFinding): WorkflowReviewFinding {
-  if (finding.blocking === undefined) return finding;
-  const { blocking: _dropped, ...rest } = finding;
-  void _dropped;
+  if (finding.blocking === undefined && finding.kind === undefined) return finding;
+  // The older reader refuses the finding's `kind` as it refuses `blocking`.
+  const { blocking: _dropped, kind: _kind, ...rest } = finding;
+  void _dropped; void _kind;
   return rest;
 }
 
@@ -167,11 +168,13 @@ function readFindings(entries: readonly unknown[], options: ParseOptions): Workf
     if (finding === "SKIP") continue;
     const read = options.notes === false ? withoutBlockingFlag(finding) : finding;
     const classified = options.classify === undefined ? read : options.classify(read);
-    if (options.role === "SECURITY" && classified.advisory !== undefined) {
-      const { advisory: _advisory, ...blocking } = classified;
+    // A security finding read under a tier: a robustness or quality finding, or one the light check does not cover, is a note.
+    const scaled = findingUnderTier(classified, options);
+    if (options.role === "SECURITY" && scaled.advisory !== undefined) {
+      const { advisory: _advisory, ...blocking } = scaled;
       void _advisory;
       findings.push(blocking);
-    } else findings.push(classified);
+    } else findings.push(scaled);
   }
   return findings;
 }
@@ -221,11 +224,12 @@ const RISK_RULE = 'Also state "risk", the risk of this change if it is wrong: "h
  * The JSON answer each reviewer is asked for. The security reviewer has no "advisory" field: a security finding is never
  * advisory (only the owner's accept waives one), and the gate ignores the flag on it.
  */
-export function reviewJsonShape(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: boolean; notes?: boolean } = {}): string {
+export function reviewJsonShape(role: "CRITIC" | "SECURITY", options: { risk?: boolean; earlier?: boolean; notes?: boolean; securityTier?: boolean } = {}): string {
   // `notes: false` (the report goes to a broker that predates the flag): the answer is asked for without "blocking", exactly as before it.
   const json = options.notes === false ? REVIEW_JSON_BASE.replace(',"blocking":boolean', "") : REVIEW_JSON_BASE;
   const rule = options.notes === false ? "" : ` ${BLOCKING_RULE}`;
-  const base = `${role !== "CRITIC" ? json.replace("%FIELD%", "") : `${json.replace("%FIELD%", ',"advisory":boolean')} ${ADVISORY_RULE}`}${rule}`;
+  // A security review under a tier also asks for the finding's kind (never without the flag it rides on).
+  const base = withSecurityKinds(`${role !== "CRITIC" ? json.replace("%FIELD%", "") : `${json.replace("%FIELD%", ',"advisory":boolean')} ${ADVISORY_RULE}`}${rule}`, securityKindsAsked(role, options.securityTier, options.notes));
   const withRisk = role === "CRITIC" && options.risk === true ? `${base.replace('{"findings":[', '{"risk":"low"|"medium"|"high","findings":[')} ${RISK_RULE}` : base;
   return options.earlier === true ? `${withRisk.replace('{"findings":[', '{"earlier":[{"n":1,"status":"fixed"|"not_fixed","evidence":"file:line or what you saw"}],"findings":[')} ${EARLIER_RULE}` : withRisk;
 }
@@ -236,8 +240,9 @@ export function reviewJsonShape(role: "CRITIC" | "SECURITY", options: { risk?: b
 export const EARLIER_RULE = 'This is a follow-up round. Your first job: for EACH earlier blocking finding listed above, give one "earlier" entry with its number n, "status" "fixed" or "not_fixed", and "evidence" (the file and line, or the test, that shows it). Include every number exactly once. Do not review the change from scratch: put in "findings" only something new that is serious (it would be blocking under the rule above); anything minor is not worth another round, leave it out or mark it "blocking": false.';
 
 /** What each reviewer looks at: the code reviewer the change's correctness, the security reviewer its security only. */
-export function reviewerFocus(role: "CRITIC" | "SECURITY"): string {
-  return role === "CRITIC"
-    ? "Review logic, correctness, edge cases, compatibility, and whether tests cover the change."
-    : "Review security boundaries, authorization, input validation, secret exposure, unsafe operations, and data handling. Report only security issues; omit anything else.";
+export function reviewerFocus(role: "CRITIC" | "SECURITY", securityTier?: SecurityReviewTier): string {
+  if (role === "CRITIC") return "Review logic, correctness, edge cases, compatibility, and whether tests cover the change.";
+  // The security review is scaled by what the change touches (light, normal, full); without a tier (a broker that sends none) it is the one review it always was.
+  if (securityTier !== undefined) return securityTierFocus(securityTier);
+  return "Review security boundaries, authorization, input validation, secret exposure, unsafe operations, and data handling. Report only security issues; omit anything else.";
 }

@@ -19,7 +19,8 @@ const bad = (): GuardFailure => ({ ok: false, status: 400, code: "invalid_reques
 const FIELDS = new Set(["model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stream", "stream_options", "stop", "response_format", "seed", "frequency_penalty", "presence_penalty", "reasoning_effort", "tools", "tool_choice", "parallel_tool_calls", "n"]);
 const ROLES = new Set(["system", "developer", "user", "assistant", "tool"]);
 const MESSAGE_KEYS = new Set(["role", "content", "name", "tool_calls", "tool_call_id"]);
-const EFFORTS = new Set(["minimal", "low", "medium", "high"]);
+// "none" is for the GPT-6 small models (terra, luna), which take it; gpt-6.2-sol rejects it (OpenAI model page), so Code never sends it for that model.
+const EFFORTS = new Set(["none", "minimal", "low", "medium", "high"]);
 const TOOL_CHOICES = new Set(["auto", "none", "required"]);
 const FORMATS = new Set(["text", "json_object", "json_schema"]);
 

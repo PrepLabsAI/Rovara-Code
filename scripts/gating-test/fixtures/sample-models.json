@@ -1,0 +1,4 @@
+[
+  { "name": "sample-model-small", "provider": "bedrock", "modelId": "sample.small-v1:0", "version": "1", "inputUsdPerMillion": 0.5, "outputUsdPerMillion": 2 },
+  { "name": "sample-model-large", "provider": "bedrock", "modelId": "sample.large-v1:0", "version": "1", "inputUsdPerMillion": 5, "outputUsdPerMillion": 25 }
+]

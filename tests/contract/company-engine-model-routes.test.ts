@@ -71,6 +71,19 @@ describe("GET /v1/dev/company/engine-model", () => {
     expect(viewOf((await none.call("GET")).body)).toEqual({ model: null, source: "install", offered: ["zai.glm-5"], preselect: "zai.glm-5" });
   });
 
+  it("a company whose saved model its maker has retired (and the gateway no longer offers) is told what happened and which model to switch to; any other unoffered model, and an offered one, carry no note", async () => {
+    const w = world({ lists: { [A]: ["gpt-6.2-sol", "gpt-6.1-terra"] } });
+    const save = (model: string) => w.h.db.set({ ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model, updatedAt: TIME, updatedBy: PERSON });
+    save("gpt-5");
+    const retired = viewOf((await w.call("GET")).body);
+    expect(retired).toMatchObject({ model: "gpt-5", source: "company", offered: ["gpt-6.2-sol", "gpt-6.1-terra"], preselect: "gpt-6.2-sol" });
+    expect(retired.modelNote).toMatch(/^gpt-5 (was|will be) shut down by its maker on 11 December 2026\. Switch to gpt-6\.2-sol in Company settings, AI and spending\.$/u);
+    save("zai.glm-5");
+    expect(viewOf((await w.call("GET")).body).modelNote).toBeUndefined();
+    save("gpt-6.2-sol");
+    expect(viewOf((await w.call("GET")).body).modelNote).toBeUndefined();
+  });
+
   it("any member reads; a list that cannot be read, or is not the contract, is a fixed 503 (never a guess)", async () => {
     const w = world({ lists: { [A]: "fail" } });
     w.as(PERSON, A, "member");

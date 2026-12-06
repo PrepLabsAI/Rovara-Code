@@ -5,7 +5,9 @@
 // comments), seen the way the owner sees it: the task read, the owner's own routes, the pull request's body. See briefs/arch-cleanup/A1-9-DONE.md for what the old suite held that the core does not.
 //
 // What the core does that the old suite did not know: a review that FOUND problems is sent back to coding by Rovara itself twice per approved plan (contracts workflow-autofix.ts:353, task-workflow.ts:659) before
-// the owner is asked, so a finding reaches the owner on the third review of a task. Each case therefore runs the real coding and review steps three times where it needs the owner to decide.
+// the owner is asked, so a finding reaches the owner on the third review of a task. The PROGRESS GUARD (workflow-autofix.ts `reviewMadeNoProgress`, owner decision 2026-12-06) ends that sooner: when the second review lists no fewer
+// must-fix problems than the first (a problem that comes back counts once), Rovara asks at once, with the reason `no-progress`, so a finding that keeps coming back reaches the owner on the SECOND review. Each case therefore runs
+// the real coding and review steps twice where it needs the owner to decide (a round that fixes some of the problems is a different case: see tests/unit/review-progress-guard.test.ts).
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { join } from "node:path";
@@ -122,12 +124,12 @@ describe("journey 14: reviews in depth", () => {
 
   it("a security finding is never advisory: the reviewer's advisory flag is ignored on it and it blocks, a code finding marked advisory does not; a tool token cannot accept it (the web page alone can), and the pull request says the owner accepted it", async () => {
     world = await createJourneyWorld();
-    // Both reviewers mark their one finding advisory, three rounds running (Rovara sends the first two back to coding itself).
-    const taskId = await reviewed(world, { CODE: [findings("Code", 1, { advisory: true })], SECURITY: [findings("Security", 1, { severity: "HIGH", advisory: true })] }, 3);
+    // Both reviewers mark their one finding advisory, two rounds running (Rovara sends the first back to coding itself; the same finding again is no progress, so it asks).
+    const taskId = await reviewed(world, { CODE: [findings("Code", 1, { advisory: true })], SECURITY: [findings("Security", 1, { severity: "HIGH", advisory: true })] }, 2);
     const flow = await flowOf(world, taskId);
-    expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason, decisions: sources(flow) }, "two automatic send-backs, then the owner").toEqual({ stage: "REVIEW", state: "BLOCKED", reason: "the security review did not pass",
-      decisions: ["undefined/APPROVE/TASK_OWNER", "AUTO_FIX/REQUEST_CHANGES/AGENTX", "AUTO_FIX/REQUEST_CHANGES/AGENTX"] });
-    expect(askOf(world, taskId), "Rovara stopped at its send-back limit").toMatchObject({ reason: "send-back-limit", codes: ["review-findings"] });
+    expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason, decisions: sources(flow) }, "one automatic send-back, then the owner").toEqual({ stage: "REVIEW", state: "BLOCKED", reason: "the security review did not pass",
+      decisions: ["undefined/APPROVE/TASK_OWNER", "AUTO_FIX/REQUEST_CHANGES/AGENTX"] });
+    expect(askOf(world, taskId), "Rovara stopped because the fix round did not lower the must-fix count").toMatchObject({ reason: "no-progress", codes: ["review-findings"] });
     // task-workflow.ts:273-275 `findingBlocks`: "A security finding is never advisory: the flag is ignored on it". The code review's advisory finding is kept and does not block.
     expect(flow.reviews!.map((review) => `${review.role}:${review.status}:${String(review.findings.length)}`).sort()).toEqual(["CRITIC:PASS:1", "SECURITY:FINDINGS:1"]);
     const open = openReviewFindings(flow);
@@ -150,10 +152,39 @@ describe("journey 14: reviews in depth", () => {
     world.proof.assertAllCore();
   }, 180_000);
 
+  it("PROGRESS GUARD: a fix round that lowers the must-fix count is sent back again by Rovara; one that lists as many (or more) is not: the owner is asked, with the reason, and nothing more is paid for", async () => {
+    world = await createJourneyWorld();
+    const w = world;
+    const taskId = await startTask(w);
+    await planUntilCard(w, taskId);
+    await w.approvePlan(taskId);
+    // Round 1: the code review finds three problems. Round 2: the fix left one (fewer: progress), so Rovara sends it back again by itself. Round 3: the fix left one again (not fewer: no progress).
+    const rounds: ReviewerScript[] = [{ CODE: [findings("Code", 3)] }, { CODE: [findings("Code", 1)] }, { CODE: [findings("Code", 1)] }];
+    for (const [index, script] of rounds.entries()) {
+      expect((await w.runStep("IMPLEMENT", code(index + 1))).operation.status).toBe("SUCCEEDED");
+      expect((await w.runStep("REVIEW", reviewerSteps(script))).operation.status).toBe("SUCCEEDED");
+      if (index === 1) {
+        const second = await flowOf(w, taskId);
+        expect({ stage: second.stage, state: second.state, decisions: sources(second) }, "the second round lowered the count, so Rovara sent it back a second time").toEqual({ stage: "IMPLEMENT", state: "RUNNING",
+          decisions: ["undefined/APPROVE/TASK_OWNER", "AUTO_FIX/REQUEST_CHANGES/AGENTX", "AUTO_FIX/REQUEST_CHANGES/AGENTX"] });
+        expect(askOf(w, taskId), "nothing was asked while there was progress").toBeUndefined();
+      }
+    }
+    const flow = await flowOf(w, taskId);
+    expect({ stage: flow.stage, state: flow.state, open: openReviewFindings(flow).length }, "the third round is blocked with the one problem left").toEqual({ stage: "REVIEW", state: "BLOCKED", open: 1 });
+    expect(askOf(w, taskId), "the person is told why Rovara stopped (not the send-back limit)").toMatchObject({ reason: "no-progress", codes: ["review-findings"] });
+    expect(sources(flow).filter((source) => source.startsWith("AUTO_FIX")), "no third send-back was made").toHaveLength(2);
+    expect(operationsOf(w, "IMPLEMENT"), "three coding rounds and no fourth").toHaveLength(3);
+    // The card the owner reads carries the reason in words.
+    const standing = await standingOf(w, taskId);
+    expect(standing.actions.length, "the owner has a move to make").toBeGreaterThan(0);
+    w.proof.assertAllCore();
+  }, 300_000);
+
   it("more blocking findings than Resolve findings takes (25: the code review's 20 and the security review's 5): a resolve of all of them and a resolve of 20 are both refused in words and move nothing, and Send back is the way on", async () => {
     world = await createJourneyWorld();
-    // A reviewer's report keeps at most 20 findings: 20 from the code review and 5 from the security review, three rounds running.
-    const taskId = await reviewed(world, { CODE: [findings("Code", 20)], SECURITY: [findings("Security", 5)] }, 3);
+    // A reviewer's report keeps at most 20 findings: 20 from the code review and 5 from the security review, two rounds running (the second lists as many as the first: no progress, so the owner is asked).
+    const taskId = await reviewed(world, { CODE: [findings("Code", 20)], SECURITY: [findings("Security", 5)] }, 2);
     const flow = await flowOf(world, taskId);
     expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason }).toEqual({ stage: "REVIEW", state: "BLOCKED", reason: "the code and security reviews did not pass" });
     expect(openReviewFindings(flow), "25 blocking findings wait for the owner").toHaveLength(25);
@@ -166,7 +197,7 @@ describe("journey 14: reviews in depth", () => {
         message: "there are 25 blocking findings and Rovara resolves at most 20 at once; send the change back to coding instead" });
     }
     const unmoved = await flowOf(world, taskId);
-    expect({ revision: unmoved.revision, state: unmoved.state, decisions: sources(unmoved).length, accepted: unmoved.acceptedFindings ?? [] }, "nothing moved, nothing was decided").toEqual({ revision: flow.revision, state: "BLOCKED", decisions: 3, accepted: [] });
+    expect({ revision: unmoved.revision, state: unmoved.state, decisions: sources(unmoved).length, accepted: unmoved.acceptedFindings ?? [] }, "nothing moved, nothing was decided").toEqual({ revision: flow.revision, state: "BLOCKED", decisions: 2, accepted: [] });
     // Send back to coding takes any number of findings (the owner's words go with it); the coding step is due again.
     const sentBack = await world.maya("POST", `/v1/dev/tasks/${taskId}/workflow/send-back`, { requestId: randomUUID(), expectedRevision: flow.revision, instructions: "Trim every name." });
     expect(sentBack.status, JSON.stringify(sentBack.body).slice(0, 300)).toBe(200);
@@ -178,8 +209,8 @@ describe("journey 14: reviews in depth", () => {
   it("a finding the owner accepted is the owner's to decide again when the reviews raise it on new code: it is accepted for that code only, so the fixed code blocks again until the owner answers again", async () => {
     world = await createJourneyWorld();
     const [first, second] = findings("Code", 2) as [ReturnType<typeof findings>[number], ReturnType<typeof findings>[number]];
-    // Round 3's review raises two code findings and the owner is asked.
-    const taskId = await reviewed(world, { CODE: [[first, second]] }, 3);
+    // Round 2's review raises the same two code findings and the owner is asked (no progress).
+    const taskId = await reviewed(world, { CODE: [[first, second]] }, 2);
     const flow = await flowOf(world, taskId);
     const open = openReviewFindings(flow);
     expect(open.map((finding) => finding.text)).toEqual([first.text, second.text]);
@@ -190,7 +221,7 @@ describe("journey 14: reviews in depth", () => {
     const fixing = await flowOf(world, taskId);
     expect({ stage: fixing.stage, state: fixing.state, accepted: (fixing.acceptedFindings ?? []).map((entry) => `${entry.candidateDigest === flow.candidate!.digest}:${entry.reason}`) }, "the fix is coding again; the accept belongs to the old code").toEqual({ stage: "IMPLEMENT", state: "RUNNING", accepted: ["true:Callers already trim the name."] });
     // The fix is new code; the reviews raise the accepted finding on it again (and not the fixed one).
-    expect((await world.runStep("IMPLEMENT", code(4))).operation.status).toBe("SUCCEEDED");
+    expect((await world.runStep("IMPLEMENT", code(3))).operation.status).toBe("SUCCEEDED");
     expect((await world.runStep("REVIEW", reviewerSteps({ CODE: [[first]] }))).operation.status).toBe("SUCCEEDED");
     const again = await flowOf(world, taskId);
     expect(again.candidate!.digest, "new code").not.toBe(flow.candidate!.digest);

@@ -8,6 +8,32 @@ export interface JsonRequest { url: string; method: "GET" | "POST"; headers: Rea
 /** One HTTP exchange answered as JSON (`json` is undefined when the body is not JSON). Throws on a transport failure. */
 export type JsonFetch = (request: JsonRequest) => Promise<JsonAnswer>;
 
+/**
+ * Why a catalog call failed, as a fixed word (never provider text, never a key) with a short fixed-shape detail (`http 403`, `ECONNREFUSED`): what the job's failure log line carries so an operator can tell
+ * a refused list (access_denied: the role or its permissions boundary does not allow it) from a throttle, a dead provider, an unreadable answer, a stuck network or no credentials.
+ */
+export const CATALOG_FAIL_REASONS = ["access_denied", "throttled", "provider_error", "refused", "bad_answer", "too_long", "too_large", "timeout", "credentials", "network", "no_key", "empty_list", "unknown"] as const;
+export type CatalogFailReason = typeof CATALOG_FAIL_REASONS[number];
+export class CatalogCallError extends Error {
+  constructor(readonly reason: CatalogFailReason, readonly detail: string) { super(`catalog call failed: ${reason}`); this.name = "CatalogCallError"; }
+}
+/** The failure of a list call that answered with this status. */
+export function listRefused(status: number): CatalogCallError {
+  const reason: CatalogFailReason = status === 401 || status === 403 ? "access_denied" : status === 429 ? "throttled" : status >= 500 ? "provider_error" : "refused";
+  return new CatalogCallError(reason, `http ${String(Math.trunc(status))}`.slice(0, 16));
+}
+/** Any thrown value as a reason word and a detail of fixed shape (an error name or a system code, nothing else of the message). */
+export function catalogFailure(error: unknown): { reason: CatalogFailReason; detail: string } {
+  if (error instanceof CatalogCallError) return { reason: error.reason, detail: error.detail };
+  const name = error instanceof Error ? error.name : "";
+  if (name === "TimeoutError" || name === "AbortError") return { reason: "timeout", detail: name };
+  if (name === "AwsNotSentError") return { reason: "credentials", detail: "not sent" };
+  const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
+  const code = typeof cause === "object" && cause !== null ? (cause as { code?: unknown }).code : undefined;
+  if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/u.test(code)) return { reason: "network", detail: code };
+  return { reason: "unknown", detail: /^[A-Za-z]{1,40}$/u.test(name) ? name : "error" };
+}
+
 export const CATALOG_HTTP_TIMEOUT_MS = 30_000;
 export const CATALOG_HTTP_MAX_BYTES = 8 * 1024 * 1024;
 const REGION = /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/u;
@@ -19,11 +45,11 @@ export function jsonFetcher(fetchFn: typeof fetch = fetch, limits: { timeoutMs?:
   const maxBytes = limits.maxBytes ?? CATALOG_HTTP_MAX_BYTES;
   return async (request) => {
     const url = new URL(request.url);
-    if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "" || url.hash !== "" || !HOST.test(url.hostname)) throw new Error("catalog call refused");
+    if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "" || url.hash !== "" || !HOST.test(url.hostname)) throw new CatalogCallError("refused", "host");
     const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => name !== "host"));
     const response = await fetchFn(url, { method: request.method, headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs), ...(request.body === undefined ? {} : { body: request.body }) });
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) throw new Error("catalog answer too large");
+    if (bytes.byteLength > maxBytes) throw new CatalogCallError("too_large", "bytes");
     let json: unknown;
     try { json = JSON.parse(bytes.toString("utf8")); } catch { json = undefined; }
     return { status: response.status, json };
@@ -40,7 +66,7 @@ const BEDROCK_PAGES_MAX = 10;
 
 /** Bedrock's control plane: ListFoundationModels (text output only) and ListInferenceProfiles (system defined), read-only. */
 export function bedrockControl(ports: BedrockPorts): BedrockControl {
-  if (!REGION.test(ports.region)) throw new Error("invalid aws region");
+  if (!REGION.test(ports.region)) throw new CatalogCallError("refused", "region");
   const host = `bedrock.${ports.region}.amazonaws.com`;
   const get = async (path: string, query: string): Promise<{ status: number; json: unknown }> => {
     const credentials = await ports.credentials();
@@ -50,7 +76,7 @@ export function bedrockControl(ports: BedrockPorts): BedrockControl {
   return {
     async models() {
       const answer = await get("/foundation-models", "byOutputModality=TEXT");
-      if (answer.status !== 200) throw new Error("catalog list refused");
+      if (answer.status !== 200) throw listRefused(answer.status);
       return answer.json;
     },
     async profiles() {
@@ -59,13 +85,14 @@ export function bedrockControl(ports: BedrockPorts): BedrockControl {
       for (let page = 0; page < BEDROCK_PAGES_MAX; page++) {
         const answer = await get("/inference-profiles", `maxResults=1000${token === undefined ? "" : `&nextToken=${enc(token)}`}&type=SYSTEM_DEFINED`);
         const body = record(answer.json);
-        if (answer.status !== 200 || body === undefined || !Array.isArray(body.inferenceProfileSummaries)) throw new Error("catalog list refused");
+        if (answer.status !== 200) throw listRefused(answer.status);
+        if (body === undefined || !Array.isArray(body.inferenceProfileSummaries)) throw new CatalogCallError("bad_answer", "shape");
         const page: unknown[] = body.inferenceProfileSummaries;
         rows.push(...page);
         token = typeof body.nextToken === "string" && body.nextToken !== "" ? body.nextToken : undefined;
         if (token === undefined) return { inferenceProfileSummaries: rows };
       }
-      throw new Error("catalog list too long");
+      throw new CatalogCallError("too_long", "pages");
     },
   };
 }
@@ -86,7 +113,7 @@ export interface KeyProviderPorts { http: JsonFetch; key: () => Promise<string> 
 export function openAiModels(ports: KeyProviderPorts): () => Promise<unknown> {
   return async () => {
     const answer = await ports.http({ url: "https://api.openai.com/v1/models", method: "GET", headers: { authorization: `Bearer ${await ports.key()}`, accept: "application/json" } });
-    if (answer.status !== 200) throw new Error("catalog list refused");
+    if (answer.status !== 200) throw listRefused(answer.status);
     return answer.json;
   };
 }
@@ -99,19 +126,25 @@ export function anthropicModels(ports: KeyProviderPorts): () => Promise<unknown>
       const query = `limit=1000${after === undefined ? "" : `&after_id=${enc(after)}`}`;
       const answer = await ports.http({ url: `https://api.anthropic.com/v1/models?${query}`, method: "GET", headers: { "x-api-key": await ports.key(), "anthropic-version": "2023-06-01", accept: "application/json" } });
       const body = record(answer.json);
-      if (answer.status !== 200 || body === undefined || !Array.isArray(body.data)) throw new Error("catalog list refused");
+      if (answer.status !== 200) throw listRefused(answer.status);
+      if (body === undefined || !Array.isArray(body.data)) throw new CatalogCallError("bad_answer", "shape");
       const page: unknown[] = body.data;
       data.push(...page);
       after = body.has_more === true && typeof body.last_id === "string" ? body.last_id : undefined;
       if (after === undefined) return { data };
     }
-    throw new Error("catalog list too long");
+    throw new CatalogCallError("too_long", "pages");
   };
 }
 
-/** One probe request to OpenAI (Chat Completions) or Anthropic (Messages) with Rovara's own key. */
-export function openAiChat(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
-  return async (body) => ports.http({ url: "https://api.openai.com/v1/chat/completions", method: "POST", headers: { authorization: `Bearer ${await ports.key()}`, "content-type": "application/json", accept: "application/json" }, body });
+/** The two OpenAI paths a probe may be sent to (the agent route's own): nothing else is ever built into the URL. */
+const OPENAI_PROBE_PATHS: readonly string[] = ["/v1/chat/completions", "/v1/responses"];
+/** One probe request to OpenAI (Chat Completions, or Responses for a model the agent route sends there) or Anthropic (Messages) with Rovara's own key. */
+export function openAiChat(ports: KeyProviderPorts): (body: Buffer, path?: string) => Promise<JsonAnswer> {
+  return async (body, path = "/v1/chat/completions") => {
+    if (!OPENAI_PROBE_PATHS.includes(path)) throw new Error("probe path refused");
+    return ports.http({ url: `https://api.openai.com${path}`, method: "POST", headers: { authorization: `Bearer ${await ports.key()}`, "content-type": "application/json", accept: "application/json" }, body });
+  };
 }
 export function anthropicMessages(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
   return async (body) => ports.http({ url: "https://api.anthropic.com/v1/messages", method: "POST", headers: { "x-api-key": await ports.key(), "anthropic-version": "2023-06-01", "content-type": "application/json", accept: "application/json" }, body });

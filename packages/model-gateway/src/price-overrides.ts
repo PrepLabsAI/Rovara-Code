@@ -2,8 +2,18 @@ import { record } from "./model-gateway-token.js";
 import { priceDate } from "./price-classify.js";
 import { DAY_MS, MAX_OVERRIDES, OVERRIDE_MAX_DAYS } from "./price-constants.js";
 import { validEntry, type PriceEntry } from "./price-snapshot.js";
-/** No operator-entered prices; reviewed, expiring gaps only. */
-export const PRICE_OVERRIDES: readonly unknown[] = [];
+/**
+ * No operator-entered prices; reviewed, expiring gaps only. A row applies only while the price feeds (LiteLLM, the AWS list) carry no row for the model: once a feed does, the row is redundant and the feed wins.
+ * OpenAI's GPT-6 models for a company's own OpenAI key (2026-12-06), from OpenAI's official pricing page https://developers.openai.com/api/docs/pricing (standard tier, per million tokens, requests up to 272K input tokens):
+ *   gpt-6.2-sol   $2.00 in / $10.00 out (cached input $0.10)     gpt-6.1-terra   $1.00 / $5.00 (cached $0.05)     gpt-6-luna   $0.10 / $0.50 (cached $0.01)
+ * OpenAI doubles input and cache rates above 272K input tokens and charges 1.5 times the output rate for the whole request (the pricing page); the feeds' rows carry those tiers, a gap row does not, so renew
+ * or drop each row once a feed has the model (the redundant count in the price health says so).
+ */
+export const PRICE_OVERRIDES: readonly unknown[] = [
+  { provider: "openai", model: "gpt-6.2-sol", kind: "chat", verifiedOn: "2026-12-06", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-06: gpt-6.2-sol $2 in / $10 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 2_000_000, outputMicrosPerMTok: 10_000_000 } },
+  { provider: "openai", model: "gpt-6.1-terra", kind: "chat", verifiedOn: "2026-12-06", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-06: gpt-6.1-terra $1 in / $5 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 5_000_000 } },
+  { provider: "openai", model: "gpt-6-luna", kind: "chat", verifiedOn: "2026-12-06", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-06: gpt-6-luna $0.10 in / $0.50 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 100_000, outputMicrosPerMTok: 500_000 } },
+];
 export function validOverrides(value: unknown, now: number): Array<PriceEntry & { verifiedAt: number; expiresAt: number }> {
   if (!Array.isArray(value) || value.length > MAX_OVERRIDES || !Number.isSafeInteger(now) || now < 0) return [];
   const entries: Array<PriceEntry & { verifiedAt: number; expiresAt: number }> = [];

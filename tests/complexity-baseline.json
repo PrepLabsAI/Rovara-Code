@@ -1073,7 +1073,7 @@
     "packages/worker/src/verification/pipeline-report-parser.ts": 29,
     "packages/worker/src/verification/real-model-tests.ts": 87,
     "packages/worker/src/verification/report-adapters.ts": 186,
-    "packages/worker/src/verification/review.ts": 279,
+    "packages/worker/src/verification/review.ts": 257,
     "packages/worker/src/verification/sarif.ts": 50,
     "packages/worker/src/verification/selection.ts": 151,
     "packages/worker/src/verification/test-ids.ts": 4,

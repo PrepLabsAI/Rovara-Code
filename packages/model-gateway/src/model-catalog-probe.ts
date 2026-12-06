@@ -1,14 +1,14 @@
 // The tool-calling probe (Gate B): ONE tiny request per newly priced model, with one tool declared and a plain instruction to call it. It is the same request shape the agent route sends
 // (the Anthropic body through toConverse / toChatCompletions, so a model that passes here takes the route's own translation), held to a few hundred output tokens and a cost cap.
 //
-// Rules: run once per model VERSION (a probe stands for the version it ran against; a new version is probed again; the same one is not unless an operator asks); never for a model
+// Rules: seeds are probed like any model (a seed stays offered while it waits and is held back only when its probe fails; gateway-model-catalog.ts); run once per model VERSION (a probe stands for the version it ran against; a new version is probed again; the same one is not unless an operator asks); never for a model
 // without an exact price (the cost cap needs the price); never above PROBE_MAX_COST_MICROS for one request or the day's cap for all of them; the spend is Rovara's own and is written
 // to the catalog record and the day's spend row (model-catalog-overlay.ts) before the next probe starts. A reasoning model may answer with reasoning blocks, readable or redacted: they
 // are read for what they are (recorded as a fact) and never make the probe fail. A throttled or unreachable provider leaves the model unprobed for the next run (nothing recorded).
 // This probes the FIRST turn only; a model that needs its reasoning sent back on a later tool turn is still on REASONING_CARRYOVER_MODEL (bedrock-converse.ts), which a later two-turn probe may replace.
 import { bedrockConversePath, bedrockInvokePath, BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
 import { toConverse } from "./bedrock-converse.js";
-import { toChatCompletions } from "./agent-openai.js";
+import { agentUpstreamRequest, OPENAI_RESPONSES_PATH } from "./agent-openai.js";
 import { BEDROCK_ANTHROPIC_VERSION } from "./rovara-ai-call.js";
 import { record, whole } from "./model-gateway-token.js";
 import type { CatalogModel, CatalogProbe, CatalogSource, ProbeReason, ReasoningSeen } from "./gateway-model-catalog.js";
@@ -23,11 +23,11 @@ export const PROBE_INPUT_TOKENS_BOUND = 400;
 /** The dearest one probe may cost in the worst case, in micro-dollars ($0.25), and the default for all of a day's probes ($2). */
 export const PROBE_MAX_COST_MICROS = 250_000;
 export const PROBE_DAILY_CAP_MICROS_DEFAULT = 2_000_000;
-/** At most this many probes in one run (newly priced models, a few at a time). */
-export const PROBE_MAX_PER_RUN = 10;
+/** At most this many probes in one run (newly priced models and seeds, a few dozen at a time; the day's cap still bounds the spend). */
+export const PROBE_MAX_PER_RUN = 30;
 
-export type ProbeKind = "invoke" | "converse" | "openai" | "anthropic";
-export interface ProbeRequest { kind: ProbeKind; /** The bedrock-runtime path (Bedrock kinds only). */ path?: string; body: Buffer }
+export type ProbeKind = "invoke" | "converse" | "openai" | "openai-responses" | "anthropic";
+export interface ProbeRequest { kind: ProbeKind; /** The bedrock-runtime path (Bedrock kinds only), or the OpenAI path (Chat Completions or Responses, as the agent route would send the model). */ path?: string; body: Buffer }
 const json = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
 const anthropicBody = (model: string | undefined) => ({ ...(model === undefined ? {} : { model }), max_tokens: PROBE_MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: PROBE_PROMPT }], tools: [{ name: PROBE_TOOL.name, description: PROBE_TOOL.description, input_schema: PROBE_TOOL.input_schema }] });
 
@@ -40,8 +40,9 @@ export function probeRequest(source: CatalogSource, model: Pick<CatalogModel, "n
       return converse === undefined ? undefined : { kind: "converse", path: bedrockConversePath(model.id, false), body: json(converse) };
     }
     if (source === "openai") {
-      const chat = toChatCompletions({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openai");
-      return chat === undefined ? undefined : { kind: "openai", body: json(chat) };
+      // The same choice the agent route makes (agentUpstreamRequest): the GPT-6 line and the Responses-only models are probed on /v1/responses, every other model on Chat Completions.
+      const sent = agentUpstreamRequest({ ...anthropicBody(model.id), stream: false }, model.id, PROBE_MAX_OUTPUT_TOKENS, "openai");
+      return sent === undefined ? undefined : { kind: sent.path === OPENAI_RESPONSES_PATH ? "openai-responses" : "openai", path: sent.path, body: json(sent.body) };
     }
     return { kind: "anthropic", body: json(anthropicBody(model.id)) };
   } catch { return undefined; }
@@ -88,6 +89,27 @@ function statusRead(status: number): ProbeRead | undefined {
   return { passed: false, reason: status === 400 || status === 403 || status === 404 ? "refused" : "provider_error", inputTokens: 0, outputTokens: 0, reasoning: "none", ...(transient ? { retry: true as const } : {}) };
 }
 
+/** A whole Responses answer read for the probe: its `function_call` items (the tools called), its `reasoning` items, the incomplete reason (a cut-off is `max_tokens`), and the usage. */
+function classifyResponses(body: Record<string, unknown>): ProbeRead {
+  const output = Array.isArray(body.output) ? body.output : undefined;
+  if (output === undefined) return UNREADABLE;
+  const seen: Seen = { tools: [], reasoning: "none" };
+  let refused = false;
+  for (const item of blocks(output)) {
+    if (item.type === "function_call" && typeof item.name === "string") seen.tools.push(item.name);
+    else if (item.type === "reasoning") seen.reasoning = worse(seen.reasoning, "redacted");
+    else if (item.type === "message" && blocks(item.content).some((part) => part.type === "refusal")) refused = true;
+  }
+  const usage = record(body.usage);
+  return verdict(seen, responsesStop(body, refused), { input: count(usage?.input_tokens), output: count(usage?.output_tokens) });
+}
+/** A Responses answer's end in the words `verdict` reads: a cut-off is `max_tokens` (a filtered one `content_filter`), a refusal item `refusal`, anything else a plain stop. */
+function responsesStop(body: Record<string, unknown>, refused: boolean): string {
+  if (body.status === "incomplete") return record(body.incomplete_details)?.reason === "content_filter" ? "content_filter" : "max_tokens";
+  if (refused) return "refusal";
+  return body.status === "failed" ? "error" : "stop";
+}
+
 /** One answer read for the probe, by the shape the provider speaks. Total over anything the provider sends: an answer that cannot be read is `unreadable`, never a throw. */
 export function classifyProbe(kind: ProbeKind, answer: JsonAnswer): ProbeRead {
   const failed = statusRead(answer.status);
@@ -102,6 +124,7 @@ export function classifyProbe(kind: ProbeKind, answer: JsonAnswer): ProbeRead {
     const usage = record(body.usage);
     return verdict(seenConverse(record(record(body.output)?.message)?.content), body.stopReason, { input: count(usage?.inputTokens), output: count(usage?.outputTokens) });
   }
+  if (kind === "openai-responses") return classifyResponses(body);
   const choice = record(Array.isArray(body.choices) ? body.choices[0] : undefined);
   const message = record(choice?.message);
   const calls = Array.isArray(message?.tool_calls) ? message.tool_calls.map((c) => record(record(c)?.function)?.name).filter((n): n is string => typeof n === "string") : [];
@@ -144,9 +167,12 @@ export interface ProbeOptions {
 }
 export interface ProbeOutcome { models: CatalogModel[]; ran: number; passed: number; failed: number; spentMicros: number; skipped: number }
 
-/** Whether a model is waiting for a probe: priced, still listed, not a seed, and no probe for its current version (or an operator asked again). */
+/**
+ * Whether a model is waiting for a probe: priced, no probe for its current version (or an operator asked again), and either still listed or a seed (a seed the list does not show may still be
+ * served by name, so its check still matters).
+ */
 export function probeDue(model: CatalogModel, forced?: ReadonlySet<string>): boolean {
-  if (model.origin === "seed" || model.price === undefined || model.goneAt !== undefined) return false;
+  if (model.price === undefined || (model.goneAt !== undefined && model.origin !== "seed")) return false;
   return forced?.has(model.name) === true || model.probe === undefined || model.probe.version !== model.version;
 }
 const recordOf = (model: CatalogModel, read: ProbeRead, cost: number, options: Pick<ProbeOptions, "now" | "forced">): CatalogProbe => ({
@@ -174,7 +200,9 @@ async function probeOne(model: CatalogModel, options: ProbeOptions): Promise<{ p
 export async function runProbes(models: readonly CatalogModel[], options: ProbeOptions): Promise<ProbeOutcome> {
   const out = new Map(models.map((m) => [m.name, m]));
   const outcome = { ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 };
-  for (const model of models) {
+  // Seeds first: a seed is what companies already use (offered while it waits for its check), so a run's limited probes settle those names before any newly discovered model.
+  const order = [...models.filter((m) => m.origin === "seed"), ...models.filter((m) => m.origin !== "seed")];
+  for (const model of order) {
     if (!probeDue(model, options.forced)) continue;
     if (outcome.ran >= (options.maxProbes ?? PROBE_MAX_PER_RUN)) { outcome.skipped++; continue; }
     const result = await probeOne(model, options);

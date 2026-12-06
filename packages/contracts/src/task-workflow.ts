@@ -14,7 +14,9 @@ import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
+import { SecurityFindingKindSchema, effectiveSecurityKind, securityKindMayBlock } from "./security-review-tier.js";
 import { customerErrorWords, readStepEnd, stepEndedWords } from "./failure-words.js";
+import { reviewGateOfReport } from "./review-gate.js";
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -308,6 +310,8 @@ export const WorkflowReviewFindingSchema = z.object({
   blocking: z.boolean().optional(),
   /** The lighter flow (0.5.18 reader): how serious the finding is in three words. Nothing writes it yet; `severity` stays as it is. */
   scale: FindingScaleSchema.optional(),
+  /** A security finding's kind (secret, dangerous_file, security, robustness, quality, outside_tier). Only the first three may block; absent on every finding stored before it and on every report from a broker that sent no security tier. */
+  kind: SecurityFindingKindSchema.optional(),
 }).strict();
 
 export type WorkflowReviewFinding = z.infer<typeof WorkflowReviewFindingSchema>;
@@ -353,6 +357,11 @@ export const WorkflowReviewReportSchema = z.object({
   earlier: z.array(z.object({ n: z.number().int().min(1).max(20), status: z.enum(["fixed", "not_fixed"]), evidence: z.string().trim().min(1).max(300) }).strict()).max(20).optional(),
   /** The reviewer's model call failed and the review has no answer: why, as a fixed sentence (see `WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN`). The model that failed is this report's provider and version. Optional, so reports stored before it parse. */
   modelFailure: z.string().max(300).regex(WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN).optional(),
+  /**
+   * No silent weak gate: written by a gate-aware broker on every report it records (`REVIEW_GATE_MARKER`, review-gate.ts), never by a worker. Only a marked report is gated (a model not rated "full" for the job gives notes
+   * only); a report without it was recorded by a build without the gate and keeps its original blocking meaning. Optional, so every report stored before it parses.
+   */
+  reviewGate: z.literal("v1").optional(),
 }).strict().superRefine((report, context) => {
   if (report.risk !== undefined && report.role !== "CRITIC") context.addIssue({ code: "custom", path: ["risk"], message: "only the code review states a risk level" });
   const introduced = report.findings.some((finding) => findingBlocks(finding, report.role));
@@ -362,8 +371,11 @@ export const WorkflowReviewReportSchema = z.object({
 
 export type WorkflowReviewReport = z.infer<typeof WorkflowReviewReportSchema>;
 
-export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined } | string, role: string | undefined): boolean {
+export function findingBlocks(finding: { origin?: string; advisory?: boolean | undefined; blocking?: boolean | undefined; severity?: string | undefined; kind?: string | undefined; text?: string | undefined } | string, role: string | undefined): boolean {
   if (typeof finding === "string") return true;
+  // A security reviewer's robustness or quality finding never blocks as "security", whatever its severity: it is a note (scaled security review). Unless its text names a security class (injection, an auth or permission
+  // bypass, a secret exposed, SSRF, path traversal, code execution, deserialization, XSS): blocking never rests on the reviewer's own label alone.
+  if (role === "SECURITY" && !securityKindMayBlock(effectiveSecurityKind(finding))) return false;
   // A finding the reviewer marks as a note (blocking false) never sends the work back; a HIGH one is never a note, so a contradictory answer still blocks, and neither is any
   // security reviewer's finding (security never becomes a note; only the owner's accept waives one).
   if (finding.blocking === false && finding.severity !== "HIGH" && role !== "SECURITY") return false;
@@ -408,7 +420,31 @@ export function findingAccepted(
  * Pre-existing and advisory findings never block.
  */
 export function blockingFindings(report: WorkflowReviewReport, accepted?: readonly AcceptedFindingRef[]): WorkflowReviewFinding[] {
+  // A review by a model that is not rated "full" for its job gives notes only (`reviewGateOfReport`, read from the report's own model): nothing in it blocks, whatever its findings say. `findingBlocks` itself is not changed.
+  if (reviewGateOfReport(report) !== undefined) return [];
+  return ungatedBlockingFindings(report, accepted);
+}
+
+/**
+ * `blockingFindings` without the gate: what the findings of `report` would block on by their own words. For the second review, which is its own check with its own model rules (and its own track record, which must
+ * keep counting what a model would have blocked): the gate is NOT applied to it yet.
+ */
+export function ungatedBlockingFindings(report: WorkflowReviewReport, accepted?: readonly AcceptedFindingRef[]): WorkflowReviewFinding[] {
   return report.findings.filter((finding) => findingBlocks(finding, report.role) && !findingAccepted(finding, report.role, report.candidateDigest, accepted));
+}
+
+/** Whether one finding of `report` blocks: it does by `findingBlocks`, unless the report's model is not rated "full" for its job, when nothing in it blocks. */
+export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined; reviewGate?: string | undefined }): boolean {
+  return reviewGateOfReport(report) === undefined && findingBlocks(finding, report.role);
+}
+
+/**
+ * The findings of `report` shown as notes: those the reviewer marked not blocking and `findingBlocks` lets be notes; for a review by a model that is not rated "full" for its job, also every finding that would have
+ * blocked. A pre-existing or advisory remark is not a note here, as before.
+ */
+export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status" | "reviewGate">): WorkflowReviewFinding[] {
+  const gated = reviewGateOfReport(report) !== undefined;
+  return report.findings.filter((finding) => !gated ? finding.blocking === false && !findingBlocks(finding, report.role) : finding.blocking === false || findingBlocks(finding, report.role));
 }
 
 export function reviewCleared(review: WorkflowReviewReport, accepted: readonly AcceptedFindingRef[] | undefined): boolean {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
-import { classifyProbe, probeCostMicros, probeDue, probeRequest, probeWorstCaseMicros, PROBE_MAX_OUTPUT_TOKENS, PROBE_TOOL, runProbes, tokensCostMicros, type ProbeSpend } from "../../packages/model-gateway/src/model-catalog-probe.js";
+import { classifyProbe, probeCostMicros, probeDue, probeRequest, probeWorstCaseMicros, PROBE_MAX_OUTPUT_TOKENS, PROBE_MAX_PER_RUN, PROBE_TOOL, runProbes, tokensCostMicros, type ProbeSpend } from "../../packages/model-gateway/src/model-catalog-probe.js";
 
 const T = 1_800_000_000_000;
 const price = { inputMicrosPerMTok: 1_100_000, outputMicrosPerMTok: 3_300_000, origin: "litellm" as const, fetchedAt: T, pricedAt: T };
@@ -27,6 +27,18 @@ describe("the probe request is the route's own shape, tiny", () => {
     expect(JSON.parse(probeRequest("openai", { name: "gpt-9", id: "gpt-9" })!.body.toString())).toMatchObject({ model: "gpt-9", max_completion_tokens: PROBE_MAX_OUTPUT_TOKENS, stream: false, tools: [{ type: "function", function: { name: PROBE_TOOL.name } }] });
     expect(JSON.parse(probeRequest("anthropic", { name: "claude-y", id: "claude-y" })!.body.toString())).toMatchObject({ model: "claude-y", max_tokens: PROBE_MAX_OUTPUT_TOKENS });
   });
+  it("OpenAI's GPT-6 models are probed on /v1/responses, as the agent route sends them (tool calls need Responses); every other model on Chat Completions", () => {
+    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]) {
+      const r = probeRequest("openai", { name: id, id })!;
+      expect(r.kind, id).toBe("openai-responses");
+      expect(r.path, id).toBe("/v1/responses");
+      const sent = JSON.parse(r.body.toString()) as Record<string, unknown>;
+      expect(sent, id).toMatchObject({ model: id, max_output_tokens: PROBE_MAX_OUTPUT_TOKENS, stream: false, store: false, tools: [{ type: "function", name: PROBE_TOOL.name }] });
+      expect(sent.messages, id).toBeUndefined();
+    }
+    const chat = probeRequest("openai", { name: "gpt-5.4", id: "gpt-5.4" })!;
+    expect([chat.kind, chat.path]).toEqual(["openai", "/v1/chat/completions"]);
+  });
   it("no request for a malformed Bedrock id", () => { expect(probeRequest("rovara", { name: "x", id: "../x" })).toBeUndefined(); });
 });
 
@@ -46,6 +58,17 @@ describe("reading the answer", () => {
   it("passes an OpenAI tool call and counts hidden reasoning tokens as redacted reasoning", () => {
     const answer = ok({ choices: [{ message: { tool_calls: [{ function: { name: "probe_ok" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 70, completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 150 } } });
     expect(classifyProbe("openai", answer)).toMatchObject({ passed: true, reasoning: "redacted", inputTokens: 70, outputTokens: 200 });
+  });
+  it("passes a Responses tool call (a function_call item), counts a reasoning item as redacted reasoning, and reads a cut-off, a refusal and a failure", () => {
+    const whole = (output: unknown[], extra: Record<string, unknown> = {}) => ok({ status: "completed", output, usage: { input_tokens: 70, output_tokens: 200 }, ...extra });
+    expect(classifyProbe("openai-responses", whole([{ type: "reasoning", summary: [] }, { type: "function_call", call_id: "c1", name: "probe_ok", arguments: "{}" }]))).toMatchObject({ passed: true, reasoning: "redacted", inputTokens: 70, outputTokens: 200 });
+    expect(classifyProbe("openai-responses", whole([{ type: "function_call", name: "probe_ok" }]))).toMatchObject({ passed: true, reasoning: "none" });
+    expect(classifyProbe("openai-responses", whole([{ type: "function_call", name: "other_tool" }]))).toMatchObject({ passed: false, reason: "wrong_tool" });
+    expect(classifyProbe("openai-responses", whole([{ type: "message", content: [{ type: "output_text", text: "hi" }] }]))).toMatchObject({ passed: false, reason: "no_tool_call" });
+    expect(classifyProbe("openai-responses", whole([{ type: "reasoning" }], { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }))).toMatchObject({ passed: false, reason: "stopped_early" });
+    expect(classifyProbe("openai-responses", whole([{ type: "message", content: [{ type: "refusal", refusal: "no" }] }]))).toMatchObject({ passed: false, reason: "refused" });
+    expect(classifyProbe("openai-responses", ok({ status: "completed", usage: {} }))).toMatchObject({ passed: false, reason: "unreadable" });
+    expect(classifyProbe("openai-responses", { status: 404, json: {} })).toMatchObject({ passed: false, reason: "refused" });
   });
   it.each([
     ["no tool call (the DeepSeek V3.2 case)", "converse", { output: { message: { content: [{ text: "done" }] } }, stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } }, "no_tool_call"],
@@ -78,13 +101,15 @@ describe("cost", () => {
 
 describe("runProbes", () => {
   const passing = { content: [{ type: "tool_use", name: "probe_ok" }], stop_reason: "tool_use", usage: { input_tokens: 90, output_tokens: 30 } };
-  it("probes only priced, listed, non-seed models without a probe for their current version", async () => {
+  it("probes only priced models without a probe for their current version, listed or (for a seed) not", async () => {
     const models = [model("a"), model("unpriced", { price: undefined }), model("seed", { origin: "seed" }), model("gone", { goneAt: T }), model("done", { probe: { version: "done", at: T, passed: true, by: "auto", inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" } }), model("newer", { version: "newer@2", probe: { version: "newer@1", at: T, passed: true, by: "auto", inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" } })];
-    expect(models.filter((m) => probeDue(m)).map((m) => m.name)).toEqual(["a", "newer"]);
+    // A seed is probed like any model (no waiver), and a seed the list does not show is still probed; a discovered model that is gone is not.
+    expect(models.filter((m) => probeDue(m)).map((m) => m.name)).toEqual(["a", "seed", "newer"]);
+    expect(probeDue(model("gone-seed", { origin: "seed", goneAt: T }))).toBe(true);
     const sent: string[] = [];
     const out = await runProbes(models, { source: "anthropic", send: async (r) => { sent.push((JSON.parse(r.body.toString()) as { model: string }).model); return ok(passing); }, spend: spend(), now: () => T, dailyCapMicros: 1_000_000 });
-    expect(sent).toEqual(["a", "newer"]);
-    expect(out).toMatchObject({ ran: 2, passed: 2, failed: 0 });
+    expect(sent).toEqual(["seed", "a", "newer"]);
+    expect(out).toMatchObject({ ran: 3, passed: 3, failed: 0 });
     expect(out.models.find((m) => m.name === "a")?.probe).toMatchObject({ passed: true, version: "a", by: "auto", costMicros: probeCostMicros({ inputTokens: 90, outputTokens: 30 }, price) });
   });
   it("runs once per version: a second run sends nothing, and an operator's request runs it again and says so", async () => {
@@ -131,8 +156,16 @@ describe("runProbes", () => {
     }
   });
   it("at most the per-run number of probes", async () => {
-    const many = Array.from({ length: 15 }, (_, i) => model(`m${String(i)}`));
+    const many = Array.from({ length: PROBE_MAX_PER_RUN + 5 }, (_, i) => model(`m${String(i)}`));
     const out = await runProbes(many, { source: "anthropic", send: async () => ok(passing), spend: spend(), now: () => T, dailyCapMicros: 100_000_000 });
-    expect(out).toMatchObject({ ran: 10, skipped: 5 });
+    expect(out).toMatchObject({ ran: PROBE_MAX_PER_RUN, skipped: 5 });
+  });
+  it("seeds are probed before any discovered model, so a full run never leaves a held-back seed waiting behind new names", async () => {
+    const found = Array.from({ length: PROBE_MAX_PER_RUN }, (_, i) => model(`m${String(i)}`));
+    const seed = model("seed-a", { origin: "seed" });
+    const out = await runProbes([...found, seed], { source: "anthropic", send: async () => ok(passing), spend: spend(), now: () => T, dailyCapMicros: 100_000_000 });
+    expect(out).toMatchObject({ ran: PROBE_MAX_PER_RUN, skipped: 1 });
+    expect(out.models.find((m) => m.name === "seed-a")?.probe?.passed).toBe(true);
+    expect(out.models.find((m) => m.name === `m${String(PROBE_MAX_PER_RUN - 1)}`)?.probe).toBeUndefined();
   });
 });

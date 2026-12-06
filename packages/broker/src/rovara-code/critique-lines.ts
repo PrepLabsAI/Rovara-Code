@@ -1,6 +1,6 @@
 // What a person reads about the plan check, under the plan. Kept apart from the critic's model choice so the message wording can use it without the model routing.
 import { plainPointOf } from "../core/decisions/plain-point.js";
-import { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, type WorkflowCritique } from "@agentx/contracts";
+import { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, reviewGateFor, reviewGateLine, type WorkflowCritique } from "@agentx/contracts";
 
 export { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE };
 
@@ -21,6 +21,16 @@ export function standingBlockingPoints(critique: WorkflowCritique | undefined): 
 }
 
 /**
+ * The plain sentence for a plan check whose model is not rated to block (none when it is), the same words every surface uses. Read from the critique's own model; nothing extra is stored. A gated check is written
+ * with every blocking point turned into a note (`gatedPlanCheck`), so a check that still holds a blocking point was recorded by a build without the gate: it keeps its original meaning and gets no gate line.
+ */
+const gateLinesOf = (check: { model: Parameters<typeof reviewGateLine>[1]; points: ReadonlyArray<{ severity: string }> }): string[] => {
+  if (check.points.some((point) => point.severity === "blocking")) return [];
+  const gate = reviewGateFor(check.model, "plan_check");
+  return gate === undefined ? [] : [reviewGateLine(gate, check.model)];
+};
+
+/**
  * The lines a person reads about the plan check, under the plan: the same-model note, how many problems the second model found (and what they were), and when the check stopped short.
  * Every point is the critic's text, redacted and on one line; the person decides what to make of it.
  */
@@ -34,6 +44,8 @@ export function critiqueLines(critique: WorkflowCritique | undefined, project: s
     if (critique.status === "done") lines.push(CRITIC_NOT_CHECKED_LINE);
     return lines;
   }
+  // No silent weak gate: the check's model is not rated to block, so its points are notes; said first, in the words every surface uses.
+  lines.push(...gateLinesOf(latest));
   // The plan was revised after this check and the revised plan was not checked again: the points below are about the earlier version, and are said to be.
   const earlierVersion = critiqueIsOfEarlierVersion(critique);
   const blocking = latest.points.filter((point) => point.severity === "blocking").length;

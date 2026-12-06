@@ -7,7 +7,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // (`planCritiqueOutcome`).
 import { createHash } from "node:crypto";
 import {
-  WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, redactText,
+  WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, gatedPlanCheck, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
   type ModelIdentifier, type PlanDocument, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -222,15 +222,16 @@ export async function recordCritiqued(
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
     // After the last check, a blocking point about one of Rovara's own proposed checks is a note (the check stays and runs); only a check whose dry run was broken is left out, and said so in plain words.
     const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read), await brokenCheckIdsOf(deps, workflow));
-    const { points, verdict } = own;
+    // No silent weak gate: a plan check by a model that is not rated "full" for it (or not rated at all) gives notes only: its blocking points are recorded as notes, and its verdict cannot send the plan back.
+    const gated = gatedPlanCheck(model, own);
     const submitted = withKeptChecks(submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,
-      critique: { verdict, points, model: critiqueModelOf(model) },
+      critique: { ...gated, model: critiqueModelOf(model) },
       // With one model for every step the plan was checked by the model that wrote it, and the plan says so; a check the rule gave a model of its own says whether it is the planner's.
       ...(operation.modelChoice === undefined || operation.modelChoice.sameModelAsChecked === true ? { sameModelAsPlanner: true as const } : {}),
     }), own.selectedProposedIds);
     // The catch counters: how many points the plan check made, and how many block.
-    const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: points.length, mustFix: points.filter((point) => point.severity === "blocking").length }) };
+    const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: gated.points.length, mustFix: gated.points.filter((point) => point.severity === "blocking").length }) };
     await commitVerdict(deps, task, next, now);
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;

@@ -12,6 +12,8 @@ import { HOSTED_MERGE_WORDS, MERGE_LOCK_MS, MERGE_PRESSED_AUDIT, MERGE_RESULT_AU
 import { SCOPE_HELD, riskOfTask } from "../../packages/broker/src/core/merge/merge.js";
 import { readMergeTracking, taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
 import { ORG, TASK_ID, mergeWorld, wrapStore, type MergeWorld } from "../support/merge-world.js";
+import { stageAuditOf } from "../../packages/broker/src/plugins/audit-sink/document/sink.js";
+import { toAuditEventV2 } from "../../packages/broker/src/events/legacy-event.js";
 
 const OWNER = "owner-1", CO_OWNER = "co-owner-1", MAINTAINER = "maint-1", DEVELOPER = "dev-1", STRANGER = "stranger-1", ADMIN = "admin-1";
 const OTHER_COMPANY = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
@@ -120,6 +122,22 @@ describe("hosted Merge button: who may merge", () => {
       expect(h.auditsGiven).toEqual([h.audit]);
     });
   }
+
+  it("G1205-249: the result's audit detail keeps `merged` (a plain true) and the pull requests as text, and the event log drops nothing from it", async () => {
+    const h = await hosted();
+    await h.call("POST", h.press(), { person: OWNER, role: "member" });
+    const result = h.audited.find((event) => event.action === MERGE_RESULT_AUDIT)!;
+    expect(result.details).toMatchObject({ outcome: "merged", merged: true, pullRequests: [`app#${String(h.world.prs[0]!.number)}`] });
+    // The way the audit sink maps it: `merged` is a carried change with a boolean value, nothing is dropped, nothing is logged as dropped.
+    const mapped = toAuditEventV2(result);
+    expect(mapped.dropped).toEqual([]);
+    expect(mapped.event.changes).toEqual(expect.arrayContaining([{ key: "merged", after: true }, { key: "outcome", after: "merged" }, { key: "pull_requests", after: `app#${String(h.world.prs[0]!.number)}` }]));
+    const logs: Array<Record<string, unknown>> = [];
+    stageAuditOf(result, (line) => logs.push(line));
+    expect(logs).toEqual([]);
+    // Nothing secret: only the fixed facts, the request id, the basis, and repository ids with numbers.
+    expect(JSON.stringify(mapped.event.changes)).not.toMatch(/ghs_|token|secret/iu);
+  });
 
   it("a developer who may read the task is refused in fixed words, and nothing is sent", async () => {
     const h = await hosted();

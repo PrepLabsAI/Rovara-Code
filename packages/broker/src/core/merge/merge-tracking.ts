@@ -465,6 +465,9 @@ export interface TrackingInputs {
   marked?: ReadonlyArray<{ name: string; source?: string | undefined }> | undefined;
 }
 
+/** A pull request recorded as merged never goes back to open: a read that has not caught up with a merge just made (G1205-249: the Merge press records it first) is not news. */
+const stateKept = (prior: MergeTrackingItem | undefined, status: ChangeRequestStatus): ChangeRequestStatus["state"] => (prior?.state === "merged" && status.state === "open" ? "merged" : status.state);
+
 /** The tracking item for what GitHub says now, without its version, digest and read time. Everything the pass does not decide (nudges, syncs, the merge claim, ...) is kept from `prior`. */
 export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingItem, "version" | "decisionDigest" | "observedAt"> {
   const { task, pullRequest, status, prior, now } = input;
@@ -481,7 +484,7 @@ export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingI
   const reAsked = (prior?.review === "changes_requested" || prior?.review === "approved") && input.reviews.review === "requested";
   return {
     orgId: task.orgId, taskId: task.taskId, repositoryId: pullRequest.repositoryId, number: pullRequest.number,
-    headSha: status.headRevision, draft: status.draft, state: status.state, baseBranch: status.targetBranch,
+    headSha: status.headRevision, draft: status.draft, state: stateKept(prior, status), baseBranch: status.targetBranch,
     ci: ci.ci, ciBasis: ci.ciBasis, ...(ci.unreadableSince === undefined ? {} : { ciUnreadableSince: new Date(ci.unreadableSince).toISOString() }), ...(ci.missingChecks === undefined || ci.missingChecks.length === 0 ? {} : { ciMissingChecks: ci.missingChecks }), ...(ci.missingSince === undefined ? {} : { ciMissingSince: new Date(ci.missingSince).toISOString() }), checksEverSeen, failingChecks: ci.failingChecks,
     review: input.reviews.review, ...(input.reviews.approval === undefined ? {} : { approval: input.reviews.approval }),
     branch: readBranch(status), headByRovara,

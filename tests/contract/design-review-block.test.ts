@@ -293,6 +293,12 @@ describe("minors 5 to 8", () => {
     expect(mergeDesignFindings([kept, voided], answer)).toMatchObject({ source: "code", fallback: "raw_missing", droppedUnverified: 0 });
   });
 
+  it("the option ids are Code's: a model's own ids are replaced by a, b, c, d in order, and the recommended option follows", () => {
+    const base = { id: "q1", unclear: "Is the queue shared?", evidence: [design], options: [{ id: "opt-one", label: "Shared", consequence: "One queue." }, { id: "second", label: "Per project", consequence: "More queues." }], recommended: "second", why: "Fewer surprises." };
+    const read = readDesignResolve(fence("rovara-design-resolve", { resolutions: [{ findingId: "m1", action: "asked", note: "Needs a call.", questionId: "q1" }], questions: [base] }), ["m1"]);
+    expect(read).toMatchObject({ ok: true, questions: [{ options: [{ id: "a", label: "Shared" }, { id: "b", label: "Per project" }], recommended: "b" }] });
+  });
+
   it("minor 8: a question whose words are empty once cleaned is refused, not stored as the model wrote it", () => {
     const base = { id: "q1", unclear: "Is the queue shared?", evidence: [design], options: [{ id: "a", label: "Shared", consequence: "One queue." }, { id: "b", label: "Per project", consequence: "More queues." }], recommended: "a", why: "Fewer parts." };
     const answers = [{ findingId: "m1", action: "asked", note: "Needs a call.", questionId: "q1" }];

@@ -172,7 +172,7 @@ export const AGENTX_RELEASE_STACKS = [
 export const AGENTX_RELEASE_TRIGGER_PATHS = [
   "environments/**",
   "infra/**",
-  "packages/{broker,cli,code-api,contracts,gateway,local-adapters,mcp,model-gateway,model-runtime,orchestrator,slack-service,verifier,worker}/**",
+  "packages/{aws-adapters,broker,cli,code-api,contracts,environment,gateway,gateway-client,local-adapters,mcp,model-gateway,model-runtime,orchestrator,slack-service,verifier,worker}/**",
   "scripts/model-gateway-image.ts",
   "scripts/model-gateway-release/**",
   "upstream/e2e-0.20.0.tgz",
