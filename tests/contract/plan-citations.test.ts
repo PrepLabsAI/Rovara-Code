@@ -66,6 +66,17 @@ describe("checkCodeCitations", () => {
       expect(await issuesOf("2: const name = \"Ada\";")).toEqual(refused);
       expect(await issuesOf("  }")).toEqual(refused);
     });
+    it("never accepts loosely a line of punctuation or braces alone, however long", async () => {
+      const punctuation = { "repo/app/a.ts": ["function a() {", "  return [\"\", ''];", "    });", "  }, {", "\t\"\",\t\"\",", "]);"] };
+      const refusedFor = async (anchor: string) => (await check(cite({ path: "repo/app/a.ts", startLine: 1, endLine: 6, anchor }), punctuation)).issues;
+      const refused = [expect.stringContaining("the anchor line is not in the file")];
+      expect(await refusedFor("});")).toEqual(refused);
+      expect(await refusedFor("},   {")).toEqual(refused);
+      expect(await refusedFor("'', '',")).toEqual(refused);
+      expect(await refusedFor("  ]);  x")).toEqual(refused);
+      // A line with words in it is still found loosely.
+      expect(await refusedFor("return ['', \"\"];")).toEqual([]);
+    });
     it("a line found loosely moves a wrong range to it, as one found exactly does", async () => {
       const moved = await check(cite({ startLine: 5, endLine: 6, anchor: "const name = 'Ada';" }), files);
       expect(moved.issues).toEqual([]);

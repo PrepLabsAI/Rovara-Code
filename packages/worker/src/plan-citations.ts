@@ -112,6 +112,8 @@ export function looseLine(text: string): string {
 
 /** The shortest line the loose matching accepts: a one-character line (a brace) says nothing about which line was meant. */
 const LOOSE_MIN_CHARS = 4;
+/** The loose matching also needs a letter or a digit: a line of punctuation and braces alone (`});`, `"",`, `} , {`) is in nearly every file and says nothing about which line was meant. */
+const HAS_WORD = /[\p{L}\p{N}]/u;
 
 /** The 1-based lines of the file that hold the anchor as written (the end of the line aside), else, failing that, the lines that are the same words under `looseLine`. */
 function linesHolding(lines: readonly string[], anchor: string): number[] {
@@ -120,7 +122,7 @@ function linesHolding(lines: readonly string[], anchor: string): number[] {
   for (const [position, line] of lines.entries()) if (line.trimEnd() === wanted) exact.push(position + 1);
   if (exact.length > 0) return exact;
   const key = looseLine(anchor);
-  if (key.length < LOOSE_MIN_CHARS) return [];
+  if (key.length < LOOSE_MIN_CHARS || !HAS_WORD.test(key)) return [];
   const loose: number[] = [];
   for (const [position, line] of lines.entries()) if (looseLine(line) === key) loose.push(position + 1);
   return loose;

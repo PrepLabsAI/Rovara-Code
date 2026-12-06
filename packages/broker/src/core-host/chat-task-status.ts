@@ -9,7 +9,12 @@ import type { TaskRecord } from "../core/task-flow/records.js";
 const STATUS_QUESTION = /\b(?:status|progress|state of|how(?:'s| is| are)|where(?:'s| is| are)|what(?:'s| is| are) (?:the )?(?:happening|going on)|update on|any (?:news|update)|(?:is|was|did|has|have) .{0,80}\b(?:done|finished|finish|ready|merged|merge|complete|completed|fail|failed|stuck|running|go through))\b/iu;
 /** A long message is an instruction for the task, not a question about it (it goes on as a note), however it is worded. */
 const STATUS_QUESTION_CHARS_MAX = 200;
-export const isStatusQuestion = (text: string): boolean => text.length <= STATUS_QUESTION_CHARS_MAX && STATUS_QUESTION.test(text);
+/**
+ * A message that only mentions a status word is not a question about the task ("Change the status code to 404", "Also fix the progress bar"): those are notes for the running task and must reach it. So the message must
+ * also read as a question: it asks (a question mark), or it opens the way a status question does ("status of…", "any update…", "where's…", "is the … done").
+ */
+const ASKS = /^\s*(?:status|progress|update|any\b|how\b|how's|where\b|where's|what\b|what's|whats|is\b|was\b|did\b|has\b|have\b)/iu;
+export const isStatusQuestion = (text: string): boolean => text.length <= STATUS_QUESTION_CHARS_MAX && STATUS_QUESTION.test(text) && (text.includes("?") || ASKS.test(text));
 
 /** Words of a question that say nothing about which task. */
 const STOPWORDS = new Set(["the", "and", "for", "with", "what", "what's", "whats", "how", "how's", "hows", "status", "state", "progress", "task", "tasks", "my", "mine", "your", "this", "that", "these", "those", "update", "news", "any", "about", "on", "of", "is", "are", "was", "has", "have", "did", "does", "please", "can", "you", "tell", "give", "show", "check", "checking", "me", "it", "its", "going", "done", "finished", "running", "ready", "yet", "now", "doing", "from", "get", "got", "there", "where", "where's", "wheres", "which", "when", "who", "why", "rovara", "bot"]);

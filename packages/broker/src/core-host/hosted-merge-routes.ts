@@ -9,7 +9,7 @@
 //   and whether "Mark ready for review" is offered, and
 //   POST /v1/app/tasks/{taskId}/merge/ready    { expectedHeads }: "Mark ready for review" (same WHERE and WHO as a press): takes the named draft pull requests out of draft, at any autonomy. It NEVER merges.
 //   G1205-242: when the merge waits for another approver, the GET also carries the optional `approvers: [{ name, role }]` (the display names of the company's owners, admins and the project's administrators who can approve, the
-//   task's requester left out; only for a person who may see the company's member list or the project's administrator); additive, an older client ignores it.
+//   task's requester left out; only for the task's requester, who needs to know whom to ask, a person who may see the company's member list, or the project's administrator: never an email or an id); additive, an older client ignores it.
 //   SOLO-OWNER-MERGE (owner 2026-12-05): when the company's only person is its owner, the second approval Rovara's own rule asks for is waived (`core/merge/solo-owner.ts`); the GET then also carries the optional
 //   `approval: "sole_owner"` and `approvalNote` (Code's sentence), and the press writes the audit fact `task.merge_approval_waived` with its claim, the task's Activity line, and `approvalWaived` on its `task.merge_result`. GitHub's own rules are never waived.
 //
@@ -394,6 +394,8 @@ const WAITING_FOR_APPROVER = [M.needsOtherApproval, M.needsWriteApproval].map((w
 const waitsForApprover = (message: string | undefined): boolean => message !== undefined && WAITING_FOR_APPROVER.some(([head, tail]) => message.includes(head) && message.includes(tail));
 /** Most people named in one answer. */
 const APPROVERS_MAX = 10;
+/** A name that is an email address (or holds one) is never shown in place of a name. */
+const EMAIL_SHAPED = /[^\s@]+@[^\s@]+\.[^\s@]+/u;
 
 /**
  * G1205-242: who could approve, for a merge that waits for another approver: the display names (and roles) of the company's members whose role lets them approve, the task's own requester left out (their approval does
@@ -401,11 +403,14 @@ const APPROVERS_MAX = 10;
  */
 async function approversOf(input: HostedMergeInput, wiring: HostedMergeWiring, task: TaskRecord, view: Readiness, may: Basis): Promise<Array<{ name: string; role: string }>> {
   if (view.ready || !waitsForApprover(view.message) || wiring.approvers === undefined) return [];
-  // The names come from the company's member list, so they go only to a person who may see that list (the row `company.people.list`: company owners and admins) or to the project's administrator; a task's plain-member owner is told the merge waits, not by whom.
-  if (may !== "project-admin" && !roleMay(input.role, "company.people.list")) return [];
+  // The names come from the company's member list, so they go only to the task's requester (even a plain member: they need to know whom to ask), to a person who may see that list (the row `company.people.list`: company owners
+  // and admins) or to the project's administrator. Any other viewer who may merge (a co-owner who is a plain member) is told the merge waits, not by whom.
+  const requester = input.principal.personId === task.developerId;
+  if (!requester && may !== "project-admin" && !roleMay(input.role, "company.people.list")) return [];
   try {
     const found = await wiring.approvers(task.project);
-    return found.filter((person) => person.personId !== task.developerId && person.name !== "").slice(0, APPROVERS_MAX).map((person) => ({ name: person.name, role: person.role }));
+    // Only names and roles leave: never an id, and never a name that is an email address (a profile with no name can carry one).
+    return found.filter((person) => person.personId !== task.developerId && person.name.trim() !== "" && !EMAIL_SHAPED.test(person.name)).slice(0, APPROVERS_MAX).map((person) => ({ name: person.name, role: person.role }));
   } catch {
     input.log?.({ event: "hosted_merge.approvers_unreadable" });
     return [];

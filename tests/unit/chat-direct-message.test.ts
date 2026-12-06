@@ -397,6 +397,9 @@ describe("G1205-248: a status question is answered from the task its words name,
     expect(await addChatDirectMessage(t.deps, t.owner, t.message({ text: "What's the status of my kubernetes task?" }))).toEqual({ outcome: "task", result: { outcome: "captured", notice: "note_saved" } });
     expect(await t.notes(task.taskId)).toHaveLength(1);
     expect(await addChatDirectMessage(t.deps, t.owner, t.message({ text: "also mention docs/TESTING.md", messageId: "1700000009.000009", conversation: { channel: "slack", tenant: TEAM, space: DM, thread: "1700000009.000009" } }))).toEqual({ outcome: "task", result: { outcome: "captured", notice: "note_saved" } });
+    // A note that names the task and a status word, but asks nothing, still reaches the task.
+    expect(await addChatDirectMessage(t.deps, t.owner, t.message({ text: "Change the status code of the health endpoint to 204", messageId: "1700000010.000010", conversation: { channel: "slack", tenant: TEAM, space: DM, thread: "1700000010.000010" } }))).toEqual({ outcome: "task", result: { outcome: "captured", notice: "note_saved" } });
+    expect(await t.notes(task.taskId)).toHaveLength(3);
   });
 
   it("never names a task the person may not read", async () => {
@@ -411,6 +414,8 @@ describe("G1205-248: a status question is answered from the task its words name,
   it("reads status questions and matches words without any store", () => {
     for (const text of [ASK, "any update on the migration?", "is the billing task done?", "where's my export task"]) expect(isStatusQuestion(text), text).toBe(true);
     for (const text of ["also log the request id", "please add a retry"]) expect(isStatusQuestion(text), text).toBe(false);
+    // A note that only mentions a status word is a note for the running task, never swallowed as a question.
+    for (const text of ["Change the status code to 404 in the export task", "Also fix the progress bar in the upload task", "make sure the job is done before the export runs"]) expect(isStatusQuestion(text), text).toBe(false);
     expect(statusAnswerOf(ASK, [])).toBeUndefined();
     expect(isStatusQuestion(`${"Please make the docs/TESTING.md change as follows, and tell me when it is done. ".repeat(4)}`)).toBe(false);
   });
