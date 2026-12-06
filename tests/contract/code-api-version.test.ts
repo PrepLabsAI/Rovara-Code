@@ -76,6 +76,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.36": "8eaa30a7f0f9ffb6e09ef3bf7460e4149eb6ef8f4829bd9775bd01590e259582",
   // 1.37 (NO-SETUP-2; owner 2026-12-06): the proof index's requirement results may carry `reason` (why a requirement that is not fully tested is not: "its checks only read files; nothing ran the code", "a linked check or scenario did not run", "no check or scenario names it"), so a page never says "no check covered it" beside a check that passed. Tolerant and additive: an older client ignores `reason`. The web app shows it once it has it.
   "1.37": "fa27e2da8f80466833bbfe98808fa06ddb007ff05dd412c7785036db32c995e9",
+  // 1.38 (MERGE-APPROVERS, G1205-242): the merge read (`GET /v1/app/tasks/{taskId}/merge`) also names the optional `approvers` ([{ name, role }]: who can approve when the merge waits for another approver). The row carries no schema or `webAppOnly`, so the digest is 1.37's. Code first: an older client ignores it.
+  "1.38": "fa27e2da8f80466833bbfe98808fa06ddb007ff05dd412c7785036db32c995e9",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

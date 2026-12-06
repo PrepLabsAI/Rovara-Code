@@ -60,6 +60,11 @@ export interface AnswerCodeSource {
   heads(): Promise<ReadonlyMap<string, string>>;
   /** The file at a commit (`undefined` when it is not there); refuses a repository that is not the project's. Throws when the host cannot answer. */
   read: CitationFileReader;
+  /**
+   * The direct children of one folder at a commit (`""` is the top), names and kinds only, bounded. Absent where the code host cannot list a folder (the overview then tries the usual manifest names). Throws when the host
+   * cannot answer; `undefined` for a repository that is not the project's.
+   */
+  list?: ((repository: string, path: string, commit: string, options: { timeoutMs: number }) => Promise<ReadonlyArray<{ name: string; kind: "file" | "dir" | "other" }> | undefined>) | undefined;
 }
 
 // ---- Who -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------

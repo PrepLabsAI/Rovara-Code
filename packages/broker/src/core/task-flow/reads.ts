@@ -92,6 +92,16 @@ function operationViewOf(operation: OperationRecord): TaskView["operations"][num
   return { id: operation.id, kind: operation.kind, status: operation.status, ...(operation.workflowMode === undefined ? {} : { workflowMode: operation.workflowMode }), ...(operation.stopLimit === undefined ? {} : { stopLimit: operation.stopLimit }) };
 }
 
+/**
+ * The task view's setup fields. W-PREP: a task whose own setup did not finish says so in one line (through the re-check's line, else the re-check's own line) and names the step that stopped it. G1205-246: a question
+ * task (one that ended Answered, no code changed) never shows either: its answer needed a read of the code, not the project's install, so a setup that did not finish on it is no news to the person who asked.
+ */
+async function setupFieldsOf(deps: TaskFlowDeps, task: TaskRecord): Promise<{ setupRecheck?: string; setupFailure?: SetupFailureView }> {
+  if (task.workflow?.outcome === "ANSWERED") return {};
+  const setupRecheck = setupOutcomeNotice(task) ?? await setupRecheckLineOf(deps, task.project, task.taskId);
+  return { ...(setupRecheck === undefined ? {} : { setupRecheck }), ...setupFailureField(task) };
+}
+
 export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<TaskView> {
   const location = await locateWorkspace(deps, task.workspaceId);
   const workspace = fromDocument<WorkspaceRecord>(location?.workspace);
@@ -120,8 +130,7 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
   });
   const workflow: WorkflowSnapshot | undefined = task.workflow;
   const owner = taskOwnerView(task);
-  // W-PREP: a task whose own setup did not finish says so in one line (through the re-check's line); otherwise the re-check's own line.
-  const setupRecheck = setupOutcomeNotice(task) ?? await setupRecheckLineOf(deps, task.project, task.taskId);
+  const setupFields = await setupFieldsOf(deps, task);
   return {
     taskId: task.taskId,
     ...pullRequests,
@@ -139,8 +148,7 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
     ...(workflow === undefined ? {} : { workflow: workflowViewOf(workflow) }),
     ...(derived.failure === undefined ? {} : { failure: derived.failure }),
     operations: operations.map(operationViewOf),
-    ...(setupRecheck === undefined ? {} : { setupRecheck }),
-    ...setupFailureField(task),
+    ...setupFields,
     ...(task.environmentPin === undefined ? {} : { environment: task.environmentPin.map((pin) => ({ repo: pin.repo, state: pin.state, ...(pin.revision === undefined ? {} : { revision: pin.revision }) })) }),
     ...(assignment === undefined ? {} : { feature: assignment.featureId === null || featureRecord === undefined ? null : { id: featureRecord.id, name: featureRecord.name, source: assignment.source } }),
   };

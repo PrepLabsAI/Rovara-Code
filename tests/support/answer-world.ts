@@ -3,6 +3,7 @@
 import { type OrgId, type WikiPageWrite, type WikiStore } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
+import { OVERVIEW_LIMITS } from "../../packages/broker/src/core/answers/overview.js";
 import { createAnswerService, type AnswerServiceDeps } from "../../packages/broker/src/core/answers/service.js";
 import type { AnswerModelRefused} from "../../packages/broker/src/core/answers/ports.js";
 import { type AnswerCodeSource, type AnswerModel, type AnswerModelReply, type AnswerModelSession, type AnswerModelTurn } from "../../packages/broker/src/core/answers/ports.js";
@@ -23,19 +24,43 @@ export const REFUND_TS = [
   "export const RETRY_LIMIT = 200;",
 ].join("\n");
 
-export interface CodeCalls { reads: Array<{ repo: string; path: string; commit: string; untilLine: number | undefined }>; headCalls: number }
+export interface CodeCalls {
+  /** The model's own lookups and the check's re-reads. */
+  reads: Array<{ repo: string; path: string; commit: string; untilLine: number | undefined }>;
+  headCalls: number;
+  /** The reads of the repository overview shown before the first lookup (G1205-244): told apart by their clock, which is the overview's own. Never mixed into `reads`, so a lookup count stays the model's. */
+  overview?: Array<{ repo: string; path: string; commit: string; untilLine: number | undefined }>;
+  /** Folders the overview listed. */
+  listed?: Array<{ repo: string; path: string; commit: string }>;
+}
 
 /** A project's code: `files` by `repo/path`, readable only at `heads`. */
-export function codeSource(files: Record<string, string>, heads: Record<string, string> = { web: HEAD }, calls: CodeCalls = { reads: [], headCalls: 0 }): AnswerCodeSource & { calls: CodeCalls } {
+export function codeSource(files: Record<string, string>, heads: Record<string, string> = { web: HEAD }, calls: CodeCalls = { reads: [], headCalls: 0, overview: [], listed: [] }, options: { list?: boolean } = {}): AnswerCodeSource & { calls: CodeCalls } {
+  calls.overview ??= [];
+  calls.listed ??= [];
   return {
     repositories: Object.keys(heads),
     projectRepositories: Object.keys(heads),
     async heads() { calls.headCalls += 1; return new Map(Object.entries(heads)); },
-    async read(repository, path, commit, options) {
-      calls.reads.push({ repo: repository, path, commit, untilLine: options.untilLine });
+    async read(repository, path, commit, readOptions) {
+      (readOptions.timeoutMs === OVERVIEW_LIMITS.readTimeoutMs ? calls.overview! : calls.reads).push({ repo: repository, path, commit, untilLine: readOptions.untilLine });
       if (!(repository in heads) || heads[repository] !== commit) return undefined;
       return files[`${repository}/${path}`];
     },
+    // A host that can list a folder (opt in): the direct children of `path` among `files`, files and folders.
+    ...(options.list !== true ? {} : { async list(repository: string, path: string, commit: string) {
+      calls.listed!.push({ repo: repository, path, commit });
+      if (!(repository in heads) || heads[repository] !== commit) return undefined;
+      const prefix = path === "" ? `${repository}/` : `${repository}/${path}/`;
+      const children = new Map<string, "file" | "dir">();
+      for (const key of Object.keys(files)) {
+        if (!key.startsWith(prefix)) continue;
+        const rest = key.slice(prefix.length);
+        const slash = rest.indexOf("/");
+        children.set(slash < 0 ? rest : rest.slice(0, slash), slash < 0 ? "file" : "dir");
+      }
+      return [...children].map(([name, kind]) => ({ name, kind }));
+    } }),
     calls,
   };
 }

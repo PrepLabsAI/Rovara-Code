@@ -84,6 +84,8 @@ export type AnswerOutcome = (typeof ANSWER_OUTCOMES)[number];
 export const ANSWER_WORDS = {
   notSetUp: "Answers are not set up here yet.",
   notFound: "I don't know. The wiki and the code I can read do not cover this.",
+  /** The code could not be read at all for this answer (the host did not answer, or the project has no readable repository): never "I don't know", which would say the code was looked at. */
+  codeUnreadable: "I couldn't read this project's code just now, so I can't answer this here. Start the task to get an answer.",
   partly: "I could not confirm all of this, so I left out what I could not find in the code.",
   wikiOutdated: "I checked the code: the wiki was out of date here.",
   ranOut: "I ran out of room before I could finish. A task can dig deeper.",
