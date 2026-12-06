@@ -241,6 +241,7 @@ export const CODE_AUDIT_ACTIONS = [
   "task.planning_more_allowed",
   "task.pull_request",
   "task.questions_answered",
+  "task.questions_refused",
   "task.queue_cancelled",
   "task.queue_stopped",
   "task.queued",
