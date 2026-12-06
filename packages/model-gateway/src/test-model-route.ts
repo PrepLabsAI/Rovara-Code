@@ -75,7 +75,7 @@ function askedOf(body: Buffer): Asked | Reply {
   if (provider === undefined || model === undefined) return bad("bad_request");
   if (input.confirm !== undefined && typeof input.confirm !== "boolean") return bad("bad_request");
   if (input.costMicros !== undefined && !whole(input.costMicros)) return bad("bad_request");
-  return { provider, model, confirm: input.confirm === true, costMicros: input.costMicros as number | undefined };
+  return { provider, model, confirm: input.confirm === true, costMicros: input.costMicros };
 }
 const isReply = (value: Asked | Reply | Quote): value is Reply => Object.hasOwn(value, "status");
 interface Quote { cost: number; inMicros: number; outMicros: number; built: NonNullable<ReturnType<typeof probeRequest>> }
