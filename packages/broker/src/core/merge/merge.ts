@@ -317,6 +317,11 @@ export interface CodeMergeHost {
   recordedBase(workspaceId: string, repositoryId: string, number: number): Promise<string | undefined>;
   /** Wakes the tracking pass so a branch the host needs up to date is brought up to date (the sync slot). Only the press calls it. */
   requireSyncForMerge?(task: MergeTask): Promise<void>;
+  /**
+   * G1205-249: told right after the host merged (or said it already had) a pull request at the head the press checked: records the pull request as merged in Rovara's own tracking in the same request, so the next read says
+   * Merged without waiting for a webhook or the sweep. Idempotent, best effort (never throws into the press: the merge happened, and the tracking pass records it anyway). Absent: the pass records it, as before.
+   */
+  recordMerged?(task: MergeTask, pullRequest: { repositoryId: string; number: number; headSha: string; mergeCommit?: string | undefined }): Promise<void>;
   log?(event: string, fields: Record<string, unknown>): void;
 }
 
@@ -1027,6 +1032,7 @@ async function mergeTask(
     if (result.outcome === "merged" || result.outcome === "already_merged") {
       merged.push(entry.repositoryId);
       await activityOfMerge(deps, tracked, entry, result, waived);
+      await deps.host.recordMerged?.(tracked, { repositoryId: entry.repositoryId, number: entry.number, headSha, ...(result.outcome === "merged" && result.mergeRevision !== undefined ? { mergeCommit: result.mergeRevision } : {}) }).catch(() => undefined);
       continue;
     }
     // The host said no: nothing merged, so the claim goes at once and a second press right after is not told Rovara is already merging.

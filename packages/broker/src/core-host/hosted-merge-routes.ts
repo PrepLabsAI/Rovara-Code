@@ -69,6 +69,11 @@ export function isHostedMergePath(path: string, method: string): boolean {
 /** The audit actions this route writes. */
 export const MERGE_PRESSED_AUDIT = "task.merge_pressed";
 export const MERGE_RESULT_AUDIT = "task.merge_result";
+/**
+ * G1205-249: what `task.merge_result` says of the pull requests that merged, in facts the event log carries (`events/legacy-event.ts` keeps plain values only and used to drop a list of objects under `merged`, logging `audit.detail_dropped`):
+ * `merged` is true, and `pullRequests` lists them as `<repository id>#<number>` text. Repository ids and numbers only; nothing secret.
+ */
+export const mergedFacts = (merged: ReadonlyArray<{ repositoryId: string; number: number }>): { merged: true; pullRequests: string[] } => ({ merged: true, pullRequests: merged.map((entry) => `${entry.repositoryId}#${String(entry.number)}`) });
 /** PR-SYNC-2: a person pressed "Update now" on a pull request's status line. */
 export const MERGE_UPDATE_PRESSED_AUDIT = "task.merge_update_pressed";
 /** G1204-168: a person pressed "Mark ready for review" on a draft pull request. */
@@ -234,7 +239,7 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
   const release = async (): Promise<void> => { await flow.store.delete({ key: lockKey(companyId, taskId), condition: when.eq("requestId", requestId) }).catch(() => undefined); };
   // Each attempt has its own event id (a refused press may be sent again with the same request id).
   const attempt = randomUUID();
-  const event = (action: CodeAuditAction, details: Record<string, string | number | boolean | null | Array<Record<string, string | number>>>): AuditEvent => ({
+  const event = (action: CodeAuditAction, details: Record<string, string | number | boolean | null | string[] | Array<Record<string, string | number>>>): AuditEvent => ({
     eventId: `${action}:${companyId}:${taskId}:${requestId}:${attempt}`, companyId, at: new Date(input.now()).toISOString(),
     actor: { type: "person", id: personId }, action, subject: { type: "task", id: taskId }, details: { basis, requestId, ...details },
   });
@@ -264,7 +269,7 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
     }
     throw (error).code === "NOT_FOUND" ? taskNotFound() : error;
   }
-  await input.audit.record(event(MERGE_RESULT_AUDIT, { outcome: "merged", merged, ...waiverFact(waived !== undefined) })).catch(() => input.log?.({ event: "hosted_merge.audit_result_failed", companyId, taskId }));
+  await input.audit.record(event(MERGE_RESULT_AUDIT, { outcome: "merged", ...mergedFacts(merged), ...waiverFact(waived !== undefined) })).catch(() => input.log?.({ event: "hosted_merge.audit_result_failed", companyId, taskId }));
   await wiring.afterMerge(taskId).catch(() => undefined);
   // The answer is kept under the request id (once), and the lock is given back in the same write.
   await flow.store.transact([

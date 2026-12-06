@@ -166,8 +166,8 @@ describe("the merge pressed from Slack, on the real hosted merge with the defaul
     expect(pressed).toHaveLength(1);
     expect(pressed[0]).toMatchObject({ actor: { type: "person", id: CREATOR }, details: { via: "slack", basis: "task-owner" } });
     expect(w.h.audit.find((event) => event.action === MERGE_RESULT_AUDIT)).toMatchObject({ details: { outcome: "merged", via: "slack" } });
-    // The same click again (same request key) never merges a second time.
-    await w.perform("creator", described.confirmDigest, key);
+    // G1205-249: the press recorded the merge itself, so the card no longer offers Merge and the same click again has nothing to press: never a second merge (the route's own stored answer for a repeated request key is checked in hosted-merge-routes.test.ts).
+    expect(await w.offer("creator")).toBeUndefined();
     expect(w.merges).toHaveBeenCalledTimes(1);
   });
 
