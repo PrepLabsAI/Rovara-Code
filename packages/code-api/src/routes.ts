@@ -339,7 +339,7 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: "/v1/dev/me/slack-links/{teamId}/{linkId}", requires: "full", webAppOnly: true },
   { method: "GET", path: "/v1/dev/company/slack/people", requires: "full", webAppOnly: true },
   { method: "DELETE", path: "/v1/dev/company/slack/people/{personId}", requires: "full", webAppOnly: true },
-  // Code API 1.31, the People confirmation in the web app (aws/people-confirm-app-routes.ts): `{token}` is `<taskId>.<requestId>`; the page is the app's, `/app/people-confirm/{token}`. Answers are data too: { status, effect?, expiresAt? } or { error: not_found | changed | unavailable }.
+  // Code API 1.31, the People confirmation in the web app (aws/people-confirm-app-routes.ts): `{token}` is `<taskId>.<requestId>`; the page is the app's, `/app/people/confirm/{token}`. GET answers { status: "pending" | "complete", effect?, expiresAt? }, POST { status: "COMMITTED" | "PENDING" }; a refusal is an error as the old page's: 404 NOT_FOUND, 409 IDEMPOTENCY_CONFLICT, 503 RUNTIME_UNAVAILABLE.
   { method: "GET", path: "/v1/dev/me/people-confirm/{token}", requires: "full", webAppOnly: true },
   { method: "POST", path: "/v1/dev/me/people-confirm/{token}", requires: "full", webAppOnly: true },
   // Guided onboarding PR 14 (DEC 254n item 1): the company's own engine model (read: any member; change: live owner/admin, checked against the gateway's live list for the company).

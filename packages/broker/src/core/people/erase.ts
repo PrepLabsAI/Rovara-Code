@@ -26,7 +26,7 @@
 //    sign-in, sessions and script tokens are refused by membership.
 //  - Reports are counts. Log lines and errors name no person, task or key (a fault's text may carry a key).
 import { ActorRefSchema, OrgIdSchema, agentXError, orgChannelLinkKey, orgScoped, when, type AuditSink, type DocumentKey, type DocumentStore, type StoredDocument, type TransactItem } from "@agentx/contracts";
-import { channelLinksPartition } from "../channel/links.js";
+import { CHANNEL_SLOT_PREFIX, channelLinksPartition } from "../channel/links.js";
 import { evidencePrefixesOf } from "../proof/evidence-erase.js";
 import { taskKey } from "../../developer/task-records.js";
 import { rowInCompany } from "../../developer/company-rows.js";
@@ -221,7 +221,8 @@ async function eraseChatLinks(store: PersonEraseDeps["store"], companyId: string
       const actor = ActorRefSchema.safeParse(row["actor"]);
       if (actor.success) await store.delete({ key: orgChannelLinkKey(orgId, actor.data), condition: when.eq("developerId", personId) });
       await store.delete({ key: { pk: row.pk, sk: row.sk } });
-      removed += 1;
+      // The person's place for a workspace (`SLOT#<channel>/<tenant>`, written with a link and removed with it) is not a link: it goes, and is not counted as one.
+      if (!(typeof row.sk === "string" && row.sk.startsWith(CHANNEL_SLOT_PREFIX))) removed += 1;
     }
     cursor = page.cursor;
   } while (cursor !== undefined);

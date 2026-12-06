@@ -1111,8 +1111,10 @@ export class ControlPlaneStack extends Stack {
       if (slackCompany !== undefined) {
         // The notifier: binding and token for each post; a ChatGPT fallback's workspace pointer row (ORG#<c>#WORKSPACE#<id>).
         // L2-2 PR 18d: the pointer row's key narrowed to a company id's exact shape (org_ + 20 characters), so the pattern cannot match another key that merely contains #WORKSPACE#.
+        // SLACK-LINK F7: and the link row of the Slack member who asked (`ORG#<c>#CHANNEL_LINK#slack/<team>` / `USER#<id>`, developer-task-notifier.ts askerIsOwner), the row the Slack bot reads, so a person linked in the app
+        // is named in the ChatGPT fallback notice. GetItem only, the company id's exact shape. Without it the read was refused and the notice named nobody (a swallowed AccessDenied).
         slackCompany.grant("DeveloperTaskNotifier", notifier.function.role!, [slackCompany.tokenRead(),
-          slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", [...SLACK_BINDING_READ_KEYS, "ORG#org_????????????????????#WORKSPACE#*"])]);
+          slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", [...SLACK_BINDING_READ_KEYS, "ORG#org_????????????????????#WORKSPACE#*", "ORG#org_????????????????????#CHANNEL_LINK#slack/*"])]);
         notifier.function.addEnvironment("AGENTX_ENV", naming.env ?? "production");
         // DeveloperIdentity already reads the token family (Add to Slack); its directory needs the team's binding (GetItem) and the company's workspace view (Query, for OIDC email->Slack linking).
         slackCompany.grant("DeveloperIdentity", developerSignIn.function.role!, [

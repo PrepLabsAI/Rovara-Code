@@ -89,7 +89,8 @@ export type LinkChatAccountOutcome =
   | { state: "expired" };
 
 /** The row that holds one person's place for one chat workspace (`slack/<team>`), written with the link and removed with it: a second account of the same workspace cannot be linked to the person even by two requests at once. */
-const slotKey = (deps: ChannelLinkDeps, personId: string, actor: ActorRef) => ({ pk: channelLinksPartition(deps.orgId, personId), sk: `SLOT#${actor.channel}/${actor.tenant}` });
+export const CHANNEL_SLOT_PREFIX = "SLOT#";
+const slotKey = (deps: ChannelLinkDeps, personId: string, actor: ActorRef) => ({ pk: channelLinksPartition(deps.orgId, personId), sk: `${CHANNEL_SLOT_PREFIX}${actor.channel}/${actor.tenant}` });
 /** The row that rate-limits the "link your account" notice for one chat account (aws/slack-person.ts slackLinkNotice); a link makes it moot, so it goes in the link's transaction and the next message from an unlinked account gets a fresh code. */
 export const linkNoticeClaimKey = (orgId: OrgId, actor: ActorRef) => ({ pk: orgScoped(orgId, `CHANNEL_CLAIM#${actor.channel}/LINK_NOTICE#${actor.tenant}/${actor.userId}`), sk: "CLAIM" });
 

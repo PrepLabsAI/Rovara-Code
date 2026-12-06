@@ -115,7 +115,9 @@ async function ownRoute(ctx: SlackPersonLinkContext, member: z.infer<typeof Memb
     const one = OWN_ONE.exec(url.pathname);
     if (one !== null && request.method === "DELETE") {
       if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "unlinking your Slack account takes no body");
-      return { unlinked: await unlinkOwn(ctx, member.companyId, caller.developerId, decodeURIComponent(one[1]!), decodeURIComponent(one[2]!)) };
+      // An address that is not valid percent-encoding names none of the person's links: the same `unlinked: false` as any id that is not theirs.
+      const named = [one[1]!, one[2]!].map((part) => { try { return decodeURIComponent(part); } catch { return undefined; } });
+      return { unlinked: named[0] === undefined || named[1] === undefined ? false : await unlinkOwn(ctx, member.companyId, caller.developerId, named[0], named[1]) };
     }
   } catch (error) {
     if (error instanceof AgentXError) throw error;

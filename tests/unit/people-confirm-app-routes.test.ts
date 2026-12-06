@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/unbound-method -- the fakes are vi.fn mocks read back for their calls */
-// The People confirmation in the web app (people-confirm-app-routes.ts): GET reads what the pending request would do, POST confirms it; web app only; every refusal an answer with a fixed code.
+// The People confirmation in the web app (people-confirm-app-routes.ts): GET reads what the pending request would do, POST confirms it; web app only; a refusal is an error with the old page's status (what the website reads: 404, 409, 503).
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { isPeopleConfirmAppPath, peopleConfirmToken, routePeopleConfirmApp } from "../../packages/broker/src/aws/people-confirm-app-routes.js";
@@ -46,27 +46,34 @@ describe("the People confirmation in the app", () => {
     expect(await w.call("GET")).toEqual({ taskId, requestId, status: "complete" });
   });
 
-  it("POST confirms once as the signed-in person and says complete; an already committed request is not confirmed twice", async () => {
+  it("POST confirms once as the signed-in person and says COMMITTED (PENDING while it waits), the words the website's reader takes; an already committed request is not confirmed twice", async () => {
     const w = world();
-    expect(await w.call("POST", caller, path, "{}")).toEqual({ taskId, requestId, status: "complete" });
+    expect(await w.call("POST", caller, path, "{}")).toEqual({ taskId, requestId, status: "COMMITTED" });
     expect(w.actions.confirm).toHaveBeenCalledWith(caller, taskId, requestId);
     const done = world({ getRequest: vi.fn(async () => ({ status: "COMMITTED" as const, view: {} })) as never });
-    expect(await done.call("POST")).toEqual({ taskId, requestId, status: "complete" });
+    expect(await done.call("POST")).toEqual({ taskId, requestId, status: "COMMITTED" });
     expect(done.actions.confirm).not.toHaveBeenCalled();
+    const waiting = world({ confirm: vi.fn(async () => ({ status: "PENDING" as const, view: {} })) as never });
+    expect(await waiting.call("POST")).toEqual({ taskId, requestId, status: "PENDING" });
   });
 
-  it("is the same `not_found` for a request that is not yours, one that does not exist, and a token that is not two ids", async () => {
+  it("is the same 404 `NOT_FOUND` for a request that is not yours, one that does not exist, and a token that is not two ids", async () => {
     const denied = world({ getRequest: vi.fn(async () => { throw Object.assign(new Error("denied"), { code: "TASK_NOT_FOUND" }); }) });
-    expect(await denied.call("GET")).toEqual({ error: "not_found" });
-    expect(await denied.call("POST")).toEqual({ error: "not_found" });
-    expect(await world().call("GET", caller, "/v1/dev/me/people-confirm/not-a-token")).toEqual({ error: "not_found" });
+    await expect(denied.call("GET")).rejects.toMatchObject({ code: "NOT_FOUND", statusCode: 404 });
+    await expect(denied.call("POST")).rejects.toMatchObject({ code: "NOT_FOUND", statusCode: 404 });
+    await expect(world().call("GET", caller, "/v1/dev/me/people-confirm/not-a-token")).rejects.toMatchObject({ code: "NOT_FOUND", statusCode: 404 });
+    // the website tells this 404 from an unserved route by the code and message; it must never be the unserved route's
+    await expect(denied.call("GET")).rejects.not.toMatchObject({ code: "ROUTE_NOT_SERVED" });
+    expect(denied.actions.confirm).not.toHaveBeenCalled();
   });
 
-  it("a request that changed or expired is `changed`; anything else is `unavailable`", async () => {
-    const changed = world({ confirm: vi.fn(async () => { throw Object.assign(new Error("stale"), { code: "IDEMPOTENCY_CONFLICT" }); }) });
-    expect(await changed.call("POST")).toEqual({ error: "changed" });
-    const down = world({ getRequest: vi.fn(async () => { throw new Error("db down"); }) });
-    expect(await down.call("GET")).toEqual({ error: "unavailable" });
+  it("a request that changed or expired is a 409; anything else is a retryable 503, with fixed words and no cause", async () => {
+    const changed = world({ confirm: vi.fn(async () => { throw Object.assign(new Error("stale secret detail"), { code: "IDEMPOTENCY_CONFLICT" }); }) });
+    await expect(changed.call("POST")).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT", statusCode: 409 });
+    const down = world({ getRequest: vi.fn(async () => { throw new Error("db down secret detail"); }) });
+    const failure = await down.call("GET").catch((error: unknown) => error as { code: string; statusCode: number; message: string });
+    expect(failure).toMatchObject({ code: "RUNTIME_UNAVAILABLE", statusCode: 503 });
+    expect(JSON.stringify(failure)).not.toContain("secret detail");
   });
 
   it("only the web app confirms: any other client is refused, and a body is refused", async () => {

@@ -18,6 +18,7 @@ import { VersionedBucket } from "../support/versioned-bucket.js";
 import { inboxKey, inboxPartition, inboxRow } from "../../packages/broker/src/core/notify/inbox-rows.js";
 import { inboxHideKey, inboxHidePartition, inboxHideRequestRow, inboxHideRow } from "../../packages/broker/src/core/notify/inbox-hide.js";
 import { involvedPartition, involvedRowPut } from "../../packages/broker/src/core/task-flow/involved.js";
+import { CHANNEL_SLOT_PREFIX, channelLinksPartition, linkChatAccount } from "../../packages/broker/src/core/channel/links.js";
 import { githubLinkOf, linkGithubAccount, linkedGithubPerson } from "../../packages/broker/src/core/people/github-links.js";
 import { accountLinkOf, linkAccount, personAccountLink } from "../../packages/broker/src/core/people/account-links.js";
 
@@ -177,6 +178,19 @@ describe("person erase: what it removes", () => {
     expect(await w.store.get(orgChannelLinkKey(A, { channel: "teams", tenant: "tenant1", userId: "U2" }))).toMatchObject({ developerId: OTHER });
     expect(await w.store.get(orgDeveloperChannelLinkKey(A, MALLORY, { channel: "teams", tenant: "tenant1", userId: "U1" }))).toBeUndefined();
     expect(await w.store.get(orgChannelLinkKey(B, { channel: "teams", tenant: "tenant1", userId: "U3" }))).toMatchObject({ developerId: MALLORY });
+  });
+
+  it("a Slack link made by the app (its list row AND its place row for the workspace) is erased whole: counted as one link, and the person can link again, not blocked by a left-over place", async () => {
+    const w = world();
+    const deps = { store: w.store, orgId: A, now: () => Date.parse("2026-11-01T00:00:00.000Z") };
+    const actor = { channel: "slack" as const, tenant: "T0AAAAAAA", userId: "U0MALLORY" };
+    expect((await linkChatAccount(deps, MALLORY, actor)).state).toBe("linked");
+    expect((await w.store.query({ pk: channelLinksPartition(A, MALLORY) })).items.map((row) => row.sk)).toContain(`${CHANNEL_SLOT_PREFIX}slack/T0AAAAAAA`);
+    const receipt = await erase(w);
+    expect(receipt.counts.links).toBe(1);
+    expect((await w.store.query({ pk: channelLinksPartition(A, MALLORY) })).items).toEqual([]);
+    expect(await w.store.get(orgChannelLinkKey(A, actor))).toBeUndefined();
+    expect((await linkChatAccount(deps, MALLORY, { ...actor, userId: "U0MALLORY2" })).state).toBe("linked");
   });
 
   it("removes the person's GitHub account link in this company (both rows), but not another person's, nor the same person's link in another company (L4-GH)", async () => {

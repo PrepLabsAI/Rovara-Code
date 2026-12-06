@@ -9,11 +9,12 @@ import { companyMembershipFromDynamo, membershipKey } from "../../packages/broke
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
 import { createSlackLinkCodes, createSlackPersonResolver, SLACK_LINK_ACCOUNT_WORDS, SLACK_LINK_NOTICE, slackLinkNotice } from "../../packages/broker/src/aws/slack-person.js";
 import { SLACK_LINK_WEB_ONLY, SLACK_PEOPLE_ADMIN_ONLY } from "../../packages/broker/src/aws/slack-person-link-routes.js";
-import { safetyWords, afterSlackSignIn, slackLinkId, type SlackPersonLinkContext } from "../../packages/broker/src/aws/slack-person-link.js";
+import { safetyWords, afterSlackSignIn, confirmPending, inspectPending, slackLinkId, type SlackPersonLinkContext } from "../../packages/broker/src/aws/slack-person-link.js";
 import { linkChatAccount, linkedPerson, listChannelLinks } from "../../packages/broker/src/core/channel/links.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { COMPANY_A_ID as A, COMPANY_B_ID as B } from "../../packages/testing/src/isolation/two-company.js";
 
+const NOCO = "8".repeat(64);
 const ADA = "a".repeat(64), BEA = "b".repeat(64), CAL = "c".repeat(64), ROOT = "f".repeat(64), OUTSIDER = "9".repeat(64);
 const TEAM_A = "T0AAAAAAA", TEAM_B = "T0BBBBBBB";
 const U_ADA = "U0ADAADA1", U_BEA = "U0BEABEA1", U_ADA_TWO = "U0ADAADA2";
@@ -297,5 +298,97 @@ describe("the link notice (F4) and the old page", () => {
     const hash = createHash("sha256").update(code).digest("hex");
     expect(await dump(w)).not.toContain(code);
     expect(hash).toHaveLength(64);
+  });
+});
+
+describe("pre-review: who may link and unlink what, replay, expiry, and the safety message", () => {
+  it("unlink is the caller's own link only: another team, another company, another person's id and a malformed address all read `unlinked: false`, and nothing is removed", async () => {
+    const w = companyWorld();
+    await linkChatAccount({ store: w.store, orgId: A, now: w.now }, ADA, { channel: "slack", tenant: TEAM_A, userId: U_ADA });
+    const linkId = slackLinkId(ADA, TEAM_A, U_ADA);
+    const attempts: Array<[string, string]> = [[`${ME}/${TEAM_B}/${linkId}`, "another team"], [`${ME}/T0ZZZZZZZ/${linkId}`, "an unknown team"], [`${ME}/${TEAM_A}/%E0%A4%A`, "a malformed address"], [`${ME}/%/${linkId}`, "a malformed team"]];
+    for (const [path, what] of attempts) expect((await w.call("DELETE", path)).body, what).toEqual({ unlinked: false });
+    // BEA, in the same company, holding ADA's link id: not hers
+    w.as(BEA, A, "member");
+    expect((await w.call("DELETE", `${ME}/${TEAM_A}/${linkId}`)).body).toEqual({ unlinked: false });
+    // OUTSIDER, in the other company, with the right team and id, and with the other company's own team
+    w.as(OUTSIDER, B, "member");
+    for (const team of [TEAM_A, TEAM_B]) expect((await w.call("DELETE", `${ME}/${team}/${linkId}`)).body, team).toEqual({ unlinked: false });
+    // a person in no company has no links to remove: refused, never an answer about whether this one exists
+    w.as(NOCO, undefined);
+    expect((await w.call("DELETE", `${ME}/${TEAM_A}/${linkId}`)).status).toBe(401);
+    expect(await linkedPerson({ store: w.store, orgId: A, now: w.now }, { channel: "slack", tenant: TEAM_A, userId: U_ADA })).toBe(ADA);
+    expect((await pendingEvents(w.store, A)).filter((event) => event.action === "company.slack_unlinked")).toHaveLength(0);
+    // the refusals are all the same body, so none says whether the id exists
+    w.as(BEA, A, "member");
+    const real = await w.call("DELETE", `${ME}/${TEAM_A}/${linkId}`);
+    const invented = await w.call("DELETE", `${ME}/${TEAM_A}/${"0".repeat(32)}`);
+    expect(real.raw).toBe(invented.raw);
+  });
+
+  it("the same code confirmed twice at once links once, audits once and sends ONE safety message; a replay later is refused", async () => {
+    const w = companyWorld();
+    const code = await w.issue(TEAM_A, U_ADA);
+    w.as(ADA, A, "member");
+    const [one, two] = await Promise.all([w.call("POST", `${ME}/pending/${code}/confirm`, {}), w.call("POST", `${ME}/pending/${code}/confirm`, {})]);
+    expect([one.body.linked, two.body.linked].filter((linked) => linked === true)).toHaveLength(1);
+    expect([one.body.error, two.body.error].filter((error) => error !== undefined)).toHaveLength(1);
+    expect(await linksOf(w, A, ADA)).toHaveLength(1);
+    expect((await pendingEvents(w.store, A)).filter((event) => event.action === "company.slack_linked")).toHaveLength(1);
+    expect(w.sent).toHaveLength(1);
+    expect((await w.call("POST", `${ME}/pending/${code}/confirm`, {})).body).toEqual({ error: "expired_or_used" });
+    expect(w.sent).toHaveLength(1);
+  });
+
+  it("the safety message holds the person's name and where to unlink, never the code, a token or the Slack id's secrets, and a name cannot add Slack markup", async () => {
+    const w = companyWorld();
+    const code = await w.issue(TEAM_A, U_ADA);
+    await w.call("POST", `${ME}/pending/${code}/confirm`, {});
+    const text = w.sent[0]!.text;
+    for (const secret of [code, "xoxb", "Bearer", "token", w.claims.sid as string]) expect(text.toLowerCase(), secret).not.toContain(secret.toLowerCase());
+    expect(safetyWords("<!channel> & <@U0ADMIN|admin>", ORIGIN)).toContain("&lt;!channel&gt; &amp; &lt;@U0ADMIN|admin&gt;");
+    expect(safetyWords("Ada", undefined)).toContain("Unlink it under Account in Rovara");
+  });
+
+  it("an unlink and a link again is a NEW link: a new audit row and a new safety message; the same account again is not", async () => {
+    const w = companyWorld();
+    await w.call("POST", `${ME}/pending/${await w.issue(TEAM_A, U_ADA)}/confirm`, {});
+    await w.call("DELETE", `${ME}/${TEAM_A}/${slackLinkId(ADA, TEAM_A, U_ADA)}`);
+    await w.call("POST", `${ME}/pending/${await w.issue(TEAM_A, U_ADA)}/confirm`, {});
+    expect(w.sent).toHaveLength(2);
+    await w.call("POST", `${ME}/pending/${await w.issue(TEAM_A, U_ADA)}/confirm`, {});
+    expect(w.sent).toHaveLength(2);
+  });
+
+  it("a code is bound to its Slack account and the company of its workspace, and goes to whoever confirms it as THEMSELVES: another member gets the link in their own name, never ADA's", async () => {
+    const w = companyWorld();
+    const code = await w.issue(TEAM_A, U_ADA);
+    w.as(BEA, A, "member");
+    expect((await w.call("POST", `${ME}/pending/${code}/confirm`, {})).body.linked).toBe(true);
+    expect(await linkedPerson({ store: w.store, orgId: A, now: w.now }, { channel: "slack", tenant: TEAM_A, userId: U_ADA })).toBe(BEA);
+    expect(await linksOf(w, A, ADA)).toHaveLength(0);
+  });
+
+  it("a code that ran out is refused at its ten minutes, by the preview and by the confirm, and links nothing", async () => {
+    const w = companyWorld();
+    const code = await w.issue(TEAM_A, U_ADA);
+    const late = () => w.now() + 601_000;
+    const ctx = { ...w.ctx(), now: late };
+    expect(await confirmPending(ctx, A, ADA, code)).toEqual({ ok: false, error: "expired_or_used" });
+    expect(await inspectPending(ctx, A, ADA, code)).toEqual({ ok: false, error: "expired_or_used" });
+    // still inside the ten minutes (a second short of them): the same code links
+    expect((await inspectPending({ ...w.ctx(), now: () => w.now() + 599_000 }, A, ADA, code)).ok).toBe(true);
+    expect(await linksOf(w, A, ADA)).toHaveLength(0);
+    expect(w.sent).toHaveLength(0);
+  });
+
+  it("a member who left (revoked membership) cannot preview, confirm or unlink: the sign-in has ended, nothing is linked", async () => {
+    const w = companyWorld();
+    const code = await w.issue(TEAM_A, U_ADA);
+    w.db.set({ ...membershipKey(ADA), entityType: "COMPANY_MEMBERSHIP", personId: ADA, companyId: A, role: "member", joinedAt: TIME, revokedAt: TIME });
+    for (const [method, path, body] of [["GET", `${ME}/pending/${code}`], ["POST", `${ME}/pending/${code}/confirm`, {}], ["GET", ME], ["DELETE", `${ME}/${TEAM_A}/${slackLinkId(ADA, TEAM_A, U_ADA)}`]] as const) {
+      expect((await w.call(method, path, body)).status, `${method} ${path}`).toBe(401);
+    }
+    expect(await linksOf(w, A, ADA)).toHaveLength(0);
   });
 });

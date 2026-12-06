@@ -147,3 +147,61 @@ describe("every control-plane Lambda's DynamoDB key literals are allowed by its 
     expect(roleAllowsKey(statements, "GetItem", "WORKFLOW_DISPATCH_OTHER")).toBe(false);
   });
 });
+
+// SLACK-LINK: the key families Slack account linking reads and writes are built by helpers (orgChannelLinkKey, orgScoped, a `pk:` template in slack-person.ts), which the literal scan above cannot see, and the first
+// version of the notifier's link read (F7) had no grant at all: DynamoDB refused it, the code swallowed the refusal, and the notice named nobody (the #1898 class). So each family is written down here, with the role
+// that touches it and the actions it makes, and a scan of the source files that name them fails when a family is added without a row.
+describe("Slack account linking: every key family it touches is granted to the role that touches it", () => {
+  const COMPANY = "ORG#org_aaaaaaaaaaaaaaaaaaaa#";
+  const FAMILIES: ReadonlyArray<{ unit: keyof typeof CONTROL_PLANE_LAMBDAS; name: string; key: string; actions: string[] }> = [
+    // The broker answers the app's link routes, the Slack Lambda's notice invoke and the sign-in finish: it writes every family.
+    { unit: "broker", name: "CHANNEL_LINK", key: `${COMPANY}CHANNEL_LINK#slack/T0AAAAAAA`, actions: ["GetItem", "PutItem", "DeleteItem"] },
+    { unit: "broker", name: "DEVELOPER_CHANNEL_LINKS", key: `${COMPANY}DEVELOPER_CHANNEL_LINKS#${"a".repeat(64)}`, actions: ["Query", "PutItem", "DeleteItem"] },
+    { unit: "broker", name: "CHANNEL_LINK_CODE", key: `${COMPANY}CHANNEL_LINK_CODE#${"h".repeat(43)}`, actions: ["GetItem", "PutItem", "DeleteItem"] },
+    { unit: "broker", name: "CHANNEL_CLAIM", key: `${COMPANY}CHANNEL_CLAIM#slack/LINK_NOTICE#T0AAAAAAA/U0AAAAAAA`, actions: ["PutItem", "DeleteItem"] },
+    { unit: "broker", name: "CHANNEL_LINK_CODE_HOME", key: `CHANNEL_LINK_CODE_HOME#${"h".repeat(43)}`, actions: ["GetItem", "PutItem"] },
+    // The sign-in table reads of the safety message, the preview's email hint and the admin's list (a name, a verified address): the person's record and membership.
+    { unit: "broker", name: "DEVELOPER", key: `DEVELOPER#${"a".repeat(64)}`, actions: ["GetItem"] },
+    { unit: "broker", name: "ORG", key: `${COMPANY}SLACK_INSTALL`, actions: ["GetItem"] },
+    // The Slack Lambda and the channel API read the link row (the notice and the code are the broker's); the notifier reads it too, to name the Slack member who asked (F7).
+    { unit: "slack-ingress", name: "CHANNEL_LINK", key: `${COMPANY}CHANNEL_LINK#slack/T0AAAAAAA`, actions: ["GetItem"] },
+    { unit: "channel-ingress", name: "CHANNEL_LINK", key: `${COMPANY}CHANNEL_LINK#slack/T0AAAAAAA`, actions: ["GetItem"] },
+    { unit: "developer-task-notifier", name: "CHANNEL_LINK", key: `${COMPANY}CHANNEL_LINK#slack/T0AAAAAAA`, actions: ["GetItem"] },
+  ];
+
+  for (const { unit, name, key, actions } of FAMILIES) {
+    it(`${unit}: ${actions.join(", ")} on ${name}`, () => {
+      const statements = statementsOfRole(template, roles[CONTROL_PLANE_LAMBDAS[unit].logicalId]!);
+      for (const action of actions) expect(roleAllowsKey(statements, action, key), `${action} on ${key}`).toBe(true);
+    });
+  }
+
+  it("the notifier's read is the Slack link row of a company-shaped id and nothing wider: not another channel's, not the person's list partition", () => {
+    const statements = statementsOfRole(template, roles[CONTROL_PLANE_LAMBDAS["developer-task-notifier"].logicalId]!);
+    expect(roleAllowsKey(statements, "GetItem", `${COMPANY}CHANNEL_LINK#teams/tenant1`)).toBe(false);
+    expect(roleAllowsKey(statements, "GetItem", `${COMPANY}DEVELOPER_CHANNEL_LINKS#${"a".repeat(64)}`)).toBe(false);
+    expect(roleAllowsKey(statements, "GetItem", "ORG#not-a-company#CHANNEL_LINK#slack/T0AAAAAAA")).toBe(false);
+    // a reader only: the link, the notice and the code are the broker's to write
+    for (const key of [`${COMPANY}CHANNEL_LINK#slack/T0AAAAAAA`, `${COMPANY}DEVELOPER_CHANNEL_LINKS#${"a".repeat(64)}`, `${COMPANY}CHANNEL_CLAIM#slack/LINK_NOTICE#T0AAAAAAA/U0AAAAAAA`]) {
+      for (const action of ["Query", "PutItem", "DeleteItem", "UpdateItem"]) expect(roleAllowsKey(statements, action, key), `${action} on ${key}`).toBe(false);
+    }
+  });
+
+  it("is not vacuous: a role without the link read is refused it", () => {
+    const withoutIt: Statement[] = [{ Effect: "Allow", Action: "dynamodb:GetItem", Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SLACK_TEAM#*", "ORG#org_????????????????????#WORKSPACE#*"] }, Null: { "dynamodb:LeadingKeys": "false" } } }];
+    expect(roleAllowsKey(withoutIt, "GetItem", `${COMPANY}CHANNEL_LINK#slack/T0AAAAAAA`)).toBe(false);
+    expect(roleAllowsKey(withoutIt, "GetItem", `${COMPANY}WORKSPACE#w1`)).toBe(true);
+  });
+
+  it("the table is complete: every key family the link store, the code store and the notifier's link read name is a row above", () => {
+    const named = new Set<string>();
+    for (const file of ["packages/broker/src/core/channel/links.ts", "packages/broker/src/aws/slack-person.ts", "packages/broker/src/aws/slack-person-link.ts", "packages/contracts/src/channel-adapter.ts"]) {
+      const source = readFileSync(new URL(file, repoRoot), "utf8");
+      // `orgScoped(<org>, `FAMILY#...`)`, `pk: `FAMILY#...`` and the org key builders' `pk: orgScoped(...)`; a sort key is not a partition key.
+      for (const found of source.matchAll(/(?:orgScoped\([^`\n]*|\bpk:\s*)`([A-Z][A-Z0-9_]*)#/g)) named.add(found[1]!);
+    }
+    const covered = new Set(FAMILIES.map(({ name }) => name));
+    expect([...named].filter((family) => !covered.has(family)).sort()).toEqual([]);
+    for (const required of ["CHANNEL_LINK", "DEVELOPER_CHANNEL_LINKS", "CHANNEL_LINK_CODE", "CHANNEL_CLAIM", "CHANNEL_LINK_CODE_HOME"]) expect(named.has(required), `the scan still sees ${required}`).toBe(true);
+  });
+});

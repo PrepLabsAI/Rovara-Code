@@ -2944,7 +2944,7 @@ function routeReviewRequest(deps: DeveloperRouteDependencies, request: AdaptedHt
   if (deps.tasks === undefined || !(PEOPLE_CONFIRM_PAGE.test(url.pathname) || PEOPLE_CONFIRM_API.test(url.pathname))) throw routeNotServed();
   // The page moved to the app (people-confirm-app-routes.ts): with the web app's origin known, its address answers a 302 there. The JSON API under it stays for the page this release still serves elsewhere.
   const moved = PEOPLE_CONFIRM_PAGE.exec(url.pathname);
-  if (moved !== null && deps.developer.webAppOrigin !== undefined) return Promise.resolve(appRedirect(`${deps.developer.webAppOrigin}/app/people-confirm/${peopleConfirmToken(moved[1]!, moved[2]!)}`));
+  if (moved !== null && deps.developer.webAppOrigin !== undefined) return Promise.resolve(appRedirect(`${deps.developer.webAppOrigin}/app/people/confirm/${peopleConfirmToken(moved[1]!, moved[2]!)}`));
   return createPeopleConfirmWeb({ origin: deps.developer.issuer, authenticateSession: makeSessionAuthenticator(deps), ...peopleConfirmActions(deps) })(request, url);
 }
 
