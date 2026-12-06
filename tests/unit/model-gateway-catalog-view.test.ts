@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
-import { offeredDisplayName, offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
+import { offeredDisplayName, offeredFacts, offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
 import type { CatalogModel, CatalogSnapshot, CatalogSource } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { CatalogOverlay } from "../../packages/model-gateway/src/model-catalog-store.js";
 
@@ -198,18 +198,18 @@ describe("a never-probed seed stays usable; only a failed probe holds a seed bac
   it("the check reads waiting, failed with its reason, or passed; a name the catalog does not know says nothing", async () => {
     const { view } = live({ rovara: snap("rovara", [seed("zai.glm-5", "zai.glm-5"), seed("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { probe: probe("us.amazon.ergo-1.0", false) }), seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true) })]) });
     await view.reload();
-    expect(view.checkLabel("rovara", "zai.glm-5")).toBe("waiting for check");
+    expect(view.status("rovara", "zai.glm-5")).toEqual({ state: "waiting_for_check" });
     expect(view.checkFailed("rovara", "zai.glm-5")).toBeUndefined();
-    expect(view.checkLabel("rovara", "us.amazon.ergo-1.0")).toBe("failed check: no_tool_call");
+    expect(view.status("rovara", "us.amazon.ergo-1.0")).toEqual({ state: "failed_check", reason: "no_tool_call" });
     expect(view.checkFailed("rovara", "us.amazon.ergo-1.0")).toEqual({ name: "us.amazon.ergo-1.0", reason: "no_tool_call" });
-    expect(view.checkLabel("rovara", "claude-opus-5-5")).toBeUndefined();
+    expect(view.status("rovara", "claude-opus-5-5")).toEqual({ state: "ok" });
     expect(view.checkPassed("rovara", "claude-opus-5-5")).toBe(true);
     expect(view.checkPassed("rovara", "zai.glm-5")).toBe(false);
-    expect(view.checkLabel("rovara", "nope")).toBeUndefined();
-    // A discovered model waiting for its check is not offered, so it carries no label where people read names.
+    expect(view.status("rovara", "nope")).toBeUndefined();
+    // A discovered model waiting for its check is not offered, so it carries no status.
     const discovered = live({ rovara: snap("rovara", [verified("qwen.new-v1:0", "qwen.new-v1:0", { probe: undefined })]) }).view;
     await discovered.reload();
-    expect(discovered.checkLabel("rovara", "qwen.new-v1:0")).toBeUndefined();
+    expect(discovered.status("rovara", "qwen.new-v1:0")).toBeUndefined();
     expect(view.checkFailed("openai", "zai.glm-5")).toBeUndefined();
   });
   it("an operator's unhide does not offer a seed whose probe failed", async () => {
@@ -224,15 +224,15 @@ describe("a never-probed seed stays usable; only a failed probe holds a seed bac
     expect(view.keyModelServed("openai", openAiKeySeeds(), "gpt-6.2-sol")).toBe(true);
     expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS[0]!)).toBe(false);
   });
-  it("the offered list's display name says a waiting model is waiting for check (within the name limit); a passed one, and a gateway with no catalog, say nothing more", async () => {
+  it("the offered list's display name is only the name: a waiting model says so in its status, not in its name (and a gateway with no catalog says nothing)", async () => {
     const { view } = live({ rovara: snap("rovara", [seed("zai.glm-5", "zai.glm-5", { displayName: "GLM 5" }), seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true) }), seed("zai.long", "zai.long", { displayName: "L".repeat(100) })]) });
     await view.reload();
-    expect(offeredDisplayName(view, undefined, "zai.glm-5", "rovara")).toBe("GLM 5 (waiting for check)");
-    expect(offeredDisplayName(view, undefined, "claude-opus-5-5", "rovara")).not.toMatch(/check/u);
-    const long = offeredDisplayName(view, undefined, "zai.long", "rovara")!;
-    expect(long.length).toBeLessThanOrEqual(100);
-    expect(long.endsWith(" (waiting for check)")).toBe(true);
+    expect(offeredDisplayName(view, undefined, "zai.glm-5", "rovara")).toBe("GLM 5");
+    expect(offeredDisplayName(view, undefined, "zai.long", "rovara")).toBe("L".repeat(100));
+    expect(offeredFacts(view, "zai.glm-5", "rovara")?.status).toEqual({ state: "waiting_for_check" });
+    expect(offeredFacts(view, "claude-opus-5-5", "rovara")?.status).toEqual({ state: "ok" });
     expect(offeredDisplayName(live({}).view, undefined, "zai.glm-5", "rovara")).toBeUndefined();
+    expect(offeredFacts(live({}).view, "zai.glm-5", "rovara")).toBeUndefined();
   });
 });
 

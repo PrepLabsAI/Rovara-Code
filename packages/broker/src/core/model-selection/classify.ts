@@ -1,7 +1,6 @@
 // The single model-safety classifier; process/company/guardrail writers delegate here.
-import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
+import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, strengthOrderFor, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
 import type { z } from "zod";
-import { criticCapabilityTier } from "../second-review/model-ranking.js";
 type CompanyOverrides = Partial<Record<StageId, z.infer<typeof CompanyStageModelOverrideSchema>>>;
 /** The two company rules about models the classifier reads (the hosted product's guardrails carry more; Code has none, so the rule is stated here by its shape). */
 type GuardrailModels = { forbiddenModels: readonly ModelIdentifier[]; requireCrossCompanyReview: boolean };
@@ -52,9 +51,15 @@ function independent(recipe: ResolvedRecipe, step: ResolvedStep): boolean {
   return theirs.length > 0 && theirs.every((model) => !sameModel(own, model));
 }
 
-/** The weakest tier among the models a step names (higher is weaker), or undefined when it names none. */
+/**
+ * How weak a model is taken to be: its place in the gateway's strength order (the order of the score on the same test, sent with the offered list; a bigger number is weaker). A model the gateway sent no place for
+ * is the weakest: nothing shows it is as strong as a model that has one.
+ */
+const weakness = (model: ModelIdentifier): number => strengthOrderFor(model) ?? Number.MAX_SAFE_INTEGER;
+
+/** The weakest model among the ones a step names (a bigger number is weaker), or undefined when it names none. */
 const weakestTier = (step: ResolvedStep): number | undefined => {
-  const tiers = modelsOf(step).map(criticCapabilityTier);
+  const tiers = modelsOf(step).map(weakness);
   return tiers.length === 0 ? undefined : Math.max(...tiers);
 };
 
@@ -84,7 +89,7 @@ export function classifyStageChoiceChange(input: StageChoiceChange): string[] {
    if(before?.locked === true && after?.locked !== true) found.push(`Removes the company model lock for ${stage}`);
    const prior=before?.model, next=after?.model;
    if(before?.locked === true && after?.locked === true && JSON.stringify(before)!==JSON.stringify(after)) found.push(`Changes the company model lock for ${stage}`);
-   if(next!==undefined && prior!==undefined && (stage === "plan_check" || stage === "code_review" || stage === "security_review") && criticCapabilityTier(next)>criticCapabilityTier(prior)) found.push(`Moves the company ${stage} default to a weaker model`);
+   if(next!==undefined && prior!==undefined && (stage === "plan_check" || stage === "code_review" || stage === "security_review") && weakness(next)>weakness(prior)) found.push(`Moves the company ${stage} default to a weaker model`);
    if(next!==undefined && prior!==undefined && (next.provider!==prior.provider || companyKey(next)!==companyKey(prior))) found.push(`Uses a new AI provider for the company ${stage} default`);
    if(before?.differentFrom!==undefined && JSON.stringify(before.differentFrom)!==JSON.stringify(after?.differentFrom)) found.push(`Changes the company different-model rule for ${stage}`);
    if(stage === "plan_check" || stage === "code_review" || stage === "security_review") {

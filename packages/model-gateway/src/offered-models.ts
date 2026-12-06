@@ -30,8 +30,9 @@ import type { SignedTokenKind } from "./token.js";
 import { agentModelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
-import { CHECK_WAITING_LABEL } from "./gateway-model-catalog.js";
-import { gatewayDisplayName, MODEL_DISPLAY_NAME_MAX } from "./model-display-name.js";
+import { isCatalogSource, type CatalogModel, type CatalogSource } from "./gateway-model-catalog.js";
+import type { RatedJob } from "./model-rating-view.js";
+import { gatewayDisplayName } from "./model-display-name.js";
 
 export const SERVICE_TOKEN_TYPE = "rovara-service+jwt";
 export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
@@ -45,7 +46,7 @@ export const OFFERED_MODELS_MAX = 64;
 /** The most names one company's whole list holds, and the most OpenRouter's live list may add (Code and Cloud take 512: OFFERED_AGENT_MODELS_MAX). */
 export const OFFERED_LIST_MAX = 512;
 /** The most bytes the answer's JSON may take: Code's reader refuses more (OFFERED_AGENT_MODELS_BODY_MAX_BYTES, computed there from the schema's worst case; a test holds the two equal). Rows go from the END until it fits. */
-export const OFFERED_BODY_MAX_BYTES = 512 * 2_048 + 64 * 512 + 4_096;
+export const OFFERED_BODY_MAX_BYTES = 512 * 3_072 + 64 * 512 + 4_096;
 /** At most this many checks at once and started per minute, per serving task, before any key fetch (the path is on the public load balancer). */
 export const OFFERED_MODELS_OPEN = 8;
 export const OFFERED_MODELS_PER_MINUTE = 600;
@@ -245,6 +246,11 @@ export interface OfferedModelsHandlerOptions {
    * Absent: the answer carries no `displayName` and is exactly as before (a reader older than this change refuses a member it does not know, so a gateway sends it only where its catalog is on: process.ts).
    */
   displayNameOf?: (model: string, source: AgentAiSource | undefined) => string | undefined;
+  /**
+   * Each offered model's facts beyond its name and price: its maker, its place in the strength order, its rating per job with the source and date of each, its lifecycle and the real result of its check (`OfferedFacts`).
+   * All optional on the wire (a reader older than this change refuses a member it does not know, so a gateway sends them only where its catalog is on: process.ts). A model the facts say nothing about is left as it was.
+   */
+  factsOf?: (model: string, source: AgentAiSource | undefined) => OfferedFacts | undefined;
   /** DEC 254zzz41: set, the answer also carries `reviewerAccess` (above). Absent: the answer is exactly as before and no review can run. */
   reviewer?: ReviewerAccessOptions;
   now?: () => number;
@@ -354,7 +360,23 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   }));
   const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
   if (identities === undefined) return ANSWERS.unavailable;
-  return { status: 200, body: fitToLimit(options, options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model))), reviewerAccess) };
+  const named_ = options.displayNameOf === undefined ? identities : identities.map((entry) => named(options.displayNameOf!, entry, servedBy.get(entry.model)));
+  const withFacts = options.factsOf === undefined ? named_ : named_.map((entry) => withOfferedFacts(options.factsOf!, entry, servedBy.get(entry.model)));
+  return { status: 200, body: fitToLimit(options, withFacts, reviewerAccess) };
+}
+
+/** What the offered list says about one model beyond its name and price (Code's OfferedAgentModel optional fields: maker, strengthOrder, ratings, lifecycle, status). */
+export interface OfferedFacts {
+  maker?: string;
+  /** 1 is the strongest checker; models the facts cannot tell apart share a position. */
+  strengthOrder?: number;
+  ratings?: Readonly<Record<string, RatedJob>>;
+  lifecycle?: { state: "active" } | { state: "retiring"; legacyAt?: string; endOfLifeAt?: string };
+  status?: { state: "ok" } | { state: "waiting_for_check" } | { state: "failed_check"; reason: string };
+}
+/** One row with its facts (never a failure: facts that cannot be made leave the row as it was). */
+function withOfferedFacts(factsOf: NonNullable<OfferedModelsHandlerOptions["factsOf"]>, entry: OfferedEntry, source: AgentAiSource | undefined): OfferedEntry {
+  try { const facts = factsOf(entry.model, source); return facts === undefined ? entry : { ...entry, ...facts }; } catch { return entry; }
 }
 
 /** One row with its display name, where the source can give one (never a failure: a name that cannot be made leaves the row as it was). */
@@ -364,18 +386,44 @@ function named(displayNameOf: NonNullable<OfferedModelsHandlerOptions["displayNa
 /**
  * The display name of an offered model by the source that serves it: the catalog's stored name for Rovara's AI and the own-key sources (`seeds` that no list has named are prettified), OpenRouter's own
  * `name` for an OpenRouter model, else the prettified id. `catalog` is the live view; a gateway that has read no catalog names nothing (undefined), so its answer stays as an older reader takes it.
- * A catalog model still waiting for its tool-calling check (a seed, offered and usable meanwhile) carries " (waiting for check)" after its name, so the step models card and the task say so; the
- * name is shortened to keep the whole within the display name's limit.
+ * The name is only the name: a model still waiting for its check says so in its `status` (offeredFacts), not here.
  */
-export function offeredDisplayName(catalog: Pick<CatalogLive, "loaded" | "displayName"> & Partial<Pick<CatalogLive, "checkLabel">>, openRouter: Pick<OpenRouterRows, "entry"> | undefined, model: string, source: AgentAiSource | undefined): string | undefined {
+export function offeredDisplayName(catalog: Pick<CatalogLive, "loaded" | "displayName">, openRouter: Pick<OpenRouterRows, "entry"> | undefined, model: string, source: AgentAiSource | undefined): string | undefined {
   if (!catalog.loaded()) return undefined;
   if (source === "openrouter_key") return gatewayDisplayName(model, openRouter?.entry(model)?.name);
+  const from = catalogSourceOf(source);
+  return gatewayDisplayName(model, from === undefined ? undefined : catalog.displayName(from, model));
+}
+/** The catalog a source's models are recorded in (undefined: OpenRouter, an own Bedrock or an own endpoint, which the catalog does not hold). */
+const catalogSourceOf = (source: AgentAiSource | undefined): CatalogSource | undefined => {
   const from = source === "rovara" ? "rovara" : source === "openai_key" ? "openai" : source === undefined || source === "anthropic_key" ? "anthropic" : undefined;
-  const name = gatewayDisplayName(model, from === undefined ? undefined : catalog.displayName(from, model));
-  const label = from === undefined ? undefined : catalog.checkLabel?.(from, model);
-  if (label !== CHECK_WAITING_LABEL) return name;
-  const suffix = ` (${CHECK_WAITING_LABEL})`;
-  return `${name.slice(0, MODEL_DISPLAY_NAME_MAX - suffix.length).trimEnd()}${suffix}`;
+  return isCatalogSource(from) ? from : undefined;
+};
+const isoDay = (ms: number): string => new Date(ms).toISOString();
+
+/** A catalog record's lifecycle as the wire says it: active, or retiring with the provider's dates. */
+const lifecycleOf = (record: CatalogModel): NonNullable<OfferedFacts["lifecycle"]> => record.retiring === true
+  ? { state: "retiring", ...(record.legacyAt === undefined ? {} : { legacyAt: isoDay(record.legacyAt) }), ...(record.endOfLifeAt === undefined ? {} : { endOfLifeAt: isoDay(record.endOfLifeAt) }) }
+  : { state: "active" };
+
+/**
+ * The facts of an offered model: its maker and lifecycle dates (the catalog's record, as the provider's list gave them), its check's real result, and its ratings with the strength position (model-rating-view.ts).
+ * A gateway that has read no catalog sends none (undefined), so its answer stays as an older reader takes it. A model that no record, no rating and no list knows is left as it was.
+ */
+export function offeredFacts(catalog: Pick<CatalogLive, "loaded" | "modelRecord" | "status" | "ratingsOf">, model: string, source: AgentAiSource | undefined): OfferedFacts | undefined {
+  if (!catalog.loaded()) return undefined;
+  const from = catalogSourceOf(source);
+  const record = from === undefined ? undefined : catalog.modelRecord(from, model);
+  const status = from === undefined ? undefined : catalog.status(from, model);
+  const rated = catalog.ratingsOf(model);
+  const facts: OfferedFacts = {
+    ...(record?.maker === undefined ? {} : { maker: record.maker }),
+    ...(rated === undefined ? {} : { strengthOrder: rated.position }),
+    ...(rated === undefined || Object.keys(rated.jobs).length === 0 ? {} : { ratings: rated.jobs }),
+    ...(record === undefined ? {} : { lifecycle: lifecycleOf(record) }),
+    ...(status === undefined ? {} : { status }),
+  };
+  return Object.keys(facts).length === 0 ? undefined : facts;
 }
 
 /** A model's list price in US dollars per million tokens (Code's OfferedModelPriceSchema: each 0 to OFFERED_PRICE_USD_MAX). */

@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { GatewayModelIdentitySchema } from "./gateway-model-identity.js";
 import { ModelDisplayNameSchema } from "./model-display-name.js";
+import { OfferedLifecycleSchema, OfferedRatingsSchema, OfferedStatusSchema } from "./model-ratings.js";
 import { ModelSelectionStateSchema } from "./app-model-selection.js";
 import { OrgIdSchema } from "./company-scope.js";
 import type { ModelIdentifier } from "./models-node.js";
@@ -17,10 +18,10 @@ export const AGENT_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][
 /** The most models one company's list may hold: OpenRouter's live list is several hundred. */
 export const OFFERED_AGENT_MODELS_MAX = 512;
 /**
- * The most bytes the offered list's JSON may take, from the schema's own worst case: one entry is at most about 1.7 KiB (a 160-character model and identity id, two 512-character identity
- * strings, every optional fact), so 512 entries plus 64 reviewer rows and the envelope fit under this. The readers (broker, CLI) read up to it and a test builds the worst case.
+ * The most bytes the offered list's JSON may take, from the schema's own worst case: one entry is at most about 2.7 KiB (a 160-character model and identity id, two 512-character identity
+ * strings, every optional fact, five job ratings with their scores), so 512 entries plus 64 reviewer rows and the envelope fit under this. The readers (broker, CLI) read up to it and a test builds the worst case.
  */
-export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES = 512 * 2_048 + 64 * 512 + 4_096;
+export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES = 512 * 3_072 + 64 * 512 + 4_096;
 /** The most hosted reviewer models one list may name (a review reserves its whole ceiling up front, so this stays the short curated cap). */
 export const REVIEWER_ACCESS_MODELS_MAX = 64;
 
@@ -44,6 +45,12 @@ export const OfferedAgentModelSchema = z.object({
   displayName: ModelDisplayNameSchema.optional(),
   model: z.string().regex(AGENT_MODEL_NAME), price: OfferedModelPriceSchema.optional(), identity: GatewayModelIdentitySchema.optional(),
   priceKnown: z.literal(false).optional(), free: z.literal(true).optional(), tested: z.literal(true).optional(), limits: OfferedModelLimitsSchema.optional(),
+  /**
+   * The facts the gateway holds about the model (model-ratings.ts), all additive: `maker` (the provider's own word), `strengthOrder` (1 the strongest checker), `ratings` (per job: band, source, date), `lifecycle` (active, or
+   * retiring with dates) and `status` (the real result of the model's check: ok, waiting_for_check, failed_check with the reason; it replaces the " (waiting for check)" the display name used to carry). The price above is the cost. A gateway older than
+   * this sends none and answers as before; the Cloud web reads only `model` and `price`.
+   */
+  maker: z.string().min(1).max(64).optional(), strengthOrder: z.number().int().min(1).max(10_000).optional(), ratings: OfferedRatingsSchema.optional(), lifecycle: OfferedLifecycleSchema.optional(), status: OfferedStatusSchema.optional(),
 }).strict().superRefine((entry, context) => {
   if (entry.model.includes("/") ? entry.identity === undefined || entry.identity.modelId !== entry.model : entry.identity !== undefined) context.addIssue({ code: "custom", path: ["identity"], message: "a routed model requires its exact connected identity" });
   if (entry.priceKnown === false && entry.price !== undefined) context.addIssue({ code: "custom", path: ["priceKnown"], message: "a model has a price or an unknown price, not both" });

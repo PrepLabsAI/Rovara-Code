@@ -1,5 +1,5 @@
-// What the run writes: a rating per model and job, and one audit record per run. The writers are interfaces; the JSON-file ones below are today's. Slice 1's ratings store (the gateway's
-// CATALOG#RATING# items, packages/contracts/src/review-gate-ratings.ts and its follow-up) will take the same records through its own RatingsWriter. A record carries no case text: counts, bands, digests and ids only.
+// What the run writes: a rating per model and job, and one audit record per run. The writers are interfaces: the JSON-file ones below, and the gateway's ratings store (the `CATALOG#RATING#` items of
+// packages/model-gateway/src/model-rating-store.ts), which scripts/gating-test/store-writer.ts feeds through its RatingsWriter. A record carries no case text: counts, bands, digests and ids only.
 import { mkdir, readFile, rename, writeFile, appendFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Band, Score } from "./bands.js";

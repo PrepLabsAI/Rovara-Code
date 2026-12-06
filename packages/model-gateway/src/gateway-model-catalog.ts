@@ -10,7 +10,7 @@
 // re-runs the probe and it passes). A SEED model is one the gateway already offered before the catalog existed (the hard-coded lists: Rovara AI's allow-list, the OpenAI and
 // Anthropic key lists). It is recorded for the operator's view and is probed like any model, but its probe works the other way round: a discovered model is offered only once its probe
 // passes, while a seed (offered before the catalog existed, and saved by companies as their step models) stays offered while it waits for its check and is held back only when its probe
-// for its current version actually FAILED (`catalogCheck`: waiting, passed or failed, shown to people as "waiting for check" / "failed check: <reason>"). A seed still needs an exact
+// for its current version actually FAILED (`catalogCheck`: waiting, passed or failed, sent on the offered list as the model's `status`: `waiting_for_check` or `failed_check` with the reason). A seed still needs an exact
 // price (money is never guessed), and a seed that later leaves the provider's list stays offered (it may still be served by name), where a discovered model that is gone is not.
 //
 // RETIRING: a provider's own lifecycle word for a model it still serves but is phasing out (Bedrock's LEGACY). Such a model goes through the same gates and stays offered while the provider
@@ -59,6 +59,10 @@ export interface CatalogModel {
   origin: "seed" | "discovered";
   /** True while the provider lists the model as retiring (Bedrock LEGACY). Still offered, never a new default. Absent: not retiring. */
   retiring?: true;
+  /** The provider's own word for who makes the model (Bedrock `providerName`; the key providers' own name), as its list gives it. Absent: the list gave none. */
+  maker?: string;
+  /** When the provider says the model turns legacy (`legacyTime`) and when it ends (`endOfLifeTime`), in ms. Absent: the list gave none. */
+  legacyAt?: number; endOfLifeAt?: number;
   discoveredAt: number; seenAt: number;
   /** Set when the latest list no longer shows the model. A discovered model that is gone is no longer offered; a seed stays. */
   goneAt?: number;
@@ -68,7 +72,19 @@ export interface CatalogModel {
 export interface CatalogSnapshot { version: number; source: CatalogSource; savedAt: number; models: CatalogModel[] }
 
 /** The provider's model as discovery reports it, before any state. */
-export interface DiscoveredModel { name: string; id: string; version: string; /** The provider lists it as retiring (Bedrock LEGACY). */ retiring?: true; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string }
+export interface DiscoveredModel {
+  name: string; id: string; version: string; /** The provider lists it as retiring (Bedrock LEGACY). */ retiring?: true; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string;
+  /** The provider's own maker word, and its lifecycle dates (ms), when the list gives them. */
+  maker?: string; legacyAt?: number; endOfLifeAt?: number;
+}
+
+/** The maker word as a list gives it, or undefined when it is not a usable one (empty, control characters, too long). */
+export const makerOf = (value: unknown): string | undefined => (typeof value === "string" && text(value.trim(), 64) ? value.trim() : undefined);
+/** A lifecycle time as a list gives it (an ISO date string or a number of milliseconds), in ms; undefined when it is neither. */
+export function lifecycleTime(value: unknown): number | undefined {
+  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
+}
 
 /** The display name stored for a discovered model: the provider's own name when it is a usable one, else the prettified id. */
 export const discoveredDisplayName = (id: string, providerName: unknown): string => gatewayDisplayName(id, typeof providerName === "string" ? providerName : undefined);
@@ -87,9 +103,12 @@ export function validCatalogProbe(value: unknown): value is CatalogProbe {
     && (p.reason === undefined || (PROBE_REASONS as readonly unknown[]).includes(p.reason)) && whole(p.inputTokens) && whole(p.outputTokens) && whole(p.costMicros)
     && (p.reasoning === "none" || p.reasoning === "text" || p.reasoning === "redacted");
 }
+/** The optional maker and lifecycle dates of a catalog record. */
+const validLifecycleFacts = (m: Record<string, unknown>): boolean => (m.maker === undefined || text(m.maker, 64)) && (m.legacyAt === undefined || whole(m.legacyAt)) && (m.endOfLifeAt === undefined || whole(m.endOfLifeAt));
 export function validCatalogModel(value: unknown): value is CatalogModel {
   const m = record(value);
   return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered") && (m.retiring === undefined || m.retiring === true)
+    && validLifecycleFacts(m)
     && whole(m.discoveredAt) && whole(m.seenAt) && (m.goneAt === undefined || whole(m.goneAt)) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
 }
 export function validCatalogSnapshot(value: unknown): value is CatalogSnapshot {
@@ -117,8 +136,6 @@ export function modelState(model: CatalogModel, hidden: boolean | undefined): Ca
   if (!toolVerified(model)) return "priced";
   return model.goneAt === undefined ? "offered" : "tool_verified";
 }
-/** The words a model still waiting for its tool-calling check carries where people read its name (the offered list's display name, so the step models card and the task show it). */
-export const CHECK_WAITING_LABEL = "waiting for check";
 /** The model's tool-calling check as people read it: passed for its current version, failed for it (with the probe's fixed reason word), or still waiting for one. */
 export type CatalogCheck = { check: "passed" } | { check: "waiting" } | { check: "failed"; reason: ProbeReason | "unknown" };
 export function catalogCheck(model: CatalogModel): CatalogCheck {
@@ -136,6 +153,10 @@ function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: Re
   if (f.retiring === true) rest.retiring = true; else delete rest.retiring;
   // The latest list's name wins (a provider may fix a name); a list that gives none keeps the one held.
   if (f.displayName !== undefined) rest.displayName = f.displayName;
+  // The maker and the lifecycle dates follow the latest list the same way (a date the list stops giving is dropped: it was the provider's to withdraw).
+  if (f.maker !== undefined) rest.maker = f.maker;
+  if (f.legacyAt !== undefined) rest.legacyAt = f.legacyAt; else delete rest.legacyAt;
+  if (f.endOfLifeAt !== undefined) rest.endOfLifeAt = f.endOfLifeAt; else delete rest.endOfLifeAt;
   return rest;
 }
 /**

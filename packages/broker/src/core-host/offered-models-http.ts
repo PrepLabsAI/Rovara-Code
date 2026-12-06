@@ -9,7 +9,7 @@
 // failure says fixed words only (never the gateway's answer, a URL, a token or a cause).
 import { randomUUID } from "node:crypto";
 import type { ReadableStreamDefaultReader } from "node:stream/web";
-import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema, OrgIdSchema, TASK_KEY_PURPOSE, type OfferedAgentModels, TASK_TOKEN_ALGORITHM, TASK_TOKEN_SIGNING_INPUT_MAX_BYTES } from "@agentx/contracts";
+import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema, OrgIdSchema, rememberOfferedRatings, TASK_KEY_PURPOSE, type OfferedAgentModels, TASK_TOKEN_ALGORITHM, TASK_TOKEN_SIGNING_INPUT_MAX_BYTES } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayModelAccess, readGatewayUrl } from "./gateway-model-access.js";
 import type { OfferedModelsReader } from "./gateway-model-selection.js";
@@ -97,6 +97,8 @@ export function offeredModelsReader(input: OfferedModelsHttpInputs): OfferedMode
         if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw failed(); }
         const parsed = OfferedAgentModelsSchema.safeParse(JSON.parse(await boundedText(response, OFFERED_MODELS_BODY_MAX_BYTES)));
         if (!parsed.success) throw failed();
+        // The ratings the gateway sent are what the review gate and the classifier read (contracts rating-book.ts): Code keeps no model table of its own.
+        rememberOfferedRatings(parsed.data.models);
         return parsed.data;
       };
       try { return await Promise.race([read(), deadline]); } catch { throw failed(); }

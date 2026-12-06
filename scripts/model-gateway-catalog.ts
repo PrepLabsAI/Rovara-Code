@@ -3,6 +3,8 @@
 //   npx tsx scripts/model-gateway-catalog.ts hide|unhide <rovara|openai|anthropic|openrouter> <model> --reason "<why>"
 //   npx tsx scripts/model-gateway-catalog.ts discover <rovara|openai|anthropic> --reason "<why>"
 //   npx tsx scripts/model-gateway-catalog.ts probe <rovara|openai|anthropic> <model> --reason "<why>"
+//   npx tsx scripts/model-gateway-catalog.ts rating list
+//   npx tsx scripts/model-gateway-catalog.ts rating remove <rating name> <plan_check|code_review|security_review|build|quick> --reason "<why>"   (an operator can only remove a rating)
 // Environment: GATEWAY_PRICES_TABLE (the gateway stack's prices table) and the operator's own AWS credentials (AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN).
 // It needs a terminal, shows what it will do and asks for the exact phrase before it writes. It never reads a secret and never calls a model provider.
 import { execFile } from "node:child_process";
@@ -11,11 +13,12 @@ import { promisify } from "node:util";
 import { credentialsFromEnvironment } from "../packages/model-gateway/src/aws.js";
 import { Dynamo } from "../packages/model-gateway/src/dynamo.js";
 import { CATALOG_SOURCES, isCatalogSource, isHideSource, type CatalogSnapshot } from "../packages/model-gateway/src/gateway-model-catalog.js";
-import { describeCatalog, runOperatorHide, runOperatorRequest, type OperatorPorts } from "../packages/model-gateway/src/model-catalog-operator.js";
+import { describeCatalog, runOperatorHide, runOperatorRatingRemove, runOperatorRequest, type OperatorPorts } from "../packages/model-gateway/src/model-catalog-operator.js";
 import { DynamoCatalogOperatorStore, DynamoCatalogStore } from "../packages/model-gateway/src/model-catalog-store.js";
+import { OperatorRatingRemover, isRatingJob } from "../packages/model-gateway/src/model-rating-store.js";
 
 const run = promisify(execFile);
-const USAGE = "usage: model-gateway-catalog.ts list | hide|unhide <source> <model> --reason <why> | discover <source> --reason <why> | probe <source> <model> --reason <why>";
+const USAGE = "usage: model-gateway-catalog.ts list | rating list | rating remove <rating name> <job> --reason <why> | hide|unhide <source> <model> --reason <why> | discover <source> --reason <why> | probe <source> <model> --reason <why>";
 
 function reasonOf(args: readonly string[]): string {
   const at = args.indexOf("--reason");
@@ -24,7 +27,7 @@ function reasonOf(args: readonly string[]): string {
   return reason;
 }
 
-type Operator = OperatorPorts & { store: DynamoCatalogOperatorStore };
+type Operator = OperatorPorts & { store: DynamoCatalogOperatorStore; ratings: OperatorRatingRemover };
 
 async function listCatalogs(db: Dynamo, table: string, store: DynamoCatalogOperatorStore): Promise<void> {
   const snapshots: CatalogSnapshot[] = [];
@@ -32,9 +35,17 @@ async function listCatalogs(db: Dynamo, table: string, store: DynamoCatalogOpera
   console.table(describeCatalog(snapshots, await store.overlay()));
 }
 
-/** hide, unhide, discover or probe, through the same library the tests exercise. */
+/** rating remove <rating name> <job> --reason <why>: the only thing an operator can do to a rating. */
+async function removeRating(argv: readonly string[], ports: Operator): Promise<void> {
+  const [, word, model, job] = argv;
+  if (word !== "remove" || model === undefined || !isRatingJob(job)) throw new Error(USAGE);
+  console.log(await runOperatorRatingRemove({ model, job, reason: reasonOf(argv) }, ports) ? "done" : "not changed");
+}
+
+/** hide, unhide, discover, probe or rating remove, through the same library the tests exercise. */
 async function changeCatalog(argv: readonly string[], ports: Operator): Promise<void> {
   const [command, source, model] = argv;
+  if (command === "rating") return removeRating(argv, ports);
   if ((command === "hide" || command === "unhide") && isHideSource(source) && model !== undefined) {
     console.log(await runOperatorHide({ source, name: model, hide: command === "hide", reason: reasonOf(argv) }, ports) ? "done" : "not changed");
     return;
@@ -53,11 +64,13 @@ async function main(argv: readonly string[]): Promise<void> {
   if (table === undefined || region === undefined) throw new Error("set GATEWAY_PRICES_TABLE and AWS_REGION");
   const db = new Dynamo({ region, credentials: credentialsFromEnvironment(process.env) });
   const store = new DynamoCatalogOperatorStore(db, table);
+  const ratings = new OperatorRatingRemover(db, table);
   if (argv[0] === "list") return listCatalogs(db, table, store);
+  if (argv[0] === "rating" && argv[1] === "list") { console.table((await ratings.readAll()).flatMap((item) => Object.entries(item.jobs).map(([job, r]) => ({ model: item.model, job, band: r.band, source: r.source, at: r.at })))); return; }
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     await changeCatalog(argv, {
-      store, interactive: process.stdin.isTTY === true,
+      store, ratings, interactive: process.stdin.isTTY === true,
       // The caller's own identity as STS sees it, from the same credentials the table client uses.
       identity: async () => (await run("aws", ["sts", "get-caller-identity", "--query", "Arn", "--output", "text"], { env: process.env })).stdout.trim(),
       preview: (value) => { console.log(JSON.stringify(value, null, 2)); },

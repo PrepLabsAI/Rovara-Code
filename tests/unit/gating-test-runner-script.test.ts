@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertRovaraPayer, gatewayCaller, parseRovaraCompanies, rovaraTokenFromFile, tokenFromFile } from "../../scripts/gating-test/gateway-caller.js";
-import { main, parseModelsFile, readOptions } from "../../scripts/gating-test/run.js";
+import { main, parseModelsFile, ratingsWriterOf, readOptions } from "../../scripts/gating-test/run.js";
 import { GATING_CAPS_DEFAULT, JsonFileRatingsWriter, JsonLinesAuditWriter, parseCasesFile, type GatingRating, type RunAuditRecord } from "../../packages/worker/src/verification/gating-test/index.js";
 
 const FIXTURES = join(import.meta.dirname, "../../scripts/gating-test/fixtures");
@@ -33,6 +33,19 @@ describe("the options", () => {
     expect(readOptions([...base, "--trigger", "new-model"]).onlyUnmeasured).toBe(true);
     expect(() => readOptions([...base, "--trigger", "daily"])).toThrow(/--trigger/u);
     expect(() => readOptions(["--cases", "c"])).toThrow(/--models is required/u);
+  });
+});
+
+describe("where the ratings go", () => {
+  const base = ["--cases", "c", "--models", "m", "--audit", "a"];
+  it("to the ratings store when a table is named, to the JSON file when a file is, and never both or neither", async () => {
+    expect(readOptions([...base, "--ratings-table", "gw-prices"])).toMatchObject({ ratingsTable: "gw-prices", ratings: undefined });
+    expect(readOptions([...base, "--ratings", "r.json"])).toMatchObject({ ratingsTable: undefined, ratings: "r.json" });
+    expect(() => readOptions(base)).toThrow(/--ratings or --ratings-table is required/u);
+    expect(() => readOptions([...base, "--ratings", "r", "--ratings-table", "t"])).toThrow(/not both/u);
+    expect(() => ratingsWriterOf({ ratings: undefined, ratingsTable: "gw-prices" }, {})).toThrow(/AWS_REGION/u);
+    expect(ratingsWriterOf({ ratings: undefined, ratingsTable: "gw-prices" }, { AWS_REGION: "us-west-2", AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "test-secret-not-real" }).constructor.name).toBe("StoreRatingsWriter");
+    expect(ratingsWriterOf({ ratings: "r.json", ratingsTable: undefined }).constructor.name).toBe("JsonFileRatingsWriter");
   });
 });
 

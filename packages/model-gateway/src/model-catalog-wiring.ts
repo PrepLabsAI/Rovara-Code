@@ -10,6 +10,7 @@ import { CATALOG_SOURCES, isCatalogSource } from "./gateway-model-catalog.js";
 import { runCatalogJob, type CatalogJobConfig, type CatalogJobPorts } from "./model-catalog-job.js";
 import { jsonFetcher } from "./model-catalog-ports.js";
 import { CatalogLive } from "./model-catalog-view.js";
+import { ratingReader } from "./model-rating-store.js";
 import { DynamoCatalogOperatorStore, DynamoCatalogRequests, DynamoCatalogStore, DynamoProbeSpend } from "./model-catalog-store.js";
 import { SnapshotPriceSource } from "./price-index.js";
 import { secretReader, SECRET_ARN } from "./secrets.js";
@@ -107,5 +108,5 @@ export async function runCatalogAfterPrices(settings: CatalogJobSettings, deps: 
 /** The serving gateway's live catalog view over the prices table (reads only). */
 export function buildCatalogLive(db: Dynamo, table: string, now: () => number): CatalogLive {
   const catalog = Object.fromEntries(CATALOG_SOURCES.map((s) => [s, new DynamoCatalogStore(db, table, s)])) as unknown as ConstructorParameters<typeof CatalogLive>[0]["catalog"];
-  return new CatalogLive({ catalog, overlay: new DynamoCatalogOperatorStore(db, table, now) });
+  return new CatalogLive({ catalog, overlay: new DynamoCatalogOperatorStore(db, table, now), ratings: ratingReader(db, table, now) });
 }
