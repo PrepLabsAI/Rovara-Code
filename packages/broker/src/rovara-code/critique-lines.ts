@@ -20,8 +20,15 @@ export function standingBlockingPoints(critique: WorkflowCritique | undefined): 
   return critique.critiques.at(-1)?.points.filter((point) => point.severity === "blocking").length ?? 0;
 }
 
-/** The plain sentence for a plan check whose model is not rated to block (none when it is), the same words every surface uses. Read from the critique's own model; nothing extra is stored. */
-const gateLinesOf = (check: { model: Parameters<typeof reviewGateLine>[1] }): string[] => { const gate = reviewGateFor(check.model, "plan_check"); return gate === undefined ? [] : [reviewGateLine(gate, check.model)]; };
+/**
+ * The plain sentence for a plan check whose model is not rated to block (none when it is), the same words every surface uses. Read from the critique's own model; nothing extra is stored. A gated check is written
+ * with every blocking point turned into a note (`gatedPlanCheck`), so a check that still holds a blocking point was recorded by a build without the gate: it keeps its original meaning and gets no gate line.
+ */
+const gateLinesOf = (check: { model: Parameters<typeof reviewGateLine>[1]; points: ReadonlyArray<{ severity: string }> }): string[] => {
+  if (check.points.some((point) => point.severity === "blocking")) return [];
+  const gate = reviewGateFor(check.model, "plan_check");
+  return gate === undefined ? [] : [reviewGateLine(gate, check.model)];
+};
 
 /**
  * The lines a person reads about the plan check, under the plan: the same-model note, how many problems the second model found (and what they were), and when the check stopped short.

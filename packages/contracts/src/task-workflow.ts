@@ -423,7 +423,7 @@ export function ungatedBlockingFindings(report: WorkflowReviewReport, accepted?:
 }
 
 /** Whether one finding of `report` blocks: it does by `findingBlocks`, unless the report's model is not rated "full" for its job, when nothing in it blocks. */
-export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined }): boolean {
+export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0], report: { role?: string | undefined; provider?: string | undefined; version?: string | undefined; status?: string | undefined; recordedAt?: string | undefined }): boolean {
   return reviewGateOfReport(report) === undefined && findingBlocks(finding, report.role);
 }
 
@@ -431,7 +431,7 @@ export function reviewFindingBlocks(finding: Parameters<typeof findingBlocks>[0]
  * The findings of `report` shown as notes: those the reviewer marked not blocking and `findingBlocks` lets be notes; for a review by a model that is not rated "full" for its job, also every finding that would have
  * blocked. A pre-existing or advisory remark is not a note here, as before.
  */
-export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status">): WorkflowReviewFinding[] {
+export function reviewNoteFindings(report: Pick<WorkflowReviewReport, "role" | "findings" | "provider" | "version" | "status" | "recordedAt">): WorkflowReviewFinding[] {
   const gated = reviewGateOfReport(report) !== undefined;
   return report.findings.filter((finding) => !gated ? finding.blocking === false && !findingBlocks(finding, report.role) : finding.blocking === false || findingBlocks(finding, report.role));
 }

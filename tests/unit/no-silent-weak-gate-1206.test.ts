@@ -3,8 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  GATE_RATINGS_AS_OF, GATE_RATINGS_STATUS, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
-  gatedPlanCheck, reviewGateLine, reviewGateOfReport, reviewNoteFindings, submitWorkflowReview, ungatedBlockingFindings, type WorkflowSnapshot,
+  GATE_APPLIES_FROM, GATE_RATINGS_AS_OF, GATE_RATINGS_STATUS, WorkflowReviewReportSchema, WorkflowSnapshotSchema, blockingFindings, createCandidateManifest, createWorkflowSnapshot, findingBlocks, gateRatingFor, reviewCleared, reviewFindingBlocks, reviewGateFor,
+  gatedPlanCheck, reviewGateLine, reviewGateOfReport, reviewNoteFindings, submitWorkflowReview, ungatedBlockingFindings, workflowSendBackOffered, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { recordReviewed } from "../../packages/broker/src/core/build-step/results.js";
 import { startReview } from "../../packages/broker/src/core/build-step/start.js";
@@ -17,7 +17,9 @@ import type { OperationRecord } from "../../packages/broker/src/core/task-flow/r
 import { createHarness, type Harness } from "../support/task-flow-harness.js";
 import { COMPANY, plain } from "../support/second-review-world.js";
 
-const NOW = "2026-12-06T10:00:00.000Z";
+// After `GATE_APPLIES_FROM`: the gate applies only to reviews recorded from then on.
+const NOW = "2026-12-08T10:00:00.000Z";
+const BEFORE_GATE = "2026-12-05T10:00:00.000Z";
 const taskId = "5a1f2c3b-4a59-4687-8695-a4b3c2d1e0f1";
 const workspaceId = "0f1d2c3b-4a59-4687-8695-a4b3c2d1e0f9";
 const code = createCandidateManifest([{ repositoryId: "demo", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
@@ -47,7 +49,7 @@ describe("the ratings are data read by one function", () => {
     expect(reviewGateFor(OPUS, "security_review")).toBeUndefined();
     expect(reviewGateFor(GLM, "security_review")).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateFor(UNKNOWN, "code_review")).toEqual({ job: "code_review", rating: "unrated" });
-    const report = (over: Record<string, unknown>) => ({ role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS", ...over });
+    const report = (over: Record<string, unknown>) => ({ role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS", recordedAt: NOW, ...over });
     expect(reviewGateOfReport(report({}))).toEqual({ job: "security_review", rating: "notes only" });
     expect(reviewGateOfReport(report({ role: "CRITIC", provider: UNKNOWN.provider, version: UNKNOWN.modelId, status: "PASS" }))).toEqual({ job: "code_review", rating: "unrated" });
     expect(reviewGateOfReport(report({ status: "UNKNOWN" }))).toBeUndefined();
@@ -231,5 +233,50 @@ describe("the task page and the checks view say it", () => {
     const lines = critiqueLines(critique, "Payments");
     expect(lines[0]).toBe("Plan check by Brand New Model 1 (not yet rated for plan check): points shown as notes, not blocking. To make it block, choose a model rated for this job.");
     expect(critiqueLines({ ...critique, critiques: [{ ...critique.critiques[0]!, model: { ...OPUS, company: "anthropic" as const } }] }, "Payments").some((line) => line.includes("not yet rated"))).toBe(false);
+  });
+});
+
+describe("a review recorded before the gate keeps the meaning it had (deploying this build never flips a finished or waiting task)", () => {
+  const old = (role: "CRITIC" | "SECURITY", model: { provider: string; modelId: string }, over: Record<string, unknown> = {}) => report(role, model, { recordedAt: BEFORE_GATE, ...over });
+
+  it("the cut-over is a fixed instant; a review recorded at it or after is gated, one before it, or with no readable time, is not", () => {
+    expect(Date.parse(GATE_APPLIES_FROM)).toBeLessThanOrEqual(Date.parse(NOW));
+    const raw = { role: "SECURITY", provider: GLM.provider, version: GLM.modelId, status: "FINDINGS" };
+    expect(reviewGateOfReport({ ...raw, recordedAt: GATE_APPLIES_FROM })).toEqual({ job: "security_review", rating: "notes only" });
+    expect(reviewGateOfReport({ ...raw, recordedAt: new Date(Date.parse(GATE_APPLIES_FROM) - 1).toISOString() })).toBeUndefined();
+    expect(reviewGateOfReport({ ...raw, recordedAt: BEFORE_GATE })).toBeUndefined();
+    expect(reviewGateOfReport(raw)).toBeUndefined();
+    expect(reviewGateOfReport({ ...raw, recordedAt: "not a time" })).toBeUndefined();
+  });
+
+  it("an older weak review still blocks, is not cleared, lists its finding as a finding, and still offers the send-back", () => {
+    const security = old("SECURITY", GLM);
+    expect(blockingFindings(security)).toHaveLength(1);
+    expect(reviewCleared(security, undefined)).toBe(false);
+    expect(reviewFindingBlocks(FINDING, security)).toBe(true);
+    expect(reviewNoteFindings(security)).toEqual([]);
+    const waiting = { stage: "REVIEW", state: "BLOCKED", candidate: { digest: code.digest }, reviews: [old("CRITIC", OPUS, { status: "PASS", findings: [] }), security] };
+    expect(workflowSendBackOffered(waiting)).toBe(true);
+    expect(workflowSendBackOffered({ ...waiting, reviews: [old("CRITIC", OPUS, { status: "PASS", findings: [] }), report("SECURITY", GLM)] })).toBe(false);
+  });
+
+  it("the checks view of a released task with an older weak review reads as it did: findings, no gate, no notes-only line", () => {
+    const view = checksViewOf({
+      taskId: "t1", plan: undefined, pack: undefined, links: undefined, codeDetails: true, evidenceLinks: true,
+      workflow: { stage: "PULL_REQUEST", state: "READY", decisions: [], artifacts: [], candidate: { schemaVersion: 1, digest: code.digest, repositories: code.repositories }, reviews: [old("CRITIC", OPUS, { status: "PASS", findings: [] }), old("SECURITY", GLM)] } as unknown as WorkflowSnapshot,
+    });
+    const security = view.reviews.find((row) => row.role === "security")!;
+    expect(security.state).toBe("findings");
+    expect(security.findings).toHaveLength(1);
+    expect(security.gate).toBeUndefined();
+    expect(security.notes).toBeUndefined();
+    expect(reviewGateLines({ candidate: { digest: code.digest }, reviews: [old("SECURITY", GLM)] } as unknown as WorkflowSnapshot)).toEqual([]);
+  });
+
+  it("an older plan check by a weak model that still holds a blocking point keeps it and gets no notes-only line", () => {
+    const critique = { status: "done" as const, revisions: 0, critiques: [{ verdict: "revise" as const, points: [{ id: "p1", severity: "blocking" as const, text: "Wrong file" }], model: { ...UNKNOWN, company: "other" as const } }] };
+    const lines = critiqueLines(critique, "Payments");
+    expect(lines.some((line) => line.includes("not yet rated"))).toBe(false);
+    expect(lines).toContain("Problem: Wrong file");
   });
 });

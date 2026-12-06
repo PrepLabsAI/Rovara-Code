@@ -464,7 +464,7 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
       const findings = Array.isArray(review["findings"]) ? (review["findings"] as Array<Record<string, unknown>>) : [];
       flow = recordCatch(flow, {
         step: review["role"] === "SECURITY" ? "security_review" : "code_review", findings: findings.length,
-        mustFix: findings.filter((finding) => reviewFindingBlocks(finding as { origin?: string; advisory?: boolean; blocking?: boolean; severity?: string }, review as { role: string; gate?: unknown })).length,
+        mustFix: findings.filter((finding) => reviewFindingBlocks(finding as { origin?: string; advisory?: boolean; blocking?: boolean; severity?: string }, review as { role?: string; provider?: string; version?: string; status?: string; recordedAt?: string })).length,
       });
     }
     if (flow !== undefined) next = { ...next, flow };
