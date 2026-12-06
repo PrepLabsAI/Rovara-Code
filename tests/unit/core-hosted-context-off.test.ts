@@ -12,6 +12,7 @@ import { acceptStep, readWorkspace, type StepInput } from "../../packages/broker
 import { createFakeWorld } from "../support/core-host-fakes.js";
 import { makeKey, signerOf } from "./policy-hook-fixture.js";
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
+import { seedSavedSetup } from "../support/saved-setup.js";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -54,6 +55,7 @@ async function hostedRoot() {
   });
   await w.store.put({ item: plain({ ...projectRevisionKey(A, PROJECT, 1), definition: project }) });
   await w.store.put({ item: { ...orgProjectCatalogKey(A, PROJECT), latestRevision: 1 } });
+  await seedSavedSetup(w.store, A, project);
   return { w, root };
 }
 

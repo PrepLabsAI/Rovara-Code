@@ -33,6 +33,7 @@ import { CompanySignInStore } from "../../../packages/broker/src/developer/compa
 import { companyOperator } from "../../../packages/broker/src/developer/company-operator.js";
 import { ownerKeyForSubject } from "../../../packages/broker/src/aws/lambda.js";
 import { createCoreProof } from "./core-proof.js";
+import { seedSavedSetup } from "../../support/saved-setup.js";
 
 export { MAYA, OMAR };
 
@@ -80,6 +81,12 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), requestContext: { requestId: randomUUID(), http: { method } } });
     return { status: response.statusCode, body: JSON.parse(response.body) as Json };
   };
+  // A journey on the deployed engine's model gateway (the paid path) starts its tasks on a project with a saved setup, the way a customer's does: a task with none is refused ("Set up the project first").
+  if (options.modelGateway !== undefined) {
+    const flow = harness.runtime.flow.deps;
+    const project = await flow.projects.latest("payments");
+    if (project !== undefined) await seedSavedSetup(flow.store, flow.companyId, project.definition);
+  }
   const maya = as(MAYA);
   // A colleague: a second member of the owner's company, with the project grant but not the task's owner. (The core's fixtures have one person per company; this is the second.)
   const PRIYA: Developer = { developerId: "9".repeat(64), name: "Priya Rao", provider: "slack", sessionId: "s-priya", slackUserId: "U0PRIYA001" };

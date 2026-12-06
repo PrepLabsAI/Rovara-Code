@@ -5,7 +5,7 @@ import {
   CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, readStepEnd, stepEndStoredReasons, type StepEndStep, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, type PlanUnreadableCategory } from "@agentx/contracts";
+import { PLAN_UNREADABLE_SENTENCES, splitTextAtLines, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
@@ -812,6 +812,20 @@ function copyOf(context: WorkflowMessageContext): { text: string; buttons: Butto
   return fixing === undefined ? stageCopyOf(context) : { text: fixing, buttons: [] };
 }
 
+/** A blocked coding step: its reason in words the owner can act on, and the buttons that fit it. */
+function implementBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof exitButtons>): { text: string; buttons: Button[] } {
+  const { workflow } = context;
+  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.fixChangedNothing) return fixChangedNothing(context, exits);
+  return { text: workflow.blockReason === WORKFLOW_BLOCK_REASONS.noCodeChanged ? WORKFLOW_BLOCK_REASONS.noCodeChanged
+    // A spending limit stopped the run: its own words (which limit, and to raise it, then Continue), never "Something went wrong on Rovara's side".
+    : workflowStopOf(workflow) !== undefined ? slackText(workflow.blockReason!)
+    // CANCELDUP: a stop the owner asked for already reads "Coding was stopped before it finished. Choose Retry ..."; saying it twice is noise.
+    : stoppedByOwner(workflow.blockReason) ? plainBlockReason(workflow.blockReason)
+    : `Coding stopped before it finished. ${plainBlockReason(workflow.blockReason)}`,
+    // Rewritten history can't be coded on again: a new task is the way on.
+    buttons: rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE ? [exits.close] : [exits.button("agentx_workflow_retry_implementation", "Retry coding"), exits.close] };
+}
+
 function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: Button[] } | undefined {
   const { workflow } = context;
   const exits = exitButtons(context);
@@ -838,13 +852,7 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
       ? `The saved ${workflowDocumentName(workflow)} couldn't be checked, so I stopped. Close this task and start again.`
       : `I stopped before your approval of the ${workflowDocumentName(workflow)}. ${plainBlockReason(workflow.blockReason)}`, buttons: [exits.close] };
     case "IMPLEMENT/RUNNING": return plain(implementRunning(context));
-    case "IMPLEMENT/BLOCKED": if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.fixChangedNothing) return fixChangedNothing(context, exits);
-      return { text: workflow.blockReason === WORKFLOW_BLOCK_REASONS.noCodeChanged ? WORKFLOW_BLOCK_REASONS.noCodeChanged
-      // CANCELDUP: a stop the owner asked for already reads "Coding was stopped before it finished. Choose Retry ..."; saying it twice is noise.
-      : stoppedByOwner(workflow.blockReason) ? plainBlockReason(workflow.blockReason)
-      : `Coding stopped before it finished. ${plainBlockReason(workflow.blockReason)}`,
-      // Rewritten history can't be coded on again: a new task is the way on.
-      buttons: rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE ? [exits.close] : [exits.button("agentx_workflow_retry_implementation", "Retry coding"), exits.close] };
+    case "IMPLEMENT/BLOCKED": return implementBlocked(context, exits);
     case "VERIFY/RUNNING": return plain(`Running the selected checks${checksRunBefore(workflow) ? " again" : ""} on the current code. No code is being changed.`);
     case "VERIFY/BLOCKED": return withAutoFix(context, verifyBlocked(context, exits));
     case "REVIEW/WAITING": return plain(`${allPassed} Starting the code and security reviews.`);

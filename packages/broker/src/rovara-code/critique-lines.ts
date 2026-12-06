@@ -1,5 +1,6 @@
 // What a person reads about the plan check, under the plan. Kept apart from the critic's model choice so the message wording can use it without the model routing.
-import { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, redactText, type WorkflowCritique } from "@agentx/contracts";
+import { plainPointOf } from "../core/decisions/plain-point.js";
+import { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, type WorkflowCritique } from "@agentx/contracts";
 
 export { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE };
 
@@ -39,12 +40,12 @@ export function critiqueLines(critique: WorkflowCritique | undefined, project: s
   const revised = critique.revisions > 0 && critique.notRevised !== true && !earlierVersion ? " I revised the plan once after its first check." : "";
   if (earlierVersion) {
     lines.push("A second model checked an earlier version of this plan. The plan was revised after that check, and the revised plan was not checked again.");
-    for (const point of latest.points) lines.push(`${point.severity === "blocking" ? "Earlier problem" : "Earlier note"}: ${redactText(point.text).replace(/\s+/gu, " ").trim().slice(0, 500)}`);
+    for (const point of latest.points) lines.push(`${point.severity === "blocking" ? "Earlier problem" : "Earlier note"}: ${plainPointOf(point.text, 500).text}`);
     return lines;
   }
   lines.push(latest.points.length === 0 ? `A second model checked this plan and found nothing to change.${revised}`
     : `A second model checked this plan${blocking === 0 ? "" : ` and found ${blocking === 1 ? "a problem" : `${blocking} problems`} it thinks should be fixed`}.${revised}`);
   if (critique.notRevised === true) lines.push(notRevisedLine(critique.limit));
-  for (const point of latest.points) lines.push(`${point.severity === "blocking" ? "Problem" : "Note"}: ${redactText(point.text).replace(/\s+/gu, " ").trim().slice(0, 500)}`);
+  for (const point of latest.points) lines.push(`${point.severity === "blocking" ? "Problem" : "Note"}: ${plainPointOf(point.text, 500).text}`);
   return lines;
 }

@@ -3,12 +3,12 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // answer is read as a plan document (`answer.ts`); an answer that cannot be read is sent back to the planner once by itself (the same automatic second run a plan the self-check sends back gets),
 // else it blocks planning with the problems kept for Retry planning; a readable plan is stored as canonical JSON in the object-storage point under Cloud's key layout and handed to the flow as
 // the artifact to submit. The cited code is read afterwards (`store.ts`), so a slow code host never holds a plan up.
-import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
+import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, canonicalPlanJson, type PlanDocument, type WorkflowCheckProposal, type PlanDryRunClass, type PlanQualityFinding, type WorkflowArtifact, planRepairSuffix, planUnreadableCategory } from "@agentx/contracts";
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
 import {
-  PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes,
+  PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, droppedCheckSentence, flaggedOwnCheckIds, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes, withoutChecks,
   type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
 } from "../../developer/plan-self-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -41,6 +41,33 @@ export interface PlanAnswerSource {
 
 function applicationPlanWasNegotiated(operation: OperationRecord): boolean {
   return operation.workflowMode === "PLAN" && operation.dispatch.payload["workflowE2EPlanVersion"] === 2;
+}
+
+/** The proposal without the dropped checks (the flow keeps the same proposed checks the stored plan lists). */
+const proposalWithout = (proposal: WorkflowCheckProposal | undefined, ids: readonly string[]): WorkflowCheckProposal | undefined =>
+  proposal === undefined ? undefined : { ...proposal, proposed: proposal.proposed.filter((check) => !ids.includes(check.id)) };
+
+/** What dropping the plan's flagged own checks leaves: the plan, the proposal's ids to remove, the findings of the remaining plan, and one plain note per dropped check. Undefined when no check is flagged. */
+function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean }): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
+  const flagged = flaggedOwnCheckIds(plan, findings);
+  if (flagged.length === 0) return undefined;
+  const { plan: reduced, dropped } = withoutChecks(plan, flagged);
+  // The findings of what is left: the other findings stay; coverage is judged again without the dropped checks (a claim only they proved is now said to be unproved).
+  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
+  const uncovered = remaining.some((finding) => finding.code === "claim-not-covered" || finding.code === "claim-static-only");
+  return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered) })) };
+}
+
+interface PlanState { plan: PlanDocument; canonical: string; proposal: WorkflowCheckProposal | undefined; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[]; tried: Array<{ checkId: string; class: PlanDryRunClass }> }
+
+/** What the plan step goes on with once Rovara's own flagged checks are dropped (the state as it was when none is flagged). */
+function afterDrops(state: PlanState, needs: { docsOnly: boolean }): PlanState {
+  const dropped = dropFlaggedChecks(state.plan, state.findings, needs);
+  if (dropped === undefined) return state;
+  return {
+    plan: dropped.plan, canonical: canonicalPlanJson(dropped.plan), proposal: proposalWithout(state.proposal, dropped.droppedIds), findings: dropped.findings, notes: [...state.notes, ...dropped.notes],
+    tried: state.tried.filter((entry) => !dropped.droppedIds.includes(entry.checkId)),
+  };
 }
 
 /** The answer of a planning run, turned into the outcome the flow acts on. Never throws for an answer that cannot be read: that is an outcome. */
@@ -76,6 +103,9 @@ export async function processPlanAnswer(
   // Plan self-check: fixed-code rules on the parsed plan (the same for Quick and Full). What the planner can fix sends the plan back once, unseen; the rest is kept with the plan as findings. The check
   // is advisory: a failure in it never blocks the plan.
   const selfCheckOn = deps.planSelfCheck !== false;
+  let plan = read.plan;
+  let canonical = read.canonical;
+  let proposal = read.proposal;
   let findings: PlanQualityFinding[] = [];
   let notes: PlanSelfCheckNote[] = [];
   let tried: Array<{ checkId: string; class: PlanDryRunClass }> = [];
@@ -102,25 +132,27 @@ export async function processPlanAnswer(
     // Every Code planner is asked for the plan-quality members (the prompt carries the guidance), so every revisable finding counts.
     const revisable = autoRevisableFindings(findings, true);
     if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable));
+    // The one revision is spent (or there is nothing to revise): a check Rovara wrote and then flagged is Rovara's mistake, never the person's to judge. It is dropped here, before the person is asked, and said so in plain words.
+    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, { docsOnly: isDocsOnlyTier(workflow) }));
   }
 
   const prefix = planDocumentPrefix(task, answer.artifact.id);
-  await putOnce(blobs, `${prefix}.json`, read.canonical, "application/json");
+  await putOnce(blobs, `${prefix}.json`, canonical, "application/json");
   // Beside the document, never inside it: the digest the owner's approval binds does not move. A plan with no record was not checked.
   try {
     const record = PlanSelfCheckRecordSchema.parse({
-      schemaVersion: 1, status: skipped === undefined ? "checked" : "not-checked", ...(skipped === undefined ? {} : { reason: skipped }), artifactId: answer.artifact.id, artifactSha256: sha256Of(read.canonical),
+      schemaVersion: 1, status: skipped === undefined ? "checked" : "not-checked", ...(skipped === undefined ? {} : { reason: skipped }), artifactId: answer.artifact.id, artifactSha256: sha256Of(canonical),
       checkedAt: iso(deps), findings, notes, autoRevisions: used, ...(tried.length === 0 ? {} : { tried }),
     });
     await putOnce(blobs, planSelfCheckKey(prefix), JSON.stringify(record), "application/json");
   } catch (error) {
     log(deps, { event: "plan_self_check.record_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
-  const artifact: WorkflowArtifact = structuredArtifactOf({ artifactId: answer.artifact.id, type: kind, version, canonical: read.canonical, prefix, createdAt: answer.artifact.createdAt });
+  const artifact: WorkflowArtifact = structuredArtifactOf({ artifactId: answer.artifact.id, type: kind, version, canonical, prefix, createdAt: answer.artifact.createdAt });
   // The comments this run was shown (Request changes sends the open ones): how the planner handled each, kept with the version in the commit that stores it.
-  const commentAnswers = await commentAnswersField(deps.store, { taskId: task.taskId, requestId: input.operation.requestId, content: answer.content, plan: read.plan, version });
+  const commentAnswers = await commentAnswersField(deps.store, { taskId: task.taskId, requestId: input.operation.requestId, content: answer.content, plan, version });
   return {
-    kind: "planned", artifact, ...commentAnswers, ...(read.proposal === undefined ? {} : { proposal: read.proposal }), ...(read.noChangeNeeded ? { noChangeNeeded: true } : {}),
-    ...(planCitesCode(read.plan) ? { cites: { plan: read.plan, prefix } } : {}),
+    kind: "planned", artifact, ...commentAnswers, ...(proposal === undefined ? {} : { proposal }), ...(read.noChangeNeeded ? { noChangeNeeded: true } : {}),
+    ...(planCitesCode(plan) ? { cites: { plan, prefix } } : {}),
   };
 }

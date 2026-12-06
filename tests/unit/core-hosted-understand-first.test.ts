@@ -25,6 +25,7 @@ import { workflowDependenciesAllowed } from "../../packages/broker/src/core/work
 import { createFakeWorld } from "../support/core-host-fakes.js";
 import { makeKey, signerOf } from "./policy-hook-fixture.js";
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
+import { seedSavedSetup } from "../support/saved-setup.js";
 
 const adapters = vi.hoisted(() => ({ modules: [] as unknown[] }));
 vi.mock("../../packages/broker/src/core-host/code-modules.js", async (original) => ({ ...await original<object>(), codeAdapterModules: () => adapters.modules }));
@@ -78,6 +79,7 @@ async function world() {
   for (const companyId of [A, B]) {
     await w.store.put({ item: plain({ ...projectRevisionKey(companyId, PROJECT, 1), definition: project }) });
     await w.store.put({ item: { ...orgProjectCatalogKey(companyId, PROJECT), latestRevision: 1 } });
+    await seedSavedSetup(w.store, companyId, project);
   }
   type Root = ReturnType<typeof rootWith>;
   const caller = (person: string) => ({ developerId: person, sessionId: "session", name: "Member" });

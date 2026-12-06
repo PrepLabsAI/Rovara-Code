@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { runFileOp } from "./sandbox-file-ops.js";
-import { lastPlanBlock, replaceLastPlanBlock, type PlanClaim, type PlanDocument } from "@agentx/contracts";
+import { lastPlanBlock, redactText, replaceLastPlanBlock, type PlanClaim, type PlanDocument } from "@agentx/contracts";
 
 /** A cited file is read whole only up to this size; a larger one is only counted, so its anchors are not checked. */
 export const CITED_FILE_MAX_BYTES = 2 * 1024 * 1024;
@@ -101,6 +101,40 @@ function repositoryOf(path: string, repositories: readonly CitationRepository[])
     .find((repository) => path === repository.path || path.startsWith(`${repository.path}/`));
 }
 
+/** The longest anchor the plan format keeps; a line longer than this can never be an anchor. */
+const ANCHOR_MAX = 300;
+
+/** How a line starts, in words (the retry text is flattened to single spaces, so the count has to be said): "4 spaces", "1 tab", "no indentation". */
+function indentWords(line: string): string {
+  const lead = /^[ \t]*/u.exec(line)?.[0] ?? "";
+  if (lead === "") return "no spaces or tabs before it";
+  const tabs = [...lead].filter((char) => char === "\t").length;
+  const spaces = lead.length - tabs;
+  return `${[spaces === 0 ? "" : `${String(spaces)} space${spaces === 1 ? "" : "s"}`, tabs === 0 ? "" : `${String(tabs)} tab${tabs === 1 ? "" : "s"}`].filter((part) => part !== "").join(" and ")} before it`;
+}
+
+/**
+ * G1205 B8: what the retry tells a planner whose anchor is not a line of the file. The beta misses were never invented text: the planner copied the line without its indentation, without its ending (a comma), or only a
+ * sentence out of a longer line. So the retry names the file's own line the anchor came from (found without the indentation, as a part of a line, or as the line that holds it): the planner copies it whole. The matching
+ * itself is unchanged: an anchor must still be one whole line of the file, indentation and all.
+ */
+function nearestLineHint(lines: readonly string[], wanted: string, range: { startLine: number; endLine: number }): string {
+  const key = wanted.trim();
+  if (key.length < 3) return "";
+  const found: number[] = [];
+  for (const [position, line] of lines.entries()) {
+    const text = line.trim();
+    if (text === "") continue;
+    if (text === key || text.includes(key) || (text.length >= 8 && key.includes(text))) found.push(position + 1);
+  }
+  const at = found.find((line) => line >= range.startLine && line <= range.endLine) ?? found[0];
+  if (at === undefined) return "";
+  const line = lines[at - 1]!;
+  const text = redactText(line.trim()).replace(/\s+/gu, " ");
+  if (line.trim().length > ANCHOR_MAX) return ` Line ${String(at)} holds your words but is longer than ${String(ANCHOR_MAX)} characters, so cite a shorter whole line next to it.`;
+  return ` Line ${String(at)} of the file is "${text}" with ${indentWords(line)}: copy the whole line, indentation and ending included.`;
+}
+
 /**
  * Checks every `code` citation of a plan against the files in the workspace before the plan is posted.
  *
@@ -169,7 +203,7 @@ export async function checkCodeCitations(
         startLine = Math.max(1, Math.min(found[0]!, total - length));
         endLine = startLine + length;
       } else {
-        issues.push(`${name}: the anchor line is not in the file; copy one exact line from the lines you cite`);
+        issues.push(`${name}: the anchor line is not in the file; copy one exact line from the lines you cite.${nearestLineHint(file.lines, wanted, { startLine, endLine })}`);
         return item;
       }
     }

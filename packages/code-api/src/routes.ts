@@ -18,6 +18,7 @@ import { SLACK_CHANNEL_PICKER_EXAMPLE, SLACK_PROJECT_CHANNEL_EXAMPLE, SlackChann
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
 import { PROJECT_RULES_EXAMPLE, ProjectRulesSaveRequestSchema, ProjectRulesViewSchema } from "./project-rules.js";
+import { TaskBlockedWireSchema } from "./task-blocked.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentCreateRequestSchema, TaskCommentResolveRequestSchema, TaskCommentWriteReadSchema, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
 import { TaskListRowStatusSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
@@ -158,7 +159,7 @@ export const ROUTES: readonly Route[] = [
   // Lane STOP-SHOW: the task read also names `workflow.stop` and each operation's `stopLimit` (the limit a spending stop stopped the task at, beside the unchanged words); both optional, so a Code without them reads. Code first: an older client ignores them.
   // F2-B: the task read carries `standing` (where the task stands for the person reading it). The answer is read tolerantly: only `standing` is named here, every other member passes through, and a standing that does not read leaves the answer as it is.
   // Code API 1.29: the task read also names `canRetryFeedback` and `canAnswerQuestions`, whether the person reading may retry the PR feedback and answer the task's questions (each from the function its own route judges with; `false` where the action cannot be taken on the task as it is, and for a script token). Optional and read tolerantly: an older Code serves neither, and a client then offers nothing.
-  { id: "tasks.read", method: "GET", path: "/v1/dev/tasks/{taskId}", requires: "tasks:read", response: z.object({ task: TaskStopReadSchema.extend({ standing: TaskStandingWireSchema.optional().catch(undefined), canRetryFeedback: z.boolean().optional().catch(undefined), canAnswerQuestions: z.boolean().optional().catch(undefined) }) }).passthrough() },
+  { id: "tasks.read", method: "GET", path: "/v1/dev/tasks/{taskId}", requires: "tasks:read", response: z.object({ task: TaskStopReadSchema.extend({ standing: TaskStandingWireSchema.optional().catch(undefined), canRetryFeedback: z.boolean().optional().catch(undefined), canAnswerQuestions: z.boolean().optional().catch(undefined), blocked: TaskBlockedWireSchema.optional().catch(undefined) }) }).passthrough() },
   // RD-2.0: the task page's reads. The six that Code already served now name themselves and carry a tolerant response schema (task-existing-reads.ts); the four new ones (spec, checks, changes, timeline) are listed after the proof index below.
   { id: "tasks.events", method: "GET", path: "/v1/dev/tasks/{taskId}/events", requires: "tasks:read", response: TaskEventsReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.events } },
   { id: "tasks.plan", method: "GET", path: "/v1/dev/tasks/{taskId}/plan", requires: "tasks:read", response: TaskPlanReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.plan } },

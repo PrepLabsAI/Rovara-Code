@@ -18,7 +18,7 @@
 //
 // What comes back is reduced to ONE figure: the sum of the receipts' own amounts. A receipt that does not parse, that names another company, task or run, a currency other than USD, or an amount that is not
 // available makes the whole read undefined: a figure is never taken from part of a record (rule 8: unknown top-level fields are ignored; each receipt is read by the shared strict reader).
-import { OrgIdSchema, chargeValue, parseChargeReceiptV1 } from "@agentx/contracts";
+import { OrgIdSchema, canonicalModelName, chargeValue, parseChargeReceiptV1 } from "@agentx/contracts";
 import { readGatewayUrl } from "./gateway-model-access.js";
 import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
 
@@ -36,15 +36,21 @@ export interface RunCharges {
   /** Every receipt is final (none is the gateway's own estimate or awaits its usage). */
   final: boolean;
   calls: number;
+  /** The sum and finality of the receipts of each model (by `usageModelKey` of the receipt's model): the gateway's actual figure per model, for the usage booking. */
+  byModel?: ReadonlyMap<string, { micros: number; final: boolean }>;
   /** When the gateway began indexing calls by run (ms since the epoch); a run created before it is unknown. */
   indexedSinceMs: number;
 }
 export type GatewayRunChargesReader = (companyId: string, taskId: string, operationId: string) => Promise<RunCharges | "not_served" | undefined>;
 
-/** The sum of the receipts' amounts and whether every one is final; undefined when any receipt does not read, names another company, task or run, is not USD or has no amount. */
-function sumReceipts(receipts: readonly unknown[], expected: { companyId: string; taskId: string; operationId: string }): { actualMicros: number; final: boolean } | undefined {
+/** One name for a model across the worker's report and the gateway's receipt (`us.amazon.ergo-1.0` and `amazon.ergo-1.0` read the same; an id both sides spell alike always matches). */
+export const usageModelKey = (modelId: string): string => canonicalModelName({ provider: "amazon-bedrock", modelId });
+
+/** The sum of the receipts' amounts and whether every one is final, in all and per model; undefined when any receipt does not read, names another company, task or run, is not USD or has no amount. */
+function sumReceipts(receipts: readonly unknown[], expected: { companyId: string; taskId: string; operationId: string }): { actualMicros: number; final: boolean; byModel: ReadonlyMap<string, { micros: number; final: boolean }> } | undefined {
   let actualMicros = 0;
   let final = true;
+  const byModel = new Map<string, { micros: number; final: boolean }>();
   for (const raw of receipts) {
     const receipt = parseChargeReceiptV1(raw);
     if (receipt === undefined || receipt.companyId !== expected.companyId || receipt.taskId !== expected.taskId || receipt.operationId !== expected.operationId || receipt.currency !== "USD") return undefined;
@@ -53,8 +59,11 @@ function sumReceipts(receipts: readonly unknown[], expected: { companyId: string
     actualMicros += amount;
     if (!Number.isSafeInteger(actualMicros)) return undefined;
     if (receipt.status !== "final") final = false;
+    const key = usageModelKey(receipt.model.modelId);
+    const kept = byModel.get(key) ?? { micros: 0, final: true };
+    byModel.set(key, { micros: kept.micros + amount, final: kept.final && receipt.status === "final" });
   }
-  return { actualMicros, final };
+  return { actualMicros, final, byModel };
 }
 
 /** The figure of a body, or undefined when any part of it does not read (see the file comment). Pure. */
@@ -97,4 +106,19 @@ export function gatewayRunChargesReaderFromEnvironment(env: NodeJS.ProcessEnv, t
   const url = readGatewayUrl(env);
   if (typeof url !== "string" || tokens === undefined) return undefined;
   return gatewayRunChargesReader({ gatewayUrl: url, signing: tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
+}
+
+/**
+ * The gateway's actual figures for one run, by model (`usageModelKey`): what the usage booking prefers to its own price table. Only a record the gateway calls complete, that the run's own start is inside
+ * its index (`indexedSince`), and in which every receipt of the model is final; a model with any estimate in it has no figure (the booking then prices as before). Anything unread: undefined.
+ */
+export type GatewayRunActuals = (run: { id: string; companyId: string; taskId: string; createdAt?: string | undefined }) => Promise<ReadonlyMap<string, number> | undefined>;
+export function gatewayRunActualsFrom(reader: GatewayRunChargesReader): GatewayRunActuals {
+  return async (run) => {
+    const answer = await reader(run.companyId, run.taskId, run.id).catch(() => undefined);
+    if (answer === undefined || answer === "not_served" || !answer.complete || answer.byModel === undefined) return undefined;
+    const created = run.createdAt === undefined ? Number.NaN : Date.parse(run.createdAt);
+    if (!Number.isFinite(created) || created < answer.indexedSinceMs) return undefined;
+    return new Map([...answer.byModel].flatMap(([key, figure]) => (figure.final ? [[key, figure.micros] as const] : [])));
+  };
 }

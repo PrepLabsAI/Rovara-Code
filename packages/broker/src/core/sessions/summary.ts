@@ -12,6 +12,7 @@ import {
   type AgentSessionRecord, type DocumentStore, type OrgId, type SessionEvent, type SessionId, type SessionStatus, type SessionSummary, type TaskStatus, type TransactItem,
 } from "@agentx/contracts";
 import { AgentSessionRecordSchema } from "@agentx/contracts";
+import { blockedOnSpend } from "../task-view/state.js";
 import { defaultTaskDisplay } from "./display.js";
 import type { SessionCostSource, SessionTaskFacts, TaskFactsSource } from "./facts.js";
 import { SessionStore, jsonOf, sessionEventItem } from "./store.js";
@@ -57,6 +58,14 @@ export function sessionSummaryDigest(summary: Omit<SessionSummary, "digest" | "c
 
 const SECONDS_PER_DAY = 86_400;
 const cleanUsd = (value: number) => Math.round(value * 1e6) / 1e6;
+/** The step line of a task Rovara answered without changing code. */
+export const ANSWERED_STEP = "Answered: no code change was needed";
+
+/** A question Rovara answered (outcome ANSWERED) ended `succeeded` for older readers, but says so with its own member and step: "Answered", never "Finished" with every step "not started". */
+function answeredParts(facts: SessionTaskFacts, step: string | undefined): { step: string | undefined; answered?: true } {
+  return facts.workflow?.stage === "CLOSED" && facts.workflow.outcome === "ANSWERED" ? { step: ANSWERED_STEP, answered: true } : { step };
+}
+
 const seconds = (at: string) => Math.floor(Date.parse(at) / 1000);
 
 /** One line, no control or format characters, cut to the summary's step limit. */
@@ -86,6 +95,7 @@ interface Parts {
   peek?: string | undefined;
   lastRunFailed?: true | undefined;
   workflowBlocked?: true | undefined;
+  answered?: true | undefined;
   costUsd: number;
   runLimitUsd?: number | undefined;
   stopAtUsd?: number | undefined;
@@ -102,6 +112,7 @@ function assemble(parts: Parts, nowMs: number): SessionSummary {
     ...(parts.peek === undefined ? {} : { peek: parts.peek }),
     ...(parts.lastRunFailed === undefined ? {} : { lastRunFailed: parts.lastRunFailed }),
     ...(parts.workflowBlocked === undefined ? {} : { workflowBlocked: parts.workflowBlocked }),
+    ...(parts.answered === undefined ? {} : { answered: parts.answered }),
     costUsd: cleanUsd(parts.costUsd),
     ...(parts.runLimitUsd === undefined ? {} : { runLimitUsd: parts.runLimitUsd }),
     ...(parts.stopAtUsd === undefined ? {} : { stopAtUsd: parts.stopAtUsd }),
@@ -142,6 +153,15 @@ function workflowOpenStatus(workflow: NonNullable<SessionTaskFacts["workflow"]>,
   return { status: facts.runStatus === "STARTING" ? "starting" : "running", ...parts };
 }
 
+/**
+ * The open workflow's session status as the task page says it (G1205 gap 15: the header and the body say one thing). A step blocked on spend is the standing's Stopped pill (nobody's retry lifts it), so the session reads paused,
+ * never "needs a person" while the task page says Stopped.
+ */
+function workflowStatusNow(workflow: NonNullable<SessionTaskFacts["workflow"]>, facts: SessionTaskFacts): ReturnType<typeof workflowOpenStatus> {
+  const open = workflowOpenStatus(workflow, facts);
+  return workflow.state === "BLOCKED" && blockedOnSpend({ state: "BLOCKED", blockReason: workflow.blockReason }) ? { ...open, status: "paused" } : open;
+}
+
 /** What the last run says of a task with no workflow: its session status, whether it failed, and the step line a failure adds. */
 function plainTaskStatus(facts: SessionTaskFacts): { status: SessionStatus; lastRunFailed?: true; step?: string } {
   switch (facts.runStatus) {
@@ -162,7 +182,7 @@ export function computeTaskState(facts: SessionTaskFacts, costUsd: number, previ
 
   const ended = endedOf(facts, at);
   if (ended !== undefined) {
-    return { ended, summary: assemble({ status: ended.status, step, display: facts.display ?? defaultTaskDisplay(facts, ended.status, { ended: true }), ...costs }, nowMs) };
+    return { ended, summary: assemble({ status: ended.status, ...answeredParts(facts, step), display: facts.display ?? defaultTaskDisplay(facts, ended.status, { ended: true }), ...costs }, nowMs) };
   }
 
   // Open: the workflow stage decides first, then the last run.
@@ -175,7 +195,7 @@ export function computeTaskState(facts: SessionTaskFacts, costUsd: number, previ
     status = facts.budgetPaused === true ? "paused" : "stopped";
     if (workflow?.state === "BLOCKED") workflowBlocked = true;
   } else if (workflow !== undefined) {
-    const open = workflowOpenStatus(workflow, facts);
+    const open = workflowStatusNow(workflow, facts);
     status = open.status;
     workflowBlocked = open.workflowBlocked;
     openStep = open.step ?? openStep;

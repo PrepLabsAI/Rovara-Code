@@ -172,6 +172,11 @@ export interface ProposedChecksWithProvesInput extends ProposedChecksInput {
  * required and optional (`optionalCount`) checks. With `allowProves`, each check also names the claims it proves
  * (`proves`: claim IDs, or `nc<N>` for the N-th Not changing entry); the result then maps every proposed ID to those claim IDs, merged when a duplicate proposal was dropped.
  */
+/** What a planned check that is the project's own required check proved is kept under the required check's id. */
+function creditRequired(credited: Map<string, string[]>, requiredId: string, proves: readonly string[]): void {
+  if (proves.length > 0) credited.set(requiredId, [...new Set([...(credited.get(requiredId) ?? []), ...proves])]);
+}
+
 export function extractProposedChecks(json: unknown, input: ProposedChecksWithProvesInput): WorkflowCheckProposal & { proves: Record<string, string[]>; expectOnBase?: Record<string, WorkflowCheckExpectOnBase> };
 export function extractProposedChecks(json: unknown, input: ProposedChecksInput): WorkflowCheckProposal;
 export function extractProposedChecks(json: unknown, input: ProposedChecksInput | ProposedChecksWithProvesInput): WorkflowCheckProposal & { proves?: Record<string, string[]>; expectOnBase?: Record<string, WorkflowCheckExpectOnBase> } {
@@ -191,8 +196,14 @@ export function extractProposedChecks(json: unknown, input: ProposedChecksInput 
       command: { ...run, timeoutSeconds: check.timeoutSeconds ?? WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS } };
   });
   const kept: typeof entries = [];
+  // A proposed check that is the project's own required check is not proposed twice, but what the planner said it proves is kept under the required check's id: that check runs on every task, and a passing run counts toward those claims.
+  const requiredProves = new Map<string, string[]>();
   for (const entry of entries) {
-    if (input.required.some((required) => sameCommand(required.command, entry.command))) continue;
+    const duplicate = input.required.find((required) => sameCommand(required.command, entry.command));
+    if (duplicate !== undefined) {
+      creditRequired(requiredProves, duplicate.id, entry.proves);
+      continue;
+    }
     const earlier = kept.find((other) => sameCommand(other.command, entry.command));
     if (earlier === undefined) kept.push(entry);
     else {
@@ -208,7 +219,7 @@ export function extractProposedChecks(json: unknown, input: ProposedChecksInput 
   if (!withProves) return result.data;
   // The key is left out when the planner predicted nothing, so a plan without predictions stays byte-for-byte what it was.
   const expectOnBase = Object.fromEntries(kept.flatMap((check, index) => (check.expectOnBase === undefined ? [] : [[`proposed-${index + 1}`, check.expectOnBase] as const])));
-  return { ...result.data, proves: Object.fromEntries(kept.map((check, index) => [`proposed-${index + 1}`, check.proves])), ...(Object.keys(expectOnBase).length === 0 ? {} : { expectOnBase }) };
+  return { ...result.data, proves: { ...Object.fromEntries(kept.map((check, index) => [`proposed-${index + 1}`, check.proves])), ...Object.fromEntries(requiredProves) }, ...(Object.keys(expectOnBase).length === 0 ? {} : { expectOnBase }) };
 }
 
 /** The checks a coding plan proposes in its last `agentx-checks` block; no block proposes nothing, an unclosed or malformed one is unreadable. */

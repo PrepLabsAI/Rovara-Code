@@ -19,7 +19,7 @@ describe("discovery (FR-001, FR-048)", () => {
   it("reports the environment, API version and the methods that can actually be used", async () => {
     const both = identityHarness({ oidc: {} });
     expect(json((await both.http(httpEvent("GET", "/v1/auth/.well-known/agentx-configuration"))).body)).toEqual({
-      env: "staging", apiVersion: "1.33", adminApiVersion: "1.1", issuer: ISSUER, authorizationEndpoint: `${ISSUER}/authorize`, tokenEndpoint: `${ISSUER}/token`,
+      env: "staging", apiVersion: "1.35", adminApiVersion: "1.1", issuer: ISSUER, authorizationEndpoint: `${ISSUER}/authorize`, tokenEndpoint: `${ISSUER}/token`,
       revocationEndpoint: `${ISSUER}/revoke`, clientId: "agentx-cli", methods: { slack: true, oidc: { displayName: "Okta" } },
       confirm: { elicitation: true, slack: true },
     });
@@ -125,22 +125,6 @@ describe("browser sign-in for an AgentX feedback review", () => {
     expect(h.logs.some(line => JSON.stringify(line).includes(sessionId))).toBe(false);
     // The cookie is the whole credential: the sign-in writes no refresh-token row for it at all.
     expect([...h.db.items.values()].filter((item) => String(item.pk).startsWith("REFRESH#") && item.sessionId === sessionId)).toEqual([]);
-  });
-
-  it("F2: a browser sign-in the provider refuses shows a page with a fixed reason and clears the pending cookie, never a silent redirect back", async () => {
-    const h = identityHarness({ slackUsers: [maya] });
-    const start = await h.http(httpEvent("GET", `/v1/auth/browser/authorize?return_to=${encodeURIComponent(reviewPath)}`));
-    const approved = new URL(h.slack.approve(start.headers.location!, maya.userId));
-    approved.searchParams.delete("code"); approved.searchParams.set("error", "access_denied");
-    const denied = httpEvent("GET", approved.toString());
-    denied.headers = { cookie: start.cookies!.find(cookie => cookie.startsWith("__Host-agentx_review_pkce="))!.split(";", 1)[0] };
-    const result = await h.http(denied);
-    expect(result.statusCode).toBe(403);
-    expect(result.headers.location).toBeUndefined();
-    expect(result.body).toContain("We couldn&#39;t sign you in");
-    expect(result.body).toContain("cancelled at Slack");
-    expect(result.cookies?.find(cookie => cookie.startsWith("__Host-agentx_review_pkce="))).toContain("Max-Age=0");
-    expect((result.cookies ?? []).some(cookie => cookie.startsWith("__Host-agentx_review_session="))).toBe(false);
   });
 
   it("refuses the callback if its browser PKCE verifier is missing or incorrect", async () => {

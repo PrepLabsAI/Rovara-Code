@@ -173,6 +173,8 @@ export const PLAN_CARD_POINTS_MAX = 6;
  */
 export const PlanCheckPointSchema = z.object({
   text: line(300),
+  /** The technical sentence behind a point worded plainly (a command's syntax, a quoting rule): for a Details field a person opens on purpose, never the headline. Absent when the point was plain to begin with. */
+  details: line(500).optional(),
   severity: z.enum(["blocking", "note"]),
   claimId: z.string().regex(/^[1-9][0-9]{0,2}(\.[1-9][0-9]{0,2}){0,2}$/u).optional(),
   claim: line(150).optional(),

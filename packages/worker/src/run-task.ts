@@ -2169,7 +2169,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
       if (!first.read.ok) {
         problems.push(`Your answer could not be read as a Rovara plan. Fix these problems and return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block.\n\n${quoted}${planRepairSuffix(first.read.errors)}`);
       } else if (first.issues.length > 0) {
-        problems.push(`Your answer cites code that does not match the files in the workspace. Fix these problems and return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block.\n\n${quoted}`);
+        problems.push(`Your answer cites code that does not match the files in the workspace. Fix these problems and return the complete answer again, ending with the ${PLAN_DOCUMENT_INFO_STRING} block.\n\n${quoted}\n\n${CITATION_REPAIR_HINT}`);
       }
       if (tooLong) {
         problems.push(`Your answer is too long (${bytes} bytes; the limit is ${WORKFLOW_PLAN_MAX_BYTES.toLocaleString("en-US")}). Keep the most important claims and decisions, shorten or drop the rest, and return the complete answer again ending with the ${PLAN_DOCUMENT_INFO_STRING} block.`);
@@ -2481,6 +2481,8 @@ const FILE_CHANGE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 const MAX_REPORTED_PATH = 200;
 /** At most this many citation problems are quoted back to the planner in its one format retry. */
 const PLAN_CITATION_ISSUES_MAX = 20;
+/** G1205 B8: what a planner is told about a citation that did not match: open the file again and copy the line as the file holds it (the beta misses were a dropped indentation or ending, and one sentence out of a longer line; the problem list also names the file's own line). */
+const CITATION_REPAIR_HINT = "Open each cited file again and copy the first cited line exactly as the file holds it: the whole line (never one sentence or part of a longer line), its indentation and ending included, and with no line number or other mark your file reader printed in front of it.";
 
 /**
  * Counts the agent's edit and write calls, and keeps the file and a fixed-wording reason for the

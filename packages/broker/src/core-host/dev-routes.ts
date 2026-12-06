@@ -84,6 +84,7 @@ import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js"
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
 import { requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
 import type { CoreHostApp } from "./app.js";
@@ -832,7 +833,9 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
     timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer)),
     timed(timer, "e2e", () => applicationReadProjection(target.runtime, record, ctx.caller.principal.personId)),
   ]);
-  return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...e2e } });
+  // Blocked says why and what to do next (the failed check and the end of its output, or a missing project secret); nothing for a task that is not blocked.
+  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record).catch(() => undefined);
+  return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...e2e } });
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
