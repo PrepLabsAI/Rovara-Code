@@ -39,13 +39,15 @@ it("exports company candidates, applied and shared sole-owner confirmation bodie
 });
 it("exports browser-safe mapping/edit groups without widening the recipe thinking scale",()=>{
  expect(contracts.STAGE_OPERATION_MAPPING.REVIEW.stages).toEqual(["code_review","security_review"]);
- expect(contracts.STAGE_EDIT_RULES.code_review.editGroup).toBe("review");
- expect(contracts.STAGE_EDIT_RULES.security_review.editGroup).toBe("review");
+ expect(contracts.STAGE_EDIT_RULES.code_review.editGroup).toBe("code_review");
+ expect(contracts.STAGE_EDIT_RULES.security_review.editGroup).toBe("security_review");
  expect(contracts.STAGE_MODEL_THINKING_LEVELS).toEqual(["off","minimal","low","medium","high"]);
 });
 
 it("keeps every edit group aligned and exports the policy reference pairs",()=>{
  expect(contracts.STAGE_EDIT_GROUPS).toContainEqual(["understand","plan"]);
+ expect(contracts.STAGE_EDIT_GROUPS).toContainEqual(["security_review"]);
+ expect(contracts.STAGE_EDIT_GROUPS).toContainEqual(["code_review"]);
  for(const group of contracts.STAGE_EDIT_GROUPS) expect(new Set(group.map(stage=>contracts.STAGE_EDIT_RULES[stage].editGroup)).size).toBe(1);
  expect(contracts.STAGE_REFERENCE).toEqual({plan_check:"plan",code_review:"build",security_review:"build"});
 });

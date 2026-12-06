@@ -160,7 +160,7 @@ describe("rovara company models", () => {
     expect(text).toContain("(setting revision 3)");
     expect(text).toContain("  plan             claude-sonnet-5-5 (not set, your company's model; no price)");
     expect(text).toContain("  code review      claude-opus-5-5 (set for this step, chosen for this step, thinking high; $15.00 in, $75.00 out per million tokens)");
-    expect(text).toContain("Understand and plan share one setting, and so do code review and security review.");
+    expect(text).toContain("Understand and plan share one setting. Code review and security review are each their own.");
     expect(text).toContain("Checking steps nobody set use the strongest model of a different AI company");
     expect(text).toContain("  claude-sonnet-5-5 ($3.00 in, $15.00 out per million tokens)");
     expect(text).toContain("  zai.glm-5 (refused lately)");
@@ -178,16 +178,16 @@ describe("rovara company models set", () => {
     expect(h.text()).toBe("The build step now runs on claude-opus-5-5.\n  Less safe than before: Moves the company build default to a weaker model\n");
   });
 
-  it("says when a step shares its setting, and sends thinking and the backup model", async () => {
+  it("sends thinking and the backup model, and a security review pin changes only the security review", async () => {
     const h = await cli(post, [true]);
     expect(await h.run(["company", "models", "set", "security-review", "claude-sonnet-5-5", "--thinking", "High", "--fallback", "zai.glm-5"]), h.errors()).toBe(0);
-    expect(h.errors()).toContain("This sets the security review and code review steps to claude-sonnet-5-5 (thinking high, backup zai.glm-5)");
-    expect(h.errors()).toContain("security review and code review share one setting, so both change.");
+    expect(h.errors()).toContain("This sets the security review step to claude-sonnet-5-5 (thinking high, backup zai.glm-5)");
+    expect(h.errors()).not.toContain("share one setting");
     expect(h.changes()[0]!.body).toEqual({
       action: "set", stage: "security_review", expectedRevision: 3,
       choice: { model: SONNET, thinkingLevel: "high", fallbackModel: { provider: "amazon-bedrock", modelId: "zai.glm-5" } },
     });
-    expect(h.text()).toMatch(/^The security review and code review steps now run on claude-sonnet-5-5\./u);
+    expect(h.text()).toMatch(/^The security review step now runs on claude-sonnet-5-5\./u);
   });
 
   it("refuses an unknown step or thinking level before any call, and a model that isn't offered before any change", async () => {
@@ -229,8 +229,8 @@ describe("rovara company models clear", () => {
       return undefined;
     }, [true]);
     expect(await h.run(["company", "models", "clear", "code_review"]), h.errors()).toBe(0);
-    expect(h.errors()).toContain("This clears the model set for the code review and security review steps (code review runs on claude-opus-5-5 now), so they follow your company's model again.");
+    expect(h.errors()).toContain("This clears the model set for the code review step (code review runs on claude-opus-5-5 now), so it follows your company's model again.");
     expect(h.changes()).toEqual([{ method: "POST", path: "/v1/app/agent-models", body: { action: "clear", stage: "code_review", expectedRevision: 3 } }]);
-    expect(h.text()).toBe("Cleared the code review and security review steps; code review now runs on claude-sonnet-5-5.\n");
+    expect(h.text()).toBe("Cleared the code review step; code review now runs on claude-sonnet-5-5.\n");
   });
 });

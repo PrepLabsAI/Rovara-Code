@@ -2,6 +2,7 @@
 import { EMPTY_RECIPE, ResolvedRecipeSchema, canonicalModelName, modelCompany, type ModelIdentifier, type ResolvedRecipe, type ResolvedStep, type StageId, type CompanyStageModelOverrideSchema } from "@agentx/contracts";
 import type { z } from "zod";
 import { criticCapabilityTier } from "../second-review/model-ranking.js";
+import { ratingRank, type CheckingJob, type ModelRatingsReader } from "./ratings.js";
 type CompanyOverrides = Partial<Record<StageId, z.infer<typeof CompanyStageModelOverrideSchema>>>;
 /** The two company rules about models the classifier reads (the hosted product's guardrails carry more; Code has none, so the rule is stated here by its shape). */
 type GuardrailModels = { forbiddenModels: readonly ModelIdentifier[]; requireCrossCompanyReview: boolean };
@@ -52,11 +53,22 @@ function independent(recipe: ResolvedRecipe, step: ResolvedStep): boolean {
   return theirs.length > 0 && theirs.every((model) => !sameModel(own, model));
 }
 
-/** The weakest tier among the models a step names (higher is weaker), or undefined when it names none. */
-const weakestTier = (step: ResolvedStep): number | undefined => {
-  const tiers = modelsOf(step).map(criticCapabilityTier);
-  return tiers.length === 0 ? undefined : Math.max(...tiers);
-};
+/**
+ * Whether `next` is a weaker checker than `prior` for `job`. Where the ratings data rates BOTH for the job, the rating decides (full, then notes only, then unrated); a model the data does not hold falls back to the older
+ * comparison by a model's name pattern (`criticCapabilityTier`), which stands until the ratings table is read everywhere. The two scales are never mixed in one comparison.
+ */
+export function weakerChecker(next: ModelIdentifier, prior: ModelIdentifier, job: CheckingJob, ratings: ModelRatingsReader | undefined): boolean {
+  const now = ratings?.ratingFor(next, job), was = ratings?.ratingFor(prior, job);
+  if (now !== undefined && was !== undefined) return ratingRank(now) > ratingRank(was);
+  return criticCapabilityTier(next) > criticCapabilityTier(prior);
+}
+
+/** The checking job a recipe step stands for. */
+const jobOfStep = (step: ResolvedStep): CheckingJob => (step.kind === "plan_critic" ? "plan_check" : ((step as { reviewers?: readonly string[] }).reviewers ?? []).includes("security") ? "security_review" : "code_review");
+
+/** The weakest model a step names for its job, or undefined when it names none; `a` is weaker than `b` by `weakerChecker` of their weakest models. */
+const weakestModel = (step: ResolvedStep, job: CheckingJob, ratings: ModelRatingsReader | undefined): ModelIdentifier | undefined =>
+  modelsOf(step).reduce<ModelIdentifier | undefined>((weakest, model) => (weakest === undefined || weakerChecker(model, weakest, job, ratings) ? model : weakest), undefined);
 
 /** A company key: the recognised company's name, or the route's provider for one Rovara does not recognise (two different unknown providers are never treated as the same). */
 const companyKey = (model: ModelIdentifier): string => {
@@ -66,10 +78,10 @@ const companyKey = (model: ModelIdentifier): string => {
 const companyWords = (key: string): string => (key.startsWith("other:") ? "one Rovara does not recognise" : key);
 
 
-export function classifyStageChoiceChange(input: StageChoiceChange): string[] {
+export function classifyStageChoiceChange(input: StageChoiceChange, ratings?: ModelRatingsReader): string[] {
  if(input.kind==="selection") {
   const recipe=(models:Partial<Record<StageId,ModelIdentifier>>)=>ResolvedRecipeSchema.parse({...EMPTY_RECIPE,steps:Object.entries(models).flatMap(([stage,model])=>model===undefined?[]:[{id:stage,name:stage,...(stage==="code_review"||stage==="security_review"?{reviewers:[stage==="code_review"?"code":"security"]}:{}),kind:stage==="plan_check"?"plan_critic":stage==="code_review"||stage==="security_review"?"review":stage==="understand"?"plan":stage,settings:{instructions:[],model}}])});
-  return classifyStageChoiceChange({kind:"process",before:recipe(input.before),after:recipe(input.after),firstPublish:false});
+  return classifyStageChoiceChange({kind:"process",before:recipe(input.before),after:recipe(input.after),firstPublish:false}, ratings);
  }
  const found: string[] = [];
  if(input.kind === "guardrails") {
@@ -84,7 +96,7 @@ export function classifyStageChoiceChange(input: StageChoiceChange): string[] {
    if(before?.locked === true && after?.locked !== true) found.push(`Removes the company model lock for ${stage}`);
    const prior=before?.model, next=after?.model;
    if(before?.locked === true && after?.locked === true && JSON.stringify(before)!==JSON.stringify(after)) found.push(`Changes the company model lock for ${stage}`);
-   if(next!==undefined && prior!==undefined && (stage === "plan_check" || stage === "code_review" || stage === "security_review") && criticCapabilityTier(next)>criticCapabilityTier(prior)) found.push(`Moves the company ${stage} default to a weaker model`);
+   if(next!==undefined && prior!==undefined && (stage === "plan_check" || stage === "code_review" || stage === "security_review") && weakerChecker(next,prior,stage,ratings)) found.push(`Moves the company ${stage} default to a weaker model`);
    if(next!==undefined && prior!==undefined && (next.provider!==prior.provider || companyKey(next)!==companyKey(prior))) found.push(`Uses a new AI provider for the company ${stage} default`);
    if(before?.differentFrom!==undefined && JSON.stringify(before.differentFrom)!==JSON.stringify(after?.differentFrom)) found.push(`Changes the company different-model rule for ${stage}`);
    if(stage === "plan_check" || stage === "code_review" || stage === "security_review") {
@@ -104,9 +116,10 @@ export function classifyStageChoiceChange(input: StageChoiceChange): string[] {
       const named = namedDifference(was);
       if (named !== undefined && namedDifference(step) !== named) found.push(`Stops the ${labelOf(step)} "${step.name}" needing a different AI company from the step it checks`);
     }
-    const tierBefore = weakestTier(was);
-    const tierAfter = weakestTier(step);
-    if (tierBefore !== undefined && tierAfter !== undefined && tierAfter > tierBefore) found.push(`Moves the ${labelOf(step)} "${step.name}" to a weaker model`);
+    const job = jobOfStep(step);
+    const weakestBefore = weakestModel(was, job, ratings);
+    const weakestAfter = weakestModel(step, job, ratings);
+    if (weakestBefore !== undefined && weakestAfter !== undefined && weakerChecker(weakestAfter, weakestBefore, job, ratings)) found.push(`Moves the ${labelOf(step)} "${step.name}" to a weaker model`);
   }
   const used = new Set(before.steps.flatMap((step) => modelsOf(step).map(companyKey)));
   const usedProviders = new Set(before.steps.flatMap((step) => modelsOf(step).map((model) => model.provider)));

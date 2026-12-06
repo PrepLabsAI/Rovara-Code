@@ -230,7 +230,7 @@ export type TaskActionWrites = "none" | "maybe" | "done";
 /**
  * M1 ERRORS: the stable reasons beside a code that tell apart two causes of one code, beyond the task actions' (those stay in TASK_ACTION_REFUSAL_REASONS, a subset of ErrorReason). A client picks its
  * words by `code` + `reason` and never reads the sentence. Append-only: no reason changes meaning.
- * Company people: `own_membership` (a person may not change or remove themselves here), `owner_only` (only an owner may change or remove an owner), `not_admin` (the caller is not an owner or admin of
+ * Company people: `own_membership` (a person may not change or remove themselves here), `owner_only` (only an owner may change or remove an owner, or accept an unrated model as a blocker), `not_admin` (the caller is not an owner or admin of
  * the company: for a route that hides itself it is a plain 404, for a visible one a 403), `handover_in_progress` (the removal's own remover is still finishing it), `no_pending_handover` (nothing waits to be
  * finished), `too_much_work` (the person has more work than one preview or hand-over can take).
  * Sessions: `no_such_session` (the session does not exist or is not the caller's to see). Task actions: `security_accept_on_page` (accepting a security finding is the Rovara web page's own act).

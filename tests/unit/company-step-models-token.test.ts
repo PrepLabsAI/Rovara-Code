@@ -3,13 +3,13 @@
 // -> the gateway task token's `mdl` (model-gateway/describer.ts). And the fallbacks: a step the company did not set runs on the company's own engine model
 // (DEC 254n (1), core-host/company-engine-model.ts), else on the install's default; the dispatcher's stored copy follows the same order. Two companies never see each other's choice.
 import { expect, it } from "vitest";
-import { agentModelIdentity, type OrgId, type Principal } from "@agentx/contracts";
+import { agentModelIdentity, legacyEngineModelKey, type OrgId, type Principal } from "@agentx/contracts";
 import { createTaskTokenDescriber } from "../../packages/broker/src/core/model-gateway/describer.js";
 import { chooseStepModel } from "../../packages/broker/src/core/task-flow/step-model.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { TaskTokenOperation } from "../../packages/broker/src/core/model-gateway/token.js";
 import { createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
-import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, companyEngineModelRoute } from "../../packages/broker/src/core-host/company-engine-model.js";
+import { companyEngineModelRoute } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
@@ -71,7 +71,7 @@ async function tokenModels(w: World, workflowMode: string, programStepId: string
   return (await w.describer.describe(w.scope))?.models;
 }
 
-const setCompanyModel = (h: Harness, company: OrgId, model: string) => h.store.put({ item: { ...companyEngineModelKey(company), entityType: COMPANY_ENGINE_MODEL_ENTITY, orgId: company, version: 1, model, updatedAt: new Date(h.clock.now).toISOString(), updatedBy: "b".repeat(64) } });
+const setCompanyModel = (h: Harness, company: OrgId, model: string) => h.store.put({ item: { ...legacyEngineModelKey(company), entityType: "COMPANY_ENGINE_MODEL", orgId: company, version: 1, model, updatedAt: new Date(h.clock.now).toISOString(), updatedBy: "b".repeat(64) } });
 
 it("each step's gateway token names exactly the model the company chose for that step", async () => {
   const w = await world();
