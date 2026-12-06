@@ -99,6 +99,7 @@ export * from "./live-diagnosis.js";
 export * from "./redaction.js";
 export * from "./secret-paths.js";
 export * from "./review-output.js";
+export * from "./security-review-tier.js";
 export * from "./release.js";
 export * from "./session.js";
 export * from "./ssm-parameters.js";

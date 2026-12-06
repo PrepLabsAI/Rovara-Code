@@ -253,6 +253,28 @@ describe("ec2-ebs delivery", () => {
       log.mockRestore();
     });
 
+    it("gives the security reviewer its tier only on a worker that lists it: an older worker gets the rest of the context, or none when the tier was all of it", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const workflowBase = [{ repositoryId: "demo", baseCommitSha: "e".repeat(40) }];
+      const securityTier = { level: "light", reason: "docs-only change" };
+      const base = ["task.workflowMode", "task.workflowReview", "task.workflowBase", "task.workflowReviewContext.v1"];
+      const withRequest = taskRecord({ workflowMode: "REVIEW", workflowBase, workflowReviewContext: { request: "Fix a typo", securityTier } });
+      const capable = delivery({ workerFeatures: async () => [...base, "task.workflowSecurityTier.v1"] });
+      expect(await capable.deliver(withRequest, withRequest.invocation)).toBe("DELIVERED");
+      expect(postedPayload(capable.post).workflowReviewContext).toEqual({ request: "Fix a typo", securityTier });
+      const older = delivery({ workerFeatures: async () => base });
+      expect(await older.deliver(withRequest, withRequest.invocation)).toBe("DELIVERED");
+      expect(postedPayload(older.post).workflowReviewContext).toEqual({ request: "Fix a typo" });
+      const tierOnly = taskRecord({ workflowMode: "REVIEW", workflowBase, workflowReviewContext: { securityTier } });
+      const olderStill = delivery({ workerFeatures: async () => base });
+      expect(await olderStill.deliver(tierOnly, tierOnly.invocation)).toBe("DELIVERED");
+      expect(postedPayload(olderStill.post)).not.toHaveProperty("workflowReviewContext");
+      expect(log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown)).toContainEqual(expect.objectContaining({
+        event: "dispatch.security_tier_omitted", reason: "worker-lacks-feature", operationId: withRequest.operationId,
+      }));
+      log.mockRestore();
+    });
+
     it("tells a planning run its document kind and structured format only on a worker that lists them; an older worker plans without them", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
       const record = taskRecord({ workflowMode: "PLAN", workflowPhase: "DESIGN", planFormat: "structured" });

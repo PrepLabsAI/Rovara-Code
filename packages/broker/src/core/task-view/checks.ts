@@ -8,10 +8,11 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, findingBlocks, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
+import { securityRecordFor } from "../decisions/security-tier.js";
 
 /** `faked`: a Rovara-made fake answered an outside call of the check, so it is never change proof (DEC 234); it is not shown as Passed. */
 export const CHECK_STATES = ["not_run", "running", "passed", "flaky", "failed", "unverified", "out_of_date", "known_failing", "faked"] as const;
@@ -58,6 +59,8 @@ export interface ReviewRowView {
   role: "code" | "security"; state: ReviewState; findings: Array<{ file?: string; line?: number; severity?: string; text?: string; accepted: boolean }>;
   /** What the reviewer marked as not blocking: listed beside the findings, never a reason to send the work back. Absent when there are none. */
   notes?: Array<{ file?: string; line?: number; severity?: string; text?: string }>;
+  /** The security row only: how deep the review went and why, as the sentence to show ("Light security check: docs-only change"). Absent when the review ran before the tiers. */
+  scope?: { level: "light" | "normal" | "full"; text: string };
 }
 export interface ChecksView {
   taskId: string;
@@ -271,7 +274,10 @@ function reviewStateOf(report: WorkflowReviewReport, accepted: WorkflowSnapshot[
 function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", name: "code" | "security", codeDetails: boolean): ReviewRowView {
   const digest = workflow.candidate?.digest;
   const report: WorkflowReviewReport | undefined = digest === undefined ? undefined : (workflow.reviews ?? []).find((entry) => entry.role === role && entry.candidateDigest === digest);
-  if (report === undefined) return { role: name, state: workflow.stage === "REVIEW" && workflow.state === "RUNNING" ? "running" : "not_run", findings: [] };
+  if (report === undefined) {
+    const planned = role === "SECURITY" ? securityRecordFor(workflow.flow, digest) : undefined;
+    return { role: name, state: workflow.stage === "REVIEW" && workflow.state === "RUNNING" ? "running" : "not_run", findings: [], ...(planned === undefined ? {} : { scope: { level: planned.level, text: securityScopeSentence(planned) } }) };
+  }
   // The findings that can block (the change introduced them; a security finding is never advisory); a pre-existing or advisory remark never blocks and is not a finding here.
   const findings = report.findings.filter((finding) => findingBlocks(finding, role)).slice(0, CHECKS_VIEW_LIMITS.reviewFindings).map((finding) => ({
     ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
@@ -283,7 +289,8 @@ function reviewRowOf(workflow: WorkflowSnapshot, role: "CRITIC" | "SECURITY", na
     ...(codeDetails ? { ...opt("file", mapped(finding.file, (file) => words(file, 500))), ...opt("line", finding.line), text: words(finding.text, 600) } : {}),
     ...opt("severity", mapped(finding.severity, (severity) => severity.toLowerCase())),
   }));
-  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }) };
+  const scope = role === "SECURITY" ? securityRecordFor(workflow.flow, digest) : undefined;
+  return { role: name, state: reviewStateOf(report, workflow.acceptedFindings), findings, ...(notes.length === 0 ? {} : { notes }), ...(scope === undefined ? {} : { scope: { level: scope.level, text: securityScopeSentence(scope) } }) };
 }
 
 // ---- the rows
