@@ -16,13 +16,13 @@ describe("advisory start comparison", () => {
   const quote = await startEstimates({ store }, input);
   expect(parsePreviewV2(quote)).toEqual(quote);
   // Priced from the request (owner decision 2026-12-03), on a Sonnet-priced model, for a request that names one file: Quick is the whole run; Full is its planning alone. Typical is the median task, up to the 9-in-10 task.
-  // The starting limit (planning allowance) is twice the up-to figure; the hold is that, capped by the ceiling.
+  // The starting limit is the $10 task ceiling whatever the estimate; the hold is that, capped by the hold ceiling.
   expect(quote.options.map(q => [q.path, q.range, q.planningAllowanceMicros, q.initialHoldMicros])).toEqual([
-   ["QUICK", av({ lowMicros: 510_000, highMicros: 1_260_000 }), av(2_520_000), av(2_520_000)],
-   ["FULL", av({ lowMicros: 230_000, highMicros: 530_000 }), av(1_060_000), av(1_060_000)],
+   ["QUICK", av({ lowMicros: 510_000, highMicros: 1_260_000 }), av(10_000_000), av(5_000_000)],
+   ["FULL", av({ lowMicros: 230_000, highMicros: 530_000 }), av(10_000_000), av(5_000_000)],
   ]);
   expect(quote.options[0].basis).toMatchObject({ kind: "default", defaultVersion: av("token-profile-v1"), samples: 0, modelPriced: true, confidence: "low", interval: av({ lowQuantile: 0.5, highQuantile: 0.9, targetCoverage: 0.9, observedCoverage: un, validationSamples: 0 }) });
-  expect(quote.options[0].firstBindingLimit).toEqual(av({ scope: "engine_day", appliesAt: "start", requiredMicros: av(2_520_000), availableMicros: 1_000_000, blocked: true, reason: "held" }));
+  expect(quote.options[0].firstBindingLimit).toEqual(av({ scope: "engine_day", appliesAt: "start", requiredMicros: av(5_000_000), availableMicros: 1_000_000, blocked: true, reason: "held" }));
   expect(quote.options[0].limitCoverage).toBe("partial");
   expect(Object.keys(store)).toEqual(["query"]);
  });

@@ -7,7 +7,8 @@ import { failedTurn } from "../../packages/worker/src/session-events.js";
 import { SPEND_UNKNOWN_STOP_REASON, spendStopReason } from "../../packages/broker/src/core/task-flow/money-stop.js";
 
 const WORDS = {
-  task: "Stopped: this task reached its own spending limit. A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.",
+  // The most a task may spend on this install: no card can raise it, so the words say so (no Spending limits, no Continue).
+  task: "Stopped: this task reached the most a task may spend on this install. Close it, or start a new task.",
   project: "Stopped: this project reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   org: "Stopped: your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "Stopped: your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
@@ -15,8 +16,9 @@ const WORDS = {
   // W-STOP: nightly upkeep's own monthly limit, and the project's per-task limit (the same sentence the start's refusal says).
   upkeep: "Stopped: this project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
   project_task: "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.",
-  // Planning used what was expected before its plan was approved: the words name the decision card (never Spending limits, never a figure).
-  planning: "Stopped: planning needs more than expected. Open the decision \"Planning needs more than expected\" to allow more, or close the task.",
+  // The task reached its limit: the words name the decision card (never Spending limits, never a figure), and "planning" is the same card for a task stopped before the one ceiling.
+  keep_going: "Stopped: this task reached its spending limit. Open the decision \"Keep going?\" to add more, or close the task.",
+  planning: "Stopped: planning needs more than expected. Open the decision \"Keep going?\" to allow more, or close the task.",
 } as const;
 
 describe("the words a spent limit ends a run with", () => {
@@ -24,7 +26,7 @@ describe("the words a spent limit ends a run with", () => {
     expect([...BUDGET_LIMIT_KINDS].sort()).toEqual(Object.keys(WORDS).sort());
     for (const kind of BUDGET_LIMIT_KINDS) expect(budgetExhaustedWords(kind)).toBe(WORDS[kind]);
     expect(new Set(BUDGET_LIMIT_KINDS.map((kind) => budgetExhaustedWords(kind))).size).toBe(BUDGET_LIMIT_KINDS.length);
-    for (const kind of ["task", "project", "org", "member", "upkeep"] as const) expect(budgetExhaustedWords(kind)).toContain("Spending limits");
+    for (const kind of ["project", "org", "member", "upkeep"] as const) expect(budgetExhaustedWords(kind)).toContain("Spending limits");
   });
 
   it("a scope no customer sets, or none, keeps the generic words", () => {

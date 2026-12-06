@@ -120,6 +120,9 @@ const ROWS = {
   // A company owner or admin who is not the project's administrator may change only the per-task budget (aws/project-settings.ts keeps that field check).
   "project.settings.change": { project: ["project_admin"], words: "Change any of a project's settings" },
   "project.settings.budget": { company: OWNER_ADMIN, project: ["project_admin"], words: "Change a project's per-task spending limit" },
+  // The task limit ("ceiling", owner decisions 2026-12-06): a project's own figure is the row above; the company's default for projects that set none is the company owner's; and a task past twice its limit needs a company owner or admin to go on.
+  "company.task_limit_default": { company: OWNER, words: "Change the company's default task limit" },
+  "task.keep_going_beyond": { company: OWNER_ADMIN, words: "Let a task spend more than twice its limit" },
   // Browser testing runs candidate code with the company's money: the project's own administrator is NOT enough.
   "project.browser_testing": { company: OWNER_ADMIN, words: "Set up and approve browser testing for a project" },
   "project.compliance": { company: OWNER_ADMIN, words: "List the company's projects with their compliance answers" },

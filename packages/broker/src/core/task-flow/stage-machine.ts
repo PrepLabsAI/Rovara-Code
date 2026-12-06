@@ -62,7 +62,7 @@ import { planUnreadablePrompt } from "../plan/process.js";
 import { readTask } from "./reads.js";
 import { baseOf, fromDocument, READING_DISPATCH_KINDS, toDocument, type DispatchRowRecord, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { blockStoppedStep } from "./stopped-step.js";
-import { planningStopOf } from "./planning-allowance.js";
+import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
 import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
@@ -809,12 +809,12 @@ async function handleWorkflowStepFailure(
   // The step stopped because the owner's live message asks for a change outside the approved plan: the owner decides (Retry plans again with that message), and each message says so on its row.
   const reapproval = isReapprovalStop(ended.error);
   const detail = ended.error === undefined ? "" : `: ${customerErrorWords(ended.error)}`;
-  // A run that hit the task's limit before its plan was approved waits on the planning card: its words name the card, and the stop is typed so the task view can tell.
-  const planning = reapproval ? undefined : await planningStopOf(deps, task, ended.stop);
+  // A run that hit the task's limit waits on the "Keep going?" card: its words name the card, and the stop is typed so the task view can tell.
+  const keepGoing = reapproval ? undefined : await keepGoingStopOf(deps, task, ended.stop);
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
-  const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : planning !== undefined ? stopWords(planning) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
-  await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, planning);
+  const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
+  await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing);
   if (reapproval) await settleLiveSteerReapproval(liveSteerDeps(deps), task, ended.error);
 }
 
@@ -897,7 +897,7 @@ async function maybeRestorePlanningSteps(
 
 /**
  * The task fields a plan commit writes. `approved`: the commit itself moves a small plan on to coding with no decision (the lighter flow), so THIS is the moment the task's limit is frozen (the estimate's limit
- * is already derived under the maximum, so it is the figure `taskLimitFreezeOps` would freeze at an approval): a plan that skips its approval is still held to its limit and signs it into its token.
+ * is already derived from the task's cap and the maximum, so it is the figure `taskLimitFreezeOps` would write at an approval): a plan that skips its approval is still held to its limit and signs it into its token.
  */
 export function planCommitTaskOps(task: TaskRecord, estimate: RunEstimate | undefined, sizeOps: readonly ChangeOp[], approved: boolean, fromPlan = false): ChangeOp[] {
   const ops: ChangeOp[] = [];
@@ -908,8 +908,6 @@ export function planCommitTaskOps(task: TaskRecord, estimate: RunEstimate | unde
   else if (task.runEstimateFromPlan !== undefined) ops.push(change.remove("runEstimateFromPlan"));
   const limit = approved && estimate !== undefined ? Math.round(estimate.runLimitUsd * 1_000_000) : 0;
   if (limit > 0 && Number.isSafeInteger(limit)) ops.push(change.set("taskLimitMicros", limit));
-  // A plan that goes on to coding with no figure to freeze must not keep the planning allowance the task started with: the task then has its maximum.
-  else if (approved && task.taskLimitMicros !== undefined) ops.push(change.remove("taskLimitMicros"));
   // A plan that goes on to coding is past its planning: the allowance and the mark of its last card go.
   if (approved) ops.push(...planningEndedOps(task));
   ops.push(...sizeOps);
@@ -1064,9 +1062,10 @@ async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: W
   if (workflowDocumentType(workflow) !== "plan" || deps.estimateContext === undefined) return undefined;
   try {
     const path = estimatePathOf({ workflow });
-    const maximumUsd = await deps.taskMaximumUsd?.(task).catch(() => undefined);
+    // The limit the plan raises (owner decision 2026-12-06): what the task's cap is now, under the install's safety net. A cap that cannot be read leaves the bootstrap ceiling to start from.
+    const limits = { currentLimitUsd: await deps.taskCapUsd?.(task).catch(() => undefined), maximumUsd: await deps.taskMaximumUsd?.(task).catch(() => undefined) };
     // A Full plan is priced from its own size and what planning used (owner decision 2026-12-03); the start figure covers its planning only.
-    if (path === "FULL") { const context = await deps.estimateContext(task.project); return { estimate: await fullPlanEstimate(deps, task, { plan, stages: context.stages, maximumUsd, mutationCheck: context.mutationCheck }), fromPlan: true }; }
+    if (path === "FULL") { const context = await deps.estimateContext(task.project); return { estimate: await fullPlanEstimate(deps, task, { plan, stages: context.stages, limits, mutationCheck: context.mutationCheck }), fromPlan: true }; }
     // The figure the task started with stands (the start box and the plan card say the same, and the limit follows it) while its stages are still priced at the same models and price tables; a plan that cannot use
     // it (another path, or a model or rate changed since Start) is priced afresh, and says so when its figure is not the start box's. A failed read of today's pricing keeps the start figure.
     const comparison = task.startComparison;
@@ -1075,13 +1074,13 @@ async function planRunEstimate(deps: TaskFlowDeps, task: TaskRecord, workflow: W
       const { stages, mutationCheck } = await deps.estimateContext(task.project);
       estimate = estimateTask({ path, stages, options: tickedOptions(comparison), ...(mutationCheck === true ? { mutationCheck: true } : {}), profiles: await calibratedProfiles({ store: deps.store }, { orgId: deps.companyId, project: task.project, path }) });
     } catch (error) {
-      const started = runEstimateFromStart(comparison, path, maximumUsd);
+      const started = runEstimateFromStart(comparison, path, limits);
       if (started !== undefined) return { estimate: started, fromPlan: false };
       throw error;
     }
-    const started = runEstimateFromStart(comparison, path, maximumUsd, estimate.stages);
+    const started = runEstimateFromStart(comparison, path, limits, estimate.stages);
     if (started !== undefined) return { estimate: started, fromPlan: false };
-    const fresh = runEstimateOf(estimate, maximumUsd);
+    const fresh = runEstimateOf(estimate, limits);
     const shown = comparison?.options.find((option) => option.path === comparison.selectedPath)?.range;
     const same = shown?.state === "available" && cleanUsd(shown.value.lowMicros / 1_000_000) === fresh.lowUsd && cleanUsd(shown.value.highMicros / 1_000_000) === fresh.highUsd;
     return { estimate: comparison === undefined || same ? fresh : { ...fresh, updatedAfterPlanning: true }, fromPlan: false };

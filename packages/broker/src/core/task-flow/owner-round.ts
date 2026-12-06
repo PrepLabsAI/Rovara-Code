@@ -23,7 +23,7 @@ import type { ZodType } from "zod";
 import { OWNER_ROLE, taskNotFound } from "./access.js";
 import { admit, releaseAdmission } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { PLANNING_REFUSED_WORDS, inPlanningPhase } from "./planning-allowance.js";
+import { KEEP_GOING_REFUSED_WORDS, waitsForKeepGoing } from "./keep-going.js";
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { newId } from "./support.js";
@@ -154,8 +154,8 @@ export async function requireRoomUnderCap(options: Pick<TaskActionsOptions, "rou
   if (cap === undefined) return;
   if (cap.spentUsd === undefined || !Number.isFinite(cap.spentUsd) || !Number.isFinite(cap.limitUsd)) throw spendUnreadable();
   if (cap.spentUsd >= cap.limitUsd) {
-    // A task still in its planning waits on the planning card: it, not a new task, is how more is allowed.
-    const words = inPlanningPhase(task) ? PLANNING_REFUSED_WORDS : "This task has used its run limit, so Rovara will not start more work on it. Start a new task.";
+    // A task that waits on the "Keep going?" card: it, not a new task, is how more is allowed.
+    const words = waitsForKeepGoing(task) ? KEEP_GOING_REFUSED_WORDS : "This task has used its run limit, so Rovara will not start more work on it. Start a new task.";
     throw agentXError("BUDGET_EXCEEDED", words, { reason: "over_limit", writes: "none" });
   }
 }

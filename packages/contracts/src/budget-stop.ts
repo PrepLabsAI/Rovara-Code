@@ -15,7 +15,7 @@ export const StopLimitSchema = z.enum(STOP_LIMITS);
  */
 export interface Stop { limit: StopLimit; overMicros?: number; /** PRICING-REVIEW-1202 PR2: what the task had spent and the limit it was held to when it stopped (micro-dollars), only for the task's own limits (`task`, `project_task`): the words then say "($4.98 spent of $5.00)". Both or neither. */ spentMicros?: number; limitMicros?: number }
 /** The limits whose figures a person may be shown with the stop: the task's own (a company's or a person's month is not that task's to know, Z160). */
-export const STOP_FIGURE_LIMITS: readonly StopLimit[] = ["task", "project_task"];
+export const STOP_FIGURE_LIMITS: readonly StopLimit[] = ["task", "project_task", "keep_going"];
 /** The most an over-limit figure may be (a safe, believable bound: $1,000,000 in micro-dollars). */
 export const STOP_OVER_MAX_MICROS = 1_000_000_000_000;
 const validOver = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= STOP_OVER_MAX_MICROS;
@@ -41,7 +41,8 @@ export const stopWords = (stop: Stop): string => (stop.overMicros === undefined 
 
 /** What to do about a limit that was passed (the tail of the over-limit words), per limit a customer sets. */
 const AFTER_SPEND_ACTION: Readonly<Partial<Record<StopLimit, string>>> = {
-  task: "A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.",
+  task: "Close it, or start a new task.",
+  keep_going: "Open the decision \"Keep going?\" to add more, or close the task.",
   project: "A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   org: "A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
@@ -56,7 +57,7 @@ export function afterSpendWords(limit: StopLimit, overMicros: number): string {
   const action = AFTER_SPEND_ACTION[limit];
   if (action === undefined || !validOver(overMicros)) return budgetExhaustedWords(limit);
   const amount = formatUsdMicros(overMicros);
-  return limit === "task"
+  return limit === "task" || limit === "keep_going"
     ? `Stopped: this task went ${amount} over its limit because the last call's cost wasn't known in advance. ${action}`
     : `Stopped: your limit was passed by ${amount} by the last call, whose cost wasn't known in advance. ${action}`;
 }

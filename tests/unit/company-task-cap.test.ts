@@ -4,7 +4,7 @@ import { StaticBudgetCaps } from "../../packages/model-gateway/src/company-caps.
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
 import { createSignedTokenVerifier } from "../../packages/model-gateway/src/token.js";
 import { companyTaskCapReader, withCompanyTaskCap } from "../../packages/broker/src/core-host/company-task-cap-read.js";
-import { hostedTaskMaximumUsd, taskCapOf, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { hostedTaskCeilingUsd, hostedTaskMaximumUsd, taskCapOf, type HostedAdmissionSettings } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { taskLimitFreezeOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { signingWorld } from "../support/model-gateway.js";
@@ -78,7 +78,7 @@ describe("the company's per-task cap, from the gateway that enforces it (finding
     expect(await read({ version: 1, company: COMPANY, project: "web", taskCapMicros: -1 })).toBeUndefined();
   });
 
-  it("the one per-task maximum is the lowest of the install's, the project's and the company's", async () => {
+  it("the ceiling of a project's tasks is the lowest of its own setting and the company's per-task figure; with neither it is the $10 bootstrap, never above the install's cap", async () => {
     const store = new MemoryDocumentStore();
     const cap = (project: number | undefined, company: number | undefined) => withCompanyTaskCap(async () => project, async () => company);
     expect(await cap(undefined, undefined)(COMPANY, "web")).toBeUndefined();
@@ -90,18 +90,23 @@ describe("the company's per-task cap, from the gateway that enforces it (finding
     await expect(withCompanyTaskCap(async () => { throw new Error("down"); }, async () => 1)(COMPANY, "web")).rejects.toThrow();
     expect(withCompanyTaskCap(async () => 3, undefined)).toBeTypeOf("function");
     const max = async (company: number | undefined) => (await taskCapOf({ store, settings, projectTaskCap: cap(undefined, company) }, COMPANY, "t-new", "web")).micros;
-    expect(await max(undefined)).toBe(50_000_000);
-    expect(await max(10_000_000)).toBe(10_000_000);
+    expect(await max(undefined)).toBe(10_000_000);
+    expect(await max(4_000_000)).toBe(4_000_000);
+    expect(await max(900_000_000)).toBe(50_000_000);
   });
 
-  it("a Full task whose derived limit is $20.02 under a company per-task budget of $10 is shown, frozen and held at $10: the limit shown is the limit the gateway enforces", async () => {
+  it("a task starts with the company's per-task figure as its ceiling and keeps the limit it has once it has one: the ceiling reader, the cap and the start quote read one figure", async () => {
     const store = new MemoryDocumentStore();
-    const projectTaskCap = withCompanyTaskCap(async () => undefined, async () => 10_000_000);
-    const flow = { taskMaximumUsd: hostedTaskMaximumUsd({ store, companyId: COMPANY, settings, projectTaskCap }) };
+    const projectTaskCap = withCompanyTaskCap(async () => undefined, async () => 6_000_000);
+    const task = { companyId: COMPANY, project: "web" };
+    expect(await hostedTaskCeilingUsd({ companyId: COMPANY, settings, projectTaskCap })(task)).toBe(6);
+    expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t-new", "web")).micros).toBe(6_000_000);
+    // A limit stored on the task (the ceiling it started with, raised by a plan) is the cap; only the install's cap is above it.
+    await store.put({ item: { pk: "DEVTASK#t1", sk: "META", entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: "t1", project: "web", taskLimitMicros: 12_000_000 } });
+    expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t1", "web")).micros).toBe(12_000_000);
+    // The plan's raise is under the install's cap (the maximum), never under the company's per-task figure.
+    const flow = { taskMaximumUsd: hostedTaskMaximumUsd({ companyId: COMPANY, settings }), taskCapUsd: async () => 6 };
     const ops = await taskLimitFreezeOps(flow)({ task: { companyId: COMPANY, taskId: "t1", project: "web", runEstimate: { highUsd: 10.01 } }, before: { stage: "PLAN_REVIEW", state: "WAITING" } as never, after: { stage: "IMPLEMENT", state: "READY" } as never });
-    expect(JSON.stringify(ops)).toContain("10000000");
-    expect(JSON.stringify(ops)).not.toContain("20020000");
-    await store.put({ item: { pk: "DEVTASK#t1", sk: "META", entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: "t1", project: "web", taskLimitMicros: 10_000_000 } });
-    expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t1", "web")).micros).toBe(10_000_000);
+    expect(JSON.stringify(ops)).toContain("20020000");
   });
 });

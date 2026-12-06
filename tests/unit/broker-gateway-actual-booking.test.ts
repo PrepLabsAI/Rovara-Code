@@ -226,7 +226,9 @@ describe("a run a spending limit stopped says so, not that the build step failed
   it("the build step's words are the stop's own (limit, and raise it then Continue); no stop keeps the plain failure; a person's cancel is unchanged", () => {
     const stop = { limit: "task" as const, spentMicros: 1_780_000, limitMicros: 1_260_000 };
     expect(runEndedReason("IMPLEMENT", "FAILED", undefined, stop)).toBe(stopWords(stop));
-    expect(runEndedReason("IMPLEMENT", "FAILED", undefined, stop)).toMatch(/^Stopped: this task reached its own spending limit \(about \$1\.78 spent of \$1\.26\)\..*raise it on Spending limits; then choose Continue to resume\.$/u);
+    // A limit a card can raise says so and names the card; the install's own task maximum, which nobody can raise, says to close the task.
+    expect(runEndedReason("IMPLEMENT", "FAILED", undefined, { ...stop, limit: "keep_going" })).toMatch(/^Stopped: this task reached its spending limit \(about \$1\.78 spent of \$1\.26\)\..*Open the decision "Keep going\?" to add more, or close the task\.$/u);
+    expect(runEndedReason("IMPLEMENT", "FAILED", undefined, stop)).toMatch(/^Stopped: this task reached the most a task may spend on this install \(about \$1\.78 spent of \$1\.26\)\. Close it, or start a new task\.$/u);
     expect(runEndedReason("REVIEW", "FAILED", undefined, { limit: "other" })).toMatch(/^Stopped: the AI budget for this task ran out\. Raise the budget and choose Continue/u);
     expect(runEndedReason("IMPLEMENT", "FAILED")).toBe("The build step failed.");
     expect(runEndedReason("IMPLEMENT", "CANCELLED", undefined, stop)).toBe("The build step was cancelled.");

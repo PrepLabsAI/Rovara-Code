@@ -8,8 +8,9 @@
 //               unknown cost), so concurrent starts see each other. Booked usage (core-host/usage-booking.ts, from the workers' usage reports) draws the task's hold down; `settle`
 //               keeps the actual cost (all of the hold when the cost is unknown), `release` gives the rest back, and the hold sweep (`createHostedHoldSweep`) gives back a hold nobody
 //               closed. The task cap is checked on the task's booked spend, in the same transaction. So the adapter declares `enforcesCost: true`.
-//               L2-5 (b): with a project task-cap reader (`projectTaskCap`, the project's own per-task limit `model_budget_usd`), the task cap of a task is the install's cap lowered to
-//               its project's limit when one is set; a limit that cannot be read refuses (spend unknown), never falls back to the install's cap.
+//               Task ceiling (owner decision 2026-12-06): a task is held to the limit stored on it (the ceiling it started with, raised by an approved plan or an answer to "Keep going"), never above the
+//               install's cap. A task with none yet has the ceiling: with a project task-cap reader (`projectTaskCap`, the project's own per-task limit `model_budget_usd`, which folds in the company's
+//               default) the project's figure, else the bootstrap; a limit that cannot be read refuses (spend unknown), never falls back to the install's cap.
 //   metering    The price table over the catalog's list prices (the capped price for a reservation). A model no table prices is charged a cautious fixed price, never $0
 //               (`UNKNOWN_MODEL_PRICE`, DEC 172/216); a cost the provider reported that is higher than the table's is charged instead. No call is made on Rovara's account here:
 //               metering only prices usage the company's own provider reported.
@@ -26,7 +27,7 @@ import { BROKER_UNKNOWN_MODEL_RATES } from "@preplabsai/rovara-gateway-client/pr
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, DEFAULT_PLANNING_LIMIT_USD, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
+  CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, IMPLICIT_COMPANY_ID, TASK_CEILING_BOOTSTRAP_USD, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
@@ -134,26 +135,30 @@ export type ProjectTaskCap = (companyId: string, project: string) => Promise<num
 const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
 
 /**
- * The most one task may be limited to: the install's task cap, lowered to the project's own per-task limit when the project sets one. The project is the request's (a start names it; the
- * task row may not exist yet), else the task's own row, which must be this company's. Without a reader: the install's cap, nothing read. Throws when the project or its limit cannot be read.
+ * The cap a task has until it has a limit of its own, and the most any limit may be (owner decision 2026-12-06, "task ceiling"). A task with a limit stored on it (`taskLimitMicros`: the ceiling it started with, raised by an approved
+ * plan or by an answer to "Keep going") is held to that limit, and the most it may ever be is the install's safety net (`taskCapMicros`): the answer here is the net. A task with none yet (a start the quote did not price, a task from
+ * before the ceiling) has the CEILING: the project's own setting (the resolved `model_budget_usd`, which folds in the company's default), else the bootstrap, never above the net. The project is the request's (a start names it; the task
+ * row may not exist yet), else the task's own row, which must be this company's. `project` is true only when the project's own setting is what binds. Throws when the project or its setting cannot be read.
  */
 export async function taskMaximumOf(deps: { store: DocumentStore; settings: HostedAdmissionSettings; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<{ micros: number; project: boolean }> {
   const install = deps.settings.taskCapMicros;
-  if (deps.projectTaskCap === undefined) return { micros: install, project: false };
   // The task's own row names its project; the request's name is used only for a start (its row is written in the same transaction), and must agree with the row when both exist.
   const task = await readTask({ store: deps.store }, taskId);
-  let project: string;
-  if (task !== undefined) {
-    if (task.companyId !== companyId || typeof task.project !== "string" || !PROJECT_NAME.test(task.project) || (projectName !== undefined && projectName !== task.project)) throw new Error("the task's project is unknown");
-    project = task.project;
-  } else {
-    if (typeof projectName !== "string" || !PROJECT_NAME.test(projectName)) throw new Error("the task's project is unknown");
-    project = projectName;
-  }
-  const limit = await deps.projectTaskCap(companyId, project);
-  if (limit === undefined) return { micros: install, project: false };
-  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("the project's limit is not readable");
-  return limit < install ? { micros: limit, project: true } : { micros: install, project: false };
+  const own = task?.companyId === companyId ? task.taskLimitMicros : undefined;
+  if (own !== undefined && Number.isSafeInteger(own) && own >= 0) return { micros: install, project: false };
+  const limit = deps.projectTaskCap === undefined ? undefined : await projectLimitOf(deps.projectTaskCap, companyId, task, projectName);
+  const ceiling = limit ?? TASK_CEILING_BOOTSTRAP_USD * 1_000_000;
+  return ceiling < install ? { micros: ceiling, project: limit !== undefined } : { micros: install, project: false };
+}
+
+/** A project's own per-task limit (micros) for a task or a start: the project is the task row's (which must be this company's and agree with a name the request gives), else the request's. Throws when it is unknown or the setting cannot be read. */
+async function projectLimitOf(read: ProjectTaskCap, companyId: string, task: Awaited<ReturnType<typeof readTask>>, projectName: string | undefined): Promise<number | undefined> {
+  const project = task === undefined ? projectName : task.project;
+  const agreed = task === undefined || (task.companyId === companyId && (projectName === undefined || projectName === task.project));
+  if (!agreed || typeof project !== "string" || !PROJECT_NAME.test(project)) throw new Error("the task's project is unknown");
+  const limit = await read(companyId, project);
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("the project's limit is not readable");
+  return limit;
 }
 
 /**
@@ -197,11 +202,24 @@ export function hostedTaskLimitFigures(deps: { store: DocumentStore; ledger: Pic
 
 export { UNKNOWN_CALL_HOLD_MICROS };
 
-/** The most the task's limit may be (`taskMaximumOf`, in dollars), for the plan to derive its limit under: the same read as `hostedTaskCapUsd` but before the task's own limit. */
-export function hostedTaskMaximumUsd(deps: { store: DocumentStore; companyId: string; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<number> {
+/** The most any task's limit may be, in dollars: the install's safety net (`taskCapMicros`). An approved plan or an answer to "Keep going" may raise a task's limit up to it and no further. */
+export function hostedTaskMaximumUsd(deps: { companyId: string; settings: HostedAdmissionSettings | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<number> {
   return async (task) => {
     if (deps.settings === undefined || task.companyId !== deps.companyId) throw new Error("the task cap is unavailable");
-    return (await taskMaximumOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, task.taskId, task.project)).micros / 1_000_000;
+    return deps.settings.taskCapMicros / 1_000_000;
+  };
+}
+
+/**
+ * The task ceiling of a task's project, in dollars, read fresh (owner decision 2026-12-06): the project's own setting (which folds in the company's default), else the bootstrap, never above the install's safety net. It is what a task
+ * starts with, and what a queued task that has not started yet is held to if the project lowered it meanwhile. Throws when the project's setting cannot be read, or for a task of another company.
+ */
+export function hostedTaskCeilingUsd(deps: { companyId: string; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }): (task: { companyId: string; project: string }) => Promise<number> {
+  return async (task) => {
+    if (deps.settings === undefined || task.companyId !== deps.companyId || !PROJECT_NAME.test(task.project)) throw new Error("the task ceiling is unavailable");
+    const limit = await deps.projectTaskCap?.(task.companyId, task.project);
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("the project's limit is not readable");
+    return Math.min(deps.settings.taskCapMicros, limit ?? TASK_CEILING_BOOTSTRAP_USD * 1_000_000) / 1_000_000;
   };
 }
 
@@ -220,9 +238,9 @@ export function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefin
   if (estimate !== undefined) return estimate.micros;
   const stop = emergencyStopOn(settings) ? settings.companyDayCapMicros : Number.MAX_SAFE_INTEGER;
   if (request.action === "task.start") {
-    // The allowance the task starts with, priced from its own request (the start quote's `planningAllowanceMicros`); the path's fixed default only when the flow sent none.
+    // The limit the task starts with (the start quote's `planningAllowanceMicros`, the task ceiling); the task's own cap (the ceiling) when the flow sent none.
     const allowance = request.taskStart?.planningAllowanceMicros;
-    return Math.min(typeof allowance === "number" && Number.isSafeInteger(allowance) && allowance > 0 ? allowance : DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, stop);
+    return Math.min(typeof allowance === "number" && Number.isSafeInteger(allowance) && allowance > 0 ? allowance : taskCapMicros, taskCapMicros, stop);
   }
   if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, stop);
   return 0;

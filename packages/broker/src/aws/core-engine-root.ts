@@ -102,7 +102,7 @@ import type { EvalPlanSources } from "../core/proof/eval-plan-delivery.js";
 import { approvalProofKeyOf } from "../core-host/hosted-approvers.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import {
-  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskLimitFigures, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
+  HOSTED_IDENTITY_PROVIDER, createHostedHoldSweep, createHostedLedger, createHostedMoneyStop, hostedSecurityModules, hostedTaskCapUsd, hostedTaskCeilingUsd, hostedTaskLimitFigures, hostedTaskMaximumUsd, readHostedAdmissionSettings, runSpendReading, runStopWiredFrom, type HostedAdmissionSettings, type HostedIdentityOptions, type ProjectTaskCap,
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
@@ -1027,8 +1027,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
       // LIMIT-001: the same cap and the booked spend, stated beside the task's model key so the worker checks every call against them before it is made.
       taskLimitFigures: (task) => hostedTaskLimitFigures({ store: registry.require("storage"), ledger: createHostedLedger({ store: registry.require("storage"), metering: registry.require("metering"), now }), companyId, settings: admissionSettings, projectTaskCap })(task),
-      // PRICING PR 12: the plan derives its one task limit under this maximum (the install's and the project's per-task maximum).
-      taskMaximumUsd: hostedTaskMaximumUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
+      // Task ceiling (owner decision 2026-12-06): an approved plan or an answer to "Keep going" raises a task's one limit under this maximum (the install's safety net); the ceiling a task starts with is read from its project.
+      taskMaximumUsd: hostedTaskMaximumUsd({ companyId, settings: admissionSettings }),
+      taskCeilingUsd: hostedTaskCeilingUsd({ companyId, settings: admissionSettings, projectTaskCap }),
       // L2-4 + core-task-web-routes (#1045): every person's start (web, Slack, API, intake) gets its session in its own start transaction, as on a laptop, so Retry, Close and the log reach it;
       // a task started from a ticket also gets the ticket binding there. A system owner's start gets nothing added.
       startExtras: ticketSessionStartExtras(companyId, { chatThreads: inputs.chatThreads !== undefined }),

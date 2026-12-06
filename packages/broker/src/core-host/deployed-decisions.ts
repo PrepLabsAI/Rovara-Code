@@ -46,8 +46,8 @@ import type { SessionCompanyRole, SessionMembers, SessionPerson } from "../core/
 import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role-may.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
-import { waitsForPlanningMore } from "../core/task-flow/planning-allowance.js";
-import { needsAdminOf, planningCardActs, planningCardItem } from "./planning-card.js";
+import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
+import { keepGoingCardActs, keepGoingCardItem, needsAdminOf } from "./keep-going-card.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -439,7 +439,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         // A task that is neither blocked nor waiting on a document answers nothing for anyone, so it never pays the grant and owner checks (a People list's live proof of each person is several reads).
         if (task === undefined || task.companyId !== companyId || !mayDrawCard(task) || !(await granted(task.project)) || !(await isOwner(caller.principal, task, asked))) return undefined;
         if (task.workflow !== undefined) await knownFailing.observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
-        if (waitsForPlanningMore(task)) return await planningCardItem(deps, task, async () => moneyShownTo(deps, task, viewer));
+        if (waitsForKeepGoing(task)) return await keepGoingCardItem(deps, task, async () => moneyShownTo(deps, task, viewer), viewer.role);
         if (waitingDocument(task) === undefined) return undefined;
         return await itemOf(task, viewer, live);
       };
@@ -572,7 +572,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const result = await kfGate.decide({ companyId, kind: "known_failing", subjectId: input.item.subjectId, requestId: input.requestId, outcome, seen: binding, credentials: [credential], card: { cardId: input.card.id, contentVersion: input.item.contentVersion }, details: { webApp: true } });
     return result.status === "refused" ? { kind: "refused", reason: CARD_REFUSAL_OF_GATE[result.reason] } : { kind: "done" };
   };
-  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: planningCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
+  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller), roleOf: (personId) => liveMemberRole(people, companyId, personId) }) });
 
   return {
     decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs,
