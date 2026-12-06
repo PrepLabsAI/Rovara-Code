@@ -3,6 +3,7 @@
 import { PLAN_CARD_POINTS_MAX, type PlanCheckPoint, type PlanClaim, type PlanDocument, type WorkflowCritique } from "@agentx/contracts";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
 import { plainLine } from "./text.js";
+import { plainPointOf } from "./plain-point.js";
 
 const claimsDepthFirst = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...claimsDepthFirst(claim.children ?? [])]);
 
@@ -13,12 +14,13 @@ export function planCheckPointsOf(critique: WorkflowCritique | undefined, plan: 
   const ordered = [...points.filter((point) => point.severity === "blocking"), ...points.filter((point) => point.severity === "note")];
   const claims = new Map(plan === undefined ? [] : claimsDepthFirst(plan.claims).map((claim) => [claim.id, claim.text] as const));
   return ordered.slice(0, PLAN_CARD_POINTS_MAX).flatMap((point) => {
-    const text = plainLine(point.text, 300);
+    // Words about a command's syntax never reach the card: they stay behind `details` (G1205-218).
+    const { text, details } = plainPointOf(point.text, 300);
     if (text === "") return [];
     const claimWords = point.claimId === undefined ? undefined : claims.get(point.claimId);
     const claim = claimWords === undefined ? "" : plainLine(claimWords, 150);
     // A claim id the plan does not have is left off rather than shown as a claim.
-    return [{ text, severity: point.severity, ...(claim === "" || point.claimId === undefined ? {} : { claimId: point.claimId, claim }) }];
+    return [{ text, ...(details === undefined ? {} : { details }), severity: point.severity, ...(claim === "" || point.claimId === undefined ? {} : { claimId: point.claimId, claim }) }];
   });
 }
 

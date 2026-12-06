@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { PLAN_DRY_RUN_CLASSES, PlanQualityFindingSchema, type PlanDryRunClass, type PlanQualityFinding } from "@agentx/contracts";
+import { PLAN_DRY_RUN_CLASSES, PlanQualityFindingSchema, type PlanDocument, type PlanDryRunClass, type PlanQualityFinding } from "@agentx/contracts";
+import { plainLine } from "../core/decisions/text.js";
 import type { PlanDryRunOutcome } from "./plan-dry-run-results.js";
 import { notTriedOf, type PlanNotTriedClass } from "./plan-check-tried.js";
 import { planDryRunWarnings } from "./plan-dry-run-results.js";
@@ -37,7 +38,7 @@ export function planRevisionsUsed(state: unknown, artifactType: PlanSelfCheckArt
   return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.used : 0;
 }
 
-export const PLAN_SELF_CHECK_NOTE_CODES = ["checks-not-tried", "grounding-not-checked", "grounding-undecided"] as const;
+export const PLAN_SELF_CHECK_NOTE_CODES = ["checks-not-tried", "grounding-not-checked", "grounding-undecided", "check-dropped"] as const;
 const PlanSelfCheckNoteSchema = z.object({ code: z.enum(PLAN_SELF_CHECK_NOTE_CODES), ownerSentence: z.string().min(1).max(300) }).strict();
 export type PlanSelfCheckNote = z.infer<typeof PlanSelfCheckNoteSchema>;
 
@@ -181,3 +182,34 @@ export interface PlanGroundingHold {
 }
 
 
+
+/** The finding codes that name a proposed check Rovara itself wrote wrongly: it cannot run, runs the wrong way, or does the other thing on the unchanged code. A customer never has to judge these; Rovara fixes or drops the check. */
+const OWN_CHECK_FLAW_CODES = new Set<PlanQualityFinding["code"]>(["check-command-lint", "check-broken-on-base", "check-base-mismatch"]);
+
+/** The ids of the proposed checks the findings flag as Rovara's own mistake, in plan order. */
+export function flaggedOwnCheckIds(plan: PlanDocument, findings: readonly PlanQualityFinding[]): string[] {
+  const flagged = new Set(findings.filter((finding) => OWN_CHECK_FLAW_CODES.has(finding.code)).flatMap((finding) => finding.checkIds ?? []));
+  return (plan.checks?.proposed ?? []).map((check) => check.id).filter((id) => flagged.has(id));
+}
+
+/** One line of plain words for a check Rovara dropped: its label (one line, cut) and that it could not be made to work. Never a command, a pattern or a quoting rule. */
+export function droppedCheckSentence(label: string, uncovered: boolean): string {
+  const name = plainLine(label, 60);
+  return `Rovara removed its own check "${name}" because it could not be made to work.${uncovered ? " Part of the plan is now checked less than planned." : ""}`;
+}
+
+/**
+ * The plan with the named proposed checks removed, with what they proved and predicted. A check Rovara wrote and then flagged (and could not fix in its one revision) must not reach the person's approval or the build, where it would fail correct work.
+ * The remaining ids keep their numbers, so what the dry run said of them still matches.
+ */
+export function withoutChecks(plan: PlanDocument, ids: readonly string[]): { plan: PlanDocument; dropped: Array<{ id: string; label: string }> } {
+  const checks = plan.checks;
+  if (checks === undefined || ids.length === 0) return { plan, dropped: [] };
+  const gone = new Set(ids);
+  const dropped = checks.proposed.filter((check) => gone.has(check.id)).map((check) => ({ id: check.id, label: check.label }));
+  const keep = <T,>(record: Record<string, T> | undefined): Record<string, T> | undefined => (record === undefined ? undefined : Object.fromEntries(Object.entries(record).filter(([id]) => !gone.has(id))));
+  const { expectOnBase: _before, ...rest } = checks;
+  void _before;
+  const expectOnBase = keep(checks.expectOnBase);
+  return { plan: { ...plan, checks: { ...rest, proposed: checks.proposed.filter((check) => !gone.has(check.id)), proves: keep(checks.proves) ?? {}, ...(expectOnBase === undefined || Object.keys(expectOnBase).length === 0 ? {} : { expectOnBase }) } }, dropped };
+}

@@ -113,6 +113,18 @@ const clonePrepareFeatures = (clone: { requires: boolean; installs: boolean }): 
  * The company's model check at the start. An ordinary task is refused by it. A Get ready session (SESSION-1) needs the AI only for a repository whose lines fail, so a company whose model is not ready (a refusal, or a
  * readiness fault) still gets every repository that needs none: the session starts with its AI OFF (the worker then ends a repository that needs the AI `needs you`, in plain words), and the company is marked in use.
  */
+/** What a start on a project with no saved setup says. */
+export const SET_UP_FIRST_WORDS = "Set up the project first: open its Environment and choose Get ready, then start the task again.";
+
+/**
+ * A task (not a setup or wiki run) on a project with NO saved setup in any repository would run without the install and fail on "pnpm: command not found", at the customer's cost. When the install asks for it (`requireSavedSetup`),
+ * the start is refused with the words above instead, through the start's own refusal (audited, nothing written).
+ */
+async function requireSavedSetup(deps: TaskFlowDeps, run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined, environment: { pins: ReadonlyArray<{ state: string }> }, refused: (error: AgentXError) => Promise<never>): Promise<void> {
+  const blind = deps.requireSavedSetup === true && run?.setupAgent === undefined && run?.wikiBuild === undefined && environment.pins.length > 0 && environment.pins.every((pin) => pin.state === "not_set_up");
+  if (blind) await refused(agentXError("CONFIG_INVALID", SET_UP_FIRST_WORDS));
+}
+
 async function modelGate(deps: Pick<TaskFlowDeps, "startModelCheck" | "markInUse">, session: boolean): Promise<{ refusal?: AgentXError; aiOff: boolean }> {
   if (deps.startModelCheck === undefined) return { aiOff: false };
   if (!session) return { ...(await deps.startModelCheck().then((refusal) => (refusal === undefined ? {} : { refusal }))), aiOff: false };
@@ -265,6 +277,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   const testEnvironment = asWorkflow ? await deps.testEnvironment?.forStart({ project: request.project, taskId }) : undefined;
   // ENVREC: the Environment of each repository, pinned the same way: a later save changes the NEXT task. A repository with no record, or one that cannot be read, installs nothing and the task starts anyway (its pull request says so).
   const environment = await environmentAtStart(deps.store, deps.companyId, request.project, environmentRepositoriesOf(project.definition.repositories));
+  // A task runs on the project's latest saved setup: with none saved in any repository it is not started blind (G1205 B6).
+  await requireSavedSetup(deps, run, environment, refused);
 
   // The project's playbook is read now, at the head of the default branch, and the task keeps the commit: every step of this task reads the file at it, so one task runs under one playbook. A file that cannot be
   // used, or a host that does not answer, refuses the start with the reason: a task is never started under rules it cannot be given.

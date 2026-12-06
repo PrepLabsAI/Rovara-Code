@@ -13,7 +13,7 @@
 // broker's sign-in vouched for (the core's principal, whose id is the developer id on a deployed install); a script token never reaches here.
 import {
   routeNotServed,
-  DEVELOPER_EVENTS_DEFAULT, DEVELOPER_EVENTS_MAX, DEVELOPER_EVENT_TEXT_MAX, TaskPeopleAddRequestSchema, type TaskPeopleView, TaskPeopleRoleRequestSchema, TaskPeopleTakeOwnershipRequestSchema, agentXError, redactText,
+  DEVELOPER_EVENTS_DEFAULT, DEVELOPER_EVENTS_MAX, DEVELOPER_EVENT_TEXT_MAX, answeredMessage, workflowAnswer, TaskPeopleAddRequestSchema, type TaskPeopleView, TaskPeopleRoleRequestSchema, TaskPeopleTakeOwnershipRequestSchema, agentXError, redactText,
   type DeveloperTaskEvent, type DocumentStore, type OrgId, type TaskLogEntry, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { z } from "zod";
@@ -180,7 +180,10 @@ export async function coreTimeline(store: Pick<DocumentStore, "query">, companyI
   // A task that started from the queue under a per-task limit lowered while it waited says so: the limit is never cut without a word.
   const lowered = (task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued;
   const limitLine: DeveloperTaskEvent[] = lowered === undefined ? [] : [{ at: lowered.at, kind: "status", text: line(revealMoney ? limitLoweredWords(lowered.limitMicros) : limitLoweredPlainWords) }];
-  const events = [...logEvents(logged), ...decisions, ...limitLine].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
+  // A task Rovara answered (outcome ANSWERED) has no log entry for its answer: the timeline says it, or the answer would never be shown.
+  const answer = task.workflow === undefined ? undefined : workflowAnswer(task.workflow);
+  const answerLine: DeveloperTaskEvent[] = answer === undefined || task.workflow === undefined ? [] : [{ at: task.workflow.updatedAt, kind: "message", text: line(answeredMessage(answer)) }];
+  const events = [...logEvents(logged), ...decisions, ...limitLine, ...answerLine].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
   // Oldest first; the newest `limit` of them.
   events.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
   return events.slice(-limit);

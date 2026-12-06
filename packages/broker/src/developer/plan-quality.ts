@@ -432,6 +432,10 @@ function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: st
 /** Whether a claim that only file checks prove is worth a "static-only" finding: not a Not changing entry, and not in a documentation-only task. */
 const mayBeStaticOnly = (id: string, needs: PlanQualityNeeds): boolean => needs.docsOnly !== true && notChangingReference(id) === undefined;
 
+/** The checks that cover claims: the plan's proposed checks, and the project's own checks the plan lists as proving a claim (they run on every task, so they count like the proposed ones). */
+function coverageChecksOf(plan: PlanDocument) {
+  return [...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])];
+}
 /**
  * `claim-not-covered`, `claim-static-only`, `hidden-assertion-missing` and `checks-waived`. Every leaf claim and every
  * Not changing entry needs a check (a proof of a child also covers its ancestors, never the reverse); a leaf claim of a task that
@@ -457,7 +461,7 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
       if (runs) scenariosProving.set(id, [...(scenariosProving.get(id) ?? []), scenario]);
     }
   }
-  for (const check of plan.checks?.proposed ?? []) {
+  for (const check of coverageChecksOf(plan)) {
     for (const id of (plan.checks?.proves[check.id] ?? []).flatMap(withAncestors)) (isStaticReaderCommand(check.command) ? reading : runtime).add(id);
   }
   const open = subjects.filter((id) => !runtime.has(id));
