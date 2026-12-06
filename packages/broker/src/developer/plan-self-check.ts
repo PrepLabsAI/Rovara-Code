@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PLAN_DRY_RUN_CLASSES, PlanQualityFindingSchema, type PlanDocument, type PlanDryRunClass, type PlanQualityFinding } from "@agentx/contracts";
+import { PLAN_DRY_RUN_CLASSES, PROPOSED_CHECKS_LIMIT_ADVICE, PlanQualityFindingSchema, StoredChecksSchema, type PlanDocument, type PlanDryRunClass, type PlanQualityFinding } from "@agentx/contracts";
 import { plainLine } from "../core/decisions/text.js";
 import type { PlanDryRunOutcome } from "./plan-dry-run-results.js";
 import { notTriedOf, type PlanNotTriedClass } from "./plan-check-tried.js";
@@ -29,8 +29,16 @@ export const PlanSelfCheckStateSchema = z.object({
   used: z.number().int().min(0).max(PLAN_AUTO_REVISIONS_MAX),
   /** The findings the automatic revision was spent on (absent for an unreadable-answer retry, and on a record written before this existed); stored with the revised plan so the owner can see why it was sent back. */
   revised: z.array(PlanQualityFindingSchema).max(PLAN_REVISION_FINDINGS_MAX).optional(),
+  /** The checks member of the plan the revision was asked for, as it was read (never lost: a revision whose checks cannot be read keeps these). Absent: that plan proposed no checks, or a record from before this existed. */
+  lastReadable: StoredChecksSchema.optional(),
 }).strict();
 export type PlanSelfCheckState = z.infer<typeof PlanSelfCheckStateSchema>;
+
+/** The checks kept beside the automatic revision of the version being written (`lastReadable`); none for a budget of another version, or when the earlier plan proposed none. */
+export function planRevisionChecks(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): PlanSelfCheckState["lastReadable"] {
+  const parsed = PlanSelfCheckStateSchema.safeParse(state);
+  return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.lastReadable : undefined;
+}
 
 /** The automatic revisions already spent on the version being written. A budget for another version (or none) is unspent. */
 export function planRevisionsUsed(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): number {
@@ -38,7 +46,9 @@ export function planRevisionsUsed(state: unknown, artifactType: PlanSelfCheckArt
   return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.used : 0;
 }
 
-export const PLAN_SELF_CHECK_NOTE_CODES = ["checks-not-tried", "grounding-not-checked", "grounding-undecided", "check-dropped"] as const;
+export const PLAN_SELF_CHECK_NOTE_CODES = ["checks-not-tried", "grounding-not-checked", "grounding-undecided", "check-dropped", "checks-kept", "checks-cut"] as const;
+/** The most notes a record holds. */
+export const PLAN_SELF_CHECK_NOTES_MAX = 8;
 const PlanSelfCheckNoteSchema = z.object({ code: z.enum(PLAN_SELF_CHECK_NOTE_CODES), ownerSentence: z.string().min(1).max(300) }).strict();
 export type PlanSelfCheckNote = z.infer<typeof PlanSelfCheckNoteSchema>;
 
@@ -60,7 +70,7 @@ export const PlanSelfCheckRecordSchema = z.object({
   artifactSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   checkedAt: z.string().min(1).max(40),
   findings: z.array(PlanQualityFindingSchema).max(64),
-  notes: z.array(PlanSelfCheckNoteSchema).max(8),
+  notes: z.array(PlanSelfCheckNoteSchema).max(PLAN_SELF_CHECK_NOTES_MAX),
   /** Automatic revisions spent on this document version before this plan was shown. */
   autoRevisions: z.number().int().min(0).max(PLAN_AUTO_REVISIONS_MAX),
   /** The findings that made Rovara send the planner's earlier answer back once, unseen, before this plan was written; absent when the plan is the first answer or the retry was for an unreadable answer. */
@@ -168,6 +178,7 @@ export function planRevisionPrompt(findings: readonly PlanQualityFinding[]): str
   return [
     "Your last coding plan could be read, but Rovara checked it before showing it to the owner and found problems. The IDs below are from your plan:",
     ...lines, ...more,
+    PROPOSED_CHECKS_LIMIT_ADVICE,
     "Fix each problem and return the complete coding plan again, ending with the same fenced block as before. Do not edit files.",
   ].join("\n");
 }

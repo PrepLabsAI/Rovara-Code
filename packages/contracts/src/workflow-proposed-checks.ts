@@ -27,10 +27,18 @@ const ProposedChecksBlockSchema = z.object({
 
 /** A plan document's check: a command, or a built-in file check; either one says which claims it proves and may predict its result on the unchanged code. */
 export const PlanCheckExtras = { proves: ProvesSchema, expectOnBase: WorkflowCheckExpectOnBaseSchema.optional() };
+/** The most checks a plan document's list may hold before it is cut to the cap: a list over `WORKFLOW_PROPOSED_CHECKS_MAX` keeps its first checks (`checksCutFrom`) instead of being lost; a list this long is not read at all. */
+const PLAN_CHECKS_LIST_MAX = 64;
 const ProposedChecksWithProvesBlockSchema = z.object({
-  checks: z.array(z.union([ProposedCheckInputSchema.extend(PlanCheckExtras).strict(), WorkflowBuiltinCheckInputSchema.extend(PlanCheckExtras).strict()])).max(WORKFLOW_PROPOSED_CHECKS_MAX),
+  checks: z.array(z.union([ProposedCheckInputSchema.extend(PlanCheckExtras).strict(), WorkflowBuiltinCheckInputSchema.extend(PlanCheckExtras).strict()])).max(PLAN_CHECKS_LIST_MAX),
   none_reason: z.string().trim().max(300).nullable().optional(),
 }).strict();
+
+/**
+ * What a planner is told about the number of checks, in every prompt that asks for checks (the plan quality list and the revision): the cap, and that one run of a test suite proves many claims.
+ * Pinned by a test so the number in the sentence is the real cap.
+ */
+export const PROPOSED_CHECKS_LIMIT_ADVICE = `A plan lists at most ${String(WORKFLOW_PROPOSED_CHECKS_MAX)} checks; more than that are cut. One check that runs a test suite can prove many claims: name every claim it proves in its \`proves\` list, and add claim IDs to an existing check instead of adding another check.`;
 
 const NOT_CHANGING_REFERENCE = /^nc([1-9][0-9]{0,2})$/;
 
@@ -177,9 +185,23 @@ function creditRequired(credited: Map<string, string[]>, requiredId: string, pro
   if (proves.length > 0) credited.set(requiredId, [...new Set([...(credited.get(requiredId) ?? []), ...proves])]);
 }
 
-export function extractProposedChecks(json: unknown, input: ProposedChecksWithProvesInput): WorkflowCheckProposal & { proves: Record<string, string[]>; expectOnBase?: Record<string, WorkflowCheckExpectOnBase> };
+/** The object `{ [key]: value }`, or an empty one when there is no value. */
+const whenSet = <K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } => (value === undefined ? {} : ({ [key]: value } as { [P in K]?: V }));
+
+/**
+ * A plan's list over the cap keeps its first checks (all of them already read as valid) and says how many there were; the claims of the checks left out are simply proved by no check. Any other list is all or nothing,
+ * as before, and so is a list with no room at all. Returns the length the list had when it was cut.
+ */
+function cutToRoom(kept: unknown[], room: number, withProves: boolean): number | undefined {
+  if (!withProves || kept.length <= room || room < 1) return undefined;
+  const from = kept.length;
+  kept.length = room;
+  return from;
+}
+
+export function extractProposedChecks(json: unknown, input: ProposedChecksWithProvesInput): WorkflowCheckProposal & { proves: Record<string, string[]>; expectOnBase?: Record<string, WorkflowCheckExpectOnBase>; checksCutFrom?: number };
 export function extractProposedChecks(json: unknown, input: ProposedChecksInput): WorkflowCheckProposal;
-export function extractProposedChecks(json: unknown, input: ProposedChecksInput | ProposedChecksWithProvesInput): WorkflowCheckProposal & { proves?: Record<string, string[]>; expectOnBase?: Record<string, WorkflowCheckExpectOnBase> } {
+export function extractProposedChecks(json: unknown, input: ProposedChecksInput | ProposedChecksWithProvesInput): WorkflowCheckProposal & { proves?: Record<string, string[]>; expectOnBase?: Record<string, WorkflowCheckExpectOnBase>; checksCutFrom?: number } {
   const withProves = "allowProves" in input;
   const unreadable = { proposed: [], proposalNote: WORKFLOW_PROPOSED_CHECKS_UNREADABLE, ...(withProves ? { proves: {} } : {}) };
   const parsed = (withProves ? ProposedChecksWithProvesBlockSchema : ProposedChecksBlockSchema).safeParse(json);
@@ -211,15 +233,18 @@ export function extractProposedChecks(json: unknown, input: ProposedChecksInput 
       earlier.expectOnBase ??= entry.expectOnBase;
     }
   }
+  const room = Math.min(WORKFLOW_PROPOSED_CHECKS_MAX, TASK_CHECKS_MAX - input.required.length - (input.optionalCount ?? 0));
+  const cutFrom = cutToRoom(kept, room, withProves);
   const proposed = kept.map((check, index) => ({ id: `proposed-${index + 1}`, label: check.label, command: check.command }));
-  if (proposed.length > Math.min(WORKFLOW_PROPOSED_CHECKS_MAX, TASK_CHECKS_MAX - input.required.length - (input.optionalCount ?? 0))) return unreadable;
-  const noneReason = parsed.data.none_reason ?? "";
-  const result = WorkflowCheckProposalSchema.safeParse({ proposed, ...(noneReason === "" ? {} : { noneReason }) });
+  if (proposed.length > room) return unreadable;
+  const noneReason = parsed.data.none_reason || undefined;
+  const result = WorkflowCheckProposalSchema.safeParse({ proposed, ...whenSet("noneReason", noneReason) });
   if (!result.success) return unreadable;
   if (!withProves) return result.data;
   // The key is left out when the planner predicted nothing, so a plan without predictions stays byte-for-byte what it was.
   const expectOnBase = Object.fromEntries(kept.flatMap((check, index) => (check.expectOnBase === undefined ? [] : [[`proposed-${index + 1}`, check.expectOnBase] as const])));
-  return { ...result.data, proves: { ...Object.fromEntries(kept.map((check, index) => [`proposed-${index + 1}`, check.proves])), ...Object.fromEntries(requiredProves) }, ...(Object.keys(expectOnBase).length === 0 ? {} : { expectOnBase }) };
+  const proves = { ...Object.fromEntries(kept.map((check, index) => [`proposed-${index + 1}`, check.proves])), ...Object.fromEntries(requiredProves) };
+  return { ...result.data, proves, ...(Object.keys(expectOnBase).length === 0 ? {} : { expectOnBase }), ...whenSet("checksCutFrom", cutFrom) };
 }
 
 /** The checks a coding plan proposes in its last `agentx-checks` block; no block proposes nothing, an unclosed or malformed one is unreadable. */

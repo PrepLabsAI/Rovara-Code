@@ -30,6 +30,7 @@ import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
+import { recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
@@ -197,8 +198,10 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   }
 
   const checks = CheckReportSchema.safeParse(reported["checks"]);
+  // A build that ran the test commands Rovara detected (it was sent them because no check was selected and the builder's own were not replayable) records them as checks of the task before anything reads the report (detected-checks.ts).
+  const policied = recordDetectedChecks(mode, workflow, operation, checks);
   // The record that is blocked while the checks are recorded: recording a verification starts from a blocked VERIFY.
-  const verifying = { ...blockWorkflow(workflow, "candidate checks are being recorded", now), stage: "VERIFY" as const };
+  const verifying = { ...blockWorkflow(policied, "candidate checks are being recorded", now), stage: "VERIFY" as const };
   let failure: string = WORKFLOW_BLOCK_REASONS.checksUnconfirmed;
   let detail: string | undefined;
   let regressedChecks: string[] | undefined;
@@ -221,7 +224,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     if (mode === "CHECKS" && workflow.stage !== "VERIFY") { failure = WORKFLOW_BLOCK_REASONS.checkRetryStale; throw new Error("verification retry stage changed"); }
     if (!checks.success) { failure = WORKFLOW_BLOCK_REASONS.checkReportUnreadable; throw new Error("invalid check report"); }
     // Review only: the approved plan and the project select no check, so "no checks ran" is the expected report. A task with no stored policy is never this.
-    const reviewOnly = workflowIsReviewOnly(workflow.checkPolicy);
+    const reviewOnly = workflowIsReviewOnly(policied.checkPolicy);
     if (reviewOnly && checks.data.status === "regression") {
       failure = WORKFLOW_BLOCK_REASONS.regressionFound; detail = checks.data.status; regressedChecks = regressedCheckLabels(checks.data.checks);
       throw new Error("a rerun test regressed");
@@ -304,8 +307,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       try { await confirmStartingCommits(deps, task, candidate); } catch (error) { failure = WORKFLOW_BLOCK_REASONS.startUnconfirmed; throw error; }
     }
     // The worker reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks; agent-claimed entries never stand in for them, and a missing one is unknown.
-    const selected = workflowSelectedChecks(workflow.checkPolicy);
-    const measured = await measuredResultsOf(deps, workflow, selected, checks.data.checks);
+    const selected = workflowSelectedChecks(policied.checkPolicy);
+    const measured = await measuredResultsOf(deps, policied, selected, checks.data.checks);
     // TE-C6 (switch ROVARA_FLAKY_RERUN, 9d's decision): a check that failed ONLY on tests that passed on the worker's one rerun is recorded as passed for VERIFY, and the workflow carries the fact that B5's hold reads (the draft
     // stays a draft). Any other failure, a timeout, a check that did not run or one whose command could not run stays FAILED, exactly as before; without the seam nothing changes.
     let flakyFact: ReturnType<typeof flakyHoldFactOf>;

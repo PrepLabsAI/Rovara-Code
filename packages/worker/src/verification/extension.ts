@@ -31,7 +31,7 @@ export const CHECKS_MESSAGE_TYPE = "agentx_checks";
 
 export interface VerificationOptions {
   /** Read at settle time, after the agent's commands are recorded. */
-  plan: () => CheckPlan;
+  plan: () => CheckPlan | Promise<CheckPlan>;
   runners: CheckRunners;
   /** Production: 30 minutes per round (P-3); eval: the agent time remaining. */
   budgetMs: () => number;
@@ -195,7 +195,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
           await recorder.settled();
           await options.prepareCandidate?.();
           const candidateBefore = options.candidateIdentity === undefined ? undefined : await options.candidateIdentity();
-          const plan = options.plan();
+          const plan = await options.plan();
           if (plan.source === "none") return report(unverified("no_checks", claim));
           const budgetMs = options.budgetMs();
           const started = Date.now();

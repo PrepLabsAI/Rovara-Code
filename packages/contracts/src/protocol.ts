@@ -77,6 +77,13 @@ export const USAGE_CHECKPOINTS_FEATURE = "task.usageCheckpoints.v1" as const;
  */
 export const CHECK_REPORT_NEW_TESTS_FEATURE = "task.checkReportNewTests.v1" as const;
 /** The cancel of a run a spending limit stopped carries the limit's words (`payload.reason`), so the worker's last line says why it stopped. Sent only to a worker that lists it (its strict parse would refuse the field); any other worker gets the cancel as before. */
+/**
+ * The worker feature that reads `detectedChecks` on a build (IMPLEMENT) run: the test commands Rovara detected in the repository's own files, which the worker runs at the end of the build when the task selected no check
+ * and the builder ran no test command Rovara can replay. A worker that does not list it is sent none (its strict parse would refuse the field) and the task is "Not verified" as before.
+ */
+export const DETECTED_CHECKS_FEATURE = "task.detectedChecks.v1" as const;
+/** The most detected test commands one build is sent. */
+export const DETECTED_CHECKS_MAX = 3;
 export const CANCEL_REASON_FEATURE = "task.cancelReason.v1" as const;
 /** The most characters of a cancel's reason. */
 export const CANCEL_REASON_MAX_CHARS = 500;
@@ -99,7 +106,7 @@ export const EvalGatewayOriginSchema = z.string().max(512).refine((raw) => {
 }, "the eval gateway address must be an https origin");
 
 export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "maintain.lockfileRegeneration", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewContext.v1", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, EGRESS_POLICY_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
-  NIGHTLY_RUN_FEATURE, STANDING_INSTRUCTIONS_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, ROVARA_SKILLS_FEATURE, CANCEL_REASON_FEATURE, CHECK_REPORT_NEW_TESTS_FEATURE, MUTATION_CHECK_FEATURE] as const;
+  DETECTED_CHECKS_FEATURE, NIGHTLY_RUN_FEATURE, STANDING_INSTRUCTIONS_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, ROVARA_SKILLS_FEATURE, CANCEL_REASON_FEATURE, CHECK_REPORT_NEW_TESTS_FEATURE, MUTATION_CHECK_FEATURE] as const;
 export type WorkerInvocationFeature = (typeof WORKER_INVOCATION_FEATURES)[number] | "project.setupSmoke";
 /** An agent step's payload (`agentStep`) goes only to a worker that lists this; the agent kind also needs AGENT_RUN_FEATURE. */
 export const AGENT_STEP_FEATURE = "task.agentStep" as const;
@@ -620,6 +627,11 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
          * test commands. Sent only to a worker whose /ping lists "task.readiness". The limit is the project's own.
          */
         readiness: z.array(ProjectCommandSchema).max(64).optional(),
+        /**
+         * Build (IMPLEMENT) only, and only with no `readiness`: the test commands Rovara detected in the repository's own files, scoped to the folders the approved plan changes. The worker runs them as project checks
+         * at the end of the build when the builder ran no test command it can replay; they are recorded as checks of the task (never as the project's own). Sent only to a worker whose /ping lists DETECTED_CHECKS_FEATURE.
+         */
+        detectedChecks: z.array(ProjectCommandSchema).min(1).max(DETECTED_CHECKS_MAX).optional(),
         /** What the agent's recipe adds to this operation, or the agent step it is. Sent only to a worker that lists "task.agentStep"; never dropped. */
         agentStep: AgentStepPayloadSchema.optional(),
         /**

@@ -2,7 +2,7 @@
 // re-exports them. Pure text building over contracts and the plan-context helpers, so a Code install builds its planning prompt without loading any cloud client.
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_PARTS_SENTENCE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
+import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 export const PLAN_PHASE_LIMITS = "Your document's steps end when the code is changed and the checks to run are named. Do not include steps to push, open a pull request, request approval, or wait for review.";
@@ -160,6 +160,7 @@ const PLAN_QUALITY_GUIDANCE = [
   "- Mocks: when the pinned E2E context lists a mock fixture usable on a target (`requestedTargetIds`), give `mockFixtureRefs` one entry for every requested target whose scenarios run the app, and never list that component in `requiredRealComponentIds` on a target where you mock it.",
   "- Every claim is proved: each level 1 claim of code behaviour needs a check that runs the app or its code, not only one that reads files (`grep`, `cat`, `test`); a Not changing item, and any claim of a documentation-only change, is proved by a `file-contains` check of the text. Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
   `- Changed files: ${CHANGED_FILES_GUIDANCE}`,
+  `- ${PROPOSED_CHECKS_LIMIT_ADVICE}`,
   "- Keep every proof simple and correct: one program with plain arguments, whose exit status is the answer. That a file holds a line or some text is a `file-contains` check, never an awk or grep script. Only when the request says a line must be the file's LAST line, use the awk program from the checks guidance, as one plain argument. A command whose exit status does not depend on the result (`tail`, `cat`, `ls`, `echo`, `git diff --name-only`) proves nothing. Scale the proofs to the change: a one-line change needs one or two checks, not a test suite.",
   `- ${CHECK_RUNNABLE_GUIDANCE}`,
   "- Checks the repository's CI runs: read its workflow files and list each check CI requires that this change could affect (for example its test command or its linter) in `checks`, unless the project's own checks, listed with the checks guidance, already cover it.",

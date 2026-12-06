@@ -1,5 +1,6 @@
 // A reviewer's answer, read the same way by the hosted worker's reviews and by rovara loop's local ones (#358):
 // moved here from packages/worker/src/verification/review-output.ts so both use one copy.
+import { NOT_FIXED_LEAD, dropRestatements } from "./finding-restatement.js";
 import { Buffer } from "node:buffer";
 import { redactText } from "./redaction.js";
 import { WorkflowReviewFindingSchema, findingBlocks, type WorkflowReviewFinding } from "./task-workflow.js";
@@ -69,13 +70,18 @@ function rank(finding: WorkflowReviewFinding, role: string | undefined): number 
 
 /** What a finding the previous round raised and this round did not find fixed reads as in this round's report: a blocking finding of its own. */
 function notFixedFinding(earlier: WorkflowEarlierFinding, evidence: string): WorkflowReviewFinding {
-  const lead = "Not fixed from the last review round: ";
+  const lead = NOT_FIXED_LEAD;
   const where = safeFindingFile(earlier.file ?? "");
   return {
     text: redactText(`${lead}${earlier.text}${evidence === EARLIER_NO_ANSWER ? "" : ` (${evidence})`}`).slice(0, REVIEW_FINDING_TEXT_MAX),
     origin: "INTRODUCED", blocking: true,
     ...(where === undefined ? {} : { file: where }), ...(earlier.line === undefined || where === undefined ? {} : { line: earlier.line }),
   };
+}
+
+function pushNotFixed(findings: WorkflowReviewFinding[], earlier: WorkflowEarlierFinding, evidence: string): void {
+  dropRestatements(findings, earlier);
+  findings.push(notFixedFinding(earlier, evidence));
 }
 
 /** Reads the round-two part of a reviewer's answer: one verdict per earlier finding (a missing number reads as not fixed); undefined when it is not that shape. */
@@ -184,8 +190,8 @@ export function parseWorkflowReviewerResponse(value: string, options: ParseOptio
   const parts = readAnswerParts(parsed as Record<string, unknown>, options);
   const findings = parts === undefined ? undefined : readFindings(parts.entries, options);
   if (parts === undefined || findings === undefined) return invalidShape();
-  // An earlier finding the reviewer did not find fixed stands again as a blocking finding of this round.
-  for (const verdict of parts.verdicts ?? []) if (verdict.status === "not_fixed") findings.push(notFixedFinding(options.earlier![verdict.n - 1]!, verdict.evidence));
+  // An earlier finding the reviewer did not find fixed stands again as a blocking finding of this round (the reviewer's own restatement of it is the same finding, so it is not kept beside it).
+  for (const verdict of parts.verdicts ?? []) if (verdict.status === "not_fixed") pushNotFixed(findings, options.earlier![verdict.n - 1]!, verdict.evidence);
   // Array.prototype.sort is stable, so equal-rank findings keep the reviewer's order.
   const kept = findings.sort((a, b) => rank(a, options.role) - rank(b, options.role)).slice(0, REVIEW_REPORT_MAX_FINDINGS);
   return { status: kept.some((finding) => findingBlocks(finding, options.role)) ? "FINDINGS" : "PASS", findings: kept, ...(parts.risk === undefined ? {} : { risk: parts.risk }), ...(parts.verdicts === undefined ? {} : { earlier: parts.verdicts }) };
