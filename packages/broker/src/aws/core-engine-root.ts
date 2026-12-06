@@ -1231,7 +1231,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           return report;
         };
         // TIER-GROWTH-MERGE: the code and security reviews a change that grew must pass on its current head, over the gateway's agent route as the task's own paid call (the meter is the task's cap and the admission).
-        wireHostedTierReview({ env, taskTokens: inputs.taskTokens, flow: flow.deps, companyId, now, booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
+        wireHostedTierReview({ env, taskTokens: inputs.taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
           taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task),
           roomLimit: (task) => reviewerRoomLimit({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }, task) });
         flow.deps.secondReview = createHostedReviewers({ flow: flow.deps, registry, companyId, offered: engineOffered, taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task) }).secondReview;

@@ -18,7 +18,7 @@ import { REGISTRY_TOKEN_MIN_LENGTH, agentXError, scrubRegistrySecrets, type Prep
 import type { CommandResult } from "./readiness.js";
 import type { ShellSession } from "./shell-session.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
-import { GIT_CHANGED_MESSAGE, RegistryTokenLeakError, gitStates, gitStatesDiffer, readIssuedTokens, recordIssuedTokens, removeTree, workspaceHoldsToken } from "./registry-guard.js";
+import { RegistryTokenLeakError, gitStates, gitStatesDiffer, historyChangedError, readIssuedTokens, recordIssuedTokens, removeTree, tokenFoundError, workspaceHoldsToken } from "./registry-guard.js";
 
 export const REGISTRY_CONFIG_PREFIX = ".agentx-registry-";
 /** What a token may be made of for the config files to carry it without quoting or expansion (every CodeArtifact token is). */
@@ -127,8 +127,8 @@ export async function openRegistrySession(input: {
   let gitBaseline: Map<string, string> | undefined;
   const scan = async (sinceMs: number, onlyPrevious = false): Promise<void> => {
     try {
-      if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new RegistryTokenLeakError(GIT_CHANGED_MESSAGE);
-      if (await workspaceHoldsToken({ rootPath: root, skip: [directory], secrets: onlyPrevious ? [] : secrets, issued: previous, changedSinceMs: sinceMs, packageAreas: "hot-only" })) throw new RegistryTokenLeakError();
+      if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw historyChangedError();
+      if (await workspaceHoldsToken({ rootPath: root, skip: [directory], secrets: onlyPrevious ? [] : secrets, issued: previous, changedSinceMs: sinceMs, packageAreas: "hot-only" })) throw tokenFoundError();
     } catch (error) {
       leaked ??= error instanceof RegistryTokenLeakError ? error : new RegistryTokenLeakError();
       throw leaked;

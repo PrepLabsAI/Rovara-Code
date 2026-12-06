@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ROVARA_AI_PAUSED_MESSAGE } from "@agentx/contracts";
 import { LEARNING_CALL_FAILED, createGatewayLearningModel } from "../../../packages/broker/src/lessons/gateway-learning.js";
-import { LEARNING_MESSAGES_PATH, LEARNING_OPENAI_EFFORT, LEARNING_OPENAI_PATH, LEARNING_WIRES } from "../../../packages/broker/src/lessons/gateway-learning-wire.js";
+import { LEARNING_MESSAGES_PATH, LEARNING_OPENAI_EFFORT, LEARNING_OPENAI_PATH, LEARNING_WIRES, learningOpenAiEffort } from "../../../packages/broker/src/lessons/gateway-learning-wire.js";
 import { LearningRefusal } from "../../../packages/broker/src/lessons/pause.js";
 
 const CALL = { purpose: "reflect" as const, system: "You write lessons.", user: "What did this task teach?", maxOutputTokens: 800, workspaceId: "org_staging0000000000001", project: "payments" };
@@ -33,6 +33,13 @@ describe("request conversion (Anthropic Messages shape in, Chat Completions out)
       messages: [{ role: "system", content: CALL.system }, { role: "user", content: CALL.user }],
     });
     expect(LEARNING_OPENAI_EFFORT).toBe("minimal");
+  });
+
+  it("the effort follows the model: gpt-5 minimal; gpt-6.2-sol low (it rejects none); gpt-6.1-terra and gpt-6-luna none; any other model low (GPT-6 lists no minimal)", () => {
+    expect(["gpt-5", "gpt-5-mini", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.3-astra"].map(learningOpenAiEffort)).toEqual(["minimal", "minimal", "low", "none", "none", "low"]);
+    const wire = LEARNING_WIRES.openai.request("gpt-6.2-sol", { system: "s", user: "u", maxOutputTokens: 800 });
+    expect(wire).toMatchObject({ model: "gpt-6.2-sol", max_completion_tokens: 800, reasoning_effort: "low" });
+    expect(LEARNING_WIRES.openai.request("gpt-6.1-terra", { system: "s", user: "u", maxOutputTokens: 60 })).toMatchObject({ reasoning_effort: "none" });
   });
 
   it("the Anthropic wire is unchanged: /v1/learning/messages, anthropic-version, system and max_tokens at the top level", async () => {

@@ -2,7 +2,7 @@
 // Best effort is for a task's own start only (the invocation's `setupMode: "best_effort"`); the setup check stays strict (prepare.ts, no mode).
 import {
   BEST_EFFORT_SETUP_SECONDS, SETUP_COMMAND_SHOWN_MAX, SETUP_OUTCOME_FAILURES_MAX, redactText, setupOutputTailOf,
-  type ProjectCommand, type SetupFailureReason, type SetupOutcome, type SetupOutcomeFailure, type WorkerInvocation,
+  type PrivateInstallSkip, type ProjectCommand, type SetupFailureReason, type SetupOutcome, type SetupOutcomeFailure, type WorkerInvocation,
 } from "@agentx/contracts";
 import { describeCommandFailure, shownCommand } from "./command-failure.js";
 import type { CommandResult } from "./readiness.js";
@@ -17,8 +17,14 @@ export const FRESH_RUN_FLOOR_SECONDS = 180;
 /** The preparation options a best-effort invocation sets (none for a strict one: the setup check). */
 export const bestEffortOf = (payload: { setupMode?: "best_effort" | undefined }): { bestEffort?: BestEffortOptions } => (payload.setupMode === "best_effort" ? { bestEffort: {} } : {});
 
-/** The prepare result's `setupOutcome` (absent for a strict preparation). */
-export const setupOutcomeResult = (manifest: { setupOutcome?: SetupOutcome | undefined }): { setupOutcome?: SetupOutcome } => (manifest.setupOutcome === undefined ? {} : { setupOutcome: manifest.setupOutcome });
+/**
+ * The prepare result's `setupOutcome` (absent for a strict preparation, unless the private package install was skipped: then a strict preparation says that alone, `setup: "ok"` because no setup step or test command failed, so
+ * the setup check, a Get ready run and a task all carry the reason to the person).
+ */
+export const setupOutcomeResult = (manifest: { setupOutcome?: SetupOutcome | undefined; registryCheck?: PrivateInstallSkip | undefined }): { setupOutcome?: SetupOutcome } => {
+  if (manifest.setupOutcome !== undefined) return { setupOutcome: manifest.setupOutcome };
+  return manifest.registryCheck === undefined ? {} : { setupOutcome: { setup: "ok", privateInstall: manifest.registryCheck } };
+};
 
 /** How a step ended, in the contract's four words. A step its own timeout or its group's time stopped is `timed_out`, whatever its exit code. */
 function failureReasonOf(result: CommandResult): SetupFailureReason {
@@ -77,7 +83,7 @@ export const passingReadiness = (commands: readonly ProjectCommand[], results: R
   commands.filter((_command, index) => results?.find((result) => result.index === index)?.ready === true);
 
 /** What a best-effort preparation did: `failed` when a setup step failed (the readiness commands were then not run), `partial` when only readiness commands failed, else `ok`. */
-export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | undefined; commands: readonly ProjectCommand[]; results: ReadinessResults | undefined; savedImageFailed?: true | undefined }): SetupOutcome {
+export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | undefined; commands: readonly ProjectCommand[]; results: ReadinessResults | undefined; savedImageFailed?: true | undefined; /** The private package install was skipped (the registry-token check stopped the first run). It never changes `setup`: no step or command failed because of it that is not listed in `failed`. */ privateInstall?: PrivateInstallSkip | undefined }): SetupOutcome {
   const readinessFailures = (input.results ?? []).filter((result) => !result.ready).map((result) => outcomeFailureOf("readiness", result.index, input.commands[result.index]!, result));
   const failed = [...(input.setupFailure === undefined ? [] : [input.setupFailure]), ...readinessFailures].slice(0, SETUP_OUTCOME_FAILURES_MAX);
   return {
@@ -85,6 +91,7 @@ export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | unde
     ...(failed.length === 0 ? {} : { failed }),
     ...(input.setupFailure === undefined ? {} : { readinessSkipped: true as const }),
     ...(input.savedImageFailed === true ? { savedImageFailed: true as const } : {}),
+    ...(input.privateInstall === undefined ? {} : { privateInstall: input.privateInstall }),
   };
 }
 

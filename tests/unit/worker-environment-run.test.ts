@@ -5,7 +5,8 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema, redactText } from "@agentx/contracts";
+import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema, privateInstallSkipNote, redactText } from "@agentx/contracts";
+import { repoReadiness } from "@preplabsai/rovara-code-api";
 import { RepoResultBodySchema } from "../../packages/broker/src/core/environment/session.js";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { ROW_REFUSED_NOTE, runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
@@ -62,6 +63,8 @@ interface Options {
   rejectAskMembers?: boolean;
   /** The manifest's record of the preparation's private install step. */
   privateInstall?: Array<{ repo: string; outcome?: string }>;
+  /** The manifest's `registryCheck`: the registry-token check stopped the preparation and it was set up again with no private package install. */
+  registryCheck?: NonNullable<EnvironmentRunInput["registryCheck"]>;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
   locations?: Array<{ repo: string; kind: "rule" | "skill" | "spec" | "runbook" | "keyDoc" | "mcp_server"; path?: string; name?: string }>;
   /** Leave the port `removeCopyRoot` out, so the default removal runs; and put a read-only folder (as Go leaves in its module cache) in the clean copy. */
@@ -147,6 +150,7 @@ async function world(options: Options = {}) {
     ...(options.image === undefined ? {} : { image: options.image }),
     environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: options.startedFrom?.[repo] ?? ("scan" as const) })), ...(options.note === undefined ? {} : { note: options.note }) }, ports,
     ...(options.privateInstall === undefined ? {} : { privateInstall: options.privateInstall }),
+    ...(options.registryCheck === undefined ? {} : { registryCheck: options.registryCheck }),
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
   return { input, order, callbacks, rows, steeredLive, control: () => control!, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen, homeCacheSeen };
@@ -377,6 +381,45 @@ describe("a private package and the company's package token", () => {
       expect(w.prompts()).toBe(0);
       expect(w.rows()[0]).not.toHaveProperty("noAutomatedTests");
     }
+  });
+  describe("the preparation was set up again with no private package install (its registry-token check stopped it)", () => {
+    const SKIP = { reason: "scan_time", files: 412_000, limitFiles: 600_000, limitSeconds: 180 } as const;
+    const NOTE = privateInstallSkipNote(SKIP);
+    it("a repository that needs the token ends works-with-limits (a partly ready row, not a failure and not a token ask) with the plain note: zero commands, no sandbox, no AI", async () => {
+      for (const withAi of [true, false]) {
+        const w = await world({ withAi, exit: failing, registryCheck: SKIP });
+        await withNpmrc(w);
+        await runEnvironmentSession(w.input);
+        expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "limits", reason: "not_checked", aiCents: 0, verified: false, asks: [], notes: [NOTE] });
+        expect(NOTE).toBe("Couldn't finish the private package install safely: the token check ran out of time after 412000 files. Work continues without private packages. If this keeps happening, tell us; the check covers up to 600000 files in 180 s. Details: scan_time, 412000 files.");
+        expect(w.rows()[0]).not.toHaveProperty("noAutomatedTests");
+        expect(execs(w)).toEqual([]);
+        expect(w.sandboxes).toEqual([]);
+        expect(w.prompts()).toBe(0);
+        expect(RepoResultBodySchema.safeParse(w.rows()[0]).success).toBe(true);
+        expect(repoReadiness({ row: w.rows()[0], running: false }).key).toBe("works_with_limits");
+      }
+    });
+    it("the same word when the install ran and failed on the private host (a 401 with no token): the row says the install was skipped, never that a token is missing", async () => {
+      const w = await world({ withAi: true, exit: failing, tail: "npm ERR! code E401\nnpm ERR! 401 Unauthorized - GET https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc", registryCheck: { reason: "token_found" } });
+      await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n");
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ outcome: "limits", reason: "not_checked", aiCents: 0, asks: [] });
+      expect((w.rows()[0]!["notes"] as string[])[0]).toContain("a package token was left in the workspace");
+      expect(w.prompts()).toBe(0);
+    });
+    it("a repository that needs no private package is unaffected: it installs, is proved and is ready", async () => {
+      const w = await world({ repos: ["web"], registryCheck: SKIP });
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "ok", verified: true });
+      expect(w.rows()[0]!["notes"]).toEqual([]);
+    });
+    it("control: with no registry check recorded the same repository still waits for a token", async () => {
+      const w = await world({ exit: failing });
+      await withNpmrc(w);
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token" });
+    });
   });
   it("a yarn-only repository (a lockfile, no .npmrc scope line) naming GitHub Packages is marked the same way", async () => {
     const w = await world({ exit: failing });

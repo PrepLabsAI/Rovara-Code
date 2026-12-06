@@ -26,6 +26,6 @@ export function taskLimitFreezeOps(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "
   };
 }
 
-/** The marks of the planning allowance that came before the one ceiling (a task started under it keeps them until its plan is approved) go with the plan's approval: the limit is the task's one limit from then on. */
+/** The marks of the planning allowance that came before the one ceiling, and the amounts added past a spending stop (`keep-going.ts`), go with the plan's approval: the approved plan's limit is a new first limit, from then on the task's one limit. */
 export const planningEndedOps = (task: Record<string, unknown>): Array<ReturnType<typeof change.remove>> =>
-  ["planningAllowanceMicros", "planningMoreRevision"].filter((name) => task[name] !== undefined).map((name) => change.remove(name));
+  ["planningAllowanceMicros", "planningMoreRevision", "keepGoingAddedMicros", "keepGoingRevision"].filter((name) => task[name] !== undefined).map((name) => change.remove(name));

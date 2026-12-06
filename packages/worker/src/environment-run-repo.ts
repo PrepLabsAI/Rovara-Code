@@ -2,7 +2,7 @@
 // prove the final install lines on a clean copy, and make the row. The whole story and its guarantees are in environment-run.ts.
 import { resolve } from "node:path";
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
-import { AgentXError, gatewayStopOfText, redactText } from "@agentx/contracts";
+import { AgentXError, gatewayStopOfText, privateInstallSkipNote, redactText } from "@agentx/contracts";
 import { z } from "zod";
 import { ENVIRONMENT_LIMITS, SESSION_BUDGET_CENTS, type ScanRepo } from "@preplabsai/rovara-code-api";
 import { setupAgentSessionParts, setupAgentShell, type SetupAgentRepository, type SetupAgentShell, type SetupCommandRecord } from "./sandbox-shell.js";
@@ -52,12 +52,12 @@ export async function runRepo(ctx: RunContext, repository: SetupAgentRepository)
   const aiStart = ctx.runSpendCents();
   // A repository that cannot be installed for want of a package token is marked before ANY command: no sandbox, no install, no check, no AI.
   const untested = ctx.packageKeys.get(repository.name)?.untested;
-  if (untested !== undefined) { needsPackageToken(work, { host: untested.registryHost, scopes: untested.scopes, detail: untested.detail }); return rowOf(ctx, work, aiStart); }
+  if (untested !== undefined) { waitsForPackageToken(ctx, work, { host: untested.registryHost, scopes: untested.scopes, detail: untested.detail }); return rowOf(ctx, work, aiStart); }
   await openSandbox(ctx, repository);
   await runDeterministic(ctx, repository, work);
   if (!work.trackedChanged && needsAi(work)) {
     const key = packageKeyAfterFailure(ctx, repository, work);
-    if (key !== undefined) needsPackageToken(work, key); else await aiStep(ctx, repository, work, aiStart);
+    if (key !== undefined) waitsForPackageToken(ctx, work, key); else await aiStep(ctx, repository, work, aiStart);
   }
   if (work.trackedChanged) return closedForCodeChange(ctx, repository, work, aiStart);
   addressAsk(ctx, work);
@@ -179,6 +179,18 @@ function packageKeyAfterFailure(ctx: RunContext, repository: SetupAgentRepositor
     repo: repository.name, output: failed.tail, exitCode: failed.exitCode, keys: ctx.packageKeys.get(repository.name),
     recorded: ctx.input.privateInstall?.find((entry) => entry.repo === repository.name),
   });
+}
+
+/**
+ * A repository that needs the company's package token and has none to use. Normally the person adds one (`needsPackageToken`). When the preparation was set up again with NO private package install because its registry-token
+ * check stopped it (the manifest's `registryCheck`), no token was withheld from anyone and nothing is missing: the row says the install was skipped for safety and why, in plain words, and works with limits (read and edited,
+ * never installed or tested; not a failure, and nothing for the person to add).
+ */
+function waitsForPackageToken(ctx: RunContext, work: Work, key: PackageKeyRow): void {
+  const skip = ctx.input.registryCheck;
+  if (skip === undefined) return needsPackageToken(work, key);
+  work.outcome = "limits"; work.reason = "not_checked";
+  work.notes.push(privateInstallSkipNote(skip));
 }
 
 /** The row of a repository that waits for a package token: not broken, read and edited, never tested; the person adds the token and presses Continue. The words are the Code API's one table. */
@@ -351,7 +363,7 @@ function lookedPlaces(scan: ScanRepo): string[] {
 }
 
 function rowOf(ctx: RunContext, work: Work, aiStart: number): SessionRow {
-  const noTests = work.checks.length === 0 && work.outcome !== "failed" && work.reason !== "needs_token";
+  const noTests = work.checks.length === 0 && work.outcome !== "failed" && work.reason !== "needs_token" && work.reason !== "not_checked";
   return {
     outcome: work.outcome, ...(work.reason === undefined ? {} : { reason: work.reason }), install: work.install, checks: work.checks,
     ...(noTests ? { noAutomatedTests: { looked: lookedPlaces(work.scan) } } : {}),

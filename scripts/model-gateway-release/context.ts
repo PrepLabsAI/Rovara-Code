@@ -39,12 +39,21 @@ export function changeSetNameFor(exec8: string): string {
  */
 export const MODEL_GATEWAY_ROVARA_AI: Readonly<Record<PipelineEnv, "on" | "catalog">> = Object.freeze({ beta: "catalog", production: "on" });
 
+/**
+ * Rovara AI models held back from agents (GATEWAY_AGENT_MODELS_DISABLED, via the CDK context key `rovaraModelGatewayRovaraAiDisabled`) per environment.
+ * Beta is "" (none held back): Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 are offered there, because the owner accepted the Bedrock Marketplace agreements on beta on 2026-12-06.
+ * Production is absent (no context key), so the gateway keeps its default list (those three held back) until the same agreements are accepted there and the owner says go.
+ */
+export const MODEL_GATEWAY_ROVARA_AI_DISABLED: Readonly<Record<PipelineEnv, string | undefined>> = Object.freeze({ beta: "", production: undefined });
+
 export function modelGatewayCdkContext(env: PipelineEnv, region: string, codeSha: string): Record<string, string> {
+  const disabled = MODEL_GATEWAY_ROVARA_AI_DISABLED[env];
   return {
     rovaraModelGateway: env,
     agentxRegion: region,
     rovaraModelGatewayProductAi: "on",
     rovaraModelGatewayRovaraAi: MODEL_GATEWAY_ROVARA_AI[env],
+    ...(disabled === undefined ? {} : { rovaraModelGatewayRovaraAiDisabled: disabled }),
     rovaraAiSourceKinds: gatewayAiSourceKinds(env),
     rovaraModelGatewayOfferedPrices: "on",
     rovaraCodeSha: codeSha,

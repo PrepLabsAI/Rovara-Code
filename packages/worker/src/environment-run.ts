@@ -13,7 +13,7 @@
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
 import { lstat, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { SETUP_AGENT_LIMITS_MAX, agentXError, type SetupAgentLimits } from "@agentx/contracts";
+import { SETUP_AGENT_LIMITS_MAX, agentXError, type PrivateInstallSkip, type SetupAgentLimits } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { boundedReader, scanGuarded } from "@agentx/environment";
 import { trackedPathsOf } from "./environment-citations.js";
@@ -79,6 +79,8 @@ export interface EnvironmentRunInput {
   environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "draft" | "scan" | "none" }>; note?: { text: string; sender: string } | undefined };
   /** What the clone-only preparation's private install step recorded for each repository (the manifest's `privateInstall`): a repository naming GitHub Packages with no entry there was offered no package token. */
   privateInstall?: ReadonlyArray<{ repo: string; outcome?: string | undefined }> | undefined;
+  /** The registry-token check stopped the preparation and it was set up again with no private package install (the manifest's `registryCheck`): a repository that names a private registry is read and edited, never installed or tested, and its row says why. */
+  registryCheck?: PrivateInstallSkip | undefined;
   cacheRetention?: PiCacheRetention | undefined;
   ports: EnvironmentRunPorts;
 }

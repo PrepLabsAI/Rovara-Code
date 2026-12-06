@@ -30,7 +30,7 @@ function rowsStore() {
   } };
 }
 
-function world(input: { store?: ReturnType<typeof rowsStore>["store"];  room?: number; reply?: () => Promise<Response> | Response; booking?: (report: unknown) => Promise<boolean>; timeoutMs?: number } = {}) {
+function world(input: { store?: ReturnType<typeof rowsStore>["store"]; taskLimitMicros?: number; taskLimitSupported?: () => Promise<boolean>; room?: number; reply?: () => Promise<Response> | Response; booking?: (report: unknown) => Promise<boolean>; timeoutMs?: number } = {}) {
   const posts: Array<{ headers: Headers; body: string }> = [];
   const booked: unknown[] = [];
   const fetchStub = (async (url: string | URL, init?: RequestInit) => {
@@ -41,15 +41,15 @@ function world(input: { store?: ReturnType<typeof rowsStore>["store"];  room?: n
     const reply = input.reply;
     return new Promise<Response>((resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))); Promise.resolve(reply()).then(resolve, reject); });
   }) as unknown as typeof fetch;
-  const flow = { store: input.store ?? rowsStore().store, companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
+  const flow = { store: input.store ?? (input.taskLimitMicros === undefined ? rowsStore().store : { ...rowsStore().store, get: async () => ({ ...TASK, taskLimitMicros: input.taskLimitMicros }) }), companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
   const built = hostedTierReview({
     env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: () => new Date(),
-    taskRoomUsd: async () => input.room ?? 5, booking: { bookUsageReport: input.booking ?? (async (report) => { booked.push(report); return true; }) }, fetch: fetchStub, ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    taskRoomUsd: async () => input.room ?? 5, booking: { bookUsageReport: input.booking ?? (async (report) => { booked.push(report); return true; }) }, fetch: fetchStub, ...(input.taskLimitSupported === undefined ? {} : { taskLimitSupported: input.taskLimitSupported }), ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   })!;
   const run = (prompt = PROMPT) => tierReviewTask.run({ taskId: "t1" }, () => built.call({ model: undefined, prompt, purpose: "code_review", signal: new AbortController().signal }));
   return { built, run, posts, booked };
 }
-const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { stp: string; mdl: string[]; ws: string; op: string; tid: string; exp: number; iat: number; jti: string; runPrice?: unknown; reviewer?: { kind: string; slot: string; ceilingUsd: number } };
+const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { tlim?: number; stp: string; mdl: string[]; ws: string; op: string; tid: string; exp: number; iat: number; jti: string; runPrice?: unknown; reviewer?: { kind: string; slot: string; ceilingUsd: number } };
 
 describe("the hosted tier review call", () => {
   it("sends nothing when its own worst case for the prompt does not fit in what the task has left", async () => {
@@ -75,6 +75,22 @@ describe("the hosted tier review call", () => {
     expect(sent.body).not.toContain(sent.headers.get("x-api-key"));
     expect(JSON.parse(sent.body)).toEqual({ model: MODEL, max_tokens: 4096, messages: [{ role: "user", content: PROMPT }] });
     expect(w.booked).toHaveLength(2);
+  });
+
+  it("the task's own limit rides on the review's grant as `tlim` where the live gateway enforces one, so the gateway holds the background reviews to it too (and Code's schema reads the claims)", async () => {
+    const w = world({ taskLimitMicros: 700_000, taskLimitSupported: async () => true });
+    await w.run();
+    const claims = claimsOf(w.posts[0]!.headers.get("x-api-key")!);
+    expect(claims.tlim).toBe(700_000);
+    expect(parseTaskTokenClaims(claims), "a grant with a limit is still a valid reviewer grant").toMatchObject({ tlim: 700_000, reviewer: { kind: "tier_review" } });
+  });
+
+  it("signs no `tlim` when the task has no frozen limit yet, when the gateway does not say it enforces one (an older gateway refuses the claim), or when that cannot be asked", async () => {
+    for (const input of [{ taskLimitSupported: async () => true }, { taskLimitMicros: 700_000, taskLimitSupported: async () => false }, { taskLimitMicros: 700_000 }, { taskLimitMicros: 700_000, taskLimitSupported: async (): Promise<boolean> => { throw new Error("down"); } }]) {
+      const w = world(input);
+      expect(await w.run()).toBe("{\"findings\":[]}");
+      expect(claimsOf(w.posts[0]!.headers.get("x-api-key")!).tlim).toBeUndefined();
+    }
   });
 
   it("asks under the slot of the review: tier_security for the security review", async () => {

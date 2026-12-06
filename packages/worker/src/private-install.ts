@@ -7,7 +7,8 @@
 // (`assertNoInstallSecrets` is called by every start path). The project's own commands never see the token; they reinstall from the cache, offline (package-cache.ts).
 //
 // A per-repository outcome (an unaccepted token, a refused manager) is RECORDED in the manifest (`privateInstall`), never thrown. Only the fail-closed cases throw `RegistryTokenLeakError` and taint the workspace: a token found
-// where the agent can read it, a file or container that cannot be removed, a scan that cannot finish, a repository's tracked files or history that changed.
+// where the agent can read it, a file or container that cannot be removed, a scan that cannot finish, a repository's tracked files or history that changed. The preparation then wipes the workspace; for a token found, a scan that
+// cannot finish and a changed history (the error's `skip`) it goes on from a fresh clone WITHOUT this step (prepare.ts), and for a file or container that cannot be removed it stops, as the token may still be on the machine.
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -23,7 +24,7 @@ import {
 } from "./private-install-container.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS, PACKAGE_CACHE_MARKER } from "./package-cache.js";
 import { INSTALL_SECRETS_ROOT, assertSecureInstallTmpfs, openInstallDirectory, sweepInstallSecrets, type InstallDirectory } from "./install-secrets.js";
-import { GIT_CHANGED_MESSAGE, RegistryTokenLeakError, gitStates, gitStatesDiffer, readIssuedTokens, recordIssuedTokens, workspaceHoldsToken, type IssuedTokenRecord } from "./registry-guard.js";
+import { RegistryTokenLeakError, gitStates, gitStatesDiffer, historyChangedError, readIssuedTokens, recordIssuedTokens, tokenFoundError, workspaceHoldsToken, type IssuedTokenRecord } from "./registry-guard.js";
 import { runIsolatedGit } from "./isolated-repository.js";
 import { TASK_SANDBOX_LABEL, TASK_SANDBOX_WORKSPACE_LABEL, workspaceKey } from "./task-sandbox.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
@@ -360,16 +361,16 @@ async function executeJobs(state: RunState, jobs: readonly InstallJob[], access:
 
 /** After the run: the repositories' tracked files and history are as before, a log the package manager left is removed. */
 async function assertRepositoriesUntouched(root: string, jobs: readonly InstallJob[], before: Map<string, string>): Promise<void> {
-  if (gitStatesDiffer(before, await gitStates(root))) throw new RegistryTokenLeakError(GIT_CHANGED_MESSAGE);
+  if (gitStatesDiffer(before, await gitStates(root))) throw historyChangedError();
   for (const job of jobs) {
     for (const log of ["npm-debug.log", "yarn-error.log"]) await rm(join(job.directory, log), { force: true }).catch(() => undefined);
     const status = await runIsolatedGit(job.directory, ["status", "--porcelain=v1", "--untracked-files=no"], { timeout: 120_000, maxBuffer: 1_048_576 }).catch(() => "unreadable");
-    if (status.trim() !== "") throw new RegistryTokenLeakError(GIT_CHANGED_MESSAGE);
+    if (status.trim() !== "") throw historyChangedError();
   }
 }
 
 async function scanWorkspace(root: string, tokens: readonly string[], issued: readonly IssuedTokenRecord[], sinceMs: number): Promise<void> {
-  if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: tokens, issued, changedSinceMs: sinceMs, packageAreas: "hot-only" })) throw new RegistryTokenLeakError();
+  if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: tokens, issued, changedSinceMs: sinceMs, packageAreas: "hot-only" })) throw tokenFoundError();
 }
 
 /**

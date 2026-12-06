@@ -26,11 +26,13 @@
 //     the same reason: build tools persist into caches, and the cache folders are what is read; a hostile script holding the value can send it anywhere.
 //     Everything outside package areas (repository working trees, rc files at any level outside node_modules, `.env` files, caches, logs) is read exactly as before.
 // A hit, or a scan that cannot finish (too many files, too many bytes, too long, an unreadable folder) is a leak: the preparation stops and the workspace is TAINTED (prepare.ts), so
-// no later attempt resumes it. The next attempt starts from a fresh clone. The log names the area that hit the limit (`workspace`, `packages` or `cache`), never a path.
+// no later attempt resumes it. The log names the area that hit the limit (`workspace`, `packages` or `cache`) and what the scan had covered, never a path.
+// What happens NEXT changed (owner, 2026-12-06: setup never blocks a task): the safety is the same (the tainted workspace is wiped, never reused), but the preparation then goes on from a fresh clone with NO private-registry
+// install, so no token is issued for that attempt (prepare.ts `prepareWithoutRegistry`), and says why in plain words (`RegistryTokenLeakError.skip` carries the fixed code and counts).
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { REGISTRY_TOKEN_MIN_LENGTH, e2eSecretSpellings } from "@agentx/contracts";
+import { REGISTRY_TOKEN_MIN_LENGTH, e2eSecretSpellings, type PrivateInstallSkip } from "@agentx/contracts";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { PACKAGE_CACHE_DIRECTORY } from "./package-cache.js";
@@ -40,11 +42,22 @@ export const ISSUED_TOKENS_PATH = ".agentx/registry-issued-tokens.json";
 export const PRIVATE_ROOT_FOLDERS: readonly string[] = [".agentx", "agent-sessions", DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY, "lost+found"];
 
 export class RegistryTokenLeakError extends Error {
-  constructor(message = "A setup step left a package registry token where the agent can read it, so the preparation was stopped and the workspace will be set up again from a fresh clone") {
+  /**
+   * Set only when the preparation may GO ON without the private-registry install after the workspace is wiped and cloned again (prepare.ts `prepareWithoutRegistry`): the token check found a token or could not finish, or the
+   * install changed a repository's history. Fixed codes and counts, never a path or a token. Absent (a token file or container that could not be removed, a project secret, anything unknown): the preparation stops, as it always did.
+   */
+  readonly skip?: PrivateInstallSkip;
+  constructor(message = "A setup step left a package registry token where the agent can read it, so the preparation was stopped and the workspace will be set up again from a fresh clone", skip?: PrivateInstallSkip) {
     super(message);
     this.name = "RegistryTokenLeakError";
+    if (skip !== undefined) this.skip = skip;
   }
 }
+
+/** The token check found a token (this session's, or one issued for this workspace before) where the agent can read it. */
+export const tokenFoundError = (): RegistryTokenLeakError => new RegistryTokenLeakError(undefined, { reason: "token_found" });
+/** A setup step or install changed a repository's history or objects, where a token could ride into a pull request. */
+export const historyChangedError = (): RegistryTokenLeakError => new RegistryTokenLeakError(GIT_CHANGED_MESSAGE, { reason: "history_changed" });
 
 /** `bytes` is the read budget outside package areas; `packageBytes`/`packageFileBytes` are the total and per-file limits of the hot files read inside `node_modules`, `cacheBytes`/`cacheFileBytes` those of the `.cache` folders read in `secrets` mode. */
 export const SCAN_LIMITS = { files: 600_000, bytes: 6 * 1024 ** 3, milliseconds: 180_000, packageBytes: 1024 ** 3, packageFileBytes: 256 * 1024 ** 2, cacheBytes: 2 * 1024 ** 3, cacheFileBytes: 256 * 1024 ** 2 } as const;
@@ -170,8 +183,11 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   const seenInodes: Record<ScanArea, Set<string>> = { workspace: new Set(), packages: new Set(), cache: new Set() };
   // The reason is a fixed code (never a path): it is logged so an admin can see why a very large tree keeps being cloned again.
   const unfinished = (reason: "files" | "bytes" | "file_size" | "time" | "unreadable", area: ScanArea = "workspace"): never => {
-    (input.log ?? ((event) => { console.log(JSON.stringify({ component: "worker", ...event })); }))({ event: "registry.scan_unfinished", reason, area });
-    throw new RegistryTokenLeakError("Rovara could not finish checking that no package registry token was left in the workspace, so the preparation was stopped and the workspace will be set up again from a fresh clone");
+    // What the scan had covered when it stopped, and what it covers in all: counts only (never a path), for the log, the person's note and the activity record.
+    const covered = { files, bytes: bytes + used.packages + used.cache, seconds: Math.max(0, Math.round((Date.now() - started) / 1_000)) };
+    const limit = { limitFiles: limits.files, limitSeconds: Math.max(0, Math.round(limits.milliseconds / 1_000)) };
+    (input.log ?? ((event) => { console.log(JSON.stringify({ component: "worker", ...event })); }))({ event: "registry.scan_unfinished", reason, area, ...covered, ...limit, packageAreas: mode });
+    throw new RegistryTokenLeakError("Rovara could not finish checking that no package registry token was left in the workspace, so the preparation was stopped and the workspace will be set up again from a fresh clone", { reason: `scan_${reason}`, area, ...covered, ...limit });
   };
 
   const chunkHolds = (chunk: Buffer): boolean => forms.some((form) => chunk.includes(form)) || (input.issued.length > 0 && hasRecordedToken(chunk.toString("latin1"), input.issued));
