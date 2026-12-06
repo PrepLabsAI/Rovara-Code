@@ -281,6 +281,70 @@ export interface MergeTrackingService {
   tierChecks(): Promise<number>;
 }
 
+/** What recording a merge needs: the flow's store, the milestones and the session's timeline of ONE company (the tracking pass and the Merge press give the same). */
+export interface MergeRecordContext { flow: TaskFlowDeps; milestones: CodeMilestones; timeline: SessionTimeline; companyId: OrgId; log: Log }
+
+/**
+ * Records a pull request the host says merged (or closed, or open again) in the workflow, with the milestone and the state it leaves, in ONE commit, then tells the handlers and, when it completed the task, the host and the task's close.
+ * The one place both the tracking pass (`observeMerge`) and the Merge press (`recordPressMerge`) record a merge, so they agree. `more` adds items of the caller to the same commit. Nothing is written twice: the workflow's revision is the
+ * commit's condition, and the audit event and milestone ids name the task and the pull request.
+ */
+async function commitMergeObservation(
+  ctx: MergeRecordContext, task: MergeTask & { orgId: OrgId }, workflow: WorkflowSnapshot, pullRequest: NonNullable<WorkflowSnapshot["pullRequests"]>[number], state: "MERGED" | "CLOSED" | "OPEN",
+  details: { mergedBy?: string | undefined; mergeCommit?: string | undefined }, at: string, more?: (next: WorkflowSnapshot) => Promise<TransactItem[]>,
+): Promise<{ applied: boolean; next: WorkflowSnapshot }> {
+  const { flow, milestones, timeline, log } = ctx;
+  const store = flow.store;
+  const taskId = task.taskId;
+  const next = observeWorkflowPullRequest(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, candidateDigest: pullRequest.candidateDigest, state, source: "CODE_HOST", observedAt: at }, at);
+  const items: TransactItem[] = [
+    workflowUpdateItem(taskId, next, workflow.revision, workflow),
+    ...await mergedMilestoneItems({ milestones, bindings: { read: (orgId, sessionId) => sessionBindingsOf(store, orgId, sessionId) } }, task, workflow, next, at),
+    // L4-SC (DEC 254z c): a merged plan's setup change leaves ONE "Update setup" offer, in the merge's own transaction. Never blocks the merge: a plan that cannot be read adds nothing.
+    ...await mergedStateItems({ store, timeline, audit: flow.audit, log: (event, fields) => log({ component: "merge_tracking", event, ...fields }) }, task, workflow, next, at,
+      state === "MERGED" ? [{ repositoryId: pullRequest.repositoryId, number: pullRequest.number, ...(details.mergedBy === undefined ? {} : { mergedBy: details.mergedBy }), ...(details.mergeCommit === undefined ? {} : { mergeCommit: details.mergeCommit }) }] : []),
+    ...(more === undefined ? [] : await more(next)),
+  ];
+  const written = await store.transact(items);
+  if (written.applied) await milestones.deliver(taskId).catch(() => undefined);
+  // The merge completed the task: the host is told it ended, right after the merge's own commit and once (a later close does not tell it again, and a merge seen twice commits once).
+  if (written.applied && completedByMerge(workflow, next)) {
+    await announceTaskEnd(flow, taskId, "merged");
+    // A merged task closes itself, freeing its open-task slot, its machine slot and its volume (a person's Close after it is a repeat and changes nothing).
+    await closeAfterMerge(flow, taskId);
+  }
+  return { applied: written.applied, next };
+}
+
+/** How many times the press's record is tried when the task changed under it (another writer moved the workflow's revision). */
+const PRESS_RECORD_ATTEMPTS = 3;
+
+/**
+ * G1205-249: the Merge press has just been told by the host that a pull request merged (GitHub's merge answer with the merge commit): record it as merged NOW, in the same request, through the same commit the tracking pass uses
+ * (`commitMergeObservation`), so the next merge read and the pull request card say Merged without waiting for a webhook or a sweep. Idempotent: a pull request the workflow already holds as merged writes nothing, and the later
+ * webhook or sweep finds the task merged (the pass skips it) and records nothing twice. A task that is closed, or a pull request whose recorded head is not the head that merged (not the code Rovara checked), is left for the pass
+ * (which says so in its own words). Never throws: the merge has happened, and the pass records it anyway.
+ */
+export async function recordPressMerge(ctx: MergeRecordContext, taskId: string, merged: { repositoryId: string; number: number; headSha: string; mergeCommit?: string | undefined; mergedBy?: string | undefined }, now: () => number): Promise<"recorded" | "already" | "left_to_tracking"> {
+  try {
+    for (let attempt = 0; attempt < PRESS_RECORD_ATTEMPTS; attempt += 1) {
+      const record = await readTask(ctx.flow, taskId);
+      const task = record === undefined ? undefined : mergeTaskOf(record, ctx.companyId);
+      const workflow = task?.workflow;
+      if (task === undefined || workflow === undefined || task.closedAt !== undefined || task.releasedAt !== undefined || workflow.stage === "CLOSED") return "left_to_tracking";
+      const pullRequest = workflow.pullRequests?.find((entry) => entry.repositoryId === merged.repositoryId && entry.number === merged.number);
+      if (pullRequest === undefined) return "left_to_tracking";
+      if (pullRequest.state === "MERGED") return "already";
+      if (pullRequest.headSha !== merged.headSha) return "left_to_tracking";
+      const { applied } = await commitMergeObservation(ctx, task, workflow, pullRequest, "MERGED", { mergedBy: merged.mergedBy, mergeCommit: merged.mergeCommit }, new Date(now()).toISOString());
+      if (applied) return "recorded";
+    }
+  } catch (error) {
+    ctx.log({ component: "merge_tracking", event: "merge_press.record_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
+  return "left_to_tracking";
+}
+
 /**
  * MARK-READY round 2: the autonomy the merge-tracking deciders read, from the flow's own reader (an install that gives the flow none leaves them at `prepare`). A setting that could not be read fails the pass (it is tried
  * again): a failed read must neither start paid work nor ask a person a question their setting never raised.
@@ -359,6 +423,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
 
   // The merge observation: what a webhook would have told. A pull request the host says merged (or closed) is recorded in the workflow with the milestone and the state it leaves, in one commit, only when the head
   // the host shows is the head Rovara recorded; any other head is not the reviewed code, and is left for the owner to see on the pull request.
+  const recordContext: MergeRecordContext = { flow, milestones, timeline, companyId, log };
   const observeMerge = async (taskId: string, budget: ReadBudget): Promise<MergeRecoveryResult> => {
     const task = await loadTask(taskId);
     if (task === undefined) return { kind: "MISSING" };
@@ -387,44 +452,32 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         if (recorded.applied) await milestones.deliver(taskId).catch(() => undefined);
         return recorded.applied ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" };
       }
-      const next = observeWorkflowPullRequest(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, candidateDigest: pullRequest.candidateDigest, state, source: "CODE_HOST", observedAt: at }, at);
-      const items: TransactItem[] = [
-        workflowUpdateItem(taskId, next, workflow.revision, workflow),
-        ...await mergedMilestoneItems({ milestones, bindings: { read: (orgId, sessionId) => sessionBindingsOf(store, orgId, sessionId) } }, task, workflow, next, at),
-        // L4-SC (DEC 254z c): a merged plan's setup change leaves ONE "Update setup" offer, in the merge's own transaction. Never blocks the merge: a plan that cannot be read adds nothing.
-        ...await mergedStateItems({ store, timeline, audit: flow.audit, log: (event, fields) => log({ component: "merge_tracking", event, ...fields }) }, task, workflow, next, at,
-          state === "MERGED" ? [{ repositoryId: pullRequest.repositoryId, number: pullRequest.number, ...(details.mergedBy === undefined ? {} : { mergedBy: details.mergedBy }), ...(details.mergeRevision === undefined ? {} : { mergeCommit: details.mergeRevision }) }] : []),
-      ];
-      // MR3b: a pull request merged by hand ahead of the one it depends on is said once, on the session and in the chat, naming every pull request of the task.
-      if (state === "MERGED") {
-        // Informational: a fault while building the warning never stops the merge from being recorded (a host's "slow down" still goes up to the sweep).
-        try {
-          items.push(...await outOfOrderMilestoneItems({
-            milestones, repositoryEdges: options.repositoryEdges, log: (event, fields) => log({ component: "merge_tracking", event, ...fields }),
-            providerState: async (repositoryId) => {
-              const provider = workflow.pullRequests?.find((entry) => entry.repositoryId === repositoryId && entry.required);
-              const providerHome = provider === undefined ? undefined : await resolver(task.project, task.startingRevision, repositoryId, companyId);
-              if (provider === undefined || providerHome?.codeHost.mergeObservation === undefined) return "unknown";
-              // A provider closed without merging is not "waiting to merge": it is not said about.
-              const read = (await providerHome.codeHost.mergeObservation(changeRequestRef(providerHome.url, provider.number), { orgId: companyId }, budget)).state;
-              return read === "merged" ? "merged" : read === "open" ? "not_merged" : "unknown";
-            },
-          }, { ...task, orgId: companyId, workflow: next }, workflow, next, at));
-        } catch (error) {
-          if (hostRateLimitRetryAt(error) !== undefined) throw error;
-          log({ component: "merge_tracking", event: "merge_tracking.order_warning_failed", error: error instanceof Error ? error.name : "unknown" });
+      const { applied, next } = await commitMergeObservation(recordContext, task, workflow, pullRequest, state, { mergedBy: details.mergedBy, mergeCommit: details.mergeRevision }, at, async (after) => {
+        const more: TransactItem[] = [];
+        // MR3b: a pull request merged by hand ahead of the one it depends on is said once, on the session and in the chat, naming every pull request of the task.
+        if (state === "MERGED") {
+          // Informational: a fault while building the warning never stops the merge from being recorded (a host's "slow down" still goes up to the sweep).
+          try {
+            more.push(...await outOfOrderMilestoneItems({
+              milestones, repositoryEdges: options.repositoryEdges, log: (event, fields) => log({ component: "merge_tracking", event, ...fields }),
+              providerState: async (repositoryId) => {
+                const provider = workflow.pullRequests?.find((entry) => entry.repositoryId === repositoryId && entry.required);
+                const providerHome = provider === undefined ? undefined : await resolver(task.project, task.startingRevision, repositoryId, companyId);
+                if (provider === undefined || providerHome?.codeHost.mergeObservation === undefined) return "unknown";
+                // A provider closed without merging is not "waiting to merge": it is not said about.
+                const read = (await providerHome.codeHost.mergeObservation(changeRequestRef(providerHome.url, provider.number), { orgId: companyId }, budget)).state;
+                return read === "merged" ? "merged" : read === "open" ? "not_merged" : "unknown";
+              },
+            }, { ...task, orgId: companyId, workflow: after }, workflow, after, at));
+          } catch (error) {
+            if (hostRateLimitRetryAt(error) !== undefined) throw error;
+            log({ component: "merge_tracking", event: "merge_tracking.order_warning_failed", error: error instanceof Error ? error.name : "unknown" });
+          }
         }
-      }
-      const written = await store.transact(items);
-      if (written.applied) await milestones.deliver(taskId).catch(() => undefined);
-      // The merge completed the task: the host is told it ended, right after the merge's own commit and once (a later close does not tell it again, and a merge seen twice commits once).
-      if (written.applied && completedByMerge(workflow, next)) {
-        await announceTaskEnd(flow, taskId, "merged");
-        // A merged task closes itself, freeing its open-task slot, its machine slot and its volume (a person's Close after it is a repeat and changes nothing).
-        await closeAfterMerge(flow, taskId);
-      }
+        return more;
+      });
       // Every pull request merged: the task is over and its row goes. Otherwise the next pull request is seen on the next pass, from the workflow as it now is.
-      return written.applied && next.stage === "MERGED" ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" };
+      return applied && next.stage === "MERGED" ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" };
     }
     return { kind: "OBSERVED" };
   };

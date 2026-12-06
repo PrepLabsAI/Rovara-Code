@@ -23,7 +23,7 @@ import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-m
 import { readTask } from "../core/task-flow/reads.js";
 import { pullRequestRecordOf } from "../core/build-step/records.js";
 import { askForSync } from "../core/branch-sync/human-activity.js";
-import { createMilestoneService, createRepositoryResolver, mergeTaskOf, sessionTimeline, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
+import { createMilestoneService, createRepositoryResolver, mergeTaskOf, recordPressMerge, sessionTimeline, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
 import { personPressOf } from "../core/policy-hook/approvers.js";
@@ -44,6 +44,8 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
   const personPress = input.policyHook ? personPressOf(approvers) : undefined;
   if (input.policyHook && personPress === undefined) throw new Error("the company rules service is not asked for a website press yet");
   const identity = registry.require("identity");
+  const milestones = flow.milestones ?? createMilestoneService({ store, now });
+  const timeline = sessionTimeline();
   // Asked about another company, the settings refuse: a runtime never reads another company's merge rules.
   const settings: CodeSettingsReader = { read: async (orgId, project) => {
     if (orgId !== companyId) throw agentXError("RUNTIME_UNAVAILABLE", HOSTED_MERGE_SETTINGS_REFUSED);
@@ -58,6 +60,8 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       recordedBase: async (workspaceId, repositoryId, number) => (await pullRequestRecordOf(flow, workspaceId, repositoryId, number))?.baseBranch,
       // PR-SYNC-1: the press that found the branch behind is a person's ask: no automatic wait holds it, and "suggest" counts it as the go-ahead.
       requireSyncForMerge: async (task) => { await askForSync(store, task.taskId, now()); await wakeMergeTrackingForPerson(store, task.taskId, now()); },
+      // G1205-249: a pull request GitHub just merged is recorded as merged in the same request (the same commit tracking's pass makes), so the next read and the card say Merged without waiting for the webhook or the sweep.
+      recordMerged: async (task, pullRequest) => { await recordPressMerge({ flow, milestones, timeline, companyId, log: (entry) => runtime.flow.deps.log?.(entry) }, task.taskId, pullRequest, now); },
     },
     approvers,
     // The request's own sink when the route gives it (it names the client the press came through), else the flow's.
@@ -70,8 +74,8 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
     }),
     settings,
     ...(input.soloOwner === undefined ? {} : { soloOwner: input.soloOwner }),
-    milestones: flow.milestones ?? createMilestoneService({ store, now }),
-    timeline: sessionTimeline(),
+    milestones,
+    timeline,
     links: storeLinkedChangeRequests(store),
     now,
     ciMode: (task) => ciMode(task),
