@@ -677,12 +677,13 @@ function unknownModelBooking(entry: MeterEntry, warn: (entry: Record<string, unk
  * Task cost truth: a booked usage is priced at the SOURCE-BOUND rate quote of the gateway when one can be read (`options.rateQuote`: the rates the gateway settles it at, with its bands and cache-write rates), else
  * at the table; the worker's own figure still wins when it is higher. Holds and caps (`price`) assume the dearer geography row (`gatewayCapPrice`).
  */
-export function createHostedMetering(prices: ModelPrices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion }), options: { rateQuote?: HostedRateQuote | undefined; warn?: ((entry: Record<string, unknown>) => void) | undefined } = {}): Metering {
-  // The company's own log helper owns the `companyId` field (a line never carries another company's id): the one console sink of this file (tests/fixtures/company-log-sites.json).
-  const warn = options.warn ?? ((entry: Record<string, unknown>): void => {
+export function createHostedMetering(prices: ModelPrices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion }), options: { rateQuote?: HostedRateQuote | undefined; log?: ((entry: Record<string, unknown>) => void) | undefined } = {}): Metering {
+  // The caller's own log sink (the broker root's), never a console call of this file; the company's log helper owns the `companyId` field (a line never carries another company's id). No sink: no line.
+  const sink = options.log;
+  const warn = (entry: Record<string, unknown>): void => {
     const company = OrgIdSchema.safeParse(entry["companyId"]);
-    if (company.success) companyLog(company.data, (line) => console.log(JSON.stringify({ level: "warn", component: "broker", ...line })))(entry);
-  });
+    if (sink !== undefined && company.success) companyLog(company.data, (line) => { sink({ level: "warn", component: "broker", ...line }); })(entry);
+  };
   const cautious = (usage: ModelUsage): Cost => ({ micros: costMicrosOf(UNKNOWN_MODEL_PRICE, usage.tokens), currency: "USD" });
   return {
     async price(usage) {
@@ -784,6 +785,8 @@ export interface HostedSecurityInputs {
   nextCall?: ((store: DocumentStore, env: NodeJS.ProcessEnv) => NextCallReader | undefined) | undefined;
   /** HW5b: the chat a press may approve a low or medium risk plan in (see `HostedChatApproval`). Absent (the dispatcher): the approvers point takes the page's proof alone. */
   chat?: HostedChatApproval | undefined;
+  /** The caller's own log sink: the meter's warning when a usage is booked at the cautious fallback (no gateway actual, no price row). Absent: no line. */
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
 /**
@@ -792,7 +795,7 @@ export interface HostedSecurityInputs {
  */
 export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapterModule[] {
   return [
-    coreAdapter({ point: "metering", name: "hosted-price-table", owner: OWNER, create: () => createHostedMetering(inputs.prices, { rateQuote: inputs.rateQuote }) }),
+    coreAdapter({ point: "metering", name: "hosted-price-table", owner: OWNER, create: () => createHostedMetering(inputs.prices, { rateQuote: inputs.rateQuote, log: inputs.log }) }),
     coreAdapter({
       point: "admission", name: "hosted-allow-list", owner: OWNER,
       create: (context, registry) => {

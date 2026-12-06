@@ -1,10 +1,12 @@
 // Money: the broker books the gateway's actual cost for a call (one source of price truth), prices every model the gateway offers, and a spending-limit stop says so.
 // Fakes only: no gateway, no AWS. The beta case: four Ergo calls cost $0.0754 at the gateway; the broker's table had no Ergo row and booked the Opus-rate fallback ($1.195).
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import type { OrgId } from "@agentx/contracts";
+import { companyScoped, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createHostedLedger, createHostedMetering } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { createHostedLedger, createHostedMetering, hostedSecurityModules } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { buildCoreRegistry, coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
 import { gatewayRunActualsFrom, readRunCharges, usageModelKey, type GatewayRunChargesReader } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
 import { taskPointerKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -34,7 +36,7 @@ const usageEvent = (provider: string, modelId: string, input: number, output: nu
   payload: { schemaVersion: 1, outcome: "SUCCEEDED", provider, modelId, cacheRetention: "short", tokens: { input, output, cacheRead: 0, cacheWrite: 0, total: input + output }, cacheReadRatio: 0, costUsd: null, final: true, ...extra },
 });
 const warnings: Array<Record<string, unknown>> = [];
-const meterOver = (prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion })) => createHostedMetering(prices, { warn: (entry) => warnings.push(entry) });
+const meterOver = (prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion })) => createHostedMetering(prices, { log: (entry) => warnings.push(entry) });
 
 describe("a booking with the gateway's actual cost uses it", () => {
   it("the meter books the gateway's figure as it is, never its own table or the fallback", async () => {
@@ -138,6 +140,25 @@ describe("no actual cost: the cautious fallback stays, and says so", () => {
   });
 });
 
+describe("the fallback warning goes to the caller's own sink, never a console call", () => {
+  it("the hosted modules hand their meter the root's log: one line, owned by the company; no sink, no line and no console", async () => {
+    const usage = { companyId: COMPANY, entryId: "e3", at: NOW.toISOString(), usage: { provider: "amazon-bedrock", modelId: "never-heard-of", tokens } };
+    const lines: Array<Record<string, unknown>> = [];
+    const meter = async (log?: (entry: Record<string, unknown>) => void) => {
+      const modules = hostedSecurityModules({ env: {}, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, ...(log === undefined ? {} : { log }) });
+      const registry = await buildCoreRegistry({ modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => new MemoryDocumentStore() }), ...modules], context: { now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [] });
+      return registry.require("metering");
+    };
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      expect(await (await meter((entry) => lines.push(entry))).record(usage)).toMatchObject({ source: "unknown" });
+      expect(lines).toEqual([expect.objectContaining({ companyId: COMPANY, level: "warn", component: "broker", event: "broker.usage_priced_at_fallback", modelId: "never-heard-of" })]);
+      expect(await (await meter()).record(usage)).toMatchObject({ source: "unknown" });
+      expect(consoleLog).not.toHaveBeenCalled();
+    } finally { consoleLog.mockRestore(); }
+  });
+});
+
 describe("every offered model is priced in the broker, equal to the gateway's price", () => {
   const ALL = `${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`;
   const offered = [...new Set(parseRovaraAiModels(ALL, "us-east-1").values())];
@@ -234,9 +255,56 @@ describe("the one-off correction of bookings made at the fallback", () => {
     expect(skipReason({ charges: {} })).toMatch(/missing, unreadable or not complete/u);
     expect(skipReason({ charges: { [ids.operationId]: body([receipt("c1", 30_000)], { complete: false }) } })).toMatch(/not complete/u);
     expect(skipReason({ rows: [row({ source: "price-table" })] })).toBeUndefined();
-    expect(skipReason({ rows: [row(), row({ entryId: `usage:${ids.operationId}:def` })] })).toMatch(/several unknown/u);
+    expect(skipReason({ rows: [row({ micros: 40_000 }), row({ entryId: `usage-checkpoint:${ids.operationId}:def`, micros: 35_400 })] })).toMatch(/already at or under/u);
     expect(skipReason({ rows: [row({ micros: 75_400 })] })).toMatch(/already at or under/u);
     expect(skipReason({ rows: [row({ modelId: "never-heard-of" })] })).toMatch(/no price yet|no final figure/u);
+  });
+  it("several unknown entries of one run and model (checkpoints and a final): together they come down to the gateway's figure, split by what each held, on the day each was booked", () => {
+    const second = `usage-checkpoint:${ids.operationId}:def`;
+    // Booked 2026-12-06 (its expiry is 400 days after the booking), though the worker's report names 2026-12-05.
+    const bookedAt = Date.parse("2026-12-06T00:10:00.000Z") / 1000;
+    const rows = [row({ micros: 900_000 }), row({ entryId: second, micros: 295_000, indexExpiresAt: bookedAt + 400 * 86_400 }), row({ entryId: `usage:${ids.operationId}:priced`, source: "price-table", micros: 5_400 })];
+    const plan = planCorrections({ ...ids, rows, charges, priced });
+    expect(plan.skipped).toEqual([]);
+    expect(plan.corrections).toEqual([
+      { entryId, operationId: "op-1", modelId: ERGO, fromMicros: 900_000, toMicros: Math.floor((70_000 * 900_000) / 1_195_000), day: "2026-12-05" },
+      { entryId: second, operationId: "op-1", modelId: ERGO, fromMicros: 295_000, toMicros: 70_000 - Math.floor((70_000 * 900_000) / 1_195_000), day: "2026-12-06" },
+    ]);
+    expect(plan.corrections.reduce((sum, correction) => sum + correction.toMicros, 0) + 5_400).toBe(75_400);
+  });
+  it("applies a group as one transaction, the total and each booking day by its own difference; a repeat or a changed entry changes nothing; nothing is deleted", async () => {
+    const store = new MemoryDocumentStore();
+    const pk = costPartition(COMPANY, ids.taskId);
+    const second = `usage-checkpoint:${ids.operationId}:def`;
+    for (const [id, micros] of [[entryId, 900_000], [second, 295_000]] as const) {
+      await store.put({ item: { pk, sk: `ENTRY#${id}`, entryId: id, source: "unknown", micros, currency: "USD", modelId: ERGO, provider: "amazon-bedrock", at: "2026-12-05T14:30:00.000Z" } });
+      await store.put({ item: { pk: companyScoped(COMPANY, "COST_ENTRY"), sk: id, entityType: "COST_ENTRY_ONCE", source: "unknown", micros, currency: "USD" } });
+    }
+    await store.put({ item: { pk, sk: "TOTAL", micros: 1_195_000, revision: 3 } });
+    await store.put({ item: { ...companyDayKey(COMPANY, "2026-12-05"), usdMicros: 900_000, loadMicros: 900_000 } });
+    await store.put({ item: { ...companyDayKey(COMPANY, "2026-12-06"), usdMicros: 295_000, loadMicros: 295_000 } });
+    const group = [
+      { entryId, operationId: "op-1", modelId: ERGO, fromMicros: 900_000, toMicros: 56_789, day: "2026-12-05" },
+      { entryId: second, operationId: "op-1", modelId: ERGO, fromMicros: 295_000, toMicros: 18_611, day: "2026-12-06" },
+    ];
+    // An entry that moved since it was read: the whole group is refused, nothing written.
+    expect(await applyCorrection(store, COMPANY, ids.taskId, [{ ...group[0]!, fromMicros: 1 }, group[1]!], () => NOW)).toBe(false);
+    expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 1_195_000, revision: 3 });
+    expect(await applyCorrection(store, COMPANY, ids.taskId, group, () => NOW)).toBe(true);
+    expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 75_400, revision: 4 });
+    expect(await store.get(companyDayKey(COMPANY, "2026-12-05"))).toMatchObject({ usdMicros: 56_789, loadMicros: 900_000 });
+    expect(await store.get(companyDayKey(COMPANY, "2026-12-06"))).toMatchObject({ usdMicros: 18_611, loadMicros: 295_000 });
+    expect(await store.get({ pk: companyScoped(COMPANY, "COST_ENTRY"), sk: second })).toMatchObject({ micros: 18_611, source: "provider-reported" });
+    expect(await applyCorrection(store, COMPANY, ids.taskId, group, () => NOW)).toBe(false);
+    expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 75_400, revision: 4 });
+    expect(await store.get({ pk, sk: `ENTRY#${second}` })).toMatchObject({ micros: 18_611, correctedFromMicros: 295_000 });
+    // A re-plan over the corrected rows finds nothing to do.
+    const rows = await Promise.all([entryId, second].map(async (id) => (await store.get({ pk, sk: `ENTRY#${id}` }))!));
+    expect(planCorrections({ ...ids, rows: rows as never, charges, priced }).corrections).toEqual([]);
+  });
+  it("the script never deletes", () => {
+    const source = readFileSync(new URL("../../scripts/correct-unknown-source-bookings.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/kind: "delete"|\.delete\(|DeleteItem|DeleteCommand/u);
   });
   it("is a dry run unless --apply is given", () => {
     expect(parseArguments(["--table", "t", "--company", COMPANY, "--task", "x", "--gateway-charges", "f.json", "--expect-account", "123456789012"])).toMatchObject({ apply: false });
@@ -261,13 +329,14 @@ describe("the one-off correction of bookings made at the fallback", () => {
     const store = new MemoryDocumentStore();
     const pk = costPartition(COMPANY, ids.taskId);
     await store.put({ item: { pk, sk: `ENTRY#${entryId}`, entryId, source: "unknown", micros: 1_195_000, currency: "USD", modelId: ERGO, provider: "amazon-bedrock", at: "2026-12-05T14:30:00.000Z" } });
-    await store.put({ item: { pk: `COMPANY#${COMPANY}#COST_ENTRY`, sk: entryId, entityType: "COST_ENTRY_ONCE", source: "unknown", micros: 1_195_000, currency: "USD" } });
+    await store.put({ item: { pk: companyScoped(COMPANY, "COST_ENTRY"), sk: entryId, entityType: "COST_ENTRY_ONCE", source: "unknown", micros: 1_195_000, currency: "USD" } });
     await store.put({ item: { pk, sk: "TOTAL", micros: 1_195_000, revision: 3 } });
     await store.put({ item: { ...companyDayKey(COMPANY, "2026-12-05"), usdMicros: 1_195_000, loadMicros: 1_195_000 } });
     const [correction] = planCorrections({ ...ids, rows: [row()], charges, priced }).corrections;
     expect(await applyCorrection(store, COMPANY, ids.taskId, correction!, () => NOW)).toBe(true);
     expect(await store.get({ pk, sk: `ENTRY#${entryId}` })).toMatchObject({ micros: 75_400, source: "provider-reported", correctedFromMicros: 1_195_000 });
     expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 75_400, revision: 4 });
+    expect(await store.get({ pk: companyScoped(COMPANY, "COST_ENTRY"), sk: entryId })).toMatchObject({ micros: 75_400, source: "provider-reported" });
     expect(await store.get(companyDayKey(COMPANY, "2026-12-05"))).toMatchObject({ usdMicros: 75_400, loadMicros: 1_195_000 });
     expect(await applyCorrection(store, COMPANY, ids.taskId, correction!, () => NOW)).toBe(false);
     expect(await store.get({ pk, sk: "TOTAL" })).toMatchObject({ micros: 75_400, revision: 4 });
