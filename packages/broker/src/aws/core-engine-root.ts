@@ -87,7 +87,7 @@ import { createHostedHostApproval } from "../core-host/host-approval.js";
 import { boundEvalMonthlyCap } from "../core/eval-plan/eval-reservation.js";
 import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
-import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run-charges-http.js";
+import { gatewayRunActualsFrom, gatewayRunChargesReaderFromEnvironment, type GatewayRunActuals } from "../core-host/gateway-run-charges-http.js";
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
@@ -702,10 +702,10 @@ export { outboxCompaniesOf };
  * One company's money wiring over the sealed registry: the callback layer's usage booking (the usage the company's workers report is booked into the task's cost ledger before the batch
  * is acknowledged, core-host/usage-booking.ts) and the admission's own hold sweep. The company is the runtime's own, never the operation's word (the callback layer has checked they agree).
  */
-export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; holdSweep: CoreService } {
+export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader, gatewayActuals?: GatewayRunActuals): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; holdSweep: CoreService } {
   const store = registry.require("storage");
   const metering = registry.require("metering");
-  const booking = createUsageBooking({ store, metering, now });
+  const booking = createUsageBooking({ store, metering, now, gatewayActuals });
   const ledger = createHostedLedger({ store, metering, now });
   return {
     // The per-run stop (core-money-stop): after a batch's usage is booked, the run's task and the company's day are read against the caps; a run past one is answered with the stop's code,
@@ -713,7 +713,7 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
     bookUsage: async (operation, events) => {
       if (operation.companyId !== companyId) throw new Error("operation belongs to another company");
       // Worker usage is aggregate telemetry only; it cannot authenticate receipts or revise gateway charges.
-      const booked = await booking.bookOperationEvents({ id: operation.id, workspaceId: operation.workspaceId, companyId }, events);
+      const booked = await booking.bookOperationEvents({ id: operation.id, workspaceId: operation.workspaceId, companyId, createdAt: operation.createdAt }, events);
       if (settings === undefined || !events.some((event) => event.type === USAGE_EVENT_TYPE)) return booked;
       const taskId = (await store.get((await workspaceKeys({ store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
       const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap, nextCallMicros }, companyId, taskId) : { state: "spend_unknown" as const };
@@ -982,7 +982,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
-    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, inputs.taskTokens, store, now, engineOffered), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, inputs.taskTokens), ...companyInstructionsModules(env, inputs.taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
+    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, inputs.taskTokens, store, now, engineOffered), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, inputs.taskTokens), ...companyInstructionsModules(env, inputs.taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
     context: () => ({ now, env, clients: {}, log }),
     wrapStorage: (store) => hostedAuthorityStore(inputs.wrapStorage?.(store) ?? store, inputs),
     beforeSeal: (registry) => {
@@ -1629,7 +1629,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const runtime = await app.runtimeFor(companyId);
         const registry = await app.registry();
         const lessons = lessonsByCompany.get(companyId);
-        const money = coreMoneyWiring(registry, companyId, now, admissionSettings, projectTaskCap, nextCallReaderFromEnvironment(env, inputs.taskTokens, registry.require("storage"), now, engineOffered));
+        const money = coreMoneyWiring(registry, companyId, now, admissionSettings, projectTaskCap, nextCallReaderFromEnvironment(env, inputs.taskTokens, registry.require("storage"), now, engineOffered), runCharges === undefined ? undefined : gatewayRunActualsFrom(runCharges));
         const wikiOnEvents = createWikiOnEvents({ store: registry.require("storage"), companyId, now: () => now().getTime() });
         // L2b: a worker's model-access request gets a task token for the gateway (its own operation, company, task and model only).
         const wiring = modelGateway();

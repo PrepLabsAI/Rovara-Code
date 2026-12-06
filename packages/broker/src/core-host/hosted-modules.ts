@@ -26,8 +26,8 @@ import { BROKER_UNKNOWN_MODEL_RATES } from "@preplabsai/rovara-gateway-client/pr
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, DEFAULT_PLANNING_LIMIT_USD, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
-  type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
+  CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, DEFAULT_PLANNING_LIMIT_USD, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
+  type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
 import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
@@ -666,12 +666,24 @@ function gatewayCapPrice(model: { provider: string; modelId: string }, price: Mo
   };
 }
 
+/** No gateway actual, no quote and no table row: the cautious fallback, and a warning that says so (an offered model should never get here: tests/unit/broker-offered-model-prices.test.ts). */
+function unknownModelBooking(entry: MeterEntry, warn: (entry: Record<string, unknown>) => void, cautious: (usage: ModelUsage) => Cost): MeterResult {
+  warn({ event: "broker.usage_priced_at_fallback", reason: "no gateway actual cost and no price row for the model", provider: entry.usage.provider, modelId: entry.usage.modelId, entryId: entry.entryId, companyId: entry.companyId });
+  return { cost: cautious(entry.usage), source: "unknown" };
+}
+
 /**
  * The staging meter: the catalog's prices; an unknown model at `UNKNOWN_MODEL_PRICE`. Stateless: the ledger counts each usage once.
  * Task cost truth: a booked usage is priced at the SOURCE-BOUND rate quote of the gateway when one can be read (`options.rateQuote`: the rates the gateway settles it at, with its bands and cache-write rates), else
  * at the table; the worker's own figure still wins when it is higher. Holds and caps (`price`) assume the dearer geography row (`gatewayCapPrice`).
  */
-export function createHostedMetering(prices: ModelPrices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion }), options: { rateQuote?: HostedRateQuote | undefined } = {}): Metering {
+export function createHostedMetering(prices: ModelPrices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion }), options: { rateQuote?: HostedRateQuote | undefined; log?: ((entry: Record<string, unknown>) => void) | undefined } = {}): Metering {
+  // The caller's own log sink (the broker root's), never a console call of this file; the company's log helper owns the `companyId` field (a line never carries another company's id). No sink: no line.
+  const sink = options.log;
+  const warn = (entry: Record<string, unknown>): void => {
+    const company = OrgIdSchema.safeParse(entry["companyId"]);
+    if (sink !== undefined && company.success) companyLog(company.data, (line) => { sink({ level: "warn", component: "broker", ...line }); })(entry);
+  };
   const cautious = (usage: ModelUsage): Cost => ({ micros: costMicrosOf(UNKNOWN_MODEL_PRICE, usage.tokens), currency: "USD" });
   return {
     async price(usage) {
@@ -679,11 +691,14 @@ export function createHostedMetering(prices: ModelPrices = createModelPrices({ p
       return found === undefined ? cautious(usage) : { micros: costMicrosOf(found.currency === "USD" ? gatewayCapPrice(usage, found.price) : found.price, usage.tokens), currency: found.currency };
     },
     async record(entry) {
+      // One source of price truth: the gateway's own actual cost for these calls (its receipts, priced from its exact catalog rows) is booked as it is, never the broker's table or fallback.
+      const actual = (entry as { gatewayActualCost?: Cost }).gatewayActualCost;
+      if (actual !== undefined && actual.currency === "USD" && Number.isSafeInteger(actual.micros) && actual.micros >= 0) return { cost: { micros: actual.micros, currency: "USD" }, source: "provider-reported" };
       const found = prices.find({ provider: entry.usage.provider, modelId: entry.usage.modelId });
       const quote = options.rateQuote === undefined || isInternalUsage(entry.usage.provider) ? undefined : await options.rateQuote(entry.companyId, entry.usage.modelId).catch(() => undefined);
       const calls = (entry as { runUsageCalls?: readonly RunUsageCallV1[] }).runUsageCalls?.flatMap((call) => call.usage.state === "available" ? [{ input: call.usage.value.input, output: call.usage.value.output, cacheRead: call.usage.value.cacheRead, cacheWrite: call.usage.value.cacheWrite5m + call.usage.value.cacheWrite1h + call.usage.value.cacheWriteUnknown }] : []);
       const table: MeterResult = quote !== undefined ? { cost: { micros: rateQuoteUsageMicros(quote, entry.usage.tokens, calls), currency: "USD" }, source: "price-table" }
-        : found === undefined ? { cost: cautious(entry.usage), source: "unknown" } : { cost: { micros: costMicrosOf(found.price, entry.usage.tokens), currency: found.currency }, source: "price-table" };
+        : found === undefined ? unknownModelBooking(entry, warn, cautious) : { cost: { micros: costMicrosOf(found.price, entry.usage.tokens), currency: found.currency }, source: "price-table" };
       // The provider's own figure is charged when it is the higher dollar amount: a price table that is behind never makes the cost smaller than what was billed.
       const reported = entry.reportedCost;
       const readable = reported !== undefined && reported !== null && reported.currency === "USD" && Number.isSafeInteger(reported.micros) && reported.micros >= 0;
@@ -770,6 +785,8 @@ export interface HostedSecurityInputs {
   nextCall?: ((store: DocumentStore, env: NodeJS.ProcessEnv) => NextCallReader | undefined) | undefined;
   /** HW5b: the chat a press may approve a low or medium risk plan in (see `HostedChatApproval`). Absent (the dispatcher): the approvers point takes the page's proof alone. */
   chat?: HostedChatApproval | undefined;
+  /** The caller's own log sink: the meter's warning when a usage is booked at the cautious fallback (no gateway actual, no price row). Absent: no line. */
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
 /**
@@ -778,7 +795,7 @@ export interface HostedSecurityInputs {
  */
 export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapterModule[] {
   return [
-    coreAdapter({ point: "metering", name: "hosted-price-table", owner: OWNER, create: () => createHostedMetering(inputs.prices, { rateQuote: inputs.rateQuote }) }),
+    coreAdapter({ point: "metering", name: "hosted-price-table", owner: OWNER, create: () => createHostedMetering(inputs.prices, { rateQuote: inputs.rateQuote, log: inputs.log }) }),
     coreAdapter({
       point: "admission", name: "hosted-allow-list", owner: OWNER,
       create: (context, registry) => {

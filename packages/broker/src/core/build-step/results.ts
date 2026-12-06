@@ -9,7 +9,7 @@
 // design review. A workflow that carries any of them is not one this install starts. The second review by another company is here (`core/second-review`): the review step asks the service
 // at its start and at its end, and without one the review is exactly what it was.
 import {
-  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, stepEndedWords, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
@@ -36,7 +36,7 @@ import type { E2EVerificationDiagnostic } from "../e2e/authority.js";
 import { SOURCE_TOO_LARGE_BLOCK_REASON, SOURCE_TOO_LARGE_CODE, readCandidateSourceExport, type CandidateSourceRef } from "../e2e/uploads.js";
 import { GRAPH_NOT_CARRIED, GRAPH_RESULT_UNUSABLE, graphCandidateProblem, judgeGraphResult, progressAfterStoppedRun } from "../work-breakdown/results.js";
 
-export interface Ended { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; outcome?: StepOutcome | undefined }
+export interface Ended { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; outcome?: StepOutcome | undefined; /** W-STOP: the spending limit that stopped the run (typed), when one did. */ stop?: Stop | undefined }
 
 const recordOf = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {});
 
@@ -45,11 +45,15 @@ const recordOf = (value: unknown): Record<string, unknown> => (typeof value === 
  * tried again) says why, in one of the worker's fixed phrases (CANDIDATE_CAPTURE_REASONS). Any other end, and every INTERRUPTED or CANCELLED one whatever its error says, keeps the step's own words, which the stop
  * handling (WORKFLOW_CODING_STOPPED_REASONS, the owner-stopped sentences) reads.
  */
-export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: string, error?: string): string {
+export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: string, error?: string, stop?: Stop): string {
   const step = mode === "CHECKS" ? "verification retry" : mode === "REVIEW" ? "independent review" : "implementation";
   // Plain words (`The build step failed.`): the engine phrase it replaces (`implementation operation ended failed`) is still read from a task stored with it (`readStepEnd`).
-  return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? stepEndedWords(step, status);
+  // A run a spending limit stopped says so and what to do (raise the limit, then Continue), never "failed": the typed stop travels beside the error and nothing reads the error's text.
+  return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? stepEndedWords(step, status, stop === undefined ? undefined : stopWords(stop));
 }
+
+/** The typed stop a block keeps, only while the block is that stop's own words (`workflowStopOf` reads it back by them). */
+const stoppedAt = (ended: Ended, reason: string): { stop?: Stop } => (ended.stop !== undefined && reason === stopWords(ended.stop) ? { stop: ended.stop } : {});
 
 /** A rerun of the checks that ran on other code than the code the task holds. */
 export const CHECKED_OTHER_CODE_REASON = WORKFLOW_BLOCK_REASONS.checkedOtherCode;
@@ -104,7 +108,7 @@ export function blockReasonOfFailedRun(mode: "IMPLEMENT" | "CHECKS", ended: Ende
   if (error?.includes(WORKFLOW_SETUP_CHANGED_FILES_MESSAGE) === true) return WORKFLOW_BLOCK_REASONS.setupChangedFiles;
   // BROWSER-SKIP-HONESTY: the dispatch ended the checks because the worker lists no browser checks: the words are kept (behind the runtime prefix, which keeps the owner's actions: retry, and no send-back to coding).
   if (mode === "CHECKS" && error === BROWSER_RUNNER_WORDS.workerNotRun) return `${WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX}${BROWSER_RUNNER_WORDS.workerNotRun}`;
-  return runEndedReason(mode, ended.status, error);
+  return runEndedReason(mode, ended.status, error, ended.stop);
 }
 
 /** The confirmation that each starting commit is real history at the host the repository names, before the first pin. A repository whose host is not registered here is refused. */
@@ -172,7 +176,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   if (ended.status !== "SUCCEEDED") {
     // A coding run that left the code as it was reports what it found (redacted and bounded again here); it is kept only with that stop.
     const reason = blockReasonOfFailedRun(mode, ended, workflow);
-    const blocked = withStoppedRunProgress(blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]) }), { workflow, operation, mode, now });
+    const blocked = withStoppedRunProgress(blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]), ...stoppedAt(ended, reason) }), { workflow, operation, mode, now });
     // The owner's message ids are kept with the block that offers Revise the plan, in the same transaction, so a card that offers it always has its record.
     const kept = mode === "IMPLEMENT" ? liveSteerChangeItems(task.taskId, blocked, ended.error, now) : [];
     if (kept.length > 0) {
@@ -398,8 +402,8 @@ export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, opera
     // A review that stopped because its base rule files could not be verified says so; the programs earlier work left running could not be stopped: its own reason; any other stop keeps the generic one.
     const reason = ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true ? WORKFLOW_BLOCK_REASONS.ruleFilesUnverified
       : ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true ? WORKFLOW_BLOCK_REASONS.leftoverProcesses
-      : runEndedReason("REVIEW", ended.status, ended.error);
-    await commitAndContinue(deps, task, blockWorkflow(workflow, reason, now), now, causeOfEnd(ended));
+      : runEndedReason("REVIEW", ended.status, ended.error, ended.stop);
+    await commitAndContinue(deps, task, blockWorkflow(workflow, reason, now, stoppedAt(ended, reason)), now, causeOfEnd(ended));
     return;
   }
   const reported = recordOf(ended.outcome?.kind === "reviewed" ? ended.outcome.result : undefined);

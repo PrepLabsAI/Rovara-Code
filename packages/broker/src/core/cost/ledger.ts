@@ -14,7 +14,7 @@ import { applyChargeReceipt } from "./charge-ledger.js";
 /** What a model call of unknown cost holds (an Ask, a diagnosis, a second review on an unpriced model) and counts for on the company's day when it is booked with no price: never nothing, so a full day refuses it. */
 export const UNKNOWN_CALL_HOLD_MICROS = 1_000_000;
 
-const ENTRY_KEPT_SECONDS = 400 * 86_400;
+export const ENTRY_KEPT_SECONDS = 400 * 86_400;
 
 /**
  * Calls counted on the day's load at the unknown-call hold: only on a ledger that keeps holds, only a call with no price at all (another currency stays "uncounted"), and only a REAL call: one that sent tokens, or one

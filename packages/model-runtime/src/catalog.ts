@@ -63,12 +63,23 @@ export function catalogModelByName(name: string): { identity: ModelIdentifier; m
   return canonicalIndex.get(canonicalModelName({ provider: "anthropic", modelId: name }));
 }
 
+/**
+ * Models Rovara's AI offers that the installed Pi catalogs do not list yet, priced at the rates the model gateway settles them at (USD per million tokens). The broker prices a booking or a cap from
+ * `listPricesPerMillion`, so without a row here the model would fall to the broker's cautious fixed price (an Opus-rate guess). Exact ids only (a profile's geography changes its price), and a test
+ * (tests/unit/broker-offered-model-prices.test.ts) holds every row equal to the gateway's own price and every offered model priced. Amazon Ergo 1.0, US profile: AWS's published US cross-Region
+ * rates (input $1.10, output $3.30, cache read $0.033, cache write 30 minutes $1.375).
+ */
+export const GATEWAY_OFFERED_EXTRA_PRICES: Readonly<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>> = Object.freeze({
+  "us.amazon.ergo-1.0": Object.freeze({ input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }),
+});
+const EXTRA_PRICE_PROVIDERS: ReadonlySet<string> = new Set(["amazon-bedrock", ROUTE_PROVIDER]);
+
 /** List prices in USD per million tokens, as the catalog records them; undefined for a model it does not know. */
 export function listPricesPerMillion(model: ModelIdentifier): { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined {
   // A Bedrock inference profile is billed at its model's prices.
   const known = catalogModel(model)
     ?? (model.provider === "amazon-bedrock" ? catalogModel({ provider: model.provider, modelId: model.modelId.replace(INFERENCE_PROFILE, "") }) : undefined);
-  if (known === undefined) return undefined;
+  if (known === undefined) return EXTRA_PRICE_PROVIDERS.has(model.provider) && Object.hasOwn(GATEWAY_OFFERED_EXTRA_PRICES, model.modelId) ? { ...GATEWAY_OFFERED_EXTRA_PRICES[model.modelId]! } : undefined;
   const { input, output, cacheRead, cacheWrite } = known.cost;
   return { input, output, cacheRead, cacheWrite };
 }
