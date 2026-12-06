@@ -10,7 +10,10 @@ export const GATEWAY_CONVERSE_MODELS = [
 ] as const;
 export const GATEWAY_OFFERED_MODELS: readonly string[] = [...GATEWAY_CLAUDE_MODELS, ...GATEWAY_CONVERSE_MODELS];
 
-export const offeredAnswer = (names: readonly string[]) => ({ version: 1, models: names.map((model) => ({ model })) });
+/** `retired`: models the gateway reports as shut down by their maker (the provider's own dates, as data); `retiring`: still-offered models with a day. Absent: the answer is as it always was. */
+export const offeredAnswer = (names: readonly string[], extra: { retired?: ReadonlyArray<{ model: string; on: string; replacement?: string }>; retiring?: Readonly<Record<string, { on: string; replacement?: string }>> } = {}) => ({
+  version: 1, models: names.map((model) => ({ model, ...(extra.retiring?.[model] === undefined ? {} : { retiring: { ...extra.retiring[model] } }) })), ...(extra.retired === undefined ? {} : { retired: extra.retired.map((row) => ({ ...row })) }),
+});
 
 export interface FakeOfferedModels extends OfferedModelsReader {
   /** The companies asked, in order. */

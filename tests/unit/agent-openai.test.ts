@@ -18,7 +18,7 @@ import {
 import { CompanyAgentAiSource, type AgentAiSource, type CompanyChatAi } from "../../packages/model-gateway/src/agent-ai.js";
 import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import { applyAgentOwnKeyBackfill, planAgentOwnKeyBackfill } from "../../packages/model-gateway/src/agent-own-key-backfill.js";
-import { answerOfferedModels, ANTHROPIC_KEY_AGENT_MODELS, OFFERED_CHAT_OFF, OFFERED_EMPTY, OFFERED_SWITCHED_OFF, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
+import { answerOfferedModels, ANTHROPIC_KEY_AGENT_MODELS, OFFERED_CHAT_OFF, OFFERED_EMPTY, OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS } from "../../packages/model-gateway/src/offered-models.js";
 import { NotSentError, type ProviderRequest, type ProviderResponse, type ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { AGENT_CHAT_FEATURE, AGENT_CHAT_NOT_OFFERED, AGENT_KEY_MISSING, AGENT_KEY_REFUSED, AGENT_MODEL_NOT_ON_KEY, AGENT_SOURCE_SWITCHED_OFF, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { UsageCollector } from "../../packages/model-gateway/src/usage.js";
@@ -636,7 +636,7 @@ describe("the models a company on its own key may use (offered-models)", () => {
   const refusal = (o: { status: number; code: string; message: string }) => ({ status: o.status, body: { error: { type: o.code, message: o.message } } });
 
   it("own OpenAI key: the OpenAI list; OpenRouter waits for an enforceable reviewed tariff", async () => {
-    expect(await ask("openai_key")).toEqual({ status: 200, body: { version: 1, models: openAiKeySeeds().map((model) => ({ model })) } });
+    expect(await ask("openai_key")).toEqual({ status: 200, body: { version: 1, models: OPENAI_KEY_AGENT_MODELS.map((model) => ({ model })) } });
     expect(await ask("openrouter_key")).toEqual(refusal(OFFERED_EMPTY as { status: number; code: string; message: string }));
   });
 

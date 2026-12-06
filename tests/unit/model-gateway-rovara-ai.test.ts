@@ -601,7 +601,7 @@ describe("a saved seed and its tool-calling check (admission, with the live cata
     const g = gateway({ rovara: { models: new Map([[MODEL, BEDROCK_ID], [OTHER, OTHER_ID]]) } });
     g.choices.saved.set(cidA, "rovara");
     const snapshot: CatalogSnapshot = { version: 1, source: "rovara", savedAt: 1, models };
-    const view = new CatalogLive({ catalog: { rovara: { load: async () => snapshot }, openai: { load: async () => undefined }, anthropic: { load: async () => undefined } }, overlay: { overlay: async () => ({ version: 0, entries: {} }) } });
+    const view = new CatalogLive({ catalog: { rovara: { load: async () => snapshot }, openai: { load: async () => undefined }, anthropic: { load: async () => undefined }, openrouter: { load: async () => undefined } }, overlay: { overlay: async () => ({ version: 0, entries: {} }) } });
     await view.reload();
     g.deps.catalog = view;
     g.deps.agentAi!.rovaraDisabled = view.disabled(new Set());

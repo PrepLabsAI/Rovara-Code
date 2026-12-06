@@ -8,7 +8,7 @@ import type { SnapshotPriceSource } from "./price-index.js";
 import { resolvePrice, dearerPrice } from "./price.js";
 import { completePrice, type RateKey } from "./price-tiers.js";
 import { STALE_ALARM_MS } from "./price-constants.js";
-import { SERVICE_TOKEN_TYPE, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_CLAIMS, ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
+import { SERVICE_TOKEN_TYPE, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_CLAIMS, ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS } from "./offered-models.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 import type { SignedTokenKind } from "./token.js";
 import type { LearningKeySource } from "./learning-route.js";
@@ -92,7 +92,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         if (!options.offeredProviders.has(provider)) continue;
         if (provider === "openrouter" && openRouterAdmittedPolicy(options.openRouter, model) === undefined) continue;
         // With a fallback, admission tests whether this source serves this model before moving on.
-        if (order.length > 1 && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", openAiKeySeeds(), model) : !model.includes("/"))) continue;
+        if (order.length > 1 && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", OPENAI_KEY_AGENT_MODELS, model) : !model.includes("/"))) continue;
         if (!await options.keys.connected(claims.iss, claims.cid, provider)) continue;
         const identity = await options.keys.identityFor?.(claims.iss, claims.cid, provider);
         if (identity === undefined || !identity.sourceId || !identity.versionId) return unavailable;

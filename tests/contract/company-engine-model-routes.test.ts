@@ -16,14 +16,14 @@ const PERSON_B = "e".repeat(64);
 const PATH = "/v1/dev/company/engine-model";
 type Answer = Record<string, unknown> & { error: { code: string; message: string } };
 
-function world(options: { lists?: Record<string, string[] | "fail" | "malformed">; install?: string | undefined; wired?: boolean } = {}) {
+function world(options: { lists?: Record<string, string[] | "fail" | "malformed">; install?: string | undefined; wired?: boolean; retired?: Array<{ model: string; on: string; replacement?: string }> } = {}) {
   const h = companyRouteHarness();
   const lists: Record<string, string[] | "fail" | "malformed"> = options.lists ?? { [A]: ["claude-sonnet-5-5", "zai.glm-5", "qwen.qwen3-coder-480b-a35b-v1:0"], [B]: ["claude-haiku-5-5", "claude-sonnet-5-5"] };
   const offered = vi.fn(async (companyId: OrgId) => {
     const list = lists[companyId];
     if (list === undefined || list === "fail") throw new Error("https://gateway.internal/v1/service refused");
     if (list === "malformed") return { version: 1, models: [] };
-    return offeredAnswer(list);
+    return offeredAnswer(list, options.retired === undefined ? {} : { retired: options.retired });
   });
   const logs: Array<Record<string, unknown>> = [];
   h.deps.companies = companyMembershipFromDynamo(h.db, "SignIn");
@@ -72,7 +72,8 @@ describe("GET /v1/dev/company/engine-model", () => {
   });
 
   it("a company whose saved model its maker has retired (and the gateway no longer offers) is told what happened and which model to switch to; any other unoffered model, and an offered one, carry no note", async () => {
-    const w = world({ lists: { [A]: ["gpt-6.2-sol", "gpt-6.1-terra"] } });
+    // The shutdown days and replacements are the gateway's data (the provider's own list, or an operator's entry from the vendor's page), not a table in Code.
+    const w = world({ lists: { [A]: ["gpt-6.2-sol", "gpt-6.1-terra"] }, retired: [{ model: "gpt-5", on: "2026-12-11", replacement: "gpt-6.2-sol" }] });
     const save = (model: string) => w.h.db.set({ ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model, updatedAt: TIME, updatedBy: PERSON });
     save("gpt-5");
     const retired = viewOf((await w.call("GET")).body);

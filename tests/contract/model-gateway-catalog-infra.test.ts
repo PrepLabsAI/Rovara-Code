@@ -127,23 +127,28 @@ describe("the catalog on the price job", () => {
   it("on: the serving role gains no list action and no secret, and the job's environment names the providers and the seeds", () => {
     expect(statementsOf(withCatalog, "ServeTaskRole").flatMap(actions).filter((a) => /^bedrock:(List|Get)/u.test(a))).toEqual([]);
     const env = taskEnv(withCatalog, "PriceFetchTask");
-    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara");
+    // Every provider is always listed: one with no discovery key is skipped and reported in the daily line, never left out of the settings (OpenRouter's list is public and needs none).
+    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
+    expect(env[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBeUndefined();
     expect(env[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
-    expect(Object.keys(MODEL_GATEWAY_ENV)).toEqual(expect.arrayContaining(["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "rovaraAiModelsMax"]));
-    for (const key of ["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "rovaraAiModelsMax"] as const) expect(MODEL_GATEWAY_ENV[key]).toBe(GATEWAY_ENV[key]);
+    expect(Object.keys(MODEL_GATEWAY_ENV)).toEqual(expect.arrayContaining(["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret", "rovaraAiModelsMax"]));
+    for (const key of ["catalogSources", "catalogProbeDailyCapMicros", "catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret", "rovaraAiModelsMax"] as const) expect(MODEL_GATEWAY_ENV[key]).toBe(GATEWAY_ENV[key]);
   });
   it("on: the operator's run-now task is described by outputs (cluster, task definition, network)", () => {
     expect(Object.keys(withCatalog.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
   });
-  it("a discovery key is one named secret, read by the job only, and adds its provider; a wildcard or another service is refused", () => {
+  it("a discovery key is one named secret, read by the job only, and names it for the job (every provider is listed with or without one); a wildcard or another service is refused", () => {
     const t = synthProps({ models: "on", catalog: { openAiKeySecretArn: OPENAI_SECRET, probeDailyCapMicros: 500_000 } });
     const read = statementsOf(t, "PriceFetchTaskRole").find((s) => s.Sid === "CatalogReadDiscoveryKeys")!;
     expect(read).toMatchObject({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: OPENAI_SECRET });
     expect(statementsOf(t, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
     const env = taskEnv(t, "PriceFetchTask");
-    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara,openai");
+    expect(env[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
     expect(env[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe(OPENAI_SECRET);
     expect(env[GATEWAY_ENV.catalogProbeDailyCapMicros]).toBe("500000");
+    const withRouter = synthProps({ models: "on", catalog: { openRouterKeySecretArn: OPENAI_SECRET.replace("openai", "openrouter") } });
+    expect(taskEnv(withRouter, "PriceFetchTask")[GATEWAY_ENV.catalogOpenRouterKeySecret]).toBe(OPENAI_SECRET.replace("openai", "openrouter"));
+    expect(statementsOf(withRouter, "ServeTaskRole").some((s) => s.Sid === "CatalogReadDiscoveryKeys")).toBe(false);
     for (const bad of ["arn:aws:secretsmanager:us-west-2:111111111111:secret:*", "arn:aws:iam::111111111111:role/x", "x"]) {
       expect(() => synthProps({ models: "on", catalog: { openAiKeySecretArn: bad } })).toThrow();
     }
@@ -151,7 +156,7 @@ describe("the catalog on the price job", () => {
   });
   it("the catalog is on only for `catalog`: `on` alone keeps the template as before", () => {
     expect(taskEnv(synth(productOn), "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
-    expect(taskEnv(withCatalog, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara");
+    expect(taskEnv(withCatalog, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
   });
 });
 
@@ -206,7 +211,7 @@ describe("the release pipeline turns the catalog on for beta only", () => {
   it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
     const beta = pipelineSynth("beta");
     const production = pipelineSynth("production");
-    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara");
+    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
     expect(statementsOf(beta, "PriceFetchTaskRole").map((s) => s.Sid)).toContain("CatalogListBedrock");
     expect(Object.keys(beta.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
     expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
