@@ -162,15 +162,16 @@ const ALLOWED = new Set(["model", "messages", "max_tokens", "stream", "system", 
 
 /**
  * `temperature` and `top_p`, checked (a value that is not a finite number refuses the whole request: undefined) and then forwarded, except for a model that takes no sampling controls (omitsSampling).
- * Shared by the Chat Completions and Responses converters.
+ * Shared by the Chat Completions and Responses converters. `ownKey` is false for every source but a company's own OpenAI key (OpenRouter, a company's own endpoint): a model they name `gpt-6...`
+ * is their model, not OpenAI's, so its sampling controls are forwarded as before.
  */
-export function samplingOf(body: Json, model: string): Json | undefined {
+export function samplingOf(body: Json, model: string, ownKey = true): Json | undefined {
   const out: Json = {};
   for (const key of ["temperature", "top_p"]) {
     const value = body[key];
     if (value === undefined) continue;
     if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-    if (!omitsSampling(model)) out[key] = value;
+    if (!(ownKey && omitsSampling(model))) out[key] = value;
   }
   return out;
 }

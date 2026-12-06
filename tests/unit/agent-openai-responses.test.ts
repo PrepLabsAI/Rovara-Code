@@ -550,6 +550,9 @@ describe("GPT-6 on the company's own OpenAI key", () => {
     }
     expect(toResponses({ ...sampled, model: "o3-pro" }, "o3-pro", 1000)).toMatchObject({ temperature: 0.2, top_p: 0.9 });
     expect(toChatCompletions({ ...sampled, model: "gpt-5" }, "gpt-5", 1000, "openai")).toMatchObject({ temperature: 0.2, top_p: 0.9 });
+    // Only a company's own OpenAI key is affected: a model OpenRouter or a company's own endpoint happens to name gpt-6... keeps its sampling controls, as before.
+    expect(toChatCompletions({ ...sampled, model: "gpt-6-custom" }, "gpt-6-custom", 1000, "endpoint")).toMatchObject({ temperature: 0.2, top_p: 0.9 });
+    expect(toChatCompletions({ ...sampled, model: "gpt-6.2-sol" }, "gpt-6.2-sol", 1000, "openrouter")).toMatchObject({ temperature: 0.2, top_p: 0.9 });
   });
   it("reasoning: no request ever asks for effort `none` (gpt-6.2-sol rejects it) or sets any reasoning field; the model reasons at its own default, inside the held output ceiling", () => {
     for (const model of GPT6) {
@@ -621,6 +624,19 @@ describe("a retired OpenAI model gets a clear refusal with the replacement OpenA
     }
     const generic = route({ chat: [404, [Buffer.from("{}")]] });
     expect(errorOf(await call(generic.deps, anthropicBody("gpt-5-codex"), gpt6Token()))).toEqual({ type: AGENT_MODEL_NOT_ON_KEY.code, message: AGENT_MODEL_NOT_ON_KEY.message });
+  });
+  it("whatever refusal status OpenAI uses for a shut-down model (400, 403, 410 as well as 404), the answer is the retired words, free, and a 403 never marks the key refused", async () => {
+    for (const status of [400, 403, 410]) {
+      const r = route({ chat: [status, [Buffer.from("PROVIDER-CANARY")]] });
+      const sink = await call(r.deps, anthropicBody("gpt-5"), gpt6Token());
+      expect(sink.status, String(status)).toBe(404);
+      expect(errorOf(sink).message, String(status)).toContain("Switch to gpt-6.2-sol");
+      expect(sink.text()).not.toContain("PROVIDER-CANARY");
+      expect(await committedOf(r.meter)).toBe(0);
+    }
+    // A model that is not retired keeps the old mapping: 403 is the key's.
+    const live = route({ responses: [403, [Buffer.from("{}")]] });
+    const liveSink = await call(live.deps, anthropicBody("gpt-5-codex"), gpt6Token()); expect(errorOf(liveSink).type).toBe(AGENT_KEY_REFUSED.code);
   });
   it("with a saved fallback, a shut-down model is refused at admission with the replacement before any hold or send", async () => {
     const r = route({ chat: [200, chatAnswer()] });

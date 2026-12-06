@@ -564,7 +564,8 @@ describe("the agent route on the company's own OpenAI or OpenRouter key", () => 
   it("any other error answer: free (no output), the fixed provider error", async () => {
     for (const status of [400, 429, 500, 503]) {
       const r = route({ transport: () => async () => ({ status, body: (async function* () { yield Buffer.from("upstream words"); })() }) });
-      const sink = await call(r.deps, anthropicBody, token());
+      // Not a retired model: a 400 for a model OpenAI has shut down is the retired words (the GPT-6 route tests).
+      const sink = await call(r.deps, { ...anthropicBody, model: "gpt-4.1" }, mint({ cid: cidA, mdl: ["gpt-4.1"] }));
       expect(errorOf(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
       expect(await committedOf(r.meter)).toBe(0);
     }
@@ -587,7 +588,7 @@ describe("the agent route on the company's own OpenAI or OpenRouter key", () => 
   it("Rovara-cloud#319: the log line of a provider's error answer carries its HTTP status, never its body", async () => {
     for (const status of [400, 404, 429, 500]) {
       const r = route({ transport: () => async () => ({ status, body: (async function* () { yield Buffer.from("PROVIDER-CANARY your organization must be verified"); })() }) });
-      await call(r.deps, anthropicBody, token());
+      await call(r.deps, { ...anthropicBody, model: "gpt-4.1" }, mint({ cid: cidA, mdl: ["gpt-4.1"] }));
       const refused = r.logs.filter((line) => (line as { event?: unknown }).event === "refused");
       // A 404 is a model the key's endpoint does not serve: its own code and status (not provider_error), the provider's status still logged.
       expect(refused, String(status)).toEqual([expect.objectContaining(status === 404

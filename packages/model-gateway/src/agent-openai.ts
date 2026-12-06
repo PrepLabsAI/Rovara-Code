@@ -103,8 +103,8 @@ export function toChatCompletions(body: Json, model: string, maxTokens: number, 
   }
   const out: Json = { model, messages, stream: body.stream === true };
   if (provider === "openai") out.max_completion_tokens = maxTokens; else out.max_tokens = maxTokens;
-  // temperature and top_p: checked, and not forwarded to a model that takes no sampling controls (the GPT-6 line).
-  const sampling = samplingOf(body, model);
+  // temperature and top_p: checked, and not forwarded to an OpenAI model that takes no sampling controls (the GPT-6 line; own OpenAI key only).
+  const sampling = samplingOf(body, model, provider === "openai");
   if (sampling === undefined) return undefined;
   Object.assign(out, sampling);
   // Stop sequences are refused (unless empty): Chat Completions answers a matched one as a plain "stop", so the agent could not tell it

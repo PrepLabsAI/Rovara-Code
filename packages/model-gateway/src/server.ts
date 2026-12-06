@@ -642,6 +642,10 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       if (chat !== undefined) {
         // An error answer carries no output (OpenAI and OpenRouter bill only what they generate): never charged. A refused key is the
         // company's to fix (marked on its settings page), in fixed words; nothing from the answer is echoed.
+        // A model OpenAI has switched off (our table, past its date): whichever refusal OpenAI answers it with (its status for a shut-down model is not documented), it is the model that is gone, not the key:
+        // the retired words with the replacement, and the key is not marked refused.
+        const gone = status === 400 || status === 403 || status === 404 || status === 410 ? retiredAnswerRefusal(chat.provider, chatModel, clockOf(deps)) : undefined;
+        if (gone !== undefined) return { charged: false, refusal: gone };
         if (status === 401 || status === 403) {
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
           return { charged: false, refusal: AGENT_KEY_REFUSED };
