@@ -6,7 +6,7 @@
 //   4. the new catalog is saved (compare-and-set on its version) and the operator's open requests are stamped done.
 //
 // It never spends on discovery, never probes an unpriced model, never lets one provider's failure stop another, and never fails the price job: every outcome is one fixed-word log line with
-// counts (no provider text, no key). A seed is probed like any model: a hard-coded name is offered only after its probe passes. A failed discovery names why (a reason word and a short
+// counts (no provider text, no key). A seed is probed like any model: it stays offered while it waits and is held back only when its probe fails. A failed discovery names why (a reason word and a short
 // fixed-shape detail, `catalog_discovery_failed`), and each run that saves ends with one operator line of what is new, failed and gone (`catalog_daily`, model-catalog-daily.ts).
 import type { CredentialSource } from "./aws.js";
 import { OPENAI_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS } from "./offered-models.js";

@@ -169,7 +169,7 @@ describe("the probe never spends on a model without an exact price (Opus review)
   });
 });
 
-// The seed waiver is gone (beta, 2026-12-06: Haiku 5.5 was offered as a seed and could not run): a seed is offered only after its probe passes, and a probe that fails is read from the daily line.
+// Seeds are probed (beta, 2026-12-06: Haiku 5.5 was offered as a seed and could not run): a seed stays offered while it waits for its check, a probe that fails takes it off, and the failure is read from the daily line.
 describe("seeds are probed, and a failed probe is in the daily operator line", () => {
   const invokeFails = { content: [{ type: "text", text: "no tool" }], stop_reason: "end_turn", usage: { input_tokens: 80, output_tokens: 5 } };
   const failingSeedHttp = (sent: unknown[]): JsonFetch => async (q) => {
@@ -207,6 +207,20 @@ describe("seeds are probed, and a failed probe is in the daily operator line", (
     await runCatalogJob(r.config, r.ports);
     expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toMatchObject({ reason: "access_denied" });
     expect(r.logs.find((l) => l.event === CATALOG_LOG.daily)).toMatchObject({ failed: 1 });
+  });
+  it("a seed whose probe is throttled (429) stays waiting and offered, nothing recorded, and is tried again next run", async () => {
+    const http: JsonFetch = async (q) => (q.url.includes("/foundation-models") ? { status: 200, json: bedrockModels } : q.url.includes("/inference-profiles") ? { status: 200, json: bedrockProfiles } : q.url.includes("/invoke") ? { status: 429, json: {} } : { status: 200, json: converseOk });
+    const r = rig({ http });
+    await runCatalogJob(r.config, r.ports);
+    const seed = r.saved[0]!.models.find((m) => m.name === "claude-opus-5-5")!;
+    expect(seed.probe).toBeUndefined();
+    expect(modelState(seed, undefined)).toBe("offered");
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.daily)).toMatchObject({ failed: 0, waiting: 1 });
+    const posts: string[] = [];
+    const again = rig({ previous: r.stored()!, http: async (q) => { if (q.method === "POST") posts.push(q.url); return http(q); } });
+    await runCatalogJob(again.config, again.ports);
+    // One try per run for the waiting seed only (the two models that passed are not probed again).
+    expect(posts).toHaveLength(1);
   });
   it("a seed the provider does not list is probed (offered only if it passes)", async () => {
     const r = rig();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
-import { offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
+import { offeredDisplayName, offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
 import type { CatalogModel, CatalogSnapshot, CatalogSource } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { CatalogOverlay } from "../../packages/model-gateway/src/model-catalog-store.js";
 
@@ -174,33 +174,62 @@ describe("the size limit is configurable and no longer fixed", () => {
   });
 });
 
-// No seed waiver (beta, 2026-12-06: Haiku 5.5 was offered as a seed and could not be called): the catalog's record of a seed, once it exists, decides, and its probe is part of it.
-describe("a seed is offered only after its probe passes", () => {
+// A seed is what companies already saved as their step models (beta, 2026-12-06: a plan check, code review and security review saved as a seed): it stays offered and usable while it waits for its
+// check, and only a probe that FAILED for its current version holds it back (Haiku 5.5 was offered as a seed and could not be called: its failed probe now takes it off the list).
+describe("a never-probed seed stays usable; only a failed probe holds a seed back", () => {
   const seed = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, ...over });
-  const probe = (id: string, passed: boolean) => ({ version: id, at: T, passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const });
-  it("Rovara AI: a priced seed with no probe, or a failed one, is held back and disabled; a passed one is offered; a seed the list no longer shows stays offered once passed", async () => {
+  const probe = (id: string, passed: boolean) => ({ version: id, at: T, passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const, ...(passed ? {} : { reason: "no_tool_call" as const }) });
+  it("Rovara AI: a never-probed seed is offered and not disabled; a failed one is held back and disabled; a passed one is offered (a seed the list no longer shows too)", async () => {
     const { view } = live({ rovara: snap("rovara", [
       seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true), goneAt: T }),
       seed("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { probe: probe("us.amazon.ergo-1.0", false) }),
-      seed("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5"),
+      seed("zai.glm-5", "zai.glm-5"),
     ]) });
-    const seeds = new Map([...SEED, ["claude-haiku-5-5", "us.anthropic.claude-haiku-5-5"]]);
+    const seeds = new Map([...SEED, ["zai.glm-5", "zai.glm-5"]]);
     const disabled = view.disabled(new Set()); const models = view.rovaraModels(seeds);
     await view.reload();
-    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5"] });
-    expect([...disabled].sort()).toEqual(["claude-haiku-5-5", "us.amazon.ergo-1.0"]);
+    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5", "zai.glm-5"] });
+    expect([...disabled]).toEqual(["us.amazon.ergo-1.0"]);
+    expect(view.rovaraUnpriced("zai.glm-5")).toBe(false);
   });
-  it("an operator's unhide does not offer a seed whose probe has not passed", async () => {
-    const { view } = live({ rovara: snap("rovara", [seed("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5")]) }, hide("rovara", "claude-haiku-5-5", false));
+  it("the check reads waiting, failed with its reason, or passed; a name the catalog does not know says nothing", async () => {
+    const { view } = live({ rovara: snap("rovara", [seed("zai.glm-5", "zai.glm-5"), seed("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { probe: probe("us.amazon.ergo-1.0", false) }), seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true) })]) });
+    await view.reload();
+    expect(view.checkLabel("rovara", "zai.glm-5")).toBe("waiting for check");
+    expect(view.checkFailed("rovara", "zai.glm-5")).toBeUndefined();
+    expect(view.checkLabel("rovara", "us.amazon.ergo-1.0")).toBe("failed check: no_tool_call");
+    expect(view.checkFailed("rovara", "us.amazon.ergo-1.0")).toEqual({ name: "us.amazon.ergo-1.0", reason: "no_tool_call" });
+    expect(view.checkLabel("rovara", "claude-opus-5-5")).toBeUndefined();
+    expect(view.checkPassed("rovara", "claude-opus-5-5")).toBe(true);
+    expect(view.checkPassed("rovara", "zai.glm-5")).toBe(false);
+    expect(view.checkLabel("rovara", "nope")).toBeUndefined();
+    // A discovered model waiting for its check is not offered, so it carries no label where people read names.
+    const discovered = live({ rovara: snap("rovara", [verified("qwen.new-v1:0", "qwen.new-v1:0", { probe: undefined })]) }).view;
+    await discovered.reload();
+    expect(discovered.checkLabel("rovara", "qwen.new-v1:0")).toBeUndefined();
+    expect(view.checkFailed("openai", "zai.glm-5")).toBeUndefined();
+  });
+  it("an operator's unhide does not offer a seed whose probe failed", async () => {
+    const { view } = live({ rovara: snap("rovara", [seed("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5", { probe: probe("us.anthropic.claude-haiku-5-5", false) })]) }, hide("rovara", "claude-haiku-5-5", false));
     const disabled = view.disabled(new Set()); await view.reload();
     expect(disabled.has("claude-haiku-5-5")).toBe(true);
   });
-  it("own-key sources: an unprobed or failed seed is neither listed nor served", async () => {
+  it("own-key sources: a never-probed seed is listed and served; a failed one is neither", async () => {
     const { view } = live({ openai: snap("openai", [seed("gpt-5", "gpt-5"), seed("gpt-5-mini", "gpt-5-mini", { probe: probe("gpt-5-mini", true) })]), anthropic: snap("anthropic", [seed(ANTHROPIC_KEY_AGENT_MODELS[0]!, ANTHROPIC_KEY_AGENT_MODELS[0]!, { probe: probe(ANTHROPIC_KEY_AGENT_MODELS[0]!, false) })]) });
     await view.reload();
-    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5-mini"] });
-    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-5")).toBe(false);
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5", "gpt-5-mini"] });
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-5")).toBe(true);
     expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS[0]!)).toBe(false);
+  });
+  it("the offered list's display name says a waiting model is waiting for check (within the name limit); a passed one, and a gateway with no catalog, say nothing more", async () => {
+    const { view } = live({ rovara: snap("rovara", [seed("zai.glm-5", "zai.glm-5", { displayName: "GLM 5" }), seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true) }), seed("zai.long", "zai.long", { displayName: "L".repeat(100) })]) });
+    await view.reload();
+    expect(offeredDisplayName(view, undefined, "zai.glm-5", "rovara")).toBe("GLM 5 (waiting for check)");
+    expect(offeredDisplayName(view, undefined, "claude-opus-5-5", "rovara")).not.toMatch(/check/u);
+    const long = offeredDisplayName(view, undefined, "zai.long", "rovara")!;
+    expect(long.length).toBeLessThanOrEqual(100);
+    expect(long.endsWith(" (waiting for check)")).toBe(true);
+    expect(offeredDisplayName(live({}).view, undefined, "zai.glm-5", "rovara")).toBeUndefined();
   });
 });
 
@@ -212,6 +241,14 @@ describe("a retiring (legacy) model is offered but never a new default", () => {
     expect(models.get("mistral.old-v1:0")).toBe("mistral.old-v1:0");
     expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5", "gpt-5-mini", "gpt-9", "gpt-0"] });
     expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-0")).toBe(true);
+  });
+  it("a retiring SEED moves after every model that is not retiring, on Rovara AI and an own-key source; with no catalog read the order is the seeds' own", async () => {
+    const legacy = (name: string, id: string): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, retiring: true });
+    const { view } = live({ rovara: snap("rovara", [legacy("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), verified("qwen.new-v1:0")]), openai: snap("openai", [legacy("gpt-5", "gpt-5")]) });
+    const models = view.rovaraModels(SEED); await view.reload();
+    expect([...models.keys()]).toEqual(["us.amazon.ergo-1.0", "qwen.new-v1:0", "claude-opus-5-5"]);
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5-mini", "gpt-5"] });
+    expect([...live({}).view.rovaraModels(SEED).keys()]).toEqual([...SEED.keys()]);
   });
   it("a retiring model alone still never comes before a seed (the first name of a list is what a default falls back to)", async () => {
     const { view } = live({ rovara: snap("rovara", [verified("mistral.old-v1:0", "mistral.old-v1:0", { retiring: true })]) });

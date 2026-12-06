@@ -8,9 +8,10 @@
 //
 // `hidden` is an operator overlay that wins at every state (model-catalog-overlay.ts); `failed` is a model whose probe ran and did not pass (it is never offered until an operator
 // re-runs the probe and it passes). A SEED model is one the gateway already offered before the catalog existed (the hard-coded lists: Rovara AI's allow-list, the OpenAI and
-// Anthropic key lists). It is recorded for the operator's view and is held to the same two gates as any other model: an exact price and a passed probe for its current version (the
-// hard-coded list says what to try, not what works: a seed no probe has passed is not offered, whatever the list says). One difference remains: a seed that later leaves the provider's
-// list stays offered (it may still be served by name), where a discovered model that is gone is not.
+// Anthropic key lists). It is recorded for the operator's view and is probed like any model, but its probe works the other way round: a discovered model is offered only once its probe
+// passes, while a seed (offered before the catalog existed, and saved by companies as their step models) stays offered while it waits for its check and is held back only when its probe
+// for its current version actually FAILED (`catalogCheck`: waiting, passed or failed, shown to people as "waiting for check" / "failed check: <reason>"). A seed still needs an exact
+// price (money is never guessed), and a seed that later leaves the provider's list stays offered (it may still be served by name), where a discovered model that is gone is not.
 //
 // RETIRING: a provider's own lifecycle word for a model it still serves but is phasing out (Bedrock's LEGACY). Such a model goes through the same gates and stays offered while the provider
 // lists it, but it is never a new default: the live view places it after every other model (model-catalog-view.ts) and the first name of a list is what a default falls back to.
@@ -104,16 +105,25 @@ export const toolVerified = (model: CatalogModel): boolean => model.probe?.passe
 export const probeFailed = (model: CatalogModel): boolean => model.probe !== undefined && !model.probe.passed && model.probe.version === model.version;
 
 /**
- * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). Seed or discovered, a model is offered only when it has an
- * exact price, a passed probe for its current version and no operator hide; a discovered model must also still be listed (a seed that is gone stays offered). No price: never offered.
+ * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). No price: never offered; a probe that failed for the current
+ * version: never offered. A discovered model is offered only with a passed probe for its current version while still listed. A seed is offered while it waits for its check (no probe yet for its
+ * current version, a throttled provider, the day's cap): a company's saved step model never stops working because a check has not run yet (catalogCheck says it is waiting).
  */
 export function modelState(model: CatalogModel, hidden: boolean | undefined): CatalogState {
   if (hidden === true) return "hidden";
-  // No waiver for a seed: the hard-coded list was a hand-made claim that a model runs (Haiku 5.5 was offered on beta and could not be called), so its probe decides, as for any model.
   if (probeFailed(model)) return "failed";
   if (model.price === undefined) return "discovered";
+  if (model.origin === "seed") return "offered";
   if (!toolVerified(model)) return "priced";
-  return model.origin === "seed" || model.goneAt === undefined ? "offered" : "tool_verified";
+  return model.goneAt === undefined ? "offered" : "tool_verified";
+}
+/** The words a model still waiting for its tool-calling check carries where people read its name (the offered list's display name, so the step models card and the task show it). */
+export const CHECK_WAITING_LABEL = "waiting for check";
+/** The model's tool-calling check as people read it: passed for its current version, failed for it (with the probe's fixed reason word), or still waiting for one. */
+export type CatalogCheck = { check: "passed" } | { check: "waiting" } | { check: "failed"; reason: ProbeReason | "unknown" };
+export function catalogCheck(model: CatalogModel): CatalogCheck {
+  if (probeFailed(model)) return { check: "failed", reason: model.probe?.reason ?? "unknown" };
+  return toolVerified(model) ? { check: "passed" } : { check: "waiting" };
 }
 export const modelOffered = (model: CatalogModel, hidden: boolean | undefined): boolean => modelState(model, hidden) === "offered";
 

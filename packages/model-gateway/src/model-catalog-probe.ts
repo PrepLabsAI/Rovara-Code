@@ -1,7 +1,7 @@
 // The tool-calling probe (Gate B): ONE tiny request per newly priced model, with one tool declared and a plain instruction to call it. It is the same request shape the agent route sends
 // (the Anthropic body through toConverse / toChatCompletions, so a model that passes here takes the route's own translation), held to a few hundred output tokens and a cost cap.
 //
-// Rules: seeds are probed like any model (no waiver: a hard-coded name is offered only after its probe passes); run once per model VERSION (a probe stands for the version it ran against; a new version is probed again; the same one is not unless an operator asks); never for a model
+// Rules: seeds are probed like any model (a seed stays offered while it waits and is held back only when its probe fails; gateway-model-catalog.ts); run once per model VERSION (a probe stands for the version it ran against; a new version is probed again; the same one is not unless an operator asks); never for a model
 // without an exact price (the cost cap needs the price); never above PROBE_MAX_COST_MICROS for one request or the day's cap for all of them; the spend is Rovara's own and is written
 // to the catalog record and the day's spend row (model-catalog-overlay.ts) before the next probe starts. A reasoning model may answer with reasoning blocks, readable or redacted: they
 // are read for what they are (recorded as a fact) and never make the probe fail. A throttled or unreachable provider leaves the model unprobed for the next run (nothing recorded).
@@ -146,7 +146,7 @@ export interface ProbeOutcome { models: CatalogModel[]; ran: number; passed: num
 
 /**
  * Whether a model is waiting for a probe: priced, no probe for its current version (or an operator asked again), and either still listed or a seed (a seed the list does not show may still be
- * served by name, and it is offered only once a probe says so).
+ * served by name, so its check still matters).
  */
 export function probeDue(model: CatalogModel, forced?: ReadonlySet<string>): boolean {
   if (model.price === undefined || (model.goneAt !== undefined && model.origin !== "seed")) return false;
@@ -177,7 +177,7 @@ async function probeOne(model: CatalogModel, options: ProbeOptions): Promise<{ p
 export async function runProbes(models: readonly CatalogModel[], options: ProbeOptions): Promise<ProbeOutcome> {
   const out = new Map(models.map((m) => [m.name, m]));
   const outcome = { ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 };
-  // Seeds first: a seed is offered today and is held back until its probe passes, so a run's limited probes go to the names people already use before any newly discovered model.
+  // Seeds first: a seed is what companies already use (offered while it waits for its check), so a run's limited probes settle those names before any newly discovered model.
   const order = [...models.filter((m) => m.origin === "seed"), ...models.filter((m) => m.origin !== "seed")];
   for (const model of order) {
     if (!probeDue(model, options.forced)) continue;
