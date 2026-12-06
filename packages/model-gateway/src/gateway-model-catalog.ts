@@ -8,8 +8,12 @@
 //
 // `hidden` is an operator overlay that wins at every state (model-catalog-overlay.ts); `failed` is a model whose probe ran and did not pass (it is never offered until an operator
 // re-runs the probe and it passes). A SEED model is one the gateway already offered before the catalog existed (the hard-coded lists: Rovara AI's allow-list, the OpenAI and
-// Anthropic key lists). It is recorded for the operator's view and stays offered as before: no probe is asked of it (its tool proof was manual), a model that later leaves the
-// provider's list stays offered, but it must still hold an exact price. Only an operator hide, or the loss of its exact price (money is never guessed), takes a seed off the list.
+// Anthropic key lists). It is recorded for the operator's view and is held to the same two gates as any other model: an exact price and a passed probe for its current version (the
+// hard-coded list says what to try, not what works: a seed no probe has passed is not offered, whatever the list says). One difference remains: a seed that later leaves the provider's
+// list stays offered (it may still be served by name), where a discovered model that is gone is not.
+//
+// RETIRING: a provider's own lifecycle word for a model it still serves but is phasing out (Bedrock's LEGACY). Such a model goes through the same gates and stays offered while the provider
+// lists it, but it is never a new default: the live view places it after every other model (model-catalog-view.ts) and the first name of a list is what a default falls back to.
 //
 // One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key). OpenRouter keeps
 // its own live list (openrouter-catalog.ts); it is not repeated here.
@@ -52,6 +56,8 @@ export interface CatalogModel {
   /** The name people read for the model: the provider's own (Bedrock `modelName`, a profile's `inferenceProfileName`, Anthropic `display_name`) when discovery had one, else the prettified id. Display only; `name` and `id` stay the keys. A seed no list has named has none (the offered list prettifies its id). */
   displayName?: string;
   origin: "seed" | "discovered";
+  /** True while the provider lists the model as retiring (Bedrock LEGACY). Still offered, never a new default. Absent: not retiring. */
+  retiring?: true;
   discoveredAt: number; seenAt: number;
   /** Set when the latest list no longer shows the model. A discovered model that is gone is no longer offered; a seed stays. */
   goneAt?: number;
@@ -61,7 +67,7 @@ export interface CatalogModel {
 export interface CatalogSnapshot { version: number; source: CatalogSource; savedAt: number; models: CatalogModel[] }
 
 /** The provider's model as discovery reports it, before any state. */
-export interface DiscoveredModel { name: string; id: string; version: string; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string }
+export interface DiscoveredModel { name: string; id: string; version: string; /** The provider lists it as retiring (Bedrock LEGACY). */ retiring?: true; /** The provider's own name for it, already checked (see `discoveredDisplayName`); absent: the id is prettified. */ displayName?: string }
 
 /** The display name stored for a discovered model: the provider's own name when it is a usable one, else the prettified id. */
 export const discoveredDisplayName = (id: string, providerName: unknown): string => gatewayDisplayName(id, typeof providerName === "string" ? providerName : undefined);
@@ -82,7 +88,7 @@ export function validCatalogProbe(value: unknown): value is CatalogProbe {
 }
 export function validCatalogModel(value: unknown): value is CatalogModel {
   const m = record(value);
-  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered")
+  return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered") && (m.retiring === undefined || m.retiring === true)
     && whole(m.discoveredAt) && whole(m.seenAt) && (m.goneAt === undefined || whole(m.goneAt)) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
 }
 export function validCatalogSnapshot(value: unknown): value is CatalogSnapshot {
@@ -98,17 +104,16 @@ export const toolVerified = (model: CatalogModel): boolean => model.probe?.passe
 export const probeFailed = (model: CatalogModel): boolean => model.probe !== undefined && !model.probe.passed && model.probe.version === model.version;
 
 /**
- * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A seed is offered while it has an exact price and is not
- * hidden (its tool proof was manual); a discovered model is offered only when it is still listed, priced, tool-verified for its current version, and not hidden. No price: never offered.
+ * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). Seed or discovered, a model is offered only when it has an
+ * exact price, a passed probe for its current version and no operator hide; a discovered model must also still be listed (a seed that is gone stays offered). No price: never offered.
  */
 export function modelState(model: CatalogModel, hidden: boolean | undefined): CatalogState {
   if (hidden === true) return "hidden";
-  // A seed passed a real tool-calling call by hand before the catalog existed (the one waiver of Gate B); it still needs an exact price (Gate A): never offered, and never run, on a guess.
-  if (model.origin === "seed") return model.price === undefined ? "discovered" : "offered";
+  // No waiver for a seed: the hard-coded list was a hand-made claim that a model runs (Haiku 5.5 was offered on beta and could not be called), so its probe decides, as for any model.
   if (probeFailed(model)) return "failed";
   if (model.price === undefined) return "discovered";
   if (!toolVerified(model)) return "priced";
-  return model.goneAt === undefined ? "offered" : "tool_verified";
+  return model.origin === "seed" || model.goneAt === undefined ? "offered" : "tool_verified";
 }
 export const modelOffered = (model: CatalogModel, hidden: boolean | undefined): boolean => modelState(model, hidden) === "offered";
 
@@ -117,6 +122,8 @@ function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: Re
   const origin: CatalogModel["origin"] = old?.origin === "seed" || seeds.has(f.name) ? "seed" : "discovered";
   const rest: CatalogModel = { ...(old ?? { name: f.name, id: f.id, version: f.version, origin, discoveredAt: now, seenAt: now }), name: f.name, id: f.id, version: f.version, origin, seenAt: now };
   delete rest.goneAt;
+  // The latest list's word on retiring wins: a model the provider stops calling legacy (or never did) is not retiring.
+  if (f.retiring === true) rest.retiring = true; else delete rest.retiring;
   // The latest list's name wins (a provider may fix a name); a list that gives none keeps the one held.
   if (f.displayName !== undefined) rest.displayName = f.displayName;
   return rest;

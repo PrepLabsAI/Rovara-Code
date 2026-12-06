@@ -109,6 +109,21 @@ describe("the catalog on the price job", () => {
     expect(byKind(probes, "CatalogProbe")).toEqual(byKind(serve, "RovaraAi"));
     expect(JSON.stringify(grants)).not.toMatch(/bedrock:\*|Create|Delete|Put|Update|Agent/u);
   });
+  // A role's effective permissions are its own policy AND its permissions boundary. Beta's price job asked for the Bedrock lists in its own policy, the boundary had no row for them, and every
+  // discovery was refused (2026-12-06), so every action the job's role is granted must also be allowed by the boundary the role carries.
+  it("on: every Bedrock action the price job's role is granted is also allowed by the permissions boundary it carries (a grant the boundary does not allow does nothing)", () => {
+    const boundary = (withCatalog.Resources.RoleBoundary!.Properties.PolicyDocument as { Statement: Statement[] }).Statement.filter((s) => s.Effect === "Allow");
+    const role = withCatalog.Resources[roleOf(withCatalog, "PriceFetchTaskRole")]!;
+    expect(role.Properties.PermissionsBoundary).toEqual({ Ref: "RoleBoundary" });
+    const allowedByBoundary = (action: string): boolean => boundary.some((b) => actions(b).some((a) => new RegExp(`^${a.replace(/\*/gu, ".*")}$`, "u").test(action)));
+    const granted = statementsOf(withCatalog, "PriceFetchTaskRole").filter((s) => s.Effect === "Allow").flatMap(actions).filter((a) => a.startsWith("bedrock:"));
+    expect([...new Set(granted)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
+    expect(granted.filter((a) => !allowedByBoundary(a))).toEqual([]);
+    // The boundary row is the same two read-only lists and nothing wider.
+    const row = boundary.find((b) => b.Sid === "CatalogListBedrock")!;
+    expect([...actions(row)].sort()).toEqual(["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
+    expect([row.Resource].flat()).toEqual(["*"]);
+  });
   it("on: the serving role gains no list action and no secret, and the job's environment names the providers and the seeds", () => {
     expect(statementsOf(withCatalog, "ServeTaskRole").flatMap(actions).filter((a) => /^bedrock:(List|Get)/u.test(a))).toEqual([]);
     const env = taskEnv(withCatalog, "PriceFetchTask");

@@ -100,7 +100,8 @@ describe("the operator's hide and unhide", () => {
 });
 
 describe("a seed with no exact price is held back, and no unhide brings it back (money is never guessed)", () => {
-  const seedRecord = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, ...over });
+  const probed = (id: string, passed = true) => ({ version: id, at: T, passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const });
+  const seedRecord = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, probe: probed(id), ...over });
   it("Rovara AI: the offered list and admission drop the unpriced seed, the unhide does not undo it, and the refusal can tell why", async () => {
     const { view, state } = live({ rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), seedRecord("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { price: undefined })]) });
     const disabled = view.disabled(new Set()); const models = view.rovaraModels(SEED);
@@ -170,5 +171,51 @@ describe("the size limit is configurable and no longer fixed", () => {
     expect(def.models).toHaveLength(OFFERED_MODELS_MAX);
     expect((offeredModelsFor("rovara", { models: big }, new Set(), { max: 70 }) as { models: string[] }).models).toHaveLength(70);
     expect((offeredModelsFor("rovara", { models: big }, new Set(), { max: 5 }) as { models: string[] }).models).toHaveLength(5);
+  });
+});
+
+// No seed waiver (beta, 2026-12-06: Haiku 5.5 was offered as a seed and could not be called): the catalog's record of a seed, once it exists, decides, and its probe is part of it.
+describe("a seed is offered only after its probe passes", () => {
+  const seed = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, ...over });
+  const probe = (id: string, passed: boolean) => ({ version: id, at: T, passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const });
+  it("Rovara AI: a priced seed with no probe, or a failed one, is held back and disabled; a passed one is offered; a seed the list no longer shows stays offered once passed", async () => {
+    const { view } = live({ rovara: snap("rovara", [
+      seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true), goneAt: T }),
+      seed("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { probe: probe("us.amazon.ergo-1.0", false) }),
+      seed("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5"),
+    ]) });
+    const seeds = new Map([...SEED, ["claude-haiku-5-5", "us.anthropic.claude-haiku-5-5"]]);
+    const disabled = view.disabled(new Set()); const models = view.rovaraModels(seeds);
+    await view.reload();
+    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5"] });
+    expect([...disabled].sort()).toEqual(["claude-haiku-5-5", "us.amazon.ergo-1.0"]);
+  });
+  it("an operator's unhide does not offer a seed whose probe has not passed", async () => {
+    const { view } = live({ rovara: snap("rovara", [seed("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5")]) }, hide("rovara", "claude-haiku-5-5", false));
+    const disabled = view.disabled(new Set()); await view.reload();
+    expect(disabled.has("claude-haiku-5-5")).toBe(true);
+  });
+  it("own-key sources: an unprobed or failed seed is neither listed nor served", async () => {
+    const { view } = live({ openai: snap("openai", [seed("gpt-5", "gpt-5"), seed("gpt-5-mini", "gpt-5-mini", { probe: probe("gpt-5-mini", true) })]), anthropic: snap("anthropic", [seed(ANTHROPIC_KEY_AGENT_MODELS[0]!, ANTHROPIC_KEY_AGENT_MODELS[0]!, { probe: probe(ANTHROPIC_KEY_AGENT_MODELS[0]!, false) })]) });
+    await view.reload();
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5-mini"] });
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-5")).toBe(false);
+    expect(view.keyModelServed("anthropic", ANTHROPIC_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS[0]!)).toBe(false);
+  });
+});
+
+describe("a retiring (legacy) model is offered but never a new default", () => {
+  it("is listed after every other catalog model, whatever order the catalog holds them in, and still served", async () => {
+    const { view } = live({ rovara: snap("rovara", [verified("mistral.old-v1:0", "mistral.old-v1:0", { retiring: true }), verified("qwen.new-v1:0"), verified("zai.glm-9")]), openai: snap("openai", [verified("gpt-0", "gpt-0", { retiring: true }), verified("gpt-9")]) });
+    const models = view.rovaraModels(SEED); await view.reload();
+    expect([...models.keys()]).toEqual([...SEED.keys(), "qwen.new-v1:0", "zai.glm-9", "mistral.old-v1:0"]);
+    expect(models.get("mistral.old-v1:0")).toBe("mistral.old-v1:0");
+    expect(offeredModelsFor("openai_key", undefined, new Set(), { catalog: view })).toEqual({ ok: true, models: ["gpt-5", "gpt-5-mini", "gpt-9", "gpt-0"] });
+    expect(view.keyModelServed("openai", OPENAI_KEY_AGENT_MODELS, "gpt-0")).toBe(true);
+  });
+  it("a retiring model alone still never comes before a seed (the first name of a list is what a default falls back to)", async () => {
+    const { view } = live({ rovara: snap("rovara", [verified("mistral.old-v1:0", "mistral.old-v1:0", { retiring: true })]) });
+    const models = view.rovaraModels(SEED); await view.reload();
+    expect([...models.keys()][0]).toBe("claude-opus-5-5");
   });
 });

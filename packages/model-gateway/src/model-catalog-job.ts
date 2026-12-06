@@ -5,13 +5,15 @@
 //   3. Gate B: one tiny tool-calling probe per newly priced model, under the per-probe and the day's cost caps (model-catalog-probe.ts).
 //   4. the new catalog is saved (compare-and-set on its version) and the operator's open requests are stamped done.
 //
-// It never spends on discovery, never probes a seed or an unpriced model, never lets one provider's failure stop another, and never fails the price job: every outcome is one fixed-word
-// log line with counts (no model names, no provider text, no key).
+// It never spends on discovery, never probes an unpriced model, never lets one provider's failure stop another, and never fails the price job: every outcome is one fixed-word log line with
+// counts (no provider text, no key). A seed is probed like any model: a hard-coded name is offered only after its probe passes. A failed discovery names why (a reason word and a short
+// fixed-shape detail, `catalog_discovery_failed`), and each run that saves ends with one operator line of what is new, failed and gone (`catalog_daily`, model-catalog-daily.ts).
 import type { CredentialSource } from "./aws.js";
 import { OPENAI_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS } from "./offered-models.js";
-import { applyPrices, mergeDiscovery, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./gateway-model-catalog.js";
+import { applyPrices, mergeDiscovery, modelOffered, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./gateway-model-catalog.js";
 import { discoverAnthropic, discoverBedrock, discoverOpenAi, withoutDatedTwins } from "./model-catalog-discovery.js";
-import { anthropicMessages, anthropicModels, bedrockControl, bedrockRuntimePost, openAiChat, openAiModels, type JsonAnswer, type JsonFetch } from "./model-catalog-ports.js";
+import { catalogDailyLine, CATALOG_DAILY_EVENT } from "./model-catalog-daily.js";
+import { anthropicMessages, anthropicModels, bedrockControl, bedrockRuntimePost, catalogFailure, CatalogCallError, openAiChat, openAiModels, type JsonAnswer, type JsonFetch } from "./model-catalog-ports.js";
 import { PROBE_DAILY_CAP_MICROS_DEFAULT, runProbes, type ProbeRequest, type ProbeSpend } from "./model-catalog-probe.js";
 import type { CatalogRequest } from "./model-catalog-store.js";
 
@@ -35,7 +37,7 @@ export interface CatalogJobPorts {
   now: () => number;
   log: (line: { event: string } & Record<string, string | number | boolean>) => void;
 }
-export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped" });
+export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped", daily: CATALOG_DAILY_EVENT });
 
 const seedsOf = (source: CatalogSource, config: CatalogJobConfig): ReadonlyMap<string, string> =>
   source === "rovara" ? config.rovaraSeeds : new Map((source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS).map((name) => [name, name]));
@@ -48,7 +50,7 @@ async function discover(source: CatalogSource, config: CatalogJobConfig, ports: 
     return discoverBedrock(models, profiles, config.region);
   }
   const key = ports.keys[source];
-  if (key === undefined) throw new Error("no discovery key");
+  if (key === undefined) throw new CatalogCallError("no_key", "discovery key");
   const keyed = { http: ports.http, key };
   return source === "openai" ? discoverOpenAi(await openAiModels(keyed)()) : withoutDatedTwins(discoverAnthropic(await anthropicModels(keyed)()), seedsOf(source, config));
 }
@@ -70,10 +72,11 @@ export async function runCatalogSource(source: CatalogSource, config: CatalogJob
   const store = ports.stores[source];
   const previous = await store.load();
   let found: DiscoveredModel[] | undefined;
-  try { found = await discover(source, config, ports); } catch { found = undefined; }
+  let failure: { reason: string; detail: string } | undefined;
+  try { found = await discover(source, config, ports); } catch (error) { found = undefined; failure = catalogFailure(error); }
   // An empty list is a failed list (a provider with no models is not believed): the last good catalog stands and is still priced and probed below.
-  if (found !== undefined && found.length === 0 && (previous?.models.some((m) => m.origin === "discovered" && m.goneAt === undefined) ?? false)) found = undefined;
-  if (found === undefined) ports.log({ event: CATALOG_LOG.discoveryFailed, source });
+  if (found !== undefined && found.length === 0 && (previous?.models.some((m) => m.origin === "discovered" && m.goneAt === undefined) ?? false)) { found = undefined; failure = { reason: "empty_list", detail: "0 models" }; }
+  if (found === undefined) ports.log({ event: CATALOG_LOG.discoveryFailed, source, reason: failure?.reason ?? "unknown", detail: failure?.detail ?? "none" });
   const now = ports.now();
   const merged = found === undefined ? previous : mergeDiscovery(previous, source, found, seedsOf(source, config), now);
   if (merged === undefined) return undefined;
@@ -82,8 +85,9 @@ export async function runCatalogSource(source: CatalogSource, config: CatalogJob
   const probes = send === undefined ? { models: priced, ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 }
     : await runProbes(priced, { source, send, spend: ports.spend, now: ports.now, dailyCapMicros: config.dailyCapMicros ?? PROBE_DAILY_CAP_MICROS_DEFAULT, forced });
   const next: CatalogSnapshot = { version: (previous?.version ?? 0) + 1, source, savedAt: now, models: probes.models };
-  if (!await store.save(next, previous?.version ?? 0)) { ports.log({ event: CATALOG_LOG.saveFailed, source }); return undefined; }
-  return { discovered: found?.length ?? 0, priced: probes.models.filter((m) => m.price !== undefined).length, probed: probes.ran, passed: probes.passed, failed: probes.failed, spentMicros: probes.spentMicros, skippedProbes: probes.skipped, offered: probes.models.filter((m) => m.origin === "seed" || (m.probe?.passed === true && m.price !== undefined && m.goneAt === undefined)).length };
+  if (!await store.save(next, previous?.version ?? 0)) { ports.log({ event: CATALOG_LOG.saveFailed, source, reason: "version_moved", detail: "compare and set" }); return undefined; }
+  ports.log({ event: CATALOG_LOG.daily, source, ...catalogDailyLine(previous, probes.models, now) });
+  return { discovered: found?.length ?? 0, priced: probes.models.filter((m) => m.price !== undefined).length, probed: probes.ran, passed: probes.passed, failed: probes.failed, spentMicros: probes.spentMicros, skippedProbes: probes.skipped, offered: probes.models.filter((m) => modelOffered(m, undefined)).length };
 }
 
 /** The whole job. Returns the number of providers that saved a new catalog. Never throws. */
@@ -100,7 +104,7 @@ export async function runCatalogJob(config: CatalogJobConfig, ports: CatalogJobP
       saved++;
       ports.log({ event: CATALOG_LOG.run, source, ...counts });
       for (const request of mine) await ports.requests.done(request).catch(() => undefined);
-    } catch { ports.log({ event: CATALOG_LOG.saveFailed, source }); }
+    } catch (error) { const failure = catalogFailure(error); ports.log({ event: CATALOG_LOG.saveFailed, source, reason: failure.reason, detail: failure.detail }); }
   }
   return saved;
 }

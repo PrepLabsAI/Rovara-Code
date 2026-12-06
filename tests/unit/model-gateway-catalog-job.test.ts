@@ -15,6 +15,7 @@ const bedrockModels = { modelSummaries: [
   { modelId: "qwen.qwen3-new-v1:0", outputModalities: ["TEXT"], responseStreamingSupported: true, inferenceTypesSupported: ["ON_DEMAND"], modelLifecycle: { status: "ACTIVE" } },
 ] };
 const bedrockProfiles = { inferenceProfileSummaries: [{ inferenceProfileId: "us.amazon.ergo-1.0", status: "ACTIVE", type: "SYSTEM_DEFINED" }] };
+const invokeOk = { content: [{ type: "tool_use", name: "probe_ok", input: { ok: true } }], stop_reason: "tool_use", usage: { input_tokens: 80, output_tokens: 30 } };
 const converseOk = { output: { message: { content: [{ reasoningContent: { redactedContent: "AAAA" } }, { toolUse: { name: "probe_ok", toolUseId: "t", input: {} } }] } }, stopReason: "tool_use", usage: { inputTokens: 80, outputTokens: 40 } };
 
 function rig(over: { http?: JsonFetch; prices?: (p: string, m: string) => unknown; previous?: CatalogSnapshot; requests?: CatalogRequest[]; capLeft?: number } = {}) {
@@ -25,7 +26,7 @@ function rig(over: { http?: JsonFetch; prices?: (p: string, m: string) => unknow
     sent.push({ url: r.url, method: r.method, ...(r.body === undefined ? {} : { body: r.body.toString() }) });
     if (r.url.includes("/foundation-models")) return { status: 200, json: bedrockModels };
     if (r.url.includes("/inference-profiles")) return { status: 200, json: bedrockProfiles };
-    return { status: 200, json: converseOk };
+    return { status: 200, json: r.url.includes("/invoke") ? invokeOk : converseOk };
   });
   const ports: CatalogJobPorts = {
     stores: { rovara: { load: async () => stored, save: async (s, v) => { if ((stored?.version ?? 0) !== v) return false; stored = s; saved.push(s); return true; } }, openai: { load: async () => undefined, save: async () => true }, anthropic: { load: async () => undefined, save: async () => true } },
@@ -45,10 +46,10 @@ describe("the catalog job end to end, with fakes", () => {
     const models = r.saved[0]!.models;
     expect(models.map((m) => [m.name, m.origin, modelState(m, undefined)]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([["claude-opus-5-5", "seed", "offered"], ["qwen.qwen3-new-v1:0", "discovered", "offered"], ["us.amazon.ergo-1.0", "discovered", "offered"]]);
     expect(models.find((m) => m.name === "us.amazon.ergo-1.0")?.probe).toMatchObject({ passed: true, reasoning: "redacted", by: "auto" });
-    // Only GETs for discovery and one POST per probe: nothing spent on discovery, nothing probed twice, no seed probed.
-    expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(2);
+    // Only GETs for discovery and one POST per probe: nothing spent on discovery, nothing probed twice; the seed is probed like the two new models.
+    expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(3);
     expect(r.sent.filter((s) => s.method === "GET").every((s) => /foundation-models|inference-profiles/u.test(s.url))).toBe(true);
-    expect(r.logs.find((l) => l.event === CATALOG_LOG.run)).toMatchObject({ source: "rovara", discovered: 2, probed: 2, passed: 2 });
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.run)).toMatchObject({ source: "rovara", discovered: 2, probed: 3, passed: 3, offered: 3 });
     // The next run changes nothing about probes.
     r.sent.length = 0;
     await runCatalogJob(r.config, r.ports);
@@ -64,15 +65,36 @@ describe("the catalog job end to end, with fakes", () => {
     const first = rig(); await runCatalogJob(first.config, first.ports);
     const r = rig({ previous: first.stored()!, http: async () => ({ status: 500, json: {} }) });
     await runCatalogJob(r.config, r.ports);
-    expect(r.logs.some((l) => l.event === CATALOG_LOG.discoveryFailed)).toBe(true);
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toMatchObject({ source: "rovara", reason: "provider_error", detail: "http 500" });
     expect(r.stored()!.models.map((m) => m.name)).toEqual(first.stored()!.models.map((m) => m.name));
-    expect(JSON.stringify(r.logs)).not.toMatch(/ergo|qwen/u);
+    expect(JSON.stringify(r.logs.filter((l) => l.event === CATALOG_LOG.discoveryFailed))).not.toMatch(/ergo|qwen/u);
+  });
+  // The failure line says why, in fixed words and a detail of fixed shape (beta, 2026-12-06: the line named only the source, and the cause was a permissions boundary that refused the list).
+  it("a failed discovery names a reason word and a short detail, and never the provider's text or a key", async () => {
+    const reasons = async (http: JsonFetch) => {
+      const r = rig({ http }); await runCatalogJob(r.config, r.ports);
+      return r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed);
+    };
+    const refused = { status: 403, json: { message: "User: arn:aws:sts::111111111111:assumed-role/Task/secret-session-name is not authorized to perform: bedrock:ListFoundationModels" } };
+    expect(await reasons(async () => refused)).toEqual({ event: CATALOG_LOG.discoveryFailed, source: "rovara", reason: "access_denied", detail: "http 403" });
+    expect(await reasons(async () => ({ status: 429, json: {} }))).toMatchObject({ reason: "throttled", detail: "http 429" });
+    expect(await reasons(async () => ({ status: 404, json: {} }))).toMatchObject({ reason: "refused", detail: "http 404" });
+    expect(await reasons(async () => { throw Object.assign(new Error("fetch failed with a secret url"), { cause: { code: "ECONNREFUSED" } }); })).toMatchObject({ reason: "network", detail: "ECONNREFUSED" });
+    expect(await reasons(async () => { throw Object.assign(new Error("took too long"), { name: "TimeoutError" }); })).toMatchObject({ reason: "timeout", detail: "TimeoutError" });
+    expect(await reasons(async () => { throw new Error("arn:aws:sts::111111111111:assumed-role/x/y AKIDEXAMPLE"); })).toMatchObject({ reason: "unknown", detail: "Error" });
+    expect(await reasons(async (q) => (q.url.includes("/inference-profiles") ? { status: 200, json: { nope: true } } : { status: 200, json: bedrockModels }))).toMatchObject({ reason: "bad_answer", detail: "shape" });
+    for (const line of [await reasons(async () => refused), await reasons(async () => { throw Object.assign(new Error("AKIDEXAMPLE test-secret-not-real"), { cause: { code: "ETIMEDOUT" } }); })]) expect(JSON.stringify(line)).not.toMatch(/arn:|secret|AKID|ListFoundationModels/u);
+  });
+  it("a provider with no discovery key fails with reason no_key", async () => {
+    const r = rig(); r.config.sources = ["openai"] as never;
+    await runCatalogJob(r.config, r.ports);
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toMatchObject({ source: "openai", reason: "no_key" });
   });
   it("an empty list is not believed over a catalog that has models", async () => {
     const first = rig(); await runCatalogJob(first.config, first.ports);
     const r = rig({ previous: first.stored()!, http: async (q) => ({ status: 200, json: q.url.includes("foundation") ? { modelSummaries: [] } : { inferenceProfileSummaries: [] } }) });
     await runCatalogJob(r.config, r.ports);
-    expect(r.logs.some((l) => l.event === CATALOG_LOG.discoveryFailed)).toBe(true);
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toMatchObject({ reason: "empty_list" });
     expect(r.stored()!.models.filter((m) => m.origin === "discovered" && m.goneAt !== undefined)).toEqual([]);
   });
   it("an operator's probe request forces a re-probe and is stamped done; a provider with no key and no Bedrock does not stop the rest", async () => {
@@ -110,7 +132,7 @@ describe("the probe cannot run in a loop", () => {
       const http: JsonFetch = async (q) => (q.url.includes("/foundation-models") ? { status: 200, json: bedrockModels } : q.url.includes("/inference-profiles") ? { status: 200, json: bedrockProfiles } : { status: 200, json: answer });
       const first = rig({ http: async (q) => { first.sent.push({ url: q.url, method: q.method }); return http(q); } });
       await runCatalogJob(first.config, first.ports);
-      expect(posts(first)).toBe(2);
+      expect(posts(first)).toBe(3);
       let previous = first.stored()!;
       for (let run = 0; run < 5; run++) {
         const again = rig({ previous, http: async (q) => { again.sent.push({ url: q.url, method: q.method }); return http(q); } });
@@ -123,7 +145,7 @@ describe("the probe cannot run in a loop", () => {
   it("the probe is capped in tokens and cost, and is paid from Rovara's own spend row, never a company's", async () => {
     const r = rig();
     await runCatalogJob(r.config, r.ports);
-    for (const post of r.sent.filter((s) => s.method === "POST")) expect(JSON.parse(post.body!)).toMatchObject({ inferenceConfig: { maxTokens: 512 } });
+    for (const post of r.sent.filter((s) => s.method === "POST" && s.url.includes("/converse"))) expect(JSON.parse(post.body!)).toMatchObject({ inferenceConfig: { maxTokens: 512 } });
     expect(PROBE_MAX_OUTPUT_TOKENS).toBe(512);
     expect(PROBE_MAX_COST_MICROS).toBeLessThanOrEqual(250_000);
     expect(PROBE_DAILY_CAP_MICROS_DEFAULT).toBeLessThanOrEqual(2_000_000);
@@ -144,5 +166,54 @@ describe("the probe never spends on a model without an exact price (Opus review)
     const r = rig({ prices: () => undefined, requests: [request] });
     await runCatalogJob(r.config, r.ports);
     expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(0);
+  });
+});
+
+// The seed waiver is gone (beta, 2026-12-06: Haiku 5.5 was offered as a seed and could not run): a seed is offered only after its probe passes, and a probe that fails is read from the daily line.
+describe("seeds are probed, and a failed probe is in the daily operator line", () => {
+  const invokeFails = { content: [{ type: "text", text: "no tool" }], stop_reason: "end_turn", usage: { input_tokens: 80, output_tokens: 5 } };
+  const failingSeedHttp = (sent: unknown[]): JsonFetch => async (q) => {
+    sent.push(q.url);
+    if (q.url.includes("/foundation-models")) return { status: 200, json: bedrockModels };
+    if (q.url.includes("/inference-profiles")) return { status: 200, json: bedrockProfiles };
+    return { status: 200, json: q.url.includes("/invoke") ? invokeFails : converseOk };
+  };
+  it("a seed whose probe fails is failed, not offered, and named with its reason in the daily line", async () => {
+    const r = rig({ http: failingSeedHttp([]) });
+    await runCatalogJob(r.config, r.ports);
+    const seed = r.saved[0]!.models.find((m) => m.name === "claude-opus-5-5")!;
+    expect(modelState(seed, undefined)).toBe("failed");
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.run)).toMatchObject({ failed: 1, offered: 2 });
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.daily)).toEqual({
+      event: CATALOG_LOG.daily, source: "rovara", new: 3, failed: 1, gone: 0, waiting: 0, retiring: 0,
+      newNames: "qwen.qwen3-new-v1:0,us.amazon.ergo-1.0,claude-opus-5-5", failedNames: "claude-opus-5-5:no_tool_call", goneNames: "",
+    });
+  });
+  it("the next day's line still lists the failed model (it is not silent), and names what went gone", async () => {
+    const first = rig({ http: failingSeedHttp([]) });
+    await runCatalogJob(first.config, first.ports);
+    const again = rig({ previous: first.stored()!, http: async (q) => (q.url.includes("/foundation-models") ? { status: 200, json: { modelSummaries: [bedrockModels.modelSummaries[0]] } } : q.url.includes("/inference-profiles") ? { status: 200, json: bedrockProfiles } : { status: 200, json: converseOk }) });
+    await runCatalogJob(again.config, again.ports);
+    expect(again.logs.find((l) => l.event === CATALOG_LOG.daily)).toMatchObject({ new: 0, failed: 1, failedNames: "claude-opus-5-5:no_tool_call", gone: 1, goneNames: "qwen.qwen3-new-v1:0" });
+    // A third day with nothing new reports no gone again (it is told once) but still the failure.
+    const third = rig({ previous: again.stored()!, http: async (q) => (q.url.includes("/foundation-models") ? { status: 200, json: { modelSummaries: [bedrockModels.modelSummaries[0]] } } : q.url.includes("/inference-profiles") ? { status: 200, json: bedrockProfiles } : { status: 200, json: converseOk }) });
+    await runCatalogJob(third.config, third.ports);
+    expect(third.logs.find((l) => l.event === CATALOG_LOG.daily)).toMatchObject({ new: 0, failed: 1, gone: 0 });
+  });
+  it("a failed discovery still writes the daily line from the catalog that stands", async () => {
+    const first = rig({ http: failingSeedHttp([]) });
+    await runCatalogJob(first.config, first.ports);
+    const r = rig({ previous: first.stored()!, http: async () => ({ status: 403, json: {} }) });
+    await runCatalogJob(r.config, r.ports);
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.discoveryFailed)).toMatchObject({ reason: "access_denied" });
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.daily)).toMatchObject({ failed: 1 });
+  });
+  it("a seed the provider does not list is probed (offered only if it passes)", async () => {
+    const r = rig();
+    await runCatalogJob(r.config, r.ports);
+    const seed = r.saved[0]!.models.find((m) => m.name === "claude-opus-5-5")!;
+    expect(seed.goneAt).toBe(T);
+    expect(seed.probe).toMatchObject({ passed: true });
+    expect(modelState(seed, undefined)).toBe("offered");
   });
 });
