@@ -24,7 +24,12 @@ const reads = ROUTES.filter((route) => route.path.startsWith("/v1/app/org/") && 
 
 describe("webAppOnly rows", () => {
   it("there are rows marked, and they are the company-records writes", () => {
-    expect(marked.map((route) => route.id).sort()).toEqual(["company.ai_source.save", "company.learning_switch.save", "company.limits.save", "company.rules.save", "project.rules.save"]);
+    expect(marked.flatMap((route) => route.id === undefined ? [] : [route.id]).sort()).toEqual(["company.ai_source.save", "company.learning_switch.save", "company.limits.save", "company.rules.save", "project.rules.save"]);
+    // Code API 1.31: the app's own Slack link routes and the People confirmation answer one person acting for themselves (or an owner or admin), so they carry the mark too; they have no typed rows.
+    expect(marked.filter((route) => route.id === undefined).map((route) => `${route.method} ${route.path}`).sort()).toEqual([
+      "DELETE /v1/dev/company/slack/people/{personId}", "DELETE /v1/dev/me/slack-links/{teamId}/{linkId}", "GET /v1/dev/company/slack/people", "GET /v1/dev/me/people-confirm/{token}",
+      "GET /v1/dev/me/slack-links", "GET /v1/dev/me/slack-links/pending/{token}", "POST /v1/dev/me/people-confirm/{token}", "POST /v1/dev/me/slack-links/pending/{token}/confirm",
+    ]);
   });
 
   it.each(marked.map((route) => [route.id ?? route.path, route] as const))("%s: refused for the CLI token, a scoped client and a full-access client that is not the web app; reached by the web app's client", async (_id, route) => {

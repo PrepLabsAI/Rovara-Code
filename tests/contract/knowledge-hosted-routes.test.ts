@@ -194,9 +194,12 @@ describe("the knowledge routes at the developer router", () => {
     // NETWORK-B (rule D): the three allowed-address rows (read, add, remove) are additive, full access only; removing exactly those rows gives back the pins below.
     const addressRows = ["GET /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses/remove full"];
     expect(all.filter((row) => addressRows.includes(row))).toEqual(addressRows);
-    const withPreview = all.filter((row) => !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    // Code API 1.31 (rule D): the eight Slack link and People confirmation rows (the app's own, web app only) are additive, full access only; removing exactly those rows gives back the pins below.
+    const slackLinkRows = ["GET /v1/dev/me/slack-links full", "GET /v1/dev/me/slack-links/pending/{token} full", "POST /v1/dev/me/slack-links/pending/{token}/confirm full", "DELETE /v1/dev/me/slack-links/{teamId}/{linkId} full", "GET /v1/dev/company/slack/people full", "DELETE /v1/dev/company/slack/people/{personId} full", "GET /v1/dev/me/people-confirm/{token} full", "POST /v1/dev/me/people-confirm/{token} full"];
+    expect(all.filter((row) => slackLinkRows.includes(row))).toEqual(slackLinkRows);
+    const withPreview = all.filter((row) => !slackLinkRows.includes(row) && !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 43);
+    expect(others).toHaveLength(DEV_ROUTES.length - 51);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);

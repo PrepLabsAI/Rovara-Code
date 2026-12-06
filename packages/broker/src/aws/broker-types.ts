@@ -30,6 +30,7 @@ import type { ConnectorCredentialsConfiguration, CredentialRegistry } from "./cr
 import type { TurnRecordExport } from "./turns.js";
 import type { ConnectorType } from "./connector-types.js";
 import type { AdminReadDependencies } from "./admin-reads.js";
+import type { SlackRovaraContext } from "./slack-rovara-command.js";
 
 
 
@@ -150,6 +151,8 @@ export interface AwsBrokerDependencies {
   slackCompanies?: CompanyMembershipReader;
   /** The install's own Slack workspace (SLACK_TEAM_ID): its token may be the install's (slack-workspace-tokens.ts), and /rovara knows it. */
   slackInstallTeamId?: string;
+  /** F7: who a Slack account is (createSlackPersonResolver: a company link, else the Slack sign-in's person), for /rovara. Absent where the company layer is not wired: /rovara reads the sign-in person only. */
+  slackPerson?: NonNullable<SlackRovaraContext["person"]>;
   /** Guided onboarding PR 4: Add to Slack's wiring (named environments with the company layer); absent, a Slack removal event is refused. */
   slackInstall?: SlackInstallWiring;
   /** Guided onboarding PR 5: channel links and /rovara (named environments with the company layer); absent, /rovara answers "not set up". */

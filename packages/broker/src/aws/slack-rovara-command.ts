@@ -20,6 +20,7 @@ import {
   unlinkChannel, type ChannelLinker, type SlackChannelContext,
 } from "./slack-channel-link.js";
 import { ROVARA_LINK_ACTION, ROVARA_UNLINK_ACTION } from "./slack-rovara-front.js";
+import type { SlackPerson } from "./slack-person.js";
 import { parseBinding, slackWorkspaceTeam, teamKey } from "./slack-workspace-binding.js";
 import { roleMay } from "../developer/role-may.js";
 
@@ -29,7 +30,7 @@ export const ROVARA_ACTION_TTL_SECONDS = 600;
 /** At most this many projects in the no-name menu (each its own Link button). */
 export const ROVARA_MENU_MAX = 10;
 
-export const ROVARA_SIGN_IN_FIRST = "Sign in to Rovara first, then run `/rovara` again.";
+export const ROVARA_SIGN_IN_FIRST = "I don't know yet which Rovara person you are. Link your Slack account in Rovara (Account), then run `/rovara` again.";
 export const ROVARA_HELP = "`/rovara link [project]` links this channel to a project, `/rovara unlink` removes the link, `/rovara status` shows it.";
 export const ROVARA_IN_A_CHANNEL = "Run `/rovara` in the channel you want to link.";
 export const ROVARA_PROJECT_NOT_FOUND = "I couldn't find that project in your company. Type `/rovara link` to pick one.";
@@ -64,6 +65,8 @@ export interface SlackRovaraContext extends SlackChannelContext {
   installTeamId?: string;
   /** Where "Sign in to Rovara first" links to (an https address), when the install names one. */
   signInUrl?: string;
+  /** F7: the ONE resolver of who a Slack account is (slack-person.ts createSlackPersonResolver): a company link, else the person a Slack sign-in would make. Absent (no hosted Slack wiring): the sign-in person only. */
+  person?: (input: { teamId: string; userId: string }) => Promise<SlackPerson>;
 }
 
 const StoredAction = z.object({
@@ -89,7 +92,13 @@ async function whoIsAsking(ctx: SlackRovaraContext, teamId: string, userId: stri
     if (binding.Item === undefined) return undefined;
     const row = parseBinding(binding.Item);
     if (row.teamId !== teamId) return undefined;
-    const personId = slackSignInPerson(teamId, userId, ctx.installTeamId);
+    // F7: the same rule as a direct message and a mention: a linked person is the person the link names (the Account page's link, or Connected sign-ins' Slack), not only the Slack sign-in's own.
+    let personId = slackSignInPerson(teamId, userId, ctx.installTeamId);
+    if (ctx.person !== undefined) {
+      const found = await ctx.person({ teamId, userId });
+      if (found.kind !== "linked" || found.companyId !== row.companyId) return undefined;
+      personId = found.personId;
+    }
     const membership = await ctx.documentClient.send(new GetCommand({ TableName: ctx.signInTableName, Key: membershipKey(personId), ConsistentRead: true })) as { Item?: unknown };
     const member = Membership.safeParse(membership.Item);
     if (!member.success || member.data.personId !== personId || member.data.companyId !== row.companyId || member.data.revokedAt !== undefined) return undefined;

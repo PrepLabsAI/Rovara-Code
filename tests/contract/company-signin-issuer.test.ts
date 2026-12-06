@@ -113,7 +113,7 @@ it("the provider cache holds at most fifty companies and rereads settings", asyn
 
 
 
-it.each([false])("implicit browser callback error bytes stay golden with company mode %s", async (companyMode) => {
+it.each([false])("implicit browser callback error shows the fixed-reason page, with no redirect and no detail, with company mode %s", async (companyMode) => {
   const h = identityHarness({ slackUsers: [{ userId: "UFAIL", name: "Person", email: "person@example.test" }] });
   if (companyMode) {
     h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
@@ -126,8 +126,12 @@ it.each([false])("implicit browser callback error bytes stay golden with company
   const event = httpEvent("GET", h.slack.approve(start.headers.location!, "UFAIL"));
   event.headers = { cookie: start.cookies![0]!.split(";", 1)[0] };
   const result = await h.http(event);
-  expect(result).toEqual({ statusCode: 302, headers: { location: target, "cache-control": "no-store", "referrer-policy": "no-referrer" }, body: "",
-    cookies: ["__Host-agentx_review_pkce=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"] });
+  // F2 (Slack account linking, owner decision 2026-12-05): a refused browser return is a page with one fixed reason, never a silent redirect to the target. The error's own words reach neither the page nor the logs.
+  expect(result).toMatchObject({ statusCode: 403, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" }, cookies: ["__Host-agentx_review_pkce=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"] });
+  expect(result.headers).not.toHaveProperty("location");
+  expect(result.body).toContain("We couldn&#39;t sign you in");
+  expect(result.body).toContain("something went wrong on our side");
+  expect(result.body).not.toMatch(/secret-email-canary|secret-name-canary|person@example\.test/);
   if (companyMode) {
     expect(h.logs).toContainEqual({ event: "signin.browser_error", method: "slack", error: "sign_in_failed" });
     expect(JSON.stringify(h.logs)).not.toMatch(/secret-email-canary|secret-name-canary/);

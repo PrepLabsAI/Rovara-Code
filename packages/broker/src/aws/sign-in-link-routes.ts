@@ -55,7 +55,20 @@ function okOrRefused<T extends { ok: true }>(answer: T | SignInLinkRefusal): Omi
   return rest;
 }
 
-export async function routeSignInLinks(forward: SignInLinkForward | undefined, caller: { developerId: string; sessionId: string }, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+/**
+ * Connected sign-ins' second step for Slack: told after Slack's finish SUCCEEDED, with the account it connected, it makes that account the person's company channel link (aws/slack-person-link.ts afterSlackSignIn) and answers
+ * the link's state. It never throws what could undo the sign-in link (that write is committed): a fault is `unavailable`.
+ */
+export type SlackAfterSignIn = (account: { userId: string; teamId?: string | undefined }) => Promise<string>;
+
+/** The account never reaches the app: the answer is the method, and for Slack the state of the company channel link made from it (a fault there is `unavailable`, never an error: the sign-in link is already written). */
+async function withSlackLink(finished: { slack?: { userId: string; teamId?: string | undefined } | undefined }, afterSlack: SlackAfterSignIn | undefined): Promise<unknown> {
+  const { slack, ...answer } = finished;
+  if (slack === undefined || afterSlack === undefined) return answer;
+  return { ...answer, slackLink: await afterSlack(slack).catch(() => "unavailable") };
+}
+
+export async function routeSignInLinks(forward: SignInLinkForward | undefined, caller: { developerId: string; sessionId: string }, request: AdaptedHttpRequest, url: URL, afterSlack?: SlackAfterSignIn): Promise<unknown> {
   if (forward === undefined) throw agentXError("NOT_FOUND", NOT_SET_UP);
   const match = SIGN_INS.exec(url.pathname);
   if (match === null) throw routeNotServed();
@@ -83,7 +96,7 @@ export async function routeSignInLinks(forward: SignInLinkForward | undefined, c
   if (rawPerson === undefined && tail === "link/finish" && request.method === "POST") {
     const finish = SignInLinkFinishBodySchema.safeParse(parsedBody);
     if (!finish.success) throw agentXError("CONFIG_INVALID", SIGN_IN_LINK_TEXT.invalid);
-    return okOrRefused(await forward({ kind: "sign-in-link-finish", developerId, sessionId, ...finish.data }) as SignInLinkFinishResponse);
+    return withSlackLink(okOrRefused(await forward({ kind: "sign-in-link-finish", developerId, sessionId, ...finish.data }) as SignInLinkFinishResponse), afterSlack);
   }
   if (tail !== undefined && tail !== "link" && tail !== "link/finish" && request.method === "DELETE") {
     const method = LinkableSignInMethodSchema.safeParse(tail);

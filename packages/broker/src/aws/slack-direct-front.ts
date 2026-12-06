@@ -38,8 +38,8 @@ export interface SlackDirectDependencies extends SlackCompanyDependencies {
 
 export type SlackDirectResult = { kind: "ignored"; reason: string } | { kind: "handled" } | { kind: "failed" };
 
-/** What a person the company does not know is told, when no link code can be given (the link notice is claimed once an interval). */
-export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Sign in to Rovara with Slack, then message me again.";
+/** What a person the company does not know is told, when no link code can be given (the link notice is claimed once a code's life): where to link, the Account page, never "sign in with Slack". */
+export const DIRECT_UNKNOWN_WORDS = "I don't know yet which Rovara person you are, so I haven't passed that on. Open Account in Rovara to link your Slack account, or use the link I sent you a moment ago, then message me again.";
 /** What a person is told when Rovara could not handle their message (the broker did not take it, or the person could not be checked): plain, no cause, nothing of their message. */
 export const DIRECT_FAILURE_WORDS = "Sorry, I couldn't handle that message. Please try again in a minute.";
 const CLAIM_SECONDS = 14 * 24 * 60 * 60;

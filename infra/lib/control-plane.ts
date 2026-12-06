@@ -1080,7 +1080,10 @@ export class ControlPlaneStack extends Stack {
       // Spec 025 phase 25c: sharing, named environments only (D14).
       const notifier = new DeveloperTaskNotifier(this, "DeveloperTaskNotifier", { naming, coreBroker: broker, controlPlaneUrl: publicApiBase(api), state, artifactBucket: artifacts, slackSecret, taskPeopleChangesEnabled: taskParameters.taskPeopleChangesEnabled, notifyOperator });
       // Migration plan v3.2 lane E2: the core engine's dispatch queue and its scheduled jobs (core-engine.ts), for every install (#1148: the legacy install too, under "production").
-      new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator });
+      const coreEngineJobs = new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator });
+      // The web app's origin for the broker (Slack account linking: a link notice points at the person's Account page in the app, and the old browser pages redirect there): the same value the attention
+      // email's links use, the CoreAttentionEmailHost parameter (the web app's host, no scheme), packed as WEB_APP_ORIGIN; while it is empty the variable is empty and the broker keeps the API host's own pages.
+      addBrokerSetting(broker, naming, "webAppOrigin", coreEngineJobs.attentionEmail.host.valueAsString);
       // EVENTS-2: the event log (events table, audit and usage queues, the one collector, alarms), for every install as the core engine is.
       new EventLog(this, "EventLog", { naming, env: naming.env ?? "production", broker, notifyOperator });
       // Lane T6 (DEFERRED T6-SECRETS-IAM-20261114-v2): the role the broker will assume for one company's secrets; nothing assumes it yet. #1129: the legacy deployment
@@ -1113,8 +1116,10 @@ export class ControlPlaneStack extends Stack {
       if (slackCompany !== undefined) {
         // The notifier: binding and token for each post; a ChatGPT fallback's workspace pointer row (ORG#<c>#WORKSPACE#<id>).
         // L2-2 PR 18d: the pointer row's key narrowed to a company id's exact shape (org_ + 20 characters), so the pattern cannot match another key that merely contains #WORKSPACE#.
+        // SLACK-LINK F7: and the link row of the Slack member who asked (`ORG#<c>#CHANNEL_LINK#slack/<team>` / `USER#<id>`, developer-task-notifier.ts askerIsOwner), the row the Slack bot reads, so a person linked in the app
+        // is named in the ChatGPT fallback notice. GetItem only, the company id's exact shape. Without it the read was refused and the notice named nobody (a swallowed AccessDenied).
         slackCompany.grant("DeveloperTaskNotifier", notifier.function.role!, [slackCompany.tokenRead(),
-          slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", [...SLACK_BINDING_READ_KEYS, "ORG#org_????????????????????#WORKSPACE#*"])]);
+          slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", [...SLACK_BINDING_READ_KEYS, "ORG#org_????????????????????#WORKSPACE#*", "ORG#org_????????????????????#CHANNEL_LINK#slack/*"])]);
         notifier.function.addEnvironment("AGENTX_ENV", naming.env ?? "production");
         slackCompany.grantObservedScopes(state, "DeveloperTaskNotifier", notifier.function.role!);
         // DeveloperIdentity already reads the token family (Add to Slack); its directory needs the team's binding (GetItem) and the company's workspace view (Query, for OIDC email->Slack linking).

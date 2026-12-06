@@ -32,6 +32,8 @@ export const COMPANY_EVENT_ACTIONS = {
   "company-signin-client-set": "company.signin_client_set",
   "company-signin-link": "company.signin_linked",
   "company-signin-unlink": "company.signin_unlinked",
+  "company-slack-link": "company.slack_linked",
+  "company-slack-unlink": "company.slack_unlinked",
 } as const satisfies Record<string, CodeAuditAction>;
 export type CompanyEventKind = keyof typeof COMPANY_EVENT_ACTIONS;
 

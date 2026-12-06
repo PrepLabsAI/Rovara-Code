@@ -140,7 +140,7 @@ describe("the broker's link notice for the Slack Lambda", () => {
   it("issues one notice per person per interval from the broker's own store", async () => {
     const deps = { workspaces: workspaces() };
     const first = await answerSlackLinkNotice(deps, { source: "agentx.slack-link-notice", teamId: OTHER, userId: USER });
-    expect(first.text).toMatch(/^link your account: Open in Rovara: https:\/\/example\.test\/review\/link\/.+/u);
+    expect(first.text).toMatch(/^To use Rovara from Slack, link your Slack account to your Rovara account: <https:\/\/example\.test\/review\/link\/[^|]+\|Link my account> \(expires in 10 minutes\)$/u);
     expect(await answerSlackLinkNotice(deps, { source: "agentx.slack-link-notice", teamId: OTHER, userId: USER })).toEqual({});
   });
   it("gives one empty answer for anything wrong, and nothing without the company path", async () => {
@@ -150,7 +150,7 @@ describe("the broker's link notice for the Slack Lambda", () => {
     }
     // Never a delegate loop: the broker's own workspaces are used even if a linkNotice is attached.
     const delegate = vi.fn(async () => "loop");
-    expect((await answerSlackLinkNotice({ workspaces: { ...workspaces(), linkNotice: delegate } }, { source: "agentx.slack-link-notice", teamId: OTHER, userId: USER })).text).toMatch(/^link your account/u);
+    expect((await answerSlackLinkNotice({ workspaces: { ...workspaces(), linkNotice: delegate } }, { source: "agentx.slack-link-notice", teamId: OTHER, userId: USER })).text).toMatch(/^To use Rovara from Slack, link your Slack account/u);
     expect(delegate).not.toHaveBeenCalled();
     expect(isSlackLinkNoticeEvent({ source: "agentx.slack-link-notice", requestContext: {} })).toBe(false);
   });

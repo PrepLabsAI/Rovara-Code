@@ -23,6 +23,11 @@ import { B, SECRET, WEB, X, person, sharedSignInWorld } from "../support/company
 import { GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, fakeGithub, type FakeGithubUser } from "../support/fake-github.js";
 import { signInRolePolicy, underSignInRole, type TableCall } from "../support/signin-role-policy.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
+import { OUTBOX_PENDING_INDEX } from "@agentx/contracts";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
+import { linkedPerson } from "../../packages/broker/src/core/channel/links.js";
+import { pendingEvents } from "../support/staged-events.js";
 
 const OTHER = "T0OTHER9";
 const githubUsers: FakeGithubUser[] = [
@@ -118,6 +123,45 @@ function namedControlPlane(): unknown {
   return Template.fromStack(stack).toJSON();
 }
 const REFUSED = { status: 403, body: { error: { code: "FORBIDDEN", message: SIGN_IN_LINK_TEXT.refused } } };
+
+describe("Connect Slack is not a dead end (Slack account linking, owner decision 2)", () => {
+  /** The company's Slack workspace is TEAM and the link store is a memory store: the second step of the Slack finish writes there. */
+  function wireSlackLinks(w: ReturnType<typeof world>, company: string, workspaceTeam: string) {
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
+    void store.put({ item: { ...companyInstallKey(company), entityType: "SLACK_COMPANY_WORKSPACE", companyId: company, teamId: workspaceTeam, teamName: "Acme", status: "connected" } });
+    const sent: string[] = [];
+    w.routes.developer.slackPersonLink = {
+      store, workspaces: { requireCompany: async (team: string) => { if (team === workspaceTeam) return company; throw new Error("unbound"); } }, log: () => undefined,
+      slack: { profile: async () => undefined, directMessage: async (_c: string, _t: string, _u: string, text: string) => { sent.push(text); return true; } },
+    };
+    return { store, sent };
+  }
+
+  it("the Slack finish also links the same account in the company's workspace: audited, a safety message sent, and the answer says so (the raw account is never in it)", async () => {
+    const w = world();
+    const github = await w.githubMember();
+    const { store, sent } = wireSlackLinks(w, X, TEAM);
+    const answer = await w.link(github, "slack", { slack: "U0LINKME1", team: TEAM });
+    expect(answer).toEqual({ status: 200, body: { method: "slack", slackLink: "linked" } });
+    expect(JSON.stringify(answer)).not.toContain("U0LINKME1");
+    expect(await linkedPerson({ store, orgId: X, now: w.now }, { channel: "slack", tenant: TEAM, userId: "U0LINKME1" })).toBe(P);
+    expect((await pendingEvents(store, X)).filter((event) => event.action === "company.slack_linked")).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Your Slack account was just linked to");
+  });
+
+  it("a Slack account of a workspace that is not the company's makes no company link; without the wiring the answer is the method only", async () => {
+    const w = world();
+    const github = await w.githubMember();
+    // The company's workspace is a different one than the Slack account's.
+    const { store } = wireSlackLinks(w, X, "T0ELSEWHR");
+    expect(await w.link(github, "slack", { slack: "U0LINKME1", team: TEAM })).toEqual({ status: 200, body: { method: "slack", slackLink: "not_company_workspace" } });
+    expect(await linkedPerson({ store, orgId: X, now: w.now }, { channel: "slack", tenant: TEAM, userId: "U0LINKME1" })).toBeUndefined();
+    const v = world();
+    const vgithub = await v.githubMember();
+    expect(await v.link(vgithub, "slack", { slack: "U0LINKME1", team: TEAM })).toEqual({ status: 200, body: { method: "slack" } });
+  });
+});
 
 describe("connecting a second sign-in (DEC 254w)", () => {
   it("happy path: a GitHub person connects their Slack; Slack then signs in as the SAME person, one member record, one role, logged", async () => {

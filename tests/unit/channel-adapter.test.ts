@@ -164,5 +164,9 @@ describe("account linking", () => {
   it("masks a user ID for the confirmation", () => {
     expect(maskChannelUserId("+919876544821")).toBe("+91 ••• 4821");
     expect(maskChannelUserId("12345")).toBe("•••");
+    // at least three characters are always hidden: a short Slack id is never shown whole
+    expect(maskChannelUserId("U012345")).toBe("••• 2345");
+    expect(maskChannelUserId("U0ADAADA1")).toBe("••• ADA1");
+    expect(maskChannelUserId("U0123ABCDEF")).toBe("U01 ••• CDEF");
   });
 });

@@ -47,6 +47,8 @@ const SETTINGS = {
   coreOutboxStreamRelay: "on",
   // BROKER-OPERATOR-SETTINGS: SDK tracing off, the default (packed `bt`).
   brokerSdkTracing: "false",
+  // SLACK-LINK: the web app's host (packed `wo`), read as the https origin WEB_APP_ORIGIN.
+  webAppOrigin: "app.example.dev",
   // #1149: a named broker's settings: the legacy layout marker (installLayout) is the legacy install's alone.
 } as const satisfies Record<Exclude<BrokerSettingKey, "installLayout">, string>;
 

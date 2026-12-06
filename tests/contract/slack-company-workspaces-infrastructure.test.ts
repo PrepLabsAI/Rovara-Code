@@ -188,7 +188,7 @@ describe("Slack company mode (18a; #1614: always on)", () => {
   it("gives the notifier, DeveloperIdentity, the reconciler and the Slack service exactly their reads", () => {
     const state = tableArn(named, "State");
     expect(roleOf(policy(named, "DeveloperTaskNotifier"))).toEqual([roleOfFunction(named, "DeveloperTaskNotifierFunction")]);
-    expect(statementsOf(policy(named, "DeveloperTaskNotifier"))).toStrictEqual([TOKENS, reads("ReadSlackWorkspaceBindings", state, [...BINDINGS, "ORG#org_????????????????????#WORKSPACE#*"])]);
+    expect(statementsOf(policy(named, "DeveloperTaskNotifier"))).toStrictEqual([TOKENS, reads("ReadSlackWorkspaceBindings", state, [...BINDINGS, "ORG#org_????????????????????#WORKSPACE#*", "ORG#org_????????????????????#CHANNEL_LINK#slack/*"])]);
     expect(roleOf(policy(named, "DeveloperIdentity"))).toEqual([roleOfFunction(named, "DeveloperSignInFunction")]);
     expect(statementsOf(policy(named, "DeveloperIdentity"))).toStrictEqual([
       reads("ReadSlackWorkspaceBindings", state, BINDINGS),

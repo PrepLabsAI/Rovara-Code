@@ -171,6 +171,7 @@ async function handleSlackRovaraEvent(dependencies: AwsBrokerDependencies, event
   const context = dependencies.slackChannels === undefined || signInTableName === undefined ? undefined : {
     documentClient: dependencies.documentClient, tableName: dependencies.tableName, signInTableName, now: Date.now, wiring: dependencies.slackChannels,
     ...(dependencies.slackInstallTeamId === undefined ? {} : { installTeamId: dependencies.slackInstallTeamId }),
+    ...(dependencies.slackPerson === undefined ? {} : { person: dependencies.slackPerson }),
     ...(signInUrl === undefined ? {} : { signInUrl }),
   };
   return json(await handleSlackRovara(context, parsed.data), "slack-rovara");

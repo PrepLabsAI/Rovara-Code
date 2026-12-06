@@ -16,7 +16,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient, SendMessageBatchCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { INDEX_EXPIRY_ATTRIBUTE, isPlanUnreadableBlockReason, rovaraWords, customerErrorWords, operationEndedWords, NUDGE_WINDOW_MS, sameJsonContent, AdminChangePendingRecordSchema, planClaimCount, planSummaryLines, PullRequestResultSchema, SHARE_DELIVERY_WINDOW_MS, adminChangeKey, indexExpiresAt, lastAssistantResponse, sharedTaskKey, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, workflowPublicationRetryable, taskGraphDigest, type PendingChange, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowCanvasLineage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, ActorRefSchema, ChannelLinkSchema, OrgIdSchema, orgChannelLinkKey, isPlanUnreadableBlockReason, rovaraWords, customerErrorWords, operationEndedWords, NUDGE_WINDOW_MS, sameJsonContent, AdminChangePendingRecordSchema, planClaimCount, planSummaryLines, PullRequestResultSchema, SHARE_DELIVERY_WINDOW_MS, adminChangeKey, indexExpiresAt, lastAssistantResponse, sharedTaskKey, WORKFLOW_PUBLISH_CANDIDATE_CHANGED_MESSAGE, workflowPublicationRetryable, taskGraphDigest, type PendingChange, type PlanClaim, type PlanDocument, type WorkflowArtifact, type WorkflowCanvasLineage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { adminChangeExpiredMessage, adminChangeMessage, adminChangeOutcomeMessage } from "../developer/change-messages.js";
 import { loadWorkflowDocument } from "../developer/plan-artifacts.js";
 import { planCheckSummary } from "../developer/plan-check-summary.js";
@@ -1181,6 +1181,31 @@ async function deliverNudge(deps: NotifierDependencies, task: DeveloperTaskRecor
 const chatGptNoticeMarker = (operationId: string) => ({ pk: `CHATGPT_NOTICE#${operationId}`, sk: "META" });
 
 /**
+ * F7: whether the Slack member who asked is the plan's owner: the Slack sign-in's person, or the person their company link names (the link row of the company that owns the workspace, the same row the Slack bot reads).
+ * A failed read is "no": the notice then names nobody.
+ */
+async function askerIsOwner(deps: NotifierDependencies, asker: string, teamId: string | undefined, owner: unknown): Promise<boolean> {
+  if (developerIdForSlackUser(asker) === owner) return true;
+  if (deps.workspaces === undefined || teamId === undefined) return false;
+  try {
+    const company = await deps.workspaces.requireCompany(teamId);
+    const actor = ActorRefSchema.parse({ channel: "slack", tenant: teamId, userId: asker });
+    const row = await deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: orgChannelLinkKey(OrgIdSchema.parse(company), actor), ConsistentRead: true })) as { Item?: Record<string, unknown> };
+    const linked = ChannelLinkSchema.safeParse(Object.fromEntries(Object.entries(row.Item ?? {}).filter(([field]) => !["pk", "sk", "entityType"].includes(field))));
+    return linked.success && linked.data.developerId === owner;
+  } catch { return false; }
+}
+
+/** The Slack user the fallback notice names: the developer task's own Slack user, else the member who asked from the thread when they are the plan's owner (by their sign-in or their link). */
+async function planOwnerSlackUser(deps: NotifierDependencies, task: DeveloperTaskRecord | undefined, owner: unknown, asker: string | undefined, threadTeam: unknown): Promise<string | undefined> {
+  if (task !== undefined && task.developerId === owner) return task.slackUserId;
+  if (asker === undefined) return undefined;
+  const shareTeam = (task as { share?: { teamId?: unknown } } | undefined)?.share?.teamId;
+  const team = typeof threadTeam === "string" ? threadTeam : shareTeam;
+  return await askerIsOwner(deps, asker, typeof team === "string" ? team : undefined, owner) ? asker : undefined;
+}
+
+/**
  * #342: a task that left its owner's ChatGPT plan says so in its thread: the Slack thread it was asked from, else its
  * developer task's shared thread. A task with neither (a private task from an AI tool) has nowhere to say it.
  */
@@ -1200,8 +1225,7 @@ async function deliverChatGptFallback(deps: NotifierDependencies, notice: Notice
   // The plan's owner: the developer task's owner, or the Slack member who asked from the thread.
   const owner = operation?.chatgptDeveloperId;
   const asker = typeof operation?.requestedBy?.userId === "string" ? operation.requestedBy.userId : undefined;
-  const slackUserId = task !== undefined && task.developerId === owner ? task.slackUserId
-    : asker !== undefined && developerIdForSlackUser(asker) === owner ? asker : undefined;
+  const slackUserId = await planOwnerSlackUser(deps, task, owner, asker, ownThread?.teamId);
   const scope = deps.workspaces === undefined ? {} : ownThread === undefined ? taskScope(deps, task)
     : taskScope(deps, (await readWorkspaceMeta(deps.documentClient, deps.tableName, notice.workspaceId))?.item, ownThread.teamId);
   // The thread is held like the task's other posts, whether it is the task's share thread or the operation's own: a paused or removed link is told nothing.

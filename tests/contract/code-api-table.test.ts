@@ -38,8 +38,9 @@ describe("the one route table", () => {
     // G1204-168: one app row for "Mark ready for review", POST /v1/app/tasks/{taskId}/merge/ready, after the Update now row (108 became 109). Only its scope: no schema, no version bump.
     // DOC-COMMENTS (Code API 1.27): one developer row for resolving a comment, POST /v1/dev/tasks/{taskId}/comments/{commentId}/resolve, after the comment POST row (202 became 203). The two comment writes now name themselves and carry schemas.
     // INBOX-HIDE (Code API 1.28): two app rows, POST /v1/app/inbox/hide and /v1/app/inbox/unhide, a full sign-in only, after the inbox read row (109 became 111).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([203, 111]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("d8e977e06d7c2e20316dd2528e0375687a0346297d6026cdcf05846d9c102a59");
+    // SLACK-LINK (Code API 1.31): eight developer rows, web app only: the person's Slack links (list, pending read, confirm, unlink), the company's (list, remove one person) and the People confirmation (read, confirm) (203 became 211).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([211, 111]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("b3d45fc73444d747da1b8fde2c3b154a15a4fc70b905f9733755a963442618e0");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("a53e87950fac96c1dc8264ece4e554c1e927e4d3152524f5baa2f96e24d12212");
   });
 
@@ -51,7 +52,8 @@ describe("the one route table", () => {
     // A row with a schema names itself and may add its refusals and one example; any other row is method, path and scope.
     for (const route of ROUTES) {
       const keys = Object.keys(route).sort();
-      if (route.response === undefined) expect(keys, keyOf(route)).toEqual(["method", "path", "requires"]);
+      // SLACK-LINK (Code API 1.31): a row with no schema may also carry the web-app-only mark (the Slack link and People confirmation routes).
+      if (route.response === undefined) expect(keys, keyOf(route)).toEqual(route.webAppOnly === true ? ["method", "path", "requires", "webAppOnly"] : ["method", "path", "requires"]);
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([

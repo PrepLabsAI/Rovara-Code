@@ -153,6 +153,7 @@
     "taskPeopleChanges",
     "testServiceImages",
     "testServices",
+    "webAppOrigin",
     "workflowDependencies"
   ],
   "configKeys": [

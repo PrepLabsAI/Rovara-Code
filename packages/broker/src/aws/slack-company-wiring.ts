@@ -23,6 +23,12 @@ export interface SlackCompanyWiring {
   companies?: CompanyMembershipReader;
   /** Drop this process's cached token for a removed workspace (#836's verified removal). */
   forget(teamId: string): void;
+  /** The install's own OIDC issuer (DEVELOPER_OIDC_ISSUER), for the Slack link's name check. */
+  ownOidcIssuer?: string;
+  /** The web app's origin (WEB_APP_ORIGIN), when it is a plain https origin. */
+  webAppOrigin?: string;
+  /** The install's own Slack workspace as the sign-in provider knows it (SLACK_TEAM_ID): the team of a Slack sign-in whose identity names no team (slack-person-link.ts afterSlackSignIn). */
+  signInTeamId?: string;
 }
 
 export interface SlackCompanyClients {
@@ -31,8 +37,10 @@ export interface SlackCompanyClients {
   /** Raw DynamoDB client for the document store (link rows). */
   dynamo: Sender;
   secrets: Sender;
-  /** Where a link notice's code is confirmed: `${linkOrigin}/review/link/<code>`. */
+  /** Where a link notice's code is confirmed when the web app's origin is not known: `${linkOrigin}/review/link/<code>` (the API host's own page, which redirects to the app when the broker knows it). */
   linkOrigin?: string;
+  /** The web app's origin (WEB_APP_ORIGIN): a link notice's code is then confirmed in the app, `${webAppOrigin}/app/account/slack/link/<code>`. Unset or not an https origin: the API host's page, as before. */
+  webAppOrigin?: string;
   /** Replaces the store's writes for a consumer with no State write (the Slack Lambda: #126): the broker issues the notice. */
   linkNotice?: (teamId: string, userId: string) => Promise<string | undefined>;
   /** The same for the outsider's reply in a shared channel. */
@@ -41,6 +49,21 @@ export interface SlackCompanyClients {
   log?: (entry: Record<string, unknown>) => void;
 }
 
+
+/** The web app's page that confirms a Slack link code. */
+export const SLACK_LINK_APP_PATH = "/app/account/slack/link";
+
+/** The web app's origin from WEB_APP_ORIGIN: a plain https origin (no credentials, path, query or fragment), else undefined (unset or anything else keeps today's address). */
+export function webAppOriginOf(value: string | undefined): string | undefined {
+  if (value === undefined || value === "") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && (url.pathname === "/" || url.pathname === "") ? url.origin : undefined;
+  } catch { return undefined; }
+}
+
+/** The install's own Slack workspace as the sign-in provider reads it (SLACK_TEAM_ID only, not the adapter's fallback), when it is a team id. */
+const signInTeamOf = (env: NodeJS.ProcessEnv): { signInTeamId?: string } => (env.SLACK_TEAM_ID !== undefined && slackWorkspaceTeam(env.SLACK_TEAM_ID) ? { signInTeamId: env.SLACK_TEAM_ID } : {});
 
 export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, clients: SlackCompanyClients): SlackCompanyWiring | undefined {
   const tableName = env.STATE_TABLE_NAME ?? "";
@@ -83,7 +106,12 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
   const signInTable = env.DEVELOPER_SIGNIN_TABLE_NAME ?? "";
   let origin: string | undefined;
   try { origin = clients.linkOrigin === undefined ? undefined : new URL(clients.linkOrigin).origin; } catch { origin = undefined; }
+  const appOrigin = webAppOriginOf(clients.webAppOrigin ?? env.WEB_APP_ORIGIN);
   return {
+    // The install's own OIDC issuer, for the person's verified address in the safety message's name check (slack-person-link.ts).
+    ...(env.DEVELOPER_OIDC_ISSUER === undefined ? {} : { ownOidcIssuer: env.DEVELOPER_OIDC_ISSUER }),
+    ...(appOrigin === undefined ? {} : { webAppOrigin: appOrigin }),
+    ...signInTeamOf(env),
     forget: (teamId) => tokens.forget?.(teamId),
     ...(signInTable === "" ? {} : { companies: companyMembershipFromDynamo(clients.documentClient, signInTable) }),
     workspaces: {
@@ -108,6 +136,7 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
         return row !== undefined && row.pk === pk && ownPartitionRow(row, named) ? { companyId: named } : undefined;
       },
       linkUrl(code) {
+        if (appOrigin !== undefined) return `${appOrigin}${SLACK_LINK_APP_PATH}/${encodeURIComponent(code)}`;
         if (origin === undefined) throw new Error("no link origin");
         return `${origin}/review/link/${encodeURIComponent(code)}`;
       },

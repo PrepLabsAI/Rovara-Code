@@ -322,7 +322,7 @@ describe("a direct message from a Slack account no Rovara person is mapped to", 
     expect((await h.send({})).statusCode).toBe(200);
     expect(h.handOff).not.toHaveBeenCalled();
     expect(h.posted).toHaveLength(1);
-    expect(h.posted[0]!.text).toContain("link your account: Open in Rovara");
+    expect(h.posted[0]!.text).toContain("link your Slack account to your Rovara account: <https://example.test/review/link/");
     // The link notice is given once an interval; the next message still gets words.
     await h.send({ ts: TS2 });
     expect(h.posted).toHaveLength(2);
