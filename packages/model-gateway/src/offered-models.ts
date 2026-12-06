@@ -27,6 +27,7 @@ import type { LearningKeySource } from "./learning-route.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
+import { agentModelShutDown } from "./retired-models.js";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import { gatewayDisplayName } from "./model-display-name.js";
@@ -98,11 +99,23 @@ export const OFFERED_SWITCHED_OFF = refusal(403, "no_ai_key", "Choose AI for you
 export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your agents: the AI source your company chose is not available on this install.");
 /**
  * DEC 254t (A2): the OpenAI models a company on its own OpenAI key may use (OpenAI's API names). Owner to confirm the list before the kind
- * is switched on; each must have passed the real-key check's tool call. Only models OpenAI serves on Chat Completions (`/v1/chat/completions`,
- * the only endpoint agent-openai.ts calls): `gpt-5-codex` is served on the Responses API only and answered 404 to every call, so it is not here
- * (a test holds that). The first name is the source's default (what a saved step model that is no longer offered falls back to).
+ * is switched on; each must have passed the real-key check's tool call. Chat Completions (`/v1/chat/completions`) or, for the models
+ * agent-openai-responses.ts names, the Responses API (`/v1/responses`): `gpt-5-codex` is served on the Responses API only and answered 404 on Chat Completions,
+ * so it is not here (a test holds that). The first name is the source's default (what a saved step model that is no longer offered falls back to).
+ * 2026-12-06: gpt-5 and gpt-5-mini shut down on 2026-12-11 (https://developers.openai.com/api/docs/deprecations); OpenAI names gpt-6.2-sol and gpt-6.1-terra
+ * as their replacements. Prices: https://developers.openai.com/api/docs/pricing (gpt-6.2-sol $2 in / $10 out, gpt-6.1-terra $1 / $5 per million tokens).
  */
-export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-5", "gpt-5-mini"]);
+export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra"]);
+/**
+ * Retired OpenAI models are offered (after the seeds, never as the default) only until their shutdown date, so a company already set to one keeps
+ * working until OpenAI stops serving it, and is then told the replacement (retired-models.ts). After the date the name is no longer a seed.
+ */
+export const OPENAI_KEY_RETIRING_MODELS: readonly string[] = Object.freeze(["gpt-5", "gpt-5-mini"]);
+/** The own-OpenAI-key seeds now: the current models, then the retiring ones that OpenAI still serves at `nowMs`. */
+export function openAiKeySeeds(nowMs: number = Date.now()): readonly string[] {
+  const live = OPENAI_KEY_RETIRING_MODELS.filter((name) => !agentModelShutDown(name, nowMs));
+  return live.length === 0 ? OPENAI_KEY_AGENT_MODELS : [...OPENAI_KEY_AGENT_MODELS, ...live];
+}
 
 /**
  * What the agent route accepts for a company with this source, now. rovara: every name the gateway's allow-list calls (one name per
@@ -281,7 +294,7 @@ function rovaraNames(models: ReadonlyMap<string, string>, disabled: ReadonlySet<
 }
 /** An own-key source's names: its seeds, and with the live catalog the models it offers beyond them (minus the operator's hides). */
 function keyNames(source: "openai" | "anthropic", catalog: Pick<CatalogLive, "keyModelNames"> | undefined): string[] {
-  const seeds = source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS;
+  const seeds = source === "openai" ? openAiKeySeeds() : ANTHROPIC_KEY_AGENT_MODELS;
   return catalog === undefined ? [...seeds] : catalog.keyModelNames(source, seeds);
 }
 /** The live-catalog options of the handler, as `offeredModelsFor` takes them. */

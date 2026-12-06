@@ -19,7 +19,7 @@ import { NotSentError, type ProviderResponse, type ProviderTransport } from "./p
 import { parseReportedCost, reportedCostFloor } from "./reported-cost.js";
 import { passthroughAnswer } from "./chat-passthrough.js";
 import { OPENAI_AGENT_MODEL } from "@preplabsai/rovara-gateway-client/endpoint-connection";
-import { fromResponse, MAX_UPSTREAM_STREAM_BYTES, responsesBodyChecked, ResponsesStreamToSse, textOf, toResponses, usesResponsesApi } from "./agent-openai-responses.js";
+import { fromResponse, MAX_UPSTREAM_STREAM_BYTES, responsesBodyChecked, samplingOf, ResponsesStreamToSse, textOf, toResponses, usesResponsesApi } from "./agent-openai-responses.js";
 
 export type OpenAiAgentProvider = "openai" | "openrouter";
 /** The Chat Completions dialects: the two fixed providers and a company's own OpenAI-compatible endpoint (A3, endpoint-source.ts). */
@@ -103,8 +103,10 @@ export function toChatCompletions(body: Json, model: string, maxTokens: number, 
   }
   const out: Json = { model, messages, stream: body.stream === true };
   if (provider === "openai") out.max_completion_tokens = maxTokens; else out.max_tokens = maxTokens;
-  if (body.temperature !== undefined) { if (typeof body.temperature !== "number" || !Number.isFinite(body.temperature)) return undefined; out.temperature = body.temperature; }
-  if (body.top_p !== undefined) { if (typeof body.top_p !== "number" || !Number.isFinite(body.top_p)) return undefined; out.top_p = body.top_p; }
+  // temperature and top_p: checked, and not forwarded to a model that takes no sampling controls (the GPT-6 line).
+  const sampling = samplingOf(body, model);
+  if (sampling === undefined) return undefined;
+  Object.assign(out, sampling);
   // Stop sequences are refused (unless empty): Chat Completions answers a matched one as a plain "stop", so the agent could not tell it
   // from a natural end (Anthropic's stop_reason "stop_sequence" with the matched text). Never a quiet partial translation.
   if (body.stop_sequences !== undefined && (!Array.isArray(body.stop_sequences) || body.stop_sequences.length > 0)) return undefined;

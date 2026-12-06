@@ -28,6 +28,14 @@ export interface LearningWire {
  * whole ceiling for the answer (the gateway's guard allows it: learning-openai.ts EFFORTS).
  */
 export const LEARNING_OPENAI_EFFORT = "minimal";
+/**
+ * The effort a learning call asks for, by model. gpt-5 models: minimal (above). The GPT-6 models do not list `minimal` (their efforts are none, low, medium, high, xhigh, max; developers.openai.com/api/docs/models,
+ * checked 2026-12-06): gpt-6.1-terra and gpt-6-luna take `none` (the judges keep their whole 60 to 400 token ceiling for the verdict), gpt-6.2-sol rejects `none` and gets `low`. Any other model: `low`, which every GPT-6 model takes.
+ */
+export function learningOpenAiEffort(model: string): string {
+  if (/^gpt-6(?:\.\d+)?-(?:terra|luna)$/u.test(model)) return "none";
+  return model.startsWith("gpt-5") ? LEARNING_OPENAI_EFFORT : "low";
+}
 
 const record = (value: unknown): Record<string, unknown> | undefined => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
 
@@ -47,7 +55,7 @@ const chat: LearningWire = {
   path: LEARNING_OPENAI_PATH,
   headers: {},
   request: (model, call) => ({
-    model, max_completion_tokens: call.maxOutputTokens, reasoning_effort: LEARNING_OPENAI_EFFORT,
+    model, max_completion_tokens: call.maxOutputTokens, reasoning_effort: learningOpenAiEffort(model),
     messages: [{ role: "system", content: call.system }, { role: "user", content: call.user }],
   }),
   read(body) {

@@ -15,6 +15,7 @@ export * from "./price-snapshot.js";
 export * from "./price-index.js";
 export * from "./price-refresh.js";
 export * from "./price-overrides.js";
+export * from "./retired-models.js";
 export * from "./reported-cost.js";
 export * from "./correction.js";
 export type { PendingPage } from "./pending-page.js";

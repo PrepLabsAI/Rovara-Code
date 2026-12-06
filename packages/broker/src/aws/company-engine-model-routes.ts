@@ -13,7 +13,7 @@ import { change, companyEventStep } from "../events/company-events.js";
 
 import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgSettingsKey, retiredModelWords, type CompanyEngineModelView } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -73,7 +73,9 @@ const viewOf = (own: string | undefined, install: string | undefined, list: Offe
   const replaced = own === undefined && install !== undefined && !offered.includes(install);
   const model = own ?? (replaced ? offered[0]! : install) ?? null;
   const preselect = model !== null && offered.includes(model) ? model : offered[0]!;
-  return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), offered, preselect, displayNames: displayNamesOf([model, replaced ? install : undefined, ...offered, preselect], list.names) };
+  // A saved model its maker has retired and the gateway no longer offers: say what happened and what to switch to (never a bare "not offered").
+  const note = own !== undefined && !offered.includes(own) ? retiredModelWords(own, Date.now()) : undefined;
+  return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), ...(note === undefined ? {} : { modelNote: note }), offered, preselect, displayNames: displayNamesOf([model, replaced ? install : undefined, ...offered, preselect], list.names) };
 };
 
 export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<unknown> {

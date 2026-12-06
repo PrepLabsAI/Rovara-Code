@@ -18,12 +18,24 @@ const text = (v: unknown): v is string => typeof v === "string";
 const unreadable = () => new Error("unreadable answer");
 
 /**
- * The OpenAI models that exist ONLY on the Responses API (OpenAI's model pages: Chat Completions "Not supported", Responses "Supported").
- * An explicit, reviewed list: every other model stays on Chat Completions. Adding a name here is a routing change, held by a test.
+ * The OpenAI models the agent route sends to the Responses API. Responses is the route for the whole GPT-6 line (`gpt-6*`, by pattern) and for the models that exist ONLY there; Chat Completions is the
+ * named exception, for the older models (gpt-5, gpt-4.1, and the rest).
+ * Checked 2026-12-06, https://developers.openai.com/api/docs/guides/latest-model ("Using GPT-6.2", Migration quickstart): "GPT-6.2 Astra and GPT-6.2 Sol support Chat Completions, but tool calling
+ * requires Responses." Model pages (developers.openai.com/api/docs/models): gpt-6.1-terra "tool calling requires the Responses API"; gpt-6-luna takes tools on Chat Completions only with
+ * `reasoning_effort: none`. The agent route is all tool calls, so every GPT-6 model goes to Responses. The Responses-only older models (gpt-5-codex, gpt-5.1-codex, gpt-5.1-codex-mini, o3-pro) list
+ * Chat Completions as "Not supported".
+ * The explicit set below is reviewed (naming a model here is a routing change, held by a test); `GPT_6_MODEL` catches the rest of the line.
  */
-export const OPENAI_RESPONSES_ONLY_MODELS: ReadonlySet<string> = new Set(["gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "o3-pro"]);
+export const OPENAI_RESPONSES_ONLY_MODELS: ReadonlySet<string> = new Set(["gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "o3-pro", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]);
+/** An OpenAI GPT-6 model by name (gpt-6, gpt-6.2-sol, gpt-6-luna): lowercase only, as OpenAI names them. */
+export const GPT_6_MODEL = /^gpt-6(?:[.-][a-z0-9]+)*$/u;
+/**
+ * Whether the model takes no sampling controls. The GPT-6.2 guide says to omit `temperature` and `top_p` ("When migrating Chat Completions requests, omit `temperature`, `top_p`, `logprobs`, and `top_logprobs`",
+ * and the same for Responses), so neither is forwarded for any GPT-6 model, on either route; the request's values are still checked, then dropped.
+ */
+export const omitsSampling = (model: string): boolean => GPT_6_MODEL.test(model);
 /** Whether `model` is answered on the Responses API (own OpenAI key only; OpenRouter and endpoints never are). */
-export const usesResponsesApi = (model: string): boolean => OPENAI_RESPONSES_ONLY_MODELS.has(model);
+export const usesResponsesApi = (model: string): boolean => OPENAI_RESPONSES_ONLY_MODELS.has(model) || GPT_6_MODEL.test(model);
 /** OpenAI refuses a Responses call asking for fewer output tokens than this. */
 export const RESPONSES_MIN_OUTPUT_TOKENS = 16;
 
@@ -62,25 +74,36 @@ function toolResultItem(b: Json): Json | undefined {
   return { type: "function_call_output", call_id: b.tool_use_id, output: b.is_error === true ? `Error: ${content}` : content };
 }
 
+type Block = { text: string } | { item: Json };
+/** One content block of a message: its text, or the Responses item for a tool_use (assistant) or tool_result (user). undefined: no faithful form (images, documents, thinking, server tool blocks, anything unknown). */
+function blockOf(role: string, b: Json): Block | undefined {
+  if (b.type === "text" && text(b.text) && hasOnly(b, KEYS_TEXT)) return { text: b.text };
+  const item = role === "assistant" && b.type === "tool_use" ? toolUseItem(b) : role === "user" && b.type === "tool_result" ? toolResultItem(b) : undefined;
+  return item === undefined ? undefined : { item };
+}
+
+/** The text parts and the tool items of a message's content blocks, in order. undefined: a block with no faithful form. */
+function partsOf(role: string, content: unknown[]): { texts: string[]; extra: Json[] } | undefined {
+  const texts: string[] = []; const extra: Json[] = [];
+  for (const each of content) {
+    const b = record(each);
+    const part = b === undefined ? undefined : blockOf(role, b);
+    if (part === undefined) return undefined;
+    if ("text" in part) { if (part.text !== "") texts.push(part.text); } else extra.push(part.item);
+  }
+  return { texts, extra };
+}
+
 /** One Anthropic message to Responses input items (a user turn: its tool results first, then its text; an assistant turn: its text, then its calls). */
 function itemsOf(m: Json): Json[] | undefined {
   const role = m.role;
   if (role !== "user" && role !== "assistant") return undefined;
   if (text(m.content)) return [{ role, content: m.content }];
   if (!Array.isArray(m.content) || m.content.length === 0) return undefined;
-  const texts: string[] = []; const extra: Json[] = [];
-  for (const each of m.content) {
-    const b = record(each);
-    if (b === undefined) return undefined;
-    if (b.type === "text" && text(b.text) && hasOnly(b, KEYS_TEXT)) { if (b.text !== "") texts.push(b.text); continue; }
-    const item = role === "assistant" && b.type === "tool_use" ? toolUseItem(b) : role === "user" && b.type === "tool_result" ? toolResultItem(b) : undefined;
-    // Images, documents, thinking, server tool blocks and anything unknown: no faithful form.
-    if (item === undefined) return undefined;
-    extra.push(item);
-  }
-  if (texts.length === 0 && extra.length === 0) return undefined;
-  const message = texts.length === 0 ? [] : [{ role, content: texts.join("\n\n") }];
-  return role === "user" ? [...extra, ...message] : [...message, ...extra];
+  const parts = partsOf(role, m.content);
+  if (parts === undefined || (parts.texts.length === 0 && parts.extra.length === 0)) return undefined;
+  const message = parts.texts.length === 0 ? [] : [{ role, content: parts.texts.join("\n\n") }];
+  return role === "user" ? [...parts.extra, ...message] : [...message, ...parts.extra];
 }
 
 const TOOL_KEYS = ["name", "description", "input_schema", "type", "cache_control", "strict", "eager_input_streaming"];
@@ -99,18 +122,25 @@ function toolsOf(tools: unknown): Json[] | undefined {
   return out;
 }
 
+/** The Responses `tool_choice` for an Anthropic choice; undefined: no faithful form. */
+function toolChoiceOf(choice: Json): string | Json | undefined {
+  if (choice.type === "auto") return "auto";
+  if (choice.type === "any" || choice.type === "required") return "required";
+  if (choice.type === "none") return "none";
+  return choice.type === "tool" && text(choice.name) ? { type: "function", name: choice.name } : undefined;
+}
+const choiceShapeOk = (choice: Json): boolean => hasOnly(choice, ["type", "name", "disable_parallel_tool_use"]) && (choice.disable_parallel_tool_use === undefined || typeof choice.disable_parallel_tool_use === "boolean");
+
 /** Sets tool_choice (and parallel_tool_calls) on `out`. false: a choice with no faithful form. */
 function applyChoice(body: Json, out: Json): boolean {
   const raw = body.tool_choice;
   if (raw === undefined || raw === null) return true;
   const choice = text(raw) ? { type: raw } : record(raw);
-  if (choice === undefined || !hasOnly(choice, ["type", "name", "disable_parallel_tool_use"]) || (choice.disable_parallel_tool_use !== undefined && typeof choice.disable_parallel_tool_use !== "boolean")) return false;
+  if (choice === undefined || !choiceShapeOk(choice)) return false;
   if (out.tools === undefined && choice.type !== "none" && choice.type !== "auto") return false;
-  if (choice.type === "auto") out.tool_choice = "auto";
-  else if (choice.type === "any" || choice.type === "required") out.tool_choice = "required";
-  else if (choice.type === "none") out.tool_choice = "none";
-  else if (choice.type === "tool" && text(choice.name)) out.tool_choice = { type: "function", name: choice.name };
-  else return false;
+  const picked = toolChoiceOf(choice);
+  if (picked === undefined) return false;
+  out.tool_choice = picked;
   if (choice.disable_parallel_tool_use === true && out.tools !== undefined) out.parallel_tool_calls = false;
   return true;
 }
@@ -129,7 +159,27 @@ function inputOf(body: Json): Json[] | undefined {
 }
 
 const ALLOWED = new Set(["model", "messages", "max_tokens", "stream", "system", "temperature", "top_p", "stop_sequences", "metadata", "tools", "tool_choice", "thinking"]);
-const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/**
+ * `temperature` and `top_p`, checked (a value that is not a finite number refuses the whole request: undefined) and then forwarded, except for a model that takes no sampling controls (omitsSampling).
+ * Shared by the Chat Completions and Responses converters.
+ */
+export function samplingOf(body: Json, model: string): Json | undefined {
+  const out: Json = {};
+  for (const key of ["temperature", "top_p"]) {
+    const value = body[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+    if (!omitsSampling(model)) out[key] = value;
+  }
+  return out;
+}
+/** The request's own shape: a model name and output ceiling these sources accept, only fields with a faithful form, thinking only as disabled, stop sequences only when empty (a matched one would come back as a plain end, as on the chat path). */
+function requestShapeOk(body: Json, model: string, maxTokens: number): boolean {
+  if (!OPENAI_AGENT_MODEL.test(model) || !whole(maxTokens) || maxTokens < RESPONSES_MIN_OUTPUT_TOKENS) return false;
+  if (Object.keys(body).some((k) => !ALLOWED.has(k)) || (body.thinking !== undefined && record(body.thinking)?.type !== "disabled")) return false;
+  return body.stop_sequences === undefined || (Array.isArray(body.stop_sequences) && body.stop_sequences.length === 0);
+}
 
 /**
  * The checked Anthropic body as a Responses request for `model`, held to `maxTokens` (`max_output_tokens`, reasoning included). undefined:
@@ -137,18 +187,14 @@ const isNumber = (v: unknown): v is number => typeof v === "number" && Number.is
  * `thinking` only as disabled; stop sequences refused unless empty (a matched one would come back as a plain end, as on the chat path).
  */
 export function toResponses(body: Json, model: string, maxTokens: number): Json | undefined {
-  if (!OPENAI_AGENT_MODEL.test(model) || !whole(maxTokens) || maxTokens < RESPONSES_MIN_OUTPUT_TOKENS) return undefined;
-  if (Object.keys(body).some((k) => !ALLOWED.has(k)) || (body.thinking !== undefined && record(body.thinking)?.type !== "disabled")) return undefined;
-  if (body.stop_sequences !== undefined && (!Array.isArray(body.stop_sequences) || body.stop_sequences.length > 0)) return undefined;
-  if ((body.temperature !== undefined && !isNumber(body.temperature)) || (body.top_p !== undefined && !isNumber(body.top_p))) return undefined;
+  if (!requestShapeOk(body, model, maxTokens)) return undefined;
+  const sampling = samplingOf(body, model);
   const system = body.system === undefined ? "" : textOf(body.system);
   const input = inputOf(body);
   const tools = toolsOf(body.tools);
-  if (system === undefined || input === undefined || tools === undefined) return undefined;
-  const out: Json = { model, input, stream: body.stream === true, store: false, max_output_tokens: maxTokens };
+  if (sampling === undefined || system === undefined || input === undefined || tools === undefined) return undefined;
+  const out: Json = { model, input, stream: body.stream === true, store: false, max_output_tokens: maxTokens, ...sampling };
   if (system !== "") out.instructions = system;
-  if (body.temperature !== undefined) out.temperature = body.temperature;
-  if (body.top_p !== undefined) out.top_p = body.top_p;
   if (tools.length > 0) out.tools = tools;
   if (!applyChoice(body, out)) return undefined;
   // Tool history needs the tools it used (the provider refuses a function_call_output otherwise): refused here, free.

@@ -11,7 +11,7 @@
 //                (ENGINE_MODEL_UNCHECKED, never a guess); a company on the install's model whose list cannot be read starts as before (the signed price read next is the gateway's own readiness check).
 //
 // A row that is there but is not exactly this company's setting is unreadable: the route and the start fail closed (never the install default in its place).
-import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, modelDisplayName, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey,
+import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, modelDisplayName, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey, retiredModelWords,
   type AgentXError, type InvocationModelRoute, type OrgId, type OrgKey, type StoredDocument } from "@agentx/contracts";
 import { gatewayRouteOf } from "./gateway-model-selection.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
@@ -125,7 +125,8 @@ export function companyEngineModelStartCheck(input: { store: EngineModelRowReade
     if (input.offered === undefined) return unchecked;
     let offered: string[];
     try { offered = await offeredEngineModels(input.offered, input.companyId); } catch { return unchecked; }
-    return offered.includes(model) ? undefined : agentXError("MODEL_NOT_ALLOWED", ENGINE_MODEL_NOT_OFFERED);
+    // A model its maker has retired says so and names the replacement; any other model that is not offered keeps the fixed words.
+    return offered.includes(model) ? undefined : agentXError("MODEL_NOT_ALLOWED", retiredModelWords(model, Date.now()) ?? ENGINE_MODEL_NOT_OFFERED);
   };
 }
 

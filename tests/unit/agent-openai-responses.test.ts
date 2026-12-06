@@ -15,9 +15,9 @@ import {
 } from "../../packages/model-gateway/src/agent-openai-responses.js";
 import type { AgentAiSource } from "../../packages/model-gateway/src/agent-ai.js";
 import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
-import { answerOfferedModels, OPENAI_KEY_AGENT_MODELS } from "../../packages/model-gateway/src/offered-models.js";
+import { answerOfferedModels, OPENAI_KEY_AGENT_MODELS, openAiKeySeeds } from "../../packages/model-gateway/src/offered-models.js";
 import { NotSentError, type ProviderResponse } from "../../packages/model-gateway/src/provider.js";
-import { AGENT_CHAT_FEATURE, AGENT_KEY_REFUSED } from "../../packages/model-gateway/src/server.js";
+import { AGENT_CHAT_FEATURE, AGENT_KEY_REFUSED, AGENT_MODEL_NOT_ON_KEY, retiredModelRefusal } from "../../packages/model-gateway/src/server.js";
 import { UsageCollector } from "../../packages/model-gateway/src/usage.js";
 import { call, claims, mint, scope, setup } from "./model-gateway-fixture.js";
 
@@ -285,9 +285,9 @@ describe("usage, as the chat path reads it", () => {
 
 describe("which models use which API", () => {
   it("an explicit set of Responses-only models, and nothing else", () => {
-    expect([...OPENAI_RESPONSES_ONLY_MODELS].sort()).toEqual(["gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "o3-pro"]);
+    expect([...OPENAI_RESPONSES_ONLY_MODELS].sort()).toEqual(["gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "o3-pro"]);
     for (const model of OPENAI_RESPONSES_ONLY_MODELS) expect(usesResponsesApi(model), model).toBe(true);
-    for (const model of ["gpt-5", "gpt-5-mini", "gpt-5.4-mini", "gpt-4.1", "o3", "o4-mini", "gpt-5-codex-x", "GPT-5-CODEX"]) expect(usesResponsesApi(model), model).toBe(false);
+    for (const model of ["gpt-5", "gpt-5-mini", "gpt-5.4-mini", "gpt-4.1", "o3", "o4-mini", "gpt-5-codex-x", "GPT-5-CODEX", "GPT-6.1-TERRA", "gpt-60", "gpt-6x", "gpt-6.2-sol-x y"]) expect(usesResponsesApi(model), model).toBe(false);
   });
   const anthropic: Json = { model: CODEX, max_tokens: 100, messages: [{ role: "user", content: "x" }] };
   it("a Responses-only model on the openai provider goes to /v1/responses; every other model stays on Chat Completions", () => {
@@ -310,13 +310,14 @@ describe("which models use which API", () => {
     expect(agentUpstreamRequest({ ...anthropic, top_k: 3 }, CODEX, 100, "openai")).toBeUndefined();
     expect(agentUpstreamRequest(anthropic, CODEX, 8, "openai")).toBeUndefined();
   });
-  it("gpt-5-codex is one of the models offered on a company's own OpenAI key", async () => {
-    expect(OPENAI_KEY_AGENT_MODELS).toContain(CODEX);
+  it("an own OpenAI key is offered the two GPT-6 models first (gpt-6.2-sol the default), every one reachable on the Chat or the Responses path; gpt-5-codex is not offered", async () => {
+    expect(OPENAI_KEY_AGENT_MODELS).not.toContain(CODEX);
     const out = await answerOfferedModels({
       verify: async () => ({ iss: claims.iss, aud: "rovara-model-gateway-offered-models", jti: "00000000-0000-4000-8000-000000000000", iat: 0, nbf: 0, exp: 60, cid: cidA }),
       sources: { sourceFor: async (): Promise<AgentAiSource> => "openai_key" }, disabled: new Set(), switchedOn: new Set(["openai"]), chat: { openai: true },
     }, { method: "GET", url: `/v1/service/companies/${cidA}/offered-models`, headers: { authorization: "Bearer t" } });
-    expect(out).toMatchObject({ status: 200, body: { models: [{ model: "gpt-5" }, { model: "gpt-5-mini" }, { model: CODEX }] } });
+    expect(out).toMatchObject({ status: 200, body: { models: openAiKeySeeds().map((model) => ({ model })) } });
+    expect(OPENAI_KEY_AGENT_MODELS.map((model) => usesResponsesApi(model))).toEqual([true, true]);
   });
 });
 
@@ -478,11 +479,11 @@ describe("the agent route on gpt-5-codex over the company's own OpenAI key", () 
     expect((JSON.parse(r.seen[0]!.body.toString("utf8")) as Json).max_output_tokens).toBe(16_384);
   });
 
-  it("OpenAI's 404 or 400 (model not available on the key): free, the fixed provider error, nothing of the answer echoed", async () => {
+  it("OpenAI's 404 (model not available on the key) is the fixed not-on-your-key refusal; 400, 429 and 500 the fixed provider error: all free, nothing of the answer echoed", async () => {
     for (const status of [404, 400, 429, 500]) {
       const r = route({ responses: [status, [Buffer.from("upstream words about the model")]] });
       const sink = await call(r.deps, anthropicBody(CODEX), token());
-      expect(errorOf(sink)).toEqual({ type: "provider_error", message: "provider unavailable" });
+      expect(errorOf(sink)).toEqual(status === 404 ? { type: AGENT_MODEL_NOT_ON_KEY.code, message: AGENT_MODEL_NOT_ON_KEY.message } : { type: "provider_error", message: "provider unavailable" });
       expect(sink.text()).not.toContain("upstream words");
       expect(await committedOf(r.meter)).toBe(0);
     }
@@ -514,5 +515,120 @@ describe("the agent route on gpt-5-codex over the company's own OpenAI key", () 
     const r = route({ responses: [200, [sse("response.output_text.delta", { delta: `here is ${keyOf(cidA)}` }), completed()]] });
     const sink = await call(r.deps, anthropicBody(CODEX), token());
     expect(sink.text()).not.toContain(keyOf(cidA));
+  });
+});
+
+// ---- GPT-6 on the company's own OpenAI key (2026-12-06; gpt-5 and gpt-5-mini shut down 2026-12-11)
+// Route, from OpenAI's "Using GPT-6.2" guide (developers.openai.com/api/docs/guides/latest-model): "GPT-6.2 Astra and GPT-6.2 Sol support Chat Completions, but tool calling requires Responses." The model pages say the same
+// of gpt-6.1-terra, and gpt-6-luna takes tools on Chat Completions only with effort `none`. So every GPT-6 model goes to /v1/responses; Chat Completions is the named exception for the older models. The guide also says to omit
+// `temperature` and `top_p`. Fixtures have the documented shape; none is a recording, and no key here is real.
+const SOL = "gpt-6.2-sol"; const ASTRA = "gpt-6.2-astra"; const TERRA = "gpt-6.1-terra"; const LUNA = "gpt-6-luna";
+const GPT6 = [SOL, ASTRA, TERRA, LUNA];
+const gpt6Token = () => mint({ cid: cidA, mdl: [SOL, ASTRA, TERRA, LUNA, "gpt-5", "gpt-5-mini", "gpt-5-codex"] });
+const toolUses = (sink: { text(): string }) => events(Buffer.from(sink.text())).filter((e) => (e as { content_block?: { type?: string } }).content_block?.type === "tool_use");
+
+describe("GPT-6 on the company's own OpenAI key", () => {
+  const body: Json = { model: SOL, max_tokens: 1000, tools: [{ name: "ping", input_schema: { type: "object", properties: {} } }], messages: [{ role: "user", content: "x" }] };
+  it("every GPT-6 model goes to /v1/responses (by pattern, so a later GPT-6 model does too); Chat Completions stays for the older models; OpenRouter never uses Responses", () => {
+    for (const model of [...GPT6, "gpt-6", "gpt-6.3-sol", "gpt-6-cyber"]) {
+      expect(usesResponsesApi(model), model).toBe(true);
+      expect(agentUpstreamRequest({ ...body, model }, model, 1000, "openai")!.path, model).toBe("/v1/responses");
+    }
+    for (const model of ["gpt-5", "gpt-5-mini", "gpt-5.4", "gpt-4.1", "o4-mini"]) expect(agentUpstreamRequest({ ...body, model }, model, 1000, "openai")!.path, model).toBe("/v1/chat/completions");
+    expect(agentUpstreamRequest({ ...body, model: SOL }, SOL, 1000, "openrouter")!.path).toBe("/api/v1/chat/completions");
+  });
+  it("sampling: temperature and top_p are checked, then not forwarded to any GPT-6 model, on either route; older models still get them", () => {
+    const sampled = { ...body, temperature: 0.2, top_p: 0.9 };
+    for (const model of GPT6) {
+      for (const text of [JSON.stringify(toResponses({ ...sampled, model }, model, 1000)), JSON.stringify(toChatCompletions({ ...sampled, model }, model, 1000, "openai"))]) {
+        expect(text, model).not.toContain("temperature");
+        expect(text, model).not.toContain("top_p");
+      }
+      // A value that is not a number is still refused whole, as before.
+      expect(toResponses({ ...body, model, temperature: "hot" }, model, 1000), model).toBeUndefined();
+      expect(toChatCompletions({ ...body, model, top_p: Number.NaN }, model, 1000, "openai"), model).toBeUndefined();
+    }
+    expect(toResponses({ ...sampled, model: "o3-pro" }, "o3-pro", 1000)).toMatchObject({ temperature: 0.2, top_p: 0.9 });
+    expect(toChatCompletions({ ...sampled, model: "gpt-5" }, "gpt-5", 1000, "openai")).toMatchObject({ temperature: 0.2, top_p: 0.9 });
+  });
+  it("reasoning: no request ever asks for effort `none` (gpt-6.2-sol rejects it) or sets any reasoning field; the model reasons at its own default, inside the held output ceiling", () => {
+    for (const model of GPT6) {
+      const upstream = agentUpstreamRequest({ ...body, model, thinking: { type: "disabled" } }, model, 1000, "openai")!;
+      const text = JSON.stringify(upstream.body);
+      expect(text, model).not.toContain("reasoning");
+      expect(text, model).not.toContain("\"none\"");
+      expect(upstream.body, model).toMatchObject({ max_output_tokens: 1000, store: false });
+    }
+  });
+  it("thinking asked for (enabled or adaptive) is refused whole, free, before any hold: there is no faithful form for it on these routes", async () => {
+    for (const model of GPT6) for (const thinking of [{ type: "enabled", budget_tokens: 2048 }, { type: "adaptive" }]) {
+      expect(agentUpstreamRequest({ ...body, model, thinking }, model, 1000, "openai"), `${model} ${JSON.stringify(thinking)}`).toBeUndefined();
+    }
+    const r = route({ responses: [200, [...textStream()]] });
+    const sink = await call(r.deps, { ...anthropicBody(SOL), thinking: { type: "enabled", budget_tokens: 2048 } }, gpt6Token());
+    expect(errorOf(sink)).toEqual({ type: AGENT_CHAT_FEATURE.code, message: AGENT_CHAT_FEATURE.message });
+    expect(r.seen).toHaveLength(0);
+  });
+  it("each GPT-6 model end to end on the Responses API: the function call comes back as an Anthropic tool_use, the call settles from usage, no reasoning or sampling field is sent", async () => {
+    for (const model of GPT6) {
+      const r = route({ responses: [200, [...toolStream()]] });
+      const sink = await call(r.deps, { ...anthropicBody(model), temperature: 0.7 }, gpt6Token());
+      expect(sink.status, model).toBe(200);
+      expect(r.seen.map((s) => s.options.path), model).toEqual(["/v1/responses"]);
+      const upstream = JSON.parse(r.seen[0]!.body.toString("utf8")) as Json;
+      expect(upstream, model).toMatchObject({ model, stream: true, store: false, max_output_tokens: 200, tools: [{ type: "function", name: "ping", strict: false }] });
+      expect(Object.keys(upstream).filter((k) => k.startsWith("reasoning") || k === "temperature"), model).toEqual([]);
+      expect(toolUses(sink).length, model).toBeGreaterThan(0);
+      expect(sink.text(), model).toContain("\"stop_reason\":\"tool_use\"");
+      expect(await committedOf(r.meter), model).toBeGreaterThan(0);
+    }
+  });
+  it("a whole (not streamed) Responses answer for gpt-6.2-sol with a function call is an Anthropic message with the tool_use and the usage", async () => {
+    const whole = { id: "resp_9", status: "completed", model: SOL, output: [
+      { id: "rs_1", type: "reasoning", summary: [] },
+      { id: "fc_1", type: "function_call", call_id: "call_9", name: "ping", arguments: "{\"a\":2}" },
+    ], usage: usageOf() };
+    const r = route({ responses: [200, [Buffer.from(JSON.stringify(whole))]] });
+    const sink = await call(r.deps, { ...anthropicBody(SOL), stream: false }, gpt6Token());
+    expect(sink.status).toBe(200);
+    expect(JSON.parse(sink.text())).toMatchObject({ type: "message", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "call_9", name: "ping", input: { a: 2 } }], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 20 } });
+  });
+  it("an older model on the same key still goes to Chat Completions (gpt-5 until it shuts down)", async () => {
+    const r = route({ chat: [200, chatAnswer()] });
+    expect((await call(r.deps, anthropicBody("gpt-5"), gpt6Token())).status).toBe(200);
+    expect(r.seen.map((s) => s.options.path)).toEqual(["/v1/chat/completions"]);
+  });
+});
+
+describe("a retired OpenAI model gets a clear refusal with the replacement OpenAI names, never a silent failure", () => {
+  const DEC_5 = Date.parse("2026-12-05T12:00:00Z"); const DEC_11 = Date.parse("2026-12-11T00:00:00Z");
+  it("the words name the maker's shutdown date and the replacement (before the date: will be; after: was)", () => {
+    expect(retiredModelRefusal("gpt-5", DEC_5)).toEqual({ ok: false, status: 403, code: "no_ai_key", message: "gpt-5 will be shut down by its maker on 11 December 2026. Switch to gpt-6.2-sol in Company settings, AI and spending." });
+    expect(retiredModelRefusal("gpt-5-mini", DEC_11, 404)).toEqual({ ok: false, status: 404, code: "not_found_error", message: "gpt-5-mini was shut down by its maker on 11 December 2026. Switch to gpt-6.1-terra in Company settings, AI and spending." });
+    expect(retiredModelRefusal("gpt-5-nano", DEC_11)!.message).toContain("gpt-6-luna");
+    for (const model of ["o3", "gpt-5-pro", "o3-pro"]) expect(retiredModelRefusal(model, DEC_11)!.message, model).toContain("Switch to gpt-6.2-sol");
+    for (const model of [SOL, TERRA, "gpt-5-codex", "gpt-4.1", "toString", "__proto__"]) expect(retiredModelRefusal(model, DEC_11), model).toBeUndefined();
+  });
+  it("OpenAI's 404 for a model it has switched off is the free retired refusal with the replacement, not the generic one; the answer's own words are never echoed", async () => {
+    // The fixture's clock is in January 2027, after the shutdown.
+    for (const [model, replacement] of [["gpt-5", "gpt-6.2-sol"], ["gpt-5-mini", "gpt-6.1-terra"]] as const) {
+      const r = route({ chat: [404, [Buffer.from("PROVIDER-CANARY model does not exist")]] });
+      const sink = await call(r.deps, anthropicBody(model), gpt6Token());
+      expect(sink.status).toBe(404);
+      expect(errorOf(sink)).toEqual({ type: "not_found_error", message: `${model} was shut down by its maker on 11 December 2026. Switch to ${replacement} in Company settings, AI and spending.` });
+      expect(sink.text()).not.toContain("PROVIDER-CANARY");
+      expect(await committedOf(r.meter)).toBe(0);
+    }
+    const generic = route({ chat: [404, [Buffer.from("{}")]] });
+    expect(errorOf(await call(generic.deps, anthropicBody("gpt-5-codex"), gpt6Token()))).toEqual({ type: AGENT_MODEL_NOT_ON_KEY.code, message: AGENT_MODEL_NOT_ON_KEY.message });
+  });
+  it("with a saved fallback, a shut-down model is refused at admission with the replacement before any hold or send", async () => {
+    const r = route({ chat: [200, chatAnswer()] });
+    r.deps.agentAi!.sources = { sourceFor: async (): Promise<AgentAiSource> => "openai_key", orderFor: async () => ({ source: "openai_key", fallback: ["anthropic_key"] }) };
+    const sink = await call(r.deps, anthropicBody("gpt-5"), gpt6Token());
+    expect(sink.status).toBe(403);
+    expect(errorOf(sink).message).toContain("Switch to gpt-6.2-sol");
+    expect(r.seen).toHaveLength(0);
+    expect(await committedOf(r.meter)).toBe(0);
   });
 });

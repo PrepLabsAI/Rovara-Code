@@ -15,7 +15,8 @@ import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
-import { ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS } from "./offered-models.js";
+import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
+import { agentModelShutDown, retiredModelWords } from "./retired-models.js";
 import { invokeCall, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
@@ -295,6 +296,14 @@ export const AGENT_CHAT_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as
  * model ("check the model setting") and never as a provider outage; fixed words, nothing of the provider's answer.
  */
 export const AGENT_MODEL_NOT_ON_KEY: RouteRefusal = Object.freeze({ ok: false as const, status: 404, code: "not_found_error", message: "This model isn't available on your key. Choose another model for your agents." });
+/**
+ * A model OpenAI has retired (retired-models.ts): the call is refused, or OpenAI's 404 is answered, with the one switch to make (the replacement OpenAI names), never a bare "not available".
+ * Free. The model name is one the table holds (never the caller's words); `code` is `no_ai_key` before the call (so the next saved source may take it) and Anthropic's `not_found_error` after OpenAI's 404.
+ */
+export const retiredModelRefusal = (model: string, nowMs: number, status: 403 | 404 = 403): RouteRefusal | undefined => {
+  const words = retiredModelWords(model, nowMs);
+  return words === undefined ? undefined : { ok: false as const, status, code: status === 404 ? "not_found_error" : "no_ai_key", message: words };
+};
 /** DEC 254t (A2): a request with something an OpenAI or OpenRouter key cannot be given faithfully (images, documents, thinking, server or strict tools). Before any hold. */
 export const AGENT_CHAT_FEATURE: GuardFailure = Object.freeze({ ok: false as const, status: 400, code: "invalid_request", message: "This request uses something your company's own OpenAI or OpenRouter key does not offer for agents (only text and tools)." });
 /** DEC 254t (A3): the company's endpoint address failed the SSRF guard (at admission, or its DNS at call time). Free; fixed words, never the address. */
@@ -380,6 +389,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   let byo: { deps: ByoBedrock; row: Parameters<ByoBedrock["sessions"]["credentials"]>[0]; connection: Parameters<ByoBedrock["sessions"]["credentials"]>[1]; marker: string; transport: ProviderTransport; credentials?: AwsCredentials } | undefined;
   // DEC 254t (A2): set by admit when the company chose its own OpenAI or OpenRouter key; then only that provider's account is read.
   let chat: { provider: OpenAiAgentProvider; ai: CompanyChatAi } | undefined;
+  // The model of the own-key call being sent (the checked request's), for the words of a retired model's 404.
+  let chatModel: string | undefined;
   let claimsOf: TaskClaims | undefined;
   // DEC 254t (A3): set by admit when the company chose its own endpoint (its sealed connection, opened for this company only).
   let endpoint: { ai: CompanyEndpointAi; connection: CatalogEndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: CatalogEndpointModel; refused?: "address" | "busy" } | undefined;
@@ -452,7 +463,11 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       let connected: Connection | undefined;
       try { connected = await connect(claims, provider, signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
       catch { return hard(AGENT_UNAVAILABLE); }
-      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", OPENAI_KEY_AGENT_MODELS, m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
+      // A model OpenAI has switched off (not before its date): refused with the replacement, so the next saved source may take the call and the person is told what to switch to.
+      const nowMs = clockOf(deps);
+      const retired = retiredCallRefusal(provider, checkModel, claims.mdl, nowMs);
+      if (retired !== undefined) return soft(retired);
+      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", openAiKeySeeds(nowMs), m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
       const saved = connected;
       return { admit() { bind(saved); chat = { provider, ai }; } };
     }
@@ -553,6 +568,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       }
       if (chat !== undefined && checked.ok) {
         if (!OPENAI_AGENT_MODEL.test(checked.model)) return AGENT_CHAT_FEATURE;
+        chatModel = checked.model;
         // Held to the model's own output limit (the price snapshot's row for this provider), else the default.
         let limit: unknown;
         try { limit = chat.ai.maxOutputTokens?.(checked.model); } catch { limit = undefined; }
@@ -630,7 +646,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
           if (claimsOf !== undefined) { const who = claimsOf; void (async () => { try { await keys.refused?.(who.iss, who.cid, chat.provider); } catch { /* a warning never changes a call */ } })(); }
           return { charged: false, refusal: AGENT_KEY_REFUSED };
         }
-        return chatProviderFailure(status);
+        return chatProviderFailure(status, chat.provider, chatModel, clockOf(deps));
       }
       if (byo !== undefined) {
         // A Bedrock error answer carries no output: nothing used, never charged (AWS bills the customer only for what it generated).
@@ -647,7 +663,22 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   };
 }
 /** An OpenAI or OpenRouter error answer other than a refused key: free; a 404 is a model the key's endpoint does not serve (AGENT_MODEL_NOT_ON_KEY), anything else the fixed provider error. */
-const chatProviderFailure = (status: number): { charged: false; refusal: RouteRefusal } => ({ charged: false, refusal: status === 404 ? AGENT_MODEL_NOT_ON_KEY : PROVIDER_ERROR });
+const chatProviderFailure = (status: number, provider: OpenAiAgentProvider, model: string | undefined, nowMs: number): { charged: false; refusal: RouteRefusal } => ({
+  charged: false,
+  // A 404 for a model OpenAI has retired says so and names the replacement (retiredModelRefusal); any other 404 is the fixed model-not-on-key words.
+  refusal: status === 404 ? retiredAnswerRefusal(provider, model, nowMs) ?? AGENT_MODEL_NOT_ON_KEY : PROVIDER_ERROR,
+});
+/** The clock of a route: the install's, else the wall clock. */
+const clockOf = (deps: Pick<GatewayDependencies, "now">): number => deps.now?.() ?? Date.now();
+/** Own-key admission with a saved fallback: the refusal for a call naming a model OpenAI has already switched off (undefined: none does, or not an OpenAI key, or the model is not checked here). */
+function retiredCallRefusal(provider: OpenAiAgentProvider, checkModel: boolean, models: readonly string[], nowMs: number): RouteRefusal | undefined {
+  const gone = provider === "openai" && checkModel ? models.find((m) => agentModelShutDown(m, nowMs)) : undefined;
+  return gone === undefined ? undefined : retiredModelRefusal(gone, nowMs);
+}
+/** OpenAI's 404 for a model it has switched off, in the retired model's words (undefined: not an OpenAI call, no model, or not shut down). */
+function retiredAnswerRefusal(provider: OpenAiAgentProvider, model: string | undefined, nowMs: number): RouteRefusal | undefined {
+  return provider === "openai" && model !== undefined && agentModelShutDown(model, nowMs) ? retiredModelRefusal(model, nowMs, 404) : undefined;
+}
 /** A not_found refusal's method and pathname for the log: at most 120 printable ASCII characters, the query only as a yes/no. */
 function notFoundWhere(request: GatewayRequest): Pick<RefusedLog, "method" | "path" | "query"> {
   const at = request.url.indexOf("?");
