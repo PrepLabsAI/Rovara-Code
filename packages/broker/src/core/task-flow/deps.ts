@@ -377,6 +377,11 @@ export interface TaskFlowDeps {
   ciDefinitionReader?: (repository: { name: string; path: string; url: string }) => Promise<CiDefinitionReader | undefined>;
   /** Whether a coding plan is read by a second step before a person sees it (the plan check). Default on. */
   planCheck?: boolean;
+  /**
+   * G1205 B6: a task never runs blind. When on, a task (not a setup or wiki run) started on a project with NO saved setup in any repository is refused with "Set up the project first" instead of running without the install and failing on
+   * "pnpm: command not found". Set by the deployed engine; absent keeps the older start, which the unit tests of other behaviour rely on.
+   */
+  requireSavedSetup?: boolean;
   /** The model the install runs its steps on (every step runs on it, so the plan check says the same model checked the plan). Absent: the critique records it as unknown. */
   installModel?: () => Promise<ModelIdentifier | undefined>;
   /**

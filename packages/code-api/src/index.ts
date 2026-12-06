@@ -14,6 +14,7 @@ export * from "./project-rules.js";
 export * from "./project-secrets.js";
 export * from "./routes.js";
 export * from "./scopes.js";
+export * from "./task-blocked.js";
 export * from "./task-changes.js";
 export * from "./task-checks.js";
 export * from "./task-existing-reads.js";

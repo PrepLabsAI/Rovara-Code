@@ -16,6 +16,7 @@ import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model
 import { createFakeWorld } from "../support/core-host-fakes.js";
 import { makeKey, signerOf } from "../unit/policy-hook-fixture.js";
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
+import { seedSavedSetup } from "../support/saved-setup.js";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -67,6 +68,7 @@ async function world() {
   for (const companyId of [A, B]) {
     await w.store.put({ item: plain({ ...projectRevisionKey(companyId, "payments", 1), definition: project }) });
     await w.store.put({ item: { ...orgProjectCatalogKey(companyId, "payments"), latestRevision: 1 } });
+    await seedSavedSetup(w.store, companyId, project);
   }
   /** Starts a "payments" task for this person (in their own company) and answers its ids. */
   const start = async (developerId: string) => {

@@ -1,3 +1,4 @@
+import { ownCheckOutcome, withKeptChecks } from "./own-check-points.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // The plan check (Cloud's plan critic), on the ports. A Rovara Code coding plan is read by a second step before a person sees it: it is an ordinary read-only step that
 // answers with one block (a verdict and points), and what it writes is untrusted advice: it reaches a planner only inside a labelled block, bounded and redacted, and it can never approve a plan. A
@@ -209,13 +210,15 @@ export async function recordCritiqued(
     if (read === undefined || !read.ok) { await move(closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "done", now })); return; }
     // The model the install's rule chose for the check (kept on the operation), else the install's one model, which also wrote the plan.
     const model: ModelIdentifier = operation.modelChoice?.model ?? (await deps.installModel?.()) ?? { provider: "unknown", modelId: "unknown" };
-    const { points, verdict } = await settledReadOf(deps, workflow, read);
-    const submitted = submitPlanCritique(workflow, {
+    // After the last check, a proposed check of Rovara's own that the check says cannot work is left out of the task and said so in plain words, never left for the customer to approve and then see fail.
+    const own = ownCheckOutcome(workflow, await settledReadOf(deps, workflow, read));
+    const { points, verdict } = own;
+    const submitted = withKeptChecks(submitPlanCritique(workflow, {
       expectedRevision: workflow.revision, now,
       critique: { verdict, points, model: critiqueModelOf(model) },
       // With one model for every step the plan was checked by the model that wrote it, and the plan says so; a check the rule gave a model of its own says whether it is the planner's.
       ...(operation.modelChoice === undefined || operation.modelChoice.sameModelAsChecked === true ? { sameModelAsPlanner: true as const } : {}),
-    });
+    }), own.selectedProposedIds);
     // The catch counters: how many points the plan check made, and how many block.
     const next = { ...submitted, flow: recordCatch(submitted.flow, { step: "plan_check", findings: points.length, mustFix: points.filter((point) => point.severity === "blocking").length }) };
     await commitVerdict(deps, task, next, now);

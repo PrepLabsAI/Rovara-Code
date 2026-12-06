@@ -167,6 +167,8 @@ export const SessionSummarySchema = z
     lastRunFailed: z.literal(true).optional(),
     /** The task's workflow is `BLOCKED` (it shows as `needs_person`): the session can be retried through Plan 3's workflow retry. Absent in summaries written before this existed. */
     workflowBlocked: z.literal(true).optional(),
+    /** The task ended because Rovara answered the question and no code change was needed (workflow outcome ANSWERED). The status stays `succeeded` for readers that do not know this member; a client that does shows "Answered" and the answer, never "Done / Finished". Absent on every other summary. */
+    answered: z.literal(true).optional(),
     /** What the session cost Rovara. Always 0 for a session on a Mac: it runs on the person's own machine and credentials, and a Mac can't report `paused`. */
     costUsd: z.number().min(0),
     runLimitUsd: z.number().min(0).optional(),

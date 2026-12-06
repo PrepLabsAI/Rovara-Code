@@ -30,6 +30,7 @@ import { createFakeOfferedModels } from "../support/offered-models-fake.js";
 import { companyEngineModelKey } from "../../packages/broker/src/core-host/company-engine-model.js";
 import type { OfferedModelsReader } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
+import { seedSavedSetup } from "../support/saved-setup.js";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -95,6 +96,7 @@ async function world(options: { noSigner?: boolean; offeredModels?: OfferedModel
   for (const companyId of [A, B]) {
     await w.store.put({ item: plain({ ...projectRevisionKey(companyId, "payments", 1), definition: project }) });
     await w.store.put({ item: { ...orgProjectCatalogKey(companyId, "payments"), latestRevision: 1 } });
+    await seedSavedSetup(w.store, companyId, project);
   }
   const caller = (developerId: string) => ({ developerId, sessionId: "session", name: "Member" });
   const start = (developerId: string) => root.coreTasks!.route({ method: "POST", path: "/v1/dev/tasks", headers: {}, body: JSON.stringify({ requestId: randomUUID(), project: "payments", instructions: "Add retry handling" }) }, caller(developerId));

@@ -377,10 +377,12 @@ function checksIssues(plan: PlanDocument): string[] {
   if (plan.checks === undefined) return [];
   const claimIds = new Set(planClaimIds(plan));
   const proposedIds = new Set(plan.checks.proposed.map((check) => check.id));
+  // A project check the plan names as proving a claim (the planner proposed it, and it already runs on every task) is credited under its own id.
+  const provingIds = new Set([...proposedIds, ...(plan.checks.alsoRun ?? []).map((check) => check.id)]);
   return [
     ...Object.keys(plan.checks.expectOnBase ?? {}).filter((checkId) => !proposedIds.has(checkId)).map((checkId) => `check ${shortLabel(checkId)}: it has an expected result on the unchanged code but is not one of the proposed checks`),
     ...Object.entries(plan.checks.proves).flatMap(([checkId, proves]) => [
-    ...(proposedIds.has(checkId) ? [] : [`check ${shortLabel(checkId)}: it proves claims but is not one of the proposed checks`]),
+    ...(provingIds.has(checkId) ? [] : [`check ${shortLabel(checkId)}: it proves claims but is not one of the proposed checks`]),
     ...proves.filter((id) => !claimIds.has(id) && !isNotChangingReference(id, plan.notChanging.length)).map((id) => `check ${shortLabel(checkId)}: it proves claim ${shortLabel(id)}, which the plan does not have`),
     ]),
   ];
@@ -592,7 +594,10 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
     ...proposing, allowProves: true, claimIds: new Set(planClaimIds(plan)), notChangingCount: plan.notChanging.length,
   });
   const alsoRun = listRequired === true && input.checks.required.length > 0 ? { alsoRun: input.checks.required.slice(0, PROJECT_CHECKS_LISTED_MAX) } : {};
-  return { ok: true, plan: { ...plan, checks: { ...proposal, proves, ...(expectOnBase === undefined ? {} : { expectOnBase }), ...alsoRun } }, proposal };
+  // A project check is credited with the claims only where the plan lists the project's checks (`alsoRun`); elsewhere the plan holds proofs of its proposed checks alone.
+  const creditable = new Set([...proposal.proposed.map((check) => check.id), ...(alsoRun.alsoRun ?? []).map((check) => check.id)]);
+  const provesListed = Object.fromEntries(Object.entries(proves).filter(([checkId]) => creditable.has(checkId)));
+  return { ok: true, plan: { ...plan, checks: { ...proposal, proves: provesListed, ...(expectOnBase === undefined ? {} : { expectOnBase }), ...alsoRun } }, proposal };
 }
 
 /** Reads a stored plan document back (the JSON `canonicalPlanJson` wrote); undefined when it is not a valid plan document. */
