@@ -52,6 +52,24 @@ export function outputRefOf(workflow: WorkflowSnapshot, pack: EvidencePack | und
   return entry?.outputTailRef === undefined ? undefined : { sha256: entry.outputTailRef.sha256 };
 }
 
+type Failed = NonNullable<ReturnType<typeof failedCheckOf>>;
+
+/** The failed check as `blocked` carries it: its name, and the output tail when there is one. */
+const failedCheckMember = (failed: Failed, output: string | undefined): { failedCheck: { name: string; output?: string } } =>
+  ({ failedCheck: { name: failed.name, ...(output === undefined || output === "" ? {} : { output }) } });
+
+/** The reason for a task blocked on a missing project secret: its names only, never a value. */
+function missingSecretWhy(missing: readonly string[], failed: Failed | undefined, output: string | undefined): BlockedWhy {
+  return { reason: `Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`, next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], missingSecrets: [...missing],
+    ...(failed === undefined ? {} : failedCheckMember(failed, output)) };
+}
+
+/** The reason when no check result explains the block: the stored reason (redacted), else a plain sentence. */
+function storedReasonWhy(workflow: WorkflowSnapshot): BlockedWhy {
+  const stored = workflow.blockReason === undefined ? undefined : redactBlockReason(rovaraWords(workflow.blockReason), 300);
+  return { reason: stored === undefined || stored === "" ? "This step stopped and needs a person." : stored, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions] };
+}
+
 /**
  * The words for a blocked task, or undefined when the task is not blocked (or waits for money, which has its own words). `tail` is the failed check's output as the store holds it; `setupTail` the end of the task's own setup output.
  */
@@ -61,14 +79,7 @@ export function blockedWhyOf(input: { workflow: WorkflowSnapshot | undefined; ta
   const failed = failedCheckOf(workflow);
   const output = input.tail === undefined ? undefined : outputTailLines(input.tail);
   const missing = missingSecretsIn(output, input.setupTail === undefined ? undefined : outputTailLines(input.setupTail));
-  if (missing.length > 0) {
-    return { reason: `Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`, next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], missingSecrets: missing,
-      ...(failed === undefined ? {} : { failedCheck: { name: failed.name, ...(output === undefined || output === "" ? {} : { output }) } }) };
-  }
-  if (failed !== undefined) {
-    return { reason: failed.broken ? `The check "${failed.name}" could not run.` : `The check "${failed.name}" failed.`, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions],
-      failedCheck: { name: failed.name, ...(output === undefined || output === "" ? {} : { output }) } };
-  }
-  const stored = workflow.blockReason === undefined ? undefined : redactBlockReason(rovaraWords(workflow.blockReason), 300);
-  return { reason: stored === undefined || stored === "" ? "This step stopped and needs a person." : stored, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions] };
+  if (missing.length > 0) return missingSecretWhy(missing, failed, output);
+  if (failed === undefined) return storedReasonWhy(workflow);
+  return { reason: failed.broken ? `The check "${failed.name}" could not run.` : `The check "${failed.name}" failed.`, ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
 }
