@@ -37,6 +37,7 @@ import {
   type ChangeRequestStatus,
   type CodeHost,
   type CodeSettings,
+  openRiskHold,
   type DocumentStore,
   type HostScope,
   type IdentityProvider,
@@ -614,7 +615,7 @@ export async function prepareMerge(
   if (!tracksMerge(task.workflow)) throw agentXError("CONFIG_INVALID", "This task's pull requests are merged on the code host.");
   const tracked = task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot };
   // A small change that grew to risky is merged only once a person kept it and the risky reviews passed, whatever the code host says about its draft.
-  if (await scopeHoldOf({ store: deps.store }, tracked)) throw agentXError("MERGE_NOT_READY", SCOPE_HELD);
+  if (await scopeHoldOf({ store: deps.store }, tracked)) throw agentXError("MERGE_NOT_READY", heldWordsOf(tracked.workflow));
   const items = await readMergeTracking(deps.store, tracked.taskId, tracked.orgId);
 
   // The heads the person was shown must be the heads Rovara would merge: checked first, so a push since never reads as some other problem and never merges.
@@ -704,7 +705,7 @@ export async function pressMergeAsPerson(
   if (task === undefined || task.orgId === undefined || !tracksMerge(task.workflow)) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   if (task.closedAt !== undefined || task.releasedAt !== undefined) throw agentXError("MERGE_NOT_READY", M.taskClosed);
   if (task.workflow.revision !== prepared.request.revision) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
-  if (await scopeHoldOf({ store: deps.store }, task)) throw agentXError("MERGE_NOT_READY", SCOPE_HELD);
+  if (await scopeHoldOf({ store: deps.store }, task)) throw agentXError("MERGE_NOT_READY", heldWordsOf(task.workflow));
   const { pullRequests, waived } = await mergeTask(deps, task as MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, prepared.subject, {
     decidedBy: input.presserPersonId, occurrence: input.requestId, method: WEBSITE_PRESS_METHOD, mergeMethod: prepared.mergeMethod, requestId: input.requestId, tier: prepared.tier,
     ...(prepared.mergeOrder === undefined ? {} : { mergeOrder: prepared.mergeOrder }),
@@ -797,6 +798,10 @@ async function mergeableNow(
   return { plan: plan.filter((_, index) => facts[index]!.state !== "merged"), settings, alreadyMerged: false, mergedBefore, entries, waived };
 }
 
+/** The words for a pull request held for the Ask a review's risk raised: it stays a draft and cannot merge until the task owner or a co-owner accepts the risk, sends it back or stops the task. */
+export const RISK_HELD = "The review left a risk it could not settle, and it waits for a person's answer (Accept risk, Send back or Stop). This pull request stays a draft and cannot be merged until then.";
+/** The words of whichever hold stands for this task: a risk waiting for an answer, or a change that grew from small to risky. */
+export const heldWordsOf = (workflow: WorkflowSnapshot | undefined): string => (workflow !== undefined && openRiskHold(workflow) !== undefined ? RISK_HELD : SCOPE_HELD);
 export const SCOPE_HELD = "This change grew from small to risky, so it waits for a person to keep, remove or stop it, and for the code and security reviews to pass.";
 const FLOOR_OWED = "A reviewer has not yet answered the security questions for the current version of this change, so it can't be merged yet.";
 const HEAD_UNBOUND = "Rovara couldn't tell exactly which version of the code this is, so nothing was merged.";

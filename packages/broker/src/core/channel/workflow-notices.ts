@@ -1,7 +1,7 @@
 // The retired workflow's additional thread moments, using its message builders and the core's
 // company/member checks and durable notice claims. Re-read on every session refresh: a failed
 // post is retried even when the summary did not change, and an old event never narrates an old step.
-import { isPlanUnreadableBlockReason, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
+import { isPlanUnreadableBlockReason, openAskOf, type OpenAsk, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { workflowMessage, workflowMessageKey, type WorkflowMessageContext } from "../../developer/workflow-messages.js";
 import { AutoFixAskSchema } from "../../developer/autofix-messages.js";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
@@ -11,6 +11,7 @@ import { readTaskThread } from "./threads.js";
 import { threadSender, type ThreadNoticeDeps } from "./thread-notices.js";
 import { stateOffers, type OfferCapabilities } from "../task-actions/offers.js";
 import { taskActionButtons } from "./task-action-cards.js";
+import { askNotice, askNoticeEventId, askNoticeKey } from "./ask-notice.js";
 
 export function workflowThreadRefresh(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log" | "taskUrl" | "milestones"> & { companyId: OrgId; messageOf: (message: { text: string; blocks: unknown[] }) => RichMessage | undefined; /** S1: what the host can serve of the task action registry (see `ThreadNoticeDeps.taskActions`). */ taskActions?: OfferCapabilities | undefined }) {
   const sender = threadSender(deps);
@@ -22,13 +23,15 @@ export function workflowThreadRefresh(deps: Pick<ThreadNoticeDeps, "store" | "re
     if (workflow === undefined || workflow.revision === 1) return;
     // DEC 254zzz398 (4): a finished PR feedback review with findings waits for the owner. A request for a person is not one of the milestone lines the host's switch mutes.
     const ready = feedbackReadyOf(workflow);
-    if (ready === undefined && (existingMoment(workflow) || milestonesOff(deps.milestones))) return;
+    // An open Ask is a request for a person too, never muted with the milestone lines.
+    const asking = openAskOf(workflow);
+    if (ready === undefined && asking === undefined && (existingMoment(workflow) || milestonesOff(deps.milestones))) return;
     const thread = await readTaskThread(deps.store, orgId, sessionId);
     if (thread === undefined) return;
     const adapter = await sender.reach(orgId, thread);
     if (adapter === undefined) return;
     const taskPageUrl = deps.taskUrl?.(taskId, { sessionId, ...(typeof task["project"] === "string" ? { project: task["project"] } : {}) });
-    const notice = noticeOf(task as unknown as TaskRecord, workflow, taskPageUrl, ready);
+    const notice = noticeOf(task as unknown as TaskRecord, workflow, taskPageUrl, ready, asking);
     if (notice === undefined) return;
     const data = deps.messageOf(notice.message);
     if (data === undefined) throw new Error("workflow thread message is unreadable");
@@ -51,7 +54,9 @@ export async function withTaskActions(deps: { taskActions?: OfferCapabilities | 
 const milestonesOff = (milestones: ThreadNoticeDeps["milestones"]): boolean => (typeof milestones === "function" ? !milestones() : milestones === false);
 
 /** The message of the moment, its claim key (one claim per session and key: the dedupe) and its event id. A review that is ready for the owner is told once per review report; any other step once per workflow key. */
-function noticeOf(task: TaskRecord, workflow: WorkflowSnapshot, taskPageUrl: string | undefined, ready: FeedbackReady | undefined) {
+function noticeOf(task: TaskRecord, workflow: WorkflowSnapshot, taskPageUrl: string | undefined, ready: FeedbackReady | undefined, asking: OpenAsk | undefined) {
+  // The Ask card: the same lines on every surface, told once per Ask and round.
+  if (asking !== undefined) return { message: askNotice(asking, { taskUrl: taskPageUrl }), key: askNoticeKey(asking), id: askNoticeEventId(task.taskId, asking) };
   if (ready !== undefined) return { message: feedbackReadyNotice(ready, taskPageUrl), key: `feedback_ready#${ready.reviewDigest}`, id: `feedback_ready_${task.taskId}_${ready.reviewDigest.slice(0, 32)}` };
   const context = workflowContext(task, workflow, taskPageUrl);
   const message = coreWorkflowNotice(context);

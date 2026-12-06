@@ -16,7 +16,7 @@
 // The record lives beside the task (`SCOPE_QUESTION`), not in the workflow's strict `flow` record. This module is the Code API Cloud shows on the web and in Slack: `scopeQuestionOf`, `answerScopeQuestion`, `retryScopeChecks`.
 import { resetReviewerCallsOnRetry } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
-import { approvalProofKey, change, when, type ApprovalProof, type ApprovalRequest, type Approvers, type FlowTier, type TransactItem, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
+import { approvalProofKey, change, openRiskHold, when, type ApprovalProof, type ApprovalRequest, type Approvers, type FlowTier, type TransactItem, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
 import { TIER_QUESTIONS } from "../decisions/tier-reviewer.js";
 import { TIER_REASON_CODES, planningLevelOf, skippedPlanning, tierGrowthPhrase, tierRank, tierReviewRecorded, type TierFile } from "../decisions/change-tier.js";
 import { strictMethodsFor } from "../decisions/strong-methods.js";
@@ -233,8 +233,12 @@ function boundHead(workflow: WorkflowSnapshot | undefined, current: { repository
   return boundCommits(entries.length === 0 ? [{ repositoryId: current.repositoryId, headSha: current.headSha }] : entries).headSha;
 }
 
-/** The hold, read fresh. `current`: the pull request and the head the host shows now (merge tracking); absent: the scope rule only (the merge press, which recomputes the tier itself). A read that fails holds. */
+/**
+ * The hold, read fresh. `current`: the pull request and the head the host shows now (merge tracking); absent: the scope rule only (the merge press, which recomputes the tier itself). A read that fails holds.
+ * A risk the review left that a person has not answered (`riskHold`) holds the pull request too: it stays a draft and cannot merge until the Ask is answered (`RISK_HELD` says so).
+ */
 export async function scopeHoldOf(deps: Pick<TaskFlowDeps, "store">, task: { taskId: string; workflow?: WorkflowSnapshot | undefined }, current?: { repositoryId: string; headSha: string }): Promise<boolean> {
+  if (task.workflow !== undefined && openRiskHold(task.workflow) !== undefined) return true;
   try {
     const head = current === undefined ? undefined : boundHead(task.workflow, current) ?? "unbound";
     return scopeHolds(task.workflow?.flow, await readScopeQuestion(deps, task.taskId), head);

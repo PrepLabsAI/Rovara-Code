@@ -13,7 +13,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { REASON_WORDS, STATUS_LINES, WORKFLOW_BLOCK_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, openReviewFindings, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+import { REASON_WORDS, STATUS_LINES, WORKFLOW_BLOCK_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, openAskOf, openReviewFindings, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 import { FIND_TESTS_NOTE } from "../../packages/broker/src/core/build-step/prompts.js";
 import { createJourneyWorld, type JourneyWorld } from "./harness/hosted-core.js";
 import { findings, reviewerSteps, type ReviewerScript } from "./harness/reviews.js";
@@ -61,10 +61,6 @@ async function reviewed(w: JourneyWorld, script: ReviewerScript, rounds = 1): Pr
 /** The owner's Retry of the blocked reviews, as the web page sends it: the revision and the candidate it showed (manual-review.ts:46-53 refuses any other). */
 const retryReviews = (w: JourneyWorld, taskId: string, flow: WorkflowSnapshot, overrides: { expectedRevision?: number } = {}) => w.maya("POST", `/v1/dev/tasks/${taskId}/workflow/retry`,
   { requestId: randomUUID(), instructions: "Run the reviews again.", expectedRevision: overrides.expectedRevision ?? flow.revision, candidateDigest: flow.candidate!.digest });
-
-/** The answer to every open finding as `action`, at the revision and candidate the owner saw. */
-const answers = (flow: WorkflowSnapshot, action: "ACCEPT" | "FIX", note: string, count?: number) => ({ requestId: randomUUID(), expectedRevision: flow.revision, candidateDigest: flow.candidate!.digest,
-  resolutions: openReviewFindings(flow).slice(0, count).map((finding) => ({ findingId: finding.findingId, action, note })) });
 
 describe("journey 14: reviews in depth", () => {
   it("a code review whose answer cannot be read blocks the task and says so, nothing goes to the code host, Rovara does not retry by itself, and the owner's Retry runs the reviews again on the same code and opens the pull request", async () => {
@@ -122,37 +118,40 @@ describe("journey 14: reviews in depth", () => {
     world.proof.assertAllCore();
   }, 180_000);
 
-  it("a security finding is never advisory: the reviewer's advisory flag is ignored on it and it blocks, a code finding marked advisory does not; a tool token cannot accept it (the web page alone can), and the pull request says the owner accepted it", async () => {
+  it("a security finding is never advisory: the reviewer's advisory flag is ignored on it, a code finding marked advisory does not block; when Rovara's own fixing is done the security finding is a RISK, so the pull request is a draft that lists it and the task owner is asked on the Ask card (accepting it is the owner's, logged with the role)", async () => {
     world = await createJourneyWorld();
     // Both reviewers mark their one finding advisory, two rounds running (Rovara sends the first back to coding itself; the same finding again is no progress, so it asks).
     const taskId = await reviewed(world, { CODE: [findings("Code", 1, { advisory: true })], SECURITY: [findings("Security", 1, { severity: "HIGH", advisory: true })] }, 2);
     const flow = await flowOf(world, taskId);
-    expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason, decisions: sources(flow) }, "one automatic send-back, then the owner").toEqual({ stage: "REVIEW", state: "BLOCKED", reason: "the security review did not pass",
+    // One automatic send-back; the same finding again is no progress, so Rovara's own move at the end of its fixing comes: the risk is held for a person (never accepted by Rovara), the change goes on to its draft pull request, and no decision is taken for it.
+    expect({ stage: flow.stage, state: flow.state, decisions: sources(flow) }, "one automatic send-back, then the risk is held").toEqual({ stage: "PULL_REQUEST", state: "READY",
       decisions: ["undefined/APPROVE/TASK_OWNER", "AUTO_FIX/REQUEST_CHANGES/AGENTX"] });
-    expect(askOf(world, taskId), "Rovara stopped because the fix round did not lower the must-fix count").toMatchObject({ reason: "no-progress", codes: ["review-findings"] });
-    // task-workflow.ts:273-275 `findingBlocks`: "A security finding is never advisory: the flag is ignored on it". The code review's advisory finding is kept and does not block.
+    expect(askOf(world, taskId), "Rovara does not stop to ask in its own words: the Ask card is the question").toBeUndefined();
+    // task-workflow.ts `findingBlocks`: "A security finding is never advisory: the flag is ignored on it". The code review's advisory finding is kept and does not block.
     expect(flow.reviews!.map((review) => `${review.role}:${review.status}:${String(review.findings.length)}`).sort()).toEqual(["CRITIC:PASS:1", "SECURITY:FINDINGS:1"]);
-    const open = openReviewFindings(flow);
-    expect(open.map((finding) => `${finding.role}: ${finding.text}`), "the only blocking finding is the security one").toEqual(["SECURITY: Security finding 1: line 1 is not trimmed."]);
-    // A tool's token (the laptop's CLI, an AI tool) may not accept a security finding: refused in fixed words, nothing written (security-accept.ts:18-25; the developer route is always `api-token`: dev-routes.ts:512).
-    const viaTool = await world.maya("POST", `/v1/dev/tasks/${taskId}/workflow/review-findings`, answers(flow, "ACCEPT", "Known."));
-    expect({ status: viaTool.status, code: (viaTool.body.error as { code: string }).code, message: (viaTool.body.error as { message: string }).message }, "a tool's accept").toEqual({ status: 403, code: "FORBIDDEN", message: "Accepting a security finding needs the Rovara web page" });
-    const untouched = await flowOf(world, taskId);
-    expect({ revision: untouched.revision, accepted: untouched.acceptedFindings ?? [], state: untouched.state }, "nothing was written").toEqual({ revision: flow.revision, accepted: [], state: "BLOCKED" });
-    // The task page's own route accepts it, with the owner's reason (dev-routes.ts:738-741, via "page"); the draft pull request is due.
-    const viaPage = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, answers(flow, "ACCEPT", "Known."));
-    expect(viaPage.status, JSON.stringify(viaPage.body).slice(0, 300)).toBe(200);
-    const accepted = await flowOf(world, taskId);
-    expect({ stage: accepted.stage, state: accepted.state, last: sources(accepted).at(-1), reasons: (accepted.acceptedFindings ?? []).map((entry) => `${entry.role}:${entry.reason}`) }, "accepted by the owner on the page").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/TASK_OWNER", reasons: ["SECURITY:Known."] });
+    expect(flow.riskHold?.findings.map((finding) => `${finding.role}: ${finding.text}`), "the held risk is the security one").toEqual(["SECURITY: Security finding 1: line 1 is not trimmed."]);
+    expect(flow.acceptedFindings ?? [], "nobody accepted it").toEqual([]);
     const pullRequest = await world.publish();
     const body = pullRequest.draft.body ?? "";
-    expect(body, "the pull request says the owner accepted it, who, and where").toContain("- [security] Security finding 1: line 1 is not trimmed. — accepted: Known. (by Maya Chen via the task page)");
-    expect(body).toContain("Security review passed after the owner accepted its findings.");
-    expect(world.taskRow(taskId)!.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    expect(body, "the pull request lists the risk and says it waits for a person").toContain("- [security] Security finding 1: line 1 is not trimmed.");
+    expect(body).toContain("waits for a person");
+    expect(body).toContain("stays a draft");
+    expect(body).not.toContain("accepted: ");
+    const waiting = await flowOf(world, taskId);
+    expect(waiting).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    expect(openAskOf(waiting), "the Ask card asks for Accept risk, Send back or Stop").toMatchObject({ family: "risk", round: 1, policy: { kind: "risk", risk: "high", who: "task_owner" } });
+    // A stale form changes nothing; the task owner's answer accepts the risk, and the record says who and in what role.
+    const stale = await world.maya("POST", `/v1/dev/tasks/${taskId}/answers`, { requestId: randomUUID(), round: 2, answers: [{ questionId: "q1", optionId: "a" }] });
+    expect(stale.status, JSON.stringify(stale.body).slice(0, 300)).toBe(409);
+    const answered = await world.maya("POST", `/v1/dev/tasks/${taskId}/answers`, { requestId: randomUUID(), round: 1, answers: [{ questionId: "q1", optionId: "a" }] });
+    expect(answered.status, JSON.stringify(answered.body).slice(0, 300)).toBe(200);
+    const accepted = await flowOf(world, taskId);
+    expect({ hold: accepted.riskHold, last: sources(accepted).at(-1), accepted: (accepted.acceptedFindings ?? []).map((entry) => entry.role), ask: openAskOf(accepted) }, "accepted by the task owner").toEqual({ hold: undefined,
+      last: "FINDINGS/APPROVE/TASK_OWNER", accepted: ["SECURITY"], ask: undefined });
     world.proof.assertAllCore();
   }, 180_000);
 
-  it("PROGRESS GUARD: a fix round that lowers the must-fix count is sent back again by Rovara; one that lists as many (or more) is not: the owner is asked, with the reason, and nothing more is paid for", async () => {
+  it("PROGRESS GUARD: a fix round that lowers the must-fix count is sent back again by Rovara; one that lists as many (or more) is not: Rovara's fixing ends there and nothing more is paid for", async () => {
     world = await createJourneyWorld();
     const w = world;
     const taskId = await startTask(w);
@@ -171,67 +170,44 @@ describe("journey 14: reviews in depth", () => {
       }
     }
     const flow = await flowOf(w, taskId);
-    expect({ stage: flow.stage, state: flow.state, open: openReviewFindings(flow).length }, "the third round is blocked with the one problem left").toEqual({ stage: "REVIEW", state: "BLOCKED", open: 1 });
-    expect(askOf(w, taskId), "the person is told why Rovara stopped (not the send-back limit)").toMatchObject({ reason: "no-progress", codes: ["review-findings"] });
+    // The third round made no progress, so Rovara's own fixing ends there (no third send-back): the one problem left is a code objection that is not a risk, so it is left as a note and the change goes on to its pull request.
+    expect({ stage: flow.stage, state: flow.state, open: openReviewFindings(flow).length, notes: (flow.acceptedFindings ?? []).length }, "the third round ends Rovara's fixing with the one problem left as a note").toEqual({ stage: "PULL_REQUEST", state: "READY", open: 0, notes: 1 });
+    expect(askOf(w, taskId), "no question in Rovara's own words").toBeUndefined();
     expect(sources(flow).filter((source) => source.startsWith("AUTO_FIX")), "no third send-back was made").toHaveLength(2);
     expect(operationsOf(w, "IMPLEMENT"), "three coding rounds and no fourth").toHaveLength(3);
-    // The card the owner reads carries the reason in words.
-    const standing = await standingOf(w, taskId);
-    expect(standing.actions.length, "the owner has a move to make").toBeGreaterThan(0);
     w.proof.assertAllCore();
   }, 300_000);
 
-  it("more blocking findings than Resolve findings takes (25: the code review's 20 and the security review's 5): a resolve of all of them and a resolve of 20 are both refused in words and move nothing, and Send back is the way on", async () => {
+  it("more blocking findings than Resolve findings takes (25: the code review's 20 and the security review's 5): at the end of Rovara's fixing the 20 code findings are notes on the pull request and the 5 security findings are held as risks, so nothing waits on a list the owner cannot resolve in one go", async () => {
     world = await createJourneyWorld();
-    // A reviewer's report keeps at most 20 findings: 20 from the code review and 5 from the security review, two rounds running (the second lists as many as the first: no progress, so the owner is asked).
+    // A reviewer's report keeps at most 20 findings: 20 from the code review and 5 from the security review, two rounds running (the second lists as many as the first: no progress, so Rovara's fixing ends).
     const taskId = await reviewed(world, { CODE: [findings("Code", 20)], SECURITY: [findings("Security", 5)] }, 2);
     const flow = await flowOf(world, taskId);
-    expect({ stage: flow.stage, state: flow.state, reason: flow.blockReason }).toEqual({ stage: "REVIEW", state: "BLOCKED", reason: "the code and security reviews did not pass" });
-    expect(openReviewFindings(flow), "25 blocking findings wait for the owner").toHaveLength(25);
-    const refusal = (reply: { status: number; body: Record<string, unknown> }) => ({ status: reply.status, code: (reply.body.error as { code: string }).code, message: (reply.body.error as { message: string }).message });
-    // The same two refusals on the laptop's route and on the task page's own route. The request's list holds at most 20 (task-workflow-node.ts:2698-2699) ...
-    for (const route of [`/v1/dev/tasks/${taskId}/workflow/review-findings`, `/v1/app/tasks/${taskId}/review-findings`]) {
-      expect(refusal(await world.maya("POST", route, answers(flow, "FIX", "", 25))), `all 25 on ${route.slice(0, 8)}`).toEqual({ status: 400, code: "CONFIG_INVALID", message: "resolutions: resolve at most 20 findings at once" });
-      // ... and 20 of the 25 leaves five unanswered, which the move refuses by pointing at Send back (task-workflow-node.ts:2737).
-      expect(refusal(await world.maya("POST", route, answers(flow, "FIX", "", 20))), `20 of 25 on ${route.slice(0, 8)}`).toEqual({ status: 400, code: "CONFIG_INVALID",
-        message: "there are 25 blocking findings and Rovara resolves at most 20 at once; send the change back to coding instead" });
-    }
-    const unmoved = await flowOf(world, taskId);
-    expect({ revision: unmoved.revision, state: unmoved.state, decisions: sources(unmoved).length, accepted: unmoved.acceptedFindings ?? [] }, "nothing moved, nothing was decided").toEqual({ revision: flow.revision, state: "BLOCKED", decisions: 2, accepted: [] });
-    // Send back to coding takes any number of findings (the owner's words go with it); the coding step is due again.
-    const sentBack = await world.maya("POST", `/v1/dev/tasks/${taskId}/workflow/send-back`, { requestId: randomUUID(), expectedRevision: flow.revision, instructions: "Trim every name." });
-    expect(sentBack.status, JSON.stringify(sentBack.body).slice(0, 300)).toBe(200);
-    const after = await flowOf(world, taskId);
-    expect({ stage: after.stage, state: after.state, last: `${String(after.decisions.at(-1)?.source)}/${after.decisions.at(-1)?.reason}` }, "back to coding with the owner's words").toEqual({ stage: "IMPLEMENT", state: "RUNNING", last: "SEND_BACK/Trim every name." });
+    expect({ stage: flow.stage, state: flow.state, notes: (flow.acceptedFindings ?? []).length, risks: flow.riskHold?.findings.length }, "20 notes, 5 risks held").toEqual({ stage: "PULL_REQUEST", state: "READY", notes: 20, risks: 5 });
+    expect((flow.acceptedFindings ?? []).every((entry) => entry.role === "CRITIC"), "only the code findings are notes").toBe(true);
+    const pullRequest = await world.publish();
+    const body = pullRequest.draft.body ?? "";
+    expect(body).toContain("5 risks the review could not settle wait for a person");
+    expect(body).toContain("The reviews left 20 notes that are not risks");
     world.proof.assertAllCore();
   }, 180_000);
 
-  it("a finding the owner accepted is the owner's to decide again when the reviews raise it on new code: it is accepted for that code only, so the fixed code blocks again until the owner answers again", async () => {
+  it("a review that ends in objections that are not risks gives a normal pull request with the notes, and no question: the findings are Rovara's notes, the pull request says so (never that the owner accepted them), and nothing is held", async () => {
     world = await createJourneyWorld();
     const [first, second] = findings("Code", 2) as [ReturnType<typeof findings>[number], ReturnType<typeof findings>[number]];
-    // Round 2's review raises the same two code findings and the owner is asked (no progress).
+    // Round 2's review raises the same two code findings (no progress), and Rovara's own fixing is done.
     const taskId = await reviewed(world, { CODE: [[first, second]] }, 2);
     const flow = await flowOf(world, taskId);
-    const open = openReviewFindings(flow);
-    expect(open.map((finding) => finding.text)).toEqual([first.text, second.text]);
-    // The owner accepts the first (a code finding: a tool's token may) and sends the second back to fix; the accept is recorded for THIS candidate (task-workflow-node.ts:2705, task-workflow.ts:301-308).
-    const decided = await world.maya("POST", `/v1/dev/tasks/${taskId}/workflow/review-findings`, { requestId: randomUUID(), expectedRevision: flow.revision, candidateDigest: flow.candidate!.digest,
-      resolutions: [{ findingId: open[0]!.findingId, action: "ACCEPT", note: "Callers already trim the name." }, { findingId: open[1]!.findingId, action: "FIX", note: "Trim it." }] });
-    expect(decided.status, JSON.stringify(decided.body).slice(0, 300)).toBe(200);
-    const fixing = await flowOf(world, taskId);
-    expect({ stage: fixing.stage, state: fixing.state, accepted: (fixing.acceptedFindings ?? []).map((entry) => `${entry.candidateDigest === flow.candidate!.digest}:${entry.reason}`) }, "the fix is coding again; the accept belongs to the old code").toEqual({ stage: "IMPLEMENT", state: "RUNNING", accepted: ["true:Callers already trim the name."] });
-    // The fix is new code; the reviews raise the accepted finding on it again (and not the fixed one).
-    expect((await world.runStep("IMPLEMENT", code(3))).operation.status).toBe("SUCCEEDED");
-    expect((await world.runStep("REVIEW", reviewerSteps({ CODE: [[first]] }))).operation.status).toBe("SUCCEEDED");
-    const again = await flowOf(world, taskId);
-    expect(again.candidate!.digest, "new code").not.toBe(flow.candidate!.digest);
-    expect({ stage: again.stage, state: again.state, open: openReviewFindings(again).map((finding) => finding.text) }, "the accepted finding blocks the new code again").toEqual({ stage: "REVIEW", state: "BLOCKED", open: [first.text] });
-    expect(world.harness.world.host.model.changeRequests.length, "nothing was sent to the code host").toBe(0);
-    // Only the owner's new answer lets the new code through: accepted again, for the new candidate.
-    const acceptedAgain = await world.maya("POST", `/v1/dev/tasks/${taskId}/workflow/review-findings`, answers(again, "ACCEPT", "Still fine: callers trim it."));
-    expect(acceptedAgain.status, JSON.stringify(acceptedAgain.body).slice(0, 300)).toBe(200);
-    const done = await flowOf(world, taskId);
-    expect({ stage: done.stage, state: done.state, candidates: new Set((done.acceptedFindings ?? []).map((entry) => entry.candidateDigest)).size }, "two accepts, one per code").toEqual({ stage: "PULL_REQUEST", state: "READY", candidates: 2 });
+    expect({ stage: flow.stage, state: flow.state, hold: flow.riskHold, notes: (flow.acceptedFindings ?? []).map((entry) => entry.text) }, "the two findings are notes").toEqual({ stage: "PULL_REQUEST", state: "READY", hold: undefined,
+      notes: [first.text, second.text] });
+    expect(sources(flow), "no decision was taken for the notes").toEqual(["undefined/APPROVE/TASK_OWNER", "AUTO_FIX/REQUEST_CHANGES/AGENTX"]);
+    const pullRequest = await world.publish();
+    const body = pullRequest.draft.body ?? "";
+    expect(body).toContain("The reviews left 2 notes that are not risks");
+    expect(body).toContain(first.text);
+    expect(body).not.toContain("Owner accepted");
+    const waiting = await flowOf(world, taskId);
+    expect({ stage: waiting.stage, state: waiting.state, ask: openAskOf(waiting) }, "no question: the pull request just waits").toEqual({ stage: "WAIT_FOR_MERGE", state: "WAITING", ask: undefined });
     world.proof.assertAllCore();
   }, 240_000);
 
@@ -512,28 +488,29 @@ describe("journey 14: reviews in depth", () => {
     w.proof.assertAllCore();
   }, 180_000);
 
-  it("who may accept a review block's findings (owner decision G1206-256: only the people on the task): an org owner and a project admin who are not on its People list are refused and nothing is written; the task owner accepts", async () => {
+  it("who may answer the Ask a held risk raises (owner decision G1206-256: only the people on the task): an org owner and a project admin who are not on its People list are refused and nothing is written; the task owner accepts", async () => {
     world = await createJourneyWorld();
-    const taskId = await reviewed(world, { CODE: [findings("Code", 1)], SECURITY: [] }, 2);
+    // A security finding is a risk: when Rovara's own fixing is done it is held, and the draft pull request waits on the Ask card.
+    const taskId = await reviewed(world, { SECURITY: [findings("Security", 1, { severity: "HIGH" })] }, 2);
+    await world.publish();
     const flow = await flowOf(world, taskId);
-    expect({ stage: flow.stage, state: flow.state }).toEqual({ stage: "REVIEW", state: "BLOCKED" });
-    const page = `/v1/app/tasks/${taskId}/review-findings`;
+    const ask = openAskOf(flow);
+    expect({ stage: flow.stage, state: flow.state, family: ask?.family }).toEqual({ stage: "WAIT_FOR_MERGE", state: "WAITING", family: "risk" });
+    const route = `/v1/dev/tasks/${taskId}/answers`;
+    const accept = () => ({ requestId: randomUUID(), round: ask!.round, answers: [{ questionId: "q1", optionId: "a" }] });
     const orgOwner = world.addWebPerson({ name: "Olga Owner", subject: "olga", role: "owner", grant: "developer" });
     const admin = world.addWebPerson({ name: "Pat Admin", subject: "pat", role: "member", grant: "administrator" });
-    // Neither may read a task whose People list does not name them (the one read rule), so each is told what a missing task tells them, on the page route and the token route alike; a reader who may see the task is
-    // told the fixed words instead (task-actions-review-findings.test.ts).
+    // Neither may read a task whose People list does not name them (the one read rule), so each is told what a missing task tells them; a reader who may see the task is refused in fixed words instead (ask-card-risk.test.ts).
     for (const [who, person] of [["an org owner not on People", orgOwner], ["a project admin not on People", admin]] as const) {
-      for (const route of [page, `/v1/dev/tasks/${taskId}/workflow/review-findings`]) {
-        const refused = await person.ask("POST", route, answers(flow, "ACCEPT", "Known."));
-        expect({ status: refused.status, code: (refused.body.error as { code: string }).code }, `${who}: ${route}`).toEqual({ status: 404, code: "TASK_NOT_FOUND" });
-      }
+      const refused = await person.ask("POST", route, accept());
+      expect({ status: refused.status, code: (refused.body.error as { code: string }).code }, who).toEqual({ status: 404, code: "TASK_NOT_FOUND" });
     }
     const untouched = await flowOf(world, taskId);
-    expect({ revision: untouched.revision, accepted: untouched.acceptedFindings ?? [] }, "nothing was written").toEqual({ revision: flow.revision, accepted: [] });
-    const accepted = await world.maya("POST", page, answers(flow, "ACCEPT", "Known."));
+    expect({ revision: untouched.revision, hold: untouched.riskHold !== undefined, accepted: untouched.acceptedFindings ?? [] }, "nothing was written").toEqual({ revision: flow.revision, hold: true, accepted: [] });
+    const accepted = await world.maya("POST", route, accept());
     expect(accepted.status, JSON.stringify(accepted.body).slice(0, 300)).toBe(200);
     const after = await flowOf(world, taskId);
-    expect({ stage: after.stage, state: after.state, last: sources(after).at(-1) }, "accepted by the task owner").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/TASK_OWNER" });
+    expect({ hold: after.riskHold, last: sources(after).at(-1) }, "accepted by the task owner").toEqual({ hold: undefined, last: "FINDINGS/APPROVE/TASK_OWNER" });
     world.proof.assertAllCore();
   }, 180_000);
 });

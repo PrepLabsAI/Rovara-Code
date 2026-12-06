@@ -44,7 +44,8 @@ function tableStanding(standing: Standing) {
 export function satisfies(rule: WhoRule, standing: Standing | undefined): boolean {
   if (standing === undefined) return false;
   switch (rule) {
-    case "merge": case "take-over": return true;
+    // `ask`: anyone who may read the task reaches the answer, and the one answer path (`answerTaskOnRequest`) judges who may answer the open Ask and audits a refusal; `actionsFor` offers it only to who may.
+    case "merge": case "take-over": case "ask": return true;
     case "held": return false;
     default: return can(tableStanding(standing), RULE_ROW[rule]).allowed;
   }

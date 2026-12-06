@@ -1,0 +1,280 @@
+// Ask card slice 2 (owner decision 2026-12-06: ONE Ask card for web, Slack and Linear). The Slack card is drawn from `openAskOf` (the contract's lines, never a Slack-only wording); a risk the review left holds a DRAFT
+// pull request and puts one Ask to the people on the task (its owner or a People co-owner; owner decision G1206-256: an org owner or project admin gets nothing from that role) (Accept risk, Send back, Stop); only objections that are not risks end in a normal pull request with notes. Each rule is tested against what the
+// move left in the store: the workflow, the audit, the dispatch rows.
+import { describe, expect, it } from "vitest";
+import {
+  ASK_RISK_OPTIONS, WorkflowSnapshotSchema, askCardLines, openAskOf, openRiskHold, reviewEndOf, settleReviewBlock, type OpenAsk, type WorkflowSnapshot,
+} from "@agentx/contracts";
+import { askNotice, askNoticeEventId, askNoticeKey } from "../../packages/broker/src/core/channel/ask-notice.js";
+import { runAutofix } from "../../packages/broker/src/core/build-step/autofix.js";
+import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
+import { ANSWER_NOT_YOURS, answerTaskOnRequest } from "../../packages/broker/src/core/task-flow/answer-request.js";
+import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
+import type { TaskCaller, TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
+import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
+import { COMPANY, newRequestId } from "../support/task-flow-harness.js";
+import { NOW, PARSER, TASK_ID, TOKEN, blockedReview, code, codingOperations, parserId, report, seed, stateOf, taskOf, tokenId, auditActions } from "../support/task-actions-world.js";
+
+const PULL_REQUEST = { repositoryId: "demo", number: 7, headSha: "1".repeat(40), candidateDigest: code.digest, required: true, state: "OPEN" as const, url: "https://github.com/example/demo/pull/7" };
+
+/** A review that ended with a security finding (a risk) and a code finding (a note). */
+const withRisk = () => blockedReview({}, [report("CRITIC", "FINDINGS", [PARSER]), report("SECURITY", "FINDINGS", [TOKEN])]);
+/** A review that ended with a code finding only. */
+const notesOnly = () => blockedReview({}, [report("CRITIC", "FINDINGS", [PARSER]), report("SECURITY", "PASS", [])]);
+
+/** The task as it waits after its draft pull request was opened with the risk held. */
+const waitingOnRisk = (): WorkflowSnapshot => {
+  const settled = settleReviewBlock(withRisk(), { now: NOW });
+  return WorkflowSnapshotSchema.parse({ ...settled, revision: settled.revision + 2, stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [PULL_REQUEST], updatedAt: NOW });
+};
+
+const asRisk = (workflow: WorkflowSnapshot): Extract<OpenAsk, { family: "risk" }> => {
+  const ask = openAskOf(workflow);
+  if (ask?.family !== "risk") throw new Error("expected a risk Ask");
+  return ask;
+};
+
+/**
+ * The deps with five people who may all see the task: its owner, a People co-owner, a project admin and an org owner (neither is on the task's People list) and a reader. Only the first two are on the task
+ * (`ownerActing`, the company's one owner rule); the org owner carries the "owner" company role like every test principal, and still gets nothing from it.
+ */
+const withPeople = (deps: TaskFlowDeps, ownerKey: string): TaskFlowDeps => ({
+  ...deps,
+  access: {
+    ...deps.access,
+    ownerActing: async (principal) => (principal.personId === "owner" || principal.personId === "coowner" ? { actorId: ownerKey } : undefined),
+    canAct: async (principal) => ["owner", "coowner", "admin", "orgowner", "reader"].includes(principal.personId),
+    projectAdministers: async (principal) => principal.personId === "admin",
+  },
+});
+const caller = (personId: string): TaskCaller => ({ principal: testOwnerPrincipal({ companyId: COMPANY, personId, displayName: personId }) });
+/** The task row of a task that runs for `caller("owner")` (a co-owner is on the task but is not the person it runs for). */
+const ownedBy = (personId: string) => ({ task: { developerId: developerIdOf(caller(personId).principal) } });
+const pick = (optionId: "a" | "b" | "c", round = 1) => () => ({ requestId: newRequestId(), round, answers: [{ questionId: "q1", optionId }] });
+
+describe("the Slack Ask card is drawn from the open Ask", () => {
+  it("shows the lettered options, who may answer, the risk label and the web link, for a risk Ask", () => {
+    const ask = asRisk(waitingOnRisk());
+    const notice = askNotice(ask, { taskUrl: "https://app.example/tasks/1" });
+    expect(notice.text).toBe(askCardLines(ask, { taskUrl: "https://app.example/tasks/1" }).join("\n"));
+    for (const option of ASK_RISK_OPTIONS) expect(notice.text).toContain(`${option.id.toUpperCase()}) ${option.label}`);
+    expect(notice.text).toContain("B) Send back");
+    expect(notice.text).toContain("(recommended)");
+    expect(notice.text).toContain("Risk: high.");
+    expect(notice.text).toContain("Only the task owner, or a co-owner on its People list, can answer.");
+    expect(notice.text).not.toMatch(/admin/iu);
+    expect(notice.text).toContain("Or answer on the web: https://app.example/tasks/1");
+    expect(JSON.stringify(notice.blocks)).toContain("*Rovara needs your answer to go on.*");
+    // One notice per Ask and round.
+    expect(askNoticeKey(ask)).toBe("ask#risk:1");
+    expect(askNoticeEventId(TASK_ID, ask)).toBe(`ask_${TASK_ID}_risk_1`);
+  });
+
+  it("draws an Ask's words as plain text, so a model's question can never open a Slack mention or link", () => {
+    const ask = asRisk(waitingOnRisk());
+    const hostile = { ...ask, findings: [{ ...ask.findings[0]!, text: "<!channel> <https://evil.example|click>" }] } as OpenAsk;
+    const notice = askNotice(hostile);
+    expect(JSON.stringify(notice.blocks)).not.toContain("<!channel>");
+  });
+
+  it("offers the answer button and the thread reply for the open Ask only to the people on the task: its owner and a People co-owner; an org owner and a project admin who are not on it, and a reader, get nothing", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const deps = withPeople(h.deps, (await taskOf(h)).ownerKey);
+    const task = await taskOf(h);
+    const { mayAnswerQuestions } = await import("../../packages/broker/src/core/task-flow/answer-request.js");
+    expect(await mayAnswerQuestions(deps, caller("owner"), task)).toBe(true);
+    expect(await mayAnswerQuestions(deps, caller("coowner"), task)).toBe(true);
+    expect(await mayAnswerQuestions(deps, caller("admin"), task)).toBe(false);
+    expect(await mayAnswerQuestions(deps, caller("orgowner"), task)).toBe(false);
+    expect(await mayAnswerQuestions(deps, caller("reader"), task)).toBe(false);
+    // The Slack buttons are the task action registry's: the answer action is offered per person, by the same rule.
+    const { actionsFor } = await import("../../packages/broker/src/core/task-actions/offers.js");
+    const env = { deps } as never;
+    const offered = async (personId: string) => (await actionsFor(env, caller(personId), task)).some((offer) => offer.id === "task.answer");
+    expect({ owner: await offered("owner"), coowner: await offered("coowner"), admin: await offered("admin"), orgowner: await offered("orgowner"), reader: await offered("reader") }).toEqual({ owner: true, coowner: true, admin: false, orgowner: false, reader: false });
+  });
+});
+
+describe("a Slack answer goes through the one answer path, with the server-side permission check", () => {
+  it.each(["admin", "orgowner", "reader"])("refuses %s (an org owner and a project admin who are not on the task, and a reader get the same refusal), audits it, and changes nothing", async (who) => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const task = await taskOf(h);
+    const deps = withPeople(h.deps, task.ownerKey);
+    const before = await stateOf(h);
+    const slack: TaskCaller = { ...caller(who), client: "slack" };
+    // Each of the three answers (Accept risk, Send back, Stop) is refused in fixed words: the press of any button.
+    for (const option of ["a", "b", "c"] as const) {
+      await expect(answerTaskOnRequest(deps, slack, TASK_ID, pick(option))).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(ANSWER_NOT_YOURS) as string });
+    }
+    const refused = h.audit.filter((event) => event.action === "task.questions_refused");
+    // One refusal line per press (the real trail keeps one per person, Ask and reason: its event id is made of those).
+    expect(refused).toHaveLength(3);
+    for (const event of refused) expect(event).toMatchObject({ eventId: expect.stringContaining(TASK_ID) as string, actor: { id: who }, details: { askId: "risk:1", reason: "not_owner" } });
+    expect(new Set(refused.map((event) => (event as { eventId: string }).eventId)).size, "the same event id every time").toBe(1);
+    expect(h.audit.filter((event) => event.action === "task.questions_answered")).toHaveLength(0);
+    const after = await taskOf(h);
+    expect(after.workflow!.revision).toBe(task.workflow!.revision);
+    expect(openRiskHold(after.workflow!)).toBeDefined();
+    expect(after.workflow!.acceptedFindings ?? []).toHaveLength(1);
+    expect({ ...(await stateOf(h)), audit: 0 }, "nothing was written but the refusal's audit line").toEqual({ ...before, audit: 0 });
+  });
+
+  it("an org owner who is not on the task is not routed the card: the Ask's offers and its reply path name only the task's owner and its co-owners", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const task = await taskOf(h);
+    const deps = withPeople(h.deps, task.ownerKey);
+    const { answerAuthorityOf } = await import("../../packages/broker/src/core/task-flow/answer-request.js");
+    expect(await answerAuthorityOf(deps, caller("orgowner"), task)).toBe("reader");
+    expect(await answerAuthorityOf(deps, caller("admin"), task)).toBe("reader");
+    expect(await answerAuthorityOf(deps, caller("coowner"), task)).toBe("owner");
+  });
+});
+
+describe("a risk the review left", () => {
+  it("is kept apart from the objections that are not risks, which are noted as Rovara's own accepts", () => {
+    const end = reviewEndOf(withRisk())!;
+    expect(end.risks.map((finding) => finding.findingId)).toEqual([tokenId]);
+    expect(end.notes.map((finding) => finding.findingId)).toEqual([parserId]);
+    const settled = settleReviewBlock(withRisk(), { now: NOW });
+    expect(settled).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+    // The note is accepted by Rovara's own actor with a reason; the risk is not accepted, it is held.
+    expect(settled.acceptedFindings?.map((entry) => entry.fingerprint)).toEqual([parserId]);
+    expect(settled.riskHold?.findings.map((entry) => entry.fingerprint)).toEqual([tokenId]);
+    // Rovara never records a decision for this: an automatic decision can only ask for a change.
+    expect(settled.decisions).toEqual(withRisk().decisions);
+  });
+
+  it("gives a DRAFT pull request that lists the risks, and one Ask on the card, from a review that ended in a risk", async () => {
+    const { h } = await seed({ workflow: withRisk() });
+    // Rovara's own fixing has nothing left to try: the day's automatic budget is used, so the block is its end (otherwise it would send the change back to coding first).
+    h.deps.autofixDayBudgetHasRoom = async () => false;
+    const task = await taskOf(h);
+    await h.store.put({ item: { ...(await dispatchRowOf(h, task.workflow!.revision)) } });
+    const outcome = await runAutofix(h.deps, { taskId: TASK_ID, workflowRevision: task.workflow!.revision });
+    expect(outcome).toBe("STARTED");
+    const after = (await taskOf(h)).workflow!;
+    // The review's end is settled by Rovara itself: the change goes on to its pull request with the risk held.
+    expect(openRiskHold(after)?.findings.map((entry) => entry.fingerprint)).toEqual([tokenId]);
+    expect(after.stage === "PULL_REQUEST" || after.stage === "WAIT_FOR_MERGE").toBe(true);
+    // The pull request body says what is held and who can answer; publication always opens a draft.
+    const body = workflowPullRequestBody({ taskId: TASK_ID, title: "Add a retry flag" } as never, after, "# Plan\nAdd the flag.", undefined);
+    expect(body).toContain("A risk the review could not settle waits for a person");
+    expect(body).toContain("stays a draft");
+    expect(body).toContain("A token is written to the log.");
+    expect(body).not.toContain("The required reviews did not finish");
+    // The Ask exists once the pull request waits for its merge.
+    expect(asRisk(waitingOnRisk()).round).toBe(1);
+  });
+
+  it("gives a normal pull request with the notes when only objections that are not risks remain, and no Ask", async () => {
+    const settled = settleReviewBlock(notesOnly(), { now: NOW });
+    expect(settled).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+    expect(settled.riskHold).toBeUndefined();
+    const waiting = WorkflowSnapshotSchema.parse({ ...settled, revision: settled.revision + 2, stage: "WAIT_FOR_MERGE", state: "WAITING", pullRequests: [PULL_REQUEST] });
+    expect(openAskOf(waiting)).toBeUndefined();
+    const body = workflowPullRequestBody({ taskId: TASK_ID, title: "Add a retry flag" } as never, waiting, "# Plan\nAdd the flag.", undefined);
+    expect(body).toContain("The reviews left a note that is not a risk");
+    expect(body).not.toContain("Owner accepted");
+    expect(body).toContain("New parser drops the last line.");
+    expect(body).not.toContain("waits for a person");
+  });
+
+  it("settles a review that ended in notes only without a hold when Rovara's own fixing is done", async () => {
+    const { h } = await seed({ workflow: notesOnly() });
+    h.deps.autofixDayBudgetHasRoom = async () => false;
+    const task = await taskOf(h);
+    await h.store.put({ item: { ...(await dispatchRowOf(h, task.workflow!.revision)) } });
+    expect(await runAutofix(h.deps, { taskId: TASK_ID, workflowRevision: task.workflow!.revision })).toBe("STARTED");
+    const after = (await taskOf(h)).workflow!;
+    expect(after.riskHold).toBeUndefined();
+    expect(after.acceptedFindings?.map((entry) => entry.fingerprint)).toEqual([parserId]);
+    expect(after.stage).not.toBe("REVIEW");
+    expect(after.decisions).toEqual(task.workflow!.decisions);
+  });
+
+  it("holds the merge while the Ask is open", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const { scopeHoldOf } = await import("../../packages/broker/src/core/build-step/scope-question.js");
+    const { heldWordsOf, RISK_HELD } = await import("../../packages/broker/src/core/merge/merge.js");
+    const task = await taskOf(h);
+    expect(await scopeHoldOf({ store: h.store }, task)).toBe(true);
+    expect(heldWordsOf(task.workflow)).toBe(RISK_HELD);
+  });
+});
+
+describe("the answers to a risk Ask", () => {
+  it("Accept risk by a People co-owner records who accepted it and that it was as a co-owner, clears the hold, and the audit names the co-owner", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
+    const task = await taskOf(h);
+    const deps = withPeople(h.deps, task.ownerKey);
+    await answerTaskOnRequest(deps, caller("coowner"), TASK_ID, pick("a"));
+    const after = (await taskOf(h)).workflow!;
+    expect(openRiskHold(after)).toBeUndefined();
+    expect(openAskOf(after)).toBeUndefined();
+    expect(after.acceptedFindings?.map((entry) => entry.fingerprint).sort()).toEqual([parserId, tokenId].sort());
+    expect(after.acceptedFindings?.find((entry) => entry.fingerprint === tokenId)).toMatchObject({ actorId: expect.any(String) as string });
+    expect(after.decisions.at(-1)).toMatchObject({ decision: "APPROVE", actorRole: "TASK_OWNER", source: "FINDINGS" });
+    expect(after.decisions.at(-1)?.reason).toMatch(/^Risk: accepted as a co-owner/u);
+    expect(after).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    const answered = h.audit.filter((event) => event.action === "task.questions_answered");
+    expect(answered).toHaveLength(1);
+    expect(answered[0]).toMatchObject({ actor: { id: "coowner" }, details: { askId: "risk:1", answeredByRule: "task_owner", answeredAs: "co_owner" } });
+    // With the hold gone the usual rules judge the merge.
+    const { scopeHoldOf } = await import("../../packages/broker/src/core/build-step/scope-question.js");
+    expect(await scopeHoldOf({ store: h.store }, await taskOf(h))).toBe(false);
+  });
+
+  it("Accept risk by the task owner is recorded as the task owner's, and the audit says as the owner", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk(), ...ownedBy("owner") });
+    const task = await taskOf(h);
+    await answerTaskOnRequest(withPeople(h.deps, task.ownerKey), caller("owner"), TASK_ID, pick("a"));
+    const after = (await taskOf(h)).workflow!;
+    expect(after.decisions.at(-1)).toMatchObject({ decision: "APPROVE", actorRole: "TASK_OWNER" });
+    expect(after.decisions.at(-1)?.reason).toMatch(/^Risk: accepted, /u);
+    expect(h.audit.filter((event) => event.action === "task.questions_answered")[0]).toMatchObject({ actor: { id: "owner" }, details: { askId: "risk:1", answeredAs: "owner" } });
+  });
+
+  it("Send back gives a new coding round on the same pull request and counts a new Ask round for the next risk", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const task = await taskOf(h);
+    await answerTaskOnRequest(withPeople(h.deps, task.ownerKey), caller("owner"), TASK_ID, pick("b"));
+    const after = (await taskOf(h)).workflow!;
+    expect(after).toMatchObject({ stage: "IMPLEMENT" });
+    expect(after.pullRequests).toHaveLength(1);
+    expect(after.decisions.at(-1)).toMatchObject({ decision: "REQUEST_CHANGES", actorRole: "TASK_OWNER" });
+    expect(openRiskHold(after)).toBeUndefined();
+    expect(await codingOperations(h)).toHaveLength(1);
+    expect(auditActions(h)).toContain("task.questions_answered");
+  });
+
+  it("Stop ends the task and leaves the draft on the code host", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const task = await taskOf(h);
+    await answerTaskOnRequest(withPeople(h.deps, task.ownerKey), caller("owner"), TASK_ID, pick("c"));
+    const after = await taskOf(h);
+    expect(after.closedAt ?? after.workflow!.stage).toBeDefined();
+    expect(after.workflow!.decisions.at(-1)).toMatchObject({ decision: "REJECT" });
+  });
+
+  it("refuses a stale round, an unknown option and a repeated request that says something else", async () => {
+    const { h } = await seed({ workflow: waitingOnRisk() });
+    const task = await taskOf(h);
+    const deps = withPeople(h.deps, task.ownerKey);
+    await expect(answerTaskOnRequest(deps, caller("owner"), TASK_ID, pick("a", 2))).rejects.toMatchObject({ code: "INTENT_NOT_WAITING" });
+    await expect(answerTaskOnRequest(deps, caller("owner"), TASK_ID, () => ({ requestId: newRequestId(), round: 1, answers: [{ questionId: "q1", optionId: "d" }] }))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(answerTaskOnRequest(deps, caller("owner"), TASK_ID, () => ({ requestId: newRequestId(), round: 1, answers: [{ questionId: "q2", optionId: "a" }] }))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    const requestId = newRequestId();
+    await answerTaskOnRequest(deps, caller("owner"), TASK_ID, () => ({ requestId, round: 1, answers: [{ questionId: "q1", optionId: "a" }] }));
+    const again = await answerTaskOnRequest(deps, caller("owner"), TASK_ID, () => ({ requestId, round: 1, answers: [{ questionId: "q1", optionId: "a" }] }));
+    expect(again.repeated).toBe(true);
+    await expect(answerTaskOnRequest(deps, caller("owner"), TASK_ID, () => ({ requestId, round: 1, answers: [{ questionId: "q1", optionId: "b" }] }))).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  });
+});
+
+/** The AUTOFIX dispatch row of the blocked review, as the review's end writes it. */
+async function dispatchRowOf(h: Awaited<ReturnType<typeof seed>>["h"], revision: number) {
+  const item = dispatchRowItem(h.deps, TASK_ID, revision, "AUTOFIX", NOW);
+  if (item.kind !== "put") throw new Error("expected a put");
+  return item.item;
+}

@@ -1,7 +1,7 @@
-// S1: the rest of the registry's effects: merge (irreversible, with a confirm), the answers to Understand's questions, and the People moves of the first cut (the view, and taking over a task nobody owns). Each `perform` is ONE call into
+// S1: the rest of the registry's effects: merge (irreversible, with a confirm), the answers to an open Ask (Understand's questions or the design review's question card), and the People moves of the first cut (the view, and taking over a task nobody owns). Each `perform` is ONE call into
 // the function the web already uses (`pressMergeAsPerson` through the hosted merge's own checks, `answerTaskOnRequest`, the People effects), judged for the person who pressed.
 import {
-  IntentAnswerSchema, YOUR_CALL_WORDS, agentXError, type ActionBinding, type ConfirmLines, type InputField, type TaskActionRisk, type WorkflowSnapshot,
+  IntentAnswerSchema, YOUR_CALL_WORDS, agentXError, askLetterOf, openAskOf, openAskQuestionsOf, type ActionBinding, type ConfirmLines, type InputField, type OpenAsk, type TaskActionRisk,
 } from "@agentx/contracts";
 import { answerTaskOnRequest } from "../../task-flow/answer-request.js";
 import type { TaskRecord } from "../../task-flow/records.js";
@@ -41,41 +41,37 @@ export async function performMerge(ctx: PressContext): Promise<Performed> {
   return { status: "done" };
 }
 
-// ---- the answers to Understand's questions
+// ---- the answers to an open Ask (Understand's questions, or the design review's question card): the one `openAskOf`, answered through the one `answerTaskOnRequest`
 
-function questionsOf(workflow: WorkflowSnapshot | undefined) {
-  const assessment = workflow?.intent?.assessment;
-  return workflow !== undefined && assessment?.kind === "questions" && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" ? { round: workflow.intent!.rounds, questions: assessment.questions } : undefined;
-}
+/** The open Ask of an open task, as every surface reads it. */
+const askOf = (task: TaskRecord): OpenAsk | undefined => (taskIsOpen(task) && task.workflow !== undefined ? openAskOf(task.workflow) : undefined);
 
-export const answerWhen = (task: TaskRecord): ActionBinding | undefined => {
-  const found = taskIsOpen(task) ? questionsOf(task.workflow) : undefined;
-  return found === undefined ? undefined : { revision: task.workflow!.revision };
-};
+export const answerWhen = (task: TaskRecord): ActionBinding | undefined => (askOf(task) === undefined ? undefined : { revision: task.workflow!.revision });
 
 const YOUR_CALL = "your_call";
 
 export async function describeAnswer(_env: ActionEnv, _caller: ActionCaller, task: TaskRecord): Promise<Description> {
-  const found = questionsOf(task.workflow)!;
-  const fields: InputField[] = found.questions.flatMap((question): InputField[] => [
+  const questions = openAskQuestionsOf(askOf(task)!);
+  const fields: InputField[] = questions.flatMap((question): InputField[] => [
     { kind: "choice", id: question.id, label: inert(question.text, 110), required: false,
-      options: [...(question.options ?? []).map((option) => ({ value: option.id, label: inert(`${option.label}${question.recommended === option.id ? " (recommended)" : ""}`, 100) })), { value: YOUR_CALL, label: `Your call (${YOUR_CALL_WORDS})` }] },
+      options: [...question.options.map((option) => ({ value: option.id, label: inert(`${askLetterOf(option.id)}) ${option.label}${question.recommended === option.id ? " (recommended)" : ""}`, 100) })), { value: YOUR_CALL, label: `Your call (${YOUR_CALL_WORDS})` }] },
     { kind: "text", id: `${question.id}_text`, label: `${question.id}: in your own words (optional)`, required: false, max: 2_000, multiline: true },
   ]);
   return { spec: { fields: fields.slice(0, 8) } };
 }
 
 export async function performAnswer(ctx: PressContext): Promise<Performed> {
-  const found = questionsOf(ctx.task.workflow);
-  if (found === undefined) throw agentXError("TASK_ACTION_NOT_OFFERED", "the questions are not waiting", { reason: "not_offered", writes: "none" });
-  const answers = found.questions.flatMap((question) => {
+  const asked = askOf(ctx.task);
+  if (asked === undefined) throw agentXError("TASK_ACTION_NOT_OFFERED", "the questions are not waiting", { reason: "not_offered", writes: "none" });
+  const questions = openAskQuestionsOf(asked);
+  const answers = questions.flatMap((question) => {
     const choice = textOf(ctx.values, question.id);
     const text = textOf(ctx.values, `${question.id}_text`);
     const parsed = IntentAnswerSchema.safeParse(choice === YOUR_CALL || choice === "" ? (text === "" ? (choice === "" ? undefined : { questionId: question.id, text: YOUR_CALL_WORDS }) : { questionId: question.id, text }) : { questionId: question.id, optionId: choice, ...(text === "" ? {} : { text }) });
     return parsed.success ? [parsed.data] : [];
   });
-  if (answers.length !== found.questions.length) throw agentXError("TASK_ACTION_NEEDS_INPUT", "answer every question", { reason: "needs_input", writes: "none" });
-  const result = await answerTaskOnRequest(ctx.deps, ctx.caller, ctx.task.taskId, () => ({ requestId: ctx.requestId, round: found.round, answers }));
+  if (answers.length !== questions.length) throw agentXError("TASK_ACTION_NEEDS_INPUT", "answer every question", { reason: "needs_input", writes: "none" });
+  const result = await answerTaskOnRequest(ctx.deps, ctx.caller, ctx.task.taskId, () => ({ requestId: ctx.requestId, round: asked.round, answers }));
   return { status: result.repeated ? "replayed" : "started" };
 }
 

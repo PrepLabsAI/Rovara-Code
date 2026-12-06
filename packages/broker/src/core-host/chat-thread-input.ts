@@ -1,8 +1,9 @@
 // L4-U5d: a later message in the chat thread a hosted core task was started from becomes input for THAT task (`CoreTaskEntry.threadInput`), by the routing the web uses for a core task and under the web's rule for who may give it.
 //
 // Where it goes, by what the task waits for now (read here, never taken from the message):
-//   - it waits for answers to Understand's questions (`POST /v1/dev/tasks/{id}/answers`): the message, when it MENTIONS Rovara, answers them (one question: the whole reply; more: one numbered line each, `your call` is an answer).
-//     The move is `answerTaskOnRequest`, the web's own: the task's owner by the company's owner rule, the round checked, one request id one answer. A plain reply (no mention) never answers: a person talking in the thread must not
+//   - an Ask is open (`openAskOf`: Understand's questions or the design review's question card; `POST /v1/dev/tasks/{id}/answers`): the message, when it MENTIONS Rovara, answers it (one question: the whole reply; more: one numbered line each, a
+//     letter picks that option, `your call` is an answer). The move is `answerTaskOnRequest`, the web's own: the task's owner or a People co-owner by the company's owner rule (nobody else: owner decision G1206-256), the round checked, one request id one answer;
+//     a reader who may not answer is refused, and the refusal is audited, by that same path. A plain reply (no mention) never answers: a person talking in the thread must not
 //     answer for the task by accident.
 //   - its plan waits for review: the message is an ordinary NOTE (only the words said back differ: "for the plan"). A chat reply decides nothing: a decision on a hosted install is the task page's, by a signed-in session
 //     (`hosted-approvers.ts`: the one method is the page's proof, `rovara-step-up`), so "Request changes" stays there and the note is what the revised plan reads.
@@ -21,15 +22,15 @@
 import { createHash } from "node:crypto";
 import {
   AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText,
-  type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
+  openAskOf, openAskQuestionsOf,
+  type ActorRef, type AskQuestionView, type ConversationRef, type IntentAnswer, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
 import { readTaskThread } from "../core/channel/threads.js";
 import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
 import { neutralizeSlackMentions } from "../core/sessions/slack-mentions.js";
 import { noteKey } from "../core/sessions/notes.js";
-import { waitingForAnswers } from "../core/sessions/steer.js";
-import { answerRequestTaken, answerTaskOnRequest } from "../core/task-flow/answer-request.js";
+import { answerAuthorityOf, answerRequestTaken, answerTaskOnRequest } from "../core/task-flow/answer-request.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { postTaskMessage } from "./app/task-message.js";
@@ -86,7 +87,7 @@ export function cleanedReplyText(raw: string): string {
 const NUMBERED = /^\s*(?:q|question\s*)?([1-9])\s*[.):-]\s*(.*)$/iu;
 
 /** One question's answer from the person's words: an option named by its letter or its label picks it; anything else is their own words (`your call` too). */
-function answerOf(question: IntentQuestion, words: string): IntentAnswer | undefined {
+function answerOf(question: AskQuestionView, words: string): IntentAnswer | undefined {
   const said = words.trim();
   if (said === "") return undefined;
   const plain = said.toLowerCase().replace(/[.)\s]+$/u, "");
@@ -98,7 +99,7 @@ function answerOf(question: IntentQuestion, words: string): IntentAnswer | undef
  * The answers a reply gives to the questions asked. One question: the whole reply. More: one numbered line (`1. a`, `2) words`, `q3: your call`) for EVERY question, each number once, and nothing before the first;
  * a line that is not numbered goes on the line above it. Anything else is no answer (undefined): the task is not guessed at.
  */
-export function answersFromReply(text: string, questions: readonly IntentQuestion[]): IntentAnswer[] | undefined {
+export function answersFromReply(text: string, questions: readonly AskQuestionView[]): IntentAnswer[] | undefined {
   if (questions.length === 0) return undefined;
   if (questions.length === 1) {
     const only = answerOf(questions[0]!, text);
@@ -158,18 +159,24 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   const requestId = requestIdOf(digest);
   if ((await acting(flow, deployed, task)) !== undefined && await answerRequestTaken(flow, task, requestId)) return { outcome: "duplicate" };
 
-  // ---- Understand's questions are waiting: a mention answers them, the web's own move.
-  if (waitingForAnswers(workflow)) {
-    if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
+  // ---- An Ask is open (Understand's questions, or the design review's question card): a mention answers it, the web's own move.
+  const asked = openAskOf(workflow);
+  if (asked !== undefined) {
+    const questions = openAskQuestionsOf(asked);
+    const authority = await answerAuthorityOf(flow, caller, task);
+    // The task's owner (or a People co-owner) must still hold a place on its project (a chat adds nothing for an owner who lost it); nobody else answers, whatever their role, which the one answer path judges again.
+    const answers = input.mention && text !== "" ? answersFromReply(text, questions) : undefined;
+    if (authority !== "owner" || (await acting(flow, deployed, task)) === undefined) {
+      // A person who may read the task but not answer it: their try (a mention with a clear answer) is refused and audited by the one answer path, and they are told so; anyone else, or a plain reply, is told no more than before.
+      if (authority === "reader" && answers !== undefined) await answerTaskOnRequest(flow, caller, task.taskId, () => ({ requestId, round: asked.round, answers })).catch((error: unknown) => { if (!(error instanceof AgentXError)) throw error; });
+      return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
+    }
     // This very reply was saved as a note while the task was still working (its plain copy, or a delivery that failed and is retried): it is not also an answer.
     if ((await flow.store.get(noteKey(task.taskId, noteMessageIdOf(digest)))) !== undefined) return { outcome: "duplicate" };
     if (!input.mention || text === "") return NOT_SAVED;
-    const asked = workflow.intent?.assessment;
-    if (asked?.kind !== "questions" || workflow.intent === undefined) return NOT_SAVED;
-    const answers = answersFromReply(text, asked.questions);
     if (answers === undefined) return { outcome: "refused", notice: "answers_unclear" };
     try {
-      const answered = await answerTaskOnRequest(flow, caller, task.taskId, () => ({ requestId, round: workflow.intent!.rounds, answers }));
+      const answered = await answerTaskOnRequest(flow, caller, task.taskId, () => ({ requestId, round: asked.round, answers }));
       return answered.repeated ? { outcome: "duplicate" } : { outcome: "captured", notice: "answers_saved" };
     } catch (error) {
       if (!(error instanceof AgentXError)) throw error;

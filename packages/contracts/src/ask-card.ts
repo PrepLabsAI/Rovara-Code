@@ -51,6 +51,18 @@ export type AskDefault = z.infer<typeof AskDefaultSchema>;
 export const ASK_RISKS = ["low", "medium", "high"] as const satisfies readonly DecisionRisk[];
 const AskRiskSchema = z.enum(ASK_RISKS);
 
+/** The start of the reason the workflow records when a person answers a held risk (`acceptRiskHold`, `sendBackRiskHold`, `stopOnRiskHold`): the one Ask round of a risk counts those answers. */
+export const ASK_RISK_REASON_PREFIX = "Risk: ";
+
+/** The one question a held risk asks, and its three options (ids a, b, c): Accept risk, Send back, Stop. The recommended one is Send back: a risk is fixed unless a person who has looked says it may stay. */
+export const ASK_RISK_OPTIONS = [
+  { id: "a", label: "Accept risk", consequence: "The pull request is marked ready and your name and role are recorded as accepting it." },
+  { id: "b", label: "Send back", consequence: "Rovara fixes it in a new round on the same draft pull request." },
+  { id: "c", label: "Stop", consequence: "The task stops. The draft pull request stays open on GitHub and cannot be merged by Rovara." },
+] as const;
+export const ASK_RISK_RECOMMENDED = "b";
+export const ASK_RISK_WHY = "A risk is fixed unless someone who has looked at it says it may stay.";
+
 /** Where an answer came from: the task log's surfaces (`TASK_LOG_SURFACES`), so one list serves the log, the audit and every renderer. */
 export const ASK_SURFACES = ["web", "slack", "linear", "jira", "github", "cli", "mcp"] as const satisfies readonly TaskLogSurface[];
 export const AskSurfaceSchema = z.enum(ASK_SURFACES);
@@ -92,7 +104,7 @@ export function addAskIssues(card: Parameters<typeof askCardProblems>[0], contex
 }
 
 /** What Code knows about the person answering, as the broker judged it (never from the request). */
-export interface AskAnswererFacts { taskOwner: boolean; projectAdmin: boolean }
+export interface AskAnswererFacts { taskOwner: boolean; projectAdmin: boolean; /** The person is a People co-owner of the task, not its own person (only read when `taskOwner`). */ coOwner?: boolean }
 
 /** Whether this person may answer an ask: only the people on the task, its owner or a People co-owner, whatever rule the ask was stored with (owner decision G1206-256). */
 export function askMayAnswer(_who: AskWho | undefined, facts: AskAnswererFacts): boolean {
@@ -104,11 +116,11 @@ const ASK_WHO_BY_RISK: Readonly<Record<DecisionRisk, AskWho>> = { low: "task_own
 export const askWhoOfRisk = (risk: DecisionRisk): AskWho => ASK_WHO_BY_RISK[risk];
 
 /** The audit fact an answer leaves, the same on every surface: which ask, what was picked, who, where, when. It carries no words of the answer (those are in the answer itself). */
-export type AskAuditFact = { askId: string; family: string; optionIds: string[]; by: string; surface: AskSurface; at: string; answeredByRule: "task_owner" | "admin" };
+export type AskAuditFact = { askId: string; family: string; optionIds: string[]; by: string; surface: AskSurface; at: string; answeredByRule: "task_owner"; /** Who the answer came from, for the audit: the task's own person, or a People co-owner (G1206-256: nobody else answers). */ answeredAs: "owner" | "co_owner" };
 
 export function askAuditFact(input: { askId: string; family: string; answers: ReadonlyArray<{ optionId?: string | undefined }>; by: string; surface: AskSurface; at: string; facts: AskAnswererFacts }): AskAuditFact {
   return {
     askId: input.askId, family: input.family, optionIds: input.answers.flatMap((answer) => (answer.optionId === undefined ? [] : [answer.optionId])), by: input.by, surface: input.surface, at: input.at,
-    answeredByRule: input.facts.taskOwner ? "task_owner" : "admin",
+    answeredByRule: "task_owner", answeredAs: input.facts.coOwner === true ? "co_owner" : "owner",
   };
 }

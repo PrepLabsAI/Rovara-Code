@@ -27,6 +27,7 @@ export * from "./task-flow-tier.js";
 export * from "./design-review-state.js";
 export * from "./ask-card.js";
 export * from "./ask-open.js";
+export * from "./ask-lines.js";
 export * from "./no-change-findings.js";
 export * from "./workflow-autofix.js";
 export * from "./rovara-code.js";

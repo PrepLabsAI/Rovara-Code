@@ -11,7 +11,7 @@
 // three times per task per day, only where Rovara may act (the autonomy is read again; `suggest` asks), the pull request still holds the merged head, and the company's allowance of such starts per
 // ten minutes (an `Admission` decision, never a counter of the core's own) has room; otherwise the owner is asked or the row waits and is looked at again.
 import {
-  AUTO_FIX_DEFAULT_CAP_USD, AgentXError, BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RETRY_REASON, WorkflowTransitionError, agentXError, autoFixDecision, change, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, when, workflowAutomaticRetryDecision,
+  AUTO_FIX_DEFAULT_CAP_USD, AgentXError, BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RETRY_REASON, WorkflowTransitionError, agentXError, autoFixDecision, change, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, reviewEndOf, settleReviewBlock, when, workflowAutomaticRetryDecision,
   type AutoFixAskReason, type AutoFixCode, type AutoFixDecision, type AutoFixFacts, type OriginalCodeResult, type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
@@ -27,6 +27,7 @@ import { commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/sta
 import { iso, log } from "../task-flow/support.js";
 import { toDocument } from "../task-flow/records.js";
 import { startChecksRerun, startReview } from "./start.js";
+import { commitAndContinue } from "./results.js";
 import { setupOutcomeFacts } from "../prepare/outcome.js";
 
 /** One more automatic round: a coding run, the checks and two reviews. A deliberately high figure; the cap is checked against spend plus this. It is the most a round is ever estimated at: see `fitRoundEstimateUsd`. */
@@ -38,7 +39,7 @@ export const AUTOFIX_MIN_ROUND_USD = 0.25;
 export const BASE_MERGED_ADMISSION_ACTION = "autofix.base-merged";
 
 /** `DEFERRED`: the company's allowance of re-runs after a merge of the base is used for now; the row waits (with jitter) and is looked at again. */
-export type AutofixOutcome = "DISABLED" | "STALE" | "NONE" | "SENT_BACK" | "RETRIED" | "DUPLICATE" | "ASKED" | "DEFERRED";
+export type AutofixOutcome = "DISABLED" | "STALE" | "NONE" | "SENT_BACK" | "RETRIED" | "DUPLICATE" | "ASKED" | "DEFERRED" | "SETTLED";
 
 /**
  * Decision 70(c): whether ANY open pull request of the task no longer holds the head Rovara recorded for it (a person pushed since the merge). Every open pull request is looked at, not just the first; a head
@@ -221,7 +222,7 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
     }
     switch (decision.action) {
       case "NONE": return await done("NONE");
-      case "ASK": return await ask(recordedAskReason(decision.reason, dayRoom, spent === undefined), decision.codes);
+      case "ASK": return await askOrSettle(deps, task, workflow, at, () => ask(recordedAskReason(decision.reason, dayRoom, spent === undefined), decision.codes));
       case "SEND_BACK": {
         const next = returnWorkflowToImplementationAutomatically(workflow, { expectedRevision: workflow.revision, reason: autoFixSendBackReason(decision.codes), spend, now: at });
         // The send back and the coding that follows it are one commit; the row of the block goes with it.
@@ -255,6 +256,18 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
     if (!(error instanceof WorkflowTransitionError) && !(error instanceof AgentXError && error.code === "CONFIG_INVALID")) throw error;
     return guardRefused(first.action === "NONE" ? [] : first.codes);
   }
+}
+
+/**
+ * What Rovara does when its own fixing has nothing left to try. At the end of a blocked review the objections that are not risks become notes and the change goes on to its draft pull request, with any risk held for a
+ * person's answer on the Ask card (the row of the block goes with the move); any other block asks the owner in the words of `ask`.
+ */
+async function askOrSettle(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, at: string, ask: () => Promise<StepStart>): Promise<StepStart> {
+  if (workflow.stage !== "REVIEW" || reviewEndOf(workflow) === undefined) return await ask();
+  const next = settleReviewBlock(workflow, { now: at });
+  await commitAndContinue(deps, task, next, at, undefined, [], [resolveRowItem(deps, task.taskId, workflow.revision)]);
+  log(deps, { event: "autofix.decided", taskId: task.taskId, revision: workflow.revision, outcome: "SETTLED", held: next.riskHold !== undefined });
+  return "STARTED";
 }
 
 /** One minute plus up to two (so a herd of merged bases spreads out): how long a row waits when the company's allowance of re-runs is used. */

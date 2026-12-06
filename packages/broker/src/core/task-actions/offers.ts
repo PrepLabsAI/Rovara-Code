@@ -1,8 +1,9 @@
 // S1: what a task offers now. `stateOffers` is what the task's state alone offers (for the card a thread is given: public, so it carries no right, no price and no text a person wrote); `actionsFor` is what THIS person may do now (the
 // served `actions` of a task read, for a surface that renders per person); `describeAction` answers a press that needs a form or a confirm, judged for the presser FIRST, so a public card never leaks findings text, a close preview or a
 // money figure to someone who may not act. All three are pure over the stored task and the person's live standing.
-import { TASK_ACTION_NOTES, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
+import { TASK_ACTION_NOTES, openAskOf, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
+import { mayAnswerQuestions } from "../task-flow/answer-request.js";
 import { confirmDigestOf } from "./digest.js";
 import { isRefusal, judge, refusalOfError } from "./judge.js";
 import { TASK_ACTION_ENTRIES } from "./entries.js";
@@ -44,7 +45,7 @@ export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: Tas
   const standing = known ?? await standingOf(env.deps, caller, task);
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map(async (entry) => {
     // The merge standing is a read of its own (the pull request's people and the project's admins): it is asked only for a task whose state offers the merge at all (`when` is pure over the stored task for that entry), never for every task read.
-    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : satisfies(entry.who, standing);
+    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : entry.who === "ask" ? (task.workflow !== undefined && openAskOf(task.workflow) !== undefined && await mayAnswerQuestions(env.deps, caller, task).catch(() => false)) : satisfies(entry.who, standing);
     return may ? offerOf(env, task, entry, caller) : undefined;
   }));
   return offers.filter((offer): offer is ActionOffer => offer !== undefined);

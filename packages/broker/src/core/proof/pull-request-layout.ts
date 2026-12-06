@@ -9,7 +9,7 @@
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
 import {
   EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
-  type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
+  findingIsReviewNote, openRiskHold, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence } from "./evidence-lines.js";
@@ -184,10 +184,12 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const weakeningProof = weakeningProofOf(context.proof, digest);
   const words = weakeningLines(weakeningFactsOf(files, pack));
   const notCompared = weakeningProof === undefined ? [] : notComparedLines(weakeningProof.testProof, weakeningProof.candidateDigest);
-  const accepted: VerdictAcceptedFinding[] = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest).map((finding) => ({
+  const accepted: VerdictAcceptedFinding[] = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest && !findingIsReviewNote(finding)).map((finding) => ({
     role: finding.role, text: redactText(finding.text), reason: redactText(finding.reason), ...(context.acceptedBy?.[finding.fingerprint] === undefined ? {} : { by: context.acceptedBy[finding.fingerprint]! }),
   }));
-  const reviewWord = (role: "CRITIC" | "SECURITY") => ((workflow.reviews ?? []).some((review) => review.role === role && review.candidateDigest === digest && review.status === "FINDINGS") ? "passed_after_accepted" as const : "passed" as const);
+  const reviewNotes = (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest && findingIsReviewNote(finding)).map((finding) => ({ role: finding.role, text: redactText(finding.text) }));
+  const reviewWord = (role: "CRITIC" | "SECURITY") => ((workflow.reviews ?? []).some((review) => review.role === role && review.candidateDigest === digest && review.status === "FINDINGS")
+    && accepted.some((finding) => finding.role === role) ? "passed_after_accepted" as const : "passed" as const);
   const gatedReviews = reviewGateEntries({ ...(workflow.candidate === undefined ? {} : { candidate: workflow.candidate }), ...(workflow.reviews === undefined ? {} : { reviews: workflow.reviews }) });
   const read = context.changedFiles;
   const tests = input.testsAdded;
@@ -231,7 +233,9 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     risk: { level: risk?.level ?? "high", reasons: risk?.reasons ?? ["Rovara couldn't assess this change."], judged: read !== undefined && risk !== undefined },
     weakening: { weaker: words.weakening, flags: words.flags, notCompared },
     reviews: { code: reviewWord("CRITIC"), security: reviewWord("SECURITY"), accepted, partialDiff: workflowReviewsSawPartialDiff(workflow), sameModel: context.reviewSameModel === true,
-      ...(gatedReviews.length === 0 ? {} : { notesOnly: gatedReviews }) },
+      ...(gatedReviews.length === 0 ? {} : { notesOnly: gatedReviews }),
+      ...(reviewNotes.length === 0 ? {} : { notes: reviewNotes }),
+      ...(openRiskHold(workflow) === undefined ? {} : { risksHeld: openRiskHold(workflow)!.findings.map((finding) => ({ role: finding.role, text: redactText(finding.text) })) }) },
     ...((): Pick<PrVerdictInput, "secondReview"> => { const second = context.secondReview ?? secondReviewFromLines(context.secondReviewLines); return second === undefined ? {} : { secondReview: second }; })(),
     ...(ai === undefined || (ai.eval.label as string) === "newer" ? {} : { evalCheck: { label: ai.eval.label === "No regression measured (eval)" ? "No regression measured" as const : ai.eval.label as "Improved on eval" | "Worse on eval" | "Not run", promptChanged: ai.promptWithoutEval === true } }),
     ...(noEval === undefined ? {} : { noEval }),

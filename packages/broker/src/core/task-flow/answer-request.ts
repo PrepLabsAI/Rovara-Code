@@ -14,7 +14,7 @@
 // who, which Ask and why, never the words. Its event id is made of those four, and its facts carry no time or request id, so a replayed refusal names the same event and the trail keeps it once.
 import { z } from "zod";
 import {
-  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, AskOptionIdSchema, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, openAskOf, when,
+  INTENT_ANSWER_MAX_CHARS, INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, ASK_OPTION_IDS, ASK_RISK_OPTIONS, AskOptionIdSchema, acceptRiskHold, sendBackRiskHold, stopOnRiskHold, IntentAnswerRefusal, WorkflowTransitionError, agentXError, answerIntentQuestions, askAuditFact, openAskOf, openAskQuestionsOf, when,
   type AskSurface, type OpenAsk, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { developerIdOf } from "../sessions/create.js";
@@ -22,7 +22,10 @@ import { recordAudit, stageAudit } from "./admission.js";
 import { taskNotFound } from "./access.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
-import { CLOSED_TASK } from "./owner-round.js";
+import { closeLoadedTask } from "./close.js";
+import { findingAcceptItem, type FindingAcceptMethod } from "./finding-accept.js";
+import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
+import { CLOSED_TASK, requireMayStartWork } from "./owner-round.js";
 import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { commitWorkflow, readWorkspace, runDispatchRow } from "./stage-machine.js";
@@ -57,7 +60,7 @@ export type TaskAnswersRequest = z.infer<typeof TaskAnswersRequestSchema>;
 export interface AnswerResult { task: TaskRecord; repeated: boolean }
 
 /** Who this caller is to the task: its owner (with the actor the workflow records and the owner's live access fence), a reader, or undefined (may not read it: a missing task's answer). */
-type AnswerStanding = { authority: "owner"; actorId: string; fence: readonly TransactItem[] } | { authority: "reader" };
+type AnswerStanding = { authority: "owner"; actorId: string; /** Whether this is the task's own person or a People co-owner (the audit says which). */ as: "owner" | "co_owner"; fence: readonly TransactItem[] } | { authority: "reader" };
 
 async function answerStandingOf(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord | undefined): Promise<AnswerStanding | undefined> {
   // The task must be of the company this runtime serves AND of the caller's company: a task row is found by its id alone, so the company is checked on both sides.
@@ -67,7 +70,7 @@ async function answerStandingOf(deps: TaskFlowDeps, caller: TaskCaller, task: Ta
   // Without the company's owner rule nobody is an owner here (the host does not serve the answers then).
   if (deps.access.ownerActing === undefined) return undefined;
   const acting = await deps.access.ownerActing(caller.principal, { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey });
-  if (acting !== undefined) return { authority: "owner", actorId: acting.actorId, fence: acting.items ?? [] };
+  if (acting !== undefined) return { authority: "owner", actorId: acting.actorId, as: developerIdOf(caller.principal) === task.developerId ? "owner" : "co_owner", fence: acting.items ?? [] };
   // Only the people on the task answer (owner decision G1206-256): a project administrator or an org owner who is not its owner or a People co-owner answers no Ask, a high-risk design question included.
   return (await deps.access.canAct(caller.principal, task)) ? { authority: "reader" } : undefined;
 }
@@ -81,8 +84,13 @@ export async function mayAnswerQuestions(deps: TaskFlowDeps, caller: TaskCaller,
   return authority === "owner";
 }
 
-/** What an answer does, for either flow: the workflow after it, the step now due (run after the commit), and the items that commit with it. */
-interface AnswerMove { next: WorkflowSnapshot; row: "UNDERSTAND" | "CRITIQUE" | "CRITIC_REPLAN" | undefined; items: readonly TransactItem[] }
+/** Who the caller is to the open Ask, as `answerTaskOnRequest` will judge them: `owner` (the task's owner or a People co-owner; nobody else answers, G1206-256), `reader` (may read it, may not answer), or undefined (may not read it). For a surface that must tell an answerer from a reader before it reads a message (a chat reply). */
+export async function answerAuthorityOf(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord | undefined): Promise<AnswerStanding["authority"] | undefined> {
+  return (await answerStandingOf(deps, caller, task))?.authority;
+}
+
+/** What an answer does, for any flow: the workflow after it, the step now due (run after the commit), the items that commit with it, and what is done once it is committed (waking the pull request's tracking, closing the task). */
+interface AnswerMove { next: WorkflowSnapshot; row: "UNDERSTAND" | "CRITIQUE" | "CRITIC_REPLAN" | "IMPLEMENT" | undefined; items: readonly TransactItem[]; after?: (() => Promise<void>) | undefined }
 
 /** The surfaces a caller's client names, from the route or adapter that signed them in (never from a body). Anything else is the website. */
 type AnswerSurface = Extract<AskSurface, "web" | "slack" | "linear" | "cli" | "mcp">;
@@ -90,10 +98,10 @@ function answerSurfaceOf(caller: TaskCaller): AnswerSurface {
   return caller.client === "mcp" || caller.client === "cli" || caller.client === "slack" || caller.client === "linear" ? caller.client : "web";
 }
 
-type AnswerInput = { round: number; answers: readonly unknown[]; actorId: string; name: string; surface: AnswerSurface };
+type AnswerInput = { round: number; answers: readonly unknown[]; actorId: string; name: string; surface: AnswerSurface; requestId: string; as: "owner" | "co_owner"; personId: string };
 
 /** Understand's questions: the workflow takes the answers and Understand runs again. */
-function understandMove(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, input: AnswerInput & { at: string; personId: string }): AnswerMove {
+function understandMove(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, input: AnswerInput & { at: string }): AnswerMove {
   const next = answerIntentQuestions(task.workflow, {
     expectedRevision: task.workflow.revision, round: input.round, by: { actorId: input.actorId, name: input.name }, source: input.surface === "web" ? "app" : input.surface, answers: input.answers, now: input.at,
   });
@@ -107,10 +115,39 @@ function designMove(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowS
   return { next: made.next, row: made.row, items: made.items };
 }
 
+/** Whether these answers send a held risk back to coding (option b), which starts a round of work. */
+const sendsRiskBack = (asked: OpenAsk, answers: ReadonlyArray<{ optionId?: string | undefined }>): boolean => asked.family === "risk" && answers.some((answer) => answer.optionId === "b");
+
+/** The way an accept reached Rovara, as the pull request's description names it (`finding-accept.ts`). */
+const acceptMethodOf = (surface: AnswerSurface): FindingAcceptMethod => (surface === "web" ? "page" : surface === "slack" ? "slack" : "api-token");
+
+/**
+ * A risk the review left (`riskHold`), held while its draft pull request waits: the one question (q1) has three answers. Accept risk records the risks as accepted by this person (the decision says whether as the owner or as a co-owner), and wakes the pull request's tracking so
+ * it is taken out of draft; Send back starts a new coding round on the same pull request; Stop ends the task (the draft stays on GitHub). Only the people on the task answer (owner decision G1206-256: its owner or a People co-owner; judged before, and again at the press by `answerStandingOf`, the one rule the other owner moves use).
+ */
+function riskMove(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, asked: Extract<OpenAsk, { family: "risk" }>, input: AnswerInput & { at: string }): AnswerMove {
+  if (input.round !== asked.round) throw new IntentAnswerRefusal("INTENT_NOT_WAITING", INTENT_NOT_WAITING_MESSAGE);
+  const only = input.answers.length === 1 ? (input.answers[0] as { questionId?: unknown; optionId?: unknown; text?: unknown }) : undefined;
+  const choice = typeof only?.optionId === "string" ? ASK_RISK_OPTIONS.find((option) => option.id === only.optionId)?.id : undefined;
+  if (only?.questionId !== "q1" || choice === undefined) throw agentXError("CONFIG_INVALID", ANSWERS_BODY_INVALID);
+  const answer = { requestId: input.requestId, answerer: { actorId: input.actorId, as: input.as }, ...(typeof only.text === "string" ? { note: only.text } : {}), now: input.at };
+  if (choice === "a") {
+    const next = acceptRiskHold(task.workflow, answer);
+    const accepted = findingAcceptItem({ taskId: task.taskId, requestId: input.requestId, candidateDigest: task.workflow.candidate!.digest, person: { personId: input.personId, displayName: input.name }, method: acceptMethodOf(input.surface), fingerprints: asked.findings.map((finding) => finding.fingerprint), at: input.at, now: new Date(input.at) });
+    return { next, row: undefined, items: [accepted], after: async () => { await wakeMergeTrackingForPerson(deps.store, task.taskId, Date.parse(input.at)).catch(() => undefined); } };
+  }
+  if (choice === "b") {
+    const next = sendBackRiskHold(task.workflow, answer);
+    return { next, row: "IMPLEMENT", items: [pressedRowItem(deps, task.taskId, next.revision, "IMPLEMENT", input.at, input.personId)] };
+  }
+  const next = stopOnRiskHold(task.workflow, answer);
+  return { next, row: undefined, items: [], after: async () => { const fresh = await readTask(deps, task.taskId); if (fresh !== undefined) await closeLoadedTask(deps, fresh, input.personId); } };
+}
+
 /** The move the open Ask's flow makes for these answers, its own refusals told under the codes the session route gives them (their words are fixed: field names only, never a value). */
-function moveOf(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, asked: OpenAsk, input: AnswerInput & { at: string; personId: string }): AnswerMove {
+function moveOf(deps: TaskFlowDeps, task: TaskRecord & { workflow: WorkflowSnapshot }, asked: OpenAsk, input: AnswerInput & { at: string }): AnswerMove {
   try {
-    return asked.family === "design" ? designMove(deps, task, asked, input) : understandMove(deps, task, input);
+    return asked.family === "design" ? designMove(deps, task, asked, input) : asked.family === "risk" ? riskMove(deps, task, asked, input) : understandMove(deps, task, input);
   } catch (error) {
     if (error instanceof IntentAnswerRefusal) throw agentXError(error.code, error.message);
     if (error instanceof WorkflowTransitionError) throw agentXError("CONFIG_INVALID", error.message);
@@ -132,12 +169,11 @@ async function auditRefusal(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRe
 }
 
 /** Whether an answer picks an option its question (one that was asked) does not have: a forged or stale option id. The flow's own move refuses it; this only names it for the audit. */
-function namesUnknownOption(workflow: WorkflowSnapshot, asked: OpenAsk, answers: TaskAnswersRequest["answers"]): boolean {
-  const assessment = workflow.intent?.assessment;
-  const questions: ReadonlyArray<{ id: string; options?: ReadonlyArray<{ id: string }> | undefined }> = asked.family === "design" ? asked.questions : assessment?.kind === "questions" ? assessment.questions : [];
+function namesUnknownOption(asked: OpenAsk, answers: TaskAnswersRequest["answers"]): boolean {
+  const questions = openAskQuestionsOf(asked);
   return answers.some((answer) => {
     const question = questions.find((candidate) => candidate.id === answer.questionId);
-    return question !== undefined && answer.optionId !== undefined && question.options?.some((option) => option.id === answer.optionId) !== true;
+    return question !== undefined && answer.optionId !== undefined && !question.options.some((option) => option.id === answer.optionId);
   });
 }
 
@@ -178,7 +214,7 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
     await auditRefusal(deps, caller, task, asked, "not_owner");
     throw agentXError("FORBIDDEN", ANSWER_NOT_YOURS);
   }
-  const facts = { taskOwner: true, projectAdmin: false };
+  const facts = { taskOwner: true, projectAdmin: false, coOwner: standing.as === "co_owner" };
   const request = parseTaskAnswers(body(), asked);
   const payloadHash = hashJson({ action: "answers", round: request.round, answers: request.answers });
   const workspace = await readWorkspace(deps, task.workspaceId);
@@ -200,10 +236,12 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
     await auditRefusal(deps, caller, task, asked, "stale_round");
     throw agentXError("INTENT_NOT_WAITING", INTENT_NOT_WAITING_MESSAGE);
   }
-  if (namesUnknownOption(workflow, asked, request.answers)) await auditRefusal(deps, caller, task, asked, "unknown_option");
+  if (namesUnknownOption(asked, request.answers)) await auditRefusal(deps, caller, task, asked, "unknown_option");
+  // Sending a risk back to coding starts a round of work for this person: the same access check as every other owner move that starts one, before anything is written.
+  if (sendsRiskBack(asked, request.answers)) await requireMayStartWork(deps, task);
   const at = iso(deps);
   const surface = answerSurfaceOf(caller);
-  const move = moveOf(deps, { ...task, workflow }, asked, { round: request.round, answers: request.answers, actorId: standing.actorId, name: caller.principal.displayName, surface, at, personId: caller.principal.personId });
+  const move = moveOf(deps, { ...task, workflow }, asked, { round: request.round, answers: request.answers, actorId: standing.actorId, name: caller.principal.displayName, surface, at, personId: caller.principal.personId, requestId: request.requestId, as: standing.as });
   const next = move.next;
   const fact = askAuditFact({ askId: askIdOf(asked), family: asked.family, answers: request.answers, by: developerIdOf(caller.principal), surface, at, facts });
   const applied = await commitWorkflow(deps, task, next, [
@@ -222,5 +260,6 @@ export async function answerTaskOnRequest(deps: TaskFlowDeps, caller: TaskCaller
     throw agentXError("CONFIG_INVALID", ANSWERS_TASK_CHANGED);
   }
   if (move.row !== undefined) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: move.row });
+  await move.after?.();
   return { task: await now(), repeated: false };
 }

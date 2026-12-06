@@ -3,7 +3,7 @@
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
 import { testStrengthSection } from "./test-strength-lines.js";
-import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, standingFindingsOf, findingIsReviewNote, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { atWordBoundary, inertLine, publicSummaryLine } from "./inert-text.js";
 import { reviewModelLines } from "./review-model-lines.js";
@@ -163,7 +163,7 @@ export function assessWorkflowRisk(workflow: WorkflowSnapshot, read: ChangedFile
     .reduce((count, review) => count + review.findings.filter((finding) => finding.origin === "INTRODUCED").length, 0);
   return assessRisk({
     changedFiles: files, changedFilesComplete: read?.complete === true, report: verificationReport(workflow, files, project),
-    acceptedFindings: (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest).map((finding) => ({ role: finding.role })),
+    acceptedFindings: (workflow.acceptedFindings ?? []).filter((finding) => finding.candidateDigest === digest && !findingIsReviewNote(finding)).map((finding) => ({ role: finding.role })),
     securityFindings, ...(reviewerRisk === undefined ? {} : { reviewerRisk }), candidateDigest: digest,
     // A change made as a fix (CI, a conflict or comments) is judged for hiding the failure it was asked to fix.
     ...(workflow.fixSource === undefined ? {} : { fix: true }),
@@ -280,7 +280,7 @@ export function browserEvidenceSection(lines: readonly string[] | undefined): st
 export function requiredReviewDidNotClear(workflow: WorkflowSnapshot): boolean {
   const digest = workflow.candidate?.digest;
   const current = (workflow.reviews ?? []).filter((entry) => digest !== undefined && entry.candidateDigest === digest);
-  return current.length === 0 || current.some((review) => !reviewCleared(review, workflow.acceptedFindings))
+  return current.length === 0 || current.some((review) => !reviewCleared(review, standingFindingsOf(workflow)))
     || workflowReviewRoles(workflow).some((role) => !current.some((review) => review.role === role));
 }
 

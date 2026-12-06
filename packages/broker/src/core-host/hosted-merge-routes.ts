@@ -39,7 +39,7 @@ import type { TaskRecord } from "../core/task-flow/records.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
-import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, proofHoldOf, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
+import { heldWordsOf, mergeStateOf, pressMergeAsPerson, proofHoldOf, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
 import { readMergeTracking, recoveryRowKey } from "../core/merge/store.js";
 import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
 import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
@@ -191,7 +191,7 @@ async function readinessView(input: HostedMergeInput, deps: MergeDependencies, r
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return { ready: false, message: M.changing };
   if (task.closedAt !== undefined || task.releasedAt !== undefined) return { ready: false, message: M.taskClosed };
-  if (await scopeHoldOf({ store: deps.store }, task)) return { ready: false, message: SCOPE_HELD };
+  if (await scopeHoldOf({ store: deps.store }, task)) return { ready: false, message: heldWordsOf(task.workflow) };
   const items = await readMergeTracking(deps.store, task.taskId, input.companyId);
   const state = await mergeStateOf(deps, task, items, input.principal.personId);
   if (state === undefined) return { ready: false, message: M.notTrackedYet };
@@ -307,7 +307,7 @@ async function updateGateOf(input: HostedMergeInput, deps: MergeDependencies, re
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return M.changing;
   if (task.closedAt !== undefined || task.releasedAt !== undefined) return M.taskClosed;
-  return (await scopeHoldOf({ store: deps.store }, task)) ? SCOPE_HELD : undefined;
+  return (await scopeHoldOf({ store: deps.store }, task)) ? heldWordsOf(task.workflow) : undefined;
 }
 
 /** Whether a person asked for an update of this task less than a minute ago (a second press, or two at once, is the same ask). */
