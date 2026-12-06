@@ -91,9 +91,49 @@ function markRemovedOnlyImports(file: ChangedFileEntry, removedOther: ReadonlySe
 }
 
 /** "Only imports were taken out" holds only when the patch that said so is the whole patch: the host's count of removed lines is the patch's own. */
-function withWholePatchFacts(entry: ChangedFileEntry, deletions: number | undefined): ChangedFileEntry {
-  const { removedOnlyImports, ...rest } = entry;
-  return removedOnlyImports === true && entry.removed === deletions ? { ...rest, removedOnlyImports } : rest;
+function withWholePatchFacts(entry: ChangedFileEntry, deletions: number | undefined, additions: number | undefined): ChangedFileEntry {
+  const { removedOnlyImports, commentsOnly, ...rest } = entry;
+  const whole = entry.removed === deletions && entry.added === additions;
+  return { ...rest, ...(removedOnlyImports === true && entry.removed === deletions ? { removedOnlyImports } : {}), ...(commentsOnly === true && whole ? { commentsOnly } : {}) };
+}
+
+/** How a file's language writes a comment on a line of its own, by extension: `//` and block comments, `#`, or `--`. A language not listed here is never read as comment-only (unknown is not "no behaviour"). */
+const SLASH_COMMENT_EXTENSIONS = new Set(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "java", "kt", "kts", "swift", "go", "rs", "c", "cc", "cpp", "cxx", "h", "hpp", "cs", "scala", "dart", "php", "groovy", "gradle"]);
+const HASH_COMMENT_EXTENSIONS = new Set(["py", "rb", "sh", "bash", "zsh", "yml", "yaml", "toml", "r", "pl", "ex", "exs", "php", "tf", "cfg", "ini"]);
+const DASH_COMMENT_EXTENSIONS = new Set(["sql", "lua", "hs"]);
+const SLASH_COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*\/|\*(?:\s|$))/u;
+const HASH_COMMENT_LINE = /^\s*#(?!!)/u;
+const DASH_COMMENT_LINE = /^\s*--/u;
+
+/** Whether the added or removed line `text` (without its `+` or `-`) is blank or a whole-line comment in the language of `path`; undefined when the language's comments are not known. */
+function commentOrBlank(path: string, text: string): boolean | undefined {
+  const extension = path.toLowerCase().split(".").at(-1) ?? "";
+  if (SLASH_COMMENT_EXTENSIONS.has(extension) || HASH_COMMENT_EXTENSIONS.has(extension) || DASH_COMMENT_EXTENSIONS.has(extension)) {
+    if (text.trim() === "") return true;
+    return (SLASH_COMMENT_EXTENSIONS.has(extension) && SLASH_COMMENT_LINE.test(text)) || (HASH_COMMENT_EXTENSIONS.has(extension) && HASH_COMMENT_LINE.test(text)) || (DASH_COMMENT_EXTENSIONS.has(extension) && DASH_COMMENT_LINE.test(text));
+  }
+  return undefined;
+}
+
+interface CodeLines { added: string[]; removed: string[]; known: boolean }
+
+/** Notes one added or removed hunk line that is code (not blank, not a comment), with its whitespace taken out, so a change that only moves whitespace nets to nothing. */
+function noteCodeLine(all: Map<ChangedFileEntry, CodeLines>, file: ChangedFileEntry, line: string): void {
+  const here = all.get(file) ?? { added: [], removed: [], known: true };
+  all.set(file, here);
+  const text = line.slice(1);
+  const comment = commentOrBlank(file.path, text);
+  if (comment === undefined) { here.known = false; return; }
+  if (!comment) (line.startsWith("+") ? here.added : here.removed).push(text.replace(/\s+/gu, ""));
+}
+
+/** Marks a file whose whole patch only adds, removes or moves comments and whitespace: what it changes is not behaviour. */
+function markCommentsOnly(file: ChangedFileEntry, lines: CodeLines | undefined): void {
+  if (lines === undefined || !lines.known || file.added === undefined || file.removed === undefined) return;
+  if (lines.added.length !== lines.removed.length) return;
+  const left = [...lines.added].sort();
+  const right = [...lines.removed].sort();
+  if (left.every((entry, index) => entry === right[index])) file.commentsOnly = true;
 }
 
 /** A line of package.json that sets a `test` script (`test`, `test:unit`, ...), added or removed. */
@@ -187,6 +227,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   const created = new Set<ChangedFileEntry>();
   const definitions = new Map<ChangedFileEntry, TestDefinitions>();
   const removedOther = new Set<ChangedFileEntry>();
+  const codeLines = new Map<ChangedFileEntry, CodeLines>();
   for (const line of text.split("\n")) {
     const heading = /^## (\S+)$/u.exec(line);
     if (heading !== null) {
@@ -227,10 +268,12 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       if (SKIP_MARKER.test(line)) skipped.add(current);
       if (COVERAGE_PRAGMA.test(line) || excludesTests(line, current.path)) excluded.add(current);
       noteTestDefinition(definitions, current, line);
+      noteCodeLine(codeLines, current, line);
     } else if (line.startsWith("-")) {
       current.removed = (current.removed ?? 0) + 1;
       noteRemovedLine(removedOther, current, line);
       noteTestDefinition(definitions, current, line);
+      noteCodeLine(codeLines, current, line);
     }
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
     if (CI_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) ciScript.add(current);
@@ -238,6 +281,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   }
   // What a change does to the tests it touches (Plan 6 Task 16): a test file deleted, moved out of the test paths, or losing more lines than it gains; a line added that skips or focuses a test; the test command changed.
   for (const file of tracked) {
+    markCommentsOnly(file, codeLines.get(file));
     if (testCommand.has(file)) file.testCommandChanged = true;
     if (ciScript.has(file)) file.ciScriptChanged = true;
     if (excluded.has(file)) file.testsExcluded = true;
@@ -290,7 +334,7 @@ export function changedFilesFromHostFiles(repositoryId: string, files: readonly 
       const source = counts.get(`${entry.renamedFrom ?? ""}\u0000${entry.path}`);
       if (source === undefined) return entry;
       const commands = source.patch !== undefined && isCommandDocument(source.path) ? documentedCommandsOfPatch(source.patch) : [];
-      return { ...withWholePatchFacts(entry, source.deletions), added: source.additions, removed: source.deletions, ...(commands.length === 0 ? {} : { documentedCommands: commands }) };
+      return { ...withWholePatchFacts(entry, source.deletions, source.additions), added: source.additions, removed: source.deletions, ...(commands.length === 0 ? {} : { documentedCommands: commands }) };
     }),
     complete: listComplete && usable.length === files.length && parsed.complete,
   };

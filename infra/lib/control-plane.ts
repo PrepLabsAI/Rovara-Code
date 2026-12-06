@@ -362,6 +362,9 @@ export class ControlPlaneStack extends Stack {
         ARTIFACT_BUCKET_NAME: artifacts.bucketName,
       },
       Duration.seconds(CORE_DISPATCHER_TIMEOUT_SECONDS),
+      // SCAN: a task with no saved setup scans its repository in the dispatcher (the detected install: core/environment/detected-install.ts), through the same guarded worker thread the broker uses, whose entry ships beside the handler. Without
+      // it every scan the dispatcher could not take from the memo ended "unavailable" (no guard, so no unguarded run), and the beta tasks of 2026-12-06 installed from an old read or not at all. The Lambda's own memory (512 MB) holds the thread's 160 MB heap beside the handler.
+      [], 512, [["packages/environment/src/scan/thread.ts", "scan-thread.js"]],
     );
     dispatchQueue.grantConsumeMessages(dispatcher);
     state.grantReadWriteData(dispatcher);

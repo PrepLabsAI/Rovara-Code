@@ -9,7 +9,7 @@ import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
 import { couldNotRunReason } from "../../packages/broker/src/core/build-step/couldnt-run.js";
-import { stepsOfInstallLines } from "../../packages/broker/src/core/environment/detected-install.js";
+import { ENABLE_PACKAGE_MANAGER_LINE, stepsOfInstallLines } from "../../packages/broker/src/core/environment/detected-install.js";
 import { setupOutcomeNotice } from "../../packages/broker/src/core/prepare/outcome.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
@@ -46,7 +46,7 @@ describe("B6: a pnpm monorepo with no saved setup", () => {
     const job = h.machines.delivered(workspace.machine!.machineId).find((entry) => entry.operationId === operation.id) as { payload?: { setupMode?: string; project?: { setup?: Array<{ executable: string; args: string[]; cwd: string }> } } } | undefined;
     expect(job?.payload?.setupMode).toBe("best_effort");
     const lines = (job?.payload?.project?.setup ?? []).map((step) => formatCommandLine(step as never));
-    expect(lines).toEqual(["corepack enable || true", "pnpm install --frozen-lockfile"]);
+    expect(lines).toEqual([ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"]);
     expect((job?.payload?.project?.setup ?? []).every((step) => step.cwd === "repo/demo")).toBe(true);
   });
 
@@ -75,7 +75,7 @@ describe("B6: a pnpm monorepo with no saved setup", () => {
 
   it("only a pnpm or yarn line gets the package manager enabled first", () => {
     expect(stepsOfInstallLines(["npm ci"], "repo/demo")).toHaveLength(1);
-    expect(stepsOfInstallLines(["cd web && yarn install --frozen-lockfile"], "repo/demo").map((step) => step.args.at(-1))).toEqual(["corepack enable || true", "cd web && yarn install --frozen-lockfile"]);
+    expect(stepsOfInstallLines(["cd web && yarn install --frozen-lockfile"], "repo/demo").map((step) => step.args.at(-1))).toEqual([ENABLE_PACKAGE_MANAGER_LINE, "cd web && yarn install --frozen-lockfile"]);
     expect(stepsOfInstallLines([], "repo/demo")).toEqual([]);
   });
 });

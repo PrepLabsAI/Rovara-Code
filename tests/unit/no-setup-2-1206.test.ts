@@ -18,7 +18,7 @@ import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.j
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { excusableProposedIds, isTestSuiteRun, verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
-import { DETECTED_INSTALL_WORDS, guardedInstallLine, installFilesDigest, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
+import { DETECTED_INSTALL_WORDS, ENABLE_PACKAGE_MANAGER_LINE, guardedInstallLine, installFilesDigest, withDetectedInstall } from "../../packages/broker/src/core/environment/detected-install.js";
 import { detectedInstallLine, type EnvironmentUse } from "../../packages/broker/src/core/environment/derive.js";
 import { lastGoodScanOf, scanRepositoryOf, type ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { prepareLinesOf } from "../../packages/broker/src/core/prepare/outcome.js";
@@ -40,7 +40,7 @@ import { TEST_COMPANY } from "../support/test-owner.js";
 
 const HOST_URL = "https://examplehost.test/acme/app";
 const PNPM_MONOREPO: Record<string, string> = { "README.md": "readme", "package.json": "{\"private\":true}", "pnpm-lock.yaml": "lock", "pnpm-workspace.yaml": "packages:\n  - packages/*\n", "packages/a/package.json": "{\"name\":\"a\"}" };
-const PNPM_LINES = ["corepack enable || true", "pnpm install --frozen-lockfile"];
+const PNPM_LINES = [ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"];
 
 /** The same host, but it cannot name the base commit (the beta case: the code host's quota was spent at that second). */
 const hostWithout = (host: FakeCodeHost, what: "baseBranchHead", times = Infinity): FakeCodeHost => {
@@ -91,7 +91,7 @@ describe("1. detected install is reliable when the code host cannot answer (L2: 
     const task = (await readTask(w.h.deps, second.task.taskId))!;
     expect(task.detectedInstall).toEqual([expect.objectContaining({ repo: "demo", installed: PNPM_LINES })]);
     const lines = prepareLinesOf(task);
-    expect(lines.join("\n")).toContain("detected its install from the repository's files and ran: corepack enable || true; pnpm install --frozen-lockfile");
+    expect(lines.join("\n")).toContain(`detected its install from the repository's files and ran: ${ENABLE_PACKAGE_MANAGER_LINE}; pnpm install --frozen-lockfile`);
     expect(lines.join("\n")).toContain("last good read");
     expect(lines.join("\n")).toContain("it runs only if the checkout's lockfiles and manifests are the same as at that read");
     expect(lines.join("\n")).not.toContain("nothing was installed there before this work started");

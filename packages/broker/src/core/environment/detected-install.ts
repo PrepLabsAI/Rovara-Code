@@ -16,8 +16,13 @@ import { ENVIRONMENT_STEP_SECONDS, environmentRepositoriesOf } from "./store.js"
 import type { DetectedInstallRow, EnvironmentUse } from "./derive.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 
-/** The line that makes `pnpm` and `yarn` available where Node ships corepack. Its failure is ignored: the install line after it then fails in its own words and is recorded. */
-export const ENABLE_PACKAGE_MANAGER_LINE = "corepack enable || true";
+/**
+ * The line that makes `pnpm` and `yarn` available where Node ships corepack. The task sandbox runs as the image's non-root `node` user, which cannot write the folder `corepack enable` links into by default (/usr/local/bin): the plain
+ * `corepack enable || true` failed there without a word, and the install line after it died with exit 127 (`pnpm: command not found`), so nothing was installed and the check `pnpm test` could not run either (beta 2026-12-06).
+ * So the links go into `bin` of the sandbox's Python user base (PYTHONUSERBASE, under the workspace, kept between the setup, the agent and the checks, and on PATH after the image's own folders: a tool the image has is never replaced), which
+ * must exist first (`corepack enable --install-directory` refuses a folder that is not there). Outside a sandbox, with no PYTHONUSERBASE, it is the user's own `~/.local/bin`. Its failure is still ignored: the install line after it then fails in its own words.
+ */
+export const ENABLE_PACKAGE_MANAGER_LINE = 'mkdir -p "${PYTHONUSERBASE:-$HOME/.local}/bin" && corepack enable pnpm yarn --install-directory "${PYTHONUSERBASE:-$HOME/.local}/bin" || true';
 const COMMIT = /^[a-f0-9]{40,64}$/u;
 const NEEDS_COREPACK = /(?:^|[\s;&|])(?:pnpm|yarn)(?=\s|$)/u;
 
@@ -54,7 +59,8 @@ export function installFilesDigest(files: readonly InstallFileVersion[]): string
  */
 export function guardedInstallLine(line: string, digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("the digest is not a sha256");
-  const listed = `git ls-files -s | awk '{ split($0, part, "\\t"); name = part[2]; sub(/.*\\//, "", name); if (name ~ /${DECIDING_NAME_PATTERN}/) print $2 " " part[2] }' | LC_ALL=C sort | sha256sum | cut -c1-64`;
+  // sha256sum is GNU's (the image has it); a host without it (macOS) has `shasum -a 256`, which prints the same digest.
+  const listed = `git ls-files -s | awk '{ split($0, part, "\\t"); name = part[2]; sub(/.*\\//, "", name); if (name ~ /${DECIDING_NAME_PATTERN}/) print $2 " " part[2] }' | LC_ALL=C sort | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64`;
   return `[ "$(${listed})" = "${digest}" ] || { echo "${GUARD_SKIPPED_WORDS}" >&2; exit 1; }; ${line}`;
 }
 

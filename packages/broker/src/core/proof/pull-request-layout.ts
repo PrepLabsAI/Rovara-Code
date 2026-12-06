@@ -18,6 +18,7 @@ import { inertLine } from "./inert-text.js";
 import { setupDrawerSummary, setupFailureBlock, setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
+import { allAlreadyFailing } from "./proof-table.js";
 import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
@@ -149,9 +150,10 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
   // The plan's units: its requirements. A criterion under one is listed in the table but counted inside it (a requirement is no better than its weakest criterion), so the count is the plan's "4 requirements", not 8 rows.
   return parts.table.rows.filter((row) => parts.criteria?.has(row.claimId) !== true).map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
-    // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested".
-    const couldNotRun = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
-    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }), ...(couldNotRun ? { checkCouldNotRun: true as const } : {}) };
+    // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
+    const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
+    const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);
+    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}) };
   });
 }
 
@@ -195,8 +197,10 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const risk = input.risk;
   // What was not tested beyond the requirement rows (design 2.1 rule 2: "not tested" is above the fold): a planned scenario or check the table lists, and a mocked service that no dependency row explains.
   const dependenciesKnown = (pack?.environment.dependencies?.length ?? 0) > 0;
+  // A check with a recorded result that gave no verdict (it could not run, or was already failing) is already a row of the checks above ("Couldn't run", "Already failing"): it is said once there, never again as "not tested".
+  const recordedCheckIds = new Set(proofCheckResults(workflow).map((result) => result.checkId));
   const otherNotTested: Array<{ kind: "scenario" | "check" | "mocked_service"; text: string }> = [
-    ...(parts?.table.notTested ?? []).flatMap((item) => (item.kind === "claim" ? [] : [{ kind: item.kind, text: `${item.text} (${item.reason})` }])),
+    ...(parts?.table.notTested ?? []).flatMap((item) => (item.kind === "claim" || (item.kind === "check" && recordedCheckIds.has(item.id)) ? [] : [{ kind: item.kind, text: `${item.text} (${item.reason})` }])),
     ...(pack === undefined || dependenciesKnown ? [] : pack.notTested.filter((item) => item.kind === "mocked_service").map((item) => ({ kind: "mocked_service" as const, text: `${item.text === "" ? item.id : item.text} (${item.reason})` }))),
   ];
   const verdictInput: PrVerdictInput = {
@@ -216,7 +220,8 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
         ...(read.files.every((file) => file.added !== undefined && file.removed !== undefined) ? {} : { uncounted: read.files.filter((file) => file.added === undefined || file.removed === undefined).length }),
         added: read.files.reduce((total, file) => total + (file.added ?? 0), 0), removed: read.files.reduce((total, file) => total + (file.removed ?? 0), 0),
         complete: read.complete, ...(tests === undefined ? {} : { testsAdded: tests.length }),
-        codeChanged: read.files.some((file) => !isTestPath(file.path) && !DOCUMENT_FILE.test(file.path)),
+        // A comment or whitespace change is not code (its patch was read whole): it needs no new test.
+        codeChanged: read.files.some((file) => !isTestPath(file.path) && !DOCUMENT_FILE.test(file.path) && file.commentsOnly !== true),
       },
     }),
     risk: { level: risk?.level ?? "high", reasons: risk?.reasons ?? ["Rovara couldn't assess this change."], judged: read !== undefined && risk !== undefined },

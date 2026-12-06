@@ -293,7 +293,8 @@ interface LambdaSpec {
 export const CONTROL_PLANE_LAMBDAS = {
   // SCAN: the broker runs the repository scan in a worker thread, whose entry ships beside the handler as its own bundle (infra `packagedFunction` builtFiles; the same file the load check starts a thread from).
   broker: { logicalId: "BrokerE1355FD6", entry: "packages/broker/src/aws/broker-handler.ts", loadsLater: ["packages/broker/src/aws/broker.ts"], builtFiles: [{ entry: "packages/environment/src/scan/thread.ts", name: "scan-thread.js" }] },
-  dispatcher: { logicalId: "DispatcherD4A12972", entry: "packages/broker/src/aws/dispatcher.ts" },
+  // SCAN: the dispatcher scans a task's repository too (a task with no saved setup detects its install), so the scan thread's bundle ships beside its handler as well.
+  dispatcher: { logicalId: "DispatcherD4A12972", entry: "packages/broker/src/aws/dispatcher.ts", builtFiles: [{ entry: "packages/environment/src/scan/thread.ts", name: "scan-thread.js" }] },
   "outbox-publisher": { logicalId: "OutboxPublisherD572F72E", entry: "packages/broker/src/aws/outbox-publisher.ts" },
   "slack-ingress": { logicalId: "SlackIngress5C88FFA0", entry: "packages/broker/src/aws/slack-ingress.ts" },
   "developer-sign-in": { logicalId: "DeveloperSignInFunction10B62B05", entry: "packages/broker/src/aws/developer-identity.ts" },
