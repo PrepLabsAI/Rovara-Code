@@ -90,6 +90,7 @@ function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): 
   const mustFix = Number(/\b(\d+) must be fixed/u.exec(detail)?.[1] ?? "0");
   if (mustFix > 0) return stuck(GROWTH_WORDS.foundProblems(level));
   if (kinds.length === 0) return reviewing;
+  if (kinds.includes("task_call_limit")) return stuck(GROWTH_WORDS.taskCallLimit(level), GROWTH_WORDS.nextTaskCallLimit);
   if (kinds.includes("call_limit")) return stuck(GROWTH_WORDS.callLimit(level));
   if (kinds.includes("unsupported")) return stuck(GROWTH_WORDS.unsupported(level), GROWTH_WORDS.nextUnsupported);
   if (kinds.includes("no_reviewer")) return stuck(GROWTH_WORDS.noReviewer(level), GROWTH_WORDS.nextNoReviewer);

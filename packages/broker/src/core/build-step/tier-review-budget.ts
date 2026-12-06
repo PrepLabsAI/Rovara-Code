@@ -6,7 +6,8 @@
 // WHAT THIS DOES    Each call is counted in a row of its own, BEFORE it is made and whether or not the pass can write its result: one counter for the head being reviewed, one for the whole task, both bumped in ONE atomic
 //                   write that refuses once either is at its cap. The count only goes up (a cap is a count of calls asked for, so a repeat cannot lower it), the row is written by nothing else, and a row that cannot be
 //                   read or written refuses the call (fail closed). The cap is of CALLS, so it holds however the loop came about; the task's spending room is still asked first, by the meter.
-import { change, when, type OrgId } from "@agentx/contracts";
+import { change, companyScoped, when, type OrgId } from "@agentx/contracts";
+import { stageAudit } from "../task-flow/admission.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { GrownReviewResult } from "./tier-review-calls.js";
 
@@ -21,8 +22,11 @@ export const REVIEWER_CALLS_PER_TASK_MAX = 50;
 /** `ok`: the call may be made and is counted. `head` / `task`: that cap is reached. `unreadable`: the count could not be read or written, so nothing is asked of the reviewer. */
 export type ReviewerCallReservation = "ok" | "head" | "task" | "unreadable";
 
-/** The partition of one task's reviewer-call counters (the company is in the key, and each row names its company and task). */
-export const reviewerCallsPk = (companyId: OrgId  , taskId: string): string => `TIER_REVIEW_CALLS#${companyId}#${taskId}`;
+/**
+ * The partition of one task's reviewer-call counters and kept results: `ORG#<company>#TIER_REVIEW_CALLS#<task>` (companyScoped), so the company purge, which removes every `ORG#<company>#...` partition, removes every row of it
+ * (counters and RESULT rows alike) with no purge change; each row also names its company and task. The rows hold ids, counts and which review said what, never a person or the words of a finding, so a person erase has nothing here.
+ */
+export const reviewerCallsPk = (companyId: OrgId, taskId: string): string => companyScoped(String(companyId), `TIER_REVIEW_CALLS#${taskId}`);
 const TASK_SK = "TASK";
 const headSk = (head: string): string => `HEAD#${head}`;
 
@@ -30,7 +34,7 @@ const headSk = (head: string): string => `HEAD#${head}`;
 const ROW = { entityType: "TIER_REVIEW_CALLS" } as const;
 
 const room = (max: number) => when.or(when.notExists("count"), when.lt("count", max));
-const bump = (companyId: OrgId  , taskId: string, at: string) => [change.add("count", 1), change.setIfAbsent("entityType", ROW.entityType), change.setIfAbsent("companyId", String(companyId)), change.setIfAbsent("taskId", taskId), change.set("lastAt", at)];
+const bump = (companyId: OrgId, taskId: string, at: string) => [change.add("count", 1), change.setIfAbsent("entityType", ROW.entityType), change.setIfAbsent("companyId", String(companyId)), change.setIfAbsent("taskId", taskId), change.set("lastAt", at)];
 
 /**
  * Counts one reviewer call for `head` of the task, atomically: the head's counter and the task's counter go up together, or neither does (and the answer says which cap was reached). Never throws.
@@ -60,6 +64,8 @@ export async function reserveReviewerCall(deps: Pick<TaskFlowDeps, "store" | "co
 // before the task's record is written: when that write does not land, the next pass reads the kept answer and writes it, instead of asking the reviewer again. The row is for one head and level, written once (never
 // overwritten: the first answer paid for is the answer), and only a completed review is kept (a review that did not run gave no answer, and is asked again as it always was).
 const resultSk = (head: string, level: string): string => `RESULT#${head}#${level}`;
+/** The level word the small change's one code review of a version no review step saw is kept under (its own row beside the grown levels'). */
+export const UNREVIEWED_SMALL_LEVEL = "small_unreviewed";
 
 /** The answer the reviews of this head and level already gave, or undefined (none kept, or the row cannot be read: the reviews are then asked, still under the count). Never throws. */
 export async function keptReviewResult(deps: Pick<TaskFlowDeps, "store" | "companyId">, input: { taskId: string; head: string; level: string }): Promise<GrownReviewResult | undefined> {
@@ -97,4 +103,53 @@ export async function grownReviewsOnce(deps: Pick<TaskFlowDeps, "store" | "compa
   const result = await run();
   await keepReviewResult(deps, { ...input, result });
   return result;
+}
+
+// ---- a person lets the task ask again: the task's count is reset once per press, and the reset is audited
+//
+// The task's own cap (`REVIEWER_CALLS_PER_TASK_MAX`) is never lifted by Rovara itself. When it is reached the reviews end in a question to a person (`GROWTH_WORDS.taskCallLimit`: Retry the reviews, send the change back, or close
+// the task); a person's Retry or send back is the answer, and it starts the task's count again from zero, ONCE for that press: the write is conditioned on the count it read being at the cap and on the number of resets it read,
+// so two presses (or a press and a pass) never reset twice for one, and every reset is a `task.reviewer_calls_reset` audit record in the same transaction. The per-head counts are not reset (a head that used its own calls is
+// reviewed again only as a new version).
+
+/** Whether the task's own count is at its cap (an unreadable row reads as not: nothing is reset on a guess). */
+export async function reviewerCallsAtTaskCap(deps: Pick<TaskFlowDeps, "store" | "companyId">, taskId: string): Promise<boolean> {
+  try {
+    const row = await deps.store.get({ pk: reviewerCallsPk(deps.companyId, taskId), sk: TASK_SK });
+    const count = row?.["count"];
+    return typeof count === "number" && count >= REVIEWER_CALLS_PER_TASK_MAX;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A person's move on the task (Retry, send back, any round they start) resets the task's reviewer-call count once, when it is at its cap, with the audit record in the same write. `by` is the person. Never throws: a reset that
+ * cannot be written leaves the cap where it is (the reviews then stop again at once, and say so).
+ */
+export async function resetReviewerCallsByPerson(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "audit">, taskId: string, by: string | undefined): Promise<boolean> {
+  try {
+    const key = { pk: reviewerCallsPk(deps.companyId, taskId), sk: TASK_SK };
+    const row = await deps.store.get(key);
+    const count = row?.["count"];
+    if (typeof count !== "number" || count < REVIEWER_CALLS_PER_TASK_MAX) return false;
+    const resets = typeof row?.["resets"] === "number" ? row["resets"] : 0;
+    const at = (deps.now?.() ?? new Date()).toISOString();
+    const written = await deps.store.transact([
+      {
+        kind: "update", key, ops: [change.set("count", 0), change.set("resets", resets + 1), change.set("lastResetAt", at)],
+        condition: when.and(when.gte("count", REVIEWER_CALLS_PER_TASK_MAX), resets === 0 ? when.notExists("resets") : when.eq("resets", resets)),
+      },
+      ...stageAudit(deps as TaskFlowDeps, { eventId: `task.reviewer_calls_reset:${taskId}:${String(resets + 1)}`, actor: { type: "person", id: by ?? "owner" }, action: "task.reviewer_calls_reset", subject: { type: "task", id: taskId }, details: { calls: count, reset: resets + 1 } }),
+    ]);
+    return written.applied;
+  } catch {
+    return false;
+  }
+}
+
+/** The reviews' Retry (`scope-question.ts` `retryScopeChecks`), whose caller may hand no audit sink or company: with no sink nothing is reset (an unaudited reset never happens); the company is the task's when none is given. */
+export async function resetReviewerCallsOnRetry(deps: Pick<TaskFlowDeps, "store" | "now"> & Partial<Pick<TaskFlowDeps, "companyId" | "audit">>, taskCompanyId: string, taskId: string, by: string | undefined): Promise<boolean> {
+  if (deps.audit === undefined) return false;
+  return resetReviewerCallsByPerson({ store: deps.store, audit: deps.audit, companyId: deps.companyId ?? taskCompanyId, ...(deps.now === undefined ? {} : { now: deps.now }) }, taskId, by);
 }

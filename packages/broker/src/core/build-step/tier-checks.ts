@@ -36,7 +36,7 @@ import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
 import { checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
-import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, grownReviewsOnce, reserveReviewerCall } from "./tier-review-budget.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
 
 export type TierChecksOutcome = "not_owed" | "checked" | "unavailable";
@@ -269,7 +269,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       if (reserved === "ok") return true;
       if (reserved === "unreadable") return "unavailable";
       log(deps, { event: "tier_review.call_limit", taskId: task.taskId, purpose, limit: reserved, max: reserved === "head" ? REVIEWER_CALLS_PER_HEAD_MAX : REVIEWER_CALLS_PER_TASK_MAX, head });
-      return "call_limit";
+      return reserved === "task" ? "task_call_limit" : "call_limit";
     };
     // The floor: a small change is put to the one strongest-available reviewer once per head and patch. Without a reviewer wired, nothing is asked and the gate keeps refusing.
     let floor: ReviewerFloorResult | undefined;
@@ -281,7 +281,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     const reviewedHead = open.every((entry) => entry.candidateDigest === workflow.candidate?.digest && targets.some((target) => target.repositoryId === entry.repositoryId && target.headSha === entry.headSha));
     let unreviewed: GrownReviewResult | undefined;
     if (lighter && !reviewedHead && draft?.tier?.level === "small" && call !== undefined && !ownQuickChecks(draft).some((check) => check.detail?.includes(reviewAttempt("small", head)) === true)) {
-      unreviewed = await runCodeReview({ call, model: checking, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt) });
+      // Kept and reused like the grown reviews (its own level word): a pass whose write does not land reads the review it paid for instead of asking again.
+      unreviewed = await grownReviewsOnce(deps, { taskId: task.taskId, head, level: UNREVIEWED_SMALL_LEVEL }, () => runCodeReview({ call, model: checking, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt) }));
     }
     // The quick checks of this head, by kind.
     const tierNow = draft?.tier;
@@ -481,6 +482,7 @@ const stopWords: Readonly<Record<CapLimit, string>> = {
 /** What the grown reviews found, in one sentence for the person. */
 function growthOutcome(level: TierLevel, result: GrownReviewResult): string {
   if (result.completed) return result.mustFix === 0 ? `The ${level} reviews ran on the current version and found nothing that must be fixed.` : `The ${level} reviews found ${String(result.mustFix)} things that must be fixed before it can merge.`;
+  if (result.failure === "task_call_limit") return `Rovara has already asked the reviewer as many times as it will for this task by itself, so the ${level} reviews were not run. Retry the reviews to let it ask again, send the change back to coding, or close the task.`;
   if (result.failure === "call_limit") return `Rovara has already asked the reviewer as many times as it will for this version, so the ${level} reviews were not run again. It can't be merged until a new version is reviewed.`;
   return result.failure === "cap" ? `${stopWords[result.capLimit ?? "task"]} stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
 }

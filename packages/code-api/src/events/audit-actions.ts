@@ -244,6 +244,7 @@ export const CODE_AUDIT_ACTIONS = [
   "task.queue_cancelled",
   "task.queue_stopped",
   "task.queued",
+  "task.reviewer_calls_reset",
   "task.second_review_acknowledged",
   "task.sent_back",
   "task.shared",

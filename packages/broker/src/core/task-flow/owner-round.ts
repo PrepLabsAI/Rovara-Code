@@ -8,6 +8,7 @@
 //     start (`machine.start`) and the model proxy hold the money of the round itself.
 //   - access: the person the task runs for must still be allowed to have it run (`TaskAccess.checkStep`), and an archived project takes no new work.
 import { liftFrozenLimitOnContinue } from "./task-limit-lift.js";
+import { roleMay } from "../../developer/role-may.js";
 import {
   WORKFLOW_BLOCK_REASONS,
   agentXError,
@@ -126,8 +127,10 @@ export async function requireMayStartWork(deps: TaskFlowDeps, task: TaskRecord):
 export async function admitRound(deps: TaskFlowDeps, options: TaskActionsOptions, input: { task: TaskRecord; caller: TaskCaller; requestId: string }): Promise<void> {
   const { task, caller } = input;
   await requireMayStartWork(deps, task);
-  // A task a spending limit stopped is let go on up to its maximum as it is now (the person raised Spending limits, then chose to go on): the frozen figure no longer wins over it (`task-limit-lift.ts`).
-  await liftFrozenLimitOnContinue(deps, task, caller.principal.personId);
+  // A task a spending limit stopped goes on by one step under its maximum as it is now (the person raised Spending limits, then chose to go on): the frozen figure no longer wins over it (`task-limit-lift.ts`). Past twice the
+  // task's first limit only a company owner or admin may (the caller's live company role, where the route read one).
+  const companyRole = (caller as TaskCaller & { companyRole?: unknown }).companyRole;
+  await liftFrozenLimitOnContinue(deps, task, caller.principal.personId, { companyAdmin: roleMay(companyRole, "company.records.set") });
   await requireRoomUnderCap(options, task);
   const admitted = await admit(deps, {
     // Each ask has a key of its own: an adapter answers one key one way for good, so a refusal under the request id would refuse every retry of it. A repeat of a move that was accepted never gets here (it is answered first).
