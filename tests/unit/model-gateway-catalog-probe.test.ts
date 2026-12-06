@@ -85,7 +85,7 @@ describe("runProbes", () => {
     expect(probeDue(model("gone-seed", { origin: "seed", goneAt: T }))).toBe(true);
     const sent: string[] = [];
     const out = await runProbes(models, { source: "anthropic", send: async (r) => { sent.push((JSON.parse(r.body.toString()) as { model: string }).model); return ok(passing); }, spend: spend(), now: () => T, dailyCapMicros: 1_000_000 });
-    expect(sent).toEqual(["a", "seed", "newer"]);
+    expect(sent).toEqual(["seed", "a", "newer"]);
     expect(out).toMatchObject({ ran: 3, passed: 3, failed: 0 });
     expect(out.models.find((m) => m.name === "a")?.probe).toMatchObject({ passed: true, version: "a", by: "auto", costMicros: probeCostMicros({ inputTokens: 90, outputTokens: 30 }, price) });
   });
@@ -136,5 +136,13 @@ describe("runProbes", () => {
     const many = Array.from({ length: PROBE_MAX_PER_RUN + 5 }, (_, i) => model(`m${String(i)}`));
     const out = await runProbes(many, { source: "anthropic", send: async () => ok(passing), spend: spend(), now: () => T, dailyCapMicros: 100_000_000 });
     expect(out).toMatchObject({ ran: PROBE_MAX_PER_RUN, skipped: 5 });
+  });
+  it("seeds are probed before any discovered model, so a full run never leaves a held-back seed waiting behind new names", async () => {
+    const found = Array.from({ length: PROBE_MAX_PER_RUN }, (_, i) => model(`m${String(i)}`));
+    const seed = model("seed-a", { origin: "seed" });
+    const out = await runProbes([...found, seed], { source: "anthropic", send: async () => ok(passing), spend: spend(), now: () => T, dailyCapMicros: 100_000_000 });
+    expect(out).toMatchObject({ ran: PROBE_MAX_PER_RUN, skipped: 1 });
+    expect(out.models.find((m) => m.name === "seed-a")?.probe?.passed).toBe(true);
+    expect(out.models.find((m) => m.name === `m${String(PROBE_MAX_PER_RUN - 1)}`)?.probe).toBeUndefined();
   });
 });

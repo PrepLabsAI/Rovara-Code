@@ -177,7 +177,9 @@ async function probeOne(model: CatalogModel, options: ProbeOptions): Promise<{ p
 export async function runProbes(models: readonly CatalogModel[], options: ProbeOptions): Promise<ProbeOutcome> {
   const out = new Map(models.map((m) => [m.name, m]));
   const outcome = { ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 };
-  for (const model of models) {
+  // Seeds first: a seed is offered today and is held back until its probe passes, so a run's limited probes go to the names people already use before any newly discovered model.
+  const order = [...models.filter((m) => m.origin === "seed"), ...models.filter((m) => m.origin !== "seed")];
+  for (const model of order) {
     if (!probeDue(model, options.forced)) continue;
     if (outcome.ran >= (options.maxProbes ?? PROBE_MAX_PER_RUN)) { outcome.skipped++; continue; }
     const result = await probeOne(model, options);
