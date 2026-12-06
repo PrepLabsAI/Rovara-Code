@@ -42,6 +42,7 @@ import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
 import { cutCallMicros, errorHeadReleasesHold, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
+import type { CatalogSource, ProbeReason } from "./gateway-model-catalog.js";
 import type { EstimatedSettlement } from "./meter.js";
 import type { TokenUsage } from "./usage.js";
 import { UsageCollector } from "./usage.js";
@@ -74,7 +75,7 @@ const PAYER = /^[a-z0-9_]{1,32}$/u;
 export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
-  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden">>;
+  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed">>;
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
   rovaraAiSetting?: { enabled(): Promise<boolean> };
   /** OpenRouter's live model list (openrouter-policy.ts): what an OpenRouter-key call is priced, held and admitted from. Absent: no OpenRouter model is served. */
@@ -283,6 +284,19 @@ const AGENT_UNAVAILABLE: RouteRefusal = Object.freeze({ ok: false as const, stat
 /** DEC 254zzz84(4): with a saved fallback, a source that does not serve the call's model is passed over; when none in the order serves it and the first refused only for that, this. Fixed words. */
 /** A Rovara AI model with no exact price right now (its price row is gone, an estimate or under review). Money is never guessed, so nothing is held or sent; the company's saved choice is kept. */
 export const ROVARA_AI_MODEL_UNPRICED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "This model has no confirmed price right now, so Rovara's AI will not run it (a price is never guessed). Your saved choice is kept: choose another model, or try again when its price is back." });
+/** The probe's fixed reason word in plain words, for the refusal below (never provider text). */
+const CHECK_FAILED_WORDS: Readonly<Record<ProbeReason | "unknown", string>> = Object.freeze({
+  no_tool_call: "it did not call the tool it was asked to call", wrong_tool: "it called the wrong tool", refused: "the provider refused the call", provider_error: "the provider answered with an error",
+  unreadable: "its answer could not be read", over_cost_cap: "one call costs more than the check allows", stopped_early: "it stopped before finishing its answer", unknown: "no reason was recorded",
+});
+/**
+ * A saved model whose tool-calling check FAILED for its current version (the live catalog's probe): refused before any hold or send, naming the model, the reason and, when one exists, a model on the
+ * same source whose check passed. The company's saved choice is kept and nothing is switched. `name` is the catalog's own name and `suggestion` a name from the source's own list (both fixed shapes).
+ */
+export const agentModelCheckFailed = (name: string, reason: ProbeReason | "unknown", suggestion: string | undefined): RouteRefusal => Object.freeze({
+  ok: false as const, status: 403, code: "no_ai_key",
+  message: `Choose another model: ${name} failed check: ${reason} (${CHECK_FAILED_WORDS[reason]}), so Rovara does not run it. Your saved choice is kept and nothing was switched.${suggestion === undefined ? "" : ` A model that passed its check: ${suggestion}.`}`,
+});
 export const AGENT_MODEL_NOT_SERVED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: none of the AI sources your company set up serves this model." });
 /** DEC 240: the company chose its own Bedrock (DEC 238), and this gateway does not offer it. Nothing held or sent; no fallback. */
 export const AGENT_SOURCE_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "Choose AI for your agents: your own Bedrock is not available on this install." });
@@ -341,6 +355,36 @@ export function rovaraUnpricedReason(route: Pick<GatewayRoute, "chargeSource">, 
 }
 /** Whether an own-key source serves this model: a seed, or (with the live catalog) a model the catalog offers; an operator's hide wins over both. */
 const keyModelServed = (deps: Pick<GatewayDependencies, "catalog">, source: "openai" | "anthropic", seeds: readonly string[], model: string): boolean => deps.catalog?.keyModelServed(source, seeds, model) ?? seeds.includes(model);
+/**
+ * The refusal for the first of the call's models whose check failed on this catalog source, or undefined (none failed, or no live catalog: prod's answer is unchanged). The suggestion is the first of
+ * `candidates` (the source's own list, in its order) that this source can serve now (`usable`) and whose check passed.
+ */
+function checkFailedRefusal(deps: Pick<GatewayDependencies, "catalog">, source: CatalogSource | undefined, models: readonly string[], candidates: Iterable<string>, usable: (model: string) => boolean): RouteRefusal | undefined {
+  const catalog = deps.catalog;
+  if (source === undefined || catalog?.checkFailed === undefined) return undefined;
+  for (const model of models) {
+    const failed = catalog.checkFailed(source, model);
+    if (failed === undefined) continue;
+    const suggestion = [...candidates].find((name) => name !== failed.name && usable(name) && catalog.checkPassed?.(source, name) === true);
+    return agentModelCheckFailed(failed.name, failed.reason, suggestion);
+  }
+  return undefined;
+}
+/** The live catalog an own chat key's models are checked in: OpenAI's for an OpenAI key; none for OpenRouter (its own live list). */
+const CHAT_CATALOG: Readonly<Record<OpenAiAgentProvider, CatalogSource | undefined>> = Object.freeze({ openai: "openai", openrouter: undefined });
+/** Whether Rovara's AI can take a call on this allow-listed model now: not disabled, priced and not hidden (a suggested replacement must be one). */
+const rovaraUsable = (deps: Pick<GatewayDependencies, "catalog">, disabled: ReadonlySet<string> | undefined, model: string): boolean =>
+  disabled?.has(model) !== true && deps.catalog?.rovaraUnpriced?.(model) !== true && deps.catalog?.rovaraHidden?.(model) !== true;
+/**
+ * Rovara's AI's catalog refusals, whatever the saved order and before any hold or send; the company's saved choice is never changed. A model with no exact price is never run (a price is never
+ * guessed); one an operator hid takes no new call; one whose check failed is refused with the model and the reason named, and a model that passed suggested (never the generic refusal, never a
+ * silent switch). Undefined: none applies.
+ */
+function rovaraCatalogRefusal(deps: Pick<GatewayDependencies, "catalog">, models: ReadonlyMap<string, string>, disabled: ReadonlySet<string> | undefined, claimed: readonly string[]): RouteRefusal | undefined {
+  if (claimed.some((m) => models.has(m) && deps.catalog?.rovaraUnpriced?.(m) === true)) return ROVARA_AI_MODEL_UNPRICED;
+  if (claimed.some((m) => deps.catalog?.rovaraHidden?.(m) === true)) return AGENT_MODEL_NOT_SERVED;
+  return checkFailedRefusal(deps, "rovara", claimed, models.keys(), (m) => rovaraUsable(deps, disabled, m));
+}
 /** The agent route: Anthropic Messages, the R3a behaviour exactly; on the company's own key when `agentKeys` is set (DEC 236). */
 export function agentRoute(deps: GatewayDependencies): GatewayRoute {
   return deps.agentKeys !== undefined ? companyKeyAgentRoute(deps, deps.agentKeys) : installKeyAgentRoute(deps);
@@ -465,9 +509,11 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       catch { return hard(AGENT_UNAVAILABLE); }
       // A model OpenAI has switched off (not before its date): refused with the replacement, so the next saved source may take the call and the person is told what to switch to.
       const nowMs = clockOf(deps);
-      const retired = retiredCallRefusal(provider, checkModel, claims.mdl, nowMs);
-      if (retired !== undefined) return soft(retired);
-      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", openAiKeySeeds(nowMs), m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
+      // A saved model whose check failed: refused with the model and the reason named, and a model that passed suggested.
+      const openAiSeeds = openAiKeySeeds(nowMs);
+      const chatRefused = retiredCallRefusal(provider, checkModel, claims.mdl, nowMs) ?? checkFailedRefusal(deps, CHAT_CATALOG[provider], claims.mdl, openAiSeeds, (m) => keyModelServed(deps, "openai", openAiSeeds, m));
+      if (chatRefused !== undefined) return soft(chatRefused);
+      if (!serves(checkModel, claims, (m) => provider === "openai" ? keyModelServed(deps, "openai", openAiSeeds, m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
       const saved = connected;
       return { admit() { bind(saved); chat = { provider, ai }; } };
     }
@@ -475,9 +521,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       const ai = choice.rovara;
       if (ai === undefined) return soft(ROVARA_AI_OFF);
       // DEC 254zzz263 supersedes round C R2-M2: non-exempt companies use this source billed as customer, under the same caps.
-      // Whatever the saved order: a model with no exact price is never run (a price is never guessed), and one an operator hid takes no new call. The company's saved choice is not changed.
-      if (claims.mdl.some((m) => ai.models.has(m) && deps.catalog?.rovaraUnpriced?.(m) === true)) return soft(ROVARA_AI_MODEL_UNPRICED);
-      if (claims.mdl.some((m) => deps.catalog?.rovaraHidden?.(m) === true)) return soft(AGENT_MODEL_NOT_SERVED);
+      const rovaraRefused = rovaraCatalogRefusal(deps, ai.models, choice.rovaraDisabled, claims.mdl);
+      if (rovaraRefused !== undefined) return soft(rovaraRefused);
       if (!serves(checkModel, claims, (m) => ai.models.has(m) && choice.rovaraDisabled?.has(m) !== true)) return soft(AGENT_MODEL_NOT_SERVED);
       // A per-call marker stands in for a key: the transport signs with the task role, and no key exists to leak.
       return { admit() {
@@ -490,6 +535,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     let connected: Connection | undefined;
     try { connected = await connect(claims, "anthropic", signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
     catch { return hard(AGENT_UNAVAILABLE); }
+    const anthropicFailed = checkFailedRefusal(deps, "anthropic", claims.mdl, ANTHROPIC_KEY_AGENT_MODELS, (m) => keyModelServed(deps, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, m));
+    if (anthropicFailed !== undefined) return soft(anthropicFailed);
     if (!serves(checkModel, claims, (m) => keyModelServed(deps, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, m))) return soft(AGENT_MODEL_NOT_SERVED);
     const saved = connected;
     return { admit() { bind(saved); } };

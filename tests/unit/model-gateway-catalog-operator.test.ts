@@ -77,4 +77,8 @@ describe("the operator's list", () => {
       { source: "rovara", name: "b", id: "b", state: "priced", origin: "discovered", priceInputUsdPerMillion: 1.1, priceOutputUsdPerMillion: 3.3 },
     ]);
   });
+  it("marks a retiring model in the operator's list", () => {
+    const row = describeCatalog([{ version: 1, source: "rovara", savedAt: T, models: [{ name: "a.b", id: "a.b", version: "v", origin: "discovered", retiring: true, discoveredAt: T, seenAt: T }] }], { version: 1, entries: {} });
+    expect(row).toEqual([{ source: "rovara", name: "a.b", id: "a.b", state: "discovered", origin: "discovered", retiring: true }]);
+  });
 });

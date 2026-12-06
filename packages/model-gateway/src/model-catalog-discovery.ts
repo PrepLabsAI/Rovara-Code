@@ -1,6 +1,6 @@
 // Discovery: what each provider's own list API shows, as catalog candidates. Pure over the parsed answers (the calls themselves are model-catalog-ports.ts); it spends nothing.
 //
-//   Bedrock   ListFoundationModels (text out, streaming, ACTIVE) + ListInferenceProfiles (SYSTEM_DEFINED, ACTIVE), for the gateway's own Region and its geography (`us.` from a US Region).
+//   Bedrock   ListFoundationModels (text out, streaming, ACTIVE or LEGACY: a legacy model is retiring, still offered, never a new default) + ListInferenceProfiles (SYSTEM_DEFINED, ACTIVE), for the gateway's own Region and its geography (`us.` from a US Region).
 //             Only the providers Rovara AI's IAM names (ROVARA_AI_ALLOWED_PROVIDERS): the same list the CDK pattern grants, so a discovered id can always be called.
 //   OpenAI    GET /v1/models, kept to the families the agent route calls on Chat Completions (`gpt-N...`, `oN...`), no snapshots, no audio, image, search, codex or embedding models.
 //   Anthropic GET /v1/models (paged), `claude-*`.
@@ -34,26 +34,29 @@ function listed(answer: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(rows) ? rows.map(record).filter((r): r is Record<string, unknown> => r !== undefined) : [];
 }
 /** One Bedrock summary the gateway could serve at all: text out only, streaming, active, an allowed provider and a plain id. */
-type BedrockCandidate = { modelId: string; provider: string; onDemand: boolean; modelName?: unknown };
+type BedrockCandidate = { modelId: string; provider: string; onDemand: boolean; retiring: boolean; modelName?: unknown };
 function bedrockCandidate(row: Record<string, unknown>): BedrockCandidate | undefined {
   const modelId = row.modelId;
   const parts = typeof modelId === "string" ? BEDROCK_MODEL_ID.exec(modelId) : null;
   if (parts === null || typeof modelId !== "string" || !ROVARA_AI_ALLOWED_PROVIDERS.includes(parts[1]!)) return undefined;
   const out = strings(row.outputModalities);
-  if (out.length !== 1 || out[0] !== "TEXT" || row.responseStreamingSupported !== true || record(row.modelLifecycle)?.status !== "ACTIVE") return undefined;
-  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND"), modelName: row.modelName };
+  if (out.length !== 1 || out[0] !== "TEXT" || row.responseStreamingSupported !== true) return undefined;
+  const lifecycle = record(row.modelLifecycle)?.status;
+  if (lifecycle !== "ACTIVE" && lifecycle !== "LEGACY") return undefined;
+  return { modelId, provider: parts[1]!, onDemand: strings(row.inferenceTypesSupported).includes("ON_DEMAND"), retiring: lifecycle === "LEGACY", modelName: row.modelName };
 }
 /** The Bedrock id and agent name to call a candidate by, or undefined when there is no way the gateway may (Claude only through a profile; others in-Region or through a profile). */
 function bedrockRoute(c: BedrockCandidate, profiles: ReadonlyMap<string, unknown>, geo: string): DiscoveredModel | undefined {
   const profile = `${geo}.${c.modelId}`;
   if (c.provider === "anthropic") {
     const name = bedrockClaudeName(c.modelId);
-    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile, displayName: bedrockDisplayName(profile, c.modelName, profiles.get(profile)) } : undefined;
+    return profiles.has(profile) && AGENT_CLAUDE_NAME.test(name) && BEDROCK_CLAUDE_ID.test(profile) ? { name, id: profile, version: profile, ...retiringOf(c), displayName: bedrockDisplayName(profile, c.modelName, profiles.get(profile)) } : undefined;
   }
   // Only a way the grant allows: a direct id for a provider granted directly, a profile for one granted through profiles (a model reachable only the other way is not offered).
   const id = c.onDemand && reachedBy(c.provider, "direct") ? c.modelId : profiles.has(profile) && reachedBy(c.provider, "profile") ? profile : undefined;
-  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id, displayName: bedrockDisplayName(id, c.modelName, profiles.get(profile)) };
+  return id === undefined || !BEDROCK_CONVERSE_ID.test(id) ? undefined : { name: id, id, version: id, ...retiringOf(c), displayName: bedrockDisplayName(id, c.modelName, profiles.get(profile)) };
 }
+const retiringOf = (c: BedrockCandidate): { retiring?: true } => (c.retiring ? { retiring: true } : {});
 /** A routing profile's name carries the geography as a word (`US Anthropic Claude Haiku 4.5`); the model's own `modelName` is the better name, the profile's (without that word) the next. */
 const PROFILE_GEOGRAPHY = /^(?:US|EU|APAC|JP|AU|CA|Global|US-GOV)\s+/u;
 function bedrockDisplayName(id: string, modelName: unknown, profileName: unknown): string {
