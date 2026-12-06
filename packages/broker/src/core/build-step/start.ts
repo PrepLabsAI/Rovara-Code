@@ -29,6 +29,7 @@ import { codeHostForRecord } from "../../plugins/routing.js";
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
 import { reviewContextField, reviewContextFor } from "./review-context.js";
+import { securityStartFor } from "./security-review-tier.js";
 import { mutationDispatchPart } from "./mutation-check.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import {
@@ -467,8 +468,10 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   const { blockReason: _blockReason, reviews: _reviews, ...base } = workflow;
   void _blockReason; void _reviews;
   const kept = (workflow.reviews ?? []).filter((review) => !roles.includes(review.role));
+  // The security review is scaled by what the change touches: the tier and why are kept on the task, and the security reviewer is sent them.
+  const security = await securityStartFor(deps, task, workflow, candidate.digest, roles);
   const next: WorkflowSnapshot = {
-    ...base, ...(kept.length === 0 ? {} : { reviews: kept }), revision: workflow.revision + 1, state: "RUNNING",
+    ...base, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), revision: workflow.revision + 1, state: "RUNNING",
     ...(options.automaticDecision === undefined ? {} : { decisions: [...workflow.decisions, options.automaticDecision] }), updatedAt: receivedAt,
   };
   const plan = await reviewPlanOf(deps.artifacts, workflow);
@@ -476,7 +479,7 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
   // Plan-checked test changes: the existing tests the plan did not name that are still open on this code are put to the code reviewer here (empty for any code with none).
   const testChangeQuestion = testChangeQuestionFor(task, workflow);
   const reviewFeedback = await feedbackForReview(deps, task);
-  const reviewContext = await reviewContextFor(deps, task, workflow, candidate.digest);
+  const reviewContext = await reviewContextFor(deps, task, workflow, candidate.digest, security.tier);
   // Second review: does this review carry a second reviewer? It runs INSIDE this operation, so there is no second step, hold or row; with the feature off, or the mode `off`, this is nothing.
   const second = deps.secondReview === undefined ? {} : await deps.secondReview.prepare({ task, reviewers: roles });
   const request = reviewRequest(task, workflow, options);

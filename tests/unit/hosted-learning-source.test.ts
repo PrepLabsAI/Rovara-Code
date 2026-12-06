@@ -26,10 +26,10 @@ const bareKey = (): TokenSigner => ({
 });
 const tokens = () => ({ signer: taskKeySigner(bareKey()), issuer: "https://api.staging.example/v1/auth" });
 const ENV = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: GATEWAY, [CORE_AGENT_MODEL_VARIABLE]: "claude-sonnet-5-5", [CORE_LEARNING_MODEL_VARIABLE]: "claude-sonnet-5-5" };
-const MODELS = ["claude-sonnet-5-5", CORE_LEARNING_MODEL_DEFAULT, "gpt-5", "gpt-5-mini"];
+const MODELS = ["claude-sonnet-5-5", CORE_LEARNING_MODEL_DEFAULT, "gpt-6.2-sol", "gpt-6.1-terra"];
 
 const messagesAnswer = () => Response.json({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "from claude" }] });
-const chatAnswer = () => Response.json({ model: "gpt-5-2025-08-07", choices: [{ message: { role: "assistant", content: "from openai" } }] });
+const chatAnswer = () => Response.json({ model: "gpt-6.2-sol", choices: [{ message: { role: "assistant", content: "from openai" } }] });
 interface Seen { url: string; init: RequestInit }
 function recording(answer: (url: string) => Response = (url) => (url.endsWith("/chat/completions") ? chatAnswer() : messagesAnswer())) {
   const seen: Seen[] = [];
@@ -67,8 +67,8 @@ describe("which provider a saved AI choice learns on", () => {
     expect(() => learningProviderOfChoice(ai)).toThrow();
   });
 
-  it("one OpenAI model per purpose: gpt-5 writes the lessons, gpt-5-mini judges", () => {
-    expect(OPENAI_LEARNING_MODELS).toEqual({ reflect: "gpt-5", distill: "gpt-5", judge: "gpt-5-mini", outcome: "gpt-5-mini" });
+  it("one OpenAI model per purpose: gpt-6.2-sol writes the lessons, gpt-6.1-terra judges", () => {
+    expect(OPENAI_LEARNING_MODELS).toEqual({ reflect: "gpt-6.2-sol", distill: "gpt-6.2-sol", judge: "gpt-6.1-terra", outcome: "gpt-6.1-terra" });
   });
 
   it("the reader asks the gateway for THIS company's record and passes a read failure on (a fault, not a pause)", async () => {
@@ -80,17 +80,19 @@ describe("which provider a saved AI choice learns on", () => {
 });
 
 describe("provider routing per source", () => {
-  it("an OpenAI-key company: reflect goes to the OpenAI path on gpt-5; judge and outcome on gpt-5-mini; the token's mdl is that one model and the request names it", async () => {
+  it("an OpenAI-key company: reflect goes to the OpenAI path on gpt-6.2-sol; judge and outcome on gpt-6.1-terra; the token's mdl is that one model and the request names it", async () => {
     const r = recording();
     const port = portFor(r.fetchImpl, choice("openai_key"));
     const answers = [await port.model.complete(call("reflect")), await port.model.complete(call("judge")), await port.model.complete(call("outcome"))];
     expect(answers.map((a) => a.text)).toEqual(["from openai", "from openai", "from openai"]);
     expect(r.seen.map((s) => s.url)).toEqual(Array(3).fill(`${GATEWAY}/v1/learning/openai/chat/completions`));
-    expect(r.seen.map((s) => claimsOf(s).mdl)).toEqual([["gpt-5"], ["gpt-5-mini"], ["gpt-5-mini"]]);
-    expect(r.seen.map((s) => bodyOf(s).model)).toEqual(["gpt-5", "gpt-5-mini", "gpt-5-mini"]);
+    expect(r.seen.map((s) => claimsOf(s).mdl)).toEqual([["gpt-6.2-sol"], ["gpt-6.1-terra"], ["gpt-6.1-terra"]]);
+    expect(r.seen.map((s) => bodyOf(s).model)).toEqual(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-terra"]);
+    // GPT-6 lists no `minimal`: gpt-6.2-sol rejects `none` (so `low`), gpt-6.1-terra takes `none` (the judges keep their whole token ceiling for the verdict).
+    expect(r.seen.map((s) => bodyOf(s).reasoning_effort)).toEqual(["low", "none", "none"]);
     for (const s of r.seen) {
       expect(claimsOf(s)).toMatchObject({ stp: "rovara-lessons-learning-call", cid: ORG, pid: "payments" });
-      expect(bodyOf(s)).toMatchObject({ max_completion_tokens: 400, reasoning_effort: "minimal", messages: [{ role: "system", content: "fixed rules" }, { role: "user", content: "the task, framed as data" }] });
+      expect(bodyOf(s)).toMatchObject({ max_completion_tokens: 400, messages: [{ role: "system", content: "fixed rules" }, { role: "user", content: "the task, framed as data" }] });
       expect(JSON.stringify(s.init)).not.toContain("claude");
     }
   });

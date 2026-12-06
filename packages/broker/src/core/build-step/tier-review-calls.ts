@@ -28,9 +28,10 @@ export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt
 export type TierReviewMeter = (input: { taskId: string; purpose: TierReviewPurpose; model: ModelSelection | undefined; promptChars: number; /** The exact text about to be sent, when the caller has it: the meter prices that, not an estimate. */ prompt?: string }) => Promise<TierMeterAnswer>;
 /**
  * What the meter answers: `true` go; `false` the task's own spending limit; `project_cap` its project's per-task limit; `day_cap` the company's limit for the day; `spend_unknown` what the task has spent could not be read;
- * `no_room` the task has no room left; `room_short` what is left is less than the call could cost; `"unavailable"` it could not tell (nothing is said of a limit).
+ * `no_room` the task has no room left; `room_short` what is left is less than the call could cost; `call_limit` this head has been asked of the reviewer as many times as it ever will be, `task_call_limit` the whole task has, until a person lets it ask
+ * again (`tier-review-budget.ts`: counts of calls, whatever they cost); `"unavailable"` it could not tell (nothing is said of a limit).
  */
-export type TierMeterAnswer = boolean | "unavailable" | "project_cap" | "day_cap" | "spend_unknown" | "no_room" | "room_short";
+export type TierMeterAnswer = boolean | "unavailable" | "project_cap" | "day_cap" | "spend_unknown" | "no_room" | "room_short" | "call_limit" | "task_call_limit";
 const STOPS: Readonly<Record<string, CapLimit>> = { project_cap: "project", day_cap: "day", spend_unknown: "spend_unknown", no_room: "no_room", room_short: "room_short" };
 // `true`: the call may be made. `false`: the task's spending limit does not allow it (the person is told that). `"unavailable"`: the meter could not tell (a price or a record could not be read): nothing is sent, and
 // the person is not told the limit stopped it, because it did not.
@@ -39,6 +40,15 @@ const STOPS: Readonly<Record<string, CapLimit>> = { project_cap: "project", day_
 export class TierReviewCapError extends Error {
   /** Whose limit it was (or which spend could not be read). The review's failure kind stays `cap` whatever it is; this rides beside it, for the words. */
   constructor(readonly limit: CapLimit = "task") { super("the task's spending limit stopped this review"); this.name = "TierReviewCapError"; }
+}
+
+/**
+ * The task (or this head of it) has been put to the reviewer as many times as it ever will be, by count: not a spending limit (it is not "asked again once the limit lets it through"), and never repeated by itself. A person decides:
+ * a new version of the change has a new head and its own count.
+ */
+export class TierReviewCallLimit extends Error {
+  /** `head`: this version used its calls (a new version has its own). `task`: the whole task did, and only a person's Retry or send back lets it ask again. */
+  constructor(readonly scope: "head" | "task" = "head") { super("the reviewer has been asked as many times as it will be for this change"); this.name = "TierReviewCallLimit"; }
 }
 
 /** The gateway cannot serve this review at all (its refusal is not the spending limit: for example a checking model its reviewer grants do not support). Not retried on every pass: it is a failure of the kind `unsupported`. */
@@ -71,6 +81,7 @@ export async function callWithDeadline(call: TierReviewCall, input: { model: Mod
   const attempt = async (): Promise<string> => {
     const allowed = meter === undefined ? true : await meter(input.prompt);
     if (allowed === false) throw new TierReviewCapError();
+    if (allowed === "call_limit" || allowed === "task_call_limit") throw new TierReviewCallLimit(allowed === "task_call_limit" ? "task" : "head");
     if (typeof allowed === "string" && STOPS[allowed] !== undefined) throw new TierReviewCapError(STOPS[allowed]);
     if (allowed !== true) throw new Error("the spend check could not be made");
     return call({ ...input, signal: controller.signal });
@@ -79,7 +90,7 @@ export async function callWithDeadline(call: TierReviewCall, input: { model: Mod
     return await Promise.race([
       attempt().catch(async (error: unknown) => {
         // Never repeated: a timeout, the spending limit, and any failure after the request was sent (the first call may already be paid). Only a failure before anything was sent is tried once more.
-        if (controller.signal.aborted || error instanceof TierReviewCapError || error instanceof TierReviewNoRetry || error instanceof TierReviewUnsupported) throw error;
+        if (controller.signal.aborted || error instanceof TierReviewCapError || error instanceof TierReviewCallLimit || error instanceof TierReviewNoRetry || error instanceof TierReviewUnsupported) throw error;
         await new Promise((resolve) => { setTimeout(resolve, TIER_REVIEW_RETRY_MS); });
         if (controller.signal.aborted) throw error;
         return attempt();
@@ -169,13 +180,19 @@ export interface GrownReviewResult {
   completed: boolean;
   findings: number;
   mustFix: number;
-  /** Why it did not complete (a fixed word): unavailable, malformed, too_large, empty, refused, unsupported (the gateway cannot serve this review), cap (the task's spending limit), no_reviewer (this install has no reviewer to call). */
+  /** Why it did not complete (a fixed word): unavailable, malformed, too_large, empty, refused, unsupported (the gateway cannot serve this review), cap (the task's spending limit), call_limit (the reviewer was asked as many times as it will be for this version), task_call_limit (for this task, until a person lets it ask again), no_reviewer (this install has no reviewer to call). */
   failure?: string | undefined;
   /** When the failure is `cap`: whose limit it was, or that the spend could not be read (the words; the stored kind stays `cap`). */
   capLimit?: CapLimit | undefined;
   /** What each review said, when it ran: a review that completed with nothing to fix is not paid for again on the same head when the other one did not complete. */
   roles?: Partial<Record<GrownReviewRole, { completed: boolean; mustFix: number }>> | undefined;
 }
+
+/** The failures that end a round at once: the task's limit and the call count are not a reviewer outage, and asking the other review would only meet the same refusal. */
+const ROUND_STOPPING_FAILURES: ReadonlySet<string | undefined> = new Set(["cap", "call_limit", "task_call_limit"]);
+
+/** The one word a review call that threw is told as: the task's limit, the call count, a model that cannot be asked, or an outage. */
+const failureOf = (error: unknown): string => error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewCallLimit ? (error.scope === "task" ? "task_call_limit" : "call_limit") : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable";
 
 /** One review, bounded in time. Fails closed: an answer that is not `{findings: [{text, mustFix}]}` did not complete. */
 async function oneReview(call: TierReviewCall, model: ModelSelection | undefined, role: GrownReviewRole, prompt: string, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<GrownReviewResult> {
@@ -184,7 +201,7 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
     text = await callWithDeadline(call, { model, prompt, purpose: role }, timeoutMs, meter);
   } catch (error) {
     // The task's spending limit is not an outage of the reviewer: the person is told that, and the review is asked again once the limit lets it through.
-    return { completed: false, findings: 0, mustFix: 0, ...(error instanceof TierReviewCapError ? { capLimit: error.limit } : {}), failure: error instanceof TierReviewCapError ? "cap" : error instanceof TierReviewUnsupported ? "unsupported" : "unavailable" };
+    return { completed: false, findings: 0, mustFix: 0, ...(error instanceof TierReviewCapError ? { capLimit: error.limit } : {}), failure: failureOf(error) };
   }
   const answer = jsonIn(text) as { findings?: unknown } | undefined;
   const findings = answer !== null && typeof answer === "object" ? answer.findings : undefined;
@@ -207,7 +224,7 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
     results.push(done);
     roles[role] = { completed: done.completed, mustFix: done.mustFix };
     // A review that could not run (no answer) leaves the other one unasked: nothing more is paid for a round that cannot complete.
-    if (!done.completed && done.failure === "cap") break;
+    if (!done.completed && ROUND_STOPPING_FAILURES.has(done.failure)) break;
   }
   // Every review that did not complete says why (one word each, in order): a malformed answer is never hidden behind an outage of the other.
   const failures = [...new Set(results.filter((result) => !result.completed).map((result) => result.failure ?? "unknown"))];

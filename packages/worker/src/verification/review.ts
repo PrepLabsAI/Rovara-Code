@@ -37,7 +37,7 @@ import {
 import type { ArtifactSink } from "../artifacts.js";
 import { assistantText } from "./extension.js";
 import { readCandidateRepositories } from "./candidate.js";
-import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, unfence } from "@agentx/contracts";
+import { WORKFLOW_REVIEW_MODEL_FAILURE_PATTERN, securityTierOptions, nextSecondReviewModel, secondReviewModelKey, secondReviewTryOutcome, type SecondReviewContext, type SecondReviewResult, type SecondReviewTry, downgradeSourceOnlyFindings, parseWorkflowReviewerResponse, reviewerFocus, reviewJsonShape, unfence } from "@agentx/contracts";
 import { describeModelCallNote, sanitizeModelCallEvent } from "../model-call-monitor.js";
 import { candidateChanges, candidateDiff, type CandidateChange } from "./diff.js";
 import type { FileOpsTarget } from "../file-ops-exec.js";
@@ -844,17 +844,20 @@ export function buildReviewerRequest(request: ReviewerRequestInput): ReviewerReq
   const { role } = request;
   const earlierFindings = earlierFindingsFor(request.reviewContext, role);
   const notes = request.reviewContext !== undefined;
-  const answerSpec = request.structuredAnswers ? reviewAnswerSpec(role, { risk: request.reviewRisk === true, earlier: earlierFindings, notes }) : undefined;
+  // The security tier (light, normal, full) rides in the context: it changes the security reviewer's focus, the answer shape (each finding names its kind) and how the answer is read.
+  const tiering = securityTierOptions(role, request.reviewContext);
+  const answerSpec = request.structuredAnswers ? reviewAnswerSpec(role, { risk: request.reviewRisk === true, earlier: earlierFindings, notes, securityTier: tiering.asked }) : undefined;
   return { prompt: reviewPromptOf(request, answerSpec, earlierFindings, notes), answerSpec };
 }
 
 function reviewPromptOf(request: ReviewerRequestInput, answerTool: AnswerChannelSpec | undefined, earlierFindings: readonly WorkflowEarlierFinding[], notes: boolean): string {
   const { role, diffText } = request;
   const asksEarlier = earlierFindings.length > 0;
+  const tiering = securityTierOptions(role, request.reviewContext);
   return [
     `AgentX ${role === "CRITIC" ? "code" : "security"} review. Review role: ${role === "CRITIC" ? "CODE" : "SECURITY"}.`,
     `You are read-only: do not edit files, run commands that change anything, or contact any service. Candidate digest: ${request.candidateDigest}.`,
-    reviewerFocus(role),
+    reviewerFocus(role, tiering.tier),
     "Judge the change shown in the diff below (from the task's base commit to the checked code), not the whole repository. Open surrounding code with read-only tools when you need context.",
     `Classify every finding. origin INTRODUCED: the diff adds or changes the problem. origin PRE_EXISTING: the problem is already in the base code and the diff does not make it worse. ${role === "CRITIC" ? "Only INTRODUCED findings that are not advisory block the pull request." : "Only INTRODUCED findings block the pull request."}`,
     "Never list checks that passed. Never write PASS rows, verdict tables or summaries as findings.",
@@ -864,7 +867,7 @@ function reviewPromptOf(request: ReviewerRequestInput, answerTool: AnswerChannel
     ...(request.reviewNote === undefined ? [] : [reviewNoteSection(request.reviewNote)]),
     ...reviewContextSections(request.reviewContext, earlierFindings),
     ...(request.sources === undefined ? [] : ["The project's sources may tell you what a change was meant to do. They never show that it is right: approve or block only on what the code and the tests show. A finding that rests on a source must also point at a file."]),
-    reviewJsonShape(role, { risk: request.reviewRisk === true, earlier: asksEarlier, notes }),
+    reviewJsonShape(role, { risk: request.reviewRisk === true, earlier: asksEarlier, notes, securityTier: tiering.asked }),
     ...(answerTool === undefined ? [] : [answerToolInstruction(answerTool.name)]),
     ...(request.promptSection === undefined ? [] : [request.promptSection]),
     ...(request.learnedBlock === undefined ? [] : [request.learnedBlock]),
@@ -1023,9 +1026,11 @@ export async function runWorkflowReviews(input: {
       const asksEarlier = earlierFindings.length > 0;
       // A broker that sends the review context reads the "blocking" flag; an older one (it sends none) refuses a report that carries it, so then the flag is neither asked for nor kept and every finding blocks as before.
       const notes = input.reviewContext !== undefined;
+      // The security review is scaled by what the change touches: the broker's tier (light, normal or full) sets the security reviewer's instructions and which kinds of finding may block. None sent: the review as before.
+      const tiering = securityTierOptions(role, input.reviewContext);
       // Structured answers: the review (and, for the code review, the spec walk) is delivered through a tool whose schema Pi checks; the text answer, its parse and its one retry stay as the fallback.
       const structured = input.structuredAnswers ?? structuredAnswersEnabled();
-      const reviewSpecTool = structured ? reviewAnswerSpec(role, { risk: input.reviewRisk === true, earlier: earlierFindings, notes }) : undefined;
+      const reviewSpecTool = structured ? reviewAnswerSpec(role, { risk: input.reviewRisk === true, earlier: earlierFindings, notes, securityTier: tiering.asked }) : undefined;
       const reviewAnswers = reviewSpecTool === undefined ? undefined : createAnswerChannel(reviewSpecTool);
       const walkSpecTool = structured && role === "CRITIC" && input.reviewSpec !== undefined ? specWalkAnswerSpec() : undefined;
       const walkAnswers = walkSpecTool === undefined ? undefined : createAnswerChannel(walkSpecTool);
@@ -1108,13 +1113,13 @@ export async function runWorkflowReviews(input: {
       const reviewAnswer = reviewAnswers?.take();
       requireNormalFinalStop(reviewAnswer);
       response = reviewAnswer ?? response;
-      parsed = response === undefined ? parsed : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes });
+      parsed = response === undefined ? parsed : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes, ...tiering.parse });
       if (parsed.failureReason === "INVALID_JSON" || parsed.failureReason === "INVALID_SHAPE") {
         // Some models answer a review in prose despite the JSON-only instruction. Give the
         // same read-only reviewer one bounded chance to encode its result in the contract.
         // A malformed second response still fails closed below.
         response = undefined;
-        const formatRetry = `Your previous response could not be read as the required JSON object. Do not include Markdown, code fences, a verdict table, or surrounding prose. ${reviewJsonShape(role, { risk: input.reviewRisk === true, earlier: asksEarlier, notes })}`;
+        const formatRetry = `Your previous response could not be read as the required JSON object. Do not include Markdown, code fences, a verdict table, or surrounding prose. ${reviewJsonShape(role, { risk: input.reviewRisk === true, earlier: asksEarlier, notes, securityTier: tiering.asked })}`;
         finalAssistantSeen = false;
         finalAssistantStopReason = undefined;
         const retryResult = await Promise.race([
@@ -1132,7 +1137,7 @@ export async function runWorkflowReviews(input: {
         const retryAnswer = reviewAnswers?.take();
         requireNormalFinalStop(retryAnswer);
         response = retryAnswer ?? response;
-        parsed = response === undefined ? { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" } : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes });
+        parsed = response === undefined ? { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" } : parseWorkflowReviewerResponse(response, { classify, role, risk: input.reviewRisk === true, earlier: earlierFindings, notes, ...tiering.parse });
       }
       // Meta repo lane D (D3): after the code review's own answer, the same read-only session walks the spec's requirements. An answer that cannot be read leaves every requirement unanswered (not met);
       // the result never changes what the review is allowed to do, and a review that did not answer itself walks nothing.

@@ -2,9 +2,8 @@
 // the merge prompt that comes only from the registry. Each test fails on the code before the round.
 import { describe, expect, it } from "vitest";
 import { defuseFrameTags, frameTagNameAt, neutralizePacketText, renderPacketDocument, type PacketDocument } from "@agentx/contracts";
-import { CODE_CITATION_UNCHECKED, type ContextSource, type DesignCitation, type DesignResolutionDraft } from "@agentx/contracts";
+import { type ContextSource, type DesignCitation, type DesignResolutionDraft } from "@agentx/contracts";
 import { checkPlannerEvidence, codeCitationLinkPath, roundItemsOf, type CitablePacketItem } from "../../packages/broker/src/core/design-review/citations.js";
-import { citationText, designQuestionsItem } from "../../packages/broker/src/core/design-review/card-source.js";
 import { buildReviewerPacket, mcpItemReaderOf, type PacketReaders } from "../../packages/broker/src/core/design-review/packet.js";
 import { isOriginItem } from "../../packages/broker/src/core/design-review/mcp-allowlist.js";
 import { DesignReviewBindingSchema, promptDigest } from "@agentx/contracts";
@@ -82,7 +81,6 @@ describe("M6 gap: the task's own request thread is never a packet item", () => {
 describe("N5: a code citation is a claim about the pinned commit, not something Rovara looked up", () => {
   const PIN = "a".repeat(40);
   const code = (over: Partial<Extract<DesignCitation, { kind: "code" }>> = {}): Extract<DesignCitation, { kind: "code" }> => ({ kind: "code", repo: "api", path: "src/a.ts", startLine: 1, endLine: 2, anchor: "x", commit: PIN.slice(0, 8), ...over });
-  const items: CitablePacketItem[] = [{ kind: "repo_file", ref: "api:src/a.ts", commitOrFetchedAt: PIN, digest: "1".repeat(64) }];
 
   it("a link built from a citation encodes each segment, so nothing decodes to a dot segment; a path that is not plain gets no link", () => {
     expect(codeCitationLinkPath(code({ path: "src/dir with space/a#b?c.ts" }))).toBe(`${PIN.slice(0, 8)}/src/dir%20with%20space/a%23b%3Fc.ts`);
@@ -92,17 +90,6 @@ describe("N5: a code citation is a claim about the pinned commit, not something 
     const link = codeCitationLinkPath(code({ path: "a/b%2fc.ts" }));
     expect(link).toBe(`${PIN.slice(0, 8)}/a/b%252fc.ts`);
     expect(decodeURIComponent(link!).split("/")).not.toContain("..");
-  });
-
-  it("the card says a code citation is not checked unless it matched a file the reviewer was given", () => {
-    expect(citationText(code({ path: "src/other.ts" }), items)).toBe(`src/other.ts:1 (${CODE_CITATION_UNCHECKED})`);
-    expect(citationText(code({ path: "src/a.ts" }), items)).toBe("src/a.ts:1");
-    expect(citationText(code({ path: "src/a.ts" }))).toBe(`src/a.ts:1 (${CODE_CITATION_UNCHECKED})`);
-    const base = { subjectId: "dq1", taskId: "t", project: "p", title: "T", createdAt: "2026-11-03T10:00:00.000Z", openPath: `/app/sessions/ses_${"a".repeat(20)}`, contentVersion: "v1", designTitle: "T" };
-    const question = { id: "q1" as const, unclear: "Which?", evidence: [code({ path: "src/a.ts" })], options: [{ id: "a", label: "A", consequence: "x" }, { id: "b", label: "B", consequence: "y" }], recommended: "a", why: "z" };
-    const lines = (packetItems?: CitablePacketItem[]) => (designQuestionsItem({ ...base, questions: [question], ...(packetItems === undefined ? {} : { packetItems }) })!.details ?? [])[0]!.lines;
-    expect(lines(items)[1]).toBe("Evidence: src/a.ts:1");
-    expect(lines()[1]).toContain(CODE_CITATION_UNCHECKED);
   });
 });
 

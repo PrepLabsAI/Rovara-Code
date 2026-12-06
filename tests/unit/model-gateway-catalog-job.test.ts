@@ -54,6 +54,21 @@ describe("the catalog job end to end, with fakes", () => {
     await runCatalogJob(r.config, r.ports);
     expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(0);
   });
+  it("OpenAI: a discovered GPT-6 model (not a seed: seeds are not probed) is probed on /v1/responses and offered; an older model on /v1/chat/completions (the agent route's own choice, so a Responses-only model is no longer failed on Chat Completions)", async () => {
+    const posted: string[] = [];
+    const http: JsonFetch = async (r) => {
+      if (r.method === "GET") return { status: 200, json: { data: [{ id: "gpt-6.2-astra" }, { id: "gpt-5.4" }] } };
+      posted.push(new URL(r.url).pathname);
+      return r.url.endsWith("/v1/responses")
+        ? { status: 200, json: { status: "completed", output: [{ type: "reasoning" }, { type: "function_call", name: "probe_ok", arguments: "{}" }], usage: { input_tokens: 80, output_tokens: 40 } } }
+        : { status: 200, json: { choices: [{ message: { tool_calls: [{ function: { name: "probe_ok" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 80, completion_tokens: 40 } } };
+    };
+    const r = rig({ http, prices: () => row });
+    r.ports.keys = { openai: async () => "fixture-credential" };
+    r.config.sources = ["openai"] as CatalogSource[];
+    expect(await runCatalogJob(r.config, r.ports)).toBe(1);
+    expect(posted.sort()).toEqual(["/v1/chat/completions", "/v1/responses"]);
+  });
   it("an unpriced model is discovered but not probed and not offered (no spend, no guess)", async () => {
     const r = rig({ prices: () => undefined });
     await runCatalogJob(r.config, r.ports);

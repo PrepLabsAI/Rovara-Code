@@ -109,9 +109,14 @@ export function anthropicModels(ports: KeyProviderPorts): () => Promise<unknown>
   };
 }
 
-/** One probe request to OpenAI (Chat Completions) or Anthropic (Messages) with Rovara's own key. */
-export function openAiChat(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
-  return async (body) => ports.http({ url: "https://api.openai.com/v1/chat/completions", method: "POST", headers: { authorization: `Bearer ${await ports.key()}`, "content-type": "application/json", accept: "application/json" }, body });
+/** The two OpenAI paths a probe may be sent to (the agent route's own): nothing else is ever built into the URL. */
+const OPENAI_PROBE_PATHS: readonly string[] = ["/v1/chat/completions", "/v1/responses"];
+/** One probe request to OpenAI (Chat Completions, or Responses for a model the agent route sends there) or Anthropic (Messages) with Rovara's own key. */
+export function openAiChat(ports: KeyProviderPorts): (body: Buffer, path?: string) => Promise<JsonAnswer> {
+  return async (body, path = "/v1/chat/completions") => {
+    if (!OPENAI_PROBE_PATHS.includes(path)) throw new Error("probe path refused");
+    return ports.http({ url: `https://api.openai.com${path}`, method: "POST", headers: { authorization: `Bearer ${await ports.key()}`, "content-type": "application/json", accept: "application/json" }, body });
+  };
 }
 export function anthropicMessages(ports: KeyProviderPorts): (body: Buffer) => Promise<JsonAnswer> {
   return async (body) => ports.http({ url: "https://api.anthropic.com/v1/messages", method: "POST", headers: { "x-api-key": await ports.key(), "anthropic-version": "2023-06-01", "content-type": "application/json", accept: "application/json" }, body });

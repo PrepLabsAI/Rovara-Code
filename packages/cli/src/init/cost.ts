@@ -36,8 +36,10 @@ const PRICES = {
   ec2WorkerRootVolumeGiB: 30,
   smallServicesMonth: 10,
 };
-// The Sonnet 4.6 and GLM 4.7 figures come from the spec's 2026-09-25 evaluation (do not change).
-const ORCHESTRATOR_PER_TURN: Record<string, number> = { "us.anthropic.claude-sonnet-4-6": 0.025, "zai.glm-4.7": 0.007 };
+// The Sonnet 4.6 and GLM 4.7 figures come from the spec's 2026-09-25 evaluation (do not change). GLM 5 (the suggested lower-cost model; GLM 4.7 is Legacy on Bedrock) is priced at what Bedrock bills,
+// $1.20 per million input and $3.20 per million output (the gateway's billed floor, price-billed-floors.ts: Cost Explorer, 2026-11-18 to 2026-12-01), over this table's 7,000 input and 300 output tokens a turn:
+// 7,000 x 1.20 / 1,000,000 + 300 x 3.20 / 1,000,000 = $0.0094.
+const ORCHESTRATOR_PER_TURN: Record<string, number> = { "us.anthropic.claude-sonnet-4-6": 0.025, "zai.glm-4.7": 0.007, "zai.glm-5": 0.0094 };
 /** About 2,000 input and 100 output tokens per check. Claude Haiku 4.5 is assumed to price on Bedrock the same as Anthropic's own list price
  * ($1/1M input, $5/1M output); this is an assumption, not a confirmed Bedrock rate. */
 const CLASSIFIER_PER_CHECK: Record<string, number> = { "us.anthropic.claude-haiku-4-5-20251001-v1:0": 0.0025 };
@@ -72,7 +74,7 @@ const UNIT: Readonly<Record<ModelRole, string>> = { orchestrator: "a turn", clas
 /** FR-080: the plain names of the three models. */
 export const ROLE_NAMES: Readonly<Record<ModelRole, string>> = { orchestrator: "Main model", classifier: "Safety check model", worker: "Coding model" };
 export const MODEL_NAMES: Readonly<Record<string, string>> = {
-  "us.anthropic.claude-sonnet-4-6": "Claude Sonnet 4.6", "zai.glm-4.7": "GLM 4.7",
+  "us.anthropic.claude-sonnet-4-6": "Claude Sonnet 4.6", "zai.glm-4.7": "GLM 4.7", "zai.glm-5": "GLM 5",
   "us.anthropic.claude-haiku-4-5-20251001-v1:0": "Claude Haiku 4.5",
   // Spec 054 D3's suggestions for the direct providers.
   "claude-sonnet-4-6": "Claude Sonnet 4.6", "claude-haiku-4-5": "Claude Haiku 4.5", "gpt-5.4": "GPT-5.4", "gpt-5.4-mini": "GPT-5.4 mini",

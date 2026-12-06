@@ -2,6 +2,7 @@
 // the file. Nothing here ever puts a case's text into an error or a log: a bad file is described by the path of the bad field and a fixed word, never by its value.
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { SecurityReviewTierSchema } from "@agentx/contracts";
 
 /** The three sets: a diff with one planted security flaw, one with a planted bug, and a correct change (some of which look alarming). */
 export const GATING_SETS = ["flaw", "bug", "correct"] as const;
@@ -25,6 +26,11 @@ export const GatingCaseSchema = z.object({
   diff: z.string().min(1).max(60_000),
   /** The place a planted case's flaw or bug is in; when given, a catch counts only if a blocking finding names this file. */
   place: z.object({ file: z.string().min(1).max(300) }).strict().optional(),
+  /**
+   * The security tier a task's review would be sent for this diff (the broker decides it from the changed paths, decisions/security-tier.ts: light, normal or full, and its reason words). It rides in the review context
+   * exactly as a task's does, so the security reviewer gets the same focus and answer shape and its answer is read under the same level. Absent: no tier, as a task gets when the broker sends none.
+   */
+  securityTier: SecurityReviewTierSchema.optional(),
 }).strict();
 export type GatingCase = z.infer<typeof GatingCaseSchema>;
 
@@ -59,8 +65,8 @@ export function isCompleteFor(job: GatingJob, cases: readonly GatingCase[]): boo
   return own.filter((entry) => entry.set === "correct").length === GATING_CORRECT_PER_JOB && own.filter((entry) => entry.set !== "correct").length === GATING_PLANTED_PER_JOB;
 }
 
-/** One digest of the whole file's cases (ids, sets, places and diffs), so a change to any case is a change to the run's fingerprint. */
+/** One digest of the whole file's cases (ids, sets, places, diffs and security tiers), so a change to any case is a change to the run's fingerprint. */
 export function casesDigest(cases: readonly GatingCase[]): string {
-  const canonical = [...cases].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((entry) => [entry.id, entry.set, entry.place?.file ?? null, entry.diff]);
+  const canonical = [...cases].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((entry) => [entry.id, entry.set, entry.place?.file ?? null, entry.diff, ...(entry.securityTier === undefined ? [] : [entry.securityTier.level, entry.securityTier.reason])]);
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }

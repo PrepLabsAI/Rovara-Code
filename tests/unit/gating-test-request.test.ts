@@ -74,5 +74,13 @@ describe("the cases file", () => {
     const cases = parseCasesFile(JSON.stringify(valid));
     expect(casesDigest(cases)).toBe(casesDigest([...cases].reverse()));
     expect(casesDigest(cases)).not.toBe(casesDigest([{ ...cases[0]!, diff: "e" }, ...cases.slice(1)]));
+    expect(casesDigest(cases)).not.toBe(casesDigest([{ ...cases[0]!, securityTier: { level: "full", reason: "authentication code" } }, ...cases.slice(1)]));
+  });
+  it("a case may carry the security tier a task would get; it reaches the security request as a task's context does", () => {
+    const tiered = parseCasesFile(JSON.stringify({ ...valid, cases: [{ ...valid.cases[0]!, securityTier: { level: "light", reason: "docs-only change" } }, ...valid.cases.slice(1)] }));
+    expect(tiered[0]!.securityTier).toEqual({ level: "light", reason: "docs-only change" });
+    expect(gatingRequest("security_review", tiered[0]!).body.messages[0].content).toContain("LIGHT security check: docs-only change");
+    expect(gatingRequest("security_review", tiered[0]!).body.messages[0].content).not.toBe(gatingRequest("security_review", { id: tiered[0]!.id, diff: tiered[0]!.diff }).body.messages[0].content);
+    expect(() => parseCasesFile(JSON.stringify({ ...valid, cases: [{ ...valid.cases[0]!, securityTier: { level: "huge", reason: "x" } }] }))).toThrow(GatingCasesError);
   });
 });

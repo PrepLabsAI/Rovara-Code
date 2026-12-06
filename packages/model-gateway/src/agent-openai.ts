@@ -15,10 +15,11 @@ import { randomUUID } from "node:crypto";
 import https from "node:https";
 import type { ClientRequest } from "node:http";
 import { record, whole } from "./model-gateway-token.js";
-import { MAX_RESPONSE_BYTES, NotSentError, type ProviderResponse, type ProviderTransport } from "./provider.js";
+import { NotSentError, type ProviderResponse, type ProviderTransport } from "./provider.js";
 import { parseReportedCost, reportedCostFloor } from "./reported-cost.js";
 import { passthroughAnswer } from "./chat-passthrough.js";
 import { OPENAI_AGENT_MODEL } from "@preplabsai/rovara-gateway-client/endpoint-connection";
+import { fromResponse, MAX_UPSTREAM_STREAM_BYTES, responsesBodyChecked, samplingOf, ResponsesStreamToSse, textOf, toResponses, usesResponsesApi } from "./agent-openai-responses.js";
 
 export type OpenAiAgentProvider = "openai" | "openrouter";
 /** The Chat Completions dialects: the two fixed providers and a company's own OpenAI-compatible endpoint (A3, endpoint-source.ts). */
@@ -35,19 +36,6 @@ export { OPENAI_AGENT_MODEL };
 
 type Json = Record<string, unknown>;
 const text = (v: unknown): v is string => typeof v === "string";
-
-/** Anthropic text parts (a string, or text blocks; cache markers carry no meaning and are dropped). undefined: anything else. */
-function textOf(value: unknown): string | undefined {
-  if (text(value)) return value;
-  if (!Array.isArray(value)) return undefined;
-  const parts: string[] = [];
-  for (const each of value) {
-    const b = record(each);
-    if (b === undefined || b.type !== "text" || !text(b.text) || Object.keys(b).some((k) => !["type", "text", "cache_control"].includes(k))) return undefined;
-    parts.push(b.text);
-  }
-  return parts.join("\n\n");
-}
 
 /** One Anthropic message to Chat Completions messages (a user turn with tool results becomes the tool messages, then its text). */
 function messagesOf(m: Json): Json[] | undefined {
@@ -115,8 +103,10 @@ export function toChatCompletions(body: Json, model: string, maxTokens: number, 
   }
   const out: Json = { model, messages, stream: body.stream === true };
   if (provider === "openai") out.max_completion_tokens = maxTokens; else out.max_tokens = maxTokens;
-  if (body.temperature !== undefined) { if (typeof body.temperature !== "number" || !Number.isFinite(body.temperature)) return undefined; out.temperature = body.temperature; }
-  if (body.top_p !== undefined) { if (typeof body.top_p !== "number" || !Number.isFinite(body.top_p)) return undefined; out.top_p = body.top_p; }
+  // temperature and top_p: checked, and not forwarded to an OpenAI model that takes no sampling controls (the GPT-6 line; own OpenAI key only).
+  const sampling = samplingOf(body, model, provider === "openai");
+  if (sampling === undefined) return undefined;
+  Object.assign(out, sampling);
   // Stop sequences are refused (unless empty): Chat Completions answers a matched one as a plain "stop", so the agent could not tell it
   // from a natural end (Anthropic's stop_reason "stop_sequence" with the matched text). Never a quiet partial translation.
   if (body.stop_sequences !== undefined && (!Array.isArray(body.stop_sequences) || body.stop_sequences.length > 0)) return undefined;
@@ -155,6 +145,17 @@ export function toChatCompletions(body: Json, model: string, maxTokens: number, 
   // OpenRouter's usage accounting: the final usage then carries the call's cost.
   if (provider === "openrouter") { out.usage = { include: true }; if (policy !== undefined) return openRouterRequest(out, policy); }
   return out;
+}
+
+/**
+ * The upstream request for the agent route's own-key source: the translated body and the one fixed path it goes to. A per-model choice:
+ * the explicit Responses-only set (agent-openai-responses.ts) on the `openai` provider goes to the Responses API; every other model, and
+ * every OpenRouter model, stays on Chat Completions. undefined: something this source is not offered with (refused before any hold).
+ */
+export function agentUpstreamRequest(body: Json, model: string, maxTokens: number, provider: OpenAiAgentProvider, policy?: OpenRouterPolicy): { body: Json; path: string } | undefined {
+  const responses = provider === "openai" && usesResponsesApi(model);
+  const translated = responses ? toResponses(body, model, maxTokens) : toChatCompletions(body, model, maxTokens, provider, policy);
+  return translated === undefined ? undefined : { body: translated, path: responses ? OPENAI_RESPONSES_PATH : OPENAI_AGENT_UPSTREAM[provider].path };
 }
 
 const STOP: Readonly<Record<string, string>> = Object.freeze({ stop: "end_turn", tool_calls: "tool_use", function_call: "tool_use", length: "max_tokens", content_filter: "refusal" });
@@ -199,11 +200,8 @@ export function anthropicUsageOf(value: unknown, provider?: ChatDialect): Json {
 const event = (type: string, data: Json): Buffer => Buffer.from(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`, "utf8");
 const MAX_EVENT = 4 * 1024 * 1024;
 const MAX_TOOL_CALLS = 128;
-/**
- * The most upstream bytes one streamed answer may carry, output or not (comments, `usage: null` chunks and empty deltas make no output,
- * so the money core's MAX_RESPONSE_BYTES on the translated output does not bound them). Twice that limit.
- */
-export const MAX_UPSTREAM_STREAM_BYTES = 2 * MAX_RESPONSE_BYTES;
+/** The most upstream bytes one streamed answer may carry (defined with the Responses dialect, shared by both). */
+export { MAX_UPSTREAM_STREAM_BYTES };
 
 /**
  * Chat Completions SSE to Anthropic SSE. message_start carries zero counts; the final message_delta carries the real ones (from the
@@ -424,6 +422,35 @@ export function translatedAnswer(provider: ChatDialect, facts: { model: string; 
   };
 }
 
+/**
+ * A 2xx Responses answer as the agent route reads it: Anthropic SSE (streamed) or an Anthropic message (whole). OpenAI reports no cost
+ * with it: the money core settles from the usage counts, as on the chat path.
+ */
+export function translatedResponsesAnswer(facts: { model: string; streaming: boolean }, status: number, raw: AsyncIterable<Uint8Array>, cancel: () => void): ProviderResponse {
+  const id = `msg_${randomUUID().replaceAll("-", "")}`;
+  const none = () => undefined;
+  if (facts.streaming) {
+    const converter = new ResponsesStreamToSse(facts.model, id);
+    return {
+      status, cancel, reportedCostMicros: none, reportedCostComplete: () => false, reportedCostFinal: () => false,
+      body: (async function* () {
+        for await (const chunk of raw) { const out = converter.push(chunk); if (out.length > 0) yield out; }
+        const last = converter.finish(); if (last.length > 0) yield last;
+      })(),
+    };
+  }
+  return {
+    status, cancel, reportedCostMicros: none, reportedCostComplete: () => false, reportedCostFinal: () => false,
+    body: (async function* () {
+      const parts: Buffer[] = []; let size = 0;
+      for await (const chunk of raw) { size += chunk.byteLength; if (size > MAX_WHOLE_ANSWER) throw new Error("unreadable answer"); parts.push(Buffer.from(chunk)); }
+      let parsed: unknown;
+      try { parsed = JSON.parse(Buffer.concat(parts).toString("utf8")) as unknown; } catch { throw new Error("unreadable answer"); }
+      yield Buffer.from(JSON.stringify(fromResponse(parsed, facts.model, id)));
+    })(),
+  };
+}
+
 /** The model a Chat Completions body names, and whether it streams (the body is the guard's own output). */
 export function bodyFacts(body: Uint8Array): { model: string; streaming: boolean } {
   const parsed = record(JSON.parse(Buffer.from(body).toString("utf8")) as unknown);
@@ -455,7 +482,8 @@ const CHAT_PATHS: Readonly<Record<OpenAiAgentProvider, readonly string[]>> = Obj
  */
 export function createChatTransport(provider: OpenAiAgentProvider, options: { translate: boolean; /** Also OpenAI's Responses path: only the product route asks for it (learning and answers never reach it). */ responses?: true }, request: typeof https.request = https.request): ProviderTransport {
   const upstream = OPENAI_AGENT_UPSTREAM[provider];
-  const paths = options.translate || options.responses !== true ? [upstream.path] : CHAT_PATHS[provider];
+  // The agent route (translate) may send OpenAI's Responses path too (a Responses-only model); learning and answers never do.
+  const paths = options.translate || options.responses === true ? CHAT_PATHS[provider] : [upstream.path];
   return async (input) => {
     if (input.signal.aborted) throw new NotSentError();
     const path = input.path;
@@ -464,6 +492,9 @@ export function createChatTransport(provider: OpenAiAgentProvider, options: { tr
     try { facts = bodyFacts(input.body); } catch { throw new NotSentError(); }
     // Defence in depth for bytes passed through to OpenRouter: only a body that went through openRouterRequest (no fallback provider, usage accounting) is ever sent.
     if (provider === "openrouter" && !options.translate && !openRouterBodyChecked(input.body)) throw new NotSentError();
+    // The agent route's Responses call: only a body the Responses converter built (input items, nothing stored) goes to the Responses path.
+    const responses = options.translate && path === OPENAI_RESPONSES_PATH;
+    if (responses && !responsesBodyChecked(input.body)) throw new NotSentError();
     return new Promise((resolve, reject) => {
       let connected = false;
       const fail = () => reject(connected ? new Error("provider unavailable") : new NotSentError());
@@ -474,6 +505,7 @@ export function createChatTransport(provider: OpenAiAgentProvider, options: { tr
           const cancel = () => response.destroy();
           const raw = response as AsyncIterable<Uint8Array>;
           if (status < 200 || status >= 300) { resolve({ status, body: raw, cancel }); return; }
+          if (responses) { resolve(translatedResponsesAnswer(facts, status, raw, cancel)); return; }
           resolve(options.translate ? translatedAnswer(provider, facts, status, raw, cancel) : passthroughAnswer(provider, facts, status, raw, cancel));
         });
       } catch { reject(new NotSentError()); return; }

@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { sha256Hex } from "./web-hash.js";
 import { FindingScaleSchema } from "./task-flow-tier.js";
+import { AskOptionSchema, AskSurfaceSchema, addAskIssues } from "./ask-card.js";
 
 const PlainLine = (max: number) => z.string().min(1).max(max).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), "must be plain text");
 const Digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -248,18 +249,15 @@ export const FindingResolutionSchema = z.object({
 });
 export type FindingResolution = z.infer<typeof FindingResolutionSchema>;
 
+/** A design-review question IS an Ask card (`ask-card.ts`): `unclear` is its question line and `options` are Ask options. Its policy (risk, who may answer, no default) is worked out from the review (`designAskPolicy`), never stored or taken from a model. */
 export const DesignQuestionSchema = z.object({
   id: z.enum(DESIGN_QUESTION_IDS),
   unclear: PlainLine(200),
   evidence: z.array(DesignCitationSchema).max(3),
-  options: z.array(z.object({ id: z.string().min(1).max(16), label: PlainLine(80), consequence: PlainLine(120) }).strict()).min(2).max(4),
+  options: z.array(AskOptionSchema).min(2).max(4),
   recommended: z.string().min(1).max(16),
   why: PlainLine(160),
-}).strict().superRefine((question, context) => {
-  const ids = question.options.map((option) => option.id);
-  if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", path: ["options"], message: "option ids are used once" });
-  if (!ids.includes(question.recommended)) context.addIssue({ code: "custom", path: ["recommended"], message: "the recommended answer must be one of the options" });
-});
+}).strict().superRefine(addAskIssues);
 export type DesignQuestion = z.infer<typeof DesignQuestionSchema>;
 
 /** A person's answer to one design question (DR6): an option of that question, words, or both. Cleaned by the transition that records it. */
@@ -286,7 +284,7 @@ export const DesignReviewRoundSchema = z.object({
   resolutions: z.array(FindingResolutionSchema).max(DESIGN_REVIEW_FINDINGS_MAX),
   questions: z.array(DesignQuestionSchema).max(DESIGN_REVIEW_QUESTIONS_MAX).optional(),
   /** DR6: the one set of answers to this round's question card, with the person the broker authenticated. */
-  answers: z.object({ by: z.object({ actorId: z.string().min(1).max(128) }).strict(), at: Instant, answers: z.array(DesignAnswerSchema).min(1).max(DESIGN_REVIEW_QUESTIONS_MAX) }).strict().optional(),
+  answers: z.object({ by: z.object({ actorId: z.string().min(1).max(128) }).strict(), at: Instant, answers: z.array(DesignAnswerSchema).min(1).max(DESIGN_REVIEW_QUESTIONS_MAX), /** The surface the answer came from (an Ask's answer record). Absent: not recorded (an answer stored before it). */ surface: AskSurfaceSchema.optional() }).strict().optional(),
   /** DR6: findings (by id) of a later round that would undo an earlier fix. They end the loop early and go to the card (the oscillation rule). */
   oscillation: z.array(z.string().min(1).max(64)).max(DESIGN_REVIEW_FINDINGS_MAX).optional(),
   mergeModel: DesignModelRefSchema.optional(),
