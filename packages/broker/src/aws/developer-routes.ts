@@ -3019,6 +3019,18 @@ function routeProjectSecretsPath(deps: DeveloperRouteDependencies, caller: Devel
   return forwardToCore(deps, caller, request, "Project secrets are not available on this install.");
 }
 
+/** The paths the core host alone serves that are not the environment's: a project's secrets and the company record's Preview and Save. */
+const routeCoreOwnedPaths = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined =>
+  routeProjectSecretsPath(deps, caller, request, url) ?? routeModelPolicyPath(deps, caller, request, url);
+
+/** MODEL POLICY (slice 3): `GET /v1/dev/company/model-policy/preview` and `PUT /v1/dev/company/model-policy` are the core host's alone (core-host/agent-model-routes.ts): the core reads the live role, plans Preview and Save the same way, and audits the Save. */
+function routeModelPolicyPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const preview = url.pathname === "/v1/dev/company/model-policy/preview" && request.method === "GET";
+  const save = url.pathname === "/v1/dev/company/model-policy" && request.method === "PUT";
+  if (!preview && !save) return undefined;
+  return forwardToCore(deps, caller, request, "The company's model rules are not available on this install.");
+}
+
 async function routeDeveloperProjectsList(deps: DeveloperRouteDependencies, caller: DeveloperCaller): Promise<unknown> {
   const scope = deps.companies === undefined ? undefined : boundedCompanyReads(deps.documentClient);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -3126,7 +3138,7 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (/^\/v1\/dev\/projects\/([^/]+)\/start-estimates$/u.test(url.pathname)) return routeStartEstimates(deps, caller, request);
   const machineSize = /^\/v1\/dev\/projects\/([^/]+)\/machine-size$/u.exec(url.pathname);
   if (machineSize !== null && (request.method === "GET" || request.method === "POST")) return routeMachineSize(deps, caller, request, machineSize[1]!);
-  const projectSecrets = routeProjectSecretsPath(deps, caller, request, url);
+  const projectSecrets = routeCoreOwnedPaths(deps, caller, request, url);
   if (projectSecrets !== undefined) return projectSecrets;
   const environmentCore = routeEnvironmentCorePath(deps, caller, request, url);
   if (environmentCore !== undefined) return environmentCore;

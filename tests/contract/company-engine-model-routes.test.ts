@@ -3,7 +3,7 @@
 // Two companies throughout: the company is always the caller's live membership; the list is the gateway's for THAT company; refusals are fixed words with no echo.
 import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it, vi } from "vitest";
-import { CompanyEngineModelViewSchema, legacyEngineModelKey, type OrgId } from "@agentx/contracts";
+import { CompanyEngineModelViewSchema, legacyEngineModelKey, orgSettingsKey, type OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import {
@@ -235,6 +235,28 @@ describe("the company record is the one source of truth", () => {
     expect(Object.keys(record.pins)).toEqual(["plan"]);
     expect(await w.settingOf(A)).toBeUndefined();
     expect(record.revision).toBe(3);
+  });
+
+  it("the old web's engine-model PUT never overwrites a separate pin: a person's security-review and code-review pins survive it, and a pin a person made on build is not the engine model (the view reads 'install', safe)", async () => {
+    const w = world();
+    const pin = (modelId: string) => ({ source: "rovara", by: PERSON_B, at: TIME, model: { provider: "anthropic", modelId } });
+    const row = { ...orgSettingsKey(A, "MODEL_SELECTION_POLICY"), entityType: "MODEL_SELECTION_POLICY", orgId: A, version: 2, revision: 3, rankingVersion: "g3-v1",
+      rules: { sources: "all", rovaraAi: "never", makersAllowed: "all", minimumTier: "small" }, updatedAt: TIME, updatedBy: PERSON_B,
+      pins: { build: pin("claude-haiku-5-5"), security_review: pin("claude-opus-5-5"), code_review: pin("claude-fable-5-2") } };
+    w.h.db.set(row);
+    // The record's own pin on build is a setting of that step, not "the company's model": the old view reads the install default.
+    expect(viewOf((await w.call("GET")).body)).toMatchObject({ model: "claude-sonnet-5-5", source: "install" });
+    expect((await w.call("PUT", { model: "zai.glm-5" })).status).toBe(200);
+    const record = await recordOf(w, A);
+    expect(record).toMatchObject({ revision: 4, rules: { rovaraAi: "never" } });
+    expect(record.pins.build).toMatchObject({ model: { modelId: "claude-haiku-5-5" }, by: PERSON_B });
+    expect(record.pins.security_review).toMatchObject({ model: { modelId: "claude-opus-5-5" }, by: PERSON_B });
+    expect(record.pins.code_review).toMatchObject({ model: { modelId: "claude-fable-5-2" }, by: PERSON_B });
+    expect(record.pins.understand).toMatchObject({ model: { modelId: "zai.glm-5" }, via: "engine-model" });
+    expect(record.pins.plan_check).toBeUndefined();
+    // Clearing it takes back only what it stood for.
+    expect((await w.call("PUT", { model: null })).status).toBe(200);
+    expect(Object.keys((await recordOf(w, A)).pins).sort()).toEqual(["build", "code_review", "security_review"]);
   });
 
   it("a row under the company's key that names another company is unreadable: a fixed 503, nothing echoed, the row untouched", async () => {
