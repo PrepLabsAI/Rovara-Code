@@ -29,7 +29,7 @@ function reviewing(candidate = code(1), extra: Record<string, unknown> = {}): Wo
 const report = (current: WorkflowSnapshot, role: "CRITIC" | "SECURITY", parsedFrom: string, options: Parameters<typeof parseWorkflowReviewerResponse>[1] = {}) => {
   const parsed = parseWorkflowReviewerResponse(parsedFrom, { role, ...options });
   return WorkflowReviewReportSchema.parse({
-    operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: current.candidate!.digest, role, provider: "p", version: "1", status: parsed.status, findings: parsed.findings,
+    operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: current.candidate!.digest, role, provider: "anthropic", version: "claude-opus-5-5", status: parsed.status, findings: parsed.findings,
     ...(parsed.earlier === undefined ? {} : { earlier: parsed.earlier }), readOnly: true, recordedAt: at,
   });
 };
@@ -153,7 +153,7 @@ describe("round two checks round one", () => {
   it("an earlier finding the reviewer finds fixed passes the round, and the verdict is recorded with its evidence", () => {
     const parsed = parseWorkflowReviewerResponse(answer({ earlier: [{ n: 1, status: "fixed", evidence: "src/cart.ts:4 now returns early" }, { n: 2, status: "fixed", evidence: "tax added in src/total.ts:12" }], findings: [] }), { role: "CRITIC", earlier });
     expect(parsed).toMatchObject({ status: "PASS", findings: [], earlier: [{ n: 1, status: "fixed" }, { n: 2, status: "fixed" }] });
-    const stored = WorkflowReviewReportSchema.parse({ operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: "a".repeat(64), role: "CRITIC", provider: "p", version: "1", status: "PASS", findings: [], earlier: parsed.earlier, readOnly: true, recordedAt: at });
+    const stored = WorkflowReviewReportSchema.parse({ operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: "a".repeat(64), role: "CRITIC", provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], earlier: parsed.earlier, readOnly: true, recordedAt: at });
     expect(stored.earlier).toHaveLength(2);
   });
 

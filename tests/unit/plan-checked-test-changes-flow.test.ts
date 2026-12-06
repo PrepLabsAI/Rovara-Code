@@ -50,7 +50,7 @@ async function started(h: Harness): Promise<OperationRecord> {
 }
 
 const report = (role: "CRITIC" | "SECURITY", operationId: string, more: Record<string, unknown> = {}) => ({
-  operationId, candidateDigest: code.digest, role, provider: "first-co", version: "first-v1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW, ...more,
+  operationId, candidateDigest: code.digest, role, provider: "anthropic", version: "claude-opus-5-5", status: "PASS", findings: [], readOnly: true, recordedAt: NOW, ...more,
 });
 
 /** The REVIEW operation ends; the code review reports these findings. */

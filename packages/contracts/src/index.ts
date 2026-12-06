@@ -535,6 +535,7 @@ export * from "./eval-standin-pool.js";
 export * from "./eval-standin-cassettes.js";
 export * from "./agent-model-choice.js";
 export * from "./model-display-name.js";
+export * from "./review-gate.js";
 export * from "./company-engine-model.js";
 export * from "./company-learning-model.js";
 export * from "./company-details.js";

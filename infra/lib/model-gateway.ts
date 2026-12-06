@@ -37,6 +37,7 @@ import { applyCloudBoundary, byoCustomerAssumeConditions } from "./model-gateway
 import { GATEWAY_SERVICE_ARN_OUTPUT, addDeployedCodeSha } from "./model-gateway-deployed-sha.js";
 import { grantProviderKeySecrets, providerKeyParameters } from "./model-keys.js";
 import type { AgentXNaming } from "./naming.js";
+import { maybeAddGatingTestSchedules, type RovaraAiGatingTestProps } from "./gating-test-schedule.js";
 
 /**
  * The model gateway's infrastructure (migration plan v3.2, 7.4; packages/model-gateway). Every model call of every task
@@ -250,7 +251,7 @@ const ROVARA_AI_COMPANY = /^org_[0-9a-z]{20}$/u;
  * each gives the job that provider's key and grants it GetSecretValue on exactly that ARN. The job runs all four providers every day (Bedrock, OpenAI, Anthropic, OpenRouter): a provider whose key is absent is
  * skipped and reported as `no_key` in the catalog_daily line, never an error, and OpenRouter (a public list) is listed and priced with no key at all. `openRouterKeySecretArn` only turns its probes on.
  */
-export interface RovaraAiCatalogProps { readonly openAiKeySecretArn?: string; readonly anthropicKeySecretArn?: string; readonly openRouterKeySecretArn?: string; readonly probeDailyCapMicros?: number }
+export interface RovaraAiCatalogProps { readonly openAiKeySecretArn?: string; readonly anthropicKeySecretArn?: string; readonly openRouterKeySecretArn?: string; readonly probeDailyCapMicros?: number; /** The gating test's weekly and new-model schedule (gating-test-schedule.ts). Absent: none. Never set from context, so absent on production. */ readonly gatingTest?: RovaraAiGatingTestProps }
 export interface RovaraAiProps { readonly models: string; readonly exempt?: string; readonly disabled?: string; readonly modelsMax?: number; readonly catalog?: RovaraAiCatalogProps }
 /** The allow-list's Bedrock ids, checked as the process checks them (agent-ai.ts parseRovaraAiModels; a contract test holds the two together). */
 /** DEC 243c: any other model, called through Converse: `<provider>.<model>` in this Region, or its `<geo>.` profile (bedrock-converse.ts BEDROCK_CONVERSE_ID). */
@@ -839,6 +840,10 @@ export class CloudModelGatewayStack extends Stack {
         securityGroups: [fetchGroup],
       })],
     });
+
+    // The gating test's two rules, only when the stack is given the property (never from context). Giving it fails synth until a gating-test task image is configured: the price-fetch task below is read-only
+    // and its image has no scripts/gating-test or worker sources. See gating-test-schedule.ts for all three things turning it on needs (task image, payer token, store).
+    maybeAddGatingTestSchedules(this, props.rovaraAi, { env, cluster, taskDefinition: fetchTask as ecs.ITaskDefinition, containerName: "price-fetch", securityGroup: fetchGroup });
 
     this.catalogRunNowOutputs(rovaraAi, { cluster, fetchTask, vpc, fetchGroup });
 
