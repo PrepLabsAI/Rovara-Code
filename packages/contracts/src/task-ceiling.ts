@@ -10,7 +10,7 @@ export const PLAN_CEILING_MULTIPLE = 2;
 /** "Keep going" adds this share of the task's ceiling, never less than `KEEP_GOING_MIN_USD` (decision 4). */
 export const KEEP_GOING_SHARE = 0.5;
 export const KEEP_GOING_MIN_USD = 5;
-/** The task's owner may keep going until the task's limit reaches this many times its ceiling; past it only a company owner or admin may (decision 4). */
+/** The task's owner may keep going until the task's limit reaches this many times its ceiling; past it only an admin may: a company owner or admin, or the project's administrator (decision 4). */
 export const KEEP_GOING_OWNER_MULTIPLE = 2;
 
 /** Dollars rounded UP to a whole cent, with float noise taken off (a limit never says less than it is). */
@@ -38,15 +38,20 @@ export function limitAfterPlanApproval(input: { currentLimitUsd: number; upToUsd
 /** What "Keep going" adds, in dollars: half the task's ceiling, at least $5 (decision 4). */
 export const keepGoingMoreUsd = (ceilingUsd: number): number => Math.max(KEEP_GOING_MIN_USD, ceilCents(ceilingUsd * KEEP_GOING_SHARE));
 
-/** Who has to answer "Keep going": the task's owner until the task's limit would pass twice its ceiling, a company owner or admin beyond that. `addedUsd` is what earlier answers already added: the ceiling is the limit without them. */
+/** Who has to answer "Keep going": the task's owner until the task's limit would pass twice its ceiling, an admin (company owner or admin, or the project's administrator) beyond that. `addedUsd` is what earlier answers already added: the ceiling is the limit without them. */
 export type KeepGoingAnswerer = "task_owner" | "company_admin";
 export function keepGoingAnswerer(input: { limitUsd: number; addedUsd: number; moreUsd: number }): KeepGoingAnswerer {
   const ceiling = input.limitUsd - input.addedUsd;
   return input.limitUsd + input.moreUsd <= ceiling * KEEP_GOING_OWNER_MULTIPLE + 1e-9 ? "task_owner" : "company_admin";
 }
 
-/** What one answer to "Keep going" is for the audit trail: the facts a reader needs to see who allowed how much, and under which rule. */
-export interface KeepGoingAuditFacts { revision: number; limitBeforeMicros: number; limitAfterMicros: number; addedMicros: number; answerer: KeepGoingAnswerer }
+/**
+ * The standing under which a person gave an answer, read live when they pressed: the task's owner (an ordinary answer only), or, for an answer past twice the ceiling, a company owner, a company admin or an administrator of the
+ * task's project (who need not be the task's owner). Recorded with every answer.
+ */
+export type KeepGoingAnswerRole = "task_owner" | "org_owner" | "org_admin" | "project_admin";
+/** What one answer to "Keep going" is for the audit trail: the facts a reader needs to see who allowed how much, under which rule (`answerer`) and with which standing (`answeredAs`). */
+export interface KeepGoingAuditFacts { revision: number; limitBeforeMicros: number; limitAfterMicros: number; addedMicros: number; answerer: KeepGoingAnswerer; answeredAs: KeepGoingAnswerRole }
 /** What a change of the ceiling setting is for the audit trail, at either scope. */
 export interface CeilingChangeAuditFacts { scope: "project" | "company"; project?: string; beforeUsd: number | null; afterUsd: number | null }
 export const ceilingChangeDetails = (facts: CeilingChangeAuditFacts): Record<string, string | number | null> => ({

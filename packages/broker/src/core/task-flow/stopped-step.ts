@@ -5,6 +5,7 @@ import { readTask } from "./reads.js";
 import type { OperationRecord } from "./records.js";
 import { blockTaskWorkflow, commitWorkflow, readWorkspace } from "./stage-machine.js";
 import { keepGoingStopOf } from "./keep-going.js";
+import { noteKeepGoingForAdmins } from "./keep-going-admin.js";
 import { iso } from "./support.js";
 import { progressAfterStoppedRun } from "../work-breakdown/results.js";
 
@@ -34,5 +35,7 @@ export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, opera
       if (!(error instanceof WorkflowTransitionError)) throw error;
     }
   } else await blockTaskWorkflow(deps, taskId, workflow.revision, reason, stop);
+  // An amount past twice the ceiling is an admin's to give: the card is pointed to for the company's admins too.
+  await noteKeepGoingForAdmins(deps, after, keepGoing);
   return reason;
 }

@@ -7,7 +7,8 @@ import { createDecisionService, checkPlanConfirmed } from "../../packages/broker
 import { KEEP_GOING_AUDIT_ACTION, allowKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going-more.js";
 import { KEEP_GOING_REFUSED_WORDS, keepGoingOf, keepGoingStopOf, waitsForKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going.js";
 import { planningEndedOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
-import { keepGoingCardItem, mayAnswer } from "../../packages/broker/src/core-host/keep-going-card.js";
+import { keepGoingAdminTaskIds } from "../../packages/broker/src/core/task-flow/keep-going-admin.js";
+import { answeredAsOf, beyondStandingOf, keepGoingCardItem, mayAnswer } from "../../packages/broker/src/core-host/keep-going-card.js";
 import { requireRoomUnderCap } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -17,8 +18,8 @@ import { planDocument } from "../support/plan-documents.js";
 
 const owner = (w: World) => testOwnerPrincipal({ companyId: w.company });
 const files = (n: number): string[] => Array.from({ length: n }, (_, i) => `src/file${String(i)}.ts`);
-const ANYONE = { personId: "person-1", mayAnswer: () => true };
-const ONLY_TASK_OWNER = { personId: "person-1", mayAnswer: (answerer: string) => answerer === "task_owner" };
+const ANYONE = { personId: "person-1", answeredAs: (answerer: string) => (answerer === "task_owner" ? "task_owner" as const : "org_owner" as const) };
+const ONLY_TASK_OWNER = { personId: "person-1", answeredAs: (answerer: string) => (answerer === "task_owner" ? "task_owner" as const : undefined) };
 
 /** A Full task (a quote at Start gives it the $10 ceiling) whose requirements step is running. */
 async function toRequirements(w: World) {
@@ -83,6 +84,21 @@ describe("the amounts: half the ceiling, at least $5; the task's owner until twi
     for (const role of ["owner", "admin", "maintainer", "member", undefined] as const) expect(mayAnswer(role, "task_owner")).toBe(true);
     for (const role of ["owner", "admin"] as const) expect(mayAnswer(role, "company_admin")).toBe(true);
     for (const role of ["maintainer", "member", "viewer", undefined] as const) expect(mayAnswer(role, "company_admin")).toBe(false);
+    // The project's administrator may too (read live from their grant on the task's project); a contributor may not.
+    expect(mayAnswer("member", "company_admin", "administrator", "web")).toBe(true);
+    expect(mayAnswer("member", "company_admin", "developer", "web")).toBe(false);
+  });
+
+  it("the standing an answer is given under: the task's owner for an ordinary amount; past twice the ceiling a company owner, a company admin or the project's administrator, never the task's owner as such", () => {
+    expect(beyondStandingOf("owner", undefined, "web")).toBe("org_owner");
+    expect(beyondStandingOf("admin", "developer", "web")).toBe("org_admin");
+    expect(beyondStandingOf("member", "administrator", "web")).toBe("project_admin");
+    for (const [role, grant] of [["member", "developer"], ["member", undefined], [undefined, "administrator"], ["auditor", "administrator"]] as const) expect(beyondStandingOf(role, grant, "web")).toBeUndefined();
+    expect(answeredAsOf("task_owner", { ownsTask: true, beyond: undefined })).toBe("task_owner");
+    expect(answeredAsOf("task_owner", { ownsTask: false, beyond: "org_owner" })).toBeUndefined();
+    expect(answeredAsOf("company_admin", { ownsTask: true, beyond: undefined })).toBeUndefined();
+    expect(answeredAsOf("company_admin", { ownsTask: true, beyond: "org_admin" })).toBe("org_admin");
+    expect(answeredAsOf("company_admin", { ownsTask: false, beyond: "project_admin" })).toBe("project_admin");
   });
 });
 
@@ -117,7 +133,7 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     expect((await taskOf(w)).taskLimitMicros).toBe(15_000_000);
     const answers = events.filter((event) => event.action === KEEP_GOING_AUDIT_ACTION);
     expect(answers).toHaveLength(1);
-    expect(answers[0]).toMatchObject({ actor: { type: "person", id: "person-1" }, details: { revision: after.workflow.revision - 0 === 0 ? 0 : expect.any(Number) as number, limitBeforeMicros: 10_000_000, limitAfterMicros: 15_000_000, addedMicros: 5_000_000, answerer: "task_owner" } });
+    expect(answers[0]).toMatchObject({ actor: { type: "person", id: "person-1" }, details: { revision: after.workflow.revision - 0 === 0 ? 0 : expect.any(Number) as number, limitBeforeMicros: 10_000_000, limitAfterMicros: 15_000_000, addedMicros: 5_000_000, answerer: "task_owner", answeredAs: "task_owner" } });
   });
 
   it("a press for a stop whose amount was already added (its retry left the task blocked at the same revision) runs the step again but adds nothing", async () => {
@@ -135,6 +151,7 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
     expect((await taskOf(w)).taskLimitMicros).toBe(15_000_000);
     const second = await stopsAgain(w);
+    expect(await keepGoingAdminTaskIds(w.h.deps)).toEqual([]);
     expect(await keepGoingOf(w.h.deps, second)).toMatchObject({ moreMicros: 2_500_000 + 2_500_000, limitMicros: 15_000_000, answerer: "task_owner" });
     await allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER);
     expect((await taskOf(w)).taskLimitMicros).toBe(20_000_000);
@@ -143,9 +160,12 @@ describe("a task that hits its limit pauses on a card instead of failing", () =>
     await expect(allowKeepGoing(w.h.deps, w.taskId, ONLY_TASK_OWNER)).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect((await taskOf(w)).taskLimitMicros).toBe(20_000_000);
     expect(waitsForKeepGoing(await taskOf(w))).toBe(true);
-    // A company owner or admin may.
+    // The stop that needs an admin points the card out to the company's admins (only that one: the owner's ordinary stops did not).
+    expect(await keepGoingAdminTaskIds(w.h.deps)).toEqual([w.taskId]);
+    // An admin may; the answer takes the pointer with it.
     await allowKeepGoing(w.h.deps, w.taskId, ANYONE);
     expect((await taskOf(w)).taskLimitMicros).toBe(25_000_000);
+    expect(await keepGoingAdminTaskIds(w.h.deps)).toEqual([]);
   });
 
   it("the card for an amount past twice the ceiling says only a company owner or admin may answer, and whether the viewer is one", async () => {

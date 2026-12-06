@@ -82,12 +82,13 @@ export function companyTaskReadersFromEnvironment(env: NodeJS.ProcessEnv, taskTo
  */
 export function withCompanyTaskCap(projectTaskCap: ProjectTaskCap, company: CompanyTaskCapReader | undefined, companyDefault?: CompanyTaskDefaultReader): ProjectTaskCap {
   if (company === undefined) return projectTaskCap;
-  return async (companyId, project) => {
+  // The hard cap rides along (`ProjectTaskCap.hardCap`), so the most a task's limit may be raised to is never above what the gateway holds the task to.
+  return Object.assign(async (companyId: string, project: string) => {
     const own = await projectTaskCap(companyId, project);
     const cap = await company(companyId, project);
     const base = own ?? await companyDefault?.(companyId, project);
     // No project figure and no company default: the bootstrap ceiling is what a task has, and a lower hard cap still bounds it.
     if (base === undefined) return cap === undefined ? undefined : Math.min(cap, TASK_CEILING_BOOTSTRAP_USD * 1_000_000);
     return cap === undefined ? base : Math.min(base, cap);
-  };
+  }, { hardCap: company });
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { answerTaskCapRead, TASK_CAP_READ_TOKEN_KIND } from "../../packages/model-gateway/src/task-cap-read.js";
-import { StaticBudgetCaps } from "../../packages/model-gateway/src/company-caps.js";
+import { NO_CAP, StaticBudgetCaps } from "../../packages/model-gateway/src/company-caps.js";
+import { withTaskLimit } from "../../packages/model-gateway/src/caps.js";
+import { keepGoingOf } from "../../packages/broker/src/core/task-flow/keep-going.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
 import { createSignedTokenVerifier } from "../../packages/model-gateway/src/token.js";
 import { companyTaskCapReader, companyTaskFiguresReader, withCompanyTaskCap } from "../../packages/broker/src/core-host/company-task-cap-read.js";
@@ -146,18 +148,44 @@ describe("the company's per-task cap, from the gateway that enforces it (finding
     expect(without.bodies()).toEqual([{ version: 1, company: COMPANY, project: "web", taskCapMicros: 7_000_000 }]);
   });
 
-  it("a task starts with the company's per-task figure as its ceiling and keeps the limit it has once it has one: the ceiling reader, the cap and the start quote read one figure", async () => {
+  it("a task starts with the company's per-task figure as its ceiling; a limit it has is held under that figure when it is the hard cap: the ceiling reader, the cap and the start quote read one figure", async () => {
     const store = new MemoryDocumentStore();
     const projectTaskCap = withCompanyTaskCap(async () => undefined, async () => 6_000_000);
     const task = { companyId: COMPANY, project: "web" };
     expect(await hostedTaskCeilingUsd({ companyId: COMPANY, settings, projectTaskCap })(task)).toBe(6);
     expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t-new", "web")).micros).toBe(6_000_000);
-    // A limit stored on the task (the ceiling it started with, raised by a plan) is the cap; only the install's cap is above it.
+    // A limit stored on the task above the company's per-task HARD cap is held to that cap, as the gateway holds it (its task row is the lower of the hard cap and the token's limit).
     await store.put({ item: { pk: "DEVTASK#t1", sk: "META", entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: "t1", project: "web", taskLimitMicros: 12_000_000 } });
-    expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t1", "web")).micros).toBe(12_000_000);
-    // The plan's raise is under the install's cap (the maximum), never under the company's per-task figure.
-    const flow = { taskMaximumUsd: hostedTaskMaximumUsd({ companyId: COMPANY, settings }), taskCapUsd: async () => 6 };
+    expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t1", "web")).micros).toBe(6_000_000);
+    // The plan's raise is bounded by the hard cap too: no limit is ever raised past what the gateway honours.
+    const flow = { taskMaximumUsd: hostedTaskMaximumUsd({ companyId: COMPANY, settings, projectTaskCap }), taskCapUsd: async () => 6 };
     const ops = await taskLimitFreezeOps(flow)({ task: { companyId: COMPANY, taskId: "t1", project: "web", runEstimate: { highUsd: 10.01 } }, before: { stage: "PLAN_REVIEW", state: "WAITING" } as never, after: { stage: "IMPLEMENT", state: "READY" } as never });
-    expect(JSON.stringify(ops)).toContain("20020000");
+    expect(JSON.stringify(ops)).not.toContain("20020000");
+  });
+
+  it("MUST FIX 2: an approved raise above the task's old limit takes effect at the broker AND the gateway, up to the company's per-task hard cap and never past it", async () => {
+    const store = new MemoryDocumentStore();
+    // Ceiling $10 (bootstrap), company hard cap $50, install net $50 (settings above).
+    const hardCap = 50_000_000;
+    const projectTaskCap = withCompanyTaskCap(async () => undefined, async () => hardCap);
+    const maximumUsd = hostedTaskMaximumUsd({ companyId: COMPANY, settings: { ...settings, taskCapMicros: 200_000_000 }, projectTaskCap });
+    expect(await maximumUsd({ companyId: COMPANY, taskId: "t2", project: "web" }), "the most a limit may be is the hard cap, not the install's larger net").toBe(50);
+    // A task whose limit three answers raised from $10 to $25: the broker holds it to $25, and so does the gateway's task row (the token carries tlim $25 under a $50 hard cap).
+    await store.put({ item: { pk: "DEVTASK#t2", sk: "META", entityType: "DEVELOPER_TASK", companyId: COMPANY, taskId: "t2", project: "web", taskLimitMicros: 25_000_000, keepGoingAddedMicros: 15_000_000 } });
+    expect((await taskCapOf({ store, settings, projectTaskCap }, COMPANY, "t2", "web")).micros).toBe(25_000_000);
+    const gatewayCaps = { task: hardCap, projectMonth: NO_CAP, companyMonth: 500_000_000 };
+    expect(withTaskLimit(gatewayCaps, { tlim: 25_000_000 }).task, "the raise above the old $10 limit is the gateway's number").toBe(25_000_000);
+    expect(withTaskLimit(gatewayCaps, { tlim: 10_000_000 }).task).toBe(10_000_000);
+    // Past the hard cap the gateway holds the task to the cap whatever the token says, so the broker never offers a raise past it: the card offers only what is left under it, then nothing.
+    expect(withTaskLimit(gatewayCaps, { tlim: 60_000_000 }).task).toBe(hardCap);
+    const flow = (limitMicros: number) => ({ taskMaximumUsd: async () => maximumUsd({ companyId: COMPANY, taskId: "t2", project: "web" }), taskCapUsd: async () => limitMicros / 1_000_000 });
+    const task = (limitMicros: number) => ({ companyId: COMPANY, taskId: "t2", project: "web", taskLimitMicros: limitMicros, keepGoingAddedMicros: limitMicros - 10_000_000 }) as never;
+    expect(await keepGoingOf(flow(25_000_000), task(25_000_000))).toMatchObject({ moreMicros: 5_000_000, answerer: "company_admin" });
+    expect(await keepGoingOf(flow(48_000_000), task(48_000_000))).toMatchObject({ moreMicros: 2_000_000 });
+    expect(await keepGoingOf(flow(50_000_000), task(50_000_000))).toBeUndefined();
+    // A hard cap the broker cannot read (an older gateway, a gateway that does not answer) leaves the install's net: the gateway still enforces its own cap on every call, so nothing can spend past it.
+    const unknown = withCompanyTaskCap(async () => undefined, async () => undefined);
+    expect(await hostedTaskMaximumUsd({ companyId: COMPANY, settings, projectTaskCap: unknown })({ companyId: COMPANY, taskId: "t2", project: "web" })).toBe(50);
+    expect(await hostedTaskMaximumUsd({ companyId: COMPANY, settings })({ companyId: COMPANY, taskId: "t2", project: "web" })).toBe(50);
   });
 });

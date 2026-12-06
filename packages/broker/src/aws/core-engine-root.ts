@@ -1028,8 +1028,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
       // LIMIT-001: the same cap and the booked spend, stated beside the task's model key so the worker checks every call against them before it is made.
       taskLimitFigures: (task) => hostedTaskLimitFigures({ store: registry.require("storage"), ledger: createHostedLedger({ store: registry.require("storage"), metering: registry.require("metering"), now }), companyId, settings: admissionSettings, projectTaskCap })(task),
-      // Task ceiling (owner decision 2026-12-06): an approved plan or an answer to "Keep going" raises a task's one limit under this maximum (the install's safety net); the ceiling a task starts with is read from its project.
-      taskMaximumUsd: hostedTaskMaximumUsd({ companyId, settings: admissionSettings }),
+      // Task ceiling (owner decision 2026-12-06): an approved plan or an answer to "Keep going" raises a task's one limit under this maximum (the install's safety net, lowered to the company's per-task hard cap the gateway
+      // enforces); the ceiling a task starts with is read from its project.
+      taskMaximumUsd: hostedTaskMaximumUsd({ companyId, settings: admissionSettings, projectTaskCap }),
       taskCeilingUsd: hostedTaskCeilingUsd({ companyId, settings: admissionSettings, projectTaskCap }),
       // L2-4 + core-task-web-routes (#1045): every person's start (web, Slack, API, intake) gets its session in its own start transaction, as on a laptop, so Retry, Close and the log reach it;
       // a task started from a ticket also gets the ticket binding there. A system owner's start gets nothing added.

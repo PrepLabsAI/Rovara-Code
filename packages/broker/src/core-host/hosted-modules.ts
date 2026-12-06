@@ -130,8 +130,11 @@ export interface HostedAdmissionOptions {
 /**
  * L2-5 (b): a project's own per-task limit in micros (the resolved `model_budget_usd`), or undefined when the project sets none. Throws when it cannot be read: the caller then refuses
  * (spend unknown), it never falls back to the install's cap alone.
+ *
+ * `hardCap` (owner decision 2026-12-06): the company's per-task hard cap in micros, the one the model gateway holds every task of the company to (its task row is the lower of this and the task's own limit, `tlim`), or undefined when
+ * none is known; never throws. Where it is known it bounds the most any task's limit may be (`taskMaximumOf`), so an approved plan or an answer to "Keep going" never raises a limit the gateway would not honour.
  */
-export type ProjectTaskCap = (companyId: string, project: string) => Promise<number | undefined>;
+export type ProjectTaskCap = ((companyId: string, project: string) => Promise<number | undefined>) & { hardCap?: ((companyId: string, project: string) => Promise<number | undefined>) | undefined };
 const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
 
 /**
@@ -141,14 +144,24 @@ const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
  * row may not exist yet), else the task's own row, which must be this company's. `project` is true only when the project's own setting is what binds. Throws when the project or its setting cannot be read.
  */
 export async function taskMaximumOf(deps: { store: DocumentStore; settings: HostedAdmissionSettings; projectTaskCap?: ProjectTaskCap | undefined }, companyId: string, taskId: string, projectName?: string): Promise<{ micros: number; project: boolean }> {
-  const install = deps.settings.taskCapMicros;
   // The task's own row names its project; the request's name is used only for a start (its row is written in the same transaction), and must agree with the row when both exist.
   const task = await readTask({ store: deps.store }, taskId);
+  const install = await safetyNetMicros(deps.settings.taskCapMicros, deps.projectTaskCap, companyId, task?.companyId === companyId ? task.project : projectName);
   const own = task?.companyId === companyId ? task.taskLimitMicros : undefined;
   if (own !== undefined && Number.isSafeInteger(own) && own >= 0) return { micros: install, project: false };
   const limit = deps.projectTaskCap === undefined ? undefined : await projectLimitOf(deps.projectTaskCap, companyId, task, projectName);
   const ceiling = limit ?? TASK_CEILING_BOOTSTRAP_USD * 1_000_000;
   return ceiling < install ? { micros: ceiling, project: limit !== undefined } : { micros: install, project: false };
+}
+
+/**
+ * The most any limit of a task in this project may be, in micros: the install's cap, lowered to the company's per-task hard cap where the gateway says one (`ProjectTaskCap.hardCap`). A hard cap that is not known (no reader, an older
+ * gateway, a gateway that does not answer) leaves the install's cap: the gateway still holds every call to its own cap, so that can only let a raise be shown that a call is then refused at, never let a task spend past a cap.
+ */
+async function safetyNetMicros(install: number, projectTaskCap: ProjectTaskCap | undefined, companyId: string, project: string | undefined): Promise<number> {
+  if (projectTaskCap?.hardCap === undefined || typeof project !== "string" || !PROJECT_NAME.test(project)) return install;
+  const hard = await projectTaskCap.hardCap(companyId, project).catch(() => undefined);
+  return hard !== undefined && Number.isSafeInteger(hard) && hard >= 0 && hard < install ? hard : install;
 }
 
 /** A project's own per-task limit (micros) for a task or a start: the project is the task row's (which must be this company's and agree with a name the request gives), else the request's. Throws when it is unknown or the setting cannot be read. */
@@ -202,11 +215,14 @@ export function hostedTaskLimitFigures(deps: { store: DocumentStore; ledger: Pic
 
 export { UNKNOWN_CALL_HOLD_MICROS };
 
-/** The most any task's limit may be, in dollars: the install's safety net (`taskCapMicros`). An approved plan or an answer to "Keep going" may raise a task's limit up to it and no further. */
-export function hostedTaskMaximumUsd(deps: { companyId: string; settings: HostedAdmissionSettings | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<number> {
+/**
+ * The most any task's limit may be, in dollars: the install's safety net (`taskCapMicros`), lowered to the company's per-task hard cap the gateway enforces when it is known (`ProjectTaskCap.hardCap`). An approved plan or an answer to
+ * "Keep going" may raise a task's limit up to it and no further, so every raise is one the gateway honours.
+ */
+export function hostedTaskMaximumUsd(deps: { companyId: string; settings: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined }): (task: { companyId: string; taskId: string; project: string }) => Promise<number> {
   return async (task) => {
     if (deps.settings === undefined || task.companyId !== deps.companyId) throw new Error("the task cap is unavailable");
-    return deps.settings.taskCapMicros / 1_000_000;
+    return (await safetyNetMicros(deps.settings.taskCapMicros, deps.projectTaskCap, deps.companyId, task.project)) / 1_000_000;
   };
 }
 
