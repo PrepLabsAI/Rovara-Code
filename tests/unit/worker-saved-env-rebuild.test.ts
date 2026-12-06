@@ -65,6 +65,14 @@ describe("the job", () => {
     expect(posted.at(-1)!.body.result).toEqual({ ok: false, reason: "not_default_branch", step: "commits" });
   });
 
+  it("builds nothing from a workspace that was set up with no private package install (its registry-token check stopped it): no image is saved without its private packages", async () => {
+    const build = vi.fn(async (): Promise<SavedEnvBuildResult> => ({ ok: true } as never));
+    const { deps, posted } = bench({ build, manifest: { registryCheck: { reason: "scan_time" }, repositories: [{ name: "svc", path: "svc", defaultBranch: "main", resolvedCommit: COMMIT, resolvedAt: "x", completedAt: "x" }] } });
+    expect(await runSavedEnvRebuild(deps)).toEqual({ ok: false, reason: "unsafe_tree", step: "registry_check" });
+    expect(build).not.toHaveBeenCalled();
+    expect(posted.at(-1)!.body.result).toEqual({ ok: false, reason: "unsafe_tree", step: "registry_check" });
+  });
+
   it("refuses a job with no lease token, which it could not report anything with", async () => {
     const { deps, posted } = bench({ invocation: invocation(job({ leaseToken: undefined })) });
     await expect(runSavedEnvRebuild(deps)).rejects.toMatchObject({ code: "CONFIG_INVALID" });

@@ -391,7 +391,7 @@ describe("a private package and the company's package token", () => {
         await withNpmrc(w);
         await runEnvironmentSession(w.input);
         expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "limits", reason: "not_checked", aiCents: 0, verified: false, asks: [], notes: [NOTE] });
-        expect(NOTE).toBe("Couldn't finish the private package install safely: the token check ran out of time after 412000 files. Work continues without private packages. If this keeps happening, tell us; the check covers up to 600000 files in 180 s.");
+        expect(NOTE).toBe("Couldn't finish the private package install safely: the token check ran out of time after 412000 files. Work continues without private packages. If this keeps happening, tell us; the check covers up to 600000 files in 180 s. Details: scan_time, 412000 files.");
         expect(w.rows()[0]).not.toHaveProperty("noAutomatedTests");
         expect(execs(w)).toEqual([]);
         expect(w.sandboxes).toEqual([]);

@@ -463,6 +463,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   // A crashed preparation may have left a registry config (and a token) behind: removed before anything else runs.
   await removeLeftoverRegistryConfigs(canonicalRoot);
   let registrySession: RegistrySession | undefined;
+  /** Set when the registry-token check stopped this run in a way the preparation may go on after (`RegistryTokenLeakError.skip`). */
+  let stoppedByCheck: RegistryTokenLeakError | undefined;
   const secrets = projectSecretsOrNone(options.projectSecrets);
   let services: PrepareServices | undefined;
   const hostArchitecture = options.hostArchitecture ?? process.arch;
@@ -669,6 +671,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     const message = error instanceof Error ? error.message : "workspace preparation failed";
     // The manifest is on the workspace disk: a clone, Git or devcontainer error can carry a secret (#170).
     // A leaked registry token taints the workspace: it is not resumed. `prepareWorkspace` then wipes it and goes on from a fresh clone with no registry (`prepareWithoutRegistry`); a stop it does not go on after (a token file that could not be removed) is thrown as before.
+    stoppedByCheck = skippableStop(error);
     await writeManifest(canonicalRoot, { ...manifest, complete: false, ...(error instanceof RegistryTokenLeakError ? { tainted: true } : {}), failure: secrets.scrub(registrySession === undefined ? redactText(message) : registrySession.scrub(redactText(message))) });
     // After the saved environment was used, a failure to check out or to set up is reported to the caller, who wipes and starts over without it (`prepareWorkspace`). A leaked token is never retried.
     if (savedEnv?.used() === true && !(error instanceof RegistryTokenLeakError)) throw new SeededPreparationFailure(manifest.repositories.length < project.repositories.length ? "checkout" : "setup", error);
@@ -679,7 +682,9 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     await services?.finish();
     try { await registrySession?.dispose(); } catch (disposeError) { removalFailure = disposeError; }
     await savedEnv?.dispose();
-    await sandbox?.dispose();
+    const sandboxGone = await sandbox?.dispose();
+    // A sandbox that may still run could write a token into the fresh clone `prepareWorkspace` would make next: the stop the preparation may go on after becomes the one it may not (fail closed), as for any other container.
+    removalFailure ??= sandboxLeftAfter(stoppedByCheck, sandboxGone);
     // SECRETS (round 3b): a failed preparation gets the same last search (no-op when the success path already made it): a leak taints the workspace like a registry token's.
     removalFailure ??= await lateSecretLeak(secrets, canonicalRoot);
     if (removalFailure !== undefined) {
@@ -690,6 +695,13 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     }
   }
 }
+
+/** The stop of the registry-token check that the preparation may go on after (it carries a `skip`), else undefined. */
+const skippableStop = (error: unknown): RegistryTokenLeakError | undefined => (error instanceof RegistryTokenLeakError && error.skip !== undefined ? error : undefined);
+
+/** A task sandbox that may still run, after a stop the preparation would go on after: it could write a token into the fresh clone, so that stop is not gone on after (fail closed, like any other container). */
+const sandboxLeftAfter = (stop: RegistryTokenLeakError | undefined, sandboxGone: boolean | undefined): RegistryTokenLeakError | undefined =>
+  stop !== undefined && sandboxGone === false ? new RegistryTokenLeakError("Rovara could not remove the task sandbox, so the workspace was set aside and will be set up again from a fresh clone") : undefined;
 
 /**
  * The manifest's `registryCheck` (why the private package install was skipped). A run that replaces one the registry-token check stopped records it, before anything else is written (every later write keeps it). A later attempt

@@ -171,7 +171,7 @@ describe("the install step inside the preparation", () => {
       expect(JSON.stringify(await onDisk(f))).not.toContain(f.token);
       // The prepare result says it, in the contract's fixed words, and the note a person reads names the cause.
       expect(setupOutcomeResult(manifest)).toEqual({ setupOutcome: { setup: "ok", privateInstall: { reason: "token_found" } } });
-      expect(privateInstallSkipNote({ reason: "token_found" })).toMatch(/^Couldn't finish the private package install safely: a package token was left in the workspace.*Work continues without private packages\. If this keeps happening, tell us\.$/u);
+      expect(privateInstallSkipNote({ reason: "token_found" })).toMatch(/^Couldn't finish the private package install safely: a package token was left in the workspace.*Work continues without private packages\. If this keeps happening, tell us\. Details: token_found\.$/u);
     });
 
     it("a token check that cannot finish (a file it cannot read): wiped, goes on without the registry, and the record has the files, bytes, seconds and limits", async () => {

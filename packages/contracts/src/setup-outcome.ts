@@ -102,11 +102,12 @@ const SKIP_CAUSES: Readonly<Record<PrivateInstallSkipReason, (skip: PrivateInsta
 
 /**
  * The plain note a person reads when the private package install was skipped, and what to do next. Built here from the fixed codes, so every surface (the task page, the pull request, a Get ready row) says the same
- * thing and no worker text is ever copied into it.
+ * thing and no worker text is ever copied into it. It ends with the reason code and the counts the check had reached (fixed codes and numbers only).
  */
 export function privateInstallSkipNote(skip: PrivateInstallSkip): string {
   const covers = skip.reason.startsWith("scan_") && skip.limitFiles !== undefined && skip.limitSeconds !== undefined ? `; the check covers up to ${skip.limitFiles} files in ${skip.limitSeconds} s` : "";
-  return `Couldn't finish the private package install safely: ${SKIP_CAUSES[skip.reason](skip)}. Work continues without private packages. If this keeps happening, tell us${covers}.`;
+  const counts = [skip.files === undefined ? undefined : `${skip.files} files`, skip.bytes === undefined ? undefined : `${skip.bytes} bytes`, skip.seconds === undefined ? undefined : `${skip.seconds} s`].filter((part) => part !== undefined);
+  return `Couldn't finish the private package install safely: ${SKIP_CAUSES[skip.reason](skip)}. Work continues without private packages. If this keeps happening, tell us${covers}. Details: ${[skip.reason, ...counts].join(", ")}.`;
 }
 
 /** The fields of a log line or record for a skipped private install: fixed codes and counts. */

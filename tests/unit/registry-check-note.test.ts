@@ -10,11 +10,11 @@ const timeout: PrivateInstallSkip = { reason: "scan_time", area: "packages", fil
 
 describe("the plain note", () => {
   it("a token check that ran out of time says how many files it had covered, that work goes on without private packages, and what to do next", () => {
-    expect(privateInstallSkipNote(timeout)).toBe("Couldn't finish the private package install safely: the token check ran out of time after 412000 files. Work continues without private packages. If this keeps happening, tell us; the check covers up to 600000 files in 180 s.");
+    expect(privateInstallSkipNote(timeout)).toBe("Couldn't finish the private package install safely: the token check ran out of time after 412000 files. Work continues without private packages. If this keeps happening, tell us; the check covers up to 600000 files in 180 s. Details: scan_time, 412000 files, 9000 bytes, 181 s.");
   });
 
   it("a token that was left says so, and the workspace was set up again", () => {
-    expect(privateInstallSkipNote({ reason: "token_found" })).toBe("Couldn't finish the private package install safely: a package token was left in the workspace, so Rovara removed the workspace and set it up again. Work continues without private packages. If this keeps happening, tell us.");
+    expect(privateInstallSkipNote({ reason: "token_found" })).toBe("Couldn't finish the private package install safely: a package token was left in the workspace, so Rovara removed the workspace and set it up again. Work continues without private packages. If this keeps happening, tell us. Details: token_found.");
   });
 
   it.each(PRIVATE_INSTALL_SKIP_REASONS.map((reason) => [reason]))("%s has its own plain words, always the same sentence around them, and no path or token", (reason) => {
@@ -22,6 +22,13 @@ describe("the plain note", () => {
     expect(note.startsWith("Couldn't finish the private package install safely: ")).toBe(true);
     expect(note).toContain("Work continues without private packages. If this keeps happening, tell us");
     expect(note).not.toMatch(/\/|\\|ghp_|token=|_authToken/u);
+    // The reason code and the counts the check had reached close the note: fixed codes and numbers, nothing else.
+    expect(note.endsWith(`Details: ${reason}, 7 files, 8 bytes, 9 s.`)).toBe(true);
+  });
+
+  it.each(PRIVATE_INSTALL_SKIP_REASONS.map((reason) => [reason]))("%s: even with the largest counts the note fits one 400-character line of a Get ready row", (reason) => {
+    const big = 999_999_999_999;
+    expect(privateInstallSkipNote({ reason, area: "packages", files: big, bytes: big, seconds: big, limitFiles: big, limitSeconds: big }).length).toBeLessThanOrEqual(400);
   });
 
   it("only a token check that could not finish names what the check covers (a found token has no such limit)", () => {
