@@ -16,7 +16,7 @@ import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS } from "./bedrock-byo-sessions.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
 import { ANTHROPIC_KEY_AGENT_MODELS, openAiKeySeeds } from "./offered-models.js";
-import { agentModelShutDown, retiredModelWords } from "./retired-models.js";
+import { agentModelShutDown, retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { invokeCall, PROVIDER_ERROR, rovaraChargeSource, rovaraGuard, rovaraProviderFailure } from "./rovara-ai-call.js";
 export { BEDROCK_ANTHROPIC_VERSION, ROVARA_AI_FEATURE, ROVARA_AI_MODEL, ROVARA_AI_MODEL_NOT_ENABLED, ROVARA_AI_QUOTA, ROVARA_AI_UNAVAILABLE } from "./rovara-ai-call.js";
 import { validCaps, withTaskLimit, type Caps, type CapsSource } from "./caps.js";
@@ -297,7 +297,7 @@ export const AGENT_CHAT_NOT_OFFERED: RouteRefusal = Object.freeze({ ok: false as
  */
 export const AGENT_MODEL_NOT_ON_KEY: RouteRefusal = Object.freeze({ ok: false as const, status: 404, code: "not_found_error", message: "This model isn't available on your key. Choose another model for your agents." });
 /**
- * A model OpenAI has retired (retired-models.ts): the call is refused, or OpenAI's 404 is answered, with the one switch to make (the replacement OpenAI names), never a bare "not available".
+ * A model OpenAI has retired (gateway-client retired-models.ts): the call is refused, or OpenAI's 404 is answered, with the one switch to make (the replacement OpenAI names), never a bare "not available".
  * Free. The model name is one the table holds (never the caller's words); `code` is `no_ai_key` before the call (so the next saved source may take it) and Anthropic's `not_found_error` after OpenAI's 404.
  */
 export const retiredModelRefusal = (model: string, nowMs: number, status: 403 | 404 = 403): RouteRefusal | undefined => {

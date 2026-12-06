@@ -27,7 +27,7 @@ import type { LearningKeySource } from "./learning-route.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { serviceCallLimiter } from "./service-call.js";
 import type { SignedTokenKind } from "./token.js";
-import { agentModelShutDown } from "./retired-models.js";
+import { agentModelShutDown } from "@preplabsai/rovara-gateway-client/retired-models";
 import { validPrice, type PriceSource } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import { gatewayDisplayName } from "./model-display-name.js";
@@ -108,7 +108,7 @@ export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your ag
 export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra"]);
 /**
  * Retired OpenAI models are offered (after the seeds, never as the default) only until their shutdown date, so a company already set to one keeps
- * working until OpenAI stops serving it, and is then told the replacement (retired-models.ts). After the date the name is no longer a seed.
+ * working until OpenAI stops serving it, and is then told the replacement (gateway-client retired-models.ts). After the date the name is no longer a seed.
  */
 export const OPENAI_KEY_RETIRING_MODELS: readonly string[] = Object.freeze(["gpt-5", "gpt-5-mini"]);
 /** The own-OpenAI-key seeds now: the current models, then the retiring ones that OpenAI still serves at `nowMs`. */

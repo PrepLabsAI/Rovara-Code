@@ -11,8 +11,9 @@
 //                (ENGINE_MODEL_UNCHECKED, never a guess); a company on the install's model whose list cannot be read starts as before (the signed price read next is the gateway's own readiness check).
 //
 // A row that is there but is not exactly this company's setting is unreadable: the route and the start fail closed (never the install default in its place).
-import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, modelDisplayName, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey, retiredModelWords,
+import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, modelDisplayName, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey,
   type AgentXError, type InvocationModelRoute, type OrgId, type OrgKey, type StoredDocument } from "@agentx/contracts";
+import { retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { gatewayRouteOf } from "./gateway-model-selection.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
 

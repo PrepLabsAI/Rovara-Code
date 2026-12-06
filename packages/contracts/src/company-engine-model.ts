@@ -36,7 +36,7 @@ export const CompanyEngineModelViewSchema = z.object({
   offered: z.array(z.string().regex(AGENT_MODEL_NAME)).min(1),
   preselect: z.string().regex(AGENT_MODEL_NAME),
   displayNames: z.record(z.string().regex(AGENT_MODEL_NAME), ModelDisplayNameSchema).optional(),
-  /** Only when the company's own `model` is one its maker has retired (retired-models.ts) and the gateway no longer offers: what happened and the one switch to make ("gpt-5 was shut down by its maker on 11 December 2026. Switch to gpt-6.2-sol in ..."). */
+  /** Only when the company's own `model` is one its maker has retired (gateway-client retired-models.ts) and the gateway no longer offers: what happened and the one switch to make ("gpt-5 was shut down by its maker on 11 December 2026. Switch to gpt-6.2-sol in ..."). */
   modelNote: z.string().min(1).max(400).optional(),
 }).strict();
 export type CompanyEngineModelView = z.infer<typeof CompanyEngineModelViewSchema>;

@@ -13,7 +13,8 @@ import { change, companyEventStep } from "../events/company-events.js";
 
 import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgSettingsKey, retiredModelWords, type CompanyEngineModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
+import { retiredModelWords } from "@preplabsai/rovara-gateway-client/retired-models";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";

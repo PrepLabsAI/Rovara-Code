@@ -1,4 +1,4 @@
-// (A copy of packages/contracts/src/retired-models.ts: this package imports no contracts; a test holds the two equal.)
+// The one copy, in the shared client package: the model gateway (whose image holds only this package and its own) and Code (the broker) both import it.
 // Models a provider has switched off (or has dated to switch off). One table, read by the gateway (its refusal words, which seeds are still offered)
 // and by Code (the words a person reads when a company's saved model is retired). A retired model stays READABLE here, with its date and the
 // provider's own named replacement, so a company still set to it gets an explained switch suggestion, never a bare "not available".

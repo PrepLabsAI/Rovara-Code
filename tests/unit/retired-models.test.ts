@@ -1,8 +1,8 @@
 // Retired OpenAI models (2026-12-06; OpenAI shuts gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3 and o3-pro down on 2026-12-11) and the GPT-6 price rows.
-// The table lives twice (contracts for Code, the gateway for itself: that package imports no contracts); this test holds the two equal.
+// The table lives once, in the shared client package (packages/gateway-client): the gateway and Code (the broker) both import it.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { agentModelShutDown as contractsShutDown, retiredAgentModel as contractsRetired, retiredModelWords as contractsWords, RETIRED_AGENT_MODELS as CONTRACTS_TABLE } from "../../packages/contracts/src/retired-models.js";
-import { agentModelShutDown, retiredAgentModel, retiredModelWords, RETIRED_AGENT_MODELS } from "../../packages/model-gateway/src/retired-models.js";
+import { agentModelShutDown, retiredAgentModel, retiredModelWords, RETIRED_AGENT_MODELS } from "../../packages/gateway-client/src/retired-models.js";
 import { OPENAI_KEY_AGENT_MODELS, OPENAI_KEY_RETIRING_MODELS } from "../../packages/model-gateway/src/offered-models.js";
 import { PRICE_OVERRIDES, validOverrides } from "../../packages/model-gateway/src/price-overrides.js";
 import { lookupPrice, priceBook } from "../../packages/model-gateway/src/price-sanity.js";
@@ -10,13 +10,13 @@ import { lookupPrice, priceBook } from "../../packages/model-gateway/src/price-s
 const DAY = Date.parse("2026-12-11T00:00:00Z");
 
 describe("the retired-model table", () => {
-  it("the contracts copy and the gateway copy are the same table, with the same words", () => {
-    expect(CONTRACTS_TABLE).toEqual(RETIRED_AGENT_MODELS);
-    for (const name of [...Object.keys(RETIRED_AGENT_MODELS), "gpt-6.2-sol", "toString"]) for (const at of [DAY - 1, DAY]) {
-      expect(contractsWords(name, at), name).toBe(retiredModelWords(name, at));
-      expect(contractsShutDown(name, at), name).toBe(agentModelShutDown(name, at));
-      expect(contractsRetired(name), name).toEqual(retiredAgentModel(name));
+  it("is one table: the gateway and the broker import the shared client package's copy, and no package keeps its own", () => {
+    for (const file of ["packages/model-gateway/src/server.ts", "packages/model-gateway/src/offered-models.ts", "packages/broker/src/aws/company-engine-model-routes.ts", "packages/broker/src/core-host/company-engine-model.ts"]) {
+      expect(readFileSync(file, "utf8"), file).toContain('from "@preplabsai/rovara-gateway-client/retired-models"');
     }
+    for (const twin of ["packages/model-gateway/src/retired-models.ts", "packages/contracts/src/retired-models.ts"]) expect(() => readFileSync(twin), twin).toThrow();
+    expect(retiredAgentModel("gpt-5")?.replacement).toBe("gpt-6.2-sol");
+    expect(retiredModelWords("toString", DAY)).toBeUndefined();
   });
   it("is OpenAI's own list: six models, all 2026-12-11, each with the replacement the deprecations page names", () => {
     expect(Object.fromEntries(Object.entries(RETIRED_AGENT_MODELS).map(([name, row]) => [name, [row.shutdownOn, row.replacement]]))).toEqual({
