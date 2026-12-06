@@ -80,7 +80,8 @@ function fakeImage(): { folder: string; readonlyDefault: string } {
   chmodSync(readonlyDefault, 0o555);
   const script = [
     "#!/bin/sh",
-    '[ "$1" = "enable" ] || exit 2',
+    // `corepack pnpm install` (what the scripts the line writes run): the tool by its name, with every argument.
+    'if [ "$1" != "enable" ]; then tool="$1"; shift; echo "$tool $@ ran"; exit 0; fi',
     "shift",
     'names=""; dir=""',
     'while [ $# -gt 0 ]; do case "$1" in --install-directory) dir="$2"; shift 2;; *) names="$names $1"; shift;; esac; done',
@@ -91,7 +92,7 @@ function fakeImage(): { folder: string; readonlyDefault: string } {
   ].join("\n");
   writeFileSync(join(folder, "corepack"), `${script}\n`);
   chmodSync(join(folder, "corepack"), 0o755);
-  for (const tool of ["bash", "sh", "git", "awk", "sort", "cut", "mkdir", "cat", "printf", "chmod", "echo", "env"]) {
+  for (const tool of ["bash", "sh", "git", "awk", "sort", "cut", "mkdir", "rm", "cat", "printf", "chmod", "echo", "env"]) {
     const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
     if (found !== "" && !existsSync(join(folder, tool))) symlinkSync(found, join(folder, tool));
   }
@@ -187,28 +188,32 @@ describe("1. A: the install ended with exit 127 because pnpm was never enabled (
 
   it("a corepack that cannot enable is said plainly and never stops the setup: the step exits 0 with 'Rovara couldn't enable pnpm or yarn: <reason>', and the install still runs with a pnpm already on PATH", () => {
     const failing = tmp("rv-image-");
-    writeFileSync(join(failing, "corepack"), "#!/bin/sh\necho 'Internal Error: EACCES: permission denied, symlink /usr/local/bin/pnpm' >&2\nexit 1\n");
+    writeFileSync(join(failing, "corepack"), "#!/bin/sh\necho \"corepack $*\"\n");
     chmodSync(join(failing, "corepack"), 0o755);
-    for (const tool of ["bash", "sh", "mkdir", "tail", "tr", "cut", "printf"]) {
+    for (const tool of ["bash", "sh", "mkdir", "rm", "chmod", "tail", "tr", "cut", "printf"]) {
       const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
       if (found.startsWith("/")) symlinkSync(found, join(failing, tool));
     }
     const home = tmp("rv-home-");
-    const where = { cwd: home, pathFolders: [failing], userBase: join(tmp("rv-workspace-"), ".agentx-python"), home };
+    // The folder the commands go in cannot be made (its parent is read-only), so pnpm and yarn cannot be enabled.
+    const readOnly = tmp("rv-workspace-");
+    chmodSync(readOnly, 0o555);
+    const where = { cwd: home, pathFolders: [failing], userBase: join(readOnly, ".agentx-python"), home };
     const ran = runLikeSetup(ENABLE_PACKAGE_MANAGER_LINE, where);
     expect(ran.status, ran.stderr).toBe(0);
-    expect(ran.stderr).toContain("Rovara couldn't enable pnpm or yarn: Internal Error: EACCES: permission denied");
+    expect(ran.stderr).toMatch(/Rovara couldn't enable pnpm or yarn: mkdir: .*Permission denied/u);
     // No pnpm anywhere: the install line after it (same setup session) exits 127 and its output names the program, and with a bash that has `command_not_found_handle` (4+, the image's) why it is missing too.
     const missing = runSessionLike([ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"], where);
     expect(missing.status).toBe(127);
-    expect(missing.stderr).toMatch(/command not found: pnpm \(Rovara couldn't enable pnpm or yarn: Internal Error: EACCES|pnpm: command not found/u);
-    if (bashMajor() >= 4) expect(missing.stderr).toContain("command not found: pnpm (Rovara couldn't enable pnpm or yarn: Internal Error: EACCES");
+    expect(missing.stderr).toMatch(/command not found: pnpm \(Rovara couldn't enable pnpm or yarn: mkdir: |pnpm: command not found/u);
+    if (bashMajor() >= 4) expect(missing.stderr).toContain("command not found: pnpm (Rovara couldn't enable pnpm or yarn: mkdir: ");
     // A pnpm already on PATH (the image's, or the user's own): the install runs.
     writeFileSync(join(failing, "pnpm"), "#!/bin/sh\necho \"image pnpm $@ ran\"\n");
     chmodSync(join(failing, "pnpm"), 0o755);
     const installed = runSessionLike([ENABLE_PACKAGE_MANAGER_LINE, "pnpm install --frozen-lockfile"], where);
     expect(installed.status, installed.stderr).toBe(0);
     expect(installed.stdout).toContain("image pnpm install --frozen-lockfile ran");
+    chmodSync(readOnly, 0o755);
   });
 
   it("no corepack at all is said plainly too, and the step still exits 0", () => {

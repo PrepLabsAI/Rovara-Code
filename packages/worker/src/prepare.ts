@@ -8,6 +8,7 @@ import {
   rename,
   rm,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -742,11 +743,27 @@ async function runSetupSteps(input: {
       if (input.budget === undefined) throw new Error(describeCommandFailure("setup step", index, command, result));
       return { manifest, failure: outcomeFailureOf("setup", index, admitted.command, result) };
     }
-    await assertContainedSymlinks(input.canonicalRoot, input.canonicalRoot, input.options.trustedRuntimeBackingOwner, input.options.venvLinkPolicy);
+    const linkFailure = await setupStepLinksFailure(input, index, admitted.command);
+    if (linkFailure !== undefined) return { manifest, failure: linkFailure };
     manifest.completedSetupSteps.push(index);
     manifest = await writeManifest(input.canonicalRoot, withoutFailure(manifest));
   }
   return { manifest };
+}
+
+/**
+ * The link check after a setup step. Strict (the setup check): a link that leaves the workspace fails the preparation, as always. Best effort (a task's own start): setup never stops a task (owner, 2026-12-06), so the links that
+ * leave the workspace are removed (the link only, never what it points at), the step is recorded as the one that stopped the setup, and the task goes on (beta 2026-12-06: a package manager shim linked to corepack's
+ * own files failed every preparation with "workspace path escapes its root"). A link that cannot be removed still fails the preparation: the workspace would keep it.
+ */
+async function setupStepLinksFailure(input: { canonicalRoot: string; budget: SetupBudget | undefined; options: PrepareWorkspaceOptions }, index: number, command: ProjectCommand): Promise<SetupOutcomeFailure | undefined> {
+  const check = (onRefused?: (entryPath: string) => Promise<void>) => assertContainedSymlinks(input.canonicalRoot, input.canonicalRoot, input.options.trustedRuntimeBackingOwner, input.options.venvLinkPolicy, onRefused);
+  if (input.budget === undefined) { await check(); return undefined; }
+  let removed = 0;
+  await check(async (entryPath) => { await unlink(entryPath); removed += 1; });
+  if (removed === 0) return undefined;
+  (input.options.onDiagnostic ?? logPreparationDiagnostic)(`setup step ${String(index + 1)} left ${String(removed)} link(s) to outside the workspace; removed`);
+  return { ...outcomeFailureOf("setup", index, command, { exitCode: 0, stdout: "", stderr: "" }), reason: "exited", summary: `setup step ${String(index + 1)} left a link to outside the workspace; Rovara removed it and stopped the setup` };
 }
 
 /** One setup step's result; a step that cannot run at all is a failed result (#154), while a leaked registry token is not a step result: it stops the preparation and taints the workspace. */
@@ -1088,6 +1105,8 @@ export async function assertContainedSymlinks(
   directory = rootPath,
   runtimeBackingOwner?: Readonly<{ uid: number; gid: number }>,
   venvLinkPolicy?: VenvLinkPolicy,
+  /** Best-effort setup only (`setupStepLinksFailure`): called with a link that would be refused, instead of throwing. */
+  onRefused?: (entryPath: string) => Promise<void>,
 ): Promise<void> {
   // The workspace's own uv-managed Pythons (`.agentx-cache/uv-python`) are an allowed interpreter folder: its cache starts empty in a seeded workspace, so a venv link into it dangles until setup runs.
   const policy = withWorkspaceCache(venvLinkPolicy ?? defaultVenvLinkPolicy(), rootPath);
@@ -1114,21 +1133,31 @@ export async function assertContainedSymlinks(
     const entryPath = resolve(directory, entry.name);
     const metadata = await lstat(entryPath);
     if (metadata.isSymbolicLink()) {
-      let target: string;
       try {
-        target = await realpath(entryPath);
-      } catch {
-        // A virtual environment's interpreter link may point at an interpreter this process cannot see (the task sandbox's filesystem differs): judged by its text alone.
-        if (await isVenvInterpreterLink(entryPath, policy)) continue;
-        throw new Error(`broken symlink is not allowed in workspace: ${relative(rootPath, entryPath)}`);
+        await assertContainedLink(rootPath, entryPath, policy);
+      } catch (error) {
+        if (onRefused === undefined) throw error;
+        await onRefused(entryPath);
       }
-      // Likewise one that resolves outside the workspace, to /usr/bin/python3 for example. Nothing else may leave it.
-      if (!pathContains(rootPath, target) && await isVenvInterpreterLink(entryPath, policy)) continue;
-      containedPath(rootPath, relative(rootPath, target));
     } else if (metadata.isDirectory() && entry.name !== ".git") {
-      await assertContainedSymlinks(rootPath, entryPath, runtimeBackingOwner, venvLinkPolicy);
+      await assertContainedSymlinks(rootPath, entryPath, runtimeBackingOwner, venvLinkPolicy, onRefused);
     }
   }
+}
+
+/** One link in the workspace: it must resolve inside it, unless it is a virtual environment's interpreter link. */
+async function assertContainedLink(rootPath: string, entryPath: string, policy: VenvLinkPolicy): Promise<void> {
+  let target: string;
+  try {
+    target = await realpath(entryPath);
+  } catch {
+    // A virtual environment's interpreter link may point at an interpreter this process cannot see (the task sandbox's filesystem differs): judged by its text alone.
+    if (await isVenvInterpreterLink(entryPath, policy)) return;
+    throw new Error(`broken symlink is not allowed in workspace: ${relative(rootPath, entryPath)}`);
+  }
+  // Likewise one that resolves outside the workspace, to /usr/bin/python3 for example. Nothing else may leave it.
+  if (!pathContains(rootPath, target) && await isVenvInterpreterLink(entryPath, policy)) return;
+  containedPath(rootPath, relative(rootPath, target));
 }
 
 async function pathKind(path: string): Promise<"missing" | "directory" | "other"> {
